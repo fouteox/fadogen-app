@@ -17,14 +17,16 @@ export const vpQueries = {
       queryFn: () => api.checkVpUpdate(),
       staleTime: 60 * 60 * 1000,
     }),
-  versions: () =>
+  // Local and fast: what `vp env list` reports as installed.
+  envList: () =>
     queryOptions({
-      queryKey: vpKeys.versions(),
+      queryKey: vpKeys.envList(),
       queryFn: () => api.vpEnvList(),
     }),
-  remoteVersions: () =>
+  // Registry-bound: what `vp env list-remote` reports as installable.
+  envListRemote: () =>
     queryOptions({
-      queryKey: vpKeys.remoteVersions(),
+      queryKey: vpKeys.envListRemote(),
       queryFn: () => api.vpEnvListRemote(),
     }),
 };

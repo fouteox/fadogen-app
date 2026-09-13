@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { Download, Loader2, Trash2, Star, ArrowDownCircle } from "lucide-react";
+import { Download, Loader2, Trash2, Star, StarOff, ArrowDownCircle } from "lucide-react";
 import type { InstallPhase } from "@/bindings";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { Badge } from "@/components/ui/badge";
@@ -16,11 +16,14 @@ interface ToolVersionRowProps {
   badges?: { label: string; variant: "default" | "secondary" | "destructive" }[];
   downloadProgress: { percentage: number } | null;
   installPhase?: InstallPhase | null;
+  /** Shown with a spinner while an operation without phases waits on its tool. */
+  busyLabel?: string | null;
   isOperating: boolean;
   onDownload: () => void;
   onUpdate: () => void;
   onRemove?: () => void;
   onSetDefault?: () => void;
+  onUnsetDefault?: () => void;
   extraActions?: React.ReactNode;
 }
 
@@ -33,15 +36,18 @@ export function ToolVersionRow({
   badges,
   downloadProgress,
   installPhase,
+  busyLabel,
   isOperating,
   onDownload,
   onUpdate,
   onRemove,
   onSetDefault,
+  onUnsetDefault,
   extraActions,
 }: ToolVersionRowProps) {
   const { t } = useTranslation();
   const canRemove = !!onRemove && isInstalled;
+  const statusLabel = installPhase ? getInstallPhaseLabel(installPhase) : busyLabel;
 
   return (
     <div className="flex items-center justify-between rounded-lg border p-4 h-14">
@@ -63,12 +69,10 @@ export function ToolVersionRow({
       <div className="flex items-center gap-2">
         {installPhase === "downloading" && downloadProgress ? (
           <Progress value={downloadProgress.percentage} className="w-32" />
-        ) : installPhase ? (
+        ) : statusLabel ? (
           <>
             <Loader2 className="size-4 animate-spin text-muted-foreground" />
-            <span className="text-sm text-muted-foreground">
-              {getInstallPhaseLabel(installPhase)}
-            </span>
+            <span className="text-sm text-muted-foreground">{statusLabel}</span>
           </>
         ) : downloadProgress ? (
           <Progress value={downloadProgress.percentage} className="w-32" />
@@ -87,6 +91,15 @@ export function ToolVersionRow({
                 title={t("Set as default")}
               >
                 <Star className="size-4" />
+              </GlassIconButton>
+            )}
+            {onUnsetDefault && isDefault && (
+              <GlassIconButton
+                onClick={onUnsetDefault}
+                disabled={isOperating}
+                title={t("Clear default")}
+              >
+                <StarOff className="size-4" />
               </GlassIconButton>
             )}
             {canRemove && (

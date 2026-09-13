@@ -1,6 +1,6 @@
 use crate::domain::projects::{self, WatcherHandle};
 use crate::domain::services::mode::octane::OctaneWatcherHandle;
-use crate::domain::services::{caddy::CaddyServiceState, mailpit::RunningMailpit, php};
+use crate::domain::services::{caddy::CaddyServiceState, mailpit::RunningMailpit, php, vp};
 use crate::domain::services::{
     cloudflared::RunningTunnel, datastore, singleton::RunningSingleton, singleton::ServiceMetadata,
     singleton::SingletonServiceState,
@@ -241,6 +241,7 @@ pub struct AppState {
     pub podman: PodmanCli,
     pub projects: ProjectsState,
     pub php: PhpState,
+    pub vp: VpState,
     pub caddy: CaddyServiceState,
     pub mailpit: SingletonServiceState<RunningMailpit, ()>,
     pub reverb: SingletonServiceState<RunningSingleton, ServiceMetadata>,
@@ -310,6 +311,24 @@ pub struct ProjectsState {
     pub octane_watchers: Arc<RwLock<HashMap<String, OctaneWatcherHandle>>>,
 }
 
+pub struct VpState {
+    /// The watcher on vp's data directory, present while vp is installed:
+    /// started at boot and after an install, dropped with `vp implode`.
+    pub watcher: Arc<RwLock<Option<vp::watcher::VpWatcherHandle>>>,
+}
+
+impl VpState {
+    /// Starts the watcher on vp's data directory unless one is already
+    /// running or vp is not installed: the JavaScript page then follows
+    /// installs done from a terminal or by a shim.
+    pub async fn ensure_watcher(&self, emitter: EventEmitter) {
+        let mut slot = self.watcher.write().await;
+        if slot.is_none() {
+            *slot = vp::watcher::start_env_watcher_for_installed_vp(emitter);
+        }
+    }
+}
+
 pub struct PhpState {
     pub service: php::PhpService,
     pub running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
@@ -365,6 +384,9 @@ impl AppState {
             php: PhpState {
                 service: php::PhpService::new(pool.clone(), running_fpm.clone()),
                 running_fpm,
+            },
+            vp: VpState {
+                watcher: Arc::new(RwLock::new(None)),
             },
             caddy: SingletonServiceState::new(),
             mailpit: SingletonServiceState::new(),

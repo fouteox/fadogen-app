@@ -110,7 +110,9 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::services::vp::vp_env_list_remote,
             crate::commands::services::vp::vp_env_install,
             crate::commands::services::vp::vp_env_uninstall,
+            crate::commands::services::vp::vp_env_update,
             crate::commands::services::vp::vp_env_default,
+            crate::commands::services::vp::vp_env_unset_default,
             crate::commands::services::vp::vp_env_pin,
             // Datastore commands
             crate::commands::services::datastore::list_services,
@@ -250,6 +252,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             ev::ImagePullComplete,
             ev::ServicesReady,
             ev::MetadataLoaded,
+            ev::VpEnvChanged,
             ev::SyncReady,
             ev::SyncConnectivity,
             ev::ServiceInstallPhase,
