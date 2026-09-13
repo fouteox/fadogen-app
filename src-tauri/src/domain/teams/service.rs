@@ -2185,6 +2185,7 @@ mod rotation_tests {
 
         // Active: the team is listed and is the resolvable current team.
         assert_eq!(svc.list_teams().await.unwrap().len(), 1);
+        assert!(!repo.is_evicted(&team_id).await.unwrap());
         assert!(svc.resolve_current_team().await.unwrap().is_some());
 
         // Soft-evict: hidden from the listing, current-team resolution drops it, but the
@@ -2192,6 +2193,7 @@ mod rotation_tests {
         repo.mark_evicted(&team_id, "2026-01-01T00:00:00+00:00")
             .await
             .unwrap();
+        assert!(repo.is_evicted(&team_id).await.unwrap());
         assert!(
             svc.list_teams().await.unwrap().is_empty(),
             "a soft-evicted team is hidden from the listing"
@@ -2237,6 +2239,7 @@ mod rotation_tests {
 
         // Recovery: clearing the marker reinstates the team.
         repo.clear_evicted(&team_id).await.unwrap();
+        assert!(!repo.is_evicted(&team_id).await.unwrap());
         assert_eq!(
             svc.list_teams().await.unwrap().len(),
             1,

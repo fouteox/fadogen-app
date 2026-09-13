@@ -58,10 +58,17 @@ pub(crate) async fn maybe_broadcast(
     let Some((blob, version)) = blob_update else {
         return Ok(());
     };
-    if let Some(sync) = state.sync.read().await.as_ref()
-        && let Err(e) = sync.broadcast_blob(team_id, &blob, version).await
-    {
-        log::warn!("[Sync] Broadcast failed for team {}: {}", team_id, e);
+    if let Some(sync) = state.sync.read().await.as_ref() {
+        let broadcast = match identity::service::require_private_key() {
+            Ok(secret_key) => {
+                sync.broadcast_blob(team_id, &blob, version, &secret_key)
+                    .await
+            }
+            Err(e) => Err(TeamError::Identity(e.to_string())),
+        };
+        if let Err(e) = broadcast {
+            log::warn!("[Sync] Broadcast failed for team {}: {}", team_id, e);
+        }
     }
     if !peers_fetch(blob.len()) {
         return Err(TeamError::InvalidInput(
@@ -108,17 +115,30 @@ pub(crate) async fn maybe_publish_tombstone(
     tombstone: Option<BlobUpdate>,
     recipient_signing_identity: &str,
 ) {
-    if let Some((blob, version)) = tombstone
-        && let Some(sync) = state.sync.read().await.as_ref()
-        && let Err(e) = sync
-            .publish_tombstone(team_id, &blob, version, recipient_signing_identity)
-            .await
-    {
-        log::warn!(
-            "[Sync] Tombstone publication failed for team {}: {}",
-            team_id,
-            e
-        );
+    let Some((blob, version)) = tombstone else {
+        return;
+    };
+    if let Some(sync) = state.sync.read().await.as_ref() {
+        let published = match identity::service::require_private_key() {
+            Ok(secret_key) => {
+                sync.publish_tombstone(
+                    team_id,
+                    &blob,
+                    version,
+                    recipient_signing_identity,
+                    &secret_key,
+                )
+                .await
+            }
+            Err(e) => Err(TeamError::Identity(e.to_string())),
+        };
+        if let Err(e) = published {
+            log::warn!(
+                "[Sync] Tombstone publication failed for team {}: {}",
+                team_id,
+                e
+            );
+        }
     }
 }
 
