@@ -101,7 +101,7 @@ pub struct Project {
     /// (ADR 0014). Allocated on the project's first switch to container mode,
     /// then reused for life; `None` until then.
     pub container_port: Option<u16>,
-    /// Whether the project was created through Spin while Container mode
+    /// Whether the project was created through Fadogen while Container mode
     /// was active: born switched on (ADR 0017). The intent lives in the
     /// row — a birth gesture failing before any reference copy lands must
     /// never silently degrade the project to the watched-directory OFF
@@ -141,10 +141,10 @@ pub struct CreateProjectRequest {
     /// ID of the watched directory (if auto-discovered).
     pub watched_directory_id: Option<String>,
     /// Whether the project is born switched on in Container mode: true
-    /// only for a creation through Spin while that mode was active.
+    /// only for a creation through Fadogen while that mode was active.
     pub container_born_on: bool,
     /// Whether the project is born with the Octane opt-in: true only for a
-    /// creation through Spin that installed Laravel Octane.
+    /// creation through Fadogen that installed Laravel Octane.
     pub octane: bool,
 }
 

@@ -78,7 +78,7 @@ impl UserBlob {
     }
 }
 
-/// Structure for the exported user.spin file (readable JSON format).
+/// Structure for the exported user.fadogen file (readable JSON format).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserBlobFile {
     /// Encrypted blob data encoded in Base64.

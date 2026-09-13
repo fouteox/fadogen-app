@@ -40,7 +40,7 @@ fn split_lines(content: &str) -> Vec<Line> {
 
 /// Updates the `php` entry of the project's `.tool-versions` file in place.
 ///
-/// The file is an asdf/mise file owned by the project, not by Spin: every other
+/// The file is an asdf/mise file owned by the project, not by Fadogen: every other
 /// entry, comment and blank line is kept verbatim, in order, and with its own
 /// line terminator. Only the `php` entry is rewritten, the first one when the
 /// file pins several, the extra ones being dropped so the file states a single

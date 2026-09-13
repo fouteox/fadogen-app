@@ -41,9 +41,9 @@ mod tests {
         let (build, deploy) = jobs.split_once("  deploy:\n").expect("separate deploy job");
         assert!(build.contains("tags: ghcr.io/acme/app:${{ github.sha }}"));
         assert!(build.contains("persist-credentials: false"));
-        assert!(!build.contains("SPIN_DEPLOY_KEY"));
+        assert!(!build.contains("FADOGEN_DEPLOY_KEY"));
         assert!(deploy.contains("permissions: {}"));
-        assert!(deploy.contains("SPIN_DEPLOY_KEY: ${{ secrets.SPIN_DEPLOY_KEY }}"));
+        assert!(deploy.contains("FADOGEN_DEPLOY_KEY: ${{ secrets.FADOGEN_DEPLOY_KEY }}"));
         assert!(!deploy.contains("uses:"));
         assert!(artifact.contains("cancel-in-progress: false"));
         assert!(!artifact.contains("pull_request"));
@@ -95,7 +95,7 @@ mod tests {
         let mock = directory.path().join("ssh");
         std::fs::write(
             &mock,
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$SPIN_TEST_ARGUMENTS\"\nexit 0\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FADOGEN_TEST_ARGUMENTS\"\nexit 0\n",
         )
         .unwrap();
         std::fs::set_permissions(&mock, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -109,14 +109,14 @@ mod tests {
                 format!("{}:/usr/bin:/bin", directory.path().display()),
             )
             .env("RUNNER_TEMP", directory.path())
-            .env("SPIN_TEST_ARGUMENTS", directory.path().join("arguments"))
-            .env("SPIN_HOST", "app.example.com")
-            .env("SPIN_PORT", "2222")
-            .env("SPIN_REPOSITORY", "ghcr.io/acme/app")
+            .env("FADOGEN_TEST_ARGUMENTS", directory.path().join("arguments"))
+            .env("FADOGEN_HOST", "app.example.com")
+            .env("FADOGEN_PORT", "2222")
+            .env("FADOGEN_REPOSITORY", "ghcr.io/acme/app")
             .env("GITHUB_SHA", "a".repeat(40))
-            .env("SPIN_DEPLOY_KEY", "dummy dedicated key")
+            .env("FADOGEN_DEPLOY_KEY", "dummy dedicated key")
             .env(
-                "SPIN_SSH_KNOWN_HOSTS",
+                "FADOGEN_SSH_KNOWN_HOSTS",
                 "[app.example.com]:2222 ssh-ed25519 dummy",
             );
         for (name, value) in overrides {
@@ -160,15 +160,15 @@ mod tests {
     #[cfg(unix)]
     fn workflow_ssh_rejects_untrusted_host_port_and_image_without_invoking_ssh() {
         for (name, value) in [
-            ("SPIN_HOST", "-oProxyCommand=evil"),
-            ("SPIN_HOST", "$(touch pwned)"),
-            ("SPIN_PORT", "0"),
-            ("SPIN_PORT", "65536"),
-            ("SPIN_PORT", "22 -oStrictHostKeyChecking=no"),
-            ("SPIN_REPOSITORY", "ghcr.io/acme/app;evil"),
+            ("FADOGEN_HOST", "-oProxyCommand=evil"),
+            ("FADOGEN_HOST", "$(touch pwned)"),
+            ("FADOGEN_PORT", "0"),
+            ("FADOGEN_PORT", "65536"),
+            ("FADOGEN_PORT", "22 -oStrictHostKeyChecking=no"),
+            ("FADOGEN_REPOSITORY", "ghcr.io/acme/app;evil"),
             ("GITHUB_SHA", "latest"),
-            ("SPIN_DEPLOY_KEY", ""),
-            ("SPIN_SSH_KNOWN_HOSTS", ""),
+            ("FADOGEN_DEPLOY_KEY", ""),
+            ("FADOGEN_SSH_KNOWN_HOSTS", ""),
         ] {
             let (directory, output) = run_ssh_fixture(&[(name, value)]);
             assert!(!output.status.success(), "accepted {name}={value}");

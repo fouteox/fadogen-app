@@ -135,7 +135,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let url = format!(
             "sqlite:{}?mode=rwc",
-            dir.path().join("spin.sqlite").display()
+            dir.path().join("fadogen.sqlite").display()
         );
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(2)

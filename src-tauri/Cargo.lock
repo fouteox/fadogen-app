@@ -2268,6 +2268,86 @@ dependencies = [
 ]
 
 [[package]]
+name = "fadogen"
+version = "0.1.0"
+dependencies = [
+ "age",
+ "apple-native-keyring-store",
+ "base64 0.22.1",
+ "bech32 0.12.0",
+ "bip39",
+ "bytes",
+ "chrono",
+ "core-foundation 0.10.1",
+ "ctrlc",
+ "dbus-secret-service-keyring-store",
+ "dirs 6.0.0",
+ "ed25519-dalek",
+ "fastrand",
+ "fix-path-env",
+ "flate2",
+ "futures-lite",
+ "getrandom 0.4.3",
+ "hex",
+ "hickory-resolver",
+ "hkdf 0.13.0",
+ "hmac 0.13.0",
+ "if-addrs",
+ "include_dir",
+ "iroh",
+ "iroh-gossip",
+ "keyring-core",
+ "libc",
+ "log",
+ "loro",
+ "netstat2",
+ "notify",
+ "notify-debouncer-full",
+ "parking_lot",
+ "paste",
+ "rcgen",
+ "russh",
+ "russh-sftp",
+ "schannel",
+ "security-framework",
+ "security-framework-sys",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "specta",
+ "specta-typescript",
+ "sqlx",
+ "sysinfo",
+ "tar",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-autostart",
+ "tauri-plugin-dialog",
+ "tauri-plugin-http",
+ "tauri-plugin-log",
+ "tauri-plugin-opener",
+ "tauri-plugin-os",
+ "tauri-plugin-process",
+ "tauri-plugin-updater",
+ "tauri-specta",
+ "tempfile",
+ "thiserror 2.0.20",
+ "time",
+ "tokio",
+ "tokio-util",
+ "uuid",
+ "which",
+ "windows-native-keyring-store",
+ "windows-sys 0.61.2",
+ "winreg 0.56.0",
+ "zip 8.6.0",
+]
+
+[[package]]
+name = "fadogen-shim"
+version = "0.1.0"
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8058,82 +8138,6 @@ dependencies = [
 
 [[package]]
 name = "spin"
-version = "0.1.0"
-dependencies = [
- "age",
- "apple-native-keyring-store",
- "base64 0.22.1",
- "bech32 0.12.0",
- "bip39",
- "bytes",
- "chrono",
- "core-foundation 0.10.1",
- "ctrlc",
- "dbus-secret-service-keyring-store",
- "dirs 6.0.0",
- "ed25519-dalek",
- "fastrand",
- "fix-path-env",
- "flate2",
- "futures-lite",
- "getrandom 0.4.3",
- "hex",
- "hickory-resolver",
- "hkdf 0.13.0",
- "hmac 0.13.0",
- "if-addrs",
- "include_dir",
- "iroh",
- "iroh-gossip",
- "keyring-core",
- "libc",
- "log",
- "loro",
- "netstat2",
- "notify",
- "notify-debouncer-full",
- "parking_lot",
- "paste",
- "rcgen",
- "russh",
- "russh-sftp",
- "schannel",
- "security-framework",
- "security-framework-sys",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "specta",
- "specta-typescript",
- "sqlx",
- "sysinfo",
- "tar",
- "tauri",
- "tauri-build",
- "tauri-plugin-autostart",
- "tauri-plugin-dialog",
- "tauri-plugin-http",
- "tauri-plugin-log",
- "tauri-plugin-opener",
- "tauri-plugin-os",
- "tauri-plugin-process",
- "tauri-plugin-updater",
- "tauri-specta",
- "tempfile",
- "thiserror 2.0.20",
- "time",
- "tokio",
- "tokio-util",
- "uuid",
- "which",
- "windows-native-keyring-store",
- "windows-sys 0.61.2",
- "winreg 0.56.0",
- "zip 8.6.0",
-]
-
-[[package]]
-name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
@@ -8146,10 +8150,6 @@ name = "spin"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
-
-[[package]]
-name = "spin-shim"
-version = "0.1.0"
 
 [[package]]
 name = "spki"

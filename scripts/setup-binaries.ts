@@ -292,34 +292,34 @@ async function setupComposer(): Promise<void> {
   console.log(`  ✓ Composer ${metadata.latest}`);
 }
 
-// === Spin Shim Setup ===
+// === Fadogen Shim Setup ===
 
 /**
- * Builds spin-shim and copies to resources/ for Tauri bundling.
+ * Builds fadogen-shim and copies to resources/ for Tauri bundling.
  */
-async function setupSpinShim(): Promise<void> {
+async function setupFadogenShim(): Promise<void> {
   const isWindows = process.platform === "win32";
-  const binaryName = isWindows ? "spin-shim.exe" : "spin-shim";
+  const binaryName = isWindows ? "fadogen-shim.exe" : "fadogen-shim";
   const resourcePath = path.join(RESOURCES_DIR, binaryName);
 
-  if (!shouldSetup(resourcePath, "spin-shim")) return;
+  if (!shouldSetup(resourcePath, "fadogen-shim")) return;
 
-  console.log("  → Building spin-shim...");
+  console.log("  → Building fadogen-shim...");
 
-  const result = Bun.spawnSync(["cargo", "build", "-p", "spin-shim", "--release"], {
+  const result = Bun.spawnSync(["cargo", "build", "-p", "fadogen-shim", "--release"], {
     cwd: "src-tauri",
     stdio: ["inherit", "inherit", "inherit"],
   });
 
   if (!result.success) {
-    throw new Error("Failed to build spin-shim");
+    throw new Error("Failed to build fadogen-shim");
   }
 
   const builtPath = path.join("src-tauri", "target", "release", binaryName);
   await Bun.write(resourcePath, Bun.file(builtPath));
   makeExecutable(resourcePath);
 
-  console.log("  ✓ spin-shim");
+  console.log("  ✓ fadogen-shim");
 }
 
 // === CA Certificates Setup ===
@@ -327,7 +327,7 @@ async function setupSpinShim(): Promise<void> {
 /**
  * Downloads Mozilla CA certificates bundle.
  * - Saves to resources/ for Tauri bundling
- * - Will be merged with Spin Local CA at runtime
+ * - Will be merged with Fadogen Local CA at runtime
  */
 async function setupCacert(): Promise<void> {
   const resourcePath = path.join(RESOURCES_DIR, "cacert.pem");
@@ -437,7 +437,7 @@ async function main(): Promise<void> {
 
   fs.mkdirSync(RESOURCES_DIR, { recursive: true });
 
-  console.log(`\n[Spin] Setting up binaries (${config.targetTriple})...\n`);
+  console.log(`\n[Fadogen] Setting up binaries (${config.targetTriple})...\n`);
   console.log(`  Resources: ${path.resolve(RESOURCES_DIR)}\n`);
 
   await setupCaddy(config);
@@ -446,9 +446,9 @@ async function main(): Promise<void> {
   await setupCloudflared(config);
   await setupPhp();
   await setupComposer();
-  await setupSpinShim();
+  await setupFadogenShim();
 
-  console.log("\n[Spin] Ready!\n");
+  console.log("\n[Fadogen] Ready!\n");
 }
 
 main().catch((err: Error) => {

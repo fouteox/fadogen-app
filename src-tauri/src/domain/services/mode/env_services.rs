@@ -85,7 +85,7 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
         .filter_map(parse_connection_url)
         .find(|url| {
             database_engine_from_url(url).is_some()
-                // Database drivers Spin cannot containerize are terminal:
+                // Database drivers Fadogen cannot containerize are terminal:
                 // the app deliberately talks to that engine, falling back
                 // to another key would derive the wrong member.
                 || matches!(
@@ -100,7 +100,7 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
             Some("mysql") => Some(DatabaseEngine::MySql),
             Some("pgsql") => Some(DatabaseEngine::PostgreSql),
             // SQLite lives in the project tree (bind mounted as is), and an
-            // engine Spin cannot containerize must not fabricate a member.
+            // engine Fadogen cannot containerize must not fabricate a member.
             _ => None,
         },
     };
@@ -567,7 +567,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_spin_generated_mariadb_env_derives_the_database() {
+    fn a_fadogen_generated_mariadb_env_derives_the_database() {
         // The exact keys `build_env_values` writes for a MariaDB project.
         let env = "\
 APP_URL=https://myapp.dev.localhost
@@ -616,7 +616,7 @@ MAIL_MAILER=smtp
     #[test]
     fn sqlite_and_unknown_connections_derive_no_database() {
         // SQLite lives in the project tree (bind mounted as is), and an
-        // engine Spin cannot containerize must not fabricate a member.
+        // engine Fadogen cannot containerize must not fabricate a member.
         assert_eq!(
             derive_services("DB_CONNECTION=sqlite\n", Dialect::Laravel).database,
             None
@@ -906,7 +906,7 @@ DB_PASSWORD=pw
     #[test]
     fn an_unsupported_db_url_scheme_derives_no_database() {
         // The URL's driver wins over DB_CONNECTION (Laravel's merge): an
-        // engine Spin cannot containerize must not fabricate a member from
+        // engine Fadogen cannot containerize must not fabricate a member from
         // the stale split key.
         let env = "DB_CONNECTION=mysql\nDB_URL=sqlsrv://sa@remote:1433/app\n";
         assert_eq!(derive_services(env, Dialect::Laravel).database, None);

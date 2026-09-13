@@ -145,8 +145,8 @@ mod tests {
 
     #[test]
     fn bootstrap_script_with_password_uses_sudo_stdin() {
-        let script = bootstrap_script(Some(".spin/ansible/.become-pass"));
-        assert!(script.contains("PW_FILE='.spin/ansible/.become-pass'"));
+        let script = bootstrap_script(Some(".fadogen/ansible/.become-pass"));
+        assert!(script.contains("PW_FILE='.fadogen/ansible/.become-pass'"));
         assert!(script.contains(r#"sudo -S -p '' apt-get update < "$PW_FILE""#));
     }
 }

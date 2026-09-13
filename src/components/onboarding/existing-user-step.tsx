@@ -138,10 +138,12 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
             onClick={handleSelectFile}
           >
             <Upload className="mr-2 size-4" />
-            {formState.blobFileName || t("Select a .spin file")}
+            {formState.blobFileName || t("Select a .fadogen file")}
           </Button>
           {!hasFile && (
-            <p className="text-xs text-muted-foreground">{t("Select the .spin file you saved.")}</p>
+            <p className="text-xs text-muted-foreground">
+              {t("Select the .fadogen file you saved.")}
+            </p>
           )}
         </div>
 

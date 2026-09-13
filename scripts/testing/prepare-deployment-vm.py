@@ -13,10 +13,10 @@ def run(*args):
 
 def main():
     home = Path.home()
-    if sys.platform != 'linux' or home != Path('/home/deploy') or os.getuid() == 0 or not Path('/etc/spin-qualification-vm').exists():
+    if sys.platform != 'linux' or home != Path('/home/deploy') or os.getuid() == 0 or not Path('/etc/fadogen-qualification-vm').exists():
         raise RuntimeError('Requires the deploy user in a marked disposable qualification VM')
-    if os.environ.get('SPIN_DISPOSABLE_DEPLOYMENT_TESTS') != '1' or (home / '.config/spin').exists():
-        raise RuntimeError('Requires explicit opt-in and a fresh Spin configuration')
+    if os.environ.get('FADOGEN_DISPOSABLE_DEPLOYMENT_TESTS') != '1' or (home / '.config/fadogen').exists():
+        raise RuntimeError('Requires explicit opt-in and a fresh Fadogen configuration')
     os.environ['XDG_RUNTIME_DIR'] = '/run/user/' + str(os.getuid())
     fixture = home / 'qualification'
     fixture.mkdir(exist_ok=True)

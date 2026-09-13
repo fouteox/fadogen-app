@@ -24,7 +24,7 @@ export function containerModeUnavailableReason(t: TFunction, podman: PodmanStatu
 }
 
 /**
- * What the developer can do about an unavailable Container mode. Spin never
+ * What the developer can do about an unavailable Container mode. Fadogen never
  * installs Podman nor elevates privileges: it only points the way.
  */
 export function containerModeNextStep(t: TFunction, podman: PodmanStatus): string | null {

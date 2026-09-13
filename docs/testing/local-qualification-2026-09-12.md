@@ -56,7 +56,7 @@ server and performs no application build.
 
 A new isolated OrbStack Debian 13 arm64 machine was created specifically for this
 qualification, using Podman 5.4.2 rootless and systemd 257.13. It had no shared
-host filesystem, no forwarded SSH agent, and isolated networking. The user's Spin
+host filesystem, no forwarded SSH agent, and isolated networking. The user's Fadogen
 runtime and its default Podman Machine were not operated.
 
 The existing ignored Rust image test passed against the exact catalog images:
@@ -79,12 +79,12 @@ official whoami image. Only the registry pull was replaced by verification that
 the fixture image existed locally. Caddy served plain HTTP on isolated test
 ports with its real Unix admin socket; no public ACME request was attempted.
 The VM initially lacked an active system-level `network-online.target`; starting
-that target corrected the test-host precondition without changing Spin code.
+that target corrected the test-host precondition without changing Fadogen code.
 
 ## Limits
 
 This evidence covers the listed local paths. It does not certify public DNS or
-ACME issuance, the custom Spin Caddy image and its DNS modules, amd64 images,
+ACME issuance, the custom Fadogen Caddy image and its DNS modules, amd64 images,
 Windows, actual macOS Podman Machine behavior, a Safari/HMR browser session,
 reboot/interruption recovery under live traffic, or a real cloud-provider VPS.
 The existing deterministic recovery tests remain the evidence for interrupted

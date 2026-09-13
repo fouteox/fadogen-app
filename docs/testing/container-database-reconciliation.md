@@ -2,7 +2,7 @@
 
 A project's database volume outlives its Unit and its `.env`. MariaDB, MySQL
 and PostgreSQL image variables initialize a fresh data directory; they do not
-rotate an existing account. After a successful project gesture, Spin observes
+rotate an existing account. After a successful project gesture, Fadogen observes
 the database member and reconciles a changed database name, user, password or
 port only when that member is active. Mode switches, project switches and
 startup use the same completion boundary. An OFF project keeps its previous
@@ -22,9 +22,9 @@ applied markers and newly deposited remote Units are also private.
 MariaDB/MySQL keep the administrator at `root@localhost` over the Unix socket.
 `--skip-name-resolve` separates the application account at numeric loopback
 `127.0.0.1`, including when its name is `root`. PostgreSQL bootstraps a reserved
-`_spin_admin` superuser; application logins inherit the `_spin_owner` NOLOGIN
+`_fadogen_admin` superuser; application logins inherit the `_fadogen_owner` NOLOGIN
 role and start sessions as that role. Database and migration-object ownership
-thus survives changing the login. Both role names are reserved for Spin.
+thus survives changing the login. Both role names are reserved for Fadogen.
 PostgreSQL's local socket uses trust for administrative exec; TCP uses SCRAM,
 except an explicitly passwordless application login receives a narrowly scoped
 loopback trust entry. Changing it to a nonempty password removes that entry.
@@ -61,11 +61,11 @@ Checked against the official entrypoint sources on 2026-09-07:
   this image's root account. Root authentication therefore uses the managed
   password, not an assumed passwordless socket login.
 - [MySQL 8.4 entrypoint](https://github.com/docker-library/mysql/blob/master/8.4/docker-entrypoint.sh)
-  initializes only when the data directory is empty. Spin supplies a stable
+  initializes only when the data directory is empty. Fadogen supplies a stable
   root password and `MYSQL_ROOT_HOST=localhost`, never a random password that
   is printed once and then lost to the application.
 - [PostgreSQL 17 entrypoint](https://github.com/docker-library/postgres/blob/master/17/bookworm/docker-entrypoint.sh)
-  uses `POSTGRES_USER` for the initial superuser. Spin explicitly configures
+  uses `POSTGRES_USER` for the initial superuser. Fadogen explicitly configures
   local trust and host SCRAM instead of relying on initdb defaults.
 - [libpq connection parameters](https://www.postgresql.org/docs/17/libpq-connect.html)
   expands an explicitly supplied dbname as conninfo before applying environment
@@ -87,7 +87,7 @@ runner, with Podman installed. It publishes no ports and removes only its
 uniquely named test containers and their anonymous volumes:
 
 ```sh
-SPIN_DISPOSABLE_DATABASE_TESTS=1 cargo test --locked --lib \
+FADOGEN_DISPOSABLE_DATABASE_TESTS=1 cargo test --locked --lib \
   pinned_images_reconcile_credentials_without_losing_data -- --ignored --nocapture
 ```
 

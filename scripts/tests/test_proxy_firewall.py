@@ -5,7 +5,7 @@ from jinja2 import Environment, StrictUndefined
 from ansible.plugins.filter.core import to_bool
 
 ROOT = Path(__file__).resolve().parents[2]
-TEMPLATE = ROOT / 'src-tauri/ansible/roles/firewall/templates/spin.nft.j2'
+TEMPLATE = ROOT / 'src-tauri/ansible/roles/firewall/templates/fadogen.nft.j2'
 
 
 class FirewallTest(unittest.TestCase):

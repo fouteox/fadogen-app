@@ -17,15 +17,15 @@ def run(*args, **kwargs):
 
 
 def main():
-    if sys.platform != 'linux' or os.getuid() == 0 or os.environ.get('SPIN_DISPOSABLE_DEPLOYMENT_TESTS') != '1':
+    if sys.platform != 'linux' or os.getuid() == 0 or os.environ.get('FADOGEN_DISPOSABLE_DEPLOYMENT_TESTS') != '1':
         raise RuntimeError('Requires an explicitly opted-in disposable rootless Linux user')
     repo = Path(__file__).resolve().parents[1]
     home = Path.home()
-    root = home / '.config/spin'
+    root = home / '.config/fadogen'
     units = home / '.config/containers/systemd'
     if root.exists() or units.exists():
-        raise RuntimeError('Requires a fresh home without Spin state or Quadlet Units')
-    shared = json.loads(Path(os.environ['SPIN_SHARED_SITE_FIXTURE']).read_text()) if os.environ.get('SPIN_SHARED_SITE_FIXTURE') else None
+        raise RuntimeError('Requires a fresh home without Fadogen state or Quadlet Units')
+    shared = json.loads(Path(os.environ['FADOGEN_SHARED_SITE_FIXTURE']).read_text()) if os.environ.get('FADOGEN_SHARED_SITE_FIXTURE') else None
     removed_id = shared['id'] if shared else 'removed'
     runtime_path = repo / 'src-tauri/src/domain/servers/deployment/runtime.py'
     spec = importlib.util.spec_from_file_location('runtime', runtime_path)
@@ -40,8 +40,8 @@ def main():
 
     for directory in [root / 'sites', root / 'caddy/sites', units, home / '.local/bin']:
         directory.mkdir(parents=True, exist_ok=True)
-    renderer = home / '.local/bin/spin-caddy-render'
-    shutil.copyfile(repo / 'src-tauri/ansible/roles/production_proxy/files/spin-caddy-render', renderer)
+    renderer = home / '.local/bin/fadogen-caddy-render'
+    shutil.copyfile(repo / 'src-tauri/ansible/roles/production_proxy/files/fadogen-caddy-render', renderer)
     renderer.chmod(0o700)
     base = {
         'admin': {'listen': f'unix/{root}/caddy/admin.sock|0600', 'config': {'persist': False}},
@@ -75,7 +75,7 @@ def main():
                     'ports': {'blue': first_port, 'green': first_port + 1}, 'healthPath': '/', 'units': {}}
             for color, port in site['ports'].items():
                 site['units'][color] = (
-                    f'[Container]\nImage=SPIN_IMAGE_REFERENCE\nContainerName=spin-{site_id}-{color}\n'
+                    f'[Container]\nImage=FADOGEN_IMAGE_REFERENCE\nContainerName=fadogen-{site_id}-{color}\n'
                     f'PublishPort=127.0.0.1:{port}:80\n\n[Service]\nRestart=always\n'
                     'TimeoutStartSec=300\nTimeoutStopSec=90\n'
                 )
@@ -89,8 +89,8 @@ def main():
         removed.deploy(images[1])
         keys = home / '.ssh/authorized_keys'
         original_keys = keys.read_text() if keys.exists() else ''
-        unrelated_key = 'ssh-ed25519 AAAATEST fixture spin-site:removed\n'
-        managed_key = f'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/spin/deployment.lock python3 /home/deploy/.local/bin/spin-site-deploy --locked {removed_id}" ssh-ed25519 AAAAREMOVED spin-site:{removed_id}\n'
+        unrelated_key = 'ssh-ed25519 AAAATEST fixture fadogen-site:removed\n'
+        managed_key = f'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/fadogen/deployment.lock python3 /home/deploy/.local/bin/fadogen-site-deploy --locked {removed_id}" ssh-ed25519 AAAAREMOVED fadogen-site:{removed_id}\n'
         preserved_keys = original_keys + ('\n' if original_keys and not original_keys.endswith('\n') else '') + unrelated_key
         runtime.atomic_write(keys, preserved_keys + managed_key)
 
@@ -125,7 +125,7 @@ def main():
         else:
             raise AssertionError('The interrupted removal should fail visibly')
         assert removed.removal.exists()
-        assert run('systemctl', '--user', 'is-active', f'spin-{removed_id}-green.service').strip() == 'active'
+        assert run('systemctl', '--user', 'is-active', f'fadogen-{removed_id}-green.service').strip() == 'active'
         assert next(site for site in json.loads(run('python3', str(runtime_path), 'list')) if site['id'] == removed_id)['active'] == 'removing'
         removed.reload = reload_proxy
         unlink = runtime.durable_unlink
@@ -148,7 +148,7 @@ def main():
         assert json.loads(run('python3', str(runtime_path), removed_id, 'remove')) is None
         for color in removed.site['ports']:
             assert not removed.unit(color).exists()
-            assert subprocess.run(['systemctl', '--user', 'is-active', f'spin-{removed_id}-{color}.service'], capture_output=True).returncode != 0
+            assert subprocess.run(['systemctl', '--user', 'is-active', f'fadogen-{removed_id}-{color}.service'], capture_output=True).returncode != 0
         assert not removed.fragment.exists() and not removed.history.exists() and not removed.removal.exists()
         assert removed.removed.exists()
         staged = root / 'stale-device.json'
@@ -160,7 +160,7 @@ def main():
         else:
             raise AssertionError('A stale device recreated the retired identity')
         assert keys.read_text() == preserved_keys
-        assert run('systemctl', '--user', 'is-active', 'spin-retained-blue.service').strip() == 'active'
+        assert run('systemctl', '--user', 'is-active', 'fadogen-retained-blue.service').strip() == 'active'
         assert [site['id'] for site in json.loads(run('python3', str(runtime_path), 'list'))] == ['retained']
         _, configuration = retained.read_configurations()
         assert [route['match'][0]['host'][0] for route in runtime.https_routes(configuration)] == [retained.site['domain']]
@@ -178,7 +178,7 @@ def main():
             worker.join()
         for site_id in [removed_id, 'retained']:
             for color in ['blue', 'green']:
-                subprocess.run(['systemctl', '--user', 'stop', f'spin-{site_id}-{color}.service'], capture_output=True)
+                subprocess.run(['systemctl', '--user', 'stop', f'fadogen-{site_id}-{color}.service'], capture_output=True)
         run('podman', 'rm', '-f', 'qualification-proxy')
 
 

@@ -24,10 +24,10 @@ No secrets are collected, generated, mounted or rotated by this implementation.
 
 ## Activation
 
-1. Review and merge the Spin Caddy build recipe, then explicitly run its manual
+1. Review and merge the Fadogen Caddy build recipe, then explicitly run its manual
    publish workflow as described in `docs/deployment/production-proxy.md`.
    This PR does not publish an image. Enter the resulting pinned
-   `ghcr.io/owner/spin-caddy:sha-<40-hex>` reference in the server's Sites panel
+   `ghcr.io/owner/fadogen-caddy:sha-<40-hex>` reference in the server's Sites panel
    and prepare the proxy. This invokes the existing admin Ansible runner and
    opens HTTP/HTTPS through the managed firewall.
 2. Fill the site form: existing project, site name, public GHCR repository,
@@ -39,8 +39,8 @@ No secrets are collected, generated, mounted or rotated by this implementation.
    retained separately; the remote executor also refuses overlapping routes or
    ports before starting an application.
 3. Select the shared target, then generate and download the workflow for review in the project repository.
-   Commit it as `.github/workflows/spin-deploy.yml` yourself. A production
-   Dockerfile is a prerequisite; Spin does not manufacture one for an arbitrary
+   Commit it as `.github/workflows/fadogen-deploy.yml` yourself. A production
+   Dockerfile is a prerequisite; Fadogen does not manufacture one for an arbitrary
    framework. Ensure that the GHCR package is public: publishing a new package
    does not automatically make it public.
 4. Build and publish the first image, and use **Deploy image** with its full SHA
@@ -48,8 +48,8 @@ No secrets are collected, generated, mounted or rotated by this implementation.
    used by CI. No build runs on the server.
 5. Generate a dedicated Ed25519 SSH key. Install only its public half in the
    panel after the first successful deployment, and configure the generated workflow's
-   `SPIN_DEPLOY_KEY`, verified `SPIN_SSH_KNOWN_HOSTS`, `SPIN_HOST` and `SPIN_PORT`
-   settings as documented in the workflow. Do not reuse Spin's admin or deploy
+   `FADOGEN_DEPLOY_KEY`, verified `FADOGEN_SSH_KNOWN_HOSTS`, `FADOGEN_HOST` and `FADOGEN_PORT`
+   settings as documented in the workflow. Do not reuse Fadogen's admin or deploy
    identity. The installed public key has `restrict,command=` bound to that
    site; the sole accepted original command is its image reference.
 6. Verify the public HTTPS site. The **Rollback** button redeploys the previous

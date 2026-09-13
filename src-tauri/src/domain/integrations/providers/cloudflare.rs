@@ -594,22 +594,22 @@ fn sanitize_name(server_name: &str) -> String {
         .collect()
 }
 
-/// Builds a Cloudflare-safe tunnel name from a server name: `spin-<sanitized>`,
+/// Builds a Cloudflare-safe tunnel name from a server name: `fadogen-<sanitized>`,
 /// lowercased, non-alphanumerics dropped (spaces become hyphens), max 63 chars.
 fn tunnel_name_for(server_name: &str) -> String {
-    format!("spin-{}", sanitize_name(server_name))
+    format!("fadogen-{}", sanitize_name(server_name))
         .chars()
         .take(63)
         .collect()
 }
 
-/// Builds the **replacement** tunnel name for a rotation: `spin-<sanitized>-g<gen>`,
+/// Builds the **replacement** tunnel name for a rotation: `fadogen-<sanitized>-g<gen>`,
 /// max 63 chars. Stamping the generation makes the name deterministic per rotation,
 /// so find-or-create reuses the same tunnel across retries (no duplicates); the
 /// `-g<gen>` suffix is always preserved (the sanitized prefix is truncated first).
 fn tunnel_name_for_rotation(server_name: &str, generation: u64) -> String {
     let suffix = format!("-g{generation}");
-    let prefix = format!("spin-{}", sanitize_name(server_name));
+    let prefix = format!("fadogen-{}", sanitize_name(server_name));
     let max_prefix = 63usize.saturating_sub(suffix.len());
     let prefix: String = prefix.chars().take(max_prefix).collect();
     format!("{prefix}{suffix}")
@@ -636,8 +636,8 @@ mod tests {
 
     #[test]
     fn tunnel_name_sanitizes_and_prefixes() {
-        assert_eq!(tunnel_name_for("My Server!"), "spin-my-server");
-        assert_eq!(tunnel_name_for("prod-1"), "spin-prod-1");
+        assert_eq!(tunnel_name_for("My Server!"), "fadogen-my-server");
+        assert_eq!(tunnel_name_for("prod-1"), "fadogen-prod-1");
     }
 
     #[test]
@@ -650,7 +650,7 @@ mod tests {
     fn rotation_tunnel_name_stamps_the_generation() {
         assert_eq!(
             tunnel_name_for_rotation("My Server!", 3),
-            "spin-my-server-g3"
+            "fadogen-my-server-g3"
         );
         // A different generation yields a distinct name, so find-or-create never
         // confuses one rotation's tunnel with another's.

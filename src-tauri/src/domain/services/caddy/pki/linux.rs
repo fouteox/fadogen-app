@@ -41,9 +41,9 @@ fn detect_distro() -> Distro {
 
 fn system_cert_filename() -> &'static str {
     if cfg!(debug_assertions) {
-        "spin-local-dev.crt"
+        "fadogen-local-dev.crt"
     } else {
-        "spin-local.crt"
+        "fadogen-local.crt"
     }
 }
 

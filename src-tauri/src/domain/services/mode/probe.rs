@@ -21,7 +21,7 @@ use crate::infra::podman::PodmanPort;
 /// name carries the invocation's unique token, so the probe can never
 /// clobber a file the project happens to own. Written by the container,
 /// read back and removed by the host.
-pub const PROBE_FILE_PREFIX: &str = ".spin-write-probe-";
+pub const PROBE_FILE_PREFIX: &str = ".fadogen-write-probe-";
 
 /// Probes that a container can really write through the shared mount at
 /// `path`, using `image` (the project's own FrankenPHP image, already pinned
@@ -194,7 +194,7 @@ fn fresh_token() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    format!("spin-write-probe-{nanos}-{sequence}")
+    format!("fadogen-write-probe-{nanos}-{sequence}")
 }
 
 /// Token-parametrized core of [`probe_project_write`], so tests can arrange
@@ -282,7 +282,7 @@ mod tests {
     use crate::infra::podman::CommandOutput;
     use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
 
-    const TOKEN: &str = "spin-write-probe-42";
+    const TOKEN: &str = "fadogen-write-probe-42";
 
     fn image() -> PinnedImage {
         PinnedImage::new("docker.io/serversideup/php", "8.4.24-frankenphp")
@@ -397,7 +397,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join(format!("{PROBE_FILE_PREFIX}{TOKEN}")),
-            "spin-write-probe-1",
+            "fadogen-write-probe-1",
         )
         .unwrap();
         let podman = ScriptedPodman::new().ssh_output(ok_output());

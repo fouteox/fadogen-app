@@ -1,7 +1,7 @@
 # Laravel Vite over local HTTPS
 
-Generated Laravel projects use the existing Laravel Vite plugin with Spin's
-wildcard server certificate. Spin writes `VITE_DEV_SERVER_CERT` and
+Generated Laravel projects use the existing Laravel Vite plugin with Fadogen's
+wildcard server certificate. Fadogen writes `VITE_DEV_SERVER_CERT` and
 `VITE_DEV_SERVER_KEY` into the project's ignored `.env`; `APP_URL` supplies the
 actual, sanitized and deduplicated hostname. The certificate contents and the
 CA private key are never copied into the project. Machine-specific paths are
@@ -16,16 +16,16 @@ on port 443. No polling, container watcher or Vite reverse proxy is introduced.
 
 ## Existing projects
 
-For an existing Laravel project on macOS, use its actual Spin hostname and the
+For an existing Laravel project on macOS, use its actual Fadogen hostname and the
 following values in `.env` (replace the username):
 
 ```dotenv
 APP_URL=https://my-project.dev.localhost
-VITE_DEV_SERVER_CERT='/Users/your-user/Library/Application Support/app.spin.dev/pki/server.crt'
-VITE_DEV_SERVER_KEY='/Users/your-user/Library/Application Support/app.spin.dev/pki/server.key'
+VITE_DEV_SERVER_CERT='/Users/your-user/Library/Application Support/app.fadogen.dev/pki/server.crt'
+VITE_DEV_SERVER_KEY='/Users/your-user/Library/Application Support/app.fadogen.dev/pki/server.key'
 ```
 
-Spin's PKI setup must have created the certificates and established trust first.
+Fadogen's PKI setup must have created the certificates and established trust first.
 Start or restart the project's usual Vite command yourself after changing the
 environment. Use the same installed app's certificate; do not reference `root.key`.
 Do not commit your absolute paths into `.env.example`.
@@ -44,7 +44,7 @@ An optional integration test exercises an explicitly supplied installed Laravel
 Vite plugin without starting a development server or building an application:
 
 ```sh
-SPIN_LARAVEL_VITE_PLUGIN=/absolute/path/node_modules/laravel-vite-plugin/dist/index.js \
+FADOGEN_LARAVEL_VITE_PLUGIN=/absolute/path/node_modules/laravel-vite-plugin/dist/index.js \
   cargo test --locked --lib installed_laravel_vite_consumes_generated_https_configuration \
   -- --ignored --nocapture
 ```

@@ -15,7 +15,7 @@ use crate::infra::podman::PodmanPort;
 use super::projects::{self, ProjectPod};
 
 const POSTGRES_ADMIN: &str = crate::domain::units::catalog::POSTGRESQL_ADMIN_ROLE;
-const POSTGRES_OWNER: &str = "_spin_owner";
+const POSTGRES_OWNER: &str = "_fadogen_owner";
 
 fn state_path(
     reference_dir: &Path,
@@ -192,7 +192,7 @@ pub async fn finish(
         };
         if previous.as_deref() != Some(expected.as_str()) {
             let output = podman
-                .systemctl_user(&["is-active", &format!("spin-{}-db.service", pod.slug)])
+                .systemctl_user(&["is-active", &format!("fadogen-{}-db.service", pod.slug)])
                 .await
                 .map_err(|_| failure(pod, "database activity could not be observed"))?;
             match output.stdout.trim() {
@@ -212,7 +212,7 @@ pub async fn finish(
                 #[cfg(unix)]
                 std::fs::File::open(receipt.parent().expect("receipt has a parent"))?.sync_all()?;
             }
-            reconcile(podman, &format!("spin-{}-db", pod.slug), database)
+            reconcile(podman, &format!("fadogen-{}-db", pod.slug), database)
                 .await
                 .map_err(|_| {
                     failure(
@@ -365,7 +365,7 @@ fn reconciliation_script(database: &ProjectDatabase) -> String {
     let reject_wrong_password = if database.password.is_empty() {
         String::new()
     } else {
-        let wrong = application_client(database, &format!("{}_spin_invalid", database.password));
+        let wrong = application_client(database, &format!("{}_fadogen_invalid", database.password));
         format!(" && ! printf 'SELECT 1;\\n' | {wrong} >/dev/null 2>&1")
     };
     // The socket can become ready during the image's temporary bootstrap
@@ -385,7 +385,7 @@ fn reconciliation_script(database: &ProjectDatabase) -> String {
     };
     let reload = if database.engine == DatabaseEngine::PostgreSql {
         format!(
-            "umask 077\nprintf '%s' {} | {admin} -qAt > /var/lib/postgresql/data/pg_hba.spin-pending\nchown postgres /var/lib/postgresql/data/pg_hba.spin-pending\nsync -f /var/lib/postgresql/data/pg_hba.spin-pending\nmv /var/lib/postgresql/data/pg_hba.spin-pending /var/lib/postgresql/data/pg_hba.conf\nsync -f /var/lib/postgresql/data\nprintf 'SELECT pg_reload_conf();\\n' | {admin} >/dev/null 2>&1\n",
+            "umask 077\nprintf '%s' {} | {admin} -qAt > /var/lib/postgresql/data/pg_hba.fadogen-pending\nchown postgres /var/lib/postgresql/data/pg_hba.fadogen-pending\nsync -f /var/lib/postgresql/data/pg_hba.fadogen-pending\nmv /var/lib/postgresql/data/pg_hba.fadogen-pending /var/lib/postgresql/data/pg_hba.conf\nsync -f /var/lib/postgresql/data\nprintf 'SELECT pg_reload_conf();\\n' | {admin} >/dev/null 2>&1\n",
             shell_quote(postgres_hba_sql())
         )
     } else {
@@ -630,7 +630,7 @@ mod tests {
             };
             assert_eq!(
                 command,
-                &["podman", "exec", "-i", "'spin-app-db'", "sh", "-s"]
+                &["podman", "exec", "-i", "'fadogen-app-db'", "sh", "-s"]
             );
             assert!(!command.join(" ").contains("secret"));
             assert!(stdin.is_some());
@@ -695,7 +695,7 @@ mod tests {
         assert!(mysql.contains("NO_BACKSLASH_ESCAPES"));
         let postgres = postgres_sql(&db);
         assert!(postgres.contains("ALTER ROLE \"o'reilly\""));
-        assert!(postgres.contains("SET role = '_spin_owner'"));
+        assert!(postgres.contains("SET role = '_fadogen_owner'"));
         for sql in [mysql, postgres] {
             assert!(!sql.contains("DROP "));
         }
@@ -782,7 +782,7 @@ mod image_tests {
     #[ignore = "requires an explicitly isolated Podman host; CI runs it"]
     async fn pinned_images_reconcile_credentials_without_losing_data() {
         assert_eq!(
-            std::env::var("SPIN_DISPOSABLE_DATABASE_TESTS").as_deref(),
+            std::env::var("FADOGEN_DISPOSABLE_DATABASE_TESTS").as_deref(),
             Ok("1")
         );
         for engine in [
@@ -827,7 +827,7 @@ mod image_tests {
             };
             let (_, unit) = catalog::project_database(&spec).unwrap();
             let container = DisposableDatabase {
-                name: format!("spin-database-test-{}", uuid::Uuid::new_v4().simple()),
+                name: format!("fadogen-database-test-{}", uuid::Uuid::new_v4().simple()),
             };
             let mut command = tokio::process::Command::new("podman");
             command.args([

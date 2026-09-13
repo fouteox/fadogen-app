@@ -1,7 +1,7 @@
 //! Shell integration module.
 //!
 //! Provides cross-platform shell integration via shims:
-//! - Installs version-aware shims for managed tools (php -> spin-shim)
+//! - Installs version-aware shims for managed tools (php -> fadogen-shim)
 //! - Configures PATH to include the bin directory
 //! - Node.js shims (node, npm, npx) are managed by vp (`vp env setup`)
 
@@ -9,14 +9,14 @@ mod extract;
 mod integration;
 mod wrappers;
 
-pub use extract::ensure_spin_shim_extracted;
+pub use extract::ensure_fadogen_shim_extracted;
 
 use crate::domain::services::error::Result;
 use crate::infra::paths;
 
 /// Sets up shell integration at application startup.
 pub fn setup_on_startup() -> Result<()> {
-    // Install shims (php -> spin-shim)
+    // Install shims (php -> fadogen-shim)
     wrappers::install_all_shims(&paths::bin_dir()?)?;
 
     // Enable shell integration (add bin_dir to PATH)

@@ -1,13 +1,13 @@
 ---
-- name: Require the published Spin image and an exposed server
+- name: Require the published Fadogen image and an exposed server
   ansible.builtin.assert:
     that:
-      - spin_caddy_image is defined
-      - spin_caddy_image is match('^ghcr.io/[a-z0-9-]+/spin-caddy:sha-[0-9a-f]{40}$')
+      - fadogen_caddy_image is defined
+      - fadogen_caddy_image is match('^ghcr.io/[a-z0-9-]+/fadogen-caddy:sha-[0-9a-f]{40}$')
       - not (has_cloudflare_tunnel | default(false) | bool)
       - fadogen_target_user == 'deploy'
     fail_msg: >-
-      Publish the reviewed Spin Caddy image first and supply its sha-commit tag.
+      Publish the reviewed Fadogen Caddy image first and supply its sha-commit tag.
       This first deployment path supports exposed servers only.
 
 - name: Connect rootless boot to the system network target
@@ -43,15 +43,15 @@
     - .config
     - .config/systemd
     - .config/systemd/user
-    - .config/spin
-    - .config/spin/caddy
-    - .config/spin/caddy/sites
+    - .config/fadogen
+    - .config/fadogen/caddy
+    - .config/fadogen/caddy/sites
 
 # An explicit upgrade protocol is needed before a live single proxy can be
 # recreated. Re-running preparation with its current configuration is safe.
 - name: Find configured sites before changing the proxy
   ansible.builtin.find:
-    paths: /home/{{ fadogen_target_user }}/.config/spin/caddy/sites
+    paths: /home/{{ fadogen_target_user }}/.config/fadogen/caddy/sites
     patterns: "*.json"
   register: proxy_sites
 
@@ -80,10 +80,10 @@
     path: /home/{{ fadogen_target_user }}/{{ item.destination }}
     checksum_algorithm: sha256
   loop:
-    - source: spin-caddy-render
-      destination: .local/bin/spin-caddy-render
+    - source: fadogen-caddy-render
+      destination: .local/bin/fadogen-caddy-render
     - source: base.json
-      destination: .config/spin/caddy/base.json
+      destination: .config/fadogen/caddy/base.json
     - source: caddy.socket
       destination: .config/systemd/user/caddy.socket
   register: proxy_artifacts
@@ -101,7 +101,7 @@
 - name: Allow rootless listeners to bind HTTP and HTTPS
   ansible.builtin.copy:
     content: "net.ipv4.ip_unprivileged_port_start=80\n"
-    dest: /etc/sysctl.d/80-spin-unprivileged-ports.conf
+    dest: /etc/sysctl.d/80-fadogen-unprivileged-ports.conf
     owner: root
     group: root
     mode: "0644"
@@ -118,8 +118,8 @@
 
 - name: Install the common boot and reload renderer
   ansible.builtin.copy:
-    src: spin-caddy-render
-    dest: /home/{{ fadogen_target_user }}/.local/bin/spin-caddy-render
+    src: fadogen-caddy-render
+    dest: /home/{{ fadogen_target_user }}/.local/bin/fadogen-caddy-render
     owner: "{{ fadogen_target_user }}"
     group: "{{ fadogen_target_user }}"
     mode: "0700"
@@ -127,7 +127,7 @@
 - name: Install the proxy base configuration
   ansible.builtin.copy:
     src: base.json
-    dest: /home/{{ fadogen_target_user }}/.config/spin/caddy/base.json
+    dest: /home/{{ fadogen_target_user }}/.config/fadogen/caddy/base.json
     owner: "{{ fadogen_target_user }}"
     group: "{{ fadogen_target_user }}"
     mode: "0600"
@@ -191,13 +191,13 @@
           - --max-time
           - "5"
           - --unix-socket
-          - /home/{{ fadogen_target_user }}/.config/spin/caddy/admin.sock
+          - /home/{{ fadogen_target_user }}/.config/fadogen/caddy/admin.sock
           - http://localhost/config/
       changed_when: false
 
 - name: Create the root-owned proxy state directory
   ansible.builtin.file:
-    path: /etc/spin
+    path: /etc/fadogen
     state: directory
     owner: root
     group: root
@@ -207,8 +207,8 @@
 # re-provision would silently close ports belonging to already-deployed sites.
 - name: Persist that this server serves public HTTP and HTTPS
   ansible.builtin.copy:
-    content: "Spin production proxy enabled\n"
-    dest: /etc/spin/public-proxy
+    content: "Fadogen production proxy enabled\n"
+    dest: /etc/fadogen/public-proxy
     owner: root
     group: root
     mode: "0644"

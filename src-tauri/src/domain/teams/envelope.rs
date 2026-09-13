@@ -44,7 +44,7 @@ pub struct TeamBlobInner {
     pub admin_envelope: String,
 }
 
-/// The outer file format (team.spin).
+/// The outer file format (team.fadogen).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamBlobFile {
@@ -164,7 +164,7 @@ fn signed_message(
 // =============================================================================
 
 /// Serializes `inner`, AGE-encrypts it for `recipients`, pads to the fixed
-/// 4096-byte step, and wraps it in the outer `team.spin` file format. The single
+/// 4096-byte step, and wraps it in the outer `team.fadogen` file format. The single
 /// source of truth for the padding/encoding invariants that [`decrypt_team_blob`]
 /// mirrors on the way back, shared by the team-blob and tombstone producers.
 fn seal_inner(inner: &TeamBlobInner, recipients: &[&str]) -> Result<String> {
@@ -284,7 +284,7 @@ pub fn create_tombstone_blob(
 /// authority verification) and [`peek_genesis`] (first-contact anchor bootstrap).
 fn decrypt_inner(content: &str, secret_key: &str) -> Result<TeamBlobInner> {
     let blob_file: TeamBlobFile = serde_json::from_str(content)
-        .map_err(|e| TeamError::Crypto(format!("Failed to parse team.spin: {e}")))?;
+        .map_err(|e| TeamError::Crypto(format!("Failed to parse team.fadogen: {e}")))?;
 
     let padded = BASE64
         .decode(&blob_file.data)

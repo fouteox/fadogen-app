@@ -84,11 +84,11 @@ fn ci_config(fixture: &Fixture, fingerprint: &str) -> SshConfig {
 #[ignore = "requires the opt-in disposable OrbStack SSH/ACME fixture"]
 async fn deployment_over_real_ssh_and_acme() {
     assert_eq!(
-        std::env::var("SPIN_DISPOSABLE_DEPLOYMENT_TESTS").as_deref(),
+        std::env::var("FADOGEN_DISPOSABLE_DEPLOYMENT_TESTS").as_deref(),
         Ok("1")
     );
     let fixture: Fixture = serde_json::from_slice(
-        &std::fs::read(std::env::var("SPIN_DEPLOYMENT_FIXTURE").unwrap()).unwrap(),
+        &std::fs::read(std::env::var("FADOGEN_DEPLOYMENT_FIXTURE").unwrap()).unwrap(),
     )
     .unwrap();
     let (db, secret, team, server_id) = shared_tests::setup().await;
@@ -125,7 +125,7 @@ async fn deployment_over_real_ssh_and_acme() {
     )
     .await
     .unwrap();
-    checked(&ssh, "test -f /etc/spin-qualification-vm").await;
+    checked(&ssh, "test -f /etc/fadogen-qualification-vm").await;
     eprintln!("Preparing actual production proxy through the admin runner");
     service::prepare_proxy(
         &db,
@@ -136,7 +136,7 @@ async fn deployment_over_real_ssh_and_acme() {
     .await
     .unwrap();
     let id_command =
-        "XDG_RUNTIME_DIR=/run/user/$(id -u) podman inspect spin-caddy --format '{{.Id}}'";
+        "XDG_RUNTIME_DIR=/run/user/$(id -u) podman inspect fadogen-caddy --format '{{.Id}}'";
     let proxy_id = checked(&ssh, id_command).await;
     service::prepare_proxy(
         &db,
@@ -156,7 +156,7 @@ async fn deployment_over_real_ssh_and_acme() {
     // The deployed image, sockets, renderer, Units and application executor are unchanged.
     checked(&ssh, r#"python3 - <<'PY'
 import json, pathlib, shutil
-root = pathlib.Path.home() / '.config/spin/caddy'
+root = pathlib.Path.home() / '.config/fadogen/caddy'
 shutil.copyfile(pathlib.Path.home() / 'qualification/pebble-test/certs/pebble.minica.pem', root / 'pebble-server-ca.pem')
 p = root / 'base.json'
 config = json.loads(p.read_text())

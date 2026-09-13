@@ -1,4 +1,4 @@
-# Spin
+# Fadogen
 
 Application desktop qui fait tourner des projets web en local, dans deux modes interchangeables, et qui provisionne et pilote des serveurs distants.
 
@@ -11,7 +11,7 @@ Mode local où tous les services (proxy, PHP, bases, caches, Mailpit) tournent d
 _Avoid_ : mode classique, mode binaire
 
 **Mode conteneur** :
-Mode local, choisi délibérément par le développeur, où tous les services gérés par Spin tournent dans des conteneurs Podman, à la seule exception du Proxy local ; l'outillage de développement (runtimes JS, dev servers, éditeur) reste natif dans les deux modes.
+Mode local, choisi délibérément par le développeur, où tous les services gérés par Fadogen tournent dans des conteneurs Podman, à la seule exception du Proxy local ; l'outillage de développement (runtimes JS, dev servers, éditeur) reste natif dans les deux modes.
 _Avoid_ : mode Docker, mode Podman, mode compose, mode hybride
 
 **Proxy local** :
@@ -23,13 +23,13 @@ Podman, seul moteur de conteneurs pris en charge, en local comme sur les serveur
 _Avoid_ : Docker, runtime, daemon
 
 **Machine** :
-La machine virtuelle Podman par défaut de l'utilisateur sur macOS, que Spin crée si elle manque et réconcilie sinon, sans jamais en créer une seconde.
-_Avoid_ : VM Docker, machine dédiée, machine Spin
+La machine virtuelle Podman par défaut de l'utilisateur sur macOS, que Fadogen crée si elle manque et réconcilie sinon, sans jamais en créer une seconde.
+_Avoid_ : VM Docker, machine dédiée, machine Fadogen
 
 ### Conteneurs
 
 **Unit** :
-Fichier Quadlet généré par Spin qui décrit un conteneur, un pod, un réseau ou un volume et que systemd exécute, en local dans la Machine comme sur un serveur.
+Fichier Quadlet généré par Fadogen qui décrit un conteneur, un pod, un réseau ou un volume et que systemd exécute, en local dans la Machine comme sur un serveur.
 _Avoid_ : service compose, stack, spec de conteneur
 
 **Projet allumé** :
@@ -63,11 +63,11 @@ Site déployé servi à travers le tunnel Cloudflare du serveur, TLS terminé au
 _Avoid_ : site proxifié, site Cloudflare
 
 **Secret de site** :
-Valeur sensible d'un site déployé, portée sur le serveur par un secret Podman nommé et monté en fichier sous `/run/secrets` ; Spin est seul à le créer sur le serveur et en garde une copie, la valeur venant de lui ou de l'utilisateur selon qu'elle sert un service qu'il fait tourner ou un tiers ; la CI n'en voit jamais aucun.
+Valeur sensible d'un site déployé, portée sur le serveur par un secret Podman nommé et monté en fichier sous `/run/secrets` ; Fadogen est seul à le créer sur le serveur et en garde une copie, la valeur venant de lui ou de l'utilisateur selon qu'elle sert un service qu'il fait tourner ou un tiers ; la CI n'en voit jamais aucun.
 _Avoid_ : variable d'environnement, `.env` de prod, secret applicatif
 
 **Environnement de déploiement** :
-Cible nommée d'un site déployé, production ou preview, portant son propre jeu complet de secrets de site ; c'est un concept Spin, jamais un environment GitHub.
+Cible nommée d'un site déployé, production ou preview, portant son propre jeu complet de secrets de site ; c'est un concept Fadogen, jamais un environment GitHub.
 _Avoid_ : environnement GitHub, stage, target
 
 **Clé de déploiement** :

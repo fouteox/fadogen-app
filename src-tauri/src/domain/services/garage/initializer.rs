@@ -146,7 +146,7 @@ async fn import_api_key(binary_path: &Path, config_path: &Path) -> Result<()> {
             "import",
             "--yes",
             "-n",
-            "spin-garage-key",
+            "fadogen-garage-key",
             GARAGE_ACCESS_KEY_ID,
             GARAGE_SECRET_ACCESS_KEY,
         ],
@@ -174,7 +174,7 @@ async fn allow_bucket_creation(binary_path: &Path, config_path: &Path) -> Result
     let output = run_garage_command(
         binary_path,
         config_path,
-        &["key", "allow", "--create-bucket", "spin-garage-key"],
+        &["key", "allow", "--create-bucket", "fadogen-garage-key"],
     )
     .await?;
 

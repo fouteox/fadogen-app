@@ -122,10 +122,10 @@ impl ProjectPod {
 /// a project's first deposit the state derives from the Project model:
 /// a project living under a watched directory is born switched off, exactly
 /// the watcher rule of ADR 0017 that bounds the cost of a watched directory.
-/// The model does not record whether a project was created through Spin or
+/// The model does not record whether a project was created through Fadogen or
 /// detected by the watcher — both carry a `watched_directory_id` — so a
-/// Spin-created project caught in a mass switch deposit is born off too,
-/// which keeps the ADR's cost bound; a project created through Spin in
+/// Fadogen-created project caught in a mass switch deposit is born off too,
+/// which keeps the ADR's cost bound; a project created through Fadogen in
 /// Container mode deposits its own Units at creation, born on, and the
 /// reference copy preserves that state here ever after.
 /// Which projects a resolution covers.
@@ -192,7 +192,7 @@ pub async fn resolve_project_pods(
         {
             continue;
         }
-        // First deposit: a project created through Spin while Container
+        // First deposit: a project created through Fadogen while Container
         // mode was active is born switched on — the intent lives in the row
         // and survives any failed birth gesture (review of PR #63); a
         // watcher-discovered project is born switched off. A copy DIVERGING
@@ -450,7 +450,7 @@ pub(crate) fn volume_key(id: &str) -> Option<String> {
 /// files landed and systemd re-read them, not that the running containers
 /// reloaded them.
 fn applied_marker_path(reference_dir: &Path, slug: &str) -> PathBuf {
-    reference_dir.join(format!("spin-{slug}.applied"))
+    reference_dir.join(format!("fadogen-{slug}.applied"))
 }
 
 /// The configuration text the applied marker records: every rendered Unit
@@ -867,11 +867,11 @@ pub fn project_is_switched_on(reference_dir: &Path, slug: &str, volume_key: &str
 }
 
 /// The identity a deposited pod rendering records, from its leading
-/// `# SpinProject=` line (emitted by the pod renderer).
+/// `# FadogenProject=` line (emitted by the pod renderer).
 fn recorded_identity(content: &str) -> Option<&str> {
     content
         .lines()
-        .find_map(|line| line.strip_prefix("# SpinProject="))
+        .find_map(|line| line.strip_prefix("# FadogenProject="))
 }
 
 /// Host-side token recording that a launch could not read the pre-deposit
@@ -957,7 +957,7 @@ fn identityless_family(reference_dir: &Path, slug: &str) -> Result<bool> {
 /// and mark it applied. The token routes it through the replayed-OFF stop
 /// instead, and is consumed by that successful stop (review of PR #63).
 fn stop_pending_file_name(slug: &str) -> String {
-    format!("spin-{slug}.stop-pending")
+    format!("fadogen-{slug}.stop-pending")
 }
 
 pub fn mark_stop_pending(reference_dir: &Path, slug: &str) -> std::io::Result<()> {
@@ -1101,7 +1101,7 @@ fn desired_state(reference_dir: &Path, slug: &str, volume_key: &str) -> Result<O
 }
 
 /// Whether a Unit file stem read from the reference dir may travel to the
-/// remote shell: Spin only ever writes lowercase alphanumeric plus hyphens,
+/// remote shell: Fadogen only ever writes lowercase alphanumeric plus hyphens,
 /// and service names derived from a stem end up unquoted on `systemctl`
 /// command lines — a foreign file must be ignored, never forwarded.
 fn is_shell_safe_stem(stem: &str) -> bool {
@@ -1131,11 +1131,11 @@ pub struct OrphanUnits {
 /// shapes the catalog emits ([`catalog::file_belongs_to_project`]): a plain
 /// prefix match would swallow the files of a living `app-db` under a
 /// deleted `app` (review of PR #59), and a longest-slug rule would swallow
-/// the living `app` project's `spin-app-php.container` under a deleted
+/// the living `app` project's `fadogen-app-php.container` under a deleted
 /// `app-php` (review of PR #63).
 ///
 /// `living` maps each living slug to its volume key, and the deposited
-/// `.pod`'s `# SpinProject=` line arbitrates a reused slug: a living slug
+/// `.pod`'s `# FadogenProject=` line arbitrates a reused slug: a living slug
 /// whose deposited pod records ANOTHER identity holds a deleted project's
 /// ghost family — pod, containers, marker, and the volumes whose file name
 /// carries a foreign key — which is removed so the living project can
@@ -1231,10 +1231,10 @@ pub fn orphan_project_units(
     }
 
     // The volume key a member volume file name carries for `slug`
-    // (`spin-<slug>-<key>-<engine>-data.volume`).
+    // (`fadogen-<slug>-<key>-<engine>-data.volume`).
     let volume_file_key = |slug: &str, file_name: &str| -> Option<String> {
         file_name
-            .strip_prefix("spin-")?
+            .strip_prefix("fadogen-")?
             .strip_prefix(slug)?
             .strip_prefix('-')?
             .strip_suffix("-data.volume")?
@@ -1412,7 +1412,7 @@ pub async fn ghost_held_living_slugs(
 /// residue discoverable (review of PR #63). The `.tombstone` extension
 /// keeps it out of every Unit-file scan.
 fn tombstone_file_name(slug: &str) -> String {
-    format!("spin-{slug}.tombstone")
+    format!("fadogen-{slug}.tombstone")
 }
 
 /// Serializes every tombstone read-modify-write: a deletion appending a
@@ -1481,7 +1481,7 @@ fn deletion_tombstones(reference_dir: &Path) -> Result<Vec<(String, String)>> {
             continue;
         };
         let Some(slug) = name
-            .strip_prefix("spin-")
+            .strip_prefix("fadogen-")
             .and_then(|rest| rest.strip_suffix(".tombstone"))
         else {
             continue;
@@ -1661,7 +1661,7 @@ pub(crate) async fn blind_remove_identity(
 ) -> Result<()> {
     let stop_pod = names.iter().any(|name| name.ends_with(".pod"));
     if stop_pod {
-        let pod_service = format!("spin-{slug}-pod.service");
+        let pod_service = format!("fadogen-{slug}-pod.service");
         match podman.systemctl_user(&["stop", &pod_service]).await {
             Ok(output) if output.success() || output.code == Some(5) => {}
             Ok(output) => {
@@ -1774,9 +1774,8 @@ pub async fn database_pod_units(pool: &SqlitePool) -> Result<Vec<Unit>> {
     let mut units = Vec::new();
     for project in &projects {
         match slug_from_local_url(project) {
-            Ok(slug) => {
-                units.push(crate::domain::units::model::PodUnit::new(format!("spin-{slug}")).into())
-            }
+            Ok(slug) => units
+                .push(crate::domain::units::model::PodUnit::new(format!("fadogen-{slug}")).into()),
             Err(e) => log::warn!("[Mode] Project {} has no usable slug: {e}", project.name),
         }
     }
@@ -1791,7 +1790,9 @@ pub async fn database_pod_units(pool: &SqlitePool) -> Result<Vec<Unit>> {
 pub fn tombstoned_pod_units(reference_dir: &Path) -> Result<Vec<Unit>> {
     Ok(deletion_tombstones(reference_dir)?
         .into_iter()
-        .map(|(slug, _)| crate::domain::units::model::PodUnit::new(format!("spin-{slug}")).into())
+        .map(|(slug, _)| {
+            crate::domain::units::model::PodUnit::new(format!("fadogen-{slug}")).into()
+        })
         .collect())
 }
 
@@ -1844,7 +1845,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let url = format!(
             "sqlite:{}?mode=rwc",
-            dir.path().join("spin.sqlite").display()
+            dir.path().join("fadogen.sqlite").display()
         );
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
@@ -1866,7 +1867,7 @@ mod tests {
     /// A real directory for a test project: the resolution skips projects
     /// whose tree is missing, so fictional paths would vanish from specs.
     fn existing_project_path(name: &str) -> String {
-        let dir = std::env::temp_dir().join("spin-mode-tests").join(name);
+        let dir = std::env::temp_dir().join("fadogen-mode-tests").join(name);
         std::fs::create_dir_all(&dir).unwrap();
         dir.to_string_lossy().into_owned()
     }
@@ -1936,8 +1937,8 @@ mod tests {
         assert_eq!(persisted, Some(pod.container_port));
         // The Units are the project's pod and its member.
         let names: Vec<String> = pod.units().iter().map(Quadlet::file_name).collect();
-        assert_eq!(names, ["spin-myapp.pod", "spin-myapp-php.container"]);
-        assert_eq!(pod.pod_service(), "spin-myapp-pod.service");
+        assert_eq!(names, ["fadogen-myapp.pod", "fadogen-myapp-php.container"]);
+        assert_eq!(pod.pod_service(), "fadogen-myapp-pod.service");
     }
 
     #[tokio::test]
@@ -2059,17 +2060,17 @@ mod tests {
         let kept_on = create_project(&pool, "kept-on", "8.4", None).await;
         let kept_off = create_project(&pool, "kept-off", "8.4", None).await;
         std::fs::write(
-            reference_dir.join("spin-kept-on.pod"),
+            reference_dir.join("fadogen-kept-on.pod"),
             format!(
-                "# SpinProject={}\n[Pod]\nPodName=spin-kept-on\n\n[Install]\nWantedBy=default.target\n",
+                "# FadogenProject={}\n[Pod]\nPodName=fadogen-kept-on\n\n[Install]\nWantedBy=default.target\n",
                 volume_key(&kept_on.id).unwrap()
             ),
         )
         .unwrap();
         std::fs::write(
-            reference_dir.join("spin-kept-off.pod"),
+            reference_dir.join("fadogen-kept-off.pod"),
             format!(
-                "# SpinProject={}\n[Pod]\nPodName=spin-kept-off\n",
+                "# FadogenProject={}\n[Pod]\nPodName=fadogen-kept-off\n",
                 volume_key(&kept_off.id).unwrap()
             ),
         )
@@ -2094,7 +2095,7 @@ mod tests {
         // A project deleted in Native mode leaves its reference files until
         // the next Container reconciliation; a new project reusing the
         // freed hostname must not inherit the ghost's [Install] — the
-        // deposited file pins the project identity (# SpinProject=<key>),
+        // deposited file pins the project identity (# FadogenProject=<key>),
         // and a copy carrying another identity (or none) reads as
         // never-deposited: the birth rule applies (review of PR #63).
         let (_dir, pool, reference_dir) = setup().await;
@@ -2105,8 +2106,8 @@ mod tests {
         create_project(&pool, "reborn", "8.4", Some(watched)).await;
         // The ghost was switched ON under another identity.
         std::fs::write(
-            reference_dir.join("spin-reborn.pod"),
-            "# SpinProject=deadbeef\n[Pod]\nPodName=spin-reborn\n\n[Install]\nWantedBy=default.target\n",
+            reference_dir.join("fadogen-reborn.pod"),
+            "# FadogenProject=deadbeef\n[Pod]\nPodName=fadogen-reborn\n\n[Install]\nWantedBy=default.target\n",
         )
         .unwrap();
 
@@ -2146,23 +2147,23 @@ mod tests {
         let reborn = create_project(&pool, "reborn", "8.4", None).await;
         let living_key = volume_key(&reborn.id).expect("usable id");
         std::fs::write(
-            reference_dir.join("spin-reborn.pod"),
-            "# SpinProject=deadbeef\n[Pod]\nPodName=spin-reborn\n\n[Install]\nWantedBy=default.target\n",
+            reference_dir.join("fadogen-reborn.pod"),
+            "# FadogenProject=deadbeef\n[Pod]\nPodName=fadogen-reborn\n\n[Install]\nWantedBy=default.target\n",
         )
         .unwrap();
         std::fs::write(
-            reference_dir.join("spin-reborn-php.container"),
+            reference_dir.join("fadogen-reborn-php.container"),
             "[Container]\n",
         )
         .unwrap();
         std::fs::write(
-            reference_dir.join("spin-reborn-deadbeef-mariadb-data.volume"),
+            reference_dir.join("fadogen-reborn-deadbeef-mariadb-data.volume"),
             "[Volume]\n",
         )
         .unwrap();
-        std::fs::write(reference_dir.join("spin-reborn.applied"), "#").unwrap();
+        std::fs::write(reference_dir.join("fadogen-reborn.applied"), "#").unwrap();
         // A volume already keyed by the living identity survives.
-        let living_volume = format!("spin-reborn-{living_key}-mariadb-data.volume");
+        let living_volume = format!("fadogen-reborn-{living_key}-mariadb-data.volume");
         std::fs::write(reference_dir.join(&living_volume), "[Volume]\n").unwrap();
         let podman = crate::infra::podman::fake::ScriptedPodman::new()
             .ssh_output(crate::infra::podman::CommandOutput {
@@ -2184,10 +2185,10 @@ mod tests {
 
         assert!(removed);
         for name in [
-            "spin-reborn.pod",
-            "spin-reborn-php.container",
-            "spin-reborn-deadbeef-mariadb-data.volume",
-            "spin-reborn.applied",
+            "fadogen-reborn.pod",
+            "fadogen-reborn-php.container",
+            "fadogen-reborn-deadbeef-mariadb-data.volume",
+            "fadogen-reborn.applied",
         ] {
             assert!(!reference_dir.join(name).exists(), "{name} must be gone");
         }
@@ -2222,7 +2223,7 @@ mod tests {
             .unwrap();
 
         assert!(removed);
-        assert!(!reference_dir.join("spin-goneblind.tombstone").exists());
+        assert!(!reference_dir.join("fadogen-goneblind.tombstone").exists());
         let calls = podman.calls();
         assert_eq!(calls.len(), 3);
         assert_eq!(
@@ -2231,22 +2232,26 @@ mod tests {
                 "systemctl",
                 "--user",
                 "stop",
-                "spin-goneblind-pod.service",
+                "fadogen-goneblind-pod.service",
             ])
         );
         match &calls[1] {
             crate::infra::podman::fake::PodmanCall::Ssh { command, .. } => {
                 assert_eq!(command[0], "rm");
-                assert!(command.iter().any(|arg| arg.contains("spin-goneblind.pod")));
                 assert!(
                     command
                         .iter()
-                        .any(|arg| arg.contains("spin-goneblind-php.container"))
+                        .any(|arg| arg.contains("fadogen-goneblind.pod"))
                 );
                 assert!(
                     command
                         .iter()
-                        .any(|arg| arg.contains("spin-goneblind-deadbeef-mariadb-data.volume"))
+                        .any(|arg| arg.contains("fadogen-goneblind-php.container"))
+                );
+                assert!(
+                    command
+                        .iter()
+                        .any(|arg| arg.contains("fadogen-goneblind-deadbeef-mariadb-data.volume"))
                 );
             }
             other => panic!("expected an ssh rm, got {other:?}"),
@@ -2269,7 +2274,7 @@ mod tests {
         let (_dir, pool, reference_dir) = setup().await;
         create_project(&pool, "reclaimed", "8.4", None).await;
         std::fs::write(
-            reference_dir.join("spin-reclaimed-php.container"),
+            reference_dir.join("fadogen-reclaimed-php.container"),
             "[Container]\n",
         )
         .unwrap();
@@ -2292,7 +2297,11 @@ mod tests {
             .unwrap();
 
         assert!(removed);
-        assert!(!reference_dir.join("spin-reclaimed-php.container").exists());
+        assert!(
+            !reference_dir
+                .join("fadogen-reclaimed-php.container")
+                .exists()
+        );
     }
 
     #[tokio::test]
@@ -2304,12 +2313,12 @@ mod tests {
         // the orphan slug (review of PR #63).
         let (_dir, pool, reference_dir) = setup().await;
         std::fs::write(
-            reference_dir.join("spin-gonemember-php.container"),
+            reference_dir.join("fadogen-gonemember-php.container"),
             "[Container]\n",
         )
         .unwrap();
         std::fs::write(
-            reference_dir.join("spin-gonemember-deadbeef-mariadb-data.volume"),
+            reference_dir.join("fadogen-gonemember-deadbeef-mariadb-data.volume"),
             "[Volume]\n",
         )
         .unwrap();
@@ -2332,10 +2341,14 @@ mod tests {
             .unwrap();
 
         assert!(removed);
-        assert!(!reference_dir.join("spin-gonemember-php.container").exists());
         assert!(
             !reference_dir
-                .join("spin-gonemember-deadbeef-mariadb-data.volume")
+                .join("fadogen-gonemember-php.container")
+                .exists()
+        );
+        assert!(
+            !reference_dir
+                .join("fadogen-gonemember-deadbeef-mariadb-data.volume")
                 .exists()
         );
     }
@@ -2346,7 +2359,7 @@ mod tests {
         // directory is born switched off (the watcher rule of ADR 0017 that
         // bounds the cost of a watched directory); a project registered
         // outside any watched directory was a deliberate gesture, born on —
-        // and so is a Spin-created project, whose `container_born_on` row
+        // and so is a Fadogen-created project, whose `container_born_on` row
         // flag carries the intent even when its birth gesture never
         // deposited a copy (review of PR #63).
         let (_dir, pool, reference_dir) = setup().await;
@@ -2357,16 +2370,16 @@ mod tests {
         create_project(&pool, "detected", "8.4", Some(watched.clone())).await;
         create_project(&pool, "standalone", "8.4", None).await;
         let repo = SqliteProjectRepository::new(pool.clone());
-        let spinborn = repo
+        let fadogenborn = repo
             .create(
                 CreateProjectRequest {
-                    name: "spinborn".to_string(),
-                    path: existing_project_path("spinborn"),
+                    name: "fadogenborn".to_string(),
+                    path: existing_project_path("fadogenborn"),
                     watched_directory_id: Some(watched),
                     container_born_on: false,
                     octane: false,
                 },
-                "https://spinborn.dev.localhost",
+                "https://fadogenborn.dev.localhost",
                 "8.4",
             )
             .await
@@ -2374,7 +2387,7 @@ mod tests {
         // The birth gesture is the flag's only writer and bumps the
         // revision: a flag without a revision no longer exists (review of
         // PR #63).
-        repo.set_container_born_on(&spinborn.id, true)
+        repo.set_container_born_on(&fadogenborn.id, true)
             .await
             .expect("record the birth gesture");
 
@@ -2390,7 +2403,7 @@ mod tests {
         let by_slug = |slug: &str| pods.iter().find(|p| p.slug == slug).unwrap();
         assert!(!by_slug("detected").enabled);
         assert!(by_slug("standalone").enabled);
-        assert!(by_slug("spinborn").enabled);
+        assert!(by_slug("fadogenborn").enabled);
     }
 
     #[tokio::test]
@@ -2405,8 +2418,8 @@ mod tests {
             .unwrap();
         let created = create_project(&pool, "solo", "8.4", None).await;
         std::fs::write(
-            reference_dir.join("spin-solo.pod"),
-            "[Pod]\nPodName=spin-solo\n\n[Install]\nWantedBy=default.target\n",
+            reference_dir.join("fadogen-solo.pod"),
+            "[Pod]\nPodName=fadogen-solo\n\n[Install]\nWantedBy=default.target\n",
         )
         .unwrap();
 
@@ -2509,7 +2522,7 @@ mod tests {
         create_project(&pool, "myapp", "8.4", None).await;
         // A directory under the pod file's name: readable as a path, not as
         // a file — any error but NotFound must surface.
-        std::fs::create_dir(reference_dir.join("spin-myapp.pod")).unwrap();
+        std::fs::create_dir(reference_dir.join("fadogen-myapp.pod")).unwrap();
 
         let err = resolve_project_pods(
             &pool,
@@ -2519,7 +2532,7 @@ mod tests {
         )
         .await
         .expect_err("unreadable reference copy surfaces");
-        assert!(matches!(err, ServiceError::InitFailed(d) if d.contains("spin-myapp.pod")));
+        assert!(matches!(err, ServiceError::InitFailed(d) if d.contains("fadogen-myapp.pod")));
     }
 
     #[tokio::test]
@@ -2559,9 +2572,9 @@ mod tests {
         let deposited = create_project(&pool, "deposited", "8.4", None).await;
         let fresh = create_project(&pool, "fresh", "8.4", None).await;
         std::fs::write(
-            reference_dir.join("spin-deposited.pod"),
+            reference_dir.join("fadogen-deposited.pod"),
             format!(
-                "# SpinProject={}\n[Pod]\nPodName=spin-deposited\n\n[Install]\nWantedBy=default.target\n",
+                "# FadogenProject={}\n[Pod]\nPodName=fadogen-deposited\n\n[Install]\nWantedBy=default.target\n",
                 volume_key(&deposited.id).unwrap()
             ),
         )
@@ -2628,44 +2641,44 @@ mod tests {
         // stops its members through the generator's BindsTo), and a broken
         // project row can never leave a pod running.
         let (_dir, _pool, reference_dir) = setup().await;
-        std::fs::write(reference_dir.join("spin-deposited.pod"), "[Pod]\n").unwrap();
-        std::fs::write(reference_dir.join("spin-legacy.pod"), "[Pod]\n").unwrap();
+        std::fs::write(reference_dir.join("fadogen-deposited.pod"), "[Pod]\n").unwrap();
+        std::fs::write(reference_dir.join("fadogen-legacy.pod"), "[Pod]\n").unwrap();
         // Non-pod files are not stop targets.
-        std::fs::write(reference_dir.join("spin-deposited-php.container"), "").unwrap();
+        std::fs::write(reference_dir.join("fadogen-deposited-php.container"), "").unwrap();
         std::fs::write(reference_dir.join("mailpit.container"), "").unwrap();
 
         let units = deposited_pod_units(&reference_dir).unwrap();
 
         let mut names: Vec<String> = units.iter().map(Quadlet::file_name).collect();
         names.sort();
-        assert_eq!(names, ["spin-deposited.pod", "spin-legacy.pod"]);
+        assert_eq!(names, ["fadogen-deposited.pod", "fadogen-legacy.pod"]);
     }
 
     #[test]
     fn deposited_pods_of_a_missing_reference_dir_are_none() {
-        let units = deposited_pod_units(Path::new("/nonexistent/spin-tests")).unwrap();
+        let units = deposited_pod_units(Path::new("/nonexistent/fadogen-tests")).unwrap();
         assert!(units.is_empty());
     }
 
     #[test]
     fn a_reference_file_with_an_unsafe_name_never_reaches_the_remote_shell() {
-        // Spin only ever writes shell-safe names, but the reference dir is a
+        // Fadogen only ever writes shell-safe names, but the reference dir is a
         // plain directory: a foreign file must not put its name on a remote
         // command line (`systemctl stop <name>` travels unquoted). It is
         // ignored everywhere — the stop inventory and the orphan removal.
         let dir = tempfile::tempdir().unwrap();
         let reference_dir = dir.path();
-        std::fs::write(reference_dir.join("spin-evil name.pod"), "[Pod]\n").unwrap();
-        std::fs::write(reference_dir.join("spin-safe.pod"), "[Pod]\n").unwrap();
+        std::fs::write(reference_dir.join("fadogen-evil name.pod"), "[Pod]\n").unwrap();
+        std::fs::write(reference_dir.join("fadogen-safe.pod"), "[Pod]\n").unwrap();
 
         let units = deposited_pod_units(reference_dir).unwrap();
         let names: Vec<String> = units.iter().map(Quadlet::file_name).collect();
-        assert_eq!(names, ["spin-safe.pod"]);
+        assert_eq!(names, ["fadogen-safe.pod"]);
 
         let orphans =
             orphan_project_units(reference_dir, &std::collections::HashMap::new()).unwrap();
         let names: Vec<String> = orphans.units.iter().map(Quadlet::file_name).collect();
-        assert_eq!(names, ["spin-safe.pod"]);
+        assert_eq!(names, ["fadogen-safe.pod"]);
     }
 
     #[test]
@@ -2673,25 +2686,25 @@ mod tests {
         // A deleted project's volume_key is no longer in the database: the
         // orphan slugs derive from the reference `.pod` stems, and every
         // file is attributed by the shapes the catalog actually emits —
-        // a plain `spin-app-` prefix match would swallow the files of the
+        // a plain `fadogen-app-` prefix match would swallow the files of the
         // living `app-db` project (review of PR #59).
         let dir = tempfile::tempdir().unwrap();
         let reference_dir = dir.path();
         for name in [
-            "spin-app.pod",
-            "spin-app-php.container",
-            "spin-app-aaaa1111-mariadb-data.volume",
-            "spin-app.applied",
-            "spin-app-db-php.container",
-            "spin-app-db.applied",
+            "fadogen-app.pod",
+            "fadogen-app-php.container",
+            "fadogen-app-aaaa1111-mariadb-data.volume",
+            "fadogen-app.applied",
+            "fadogen-app-db-php.container",
+            "fadogen-app-db.applied",
             "mailpit.container",
-            "spin.network",
+            "fadogen.network",
         ] {
             std::fs::write(reference_dir.join(name), "").unwrap();
         }
         std::fs::write(
-            reference_dir.join("spin-app-db.pod"),
-            "# SpinProject=bbbb2222\n[Pod]\n",
+            reference_dir.join("fadogen-app-db.pod"),
+            "# FadogenProject=bbbb2222\n[Pod]\n",
         )
         .unwrap();
         let living: std::collections::HashMap<String, String> =
@@ -2705,20 +2718,20 @@ mod tests {
         assert_eq!(
             names,
             [
-                "spin-app.pod",
-                "spin-app-aaaa1111-mariadb-data.volume",
-                "spin-app-php.container",
+                "fadogen-app.pod",
+                "fadogen-app-aaaa1111-mariadb-data.volume",
+                "fadogen-app-php.container",
             ]
         );
         assert_eq!(
             orphans.markers,
-            vec![reference_dir.join("spin-app.applied")]
+            vec![reference_dir.join("fadogen-app.applied")]
         );
     }
 
     #[test]
     fn orphan_units_never_swallow_a_living_member_behind_a_longer_orphan_slug() {
-        // `spin-app-php.container` is the living `app` project's PHP member,
+        // `fadogen-app-php.container` is the living `app` project's PHP member,
         // not a file of the deleted `app-php` project: a longest-slug prefix
         // rule would attribute it to the longer orphan and tear the living
         // project down (review of PR #63). Attribution follows the shapes
@@ -2728,17 +2741,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let reference_dir = dir.path();
         for name in [
-            "spin-app-php.container",
-            "spin-app.applied",
-            "spin-app-php.pod",
-            "spin-app-php-php.container",
-            "spin-app-php.applied",
+            "fadogen-app-php.container",
+            "fadogen-app.applied",
+            "fadogen-app-php.pod",
+            "fadogen-app-php-php.container",
+            "fadogen-app-php.applied",
         ] {
             std::fs::write(reference_dir.join(name), "").unwrap();
         }
         std::fs::write(
-            reference_dir.join("spin-app.pod"),
-            "# SpinProject=aaaa1111\n[Pod]\n",
+            reference_dir.join("fadogen-app.pod"),
+            "# FadogenProject=aaaa1111\n[Pod]\n",
         )
         .unwrap();
         let living: std::collections::HashMap<String, String> =
@@ -2747,10 +2760,13 @@ mod tests {
         let orphans = orphan_project_units(reference_dir, &living).unwrap();
 
         let names: Vec<String> = orphans.units.iter().map(Quadlet::file_name).collect();
-        assert_eq!(names, ["spin-app-php.pod", "spin-app-php-php.container"]);
+        assert_eq!(
+            names,
+            ["fadogen-app-php.pod", "fadogen-app-php-php.container"]
+        );
         assert_eq!(
             orphans.markers,
-            vec![reference_dir.join("spin-app-php.applied")]
+            vec![reference_dir.join("fadogen-app-php.applied")]
         );
     }
 
@@ -2763,10 +2779,10 @@ mod tests {
         // (ADR 0017) — and the host-side applied marker with them.
         let (_dir, pool, reference_dir) = setup().await;
         for (name, content) in [
-            ("spin-ghost.pod", "[Pod]\n"),
-            ("spin-ghost-php.container", "[Container]\n"),
-            ("spin-ghost-aaaa1111-mariadb-data.volume", "[Volume]\n"),
-            ("spin-ghost.applied", "# config"),
+            ("fadogen-ghost.pod", "[Pod]\n"),
+            ("fadogen-ghost-php.container", "[Container]\n"),
+            ("fadogen-ghost-aaaa1111-mariadb-data.volume", "[Volume]\n"),
+            ("fadogen-ghost.applied", "# config"),
         ] {
             std::fs::write(reference_dir.join(name), content).unwrap();
         }
@@ -2800,20 +2816,20 @@ mod tests {
                     "systemctl",
                     "--user",
                     "stop",
-                    "spin-ghost-php.service",
-                    "spin-ghost-aaaa1111-mariadb-data-volume.service",
-                    "spin-ghost-pod.service",
+                    "fadogen-ghost-php.service",
+                    "fadogen-ghost-aaaa1111-mariadb-data-volume.service",
+                    "fadogen-ghost-pod.service",
                 ]),
                 PodmanCall::ssh(&[
                     "rm",
                     "-f",
-                    &format!("{}/'spin-ghost.pod'", super::super::units::QUADLET_DIR),
+                    &format!("{}/'fadogen-ghost.pod'", super::super::units::QUADLET_DIR),
                     &format!(
-                        "{}/'spin-ghost-aaaa1111-mariadb-data.volume'",
+                        "{}/'fadogen-ghost-aaaa1111-mariadb-data.volume'",
                         super::super::units::QUADLET_DIR
                     ),
                     &format!(
-                        "{}/'spin-ghost-php.container'",
+                        "{}/'fadogen-ghost-php.container'",
                         super::super::units::QUADLET_DIR
                     ),
                 ]),
@@ -2821,10 +2837,10 @@ mod tests {
             ]
         );
         for name in [
-            "spin-ghost.pod",
-            "spin-ghost-php.container",
-            "spin-ghost-aaaa1111-mariadb-data.volume",
-            "spin-ghost.applied",
+            "fadogen-ghost.pod",
+            "fadogen-ghost-php.container",
+            "fadogen-ghost-aaaa1111-mariadb-data.volume",
+            "fadogen-ghost.applied",
         ] {
             assert!(!reference_dir.join(name).exists(), "{name} must be gone");
         }
@@ -2840,9 +2856,9 @@ mod tests {
         let ghost = create_project(&pool, "treeless", "8.4", None).await;
         std::fs::remove_dir_all(&ghost.path).unwrap();
         std::fs::write(
-            reference_dir.join("spin-treeless.pod"),
+            reference_dir.join("fadogen-treeless.pod"),
             format!(
-                "# SpinProject={}\n[Pod]\n\n[Install]\nWantedBy=default.target\n",
+                "# FadogenProject={}\n[Pod]\n\n[Install]\nWantedBy=default.target\n",
                 volume_key(&ghost.id).unwrap()
             ),
         )
@@ -2857,7 +2873,7 @@ mod tests {
         // caller has no startup snapshot to supersede.
         assert!(!removed);
         assert!(podman.calls().is_empty());
-        assert!(reference_dir.join("spin-treeless.pod").is_file());
+        assert!(reference_dir.join("fadogen-treeless.pod").is_file());
     }
 
     /// Writes `content` as the `.env` of the test project named `name`.
@@ -2928,12 +2944,12 @@ mod tests {
         assert_eq!(
             names,
             [
-                "spin-envful.pod".to_string(),
-                "spin-envful-php.container".to_string(),
-                format!("spin-envful-{key}-mariadb-data.volume"),
-                "spin-envful-db.container".to_string(),
-                format!("spin-envful-{key}-redis-data.volume"),
-                "spin-envful-cache.container".to_string(),
+                "fadogen-envful.pod".to_string(),
+                "fadogen-envful-php.container".to_string(),
+                format!("fadogen-envful-{key}-mariadb-data.volume"),
+                "fadogen-envful-db.container".to_string(),
+                format!("fadogen-envful-{key}-redis-data.volume"),
+                "fadogen-envful-cache.container".to_string(),
             ]
         );
     }
@@ -3196,10 +3212,10 @@ mod tests {
         // Deposited before: a stale MySQL volume and a stale cache container,
         // a still-current member, and a file of another project.
         for name in [
-            "spin-stale1-aaaa1111-mysql-data.volume",
-            "spin-stale1-cache.container",
-            "spin-stale1-aaaa1111-mariadb-data.volume",
-            "spin-other-db.container",
+            "fadogen-stale1-aaaa1111-mysql-data.volume",
+            "fadogen-stale1-cache.container",
+            "fadogen-stale1-aaaa1111-mariadb-data.volume",
+            "fadogen-other-db.container",
         ] {
             std::fs::write(reference_dir.join(name), "").unwrap();
         }
@@ -3210,8 +3226,8 @@ mod tests {
         assert_eq!(
             names,
             [
-                "spin-stale1-aaaa1111-mysql-data.volume",
-                "spin-stale1-cache.container"
+                "fadogen-stale1-aaaa1111-mysql-data.volume",
+                "fadogen-stale1-cache.container"
             ]
         );
     }

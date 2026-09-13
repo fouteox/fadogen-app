@@ -16,7 +16,7 @@ class AuthorizedKeyRotationTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.home = Path(self.temporary.name)
-        (self.home / '.config/spin').mkdir(parents=True)
+        (self.home / '.config/fadogen').mkdir(parents=True)
         (self.home / '.ssh').mkdir()
         self.keys = self.home / '.ssh/authorized_keys'
         spec = importlib.util.spec_from_file_location('rotation', SCRIPT)
@@ -24,7 +24,7 @@ class AuthorizedKeyRotationTests(unittest.TestCase):
         spec.loader.exec_module(self.rotation)
 
     def test_two_phase_rotation_preserves_other_keys_and_is_idempotent(self):
-        other = 'restrict,command="site" ssh-ed25519 AAAASITE spin-site:demo'
+        other = 'restrict,command="site" ssh-ed25519 AAAASITE fadogen-site:demo'
         self.keys.write_text('ssh-ed25519 AAAAOLD\n' + other + '\n')
         self.assertTrue(self.rotation.rotate(self.home, 'ssh-ed25519 AAAANEW'))
         self.assertIn('ssh-ed25519 AAAAOLD', self.keys.read_text())
@@ -44,7 +44,7 @@ spec.loader.exec_module(module)
 print('ready', flush=True)
 module.rotate(Path(sys.argv[2]), 'ssh-ed25519 AAAANEW', 'ssh-ed25519 AAAAOLD')
 '''
-        with (self.home / '.config/spin/deployment.lock').open('a') as lock:
+        with (self.home / '.config/fadogen/deployment.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             process = subprocess.Popen([sys.executable, '-c', program, str(SCRIPT), str(self.home)],
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)

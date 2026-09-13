@@ -1,5 +1,5 @@
 ---
-# Spin VPS provisioning playbook: security hardening, the declarative nftables
+# Fadogen VPS provisioning playbook: security hardening, the declarative nftables
 # firewall and the rootless Podman runtime for the deploy user. No proxy, no
 # Unit and no HTTP port is set up here — those arrive with site deployment.
 

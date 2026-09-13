@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn rejects_nonexistent_path() {
-        assert!(validate_open_path("/this/does/not/exist/spin-xyz").is_err());
+        assert!(validate_open_path("/this/does/not/exist/fadogen-xyz").is_err());
     }
 
     #[test]
