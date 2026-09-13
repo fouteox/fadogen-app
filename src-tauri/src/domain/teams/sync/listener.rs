@@ -157,6 +157,7 @@ async fn handle_event(ctx: &HandlerCtx<'_>, event: Event) {
                 },
             );
             push_current_blob(ctx).await;
+            announce_tombstones(ctx).await;
         }
         Event::NeighborDown(node_id) => {
             log::info!(
@@ -178,6 +179,7 @@ async fn handle_event(ctx: &HandlerCtx<'_>, event: Event) {
                 ctx.team_id
             );
             push_current_blob(ctx).await;
+            announce_tombstones(ctx).await;
         }
     }
 }
@@ -197,21 +199,27 @@ async fn handle_received(
     let announcement: SyncMessage = serde_json::from_slice(content)
         .map_err(|e| TeamError::Sync(format!("Invalid sync message: {e}")))?;
 
-    // 1. Nothing to fetch when the announced blob is already stored. This read takes no
+    // 1. A removal tombstone announced for another member is not ours to fetch.
+    let signer = TeamService::signing_keypair_from_secret(ctx.secret_key)?;
+    if !announcement.is_for(&crypto::verifying_key_to_base64(&signer.verifying_key())) {
+        return Ok(());
+    }
+
+    // 2. Nothing to fetch when the announced blob is already stored. This read takes no
     //    lock, so `reconcile_locked` checks again under it.
     let stored = ctx.team_repo.get_blob(ctx.team_id).await?;
     if stored.is_some_and(|blob| crypto::sha256_hex(blob.as_bytes()) == announcement.blob_hash) {
         return Ok(());
     }
 
-    // 2. Fetch before taking the blob lock: network I/O never runs under it.
+    // 3. Fetch before taking the blob lock: network I/O never runs under it.
     let received = ReceivedBlob {
-        blob: fetch_announced_blob(ctx, &announcement, delivered_from).await?,
+        blob: fetch_announced_blob(ctx, &announcement, delivered_from, &signer).await?,
         version: announcement.version,
         blob_hash: announcement.blob_hash,
     };
 
-    // 3. Decide + apply under the per-team blob lock so a concurrent local
+    // 4. Decide + apply under the per-team blob lock so a concurrent local
     //    `mutate_as_admin` cannot interleave between our read and our write
     //    (clobbering each other). A re-push jitters, so it is deferred until
     //    after the guard is released — we never sleep while holding the lock.
@@ -226,13 +234,14 @@ async fn handle_received(
     Ok(())
 }
 
-/// Fetches an announced blob from the device that published it, then from the
-/// neighbor that relayed the announcement, which serves the blob once it has applied
-/// it.
+/// Fetches an announced blob, signing each request as this member, from the device
+/// that published it, then from the neighbor that relayed the announcement, which
+/// serves the blob once it has applied it.
 async fn fetch_announced_blob(
     ctx: &HandlerCtx<'_>,
     announcement: &SyncMessage,
     delivered_from: EndpointId,
+    signer: &ed25519_dalek::SigningKey,
 ) -> crate::domain::teams::error::Result<String> {
     let mut sources = Vec::with_capacity(2);
     if let Ok(provider) = announcement.provider.parse::<EndpointId>() {
@@ -247,7 +256,7 @@ async fn fetch_announced_blob(
         announcement.blob_hash
     ));
     for source in sources {
-        match blob_transfer::fetch(ctx.endpoint, source, &announcement.blob_hash).await {
+        match blob_transfer::fetch(ctx.endpoint, signer, source, &announcement.blob_hash).await {
             Ok(blob) => return Ok(blob),
             Err(e) => {
                 log::debug!("[Sync] Blob fetch for team {} failed: {e}", ctx.team_id);
@@ -905,8 +914,15 @@ async fn persist_and_broadcast(
     version: u64,
 ) -> crate::domain::teams::error::Result<()> {
     persist_and_emit(ctx, &blob, version).await?;
-    if let Err(e) =
-        blob_transfer::publish(ctx.sender, ctx.published, ctx.endpoint.id(), &blob, version).await
+    if let Err(e) = blob_transfer::publish(
+        ctx.sender,
+        ctx.published,
+        ctx.endpoint.id(),
+        ctx.team_id,
+        &blob,
+        version,
+    )
+    .await
     {
         log::warn!(
             "[Sync] Failed to announce blob for team {}: {e}",
@@ -1214,7 +1230,15 @@ async fn push_current_blob(ctx: &HandlerCtx<'_>) {
         return;
     }
 
-    match blob_transfer::publish(ctx.sender, ctx.published, ctx.endpoint.id(), &blob, version).await
+    match blob_transfer::publish(
+        ctx.sender,
+        ctx.published,
+        ctx.endpoint.id(),
+        ctx.team_id,
+        &blob,
+        version,
+    )
+    .await
     {
         Ok(()) => log::info!(
             "[Sync] Re-announced blob v{} for team {} ({} bytes)",
@@ -1223,6 +1247,24 @@ async fn push_current_blob(ctx: &HandlerCtx<'_>) {
             blob.len()
         ),
         Err(e) => log::warn!("[Sync] Re-push failed for team {}: {}", ctx.team_id, e),
+    }
+}
+
+/// Announces again the removal tombstones still waiting for their member, which may be
+/// the neighbor that just connected.
+async fn announce_tombstones(ctx: &HandlerCtx<'_>) {
+    if let Err(e) = blob_transfer::announce_tombstones(
+        ctx.sender,
+        ctx.published,
+        ctx.endpoint.id(),
+        ctx.team_id,
+    )
+    .await
+    {
+        log::warn!(
+            "[Sync] Tombstone re-announce failed for team {}: {e}",
+            ctx.team_id
+        );
     }
 }
 

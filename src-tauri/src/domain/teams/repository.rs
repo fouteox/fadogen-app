@@ -239,15 +239,25 @@ impl TeamRepository {
         Ok(blob)
     }
 
-    /// Gets the stored team blob whose SHA-256 hex digest is `blob_hash`, through the
-    /// digest index, so that an unknown digest reads no blob.
-    pub async fn get_blob_by_hash(&self, blob_hash: &str) -> Result<Option<String>> {
-        let blob: Option<Option<String>> =
-            sqlx::query_scalar("SELECT encrypted_blob FROM teams WHERE blob_hash = ? LIMIT 1")
+    /// Gets the team whose stored blob has the SHA-256 hex digest `blob_hash`, with that
+    /// blob, through the digest index, so that an unknown digest reads no blob.
+    pub async fn find_blob_by_hash(&self, blob_hash: &str) -> Result<Option<(String, String)>> {
+        let row: Option<(String, Option<String>)> =
+            sqlx::query_as("SELECT id, encrypted_blob FROM teams WHERE blob_hash = ? LIMIT 1")
                 .bind(blob_hash)
                 .fetch_optional(&self.pool)
                 .await?;
-        Ok(blob.flatten())
+        Ok(row.and_then(|(team_id, blob)| blob.map(|blob| (team_id, blob))))
+    }
+
+    /// Gets the SHA-256 hex digest of a team's stored blob.
+    pub async fn get_blob_hash(&self, team_id: &str) -> Result<Option<String>> {
+        let blob_hash: Option<Option<String>> =
+            sqlx::query_scalar("SELECT blob_hash FROM teams WHERE id = ?")
+                .bind(team_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(blob_hash.flatten())
     }
 
     // =========================================================================
@@ -275,23 +285,19 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            repo.get_blob_by_hash(&sha256_hex(b"first"))
-                .await
-                .unwrap()
-                .as_deref(),
-            Some("first")
+            repo.find_blob_by_hash(&sha256_hex(b"first")).await.unwrap(),
+            Some(("team".to_string(), "first".to_string()))
         );
         repo.update_blob("team", "second").await.unwrap();
         assert_eq!(
-            repo.get_blob_by_hash(&sha256_hex(b"first")).await.unwrap(),
+            repo.find_blob_by_hash(&sha256_hex(b"first")).await.unwrap(),
             None
         );
         assert_eq!(
-            repo.get_blob_by_hash(&sha256_hex(b"second"))
+            repo.find_blob_by_hash(&sha256_hex(b"second"))
                 .await
-                .unwrap()
-                .as_deref(),
-            Some("second")
+                .unwrap(),
+            Some(("team".to_string(), "second".to_string()))
         );
         let mut tx = repo.pool().begin().await.unwrap();
         TeamRepository::create_full_tx(&mut tx, "joined", &now, "third", "genesis")
@@ -299,11 +305,8 @@ mod tests {
             .unwrap();
         tx.commit().await.unwrap();
         assert_eq!(
-            repo.get_blob_by_hash(&sha256_hex(b"third"))
-                .await
-                .unwrap()
-                .as_deref(),
-            Some("third")
+            repo.find_blob_by_hash(&sha256_hex(b"third")).await.unwrap(),
+            Some(("joined".to_string(), "third".to_string()))
         );
     }
 }

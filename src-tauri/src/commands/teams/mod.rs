@@ -99,6 +99,29 @@ pub(crate) async fn broadcast_and_notify(
     broadcast
 }
 
+/// Helper: publishes a removal tombstone to the removed member if sync is active.
+/// Failures are only logged, the tombstone being best-effort: once published, it stays
+/// servable to that member and is announced again whenever a neighbor connects.
+pub(crate) async fn maybe_publish_tombstone(
+    state: &AppState,
+    team_id: &str,
+    tombstone: Option<BlobUpdate>,
+    recipient_signing_identity: &str,
+) {
+    if let Some((blob, version)) = tombstone
+        && let Some(sync) = state.sync.read().await.as_ref()
+        && let Err(e) = sync
+            .publish_tombstone(team_id, &blob, version, recipient_signing_identity)
+            .await
+    {
+        log::warn!(
+            "[Sync] Tombstone publication failed for team {}: {}",
+            team_id,
+            e
+        );
+    }
+}
+
 /// Resolves the current team ID from settings, or errors if none is selected.
 pub(crate) async fn require_current_team_id(state: &AppState) -> Result<String> {
     crate::domain::teams::repository::TeamRepository::new(state.db.clone())

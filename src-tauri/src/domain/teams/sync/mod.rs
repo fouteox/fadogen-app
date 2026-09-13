@@ -362,13 +362,7 @@ impl SyncState {
         blob_content: &str,
         version: u64,
     ) -> Result<()> {
-        let sender = {
-            let topics = self.topics.read().await;
-            let handle = topics
-                .get(team_id)
-                .ok_or_else(|| TeamError::Sync(format!("Team {} not subscribed", team_id)))?;
-            handle.sender.clone()
-        };
+        let sender = self.team_sender(team_id).await?;
 
         // The stored blob is at `version` whether or not the announcement goes out, and
         // a later re-push announces the two together.
@@ -381,6 +375,7 @@ impl SyncState {
             &sender,
             &self.published,
             self.endpoint.id(),
+            team_id,
             blob_content,
             version,
         )
@@ -394,6 +389,39 @@ impl SyncState {
         );
 
         Ok(())
+    }
+
+    /// Publishes the tombstone of a member removal to that member alone, whose signing
+    /// identity is `recipient_signing_identity`. This device serves it until the member
+    /// confirms reading it or its retention ends, and announces it again, naming that
+    /// member, whenever a neighbor connects.
+    pub async fn publish_tombstone(
+        &self,
+        team_id: &str,
+        tombstone: &str,
+        version: u64,
+        recipient_signing_identity: &str,
+    ) -> Result<()> {
+        let sender = self.team_sender(team_id).await?;
+        blob_transfer::publish_tombstone(
+            &sender,
+            &self.published,
+            self.endpoint.id(),
+            team_id,
+            tombstone,
+            version,
+            recipient_signing_identity,
+        )
+        .await
+    }
+
+    /// The gossip sender of a subscribed team.
+    async fn team_sender(&self, team_id: &str) -> Result<iroh_gossip::api::GossipSender> {
+        let topics = self.topics.read().await;
+        let handle = topics
+            .get(team_id)
+            .ok_or_else(|| TeamError::Sync(format!("Team {} not subscribed", team_id)))?;
+        Ok(handle.sender.clone())
     }
 
     /// Announces current blobs to peers for all subscribed teams.
