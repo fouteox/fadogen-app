@@ -218,6 +218,11 @@ pub struct ServicesReady;
 #[derive(Clone, Serialize, specta::Type)]
 pub struct MetadataLoaded;
 
+/// An installed Node.js or package-manager version appeared or disappeared
+/// in vp's data directory.
+#[derive(Clone, Serialize, specta::Type)]
+pub struct VpEnvChanged;
+
 #[derive(Clone, Serialize, specta::Type)]
 pub struct SyncReady;
 

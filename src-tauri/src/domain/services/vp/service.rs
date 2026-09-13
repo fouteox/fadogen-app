@@ -6,9 +6,9 @@ use std::process::Command;
 
 use log::{debug, info, warn};
 
-use super::model::{VpListRemoteResponse, VpNodeVersion, VpRemoteVersion, VpStatus, VpUpdate};
+use super::model::{VpComponent, VpEnvList, VpEnvListRemote, VpStatus, VpUpdate};
 use crate::domain::services::error::{Result, ServiceError};
-use crate::infra::command::silent_cmd;
+use crate::infra::command::{silent_cmd, strip_ansi};
 
 /// Locates the `vp` entrypoint through vite-plus's public contract (its bin
 /// directory is on the user's `PATH`): this process's `PATH`, imported from the
@@ -89,7 +89,7 @@ fn run_vp(args: &[&str]) -> Result<String> {
         .map_err(|e| ServiceError::Shell(format!("Failed to execute vp: {}", e)))?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
         return Err(ServiceError::Shell(format!(
             "vp {} failed (exit {}): {}",
             args.join(" "),
@@ -98,7 +98,7 @@ fn run_vp(args: &[&str]) -> Result<String> {
         )));
     }
 
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    Ok(strip_ansi(&String::from_utf8_lossy(&output.stdout)))
 }
 
 /// Gets the vp installation status from local data only (`vp --version`).
@@ -106,8 +106,8 @@ fn run_vp(args: &[&str]) -> Result<String> {
 /// The network-bound update check lives in [`check_update`] so it never blocks
 /// the page render.
 pub async fn get_status() -> VpStatus {
-    match tokio::task::spawn_blocking(|| run_vp(&["--version"])).await {
-        Ok(Ok(output)) => {
+    match run_vp_blocking(vec!["--version".into()]).await {
+        Ok(output) => {
             let version = output
                 .lines()
                 .find_map(|line| {
@@ -119,13 +119,9 @@ pub async fn get_status() -> VpStatus {
                 .to_string();
             VpStatus::Ready { version }
         }
-        Ok(Err(ServiceError::NotInstalled(_))) => VpStatus::Missing,
-        Ok(Err(e)) => {
-            warn!("[vp] Failed to get version: {}", e);
-            VpStatus::Missing
-        }
+        Err(ServiceError::NotInstalled(_)) => VpStatus::Missing,
         Err(e) => {
-            warn!("[vp] Task panicked: {}", e);
+            warn!("[vp] Failed to get version: {}", e);
             VpStatus::Missing
         }
     }
@@ -137,15 +133,11 @@ pub async fn get_status() -> VpStatus {
 /// background query rather than being folded into [`get_status`].
 pub async fn check_update() -> VpUpdate {
     let (latest_version, update_available) =
-        match tokio::task::spawn_blocking(|| run_vp(&["upgrade", "--check"])).await {
-            Ok(Ok(output)) => parse_upgrade_check(&output),
-            Ok(Err(ServiceError::NotInstalled(_))) => (None, false),
-            Ok(Err(e)) => {
-                warn!("[vp] upgrade --check failed: {}", e);
-                (None, false)
-            }
+        match run_vp_blocking(vec!["upgrade".into(), "--check".into()]).await {
+            Ok(output) => parse_upgrade_check(&output),
+            Err(ServiceError::NotInstalled(_)) => (None, false),
             Err(e) => {
-                warn!("[vp] upgrade --check task panicked: {}", e);
+                warn!("[vp] upgrade --check failed: {}", e);
                 (None, false)
             }
         };
@@ -157,13 +149,23 @@ pub async fn check_update() -> VpUpdate {
 }
 
 /// Parses `vp upgrade --check` output for update info.
+///
+/// vite-plus prints `found vite-plus@<found> (current: <current>)` on every
+/// check, so the found version only counts as an update when it differs from
+/// the current one. Older releases print `Update available: <a> → <b>`.
 fn parse_upgrade_check(output: &str) -> (Option<String>, bool) {
     for line in output.lines() {
         let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("found vite-plus@")
-            && let Some(version) = rest.split_whitespace().next()
-        {
-            return (Some(version.to_string()), true);
+        if let Some(rest) = trimmed.split("found vite-plus@").nth(1) {
+            let found = rest.split_whitespace().next().unwrap_or_default();
+            let current = rest
+                .split_once("(current: ")
+                .and_then(|(_, tail)| tail.strip_suffix(')'))
+                .map(str::trim);
+            return match current {
+                Some(current) if current == found => (None, false),
+                _ => (Some(found.to_string()), true),
+            };
         }
         // "Update available: 0.1.10 → 0.1.11" (unicode or ASCII arrow).
         if trimmed.starts_with("Update available:") {
@@ -177,68 +179,159 @@ fn parse_upgrade_check(output: &str) -> (Option<String>, bool) {
     (None, false)
 }
 
-/// Lists locally installed Node.js versions via `vp env list --json`.
-/// Returns an empty list when vp is not installed.
-pub async fn env_list() -> Result<Vec<VpNodeVersion>> {
-    let output = match tokio::task::spawn_blocking(|| run_vp(&["env", "list", "--json"])).await {
-        Ok(Ok(out)) => out,
-        Ok(Err(ServiceError::NotInstalled(_))) => return Ok(vec![]),
-        Ok(Err(e)) => return Err(e),
-        Err(e) => return Err(ServiceError::Shell(format!("Task join error: {}", e))),
-    };
-
-    let versions: Vec<VpNodeVersion> = serde_json::from_str(&output)
-        .map_err(|e| ServiceError::Shell(format!("Failed to parse vp env list output: {}", e)))?;
-    Ok(versions)
-}
-
-/// Lists remote Node.js versions via `vp env list-remote --json`.
-/// Returns an empty list when vp is not installed.
-pub async fn env_list_remote() -> Result<Vec<VpRemoteVersion>> {
-    let output = match tokio::task::spawn_blocking(|| {
-        run_vp(&["env", "list-remote", "--json", "--sort", "desc"])
+/// Runs a vp command on a blocking thread and returns its stdout.
+async fn run_vp_blocking(args: Vec<String>) -> Result<String> {
+    tokio::task::spawn_blocking(move || {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        run_vp(&args)
     })
     .await
-    {
-        Ok(Ok(out)) => out,
-        Ok(Err(ServiceError::NotInstalled(_))) => return Ok(vec![]),
-        Ok(Err(e)) => return Err(e),
-        Err(e) => return Err(ServiceError::Shell(format!("Task join error: {}", e))),
-    };
+    .map_err(|e| ServiceError::Shell(format!("Task join error: {}", e)))?
+}
 
-    let response: VpListRemoteResponse = serde_json::from_str(&output).map_err(|e| {
+/// Runs a vp command whose output is only meaningful when vp is installed:
+/// a missing vp yields the fallback instead of an error.
+async fn run_vp_or<T>(args: &[&str], missing: T, parse: fn(&str) -> Result<T>) -> Result<T> {
+    let args = args.iter().map(|arg| (*arg).to_string()).collect();
+    match run_vp_blocking(args).await {
+        Ok(output) => parse(&output),
+        Err(ServiceError::NotInstalled(_)) => Ok(missing),
+        Err(e) => Err(e),
+    }
+}
+
+/// Lists locally installed Node.js and package-manager versions via
+/// `vp env list --json`. Everything is empty when vp is not installed.
+pub async fn env_list() -> Result<VpEnvList> {
+    run_vp_or(
+        &["env", "list", "--json"],
+        VpEnvList::default(),
+        parse_env_list,
+    )
+    .await
+}
+
+/// Parses `vp env list --json`.
+fn parse_env_list(output: &str) -> Result<VpEnvList> {
+    serde_json::from_str(output)
+        .map_err(|e| ServiceError::Shell(format!("Failed to parse vp env list output: {}", e)))
+}
+
+/// Lists the Node.js and package-manager versions available from the
+/// registries via `vp env list-remote --json`, newest first. Everything is
+/// empty when vp is not installed.
+pub async fn env_list_remote() -> Result<VpEnvListRemote> {
+    run_vp_or(
+        &["env", "list-remote", "--json", "--sort", "desc"],
+        VpEnvListRemote::default(),
+        parse_env_list_remote,
+    )
+    .await
+}
+
+/// Parses `vp env list-remote --json`.
+fn parse_env_list_remote(output: &str) -> Result<VpEnvListRemote> {
+    serde_json::from_str(output).map_err(|e| {
         ServiceError::Shell(format!("Failed to parse vp env list-remote output: {}", e))
-    })?;
-    Ok(response.versions)
+    })
 }
 
-/// Installs a Node.js version via `vp env install <version>`.
-pub async fn env_install(version: String) -> Result<()> {
-    let v = version.clone();
-    tokio::task::spawn_blocking(move || run_vp(&["env", "install", &v]))
-        .await
-        .map_err(|e| ServiceError::Shell(format!("Task join error: {}", e)))??;
-    info!("[vp] Installed Node.js {}", version);
+/// Installs one version via `vp env install <spec>`.
+pub async fn env_install(component: VpComponent, version: &str) -> Result<()> {
+    run_vp_blocking(vec![
+        "env".into(),
+        "install".into(),
+        component.spec(version),
+    ])
+    .await?;
+    info!("[vp] Installed {}", component.spec(version));
     Ok(())
 }
 
-/// Uninstalls a Node.js version via `vp env uninstall <version>`.
-pub async fn env_uninstall(version: String) -> Result<()> {
-    let v = version.clone();
-    tokio::task::spawn_blocking(move || run_vp(&["env", "uninstall", &v]))
-        .await
-        .map_err(|e| ServiceError::Shell(format!("Task join error: {}", e)))??;
-    info!("[vp] Uninstalled Node.js {}", version);
+/// Uninstalls one version via `vp env uninstall <spec>`.
+pub async fn env_uninstall(component: VpComponent, version: &str) -> Result<()> {
+    run_vp_blocking(vec![
+        "env".into(),
+        "uninstall".into(),
+        component.spec(version),
+    ])
+    .await?;
+    info!("[vp] Uninstalled {}", component.spec(version));
     Ok(())
 }
 
-/// Sets the default Node.js version via `vp env default <version>`.
-pub async fn env_default(version: String) -> Result<()> {
-    let v = version.clone();
-    tokio::task::spawn_blocking(move || run_vp(&["env", "default", &v]))
-        .await
-        .map_err(|e| ServiceError::Shell(format!("Task join error: {}", e)))??;
-    info!("[vp] Default Node.js set to {}", version);
+/// Sets the global default of a component via `vp env default <spec>`.
+pub async fn env_default(component: VpComponent, version: &str) -> Result<()> {
+    run_vp_blocking(vec![
+        "env".into(),
+        "default".into(),
+        component.spec(version),
+    ])
+    .await?;
+    info!("[vp] Default set to {}", component.spec(version));
+    Ok(())
+}
+
+/// The `vp env` commands that replace `from` with `to`: install the new
+/// version, carry an explicit default over to it, then uninstall the old one.
+fn update_plan(
+    component: VpComponent,
+    from: &str,
+    to: &str,
+    from_is_default: bool,
+) -> Vec<Vec<String>> {
+    let mut plan = vec![vec![
+        "env".to_string(),
+        "install".to_string(),
+        component.spec(to),
+    ]];
+    if from_is_default {
+        plan.push(vec![
+            "env".to_string(),
+            "default".to_string(),
+            component.spec(to),
+        ]);
+    }
+    plan.push(vec![
+        "env".to_string(),
+        "uninstall".to_string(),
+        component.spec(from),
+    ]);
+    plan
+}
+
+/// Replaces an installed version with a newer one of the same component,
+/// keeping it the default when it was. Stops at the first failing step, so a
+/// failed install leaves the old version untouched.
+pub async fn env_update(component: VpComponent, from: &str, to: &str) -> Result<()> {
+    let installed = env_list().await?;
+    let versions = match component {
+        VpComponent::Node => &installed.node,
+        VpComponent::Npm => &installed.package_managers.npm,
+        VpComponent::Pnpm => &installed.package_managers.pnpm,
+        VpComponent::Yarn => &installed.package_managers.yarn,
+        VpComponent::Bun => &installed.package_managers.bun,
+    };
+    let from_is_default = versions.iter().any(|v| v.version == from && v.default);
+
+    for args in update_plan(component, from, to, from_is_default) {
+        run_vp_blocking(args).await?;
+    }
+    info!("[vp] Updated {} to {}", component.spec(from), to);
+    Ok(())
+}
+
+/// Clears the global default of a component via
+/// `vp env default --unset <scope>`.
+pub async fn env_unset_default(component: VpComponent) -> Result<()> {
+    run_vp_blocking(vec![
+        "env".into(),
+        "default".into(),
+        "--unset".into(),
+        component.scope().into(),
+    ])
+    .await?;
+    info!("[vp] Default cleared for {}", component.scope());
     Ok(())
 }
 
@@ -276,27 +369,21 @@ pub async fn env_pin(version: String, project_path: PathBuf) -> Result<()> {
 
 /// Upgrades vp to the latest version via `vp upgrade`.
 pub async fn upgrade() -> Result<()> {
-    tokio::task::spawn_blocking(|| run_vp(&["upgrade"]))
-        .await
-        .map_err(|e| ServiceError::Shell(format!("Task join error: {}", e)))??;
+    run_vp_blocking(vec!["upgrade".into()]).await?;
     info!("[vp] Upgraded to latest version");
     Ok(())
 }
 
 /// Removes vp and all related data via `vp implode -y`.
 pub async fn remove() -> Result<()> {
-    tokio::task::spawn_blocking(|| run_vp(&["implode", "-y"]))
-        .await
-        .map_err(|e| ServiceError::Shell(format!("Task join error: {}", e)))??;
+    run_vp_blocking(vec!["implode".into(), "-y".into()]).await?;
     info!("[vp] Removed via implode");
     Ok(())
 }
 
 /// Ensures vp shims are set up via `vp env setup --env-only`.
 pub async fn ensure_shims() -> Result<()> {
-    tokio::task::spawn_blocking(|| run_vp(&["env", "setup", "--env-only"]))
-        .await
-        .map_err(|e| ServiceError::Shell(format!("Task join error: {}", e)))??;
+    run_vp_blocking(vec!["env".into(), "setup".into(), "--env-only".into()]).await?;
     debug!("[vp] Shims configured");
     Ok(())
 }
@@ -413,6 +500,141 @@ fn install_windows() -> Result<()> {
 mod tests {
     use super::*;
 
+    /// `vp env list --json` as printed by vite-plus 0.3.1.
+    const ENV_LIST_0_3_1: &str = r#"{
+  "node": [
+    { "version": "24.21.0", "current": true, "default": false }
+  ],
+  "package_managers": {
+    "bun": [{ "version": "1.3.14", "current": true, "default": false }],
+    "npm": [],
+    "pnpm": [{ "version": "10.33.0", "current": false, "default": false }],
+    "yarn": []
+  }
+}"#;
+
+    /// `vp env list-remote --json` as printed by vite-plus 0.3.1, trimmed to
+    /// a couple of versions per component.
+    const ENV_LIST_REMOTE_0_3_1: &str = r#"{
+  "node": [
+    { "version": "26.8.2", "lts": null, "latest": true, "latest_lts": false,
+      "installed": false, "current": false, "default": false },
+    { "version": "24.21.0", "lts": "Krypton", "latest": false, "latest_lts": true,
+      "installed": true, "current": true, "default": false }
+  ],
+  "package_managers": {
+    "bun": [{ "version": "1.4.2", "latest": true, "installed": false,
+              "current": false, "default": false }],
+    "npm": [{ "version": "12.0.2", "latest": true, "installed": false,
+              "current": false, "default": false }],
+    "pnpm": [{ "version": "12.4.1", "latest": true, "installed": false,
+               "current": false, "default": false },
+             { "version": "12.4.0", "latest": false, "installed": false,
+               "current": false, "default": false }],
+    "yarn": [{ "version": "4.18.0", "latest": true, "installed": false,
+               "current": false, "default": false }]
+  }
+}"#;
+
+    #[test]
+    fn env_list_remote_reads_node_and_every_package_manager() {
+        let remote = parse_env_list_remote(ENV_LIST_REMOTE_0_3_1).unwrap();
+        assert_eq!(remote.node.len(), 2);
+        assert_eq!(remote.node[0].version, "26.8.2");
+        assert_eq!(remote.node[0].lts, None);
+        assert!(remote.node[0].latest);
+        assert_eq!(remote.node[1].lts.as_deref(), Some("Krypton"));
+        assert!(!remote.node[1].latest);
+        assert_eq!(remote.package_managers.bun[0].version, "1.4.2");
+        assert!(remote.package_managers.bun[0].latest);
+        assert_eq!(remote.package_managers.npm[0].version, "12.0.2");
+        // Package managers carry no LTS codename.
+        assert_eq!(remote.package_managers.pnpm[1].lts, None);
+        assert!(!remote.package_managers.pnpm[1].latest);
+        assert_eq!(remote.package_managers.yarn[0].version, "4.18.0");
+    }
+
+    #[test]
+    fn env_list_reads_node_and_every_package_manager() {
+        let installed = parse_env_list(ENV_LIST_0_3_1).unwrap();
+        assert_eq!(installed.node.len(), 1);
+        assert_eq!(installed.node[0].version, "24.21.0");
+        assert!(!installed.node[0].default);
+        assert_eq!(installed.package_managers.bun[0].version, "1.3.14");
+        assert_eq!(installed.package_managers.pnpm[0].version, "10.33.0");
+        assert!(installed.package_managers.npm.is_empty());
+        assert!(installed.package_managers.yarn.is_empty());
+    }
+
+    #[test]
+    fn env_list_reads_an_explicit_default() {
+        let output = r#"{"node": [], "package_managers": {"bun": [], "npm": [], "yarn": [],
+          "pnpm": [{"version": "10.33.0", "current": false, "default": true}]}}"#;
+        let installed = parse_env_list(output).unwrap();
+        assert!(installed.package_managers.pnpm[0].default);
+    }
+
+    /// vp's `current` flag depends on the working directory, so the model
+    /// does not carry it; a family vp does not manage yet is ignored.
+    #[test]
+    fn env_list_ignores_fields_and_families_outside_the_model() {
+        let output = r#"{"node": [], "package_managers": {"bun": [], "npm": [], "yarn": [], "pnpm": [],
+          "deno": [{"version": "2.0.0", "current": false, "default": false}]}}"#;
+        assert!(parse_env_list(output).is_ok());
+    }
+
+    /// Bare versions select Node.js; package managers use `name@version`, as
+    /// documented by `vp env install --help`.
+    #[test]
+    fn component_spec_follows_the_vp_selector_syntax() {
+        assert_eq!(VpComponent::Node.spec("24.21.0"), "24.21.0");
+        assert_eq!(VpComponent::Pnpm.spec("10.33.0"), "pnpm@10.33.0");
+        assert_eq!(VpComponent::Bun.spec("1.4.2"), "bun@1.4.2");
+    }
+
+    /// `vp env default --unset <scope>` takes the component's family name.
+    #[test]
+    fn component_scope_matches_the_vp_family_names() {
+        assert_eq!(VpComponent::Node.scope(), "node");
+        assert_eq!(VpComponent::Yarn.scope(), "yarn");
+    }
+
+    #[test]
+    fn component_serializes_as_the_lowercase_family_name() {
+        assert_eq!(serde_json::to_string(&VpComponent::Npm).unwrap(), "\"npm\"");
+        assert_eq!(
+            serde_json::from_str::<VpComponent>("\"bun\"").unwrap(),
+            VpComponent::Bun
+        );
+    }
+
+    /// Updating replaces the old version: install the new one, carry the
+    /// explicit default over, then uninstall the old one.
+    #[test]
+    fn update_plan_replaces_a_default_version_and_keeps_it_default() {
+        let plan = update_plan(VpComponent::Pnpm, "10.33.0", "10.34.5", true);
+        assert_eq!(
+            plan,
+            vec![
+                vec!["env", "install", "pnpm@10.34.5"],
+                vec!["env", "default", "pnpm@10.34.5"],
+                vec!["env", "uninstall", "pnpm@10.33.0"],
+            ]
+        );
+    }
+
+    #[test]
+    fn update_plan_does_not_touch_the_default_of_a_non_default_version() {
+        let plan = update_plan(VpComponent::Node, "24.20.0", "24.21.0", false);
+        assert_eq!(
+            plan,
+            vec![
+                vec!["env", "install", "24.21.0"],
+                vec!["env", "uninstall", "24.20.0"],
+            ]
+        );
+    }
+
     #[test]
     fn parse_upgrade_check_handles_both_arrow_styles() {
         assert_eq!(
@@ -431,6 +653,23 @@ mod tests {
         assert_eq!(
             parse_upgrade_check("vite-plus is up to date"),
             (None, false)
+        );
+    }
+
+    /// vite-plus 0.3.1 prints the found version even when it is the current
+    /// one; that must not read as an available update.
+    #[test]
+    fn parse_upgrade_check_ignores_a_found_version_equal_to_the_current_one() {
+        let output = "info: checking for updates...\ninfo: found vite-plus@0.3.1 (current: 0.3.1)\n\n✓ Already up to date (0.3.1)\n";
+        assert_eq!(parse_upgrade_check(output), (None, false));
+    }
+
+    #[test]
+    fn parse_upgrade_check_reports_a_found_version_newer_than_the_current_one() {
+        let output = "info: found vite-plus@0.3.2 (current: 0.3.1)\n";
+        assert_eq!(
+            parse_upgrade_check(output),
+            (Some("0.3.2".to_string()), true)
         );
     }
 

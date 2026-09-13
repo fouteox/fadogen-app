@@ -22,7 +22,7 @@ import { LogsViewer } from "@/components/logs-viewer";
 import { useAppForm } from "@/hooks/form";
 import { useCreateLaravelProject, useCreateSymfonyProject } from "@/hooks/queries/use-projects";
 import { usePhpVersions } from "@/hooks/queries/use-php";
-import { useVpVersions } from "@/hooks/queries/use-vp";
+import { useVpNodeVersions } from "@/hooks/queries/use-vp";
 import { useWatchedDirectories } from "@/hooks/queries/use-watched-directories";
 import { phpQueries } from "@/lib/queries/php";
 import { vpQueries } from "@/lib/queries/vp";
@@ -51,7 +51,7 @@ export const Route = createFileRoute("/projects/new")({
   loader: ({ context: { queryClient } }) =>
     Promise.all([
       queryClient.query({ ...phpQueries.versions(), staleTime: "static" }),
-      queryClient.query({ ...vpQueries.versions(), staleTime: "static" }),
+      queryClient.query({ ...vpQueries.envList(), staleTime: "static" }),
       queryClient.query({ ...watchedDirectoryQueries.list(), staleTime: "static" }),
       queryClient.query({ ...datastoreQueries.databases(), staleTime: "static" }),
       queryClient.query({ ...datastoreQueries.caches(), staleTime: "static" }),
@@ -157,7 +157,7 @@ function NewProjectPage() {
   const [outdatedServices, setOutdatedServices] = useState<OutdatedDatastore[] | null>(null);
 
   const { data: phpVersions = [] } = usePhpVersions();
-  const { data: vpVersions = [] } = useVpVersions();
+  const { data: vpVersions = [] } = useVpNodeVersions();
   const { data: directories = [] } = useWatchedDirectories();
   const { databases, caches } = useServiceQueries();
   const { data: availableServices = [] } = useQuery(datastoreQueries.available());

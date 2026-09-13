@@ -1,0 +1,194 @@
+//! Live view of what vp has installed: a filesystem watcher on vp's data
+//! directory, where every installed version is a directory plus a `.lock`
+//! file under `js_runtime/node/` or `package_manager/<family>/`.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use log::{debug, warn};
+use notify::RecursiveMode;
+use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
+
+use crate::domain::services::error::{Result, ServiceError};
+use crate::shared::constants::events;
+use crate::shared::event_emitter::EventEmitter;
+use crate::shared::events::VpEnvChanged;
+
+/// vp's data directory: `VP_HOME` when set, otherwise the parent of the bin
+/// directory the `vp` entrypoint was located in.
+pub fn vp_data_dir(vp_home: Option<OsString>, vp_binary: Option<&Path>) -> Option<PathBuf> {
+    vp_home
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| vp_binary?.parent()?.parent().map(Path::to_path_buf))
+}
+
+/// Whether a path relative to the data directory is an installed version
+/// appearing or disappearing: `js_runtime/node/<v>` or
+/// `package_manager/<family>/<v>`, directory or `.lock` file, and nothing
+/// deeper (an install writes thousands of files inside the version).
+pub fn is_env_change(relative: &Path) -> bool {
+    let components: Vec<&str> = relative
+        .components()
+        .filter_map(|c| c.as_os_str().to_str())
+        .collect();
+    match components.as_slice() {
+        ["js_runtime", "node", version] | ["package_manager", _, version] => {
+            let version = version.strip_suffix(".lock").unwrap_or(version);
+            version.starts_with(|c: char| c.is_ascii_digit())
+        }
+        _ => false,
+    }
+}
+
+/// A running watcher; dropping it stops watching.
+pub struct VpWatcherHandle {
+    _debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache>,
+}
+
+/// Watches vp's data directory and emits [`events::VP_ENV_CHANGED`] once
+/// per quiet window in which an installed version appeared or disappeared,
+/// whoever did it: this app, `vp env install` in a terminal, or a shim
+/// downloading the version it resolved.
+pub fn start_env_watcher(
+    emitter: EventEmitter,
+    data_dir: &Path,
+    debounce: Duration,
+) -> Result<VpWatcherHandle> {
+    // Events come back with symlinks resolved (`/var` is `/private/var` on
+    // macOS): compare against the canonical root or every strip_prefix misses.
+    let root = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    let filter_root = root.clone();
+    let mut debouncer = new_debouncer(debounce, None, move |result: DebounceEventResult| {
+        let events = match result {
+            Ok(events) => events,
+            Err(errors) => {
+                warn!("[vp] Watcher errors: {errors:?}");
+                return;
+            }
+        };
+        let changed = events.iter().any(|event| {
+            matches!(
+                event.kind,
+                notify::EventKind::Create(_)
+                    | notify::EventKind::Modify(_)
+                    | notify::EventKind::Remove(_)
+            ) && event
+                .paths
+                .iter()
+                .any(|path| path.strip_prefix(&filter_root).is_ok_and(is_env_change))
+        });
+        if changed {
+            debug!("[vp] Installed versions changed on disk");
+            emitter.emit_serialized(events::VP_ENV_CHANGED, &VpEnvChanged);
+        }
+    })
+    .map_err(|e| ServiceError::InitFailed(format!("vp watcher: {e}")))?;
+    debouncer
+        .watch(&root, RecursiveMode::Recursive)
+        .map_err(|e| ServiceError::InitFailed(format!("vp watcher on {}: {e}", root.display())))?;
+
+    Ok(VpWatcherHandle {
+        _debouncer: debouncer,
+    })
+}
+
+/// Starts the watcher for the vp installation found on this machine, if any.
+pub fn start_env_watcher_for_installed_vp(emitter: EventEmitter) -> Option<VpWatcherHandle> {
+    let binary = super::service::vp_executable();
+    let data_dir = vp_data_dir(std::env::var_os("VP_HOME"), binary.as_deref())?;
+    if !data_dir.is_dir() {
+        return None;
+    }
+    match start_env_watcher(emitter, &data_dir, Duration::from_millis(500)) {
+        Ok(handle) => {
+            debug!("[vp] Watching {}", data_dir.display());
+            Some(handle)
+        }
+        Err(e) => {
+            warn!("[vp] {e}");
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn data_dir_prefers_vp_home() {
+        let dir = vp_data_dir(
+            Some(OsString::from("/custom/vp")),
+            Some(Path::new("/Users/me/.local/share/vite-plus/bin/vp")),
+        );
+        assert_eq!(dir, Some(PathBuf::from("/custom/vp")));
+    }
+
+    /// vp's bin directory lives directly under its data directory.
+    #[test]
+    fn data_dir_derives_from_the_located_binary() {
+        let dir = vp_data_dir(
+            None,
+            Some(Path::new("/Users/me/.local/share/vite-plus/bin/vp")),
+        );
+        assert_eq!(dir, Some(PathBuf::from("/Users/me/.local/share/vite-plus")));
+    }
+
+    #[test]
+    fn data_dir_is_unknown_without_vp() {
+        assert_eq!(vp_data_dir(None, None), None);
+    }
+
+    #[test]
+    fn a_version_directory_or_lock_is_an_env_change() {
+        assert!(is_env_change(Path::new("js_runtime/node/24.21.0")));
+        assert!(is_env_change(Path::new("js_runtime/node/24.21.0.lock")));
+        assert!(is_env_change(Path::new("package_manager/pnpm/10.34.5")));
+        assert!(is_env_change(Path::new("package_manager/bun/1.4.2.lock")));
+    }
+
+    #[test]
+    fn files_inside_a_version_and_unrelated_paths_are_not_env_changes() {
+        assert!(!is_env_change(Path::new(
+            "js_runtime/node/24.21.0/bin/node"
+        )));
+        assert!(!is_env_change(Path::new(
+            "package_manager/pnpm/10.34.5/bin/pnpm"
+        )));
+        assert!(!is_env_change(Path::new("js_runtime/node")));
+        assert!(!is_env_change(Path::new(
+            "js_runtime/node/index_cache.json"
+        )));
+        assert!(!is_env_change(Path::new("package_manager/pnpm")));
+        assert!(!is_env_change(Path::new("bin/vp")));
+        assert!(!is_env_change(Path::new("current/bin/vp")));
+    }
+
+    #[tokio::test]
+    async fn installing_a_version_by_hand_emits_one_env_changed_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let emitted = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = emitted.clone();
+        let emitter: EventEmitter = Arc::new(move |name: &str, _payload: serde_json::Value| {
+            sink.lock().unwrap().push(name.to_string());
+        });
+        let _handle = start_env_watcher(emitter, dir.path(), Duration::from_millis(100)).unwrap();
+
+        let family = dir.path().join("package_manager/pnpm");
+        std::fs::create_dir_all(family.join("10.34.5/bin")).unwrap();
+        std::fs::write(family.join("10.34.5/bin/pnpm"), b"#!/bin/sh").unwrap();
+        std::fs::write(family.join("10.34.5.lock"), b"").unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while emitted.lock().unwrap().is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            *emitted.lock().unwrap(),
+            vec![events::VP_ENV_CHANGED.to_string()]
+        );
+    }
+}
