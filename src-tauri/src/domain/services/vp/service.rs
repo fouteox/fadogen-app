@@ -1,5 +1,6 @@
 //! Vite+ service — subprocess wrappers around the `vp` CLI.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -9,32 +10,64 @@ use super::model::{VpListRemoteResponse, VpNodeVersion, VpRemoteVersion, VpStatu
 use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::command::silent_cmd;
 
-/// Returns the expected path to the vp binary.
-fn vp_binary_path() -> PathBuf {
-    let home = dirs::home_dir().unwrap_or_default();
-    home.join(".vite-plus").join("bin").join("vp")
+/// Locates the `vp` entrypoint through vite-plus's public contract (its bin
+/// directory is on the user's `PATH`): this process's `PATH`, imported from the
+/// login shell at startup, then the user's current `PATH` when that copy is
+/// stale, e.g. right after an install.
+pub fn vp_executable() -> Option<PathBuf> {
+    super::locate::locate_vp(std::env::var_os("PATH").as_deref(), user_path)
 }
 
-/// Returns the vite-plus home directory.
-fn vp_home() -> PathBuf {
-    dirs::home_dir().unwrap_or_default().join(".vite-plus")
+/// The `PATH` an interactive login shell configures for the user.
+#[cfg(unix)]
+fn user_path() -> Option<OsString> {
+    let default_shell = if cfg!(target_os = "macos") {
+        "/bin/zsh"
+    } else {
+        "/bin/sh"
+    };
+    let shell =
+        std::env::var_os("SHELL").map_or_else(|| PathBuf::from(default_shell), PathBuf::from);
+    super::locate::login_shell_path(&shell, std::time::Duration::from_secs(10))
 }
 
-/// Builds a `vp` command with the correct environment.
-fn vp_cmd() -> Result<Command> {
-    let binary = vp_binary_path();
-    if !binary.exists() {
-        return Err(ServiceError::NotInstalled(
-            super::model::DISPLAY_NAME.into(),
-        ));
-    }
+/// The machine then user `Path` values stored in the registry, which the
+/// vite-plus installer updates for new processes.
+#[cfg(windows)]
+fn user_path() -> Option<OsString> {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
+
+    let read = |hive, subkey: &str| -> Option<String> {
+        RegKey::predef(hive)
+            .open_subkey_with_flags(subkey, KEY_READ)
+            .ok()?
+            .get_value("Path")
+            .ok()
+    };
+    let entries: Vec<String> = [
+        read(
+            HKEY_LOCAL_MACHINE,
+            r"System\CurrentControlSet\Control\Session Manager\Environment",
+        ),
+        read(HKEY_CURRENT_USER, "Environment"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!entries.is_empty()).then(|| OsString::from(entries.join(";")))
+}
+
+/// Builds a `vp` command whose `PATH` starts with the directory `vp` was found
+/// in, so the shims it manages resolve for its subprocesses.
+pub fn vp_cmd() -> Result<Command> {
+    let binary = vp_executable()
+        .ok_or_else(|| ServiceError::NotInstalled(super::model::DISPLAY_NAME.into()))?;
     let mut cmd = silent_cmd(&binary);
 
-    // Prepend vp's own bin to PATH for subprocess resolution, using the platform
-    // path separator (`:` on Unix, `;` on Windows).
-    if let Some(path) = std::env::var_os("PATH") {
-        let vp_bin = vp_home().join("bin");
-        let mut entries = vec![vp_bin];
+    // Uses the platform path separator (`:` on Unix, `;` on Windows).
+    if let (Some(bin_dir), Some(path)) = (binary.parent(), std::env::var_os("PATH")) {
+        let mut entries = vec![bin_dir.to_path_buf()];
         entries.extend(std::env::split_paths(&path));
         if let Ok(joined) = std::env::join_paths(entries) {
             cmd.env("PATH", joined);
@@ -73,11 +106,6 @@ fn run_vp(args: &[&str]) -> Result<String> {
 /// The network-bound update check lives in [`check_update`] so it never blocks
 /// the page render.
 pub async fn get_status() -> VpStatus {
-    let binary = vp_binary_path();
-    if !binary.exists() {
-        return VpStatus::Missing;
-    }
-
     match tokio::task::spawn_blocking(|| run_vp(&["--version"])).await {
         Ok(Ok(output)) => {
             let version = output
@@ -91,6 +119,7 @@ pub async fn get_status() -> VpStatus {
                 .to_string();
             VpStatus::Ready { version }
         }
+        Ok(Err(ServiceError::NotInstalled(_))) => VpStatus::Missing,
         Ok(Err(e)) => {
             warn!("[vp] Failed to get version: {}", e);
             VpStatus::Missing
@@ -107,16 +136,10 @@ pub async fn get_status() -> VpStatus {
 /// This hits the network, so it is exposed as its own command consumed by a
 /// background query rather than being folded into [`get_status`].
 pub async fn check_update() -> VpUpdate {
-    if !vp_binary_path().exists() {
-        return VpUpdate {
-            latest_version: None,
-            update_available: false,
-        };
-    }
-
     let (latest_version, update_available) =
         match tokio::task::spawn_blocking(|| run_vp(&["upgrade", "--check"])).await {
             Ok(Ok(output)) => parse_upgrade_check(&output),
+            Ok(Err(ServiceError::NotInstalled(_))) => (None, false),
             Ok(Err(e)) => {
                 warn!("[vp] upgrade --check failed: {}", e);
                 (None, false)
@@ -283,8 +306,7 @@ pub async fn ensure_shims() -> Result<()> {
 /// Downloads the script to a temp file and executes it with CI=1
 /// to auto-enable Node.js version management without interactive prompts.
 pub async fn install() -> Result<()> {
-    let binary = vp_binary_path();
-    if binary.exists() {
+    if let Some(binary) = vp_executable() {
         info!("[vp] Already installed at {}", binary.display());
         return Ok(());
     }
@@ -304,7 +326,10 @@ pub async fn install() -> Result<()> {
     .await
     .map_err(|e| ServiceError::Shell(format!("Task join error: {}", e)))??;
 
-    info!("[vp] Installation complete");
+    match vp_executable() {
+        Some(binary) => info!("[vp] Installation complete: {}", binary.display()),
+        None => warn!("[vp] Installer finished but vp is not on the user's PATH"),
+    }
     Ok(())
 }
 
