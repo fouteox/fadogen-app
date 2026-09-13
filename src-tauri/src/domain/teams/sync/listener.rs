@@ -778,10 +778,11 @@ fn seal_blob(
 
 /// Picks the deterministic BYTE winner between two divergent blobs that CANNOT be
 /// merged (a shallow-history gap left them un-reconcilable). Both peers run this on
-/// the same pair and necessarily agree, so only one side emits new bytes and the
-/// pair converges without oscillation. It decides *whose bytes survive*, NOT
-/// whether a removal is preserved — that is [`build_remove_wins_blob`]'s job, run
-/// by the winner before it re-signs.
+/// the same pair and necessarily agree, so only the winner's bytes survive: the
+/// loser at most re-signs a descendant of them, and the pair converges without
+/// oscillation. It decides *whose bytes survive*, NOT whether a removal or a
+/// site-secret record is preserved; that is the job of [`build_winner_blob`], run
+/// by the winner before it re-signs, and of [`build_loser_blob`].
 ///
 /// Order: higher **rotation generation** first (more removals — keep the larger
 /// revocation state), then the higher signed **version**, then a content **hash**
@@ -867,17 +868,23 @@ async fn persist_and_broadcast(
 /// delete op lives below the shallow root and cannot merge, so it is invisible to
 /// the lossless path. So the deterministic byte winner is not adopted blindly: the
 /// winning admin first applies **remove-wins** against the loser
-/// ([`build_remove_wins_blob`]) — dropping any member the loser no longer lists and
+/// ([`build_winner_blob`]) — dropping any member the loser no longer lists and
 /// advancing the rotation generation — then re-signs and rebroadcasts; the loser
 /// adopts that reconciled, higher-version blob. A member survives only if BOTH
-/// sides still list it, so a removal on either side is preserved. Only the winner
-/// emits new bytes and a no-op reconcile re-pushes without bumping, so it
-/// terminates.
+/// sides still list it, so a removal on either side is preserved.
+///
+/// Site-secret emissions and incidents are additive, immutable records (ADR 0023),
+/// so they cross the gap in both directions. The winner carries the loser's into its
+/// re-signed blob, and a loser holding records the winner lacks re-signs them onto
+/// the winner's snapshot ([`build_loser_blob`]) instead of adopting it verbatim.
+/// That blob descends from the winner, so it merges losslessly with the winner and
+/// with the winner's own reconciliation. A no-op reconcile re-pushes without
+/// bumping, so it terminates.
 ///
 /// Residual: a removal on a branch the winner has not itself observed cannot be
 /// applied here (we only hold the two blobs in front of us); it is recovered once
 /// that branch reaches the winner. The complete fix is explicit removal tombstones
-/// carried in snapshot state (a separate follow-up). Non-membership concurrent
+/// carried in snapshot state (a separate follow-up). Other non-membership concurrent
 /// edits on the losing side are still dropped — the documented re-onboard cost of
 /// out-running the retention window.
 async fn reconcile_unmergeable(
@@ -887,30 +894,41 @@ async fn reconcile_unmergeable(
     decrypted_remote: &envelope::DecryptedTeam,
 ) -> crate::domain::teams::error::Result<bool> {
     if unmergeable_winner_is_remote(decrypted_local, decrypted_remote) {
-        // Remote wins the byte tiebreak: adopt it. As the deterministic winner, the
-        // remote peer applies remove-wins for any removal WE hold (when it sees our
-        // blob), so we converge onto its reconciled, higher-version result.
-        log::warn!(
-            "[Sync] Unmergeable shallow gap for team {}; re-onboarding onto remote winner",
-            ctx.team_id
-        );
-        adopt_remote(ctx, remote_blob, decrypted_remote).await?;
+        if let Some((blob, version)) = build_loser_blob(decrypted_local, decrypted_remote)? {
+            // We lose the byte tiebreak but hold site-secret records the winner lacks:
+            // re-sign them onto its snapshot instead of dropping them with our bytes.
+            log::warn!(
+                "[Sync] Unmergeable shallow gap for team {}; carried site-secret records onto the remote winner, re-signed v{}",
+                ctx.team_id,
+                version
+            );
+            persist_and_broadcast(ctx, blob, version).await?;
+        } else {
+            // Remote wins the byte tiebreak: adopt it. As the deterministic winner, the
+            // remote peer applies remove-wins for any removal WE hold (when it sees our
+            // blob), so we converge onto its reconciled, higher-version result.
+            log::warn!(
+                "[Sync] Unmergeable shallow gap for team {}; re-onboarding onto remote winner",
+                ctx.team_id
+            );
+            adopt_remote(ctx, remote_blob, decrypted_remote).await?;
+        }
         Ok(false)
-    } else if let Some((blob, version)) = build_remove_wins_blob(decrypted_local, decrypted_remote)?
-    {
-        // We win and the remote reveals member removals we had not applied: preserve
-        // them (remove-wins) + advance the generation, re-sign and rebroadcast so the
-        // revocation is never silently undone.
+    } else if let Some((blob, version)) = build_winner_blob(decrypted_local, decrypted_remote)? {
+        // We win and the remote reveals member removals we had not applied, or
+        // site-secret records we lack: preserve them (remove-wins, carried records),
+        // advance the generation for any removal, re-sign and rebroadcast so neither
+        // a revocation nor an incident is silently undone.
         log::warn!(
-            "[Sync] Unmergeable shallow gap for team {}; applied remove-wins, re-signed v{}",
+            "[Sync] Unmergeable shallow gap for team {}; applied remove-wins and carried site-secret records, re-signed v{}",
             ctx.team_id,
             version
         );
         persist_and_broadcast(ctx, blob, version).await?;
         Ok(false)
     } else {
-        // We win and already reflect every removal the remote knows: keep ours and
-        // re-push so the lagged peer adopts it.
+        // We win and already reflect every removal and site-secret record the remote
+        // knows: keep ours and re-push so the lagged peer adopts it.
         log::warn!(
             "[Sync] Unmergeable shallow gap for team {}; keeping local winner and re-pushing",
             ctx.team_id
@@ -925,9 +943,11 @@ async fn reconcile_unmergeable(
 /// the folded control plane rejects but the data plane still lists (a recipient the
 /// authority never granted). It advances the rotation generation by the total number
 /// dropped, so credentials those members held are re-flagged exposed (matching the
-/// counter-accumulation a lossless merge would have produced). Returns `None` only
-/// when NEITHER source drops anyone (nothing to reconcile; the caller keeps and
-/// re-pushes its blob).
+/// counter-accumulation a lossless merge would have produced). It also carries in the
+/// site-secret emissions and incidents only the loser holds, which are additive and
+/// immutable (ADR 0023). Returns `None` only when NEITHER source drops anyone and the
+/// loser holds no such record (nothing to reconcile; the caller keeps and re-pushes
+/// its blob).
 ///
 /// The fold clamp is counted alongside the data-plane retain, and the `None` check
 /// runs AFTER it: a divergence whose only difference is a fold-rejected member must
@@ -937,7 +957,7 @@ async fn reconcile_unmergeable(
 /// Erring toward removal is deliberate: a member absent from the remote could also
 /// be one WE added concurrently — re-adding such a member is cheap, whereas
 /// re-admitting a removed one is a revocation breach.
-fn build_remove_wins_blob(
+fn build_winner_blob(
     local: &envelope::DecryptedTeam,
     remote: &envelope::DecryptedTeam,
 ) -> crate::domain::teams::error::Result<Option<(String, u64)>> {
@@ -967,7 +987,11 @@ fn build_remove_wins_blob(
     let align_dropped = after_retain - payload.members.len();
 
     let dropped = (retain_dropped + align_dropped) as u64;
-    if dropped == 0 {
+    let carried = crate::domain::servers::deployment::secrets::carry_immutable_records(
+        &mut payload,
+        &remote.payload,
+    );
+    if dropped == 0 && !carried {
         return Ok(None);
     }
     payload.rotation_generation = local.payload.rotation_generation + dropped;
@@ -975,6 +999,37 @@ fn build_remove_wins_blob(
     Ok(Some(seal_blob(
         &mut payload,
         &local.snapshot,
+        &authority,
+        local,
+        remote,
+    )?))
+}
+
+/// Builds the LOSING side's blob when it holds site-secret emissions or incidents the
+/// byte winner lacks. Adopting the winner verbatim would drop them, and an incident
+/// dropped here lets a compromised site publish again. Instead the winner's payload
+/// receives them and is sealed onto the WINNER's snapshot, so the result descends from
+/// the winner and merges losslessly with it and with its own reconciliation.
+/// Membership stays the winner's to reconcile ([`build_winner_blob`]): the recipients
+/// are only clamped to the unioned authority, as in any merge, and the generation
+/// never moves. Returns `None` when there is nothing to carry (the caller adopts the
+/// winner).
+fn build_loser_blob(
+    local: &envelope::DecryptedTeam,
+    remote: &envelope::DecryptedTeam,
+) -> crate::domain::teams::error::Result<Option<(String, u64)>> {
+    let mut payload = remote.payload.clone();
+    if !crate::domain::servers::deployment::secrets::carry_immutable_records(
+        &mut payload,
+        &local.payload,
+    ) {
+        return Ok(None);
+    }
+    let authority = seal_union_authority(local, remote)?;
+    align_members_with_fold(&mut payload.members, &authority.state);
+    Ok(Some(seal_blob(
+        &mut payload,
+        &remote.snapshot,
         &authority,
         local,
         remote,
@@ -2149,7 +2204,7 @@ mod tests {
 
     /// Headline of the adversarial review: when an unmergeable shallow gap divergence
     /// has the loser carrying a member REMOVAL the winner lacks, the winner must NOT
-    /// adopt verbatim (that would re-admit the removed member). `build_remove_wins_blob`
+    /// adopt verbatim (that would re-admit the removed member). `build_winner_blob`
     /// preserves the removal (remove-wins) and accumulates the generation, and is a
     /// no-op when there is no extra removal to apply.
     #[test]
@@ -2174,7 +2229,7 @@ mod tests {
         let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
 
         // One shared single-genesis control log over the superset of members, so every
-        // branch's blob folds cleanly and `build_remove_wins_blob`'s `union` collapses
+        // branch's blob folds cleanly and `build_winner_blob`'s `union` collapses
         // to it (the divergence under test is data-plane membership, not the log).
         let superset = vec![admin.clone(), member(&kept_pk), member(&removed_pk)];
         let control_log = control::test_support::control_log(&superset, &vk_b64);
@@ -2210,7 +2265,7 @@ mod tests {
         );
         let remote = decrypted_team(vec![admin.clone(), member(&kept_pk)], 1);
 
-        let (blob, version) = build_remove_wins_blob(&local, &remote)
+        let (blob, version) = build_winner_blob(&local, &remote)
             .unwrap()
             .expect("the remote removed a member the winner still lists");
         assert_eq!(version, 2, "max(1, 1) + 1");
@@ -2232,10 +2287,113 @@ mod tests {
         // No extra removal to apply → None (the caller keeps and re-pushes its blob).
         let symmetric = decrypted_team(vec![admin, member(&kept_pk), member(&removed_pk)], 1);
         assert!(
-            build_remove_wins_blob(&local, &symmetric)
-                .unwrap()
-                .is_none(),
+            build_winner_blob(&local, &symmetric).unwrap().is_none(),
             "no member missing from the remote → nothing to reconcile"
+        );
+    }
+
+    /// Emissions and incidents are additive, immutable records (ADR 0023). When an
+    /// unmergeable shallow gap separates two devices, neither may lose the other's: a
+    /// dropped incident would let a compromised site publish again. The winner carries
+    /// the loser's records into its re-signed blob, and a loser holding records the
+    /// winner lacks re-signs them onto the winner's snapshot, as a descendant the
+    /// winner merges without meeting the gap again.
+    #[test]
+    fn unmergeable_reconciliation_carries_site_secret_records_both_ways() {
+        use crate::domain::servers::deployment::secrets::{
+            IncidentCoverage, IncidentKind, SecretEmission, SecretIncident,
+        };
+        use crate::domain::teams::crdt;
+
+        let admin_secret = crypto::test_helpers::generate_secret_key();
+        let admin = TeamMember {
+            public_key: crypto::test_helpers::get_public_key(&admin_secret),
+            name: "admin".to_string(),
+            role: TeamRole::Admin,
+            added_at: "2025-01-01T00:00:00Z".to_string(),
+            signing_identity: String::new(),
+        };
+        let (signing_key, verifying_key) = crypto::generate_signing_keypair().unwrap();
+        let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
+        let control_log = control::test_support::control_log(std::slice::from_ref(&admin), &vk_b64);
+        let anchor = control::test_support::genesis_hash(&control_log);
+
+        let site = "11111111-1111-4111-8111-111111111111";
+        let emission: SecretEmission = serde_json::from_value(serde_json::json!({
+            "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "siteId": site,
+            "value": "a".repeat(64),
+            "teamGeneration": 0,
+            "incidentIds": [],
+            "predecessors": [],
+        }))
+        .unwrap();
+        let incident = SecretIncident {
+            id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string(),
+            coverage: IncidentCoverage::Site(site.to_string()),
+            kind: IncidentKind::Disclosure,
+        };
+        let decrypted_team =
+            |name: &str, emissions: Vec<SecretEmission>, incidents: Vec<SecretIncident>| {
+                let payload = TeamPayload {
+                    deployment_sites: vec![],
+                    site_secret_emissions: emissions,
+                    site_secret_incidents: incidents,
+                    name: name.to_string(),
+                    description: None,
+                    topic_id: None,
+                    integrations: vec![],
+                    servers: vec![],
+                    members: vec![admin.clone()],
+                    rotation_generation: 0,
+                };
+                let snap = crdt::snapshot_from_payload(&payload).unwrap();
+                let blob = envelope::create_team_blob(
+                    &payload.members,
+                    &snap,
+                    &auth(&signing_key, &control_log, 1),
+                )
+                .unwrap();
+                envelope::decrypt_team_blob(&blob, &admin_secret, &anchor).unwrap()
+            };
+        let winner = decrypted_team("winner", vec![], vec![]);
+        let loser = decrypted_team("loser", vec![emission.clone()], vec![incident.clone()]);
+
+        let (blob, _) = build_winner_blob(&winner, &loser)
+            .unwrap()
+            .expect("the loser holds site-secret records the winner lacks");
+        let reconciled = envelope::decrypt_team_blob(&blob, &admin_secret, &anchor).unwrap();
+        assert_eq!(reconciled.payload.name, "winner");
+        assert_eq!(
+            reconciled.payload.site_secret_emissions,
+            vec![emission.clone()]
+        );
+        assert_eq!(
+            reconciled.payload.site_secret_incidents,
+            vec![incident.clone()]
+        );
+        assert_eq!(
+            reconciled.payload.rotation_generation, 0,
+            "carrying immutable records revokes no member"
+        );
+
+        let (blob, _) = build_loser_blob(&loser, &winner)
+            .unwrap()
+            .expect("the loser keeps its site-secret records instead of adopting the winner");
+        let carried = envelope::decrypt_team_blob(&blob, &admin_secret, &anchor).unwrap();
+        assert_eq!(carried.payload.name, "winner");
+        assert_eq!(carried.payload.site_secret_emissions, vec![emission]);
+        assert_eq!(carried.payload.site_secret_incidents, vec![incident]);
+        assert!(
+            matches!(
+                crdt::compare(&winner.snapshot, &carried.snapshot).unwrap(),
+                crdt::Causality::RemoteNewer
+            ),
+            "the carried blob descends from the winner"
+        );
+        assert!(
+            build_loser_blob(&winner, &reconciled).unwrap().is_none(),
+            "a loser holding nothing new adopts the winner verbatim"
         );
     }
 
@@ -2243,11 +2401,11 @@ mod tests {
     /// control plane REJECTS but BOTH data planes still list (a CRDT-resurrected entry)
     /// must be clamped out of the sealed blob's age recipients — even though the retain
     /// step drops no one (both sides agree on the member list). Before the fix the
-    /// `dropped == 0` early-return ran BEFORE the fold clamp, so `build_remove_wins_blob`
+    /// `dropped == 0` early-return ran BEFORE the fold clamp, so `build_winner_blob`
     /// returned `None` and the caller re-pushed a local blob that still encrypted for the
     /// rejected member.
     #[test]
-    fn build_remove_wins_blob_clamps_a_fold_rejected_recipient() {
+    fn build_winner_blob_clamps_a_fold_rejected_recipient() {
         let admin_secret = crypto::test_helpers::generate_secret_key();
         let admin_pk = crypto::test_helpers::get_public_key(&admin_secret);
         let ghost_secret = crypto::test_helpers::generate_secret_key();
@@ -2329,7 +2487,7 @@ mod tests {
 
         // Retain drops no one (both list the same members), but the fold clamp drops
         // GHOST → a blob IS produced (not None), with the generation advanced.
-        let (blob, _version) = build_remove_wins_blob(&local, &remote)
+        let (blob, _version) = build_winner_blob(&local, &remote)
             .unwrap()
             .expect("the fold-rejected member must force a clamped blob, not a None re-push");
 

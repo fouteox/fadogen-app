@@ -90,7 +90,7 @@ async fn concurrent_issuances_and_incidents_survive_merge_without_mixing_values(
     for branch in [&mut left, &mut right] {
         branch.site_secret_incidents.push(SecretIncident {
             id: uuid::Uuid::new_v4().to_string(),
-            scope: IncidentScope::Site(site.id.clone()),
+            coverage: IncidentCoverage::Site(site.id.clone()),
             kind: IncidentKind::Disclosure,
         });
     }
@@ -309,4 +309,166 @@ async fn member_cannot_issue_publish_or_declare_incidents() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn provider_credential_incident_covers_every_server_of_its_integration() {
+    use crate::domain::{integrations::model::IntegrationType, teams::model::Integration};
+    let (db, key, team, first_server) = shared_tests::setup().await;
+    let teams = TeamService::with_key(db.clone(), key.clone());
+    let second_server = uuid::Uuid::new_v4().to_string();
+    let custom_server = uuid::Uuid::new_v4().to_string();
+    let (second, custom) = (second_server.clone(), custom_server.clone());
+    teams
+        .mutate_as_admin(&team, move |payload, _| {
+            for (id, provider) in [
+                ("vps", IntegrationType::Hetzner),
+                ("dns", IntegrationType::Bunny),
+            ] {
+                payload.integrations.push(Integration {
+                    id: id.into(),
+                    provider,
+                    credentials: "{}".into(),
+                    created_at: "2026-09-13T00:00:00Z".into(),
+                    rotated_generation: 0,
+                    rotation: None,
+                });
+            }
+            let template = payload.servers[0].clone();
+            payload.servers[0].integration_id = Some("vps".into());
+            for (id, integration) in [(second, Some("vps")), (custom, None)] {
+                let mut server = template.clone();
+                server.id = id;
+                server.integration_id = integration.map(Into::into);
+                payload.servers.push(server);
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()));
+    let mut linked = Vec::new();
+    for (index, server) in [&first_server, &second_server, &custom_server]
+        .into_iter()
+        .enumerate()
+    {
+        let mut request = shared_tests::request();
+        request.id = format!("site-{index}");
+        request.project_id = format!("site-{index}");
+        request.domain = format!("site-{index}.example.com");
+        let (site, _) = sites
+            .link(&team, server, request, format!("Site {index}"))
+            .await
+            .unwrap();
+        linked.push((server.clone(), site.id));
+    }
+    let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
+    // A provider credential is declared on the VPS provider integration holding it,
+    // never on a single server or on an integration that controls no server.
+    for scope in [
+        IncidentScope::Server(first_server.clone()),
+        IncidentScope::Integration("dns".into()),
+        IncidentScope::Integration("unknown".into()),
+    ] {
+        assert!(
+            secrets
+                .declare_incident(&team, scope, IncidentKind::ProviderCredential)
+                .await
+                .is_err()
+        );
+    }
+    secrets
+        .declare_incident(
+            &team,
+            IncidentScope::Integration("vps".into()),
+            IncidentKind::ProviderCredential,
+        )
+        .await
+        .unwrap();
+    // The provider token controls every server created through it.
+    for (server, site) in &linked[..2] {
+        assert_eq!(
+            secrets.get_status(&team, server, site).await.unwrap(),
+            SecretStatus::RecoveryRequired
+        );
+        assert!(
+            secrets
+                .generate_app_secret(&team, server, site)
+                .await
+                .is_err()
+        );
+    }
+    let (server, site) = &linked[2];
+    assert_eq!(
+        secrets.get_status(&team, server, site).await.unwrap(),
+        SecretStatus::Missing
+    );
+    // Detaching a server leaves it within the provider's reach, and a server linked
+    // after the declaration falls under the same credential.
+    let (second, custom) = (second_server.clone(), custom_server.clone());
+    teams
+        .mutate_as_admin(&team, move |payload, _| {
+            for server in &mut payload.servers {
+                if server.id == second {
+                    server.integration_id = None;
+                } else if server.id == custom {
+                    server.integration_id = Some("vps".into());
+                }
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for (server, site) in &linked[1..] {
+        assert_eq!(
+            secrets.get_status(&team, server, site).await.unwrap(),
+            SecretStatus::RecoveryRequired
+        );
+    }
+}
+
+#[tokio::test]
+async fn issuance_stops_where_the_publisher_would_reject_the_predecessors() {
+    let (db, key, team, server) = shared_tests::setup().await;
+    let teams = TeamService::with_key(db.clone(), key.clone());
+    let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
+        .link(&team, &server, shared_tests::request(), "App".into())
+        .await
+        .unwrap();
+    let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
+    secrets
+        .generate_app_secret(&team, &server, &site.id)
+        .await
+        .unwrap();
+    teams
+        .mutate_as_admin(&team, |payload, _| {
+            let template = payload.site_secret_emissions[0].clone();
+            for _ in 1..MAX_EMISSION_PREDECESSORS {
+                let mut emission = template.clone();
+                emission.id = uuid::Uuid::new_v4().to_string();
+                payload.site_secret_emissions.push(emission);
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // At the limit, the new head's predecessors are still publishable.
+    secrets
+        .generate_app_secret(&team, &server, &site.id)
+        .await
+        .unwrap();
+    // One more would persist a head that the publisher rejects forever.
+    assert!(
+        secrets
+            .generate_app_secret(&team, &server, &site.id)
+            .await
+            .is_err()
+    );
+}
+
+#[test]
+fn issuance_limit_matches_the_publisher() {
+    assert!(include_str!("../secret_publish.py").contains(&format!(
+        "\nMAX_PREDECESSORS = {MAX_EMISSION_PREDECESSORS}\n"
+    )));
 }

@@ -729,7 +729,13 @@ export type ImagePullProgress = {
 
 export type IncidentKind = "disclosure" | "processCompromise" | "hostCompromise" | "deploymentChannel" | "providerCredential";
 
-export type IncidentScope = ({ site: string }) & { server?: never } | ({ server: string }) & { site?: never };
+/**  The resource an administrator names when declaring an incident. */
+export type IncidentScope = ({ site: string }) & { integration?: never; server?: never } | ({ server: string }) & { integration?: never; site?: never } | 
+/**
+ *  A VPS provider integration, whose credential controls every server created
+ *  through it.
+ */
+({ integration: string }) & { server?: never; site?: never };
 
 /**  Granular installation phase emitted by all service families. */
 export type InstallPhase = "requested" | "downloading" | "extracting" | "initializing";

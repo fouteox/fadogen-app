@@ -15,6 +15,8 @@ from fadogen_deployment_runtime import acquire_lock, atomic_write
 
 UUID = r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
 MAX_REQUEST = 256 * 1024
+# The app stops issuing before this limit (MAX_EMISSION_PREDECESSORS).
+MAX_PREDECESSORS = 4096
 
 
 def validate(request):
@@ -29,7 +31,7 @@ def validate(request):
     if type(request['teamGeneration']) is not int or request['teamGeneration'] != 0 or request['incidentIds'] != []:
         raise ValueError('Secret integrity recovery is required')
     parents = request['predecessors']
-    if (not isinstance(parents, list) or len(parents) > 4096
+    if (not isinstance(parents, list) or len(parents) > MAX_PREDECESSORS
             or any(not isinstance(p, str) or not re.fullmatch(UUID, p) for p in parents)
             or len(set(parents)) != len(parents) or request['id'] in parents):
         raise ValueError('Invalid secret publication predecessors')
