@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS projects (
     php_version TEXT NOT NULL DEFAULT 'default',
     watched_directory_id TEXT REFERENCES watched_directories(id) ON DELETE CASCADE,
     -- Born switched on in Container mode: set only for a creation through
-    -- Spin while that mode was active (ADR 0017); the intent lives in the
+    -- Fadogen while that mode was active (ADR 0017); the intent lives in the
     -- row so a failed birth gesture can never silently lose it.
     container_born_on INTEGER NOT NULL DEFAULT 0,
     -- Octane opt-in (ADR 0014): the Container-mode PHP member runs

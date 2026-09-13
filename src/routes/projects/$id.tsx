@@ -104,7 +104,7 @@ function ContainerSection({
   } catch {
     slug = null;
   }
-  const podService = slug === null ? null : `spin-${slug}-pod.service`;
+  const podService = slug === null ? null : `fadogen-${slug}-pod.service`;
   // A null state means THIS project never deposited a pod — including a
   // reference copy pinned to a deleted project's identity after a reused
   // hostname: that ghost's still-running service and journal belong to the

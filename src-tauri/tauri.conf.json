@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Spin App",
+  "productName": "Fadogen",
   "version": "0.1.0",
-  "identifier": "app.spin.dev",
+  "identifier": "app.fadogen.dev",
   "build": {
     "beforeDevCommand": "vp run setup:binaries && vp dev",
     "devUrl": "http://localhost:1420",
@@ -14,7 +14,7 @@
     "macOSPrivateApi": true,
     "windows": [
       {
-        "title": "Spin",
+        "title": "Fadogen",
         "width": 950,
         "height": 650,
         "resizable": false,
@@ -58,7 +58,7 @@
       "resources/cacert.pem",
       "resources/mailpit*",
       "resources/composer.phar",
-      "resources/spin-shim*"
+      "resources/fadogen-shim*"
     ],
     "macOS": {
       "minimumSystemVersion": "14.0"
@@ -72,7 +72,9 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERBQzJFNTk0RDJGMTk5MUEKUldRYW1mSFNsT1hDMnZ2M0owRXlkSlB2RTUyemZiMVVCMWpNTDRhTmlKOEo4bVJrTDNyN1JjL2kK",
-      "endpoints": ["https://github.com/fouteox/spin-releases/releases/latest/download/latest.json"]
+      "endpoints": [
+        "https://github.com/fouteox/fadogen-releases/releases/latest/download/latest.json"
+      ]
     }
   }
 }

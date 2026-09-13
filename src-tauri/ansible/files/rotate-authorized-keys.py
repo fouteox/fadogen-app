@@ -12,7 +12,7 @@ def rotate(home, new_key, old_key=None):
     for key in [new_key, old_key]:
         if key and (not key.startswith('ssh-ed25519 ') or '\n' in key or '\r' in key):
             raise ValueError('Expected one Ed25519 public key per line')
-    root = home / '.config/spin'
+    root = home / '.config/fadogen'
     root.mkdir(parents=True, mode=0o700, exist_ok=True)
     with (root / 'deployment.lock').open('a') as lock:
         deadline = time.monotonic() + 300

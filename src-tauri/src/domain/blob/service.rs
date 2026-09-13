@@ -95,7 +95,7 @@ pub async fn import_user_blob_from_file(file_path: &str, pool: &SqlitePool) -> R
     }
 
     let blob_file: UserBlobFile = serde_json::from_str(&content)
-        .map_err(|e| IdentityError::Blob(format!("Invalid user.spin format: {}", e)))?;
+        .map_err(|e| IdentityError::Blob(format!("Invalid user.fadogen format: {}", e)))?;
 
     let encrypted = BASE64
         .decode(&blob_file.data)

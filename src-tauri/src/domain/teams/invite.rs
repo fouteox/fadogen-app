@@ -26,7 +26,7 @@ use tokio::sync::{RwLock, oneshot};
 
 use super::error::{Result, TeamError};
 
-pub const INVITE_ALPN: &[u8] = b"spin/invite/1";
+pub const INVITE_ALPN: &[u8] = b"fadogen/invite/1";
 const MAX_STREAM_SIZE: usize = 65_536;
 pub const INVITE_TIMEOUT_SECS: u32 = 300;
 pub const INVITE_TIMEOUT: Duration = Duration::from_secs(INVITE_TIMEOUT_SECS as u64);
@@ -146,9 +146,9 @@ pub fn parse_invite_code(input: &str) -> Result<InviteCodeData> {
 // =============================================================================
 
 /// RFC 5705 exporter label for the invite channel binding.
-const SAS_EXPORTER_LABEL: &[u8] = b"spin/invite/sas/v1";
+const SAS_EXPORTER_LABEL: &[u8] = b"fadogen/invite/sas/v1";
 /// Domain-separation prefix for the SAS hash.
-const SAS_DOMAIN: &[u8] = b"spin:invite:sas:v1";
+const SAS_DOMAIN: &[u8] = b"fadogen:invite:sas:v1";
 
 /// Derives this invite connection's channel-binding value — the QUIC TLS exporter
 /// (RFC 5705). Both peers of the SAME authenticated QUIC channel derive identical

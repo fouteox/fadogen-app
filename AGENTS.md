@@ -2,7 +2,7 @@
 
 ## Projet
 
-Réécriture Tauri/Rust de l'application Swift Fadogen. Le projet fusionne avec Spin de serversideup : le nom final sera **Spin**.
+Réécriture Tauri/Rust de l'application Swift Fadogen. Le projet s'appelle **Fadogen**, il est indépendant et sera publié en open source sous licence MIT. « Spin de serversideup » ne désigne qu'un produit tiers cité en comparaison dans les ADR.
 
 Deux modes d'exécution, interchangeables en un clic :
 

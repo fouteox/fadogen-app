@@ -232,7 +232,7 @@ where
         // has passwordless sudo, so no tty/become password is needed.
         let launch = ssh
             .exec(&format!(
-                "sudo systemd-run --no-block --collect --unit=spin-cf-swap-{run_id} /bin/sh {}",
+                "sudo systemd-run --no-block --collect --unit=fadogen-cf-swap-{run_id} /bin/sh {}",
                 shell_quote(&script_path)
             ))
             .await?;
@@ -404,10 +404,10 @@ mod tests {
     #[test]
     fn swap_script_replaces_the_secret_and_rolls_back_to_old() {
         let script = swap_script(
-            "/home/admin/.spin/ansible/.cf-new-token-r1",
-            "/home/admin/.spin/ansible/.cf-old-token-r1",
-            "/home/admin/.spin/ansible/.cf-swap-r1.result",
-            "/home/admin/.spin/ansible/.cf-swap.lock",
+            "/home/admin/.fadogen/ansible/.cf-new-token-r1",
+            "/home/admin/.fadogen/ansible/.cf-old-token-r1",
+            "/home/admin/.fadogen/ansible/.cf-swap-r1.result",
+            "/home/admin/.fadogen/ansible/.cf-swap.lock",
         );
         // The secret is replaced in place (same name the Unit references) and fed
         // through stdin, never argv.
@@ -424,7 +424,7 @@ mod tests {
         // Serialized so a second swap bails instead of interleaving.
         assert!(script.contains("flock -n 9"));
         // Tokens are read from their absolute 0600 files, never argv.
-        assert!(script.contains("'/home/admin/.spin/ansible/.cf-new-token-r1'"));
-        assert!(script.contains("'/home/admin/.spin/ansible/.cf-old-token-r1'"));
+        assert!(script.contains("'/home/admin/.fadogen/ansible/.cf-new-token-r1'"));
+        assert!(script.contains("'/home/admin/.fadogen/ansible/.cf-old-token-r1'"));
     }
 }

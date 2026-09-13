@@ -13,7 +13,7 @@ record with monotone removal flags and a small `.removed-<uuid>` marker on the
 server. Stale team payloads cannot clear those flags; an offline client's old
 configuration cannot re-register that remote identity. Reusing a name, domain
 or ports after removal creates a new UUID. A server with an outstanding target
-cannot be deleted through Spin.
+cannot be deleted through Fadogen.
 
 ## Evidence, 2026-09-12
 
@@ -39,7 +39,7 @@ cannot be deleted through Spin.
 No hosted CI, app development server or app build was run. The encrypted blob
 exchange test is in-process; it does not exercise live iroh transport or the
 Tauri UI. The VM uses fixture Caddy/whoami images and loopback HTTP. It verifies
-Rust-generated application Units, but not the custom Spin proxy image, public
+Rust-generated application Units, but not the custom Fadogen proxy image, public
 ACME, OpenSSH authentication, secrets or a production VPS.
 
 ## Reproduce the VM input
@@ -47,7 +47,7 @@ ACME, OpenSSH authentication, secrets or a production VPS.
 From `src-tauri/`, export a restored configuration using the focused test:
 
 ```sh
-SPIN_SHARED_SITE_FIXTURE=/tmp/spin-shared-site.json \
+FADOGEN_SHARED_SITE_FIXTURE=/tmp/fadogen-shared-site.json \
   cargo test shared_site_is_usable_on_a_second_device_without_the_local_checkout
 ```
 
@@ -57,12 +57,12 @@ that VM, then run the harness from the repository as that user:
 
 ```sh
 XDG_RUNTIME_DIR="/run/user/$(id -u)" \
-  SPIN_SHARED_SITE_FIXTURE=/path/in/vm/spin-shared-site.json \
-  SPIN_DISPOSABLE_DEPLOYMENT_TESTS=1 PYTHONDONTWRITEBYTECODE=1 \
+  FADOGEN_SHARED_SITE_FIXTURE=/path/in/vm/fadogen-shared-site.json \
+  FADOGEN_DISPOSABLE_DEPLOYMENT_TESTS=1 PYTHONDONTWRITEBYTECODE=1 \
   python3 scripts/qualify-site-removal.py
 ```
 
 The default harness remains usable without a shared fixture. Both forms refuse
-an existing Spin configuration or Quadlet directory. Delete the disposable VM
-after qualification; never use the developer's Spin runtime or default Podman
+an existing Fadogen configuration or Quadlet directory. Delete the disposable VM
+after qualification; never use the developer's Fadogen runtime or default Podman
 Machine.

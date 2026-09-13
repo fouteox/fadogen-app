@@ -15,16 +15,16 @@ use crate::infra::keychain as credentials;
 const AGE_PRIVATE_KEY: &str = "age_private_key";
 
 /// HKDF salt for deterministic derivation.
-const HKDF_SALT: &[u8] = b"spin";
+const HKDF_SALT: &[u8] = b"fadogen";
 
 /// HKDF info for age identity derivation.
 const HKDF_INFO: &[u8] = b"age-identity-v1";
 
 /// HKDF info for personal topic ID derivation.
-const PERSONAL_TOPIC_INFO: &[u8] = b"spin:sync:personal-topic-v1";
+const PERSONAL_TOPIC_INFO: &[u8] = b"fadogen:sync:personal-topic-v1";
 
 /// HKDF info for the per-member Ed25519 signing-identity seed.
-const SIGNING_IDENTITY_INFO: &[u8] = b"spin:identity:member-signing-v1";
+const SIGNING_IDENTITY_INFO: &[u8] = b"fadogen:identity:member-signing-v1";
 
 /// A generated identity containing the public key, mnemonic phrase, and private key.
 #[derive(Debug, Clone, serde::Serialize, specta::Type)]
@@ -52,7 +52,7 @@ pub fn generate_mnemonic() -> Result<String> {
 ///
 /// Derivation chain:
 /// 1. Mnemonic → PBKDF2-HMAC-SHA512 seed (BIP-39 standard, empty passphrase)
-/// 2. Seed → HKDF-SHA256(salt="spin", info="age-identity-v1") → 32 bytes
+/// 2. Seed → HKDF-SHA256(salt="fadogen", info="age-identity-v1") → 32 bytes
 /// 3. 32 bytes → bech32(hrp="age-secret-key-") → AGE-SECRET-KEY-1...
 /// 4. Parse as age Identity → extract public key
 pub fn derive_keypair_from_mnemonic(mnemonic: &str) -> Result<KeyPair> {

@@ -163,7 +163,7 @@ function DashboardPage() {
           </div>
         </div>
 
-        {/* Spin's Units, in Container mode on a running Machine */}
+        {/* Fadogen's Units, in Container mode on a running Machine */}
         {status?.currentMode === DEV_MODE.CONTAINER && status.units && (
           <UnitsSection units={status.units} />
         )}
@@ -183,7 +183,7 @@ function DashboardPage() {
 }
 
 /**
- * Spin's Units as systemd sees them in the Machine — the static catalog and
+ * Fadogen's Units as systemd sees them in the Machine — the static catalog and
  * the deposited project pods — with their journal on demand (this is where
  * the Traefik logs used to live).
  */
@@ -251,7 +251,7 @@ function StatusCard({ title, status, hasError }: StatusCardProps) {
 
 /**
  * Engine card: whether Podman makes the Container mode available, and when it
- * does not, why and what the developer can do about it. Spin never installs
+ * does not, why and what the developer can do about it. Fadogen never installs
  * Podman nor elevates privileges on their behalf.
  */
 function PodmanStatusCard({

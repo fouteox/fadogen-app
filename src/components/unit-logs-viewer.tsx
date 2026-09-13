@@ -10,7 +10,7 @@ export function unitDisplayName(service: string): string {
 }
 
 /**
- * Journal of one Spin Unit service as systemd keeps it in the Machine,
+ * Journal of one Fadogen Unit service as systemd keeps it in the Machine,
  * polled while displayed. The service name is validated backend-side
  * against the observable Units (static catalog plus deposited project pods).
  */

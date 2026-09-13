@@ -78,7 +78,7 @@ zend_extension=xdebug
 
     let defaults = PhpConfig::default();
     let content = format!(
-        r#"; Spin PHP configuration
+        r#"; Fadogen PHP configuration
 ; Auto-generated - edit freely
 
 {cacert_section}; === Extensions ===
@@ -132,7 +132,7 @@ daemonize = no
 error_log = /dev/stderr
 log_level = notice
 
-[spin_{short}]
+[fadogen_{short}]
 listen = {listen_address}
 
 pm = dynamic

@@ -230,7 +230,7 @@ mod tests {
         let podman = ScriptedPodman::new().ssh_output(ok(""));
 
         let out = podman
-            .exec("spin-myapp-php", &["php", "artisan", "octane:reload"])
+            .exec("fadogen-myapp-php", &["php", "artisan", "octane:reload"])
             .await
             .unwrap();
         assert!(out.success());
@@ -240,7 +240,7 @@ mod tests {
             vec![PodmanCall::ssh(&[
                 "podman",
                 "exec",
-                "spin-myapp-php",
+                "fadogen-myapp-php",
                 "php",
                 "artisan",
                 "octane:reload",

@@ -548,12 +548,12 @@ pub async fn switch_to_container(
 
     info!("[Mode] Starting the switched-on project pods...");
     // Whether the shared network's rendering verifiably landed: every pod
-    // declares Network=spin.network, so a gesture against a missing or
+    // declares Network=fadogen.network, so a gesture against a missing or
     // stale network definition could stop a working pod and fail to bring
     // it back — gated exactly like the startup rollout (review of PR #63).
     let shared_network_deposited = failed_files.as_ref().is_some_and(|failed| {
         use crate::domain::units::quadlet::Quadlet;
-        !failed.contains(&crate::domain::units::catalog::spin_network().file_name())
+        !failed.contains(&crate::domain::units::catalog::fadogen_network().file_name())
     });
     // The pods whose applied marker does not record the current rendering
     // are restarted, never merely started: a cold boot may have brought
@@ -1009,7 +1009,7 @@ pub async fn retry_pending_native_stop(
 /// Switches to the Native mode.
 ///
 /// 1. Persist the mode so background tasks see it
-/// 2. Stop Spin's Units — deposited project pods included — without ever
+/// 2. Stop Fadogen's Units — deposited project pods included — without ever
 ///    touching the Machine or the deposited files: the desired state stays
 ///    in the `[Install]` sections, so coming back finds the exact state
 ///    (ADR 0017). Best-effort: an unreachable Machine means nothing is
@@ -2066,7 +2066,7 @@ mod tests {
             command: vec!["sh".to_string()],
             stdin: Some(
                 format!(
-                    "set -e\numask 077\nmkdir -p {dir}\ncat > {dir}/'{file}' <<'SPIN_UNIT_EOF'\n{content}SPIN_UNIT_EOF\n",
+                    "set -e\numask 077\nmkdir -p {dir}\ncat > {dir}/'{file}' <<'FADOGEN_UNIT_EOF'\n{content}FADOGEN_UNIT_EOF\n",
                     dir = units::QUADLET_DIR
                 )
                 .into_bytes(),
@@ -2105,7 +2105,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let url = format!(
             "sqlite:{}?mode=rwc",
-            dir.path().join("spin.sqlite").display()
+            dir.path().join("fadogen.sqlite").display()
         );
         let pool = SqlitePoolOptions::new()
             .max_connections(2)
@@ -2153,7 +2153,7 @@ mod tests {
                 "--user",
                 "stop",
                 "mailpit.service",
-                "spin-network.service",
+                "fadogen-network.service",
             ])
         );
         // The pre-pull checks the Mailpit image next (present here).
@@ -2180,8 +2180,8 @@ mod tests {
             PodmanCall::ssh(&["systemctl", "--user", "restart", "mailpit.service"])
         );
         assert_eq!(calls.len(), 7);
-        // The reference copies landed in Spin's data directory.
-        assert!(unit_paths.reference_dir.join("spin.network").is_file());
+        // The reference copies landed in Fadogen's data directory.
+        assert!(unit_paths.reference_dir.join("fadogen.network").is_file());
         assert!(unit_paths.reference_dir.join("mailpit.container").is_file());
         assert_eq!(
             steps.steps,
@@ -2476,7 +2476,7 @@ mod tests {
     /// A real directory for a test project: the resolution skips projects
     /// whose tree is missing, so fictional paths would vanish from specs.
     fn existing_project_path(name: &str) -> String {
-        let dir = std::env::temp_dir().join("spin-mode-tests").join(name);
+        let dir = std::env::temp_dir().join("fadogen-mode-tests").join(name);
         std::fs::create_dir_all(&dir).unwrap();
         dir.to_string_lossy().into_owned()
     }
@@ -2523,9 +2523,9 @@ mod tests {
         let beta = create_project(&pool, "beta", "8.4").await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         std::fs::write(
-            unit_paths.reference_dir.join("spin-beta.pod"),
+            unit_paths.reference_dir.join("fadogen-beta.pod"),
             format!(
-                "# SpinProject={}\n[Pod]\nPodName=spin-beta\n",
+                "# FadogenProject={}\n[Pod]\nPodName=fadogen-beta\n",
                 projects::volume_key(&beta.id).unwrap()
             ),
         )
@@ -2538,7 +2538,7 @@ mod tests {
                 code: Some(3),
                 stdout: "inactive\n".into(),
                 ..Default::default()
-            }) // is-active spin-beta-pod.service: the stale disabled pod is down
+            }) // is-active fadogen-beta-pod.service: the stale disabled pod is down
             .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(ok_ssh()) // image exists php (alpha; beta is off): present
             .ssh_output(ok_ssh()) // batched deposit of the six files
@@ -2549,7 +2549,7 @@ mod tests {
                 stdout: "inactive\n".into(),
                 ..Default::default()
             }) // fresh is-active: beta still down, marked without a gesture
-            .ssh_output(ok_ssh()); // restart spin-alpha-pod.service
+            .ssh_output(ok_ssh()); // restart fadogen-alpha-pod.service
         let (emitter, _events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
@@ -2582,7 +2582,12 @@ mod tests {
         // and stale — is checked for a manual start (it stays down).
         assert_eq!(
             calls[3],
-            PodmanCall::ssh(&["systemctl", "--user", "is-active", "spin-beta-pod.service"])
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "is-active",
+                "fadogen-beta-pod.service"
+            ])
         );
         // The pre-pull only checks the images the switch is about to run:
         // the static catalog plus alpha's PHP image (beta is switched off,
@@ -2613,26 +2618,41 @@ mod tests {
         // switched-on pod's reconciliation restart.
         assert_eq!(
             calls[9],
-            PodmanCall::ssh(&["systemctl", "--user", "is-active", "spin-beta-pod.service"])
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "is-active",
+                "fadogen-beta-pod.service"
+            ])
         );
         assert_eq!(
             calls[10],
-            PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"])
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "restart",
+                "fadogen-alpha-pod.service"
+            ])
         );
         // Success marks both pods applied: alpha after its restart, beta
         // because a switched-off pod runs nothing.
         assert!(
             unit_paths
                 .reference_dir
-                .join("spin-alpha.applied")
+                .join("fadogen-alpha.applied")
                 .is_file()
         );
-        assert!(unit_paths.reference_dir.join("spin-beta.applied").is_file());
+        assert!(
+            unit_paths
+                .reference_dir
+                .join("fadogen-beta.applied")
+                .is_file()
+        );
         // The reference copies carry the desired state for the next switch.
-        let alpha = std::fs::read_to_string(unit_paths.reference_dir.join("spin-alpha.pod"))
+        let alpha = std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-alpha.pod"))
             .expect("alpha reference copy");
         assert!(alpha.contains("[Install]"));
-        let beta = std::fs::read_to_string(unit_paths.reference_dir.join("spin-beta.pod"))
+        let beta = std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-beta.pod"))
             .expect("beta reference copy");
         assert!(!beta.contains("[Install]"));
     }
@@ -2653,9 +2673,9 @@ mod tests {
         // Deposited before with an [Install] section (enabled) and a
         // rendering that no longer matches the current resolution.
         std::fs::write(
-            unit_paths.reference_dir.join("spin-alpha.pod"),
+            unit_paths.reference_dir.join("fadogen-alpha.pod"),
             format!(
-                "# SpinProject={}\n[Pod]\nPodName=spin-alpha\nPublishPort=127.0.0.1:20776:8080\n\n[Install]\nWantedBy=default.target\n",
+                "# FadogenProject={}\n[Pod]\nPodName=fadogen-alpha\nPublishPort=127.0.0.1:20776:8080\n\n[Install]\nWantedBy=default.target\n",
                 projects::volume_key(&alpha.id).unwrap()
             ),
         )
@@ -2669,7 +2689,7 @@ mod tests {
             .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // start mailpit.service
-            .ssh_output(ok_ssh()); // restart spin-alpha-pod.service
+            .ssh_output(ok_ssh()); // restart fadogen-alpha-pod.service
         let (emitter, _events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
@@ -2688,13 +2708,18 @@ mod tests {
         assert_eq!(calls.len(), 9);
         assert_eq!(
             calls[8],
-            PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"])
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "restart",
+                "fadogen-alpha-pod.service"
+            ])
         );
     }
 
     #[tokio::test]
-    async fn a_spin_update_prepulls_the_new_tags_and_restarts_the_running_pods() {
-        // A Spin release bumps the pinned tags in the compiled catalog: the
+    async fn a_fadogen_update_prepulls_the_new_tags_and_restarts_the_running_pods() {
+        // A Fadogen release bumps the pinned tags in the compiled catalog: the
         // applied marker still records the previous release's rendering, so
         // the pod needs reconciliation. The switch pre-pulls the missing new
         // tags with progress BEFORE the natives stop — instead of letting
@@ -2707,9 +2732,9 @@ mod tests {
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         // Deposited enabled by the previous release.
         std::fs::write(
-            unit_paths.reference_dir.join("spin-alpha.pod"),
+            unit_paths.reference_dir.join("fadogen-alpha.pod"),
             format!(
-                "# SpinProject={}\n[Pod]\nPodName=spin-alpha\nPublishPort=127.0.0.1:20777:8080\n\n[Install]\nWantedBy=default.target\n",
+                "# FadogenProject={}\n[Pod]\nPodName=fadogen-alpha\nPublishPort=127.0.0.1:20777:8080\n\n[Install]\nWantedBy=default.target\n",
                 projects::volume_key(&alpha.id).unwrap()
             ),
         )
@@ -2717,8 +2742,8 @@ mod tests {
         // The applied marker records the previous release's rendering,
         // where the PHP Unit referenced an older pinned tag.
         std::fs::write(
-            unit_paths.reference_dir.join("spin-alpha.applied"),
-            "# spin-alpha.pod\n[Pod]\n# spin-alpha-php.container\nImage=docker.io/serversideup/php:8.4.20-frankenphp\n",
+            unit_paths.reference_dir.join("fadogen-alpha.applied"),
+            "# fadogen-alpha.pod\n[Pod]\n# fadogen-alpha-php.container\nImage=docker.io/serversideup/php:8.4.20-frankenphp\n",
         )
         .unwrap();
         let podman = ScriptedPodman::new()
@@ -2731,7 +2756,7 @@ mod tests {
             .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // start mailpit.service
-            .ssh_output(ok_ssh()); // restart spin-alpha-pod.service
+            .ssh_output(ok_ssh()); // restart fadogen-alpha-pod.service
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
@@ -2780,7 +2805,12 @@ mod tests {
         // plain start.
         assert_eq!(
             calls[9],
-            PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"])
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "restart",
+                "fadogen-alpha-pod.service"
+            ])
         );
         // The progress reached the UI and the batch was closed.
         let emitted = events.lock().unwrap();
@@ -2789,7 +2819,8 @@ mod tests {
         // The marker now records the current release's rendering: the next
         // switch has nothing to reconcile.
         let marker =
-            std::fs::read_to_string(unit_paths.reference_dir.join("spin-alpha.applied")).unwrap();
+            std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-alpha.applied"))
+                .unwrap();
         assert!(marker.contains("Image=docker.io/serversideup/php:8.4.24-frankenphp"));
     }
 
@@ -2810,9 +2841,9 @@ mod tests {
         claim_port(&pool, &beta.id, 20777).await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         std::fs::write(
-            unit_paths.reference_dir.join("spin-beta.pod"),
+            unit_paths.reference_dir.join("fadogen-beta.pod"),
             format!(
-                "# SpinProject={}\n[Pod]\nPodName=spin-beta\n",
+                "# FadogenProject={}\n[Pod]\nPodName=fadogen-beta\n",
                 projects::volume_key(&beta.id).unwrap()
             ),
         )
@@ -2859,11 +2890,21 @@ mod tests {
         assert_eq!(calls.len(), 9);
         assert_eq!(
             calls[8],
-            PodmanCall::ssh(&["systemctl", "--user", "is-active", "spin-beta-pod.service"])
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "is-active",
+                "fadogen-beta-pod.service"
+            ])
         );
         // No marker: the deferred pod must stay in the reconciliation's
         // sight, never read as applied.
-        assert!(!unit_paths.reference_dir.join("spin-beta.applied").exists());
+        assert!(
+            !unit_paths
+                .reference_dir
+                .join("fadogen-beta.applied")
+                .exists()
+        );
     }
 
     #[tokio::test]
@@ -2882,9 +2923,9 @@ mod tests {
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         // Deposited switched off; no applied marker: needing reconciliation.
         std::fs::write(
-            unit_paths.reference_dir.join("spin-beta.pod"),
+            unit_paths.reference_dir.join("fadogen-beta.pod"),
             format!(
-                "# SpinProject={}\n[Pod]\nPodName=spin-beta\n",
+                "# FadogenProject={}\n[Pod]\nPodName=fadogen-beta\n",
                 projects::volume_key(&beta.id).unwrap()
             ),
         )
@@ -2909,7 +2950,7 @@ mod tests {
                 stdout: "active\n".into(),
                 ..Default::default()
             }) // fresh is-active: still running, the gesture proceeds
-            .ssh_output(ok_ssh()); // try-restart spin-beta-pod.service
+            .ssh_output(ok_ssh()); // try-restart fadogen-beta-pod.service
         let (emitter, _events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
@@ -2941,7 +2982,12 @@ mod tests {
         assert_eq!(calls.len(), 12);
         assert_eq!(
             calls[3],
-            PodmanCall::ssh(&["systemctl", "--user", "is-active", "spin-beta-pod.service"])
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "is-active",
+                "fadogen-beta-pod.service"
+            ])
         );
         assert_eq!(
             calls[6],
@@ -2957,7 +3003,12 @@ mod tests {
         // itself checks activity at the moment of the gesture.
         assert_eq!(
             calls[10],
-            PodmanCall::ssh(&["systemctl", "--user", "is-active", "spin-beta-pod.service"])
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "is-active",
+                "fadogen-beta-pod.service"
+            ])
         );
         assert_eq!(
             calls[11],
@@ -2965,14 +3016,19 @@ mod tests {
                 "systemctl",
                 "--user",
                 "try-restart",
-                "spin-beta-pod.service",
+                "fadogen-beta-pod.service",
             ])
         );
-        assert!(unit_paths.reference_dir.join("spin-beta.applied").is_file());
+        assert!(
+            unit_paths
+                .reference_dir
+                .join("fadogen-beta.applied")
+                .is_file()
+        );
         // The desired state stays off: only the running instance was
         // recycled onto the fresh configuration.
         let reference =
-            std::fs::read_to_string(unit_paths.reference_dir.join("spin-beta.pod")).unwrap();
+            std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-beta.pod")).unwrap();
         assert!(!reference.contains("[Install]"));
     }
 
@@ -2990,9 +3046,9 @@ mod tests {
         claim_port(&pool, &beta.id, 20777).await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         std::fs::write(
-            unit_paths.reference_dir.join("spin-beta.pod"),
+            unit_paths.reference_dir.join("fadogen-beta.pod"),
             format!(
-                "# SpinProject={}\n[Pod]\nPodName=spin-beta\n",
+                "# FadogenProject={}\n[Pod]\nPodName=fadogen-beta\n",
                 projects::volume_key(&beta.id).unwrap()
             ),
         )
@@ -3013,7 +3069,7 @@ mod tests {
                 stdout: "active\n".into(),
                 ..Default::default()
             }) // fresh is-active recovers: the pod runs
-            .ssh_output(ok_ssh()); // try-restart spin-beta-pod.service
+            .ssh_output(ok_ssh()); // try-restart fadogen-beta-pod.service
         let (emitter, _events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
@@ -3044,10 +3100,15 @@ mod tests {
                 "systemctl",
                 "--user",
                 "try-restart",
-                "spin-beta-pod.service",
+                "fadogen-beta-pod.service",
             ])
         );
-        assert!(unit_paths.reference_dir.join("spin-beta.applied").is_file());
+        assert!(
+            unit_paths
+                .reference_dir
+                .join("fadogen-beta.applied")
+                .is_file()
+        );
     }
 
     #[tokio::test]
@@ -3062,9 +3123,9 @@ mod tests {
         claim_port(&pool, &beta.id, 20777).await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         std::fs::write(
-            unit_paths.reference_dir.join("spin-beta.pod"),
+            unit_paths.reference_dir.join("fadogen-beta.pod"),
             format!(
-                "# SpinProject={}\n[Pod]\nPodName=spin-beta\n",
+                "# FadogenProject={}\n[Pod]\nPodName=fadogen-beta\n",
                 projects::volume_key(&beta.id).unwrap()
             ),
         )
@@ -3103,9 +3164,19 @@ mod tests {
         );
         assert_eq!(
             calls[9],
-            PodmanCall::ssh(&["systemctl", "--user", "is-active", "spin-beta-pod.service"])
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "is-active",
+                "fadogen-beta-pod.service"
+            ])
         );
-        assert!(!unit_paths.reference_dir.join("spin-beta.applied").exists());
+        assert!(
+            !unit_paths
+                .reference_dir
+                .join("fadogen-beta.applied")
+                .exists()
+        );
     }
 
     #[tokio::test]
@@ -3275,7 +3346,7 @@ mod tests {
                 "--user",
                 "stop",
                 "mailpit.service",
-                "spin-network.service",
+                "fadogen-network.service",
             ])
         );
         assert!(
@@ -3327,9 +3398,14 @@ mod tests {
 
         assert!(matches!(
             err,
-            ServiceError::UnitFailed { name, .. } if name.contains("spin-alpha.pod")
+            ServiceError::UnitFailed { name, .. } if name.contains("fadogen-alpha.pod")
         ));
-        assert!(!unit_paths.reference_dir.join("spin-alpha.applied").exists());
+        assert!(
+            !unit_paths
+                .reference_dir
+                .join("fadogen-alpha.applied")
+                .exists()
+        );
         // The surviving member deposit was rolled back with the pod: no
         // untracked remote file outlives the failed first deposit.
         assert_eq!(
@@ -3400,8 +3476,8 @@ mod tests {
                 "systemctl",
                 "--user",
                 "stop",
-                "spin-alpha-php.service",
-                "spin-alpha-pod.service",
+                "fadogen-alpha-php.service",
+                "fadogen-alpha-pod.service",
             ])
         );
         assert_eq!(
@@ -3409,15 +3485,20 @@ mod tests {
             PodmanCall::ssh(&[
                 "rm",
                 "-f",
-                &format!("{}/'spin-alpha.pod'", units::QUADLET_DIR),
-                &format!("{}/'spin-alpha-php.container'", units::QUADLET_DIR),
+                &format!("{}/'fadogen-alpha.pod'", units::QUADLET_DIR),
+                &format!("{}/'fadogen-alpha-php.container'", units::QUADLET_DIR),
             ])
         );
         assert_eq!(
             calls[7],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
-        assert!(!unit_paths.reference_dir.join("spin-alpha.applied").exists());
+        assert!(
+            !unit_paths
+                .reference_dir
+                .join("fadogen-alpha.applied")
+                .exists()
+        );
     }
 
     #[tokio::test]
@@ -3431,21 +3512,21 @@ mod tests {
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "alpha", "8.4").await;
         let key = projects::volume_key(&alpha.id).expect("usable project id");
-        let volume_file = format!("spin-alpha-{key}-mariadb-data.volume");
+        let volume_file = format!("fadogen-alpha-{key}-mariadb-data.volume");
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         // The stale family's identity-bearing pod copy, switched on: a
         // family without it reads as an identity-less residue and is swept
         // instead of the stale-member flow (review of PR #63).
         std::fs::write(
-            unit_paths.reference_dir.join("spin-alpha.pod"),
+            unit_paths.reference_dir.join("fadogen-alpha.pod"),
             format!(
-                "# SpinProject={key}\n[Pod]\nPodName=spin-alpha\n\n[Install]\nWantedBy=default.target\n"
+                "# FadogenProject={key}\n[Pod]\nPodName=fadogen-alpha\n\n[Install]\nWantedBy=default.target\n"
             ),
         )
         .unwrap();
         std::fs::write(unit_paths.reference_dir.join(&volume_file), "[Volume]\n").unwrap();
         std::fs::write(
-            unit_paths.reference_dir.join("spin-alpha-db.container"),
+            unit_paths.reference_dir.join("fadogen-alpha-db.container"),
             "[Container]\n",
         )
         .unwrap();
@@ -3461,7 +3542,7 @@ mod tests {
             .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // restart mailpit.service (no copy yet)
-            .ssh_output(ok_ssh()); // restart spin-alpha-pod.service
+            .ssh_output(ok_ssh()); // restart fadogen-alpha-pod.service
         let (emitter, _events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
@@ -3484,8 +3565,8 @@ mod tests {
                 "systemctl",
                 "--user",
                 "stop",
-                "spin-alpha-db.service",
-                &format!("spin-alpha-{key}-mariadb-data-volume.service"),
+                "fadogen-alpha-db.service",
+                &format!("fadogen-alpha-{key}-mariadb-data-volume.service"),
             ])
         );
         assert_eq!(
@@ -3494,7 +3575,7 @@ mod tests {
                 "rm",
                 "-f",
                 &format!("{}/'{volume_file}'", units::QUADLET_DIR),
-                &format!("{}/'spin-alpha-db.container'", units::QUADLET_DIR),
+                &format!("{}/'fadogen-alpha-db.container'", units::QUADLET_DIR),
             ])
         );
         assert_eq!(
@@ -3506,7 +3587,7 @@ mod tests {
         assert!(
             !unit_paths
                 .reference_dir
-                .join("spin-alpha-db.container")
+                .join("fadogen-alpha-db.container")
                 .exists()
         );
     }
@@ -3523,13 +3604,17 @@ mod tests {
         let alpha = create_project(&pool, "alpha", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
-        std::fs::write(unit_paths.reference_dir.join("spin-ghost.pod"), "[Pod]\n").unwrap();
         std::fs::write(
-            unit_paths.reference_dir.join("spin-ghost-php.container"),
+            unit_paths.reference_dir.join("fadogen-ghost.pod"),
+            "[Pod]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            unit_paths.reference_dir.join("fadogen-ghost-php.container"),
             "[Container]\n",
         )
         .unwrap();
-        std::fs::write(unit_paths.reference_dir.join("spin-ghost.applied"), "#").unwrap();
+        std::fs::write(unit_paths.reference_dir.join("fadogen-ghost.applied"), "#").unwrap();
         let podman = ScriptedPodman::new()
             .version(Some("6.0.2"))
             .machines(running_default_machine())
@@ -3542,7 +3627,7 @@ mod tests {
             .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // restart mailpit.service (no copy yet)
-            .ssh_output(ok_ssh()); // restart spin-alpha-pod.service
+            .ssh_output(ok_ssh()); // restart fadogen-alpha-pod.service
         let (emitter, _events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
@@ -3565,8 +3650,8 @@ mod tests {
                 "systemctl",
                 "--user",
                 "stop",
-                "spin-ghost-php.service",
-                "spin-ghost-pod.service",
+                "fadogen-ghost-php.service",
+                "fadogen-ghost-pod.service",
             ])
         );
         assert_eq!(
@@ -3574,8 +3659,8 @@ mod tests {
             PodmanCall::ssh(&[
                 "rm",
                 "-f",
-                &format!("{}/'spin-ghost.pod'", units::QUADLET_DIR),
-                &format!("{}/'spin-ghost-php.container'", units::QUADLET_DIR),
+                &format!("{}/'fadogen-ghost.pod'", units::QUADLET_DIR),
+                &format!("{}/'fadogen-ghost-php.container'", units::QUADLET_DIR),
             ])
         );
         assert_eq!(
@@ -3583,9 +3668,9 @@ mod tests {
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
         for name in [
-            "spin-ghost.pod",
-            "spin-ghost-php.container",
-            "spin-ghost.applied",
+            "fadogen-ghost.pod",
+            "fadogen-ghost-php.container",
+            "fadogen-ghost.applied",
         ] {
             assert!(
                 !unit_paths.reference_dir.join(name).exists(),
@@ -3593,7 +3678,7 @@ mod tests {
             );
         }
         // The living project was redeposited untouched.
-        assert!(unit_paths.reference_dir.join("spin-alpha.pod").is_file());
+        assert!(unit_paths.reference_dir.join("fadogen-alpha.pod").is_file());
     }
 
     #[tokio::test]
@@ -3604,7 +3689,11 @@ mod tests {
         // A reference-only pod (its project is gone) boots too on a cold
         // start: the refusal must stop it as well.
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
-        std::fs::write(unit_paths.reference_dir.join("spin-ghost.pod"), "[Pod]\n").unwrap();
+        std::fs::write(
+            unit_paths.reference_dir.join("fadogen-ghost.pod"),
+            "[Pod]\n",
+        )
+        .unwrap();
         // Version, machine list, the up-front stop of the cold-booted
         // Units (the reference-only ghost pod included), then the two image
         // presence checks: the probe refusal deposits nothing and has
@@ -3657,11 +3746,11 @@ mod tests {
                 "systemctl",
                 "--user",
                 "stop",
-                "spin-ghost-pod.service",
-                "spin-alpha-php.service",
-                "spin-alpha-pod.service",
+                "fadogen-ghost-pod.service",
+                "fadogen-alpha-php.service",
+                "fadogen-alpha-pod.service",
                 "mailpit.service",
-                "spin-network.service",
+                "fadogen-network.service",
             ])
         );
         assert_eq!(get_current_mode(&pool).await, DevMode::Native);
@@ -3713,10 +3802,14 @@ mod tests {
         claim_port(&pool, &alpha.id, 20777).await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         let deposited = format!(
-            "# SpinProject={}\n[Pod]\nPodName=spin-alpha\n\n[Install]\nWantedBy=default.target\n",
+            "# FadogenProject={}\n[Pod]\nPodName=fadogen-alpha\n\n[Install]\nWantedBy=default.target\n",
             projects::volume_key(&alpha.id).unwrap()
         );
-        std::fs::write(unit_paths.reference_dir.join("spin-alpha.pod"), &deposited).unwrap();
+        std::fs::write(
+            unit_paths.reference_dir.join("fadogen-alpha.pod"),
+            &deposited,
+        )
+        .unwrap();
         let podman = ScriptedPodman::new().ssh_output(ok_ssh());
         let (emitter, _events) = recording_emitter();
         let mut steps = RecordingSteps::default();
@@ -3734,13 +3827,13 @@ mod tests {
                 "systemctl",
                 "--user",
                 "stop",
-                "spin-alpha-pod.service",
+                "fadogen-alpha-pod.service",
                 "mailpit.service",
-                "spin-network.service",
+                "fadogen-network.service",
             ])]
         );
         let reference =
-            std::fs::read_to_string(unit_paths.reference_dir.join("spin-alpha.pod")).unwrap();
+            std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-alpha.pod")).unwrap();
         assert_eq!(reference, deposited);
     }
 
@@ -3764,7 +3857,7 @@ mod tests {
                 "--user",
                 "stop",
                 "mailpit.service",
-                "spin-network.service",
+                "fadogen-network.service",
             ])]
         );
         assert_eq!(
@@ -3855,7 +3948,7 @@ mod tests {
                 "--user",
                 "stop",
                 "mailpit.service",
-                "spin-network.service",
+                "fadogen-network.service",
             ]))
         );
     }
@@ -3909,7 +4002,7 @@ mod tests {
             .ssh_output(ok_ssh()) // image exists php: present
             .ssh_output(ok_ssh()) // batched deposit of the pod and its member
             .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()); // restart spin-alpha-pod.service (no marker yet)
+            .ssh_output(ok_ssh()); // restart fadogen-alpha-pod.service (no marker yet)
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
         let mut steps = RecordingProjectSteps::default();
@@ -3950,7 +4043,12 @@ mod tests {
         // to a start on a stopped pod).
         assert_eq!(
             calls[3],
-            PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"])
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "restart",
+                "fadogen-alpha-pod.service"
+            ])
         );
         // The images were ensured, then the write probe ran; the mutation
         // superseded any in-flight startup snapshot — a pending startup
@@ -3973,7 +4071,7 @@ mod tests {
         );
         // The reference copy IS the desired state (ADR 0017).
         let reference =
-            std::fs::read_to_string(unit_paths.reference_dir.join("spin-alpha.pod")).unwrap();
+            std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-alpha.pod")).unwrap();
         assert!(reference.contains("[Install]\nWantedBy=default.target"));
         assert!(
             projects::project_is_switched_on(
@@ -3986,7 +4084,7 @@ mod tests {
         assert!(
             unit_paths
                 .reference_dir
-                .join("spin-alpha.applied")
+                .join("fadogen-alpha.applied")
                 .is_file()
         );
     }
@@ -4006,8 +4104,8 @@ mod tests {
         claim_port(&pool, &alpha.id, 20777).await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         std::fs::write(
-            unit_paths.reference_dir.join("spin-ghostgate.pod"),
-            "# SpinProject=deadbeef\n[Pod]\nPodName=spin-ghostgate\n\n[Install]\nWantedBy=default.target\n",
+            unit_paths.reference_dir.join("fadogen-ghostgate.pod"),
+            "# FadogenProject=deadbeef\n[Pod]\nPodName=fadogen-ghostgate\n\n[Install]\nWantedBy=default.target\n",
         )
         .unwrap();
         let podman = ScriptedPodman::new()
@@ -4017,7 +4115,7 @@ mod tests {
             .ssh_output(ok_ssh()) // sweep: daemon-reload
             .ssh_output(ok_ssh()) // batched deposit of the pod and its member
             .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()); // restart spin-ghostgate-pod.service
+            .ssh_output(ok_ssh()); // restart fadogen-ghostgate-pod.service
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
         let mut steps = RecordingProjectSteps::default();
@@ -4042,14 +4140,19 @@ mod tests {
         // The ghost family is stopped and removed BEFORE any deposit.
         assert_eq!(
             calls[1],
-            PodmanCall::ssh(&["systemctl", "--user", "stop", "spin-ghostgate-pod.service"])
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "stop",
+                "fadogen-ghostgate-pod.service"
+            ])
         );
         assert_eq!(
             calls[2],
             PodmanCall::ssh(&[
                 "rm",
                 "-f",
-                "~/.config/containers/systemd/'spin-ghostgate.pod'",
+                "~/.config/containers/systemd/'fadogen-ghostgate.pod'",
             ])
         );
         assert_eq!(
@@ -4064,7 +4167,7 @@ mod tests {
                 "systemctl",
                 "--user",
                 "restart",
-                "spin-ghostgate-pod.service",
+                "fadogen-ghostgate-pod.service",
             ])
         );
         // The copy now records the LIVING identity, switched on.
@@ -4090,9 +4193,9 @@ mod tests {
         claim_port(&pool, &alpha.id, 20777).await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         std::fs::write(
-            unit_paths.reference_dir.join("spin-alpha.pod"),
+            unit_paths.reference_dir.join("fadogen-alpha.pod"),
             format!(
-                "# SpinProject={}\n[Pod]\nPodName=spin-alpha\n\n[Install]\nWantedBy=default.target\n",
+                "# FadogenProject={}\n[Pod]\nPodName=fadogen-alpha\n\n[Install]\nWantedBy=default.target\n",
                 projects::volume_key(&alpha.id).unwrap()
             ),
         )
@@ -4100,7 +4203,7 @@ mod tests {
         let podman = ScriptedPodman::new()
             .ssh_output(ok_ssh()) // batched deposit of the pod and its member
             .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()); // stop spin-alpha-pod.service
+            .ssh_output(ok_ssh()); // stop fadogen-alpha-pod.service
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
         let mut steps = RecordingProjectSteps::default();
@@ -4130,10 +4233,10 @@ mod tests {
         );
         assert_eq!(
             calls[2],
-            PodmanCall::ssh(&["systemctl", "--user", "stop", "spin-alpha-pod.service"])
+            PodmanCall::ssh(&["systemctl", "--user", "stop", "fadogen-alpha-pod.service"])
         );
         let reference =
-            std::fs::read_to_string(unit_paths.reference_dir.join("spin-alpha.pod")).unwrap();
+            std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-alpha.pod")).unwrap();
         assert!(!reference.contains("[Install]"));
         assert!(
             !projects::project_is_switched_on(
@@ -4147,7 +4250,7 @@ mod tests {
         assert!(
             unit_paths
                 .reference_dir
-                .join("spin-alpha.applied")
+                .join("fadogen-alpha.applied")
                 .is_file()
         );
     }
@@ -4169,14 +4272,14 @@ mod tests {
         std::fs::remove_dir_all(&ghosted.path).unwrap();
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         std::fs::write(
-            unit_paths.reference_dir.join("spin-ghosted.pod"),
-            "[Pod]\nPodName=spin-ghosted\nPublishPort=127.0.0.1:20777:8080\n\n[Install]\nWantedBy=default.target\n",
+            unit_paths.reference_dir.join("fadogen-ghosted.pod"),
+            "[Pod]\nPodName=fadogen-ghosted\nPublishPort=127.0.0.1:20777:8080\n\n[Install]\nWantedBy=default.target\n",
         )
         .unwrap();
         let podman = ScriptedPodman::new()
-            .ssh_output(ok_ssh()) // redeposit spin-ghosted.pod (stripped)
+            .ssh_output(ok_ssh()) // redeposit fadogen-ghosted.pod (stripped)
             .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()); // stop spin-ghosted-pod.service
+            .ssh_output(ok_ssh()); // stop fadogen-ghosted-pod.service
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
         let mut steps = RecordingProjectSteps::default();
@@ -4200,19 +4303,19 @@ mod tests {
         assert_eq!(calls.len(), 3);
         // The stripped rendering travels on stdin: the deposited identity,
         // its [Install] section gone.
-        let expected = "[Pod]\nPodName=spin-ghosted\nPublishPort=127.0.0.1:20777:8080\n";
-        assert_eq!(calls[0], raw_deposit_call("spin-ghosted.pod", expected));
+        let expected = "[Pod]\nPodName=fadogen-ghosted\nPublishPort=127.0.0.1:20777:8080\n";
+        assert_eq!(calls[0], raw_deposit_call("fadogen-ghosted.pod", expected));
         assert_eq!(
             calls[1],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
         assert_eq!(
             calls[2],
-            PodmanCall::ssh(&["systemctl", "--user", "stop", "spin-ghosted-pod.service"])
+            PodmanCall::ssh(&["systemctl", "--user", "stop", "fadogen-ghosted-pod.service"])
         );
         assert_eq!(steps.steps, vec![PStep::ApplyProxy]);
         let reference =
-            std::fs::read_to_string(unit_paths.reference_dir.join("spin-ghosted.pod")).unwrap();
+            std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-ghosted.pod")).unwrap();
         assert_eq!(reference, expected);
         assert!(
             !projects::project_is_switched_on(
@@ -4237,22 +4340,22 @@ mod tests {
         let alpha = create_project(&pool, "stalemember", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
         let key = projects::volume_key(&alpha.id).expect("usable project id");
-        let volume_file = format!("spin-stalemember-{key}-mariadb-data.volume");
+        let volume_file = format!("fadogen-stalemember-{key}-mariadb-data.volume");
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         // A stale member implies an earlier successful deposit, which
         // always landed the identity-bearing pod copy too: without it the
         // family reads as an identity-less residue and is swept instead
         // (review of PR #63).
         std::fs::write(
-            unit_paths.reference_dir.join("spin-stalemember.pod"),
-            format!("# SpinProject={key}\n[Pod]\nPodName=spin-stalemember\n"),
+            unit_paths.reference_dir.join("fadogen-stalemember.pod"),
+            format!("# FadogenProject={key}\n[Pod]\nPodName=fadogen-stalemember\n"),
         )
         .unwrap();
         std::fs::write(unit_paths.reference_dir.join(&volume_file), "[Volume]\n").unwrap();
         std::fs::write(
             unit_paths
                 .reference_dir
-                .join("spin-stalemember-db.container"),
+                .join("fadogen-stalemember-db.container"),
             "[Container]\n",
         )
         .unwrap();
@@ -4263,7 +4366,7 @@ mod tests {
             .ssh_output(ok_ssh()) // daemon-reload after the removal
             .ssh_output(ok_ssh()) // batched deposit of the pod and its member
             .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()); // restart spin-stalemember-pod.service
+            .ssh_output(ok_ssh()); // restart fadogen-stalemember-pod.service
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
         let mut steps = RecordingProjectSteps::default();
@@ -4291,8 +4394,8 @@ mod tests {
                 "systemctl",
                 "--user",
                 "stop",
-                "spin-stalemember-db.service",
-                &format!("spin-stalemember-{key}-mariadb-data-volume.service"),
+                "fadogen-stalemember-db.service",
+                &format!("fadogen-stalemember-{key}-mariadb-data-volume.service"),
             ])
         );
         assert_eq!(
@@ -4301,7 +4404,7 @@ mod tests {
                 "rm",
                 "-f",
                 &format!("{}/'{volume_file}'", units::QUADLET_DIR),
-                &format!("{}/'spin-stalemember-db.container'", units::QUADLET_DIR),
+                &format!("{}/'fadogen-stalemember-db.container'", units::QUADLET_DIR),
             ])
         );
         // The stale reference copies are gone and nothing redeposited them.
@@ -4309,7 +4412,7 @@ mod tests {
         assert!(
             !unit_paths
                 .reference_dir
-                .join("spin-stalemember-db.container")
+                .join("fadogen-stalemember-db.container")
                 .exists()
         );
     }
@@ -4331,14 +4434,14 @@ mod tests {
         std::fs::create_dir_all(&env).unwrap();
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         std::fs::write(
-            unit_paths.reference_dir.join("spin-envbroken-off.pod"),
-            "[Pod]\nPodName=spin-envbroken-off\n\n[Install]\nWantedBy=default.target\n",
+            unit_paths.reference_dir.join("fadogen-envbroken-off.pod"),
+            "[Pod]\nPodName=fadogen-envbroken-off\n\n[Install]\nWantedBy=default.target\n",
         )
         .unwrap();
         let podman = ScriptedPodman::new()
-            .ssh_output(ok_ssh()) // redeposit spin-envbroken-off.pod (stripped)
+            .ssh_output(ok_ssh()) // redeposit fadogen-envbroken-off.pod (stripped)
             .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()); // stop spin-envbroken-off-pod.service
+            .ssh_output(ok_ssh()); // stop fadogen-envbroken-off-pod.service
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
         let mut steps = RecordingProjectSteps::default();
@@ -4364,11 +4467,11 @@ mod tests {
                 "systemctl",
                 "--user",
                 "stop",
-                "spin-envbroken-off-pod.service",
+                "fadogen-envbroken-off-pod.service",
             ]))
         );
         let reference =
-            std::fs::read_to_string(unit_paths.reference_dir.join("spin-envbroken-off.pod"))
+            std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-envbroken-off.pod"))
                 .unwrap();
         assert!(!reference.contains("[Install]"));
     }
@@ -4421,7 +4524,7 @@ mod tests {
                 "systemctl",
                 "--user",
                 "stop",
-                "spin-ghosted-noop-pod.service",
+                "fadogen-ghosted-noop-pod.service",
             ])
         );
         assert!(matches!(&calls[1], PodmanCall::Ssh { command, .. } if command[0] == "rm"));
@@ -4448,9 +4551,10 @@ mod tests {
         claim_port(&pool, &ghost.id, 20777).await;
         std::fs::remove_dir_all(&ghost.path).unwrap();
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
-        let deposited = "[Pod]\nPodName=spin-ghosted-fail\n\n[Install]\nWantedBy=default.target\n";
+        let deposited =
+            "[Pod]\nPodName=fadogen-ghosted-fail\n\n[Install]\nWantedBy=default.target\n";
         std::fs::write(
-            unit_paths.reference_dir.join("spin-ghosted-fail.pod"),
+            unit_paths.reference_dir.join("fadogen-ghosted-fail.pod"),
             deposited,
         )
         .unwrap();
@@ -4490,11 +4594,11 @@ mod tests {
         }));
         assert_eq!(
             calls[1],
-            raw_deposit_call("spin-ghosted-fail.pod", deposited)
+            raw_deposit_call("fadogen-ghosted-fail.pod", deposited)
         );
         // The copy did not advance: the desired state is still on.
         let reference =
-            std::fs::read_to_string(unit_paths.reference_dir.join("spin-ghosted-fail.pod"))
+            std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-ghosted-fail.pod"))
                 .unwrap();
         assert_eq!(reference, deposited);
     }
@@ -4614,7 +4718,7 @@ mod tests {
         assert!(matches!(err, ServiceError::ImagePullFailed { .. }));
         assert!(steps.steps.is_empty());
         assert_eq!(podman.calls().len(), 2);
-        assert!(!unit_paths.reference_dir.join("spin-alpha.pod").exists());
+        assert!(!unit_paths.reference_dir.join("fadogen-alpha.pod").exists());
     }
 
     #[tokio::test]
@@ -4654,7 +4758,7 @@ mod tests {
         // The probe ran, then nothing mutated: no deposit, no proxy.
         assert_eq!(steps.steps, vec![PStep::Probe("alpha".into())]);
         assert_eq!(podman.calls().len(), 1);
-        assert!(!unit_paths.reference_dir.join("spin-alpha.pod").exists());
+        assert!(!unit_paths.reference_dir.join("fadogen-alpha.pod").exists());
     }
 
     /// Project switch steps that mutate the project mid-probe, standing in
@@ -4710,7 +4814,7 @@ mod tests {
             .ssh_output(ok_ssh()) // image exists php 8.3: present (fresh spec)
             .ssh_output(ok_ssh()) // batched deposit of the pod and its member
             .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()); // restart spin-alpha-pod.service
+            .ssh_output(ok_ssh()); // restart fadogen-alpha-pod.service
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
         let mut steps = MutatingProjectSteps {
@@ -4759,7 +4863,7 @@ mod tests {
         );
         // What landed is the fresh spec, not the stale one.
         let member =
-            std::fs::read_to_string(unit_paths.reference_dir.join("spin-alpha-php.container"))
+            std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-alpha-php.container"))
                 .unwrap();
         assert!(member.contains("php:8.3.33-frankenphp"));
     }
@@ -4802,7 +4906,7 @@ mod tests {
 
         assert!(matches!(err, ServiceError::InvalidInput(_)));
         assert_eq!(podman.calls().len(), 1);
-        assert!(!unit_paths.reference_dir.join("spin-alpha.pod").exists());
+        assert!(!unit_paths.reference_dir.join("fadogen-alpha.pod").exists());
     }
 
     #[tokio::test]
@@ -4822,17 +4926,17 @@ mod tests {
         claim_port(&pool, &alpha.id, 20777).await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         let off_copy = format!(
-            "# SpinProject={}\n[Pod]\nPodName=spin-copyfail\nPublishPort=127.0.0.1:20777:8080\n",
+            "# FadogenProject={}\n[Pod]\nPodName=fadogen-copyfail\nPublishPort=127.0.0.1:20777:8080\n",
             projects::volume_key(&alpha.id).unwrap()
         );
         std::fs::write(
-            unit_paths.reference_dir.join("spin-copyfail.pod"),
+            unit_paths.reference_dir.join("fadogen-copyfail.pod"),
             &off_copy,
         )
         .unwrap();
         // A directory squatting the atomic write's temporary name: the
         // remote deposit succeeds, the host copy write of the .pod fails.
-        std::fs::create_dir(unit_paths.reference_dir.join("spin-copyfail.pod.tmp")).unwrap();
+        std::fs::create_dir(unit_paths.reference_dir.join("fadogen-copyfail.pod.tmp")).unwrap();
         let podman = ScriptedPodman::new()
             .ssh_output(ok_ssh()) // image exists php: present
             .ssh_output(ok_ssh()) // batched deposit (remote OK, host copy fails)
@@ -4870,15 +4974,18 @@ mod tests {
             !matches!(call, PodmanCall::Ssh { command, .. }
                 if command.contains(&"start".to_string()) || command.contains(&"restart".to_string()))
         }));
-        assert_eq!(calls[3], raw_deposit_call("spin-copyfail.pod", &off_copy));
+        assert_eq!(
+            calls[3],
+            raw_deposit_call("fadogen-copyfail.pod", &off_copy)
+        );
         // The copy still records OFF and no marker advanced.
         let reference =
-            std::fs::read_to_string(unit_paths.reference_dir.join("spin-copyfail.pod")).unwrap();
+            std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-copyfail.pod")).unwrap();
         assert_eq!(reference, off_copy);
         assert!(
             !unit_paths
                 .reference_dir
-                .join("spin-copyfail.applied")
+                .join("fadogen-copyfail.applied")
                 .exists()
         );
     }
@@ -4940,11 +5047,16 @@ mod tests {
         assert_eq!(calls.len(), 8);
         assert_eq!(
             calls[3],
-            PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"])
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "restart",
+                "fadogen-alpha-pod.service"
+            ])
         );
         assert_eq!(
             calls[7],
-            PodmanCall::ssh(&["systemctl", "--user", "start", "spin-alpha-pod.service"])
+            PodmanCall::ssh(&["systemctl", "--user", "start", "fadogen-alpha-pod.service"])
         );
     }
 
@@ -4964,15 +5076,19 @@ mod tests {
         claim_port(&pool, &alpha.id, 20777).await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         let deposited = format!(
-            "# SpinProject={}\n[Pod]\nPodName=spin-alpha\n\n[Install]\nWantedBy=default.target\n",
+            "# FadogenProject={}\n[Pod]\nPodName=fadogen-alpha\n\n[Install]\nWantedBy=default.target\n",
             projects::volume_key(&alpha.id).unwrap()
         );
-        std::fs::write(unit_paths.reference_dir.join("spin-alpha.pod"), &deposited).unwrap();
+        std::fs::write(
+            unit_paths.reference_dir.join("fadogen-alpha.pod"),
+            &deposited,
+        )
+        .unwrap();
         // The member's copy survives from the same earlier deposit: the
         // repair re-pins it alongside the pod instead of removing it.
         let member_copy = "[Container]\nImage=docker.io/serversideup/php:8.4.20-frankenphp\n";
         std::fs::write(
-            unit_paths.reference_dir.join("spin-alpha-php.container"),
+            unit_paths.reference_dir.join("fadogen-alpha-php.container"),
             member_copy,
         )
         .unwrap();
@@ -5008,7 +5124,7 @@ mod tests {
 
         assert!(matches!(
             err,
-            ServiceError::UnitFailed { name, .. } if name.contains("spin-alpha.pod")
+            ServiceError::UnitFailed { name, .. } if name.contains("fadogen-alpha.pod")
         ));
         let calls = podman.calls();
         assert_eq!(calls.len(), 6);
@@ -5018,16 +5134,21 @@ mod tests {
             !matches!(call, PodmanCall::Ssh { command, .. }
                 if command.contains(&"stop".to_string()))
         }));
-        assert_eq!(calls[2], raw_deposit_call("spin-alpha.pod", &deposited));
+        assert_eq!(calls[2], raw_deposit_call("fadogen-alpha.pod", &deposited));
         // The partial deposit still mutated the Machine: the startup
         // snapshot is superseded all the same.
         assert_eq!(steps.steps, vec![PStep::ApplyProxy]);
         // The copy did not advance: the desired state is still on, and the
         // marker stays pending for the next gesture to retry.
         let reference =
-            std::fs::read_to_string(unit_paths.reference_dir.join("spin-alpha.pod")).unwrap();
+            std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-alpha.pod")).unwrap();
         assert_eq!(reference, deposited);
-        assert!(!unit_paths.reference_dir.join("spin-alpha.applied").exists());
+        assert!(
+            !unit_paths
+                .reference_dir
+                .join("fadogen-alpha.applied")
+                .exists()
+        );
     }
 
     #[tokio::test]
@@ -5044,9 +5165,9 @@ mod tests {
         claim_port(&pool, &alpha.id, 20777).await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         std::fs::write(
-            unit_paths.reference_dir.join("spin-offmember.pod"),
+            unit_paths.reference_dir.join("fadogen-offmember.pod"),
             format!(
-                "# SpinProject={}\n[Pod]\nPodName=spin-offmember\n\n[Install]\nWantedBy=default.target\n",
+                "# FadogenProject={}\n[Pod]\nPodName=fadogen-offmember\n\n[Install]\nWantedBy=default.target\n",
                 projects::volume_key(&alpha.id).unwrap()
             ),
         )
@@ -5055,17 +5176,17 @@ mod tests {
         std::fs::create_dir(
             unit_paths
                 .reference_dir
-                .join("spin-offmember-php.container.tmp"),
+                .join("fadogen-offmember-php.container.tmp"),
         )
         .unwrap();
         let podman = ScriptedPodman::new()
-            .ssh_output(ok_ssh()) // deposit spin-offmember.pod (OFF, recorded)
-            .ssh_output(ok_ssh()) // deposit spin-offmember-php.container (copy fails)
+            .ssh_output(ok_ssh()) // deposit fadogen-offmember.pod (OFF, recorded)
+            .ssh_output(ok_ssh()) // deposit fadogen-offmember-php.container (copy fails)
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // repair: stop the unrecorded member
             .ssh_output(ok_ssh()) // repair: rm its remote file
             .ssh_output(ok_ssh()) // repair: daemon-reload
-            .ssh_output(ok_ssh()); // stop spin-offmember-pod.service — still runs
+            .ssh_output(ok_ssh()); // stop fadogen-offmember-pod.service — still runs
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
         let mut steps = RecordingProjectSteps::default();
@@ -5092,7 +5213,7 @@ mod tests {
                 "systemctl",
                 "--user",
                 "stop",
-                "spin-offmember-pod.service",
+                "fadogen-offmember-pod.service",
             ]))
         );
         // The recorded state is OFF, as deposited.
@@ -5124,15 +5245,17 @@ mod tests {
         // pod copy landed with it, or the family would read as an
         // identity-less residue and be swept instead (review of PR #63).
         std::fs::write(
-            unit_paths.reference_dir.join("spin-stalefail.pod"),
+            unit_paths.reference_dir.join("fadogen-stalefail.pod"),
             format!(
-                "# SpinProject={}\n[Pod]\nPodName=spin-stalefail\n",
+                "# FadogenProject={}\n[Pod]\nPodName=fadogen-stalefail\n",
                 projects::volume_key(&alpha.id).unwrap()
             ),
         )
         .unwrap();
         std::fs::write(
-            unit_paths.reference_dir.join("spin-stalefail-db.container"),
+            unit_paths
+                .reference_dir
+                .join("fadogen-stalefail-db.container"),
             "[Container]\n",
         )
         .unwrap();
@@ -5173,14 +5296,14 @@ mod tests {
             !matches!(call, PodmanCall::Ssh { command, .. }
                 if command.contains(&"start".to_string()) || command.contains(&"restart".to_string()))
         }));
-        let copy =
-            std::fs::read_to_string(unit_paths.reference_dir.join("spin-stalefail.pod")).unwrap();
-        assert!(copy.contains("PodName=spin-stalefail"));
+        let copy = std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-stalefail.pod"))
+            .unwrap();
+        assert!(copy.contains("PodName=fadogen-stalefail"));
         assert!(!copy.contains("[Install]"));
         assert!(
             !unit_paths
                 .reference_dir
-                .join("spin-stalefail.applied")
+                .join("fadogen-stalefail.applied")
                 .exists()
         );
     }
@@ -5201,9 +5324,9 @@ mod tests {
         claim_port(&pool, &alpha.id, 20777).await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         std::fs::write(
-            unit_paths.reference_dir.join("spin-stopfail.pod"),
+            unit_paths.reference_dir.join("fadogen-stopfail.pod"),
             format!(
-                "# SpinProject={}\n[Pod]\nPodName=spin-stopfail\n\n[Install]\nWantedBy=default.target\n",
+                "# FadogenProject={}\n[Pod]\nPodName=fadogen-stopfail\n\n[Install]\nWantedBy=default.target\n",
                 projects::volume_key(&alpha.id).unwrap()
             ),
         )
@@ -5215,7 +5338,7 @@ mod tests {
                 code: Some(1),
                 stderr: "job canceled".into(),
                 ..Default::default()
-            }) // stop spin-stopfail-pod.service fails
+            }) // stop fadogen-stopfail-pod.service fails
             .ssh_output(ok_ssh()) // revert: redeposit the ON rendering
             .ssh_output(ok_ssh()); // revert: daemon-reload
         let (emitter, _events) = recording_emitter();
@@ -5275,7 +5398,7 @@ mod tests {
         std::fs::create_dir(
             unit_paths
                 .reference_dir
-                .join("spin-memberfail-php.container.tmp"),
+                .join("fadogen-memberfail-php.container.tmp"),
         )
         .unwrap();
         let podman = ScriptedPodman::new()
@@ -5316,20 +5439,25 @@ mod tests {
         }));
         assert_eq!(
             calls[3],
-            PodmanCall::ssh(&["systemctl", "--user", "stop", "spin-memberfail-php.service",])
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "stop",
+                "fadogen-memberfail-php.service",
+            ])
         );
         assert_eq!(
             calls[4],
             PodmanCall::ssh(&[
                 "rm",
                 "-f",
-                &format!("{}/'spin-memberfail-php.container'", units::QUADLET_DIR),
+                &format!("{}/'fadogen-memberfail-php.container'", units::QUADLET_DIR),
             ])
         );
         assert!(
             !unit_paths
                 .reference_dir
-                .join("spin-memberfail.applied")
+                .join("fadogen-memberfail.applied")
                 .exists()
         );
     }
@@ -5350,15 +5478,15 @@ mod tests {
         claim_port(&pool, &alpha.id, 20777).await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         std::fs::write(
-            unit_paths.reference_dir.join("spin-markstale.pod"),
+            unit_paths.reference_dir.join("fadogen-markstale.pod"),
             format!(
-                "# SpinProject={}\n[Pod]\nPodName=spin-markstale\n",
+                "# FadogenProject={}\n[Pod]\nPodName=fadogen-markstale\n",
                 projects::volume_key(&alpha.id).unwrap()
             ),
         )
         .unwrap();
         std::fs::write(
-            unit_paths.reference_dir.join("spin-markstale.applied"),
+            unit_paths.reference_dir.join("fadogen-markstale.applied"),
             "# the OFF configuration, current until this gesture",
         )
         .unwrap();
@@ -5370,7 +5498,7 @@ mod tests {
                 code: Some(1),
                 stderr: "start request repeated too quickly".into(),
                 ..Default::default()
-            }); // restart spin-markstale-pod.service fails
+            }); // restart fadogen-markstale-pod.service fails
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
         let mut steps = RecordingProjectSteps::default();
@@ -5396,7 +5524,7 @@ mod tests {
         assert!(
             !unit_paths
                 .reference_dir
-                .join("spin-markstale.applied")
+                .join("fadogen-markstale.applied")
                 .exists()
         );
         // The desired state DID advance: the copy records ON.
@@ -5472,7 +5600,7 @@ mod tests {
             status.units,
             Some(vec![
                 units::UnitStatus {
-                    name: "spin-network.service".into(),
+                    name: "fadogen-network.service".into(),
                     active: true,
                     desired_active: true,
                 },
@@ -5496,9 +5624,13 @@ mod tests {
         let (_unit_dir, unit_paths) = test_unit_paths();
         update_dev_mode(&pool, DevMode::Container).await.unwrap();
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
-        std::fs::write(unit_paths.reference_dir.join("spin-alpha.pod"), "[Pod]\n").unwrap();
         std::fs::write(
-            unit_paths.reference_dir.join("spin-alpha-php.container"),
+            unit_paths.reference_dir.join("fadogen-alpha.pod"),
+            "[Pod]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            unit_paths.reference_dir.join("fadogen-alpha-php.container"),
             "[Container]\n",
         )
         .unwrap();
@@ -5528,16 +5660,16 @@ mod tests {
                 "systemctl",
                 "--user",
                 "is-active",
-                "spin-network.service",
+                "fadogen-network.service",
                 "mailpit.service",
-                "spin-alpha-pod.service",
+                "fadogen-alpha-pod.service",
             ])
         );
         assert_eq!(
             status.units,
             Some(vec![
                 units::UnitStatus {
-                    name: "spin-network.service".into(),
+                    name: "fadogen-network.service".into(),
                     active: true,
                     desired_active: true,
                 },
@@ -5549,7 +5681,7 @@ mod tests {
                 // The deposited pod carries no [Install]: expected off, and
                 // the dashboard must not paint it as failed.
                 units::UnitStatus {
-                    name: "spin-alpha-pod.service".into(),
+                    name: "fadogen-alpha-pod.service".into(),
                     active: false,
                     desired_active: false,
                 },
@@ -5564,7 +5696,11 @@ mod tests {
         // pod is deposited.
         let (_unit_dir, unit_paths) = test_unit_paths();
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
-        std::fs::write(unit_paths.reference_dir.join("spin-alpha.pod"), "[Pod]\n").unwrap();
+        std::fs::write(
+            unit_paths.reference_dir.join("fadogen-alpha.pod"),
+            "[Pod]\n",
+        )
+        .unwrap();
 
         let units = observable_units(&unit_paths).unwrap();
 
@@ -5575,9 +5711,9 @@ mod tests {
         assert_eq!(
             names,
             [
-                "spin-network.service",
+                "fadogen-network.service",
                 "mailpit.service",
-                "spin-alpha-pod.service",
+                "fadogen-alpha-pod.service",
             ]
         );
     }

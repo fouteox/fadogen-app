@@ -117,7 +117,7 @@
     argv:
       - systemd-run
       - --collect
-      - "--unit=spin-cloudflared-apply-{{ spin_run_id | default('manual') }}"
+      - "--unit=fadogen-cloudflared-apply-{{ fadogen_run_id | default('manual') }}"
       - /bin/sh
       - -c
       - >-

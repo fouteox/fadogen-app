@@ -1,5 +1,5 @@
 [Unit]
-Description=Spin production HTTP and HTTPS listeners
+Description=Fadogen production HTTP and HTTPS listeners
 
 [Socket]
 ListenStream=[::]:80

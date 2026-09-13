@@ -23,7 +23,7 @@ const applyThemeToDOM = (resolvedTheme: ResolvedTheme) => {
   const root = window.document.documentElement;
   root.classList.remove("light", "dark");
   root.classList.add(resolvedTheme);
-  localStorage.setItem("spin-theme", resolvedTheme);
+  localStorage.setItem("fadogen-theme", resolvedTheme);
 };
 
 let initialized = false;

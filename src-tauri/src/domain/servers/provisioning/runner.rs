@@ -117,7 +117,7 @@ async fn stage_extra_vars(
         return Ok(None);
     }
     let json = serde_json::to_string(run.extra_vars).map_err(|e| InfraError::Ssh(e.to_string()))?;
-    let path = format!("{}/.spin-extra-vars-{run_id}.json", run.remote_root);
+    let path = format!("{}/.fadogen-extra-vars-{run_id}.json", run.remote_root);
     ssh.upload(&path, json.as_bytes()).await?;
     let chmod = ssh
         .exec(&format!("chmod 600 {}", shell_quote(&path)))
@@ -171,7 +171,7 @@ pub(super) fn build_command(
 
 /// The no-op ansible variable carrying the per-run id, present in the remote argv.
 fn run_marker(run_id: &str) -> String {
-    format!("spin_run_id={run_id}")
+    format!("fadogen_run_id={run_id}")
 }
 
 /// Builds the remote command that terminates a cancelled run, matched by its
@@ -179,8 +179,8 @@ fn run_marker(run_id: &str) -> String {
 fn cancel_kill_command(run_id: &str) -> String {
     let marker = run_marker(run_id);
     // Bracket the first character so this `pkill` invocation's own argv (which
-    // contains the pattern) does not match it and terminate itself: `[s]pin...`
-    // matches the literal `spin...` in the run's argv but not the bracketed form.
+    // contains the pattern) does not match it and terminate itself: `[f]adogen...`
+    // matches the literal `fadogen...` in the run's argv but not the bracketed form.
     let pattern = format!("[{}]{}", &marker[..1], &marker[1..]);
     format!("pkill -TERM -f {}", shell_quote(&pattern))
 }
@@ -194,7 +194,7 @@ mod tests {
         tags: &'a [String],
     ) -> PlaybookRun<'a> {
         PlaybookRun {
-            remote_root: "/opt/spin/ansible",
+            remote_root: "/opt/fadogen/ansible",
             playbook: "playbooks/provision.yml",
             extra_vars,
             tags,
@@ -205,7 +205,7 @@ mod tests {
     #[test]
     fn build_command_uses_local_connection() {
         let command = build_command(&run_with(&BTreeMap::new(), &[]), None, "rid").unwrap();
-        assert!(command.contains("cd '/opt/spin/ansible'"));
+        assert!(command.contains("cd '/opt/fadogen/ansible'"));
         assert!(command.contains("ansible-playbook -i 'localhost,' -c local"));
         assert!(command.contains("'playbooks/provision.yml'"));
         assert!(!command.contains("-e @"));
@@ -221,13 +221,13 @@ mod tests {
         // prefix.
         let command = build_command(
             &run_with(&BTreeMap::new(), &[]),
-            Some("/opt/spin/ansible/.spin-extra-vars.json"),
+            Some("/opt/fadogen/ansible/.fadogen-extra-vars.json"),
             "rid",
         )
         .unwrap();
-        assert!(command.contains("-e @'.spin-extra-vars.json'"));
+        assert!(command.contains("-e @'.fadogen-extra-vars.json'"));
         assert!(
-            !command.contains("-e @'/opt/spin/ansible/.spin-extra-vars.json'"),
+            !command.contains("-e @'/opt/fadogen/ansible/.fadogen-extra-vars.json'"),
             "must reference the vars file by name, not by a remote_root-prefixed path"
         );
     }
@@ -235,7 +235,7 @@ mod tests {
     #[test]
     fn build_command_embeds_cancel_marker() {
         let command = build_command(&run_with(&BTreeMap::new(), &[]), None, "abc123").unwrap();
-        assert!(command.contains("-e 'spin_run_id=abc123'"));
+        assert!(command.contains("-e 'fadogen_run_id=abc123'"));
     }
 
     #[test]
@@ -255,7 +255,7 @@ mod tests {
     fn build_command_passes_become_file_when_set() {
         let vars = BTreeMap::new();
         let run = PlaybookRun {
-            remote_root: "/opt/spin/ansible",
+            remote_root: "/opt/fadogen/ansible",
             playbook: "playbooks/provision.yml",
             extra_vars: &vars,
             tags: &[],
@@ -271,9 +271,9 @@ mod tests {
         assert!(cmd.starts_with("pkill -TERM -f "));
         // The first marker character is bracketed so `pkill`'s own argv does not
         // match the pattern (a classic self-termination footgun).
-        assert!(cmd.contains("[s]pin_run_id=abc123"));
+        assert!(cmd.contains("[f]adogen_run_id=abc123"));
         assert!(
-            !cmd.contains("'spin_run_id=abc123'"),
+            !cmd.contains("'fadogen_run_id=abc123'"),
             "pkill pattern must not match its own argv"
         );
     }

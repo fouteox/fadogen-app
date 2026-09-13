@@ -30,7 +30,7 @@ pub struct ModeStatus {
     /// State of the default Machine, `None` when it could not be observed
     /// (Engine unavailable, or the list itself failed).
     pub machine: Option<MachineState>,
-    /// State of Spin's Units, observed only in Container mode on a running
+    /// State of Fadogen's Units, observed only in Container mode on a running
     /// Machine, `None` otherwise.
     pub units: Option<Vec<UnitStatus>>,
     /// Whether the Proxy local is running.

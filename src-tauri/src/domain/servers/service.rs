@@ -137,7 +137,7 @@ impl ServerService {
         let bootstrap = crate::infra::ssh::generate_ed25519_keypair()?;
         let managed = crate::infra::ssh::generate_ed25519_keypair()?;
         let admin = crate::infra::ssh::generate_ed25519_keypair()?;
-        let key_name = format!("spin-{}", uuid::Uuid::new_v4().simple());
+        let key_name = format!("fadogen-{}", uuid::Uuid::new_v4().simple());
         let key_ref = provider
             .register_ssh_key(&token, &key_name, &bootstrap.public_openssh)
             .await?;
@@ -617,7 +617,7 @@ impl ServerService {
         };
 
         let (provider, token, _) = self.resolve_provider(team_id, &integration_id).await?;
-        let key_name = format!("spin-{}", uuid::Uuid::new_v4().simple());
+        let key_name = format!("fadogen-{}", uuid::Uuid::new_v4().simple());
         let key_ref = provider
             .register_ssh_key(&token, &key_name, new_public_key)
             .await?;
@@ -1115,7 +1115,7 @@ mod tunnel_rotation_tests {
     /// the db file survives), the pool, the team id, and the admin secret key.
     async fn setup() -> (tempfile::TempDir, sqlx::SqlitePool, String, String) {
         let dir = tempfile::tempdir().expect("temp dir");
-        let db_path = dir.path().join("spin-test.sqlite");
+        let db_path = dir.path().join("fadogen-test.sqlite");
         let url = format!("sqlite:{}?mode=rwc", db_path.display());
         let pool = SqlitePoolOptions::new()
             .max_connections(5)

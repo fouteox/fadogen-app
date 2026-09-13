@@ -1,9 +1,9 @@
-# Save as .github/workflows/spin-deploy.yml in the application's repository.
+# Save as .github/workflows/fadogen-deploy.yml in the application's repository.
 # Supply a production Dockerfile exposing the configured HTTP container port.
 # The GHCR package must be public: a new package can initially be private.
-# Repository secrets: SPIN_DEPLOY_KEY (dedicated restricted key),
-# SPIN_SSH_KNOWN_HOSTS (verified out of band; include [host]:port for non-22).
-# Repository variables: SPIN_HOST, SPIN_PORT (defaults to 22).
+# Repository secrets: FADOGEN_DEPLOY_KEY (dedicated restricted key),
+# FADOGEN_SSH_KNOWN_HOSTS (verified out of band; include [host]:port for non-22).
+# Repository variables: FADOGEN_HOST, FADOGEN_PORT (defaults to 22).
 # This channel supports exposed, secret-free HTTP applications only.
 # Action tags and tool images were verified against their upstreams on 2026-09-07.
 name: Deploy __SITE__
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 permissions: {}
 concurrency:
-  group: spin-deploy-__SITE__
+  group: fadogen-deploy-__SITE__
   cancel-in-progress: false
 jobs:
   build:
@@ -55,10 +55,10 @@ jobs:
       - name: Deploy the built image through the dedicated restricted key
         shell: bash
         env:
-          SPIN_REPOSITORY: __REPOSITORY__
-          SPIN_HOST: ${{ vars.SPIN_HOST }}
-          SPIN_PORT: ${{ vars.SPIN_PORT || '22' }}
-          SPIN_DEPLOY_KEY: ${{ secrets.SPIN_DEPLOY_KEY }}
-          SPIN_SSH_KNOWN_HOSTS: ${{ secrets.SPIN_SSH_KNOWN_HOSTS }}
+          FADOGEN_REPOSITORY: __REPOSITORY__
+          FADOGEN_HOST: ${{ vars.FADOGEN_HOST }}
+          FADOGEN_PORT: ${{ vars.FADOGEN_PORT || '22' }}
+          FADOGEN_DEPLOY_KEY: ${{ secrets.FADOGEN_DEPLOY_KEY }}
+          FADOGEN_SSH_KNOWN_HOSTS: ${{ secrets.FADOGEN_SSH_KNOWN_HOSTS }}
         run: |
           __SSH_SCRIPT__

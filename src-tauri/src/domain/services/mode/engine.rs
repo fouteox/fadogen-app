@@ -1,6 +1,6 @@
 //! Engine detection: is the Container mode available on this machine?
 //!
-//! The Engine is a system dependency Spin never installs, downloads or
+//! The Engine is a system dependency Fadogen never installs, downloads or
 //! elevates privileges for. Detection goes through the Podman boundary only
 //! (`podman --version`) and the rest is pure: the platform gate (macOS on
 //! Apple silicon) and the version floor (Podman 6.0).

@@ -69,7 +69,7 @@ export function WatchedDirectoriesDialog({
           <DialogHeader>
             <DialogTitle>{t("Watched Directories")}</DialogTitle>
             <DialogDescription>
-              {t("Manage the directories that Spin watches for projects.")}
+              {t("Manage the directories that Fadogen watches for projects.")}
             </DialogDescription>
           </DialogHeader>
 
@@ -139,7 +139,7 @@ export function WatchedDirectoriesDialog({
           }
         }}
         title={t("Remove Watched Directory")}
-        description={t("Your files will not be deleted, only removed from Spin.")}
+        description={t("Your files will not be deleted, only removed from Fadogen.")}
         itemLabel={deleteTarget?.path}
         onConfirm={handleConfirmDelete}
         isLoading={isOperating}

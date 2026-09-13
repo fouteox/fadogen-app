@@ -12,7 +12,7 @@ volumes, or migrations. DNS-01 and tunneled sites remain outside this slice.
 without `publish` builds and checks the custom image for amd64 and arm64 without
 registry write authority. After review and merge, a manual run on `main` with
 `publish` selected publishes
-`ghcr.io/<owner>/spin-caddy:sha-<full-commit-sha>`. Supply that exact reference in
+`ghcr.io/<owner>/fadogen-caddy:sha-<full-commit-sha>`. Supply that exact reference in
 the app's proxy preparation action. The package must be publicly readable for
 this initial path; private registry credentials are not installed by it.
 No image is published merely by opening or merging a PR.
@@ -25,19 +25,19 @@ a later DNS-01 feature supplies configuration and credentials.
 
 ## Runtime contract
 
-- `~deploy/.config/spin/caddy/base.json` plus `sites/*.json` are authoritative.
-  `~deploy/.local/bin/spin-caddy-render` renders the complete configuration to
+- `~deploy/.config/fadogen/caddy/base.json` plus `sites/*.json` are authoritative.
+  `~deploy/.local/bin/fadogen-caddy-render` renders the complete configuration to
   stdout; `--write` also atomically replaces `caddy.json`. Boot invokes the same
   renderer before Caddy starts. Malformed fragments never replace that file.
 - `caddy.socket` owns TCP 80/443 and UDP 443. The container inherits descriptors
   3, 4, and 5 and shares the host network to reach loopback application ports.
   Rootless port forwarding does not obscure the client IP.
 - The admin API listens only on the Unix socket inside the protected deployment
-  home, at `.config/spin/caddy/admin.sock`, with mode 0600. Container root maps
+  home, at `.config/fadogen/caddy/admin.sock`, with mode 0600. Container root maps
   to the unprivileged deployment user. Certificate storage is a persistent
-  `spin-caddy-data` volume, independent of application releases.
-- Preparation verifies the admin API, records `/etc/spin/public-proxy`, then
-  atomically updates only nftables' `spin` table. Later provisioning preserves
+  `fadogen-caddy-data` volume, independent of application releases.
+- Preparation verifies the admin API, records `/etc/fadogen/public-proxy`, then
+  atomically updates only nftables' `fadogen` table. Later provisioning preserves
   80/443 for prepared exposed servers. Tunnel policy still opens no ingress.
 - Preparation is repeatable with unchanged artifacts. With configured sites,
   changing the proxy image, Unit, sockets, renderer, or base configuration is

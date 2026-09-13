@@ -25,12 +25,12 @@ for user in deploy admin; do
     chown "$user:$user" "/home/$user/.ssh/authorized_keys"
     chmod 600 "/home/$user/.ssh/authorized_keys"
 done
-printf 'admin ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/spin-qualification
-chmod 440 /etc/sudoers.d/spin-qualification
+printf 'admin ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/fadogen-qualification
+chmod 440 /etc/sudoers.d/fadogen-qualification
 install -d -m 700 -o deploy -g deploy /home/deploy/.config /home/deploy/.config/containers /home/deploy/.config/containers/systemd /home/deploy/qualification /home/deploy/qualification/containers
 loginctl enable-linger deploy
 systemctl enable --now ssh
-touch /etc/spin-qualification-vm
+touch /etc/fadogen-qualification-vm
 '''
 
 
@@ -45,9 +45,9 @@ def main():
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    name = 'spin-qualification-' + uuid.uuid4().hex[:12]
+    name = 'fadogen-qualification-' + uuid.uuid4().hex[:12]
     created = False
-    with tempfile.TemporaryDirectory(prefix='spin-qualification-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='fadogen-qualification-') as temporary:
         keys = Path(temporary)
 
         def vm(user, *command, **kwargs):
@@ -83,7 +83,7 @@ def main():
             run('scp', *options, '-r', str(REPO / 'containers/caddy'), target + ':qualification/containers/')
             run('scp', *options, str(REPO / 'scripts/testing/prepare-deployment-vm.py'), target + ':qualification/')
             revision = run('git', 'rev-parse', 'HEAD', cwd=REPO, capture=True).strip()
-            proxy_image = 'ghcr.io/qualification/spin-caddy:sha-' + revision
+            proxy_image = 'ghcr.io/qualification/fadogen-caddy:sha-' + revision
             print('Building the actual Caddy image and preparing registry/ACME fixtures', flush=True)
             arch = vm('deploy', 'uname', '-m', capture=True).strip()
             target_arch = {'aarch64': 'arm64', 'x86_64': 'amd64'}[arch]
@@ -92,7 +92,7 @@ def main():
                        + ' --build-arg TARGETOS=linux --build-arg TARGETARCH=' + target_arch
                        + ' -t ' + proxy_image + ' -f qualification/containers/caddy/Containerfile qualification/containers/caddy',
                        stdout=log, stderr=subprocess.STDOUT)
-                deploy('SPIN_DISPOSABLE_DEPLOYMENT_TESTS=1 python3 qualification/prepare-deployment-vm.py',
+                deploy('FADOGEN_DISPOSABLE_DEPLOYMENT_TESTS=1 python3 qualification/prepare-deployment-vm.py',
                        stdout=log, stderr=subprocess.STDOUT)
             run('scp', *options, target + ':qualification/root.pem', str(keys / 'root.pem'))
             fixture = keys / 'fixture.json'
@@ -104,8 +104,8 @@ def main():
             }))
             fixture.chmod(0o600)
             print('Running real QUIC gossip and SSH/HTTPS qualification', flush=True)
-            environment = dict(os.environ, SPIN_DISPOSABLE_DEPLOYMENT_TESTS='1',
-                               SPIN_DEPLOYMENT_FIXTURE=str(fixture))
+            environment = dict(os.environ, FADOGEN_DISPOSABLE_DEPLOYMENT_TESTS='1',
+                               FADOGEN_DEPLOYMENT_FIXTURE=str(fixture))
             for test, extra in [
                 ('shared_site_creation_and_removal_converge_over_real_gossip', []),
                 ('deployment_over_real_ssh_and_acme', ['--ignored']),

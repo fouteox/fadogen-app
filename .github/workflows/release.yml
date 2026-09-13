@@ -50,7 +50,7 @@ jobs:
         run: |
           TAG="${{ github.ref_name }}"
           BODY="${{ steps.notes.outputs.body }}"
-          RELEASE_ID=$(gh api repos/fouteox/spin-releases/releases \
+          RELEASE_ID=$(gh api repos/fouteox/fadogen-releases/releases \
             -f tag_name="$TAG" \
             -f name="$TAG" \
             -f body="$BODY" \
@@ -194,10 +194,10 @@ jobs:
         with:
           releaseId: ${{ needs.prepare.outputs.release-id }}
           owner: fouteox
-          repo: spin-releases
+          repo: fadogen-releases
           includeUpdaterJson: false
           args: ${{ matrix.args }}
-          assetNamePattern: "spin-[platform]-[arch][setup][ext]"
+          assetNamePattern: "fadogen-[platform]-[arch][setup][ext]"
 
   publish:
     needs: [prepare, build]
@@ -210,7 +210,7 @@ jobs:
         run: |
           TAG="${{ github.ref_name }}"
           VERSION="${TAG#v}"
-          REPO="fouteox/spin-releases"
+          REPO="fouteox/fadogen-releases"
           BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 
           RELEASE_ID="${{ needs.prepare.outputs.release-id }}"
@@ -227,15 +227,15 @@ jobs:
               "repos/${REPO}/releases/assets/${asset_id}" 2>/dev/null
           }
 
-          DARWIN_AARCH64_SIG=$(download_sig "spin-darwin-aarch64.app.tar.gz.sig")
-          WINDOWS_NSIS_SIG=$(download_sig "spin-windows-x64-setup.exe.sig")
-          WINDOWS_MSI_SIG=$(download_sig "spin-windows-x64.msi.sig")
-          LINUX_APPIMAGE_SIG=$(download_sig "spin-linux-amd64.AppImage.sig")
-          LINUX_DEB_SIG=$(download_sig "spin-linux-amd64.deb.sig")
-          LINUX_RPM_SIG=$(download_sig "spin-linux-x86_64.rpm.sig")
-          LINUX_ARM_APPIMAGE_SIG=$(download_sig "spin-linux-aarch64.AppImage.sig")
-          LINUX_ARM_DEB_SIG=$(download_sig "spin-linux-arm64.deb.sig")
-          LINUX_ARM_RPM_SIG=$(download_sig "spin-linux-aarch64.rpm.sig")
+          DARWIN_AARCH64_SIG=$(download_sig "fadogen-darwin-aarch64.app.tar.gz.sig")
+          WINDOWS_NSIS_SIG=$(download_sig "fadogen-windows-x64-setup.exe.sig")
+          WINDOWS_MSI_SIG=$(download_sig "fadogen-windows-x64.msi.sig")
+          LINUX_APPIMAGE_SIG=$(download_sig "fadogen-linux-amd64.AppImage.sig")
+          LINUX_DEB_SIG=$(download_sig "fadogen-linux-amd64.deb.sig")
+          LINUX_RPM_SIG=$(download_sig "fadogen-linux-x86_64.rpm.sig")
+          LINUX_ARM_APPIMAGE_SIG=$(download_sig "fadogen-linux-aarch64.AppImage.sig")
+          LINUX_ARM_DEB_SIG=$(download_sig "fadogen-linux-arm64.deb.sig")
+          LINUX_ARM_RPM_SIG=$(download_sig "fadogen-linux-aarch64.rpm.sig")
 
           PUB_DATE=$(date -u +"%Y-%m-%dT%H:%M:%S.000Z")
 
@@ -245,23 +245,23 @@ jobs:
             --arg notes "$RELEASE_NOTES" \
             --arg pub_date "$PUB_DATE" \
             --arg darwin_aarch64_sig "$DARWIN_AARCH64_SIG" \
-            --arg darwin_aarch64_url "${BASE_URL}/spin-darwin-aarch64.app.tar.gz" \
+            --arg darwin_aarch64_url "${BASE_URL}/fadogen-darwin-aarch64.app.tar.gz" \
             --arg win_nsis_sig "$WINDOWS_NSIS_SIG" \
-            --arg win_nsis_url "${BASE_URL}/spin-windows-x64-setup.exe" \
+            --arg win_nsis_url "${BASE_URL}/fadogen-windows-x64-setup.exe" \
             --arg win_msi_sig "$WINDOWS_MSI_SIG" \
-            --arg win_msi_url "${BASE_URL}/spin-windows-x64.msi" \
+            --arg win_msi_url "${BASE_URL}/fadogen-windows-x64.msi" \
             --arg linux_appimage_sig "$LINUX_APPIMAGE_SIG" \
-            --arg linux_appimage_url "${BASE_URL}/spin-linux-amd64.AppImage" \
+            --arg linux_appimage_url "${BASE_URL}/fadogen-linux-amd64.AppImage" \
             --arg linux_deb_sig "$LINUX_DEB_SIG" \
-            --arg linux_deb_url "${BASE_URL}/spin-linux-amd64.deb" \
+            --arg linux_deb_url "${BASE_URL}/fadogen-linux-amd64.deb" \
             --arg linux_rpm_sig "$LINUX_RPM_SIG" \
-            --arg linux_rpm_url "${BASE_URL}/spin-linux-x86_64.rpm" \
+            --arg linux_rpm_url "${BASE_URL}/fadogen-linux-x86_64.rpm" \
             --arg linux_arm_appimage_sig "$LINUX_ARM_APPIMAGE_SIG" \
-            --arg linux_arm_appimage_url "${BASE_URL}/spin-linux-aarch64.AppImage" \
+            --arg linux_arm_appimage_url "${BASE_URL}/fadogen-linux-aarch64.AppImage" \
             --arg linux_arm_deb_sig "$LINUX_ARM_DEB_SIG" \
-            --arg linux_arm_deb_url "${BASE_URL}/spin-linux-arm64.deb" \
+            --arg linux_arm_deb_url "${BASE_URL}/fadogen-linux-arm64.deb" \
             --arg linux_arm_rpm_sig "$LINUX_ARM_RPM_SIG" \
-            --arg linux_arm_rpm_url "${BASE_URL}/spin-linux-aarch64.rpm" \
+            --arg linux_arm_rpm_url "${BASE_URL}/fadogen-linux-aarch64.rpm" \
             '{
               version: $version,
               notes: $notes,

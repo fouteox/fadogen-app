@@ -947,7 +947,7 @@ async fn apply_requested_php_version(
 
 /// Runs the birth gesture and records the mode-crossing creation debts.
 ///
-/// A project created through Spin in Container mode is born switched on
+/// A project created through Fadogen in Container mode is born switched on
 /// and deposits its Units at creation (ADR 0017). The gesture itself
 /// reads the mode under the mode switch lock, so the decision and the
 /// deposit are atomic across an in-flight transition — a switch still
