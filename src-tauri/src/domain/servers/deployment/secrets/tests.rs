@@ -924,3 +924,90 @@ async fn host_compromise_covers_every_record_of_the_same_machine() {
         "another machine is not"
     );
 }
+
+#[tokio::test]
+async fn host_compromise_follows_the_pinned_host_key_to_every_alias() {
+    let (db, key, team, server) = shared_tests::setup().await;
+    let teams = TeamService::with_key(db.clone(), key.clone());
+    // The qualification machine registered again under a host name, and another machine.
+    let (alias, elsewhere) = ("alias-server".to_string(), "elsewhere-server".to_string());
+    let (added_alias, added_elsewhere) = (alias.clone(), elsewhere.clone());
+    teams
+        .mutate_as_admin(&team, move |payload, _| {
+            let template = payload.servers[0].clone();
+            for (id, ip) in [
+                (added_alias, "prod.example.com"),
+                (added_elsewhere, "198.51.100.7"),
+            ] {
+                let mut record = template.clone();
+                record.id = id;
+                record.ip = ip.into();
+                payload.servers.push(record);
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for (record, fingerprint) in [
+        (&server, "SHA256:compromised"),
+        (&alias, "SHA256:compromised"),
+        (&elsewhere, "SHA256:other"),
+    ] {
+        sqlx::query(
+            "INSERT INTO ssh_known_hosts (server_id, fingerprint, captured_at) VALUES (?, ?, ?)",
+        )
+        .bind(record.as_str())
+        .bind(fingerprint)
+        .bind("2026-09-13T00:00:00Z")
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+    let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()));
+    let mut linked = Vec::new();
+    for (index, record) in [&server, &alias, &elsewhere].into_iter().enumerate() {
+        let mut request = shared_tests::request();
+        request.id = format!("site-{index}");
+        request.project_id = format!("site-{index}");
+        request.domain = format!("site-{index}.example.com");
+        let (site, _) = sites
+            .link(&team, record, request, format!("Site {index}"))
+            .await
+            .unwrap();
+        linked.push((record.clone(), site.id));
+    }
+    let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
+    let (alias_record, alias_site) = &linked[1];
+    secrets
+        .generate_app_secret(&team, alias_record, alias_site)
+        .await
+        .unwrap();
+    secrets
+        .declare_incident(
+            &team,
+            IncidentScope::Server(server.clone()),
+            IncidentKind::HostCompromise,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        secrets
+            .get_status(&team, alias_record, alias_site)
+            .await
+            .unwrap(),
+        SecretStatus::RecoveryRequired,
+        "the alias presents the compromised host key"
+    );
+    assert!(
+        published(&secrets, &team, alias_record, alias_site)
+            .await
+            .is_err(),
+        "no secret is published to the compromised machine"
+    );
+    let (record, site) = &linked[2];
+    assert_eq!(
+        secrets.get_status(&team, record, site).await.unwrap(),
+        SecretStatus::Missing,
+        "another machine is not"
+    );
+}

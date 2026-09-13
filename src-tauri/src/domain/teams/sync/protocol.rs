@@ -30,6 +30,18 @@ pub const fn peers_fetch(len: usize) -> bool {
     len <= MAX_TEAM_BLOB_BYTES
 }
 
+/// Refuses a gossip message too large for one frame before it is queued: iroh-gossip
+/// would accept it, then stop sending to that neighbor on every topic (ADR 0024).
+pub fn ensure_fits_one_frame(wire: &[u8]) -> crate::domain::teams::error::Result<()> {
+    if wire.len() > MAX_SYNC_PAYLOAD_BYTES {
+        return Err(crate::domain::teams::error::TeamError::Sync(format!(
+            "A {}-byte sync message does not fit one gossip frame",
+            wire.len()
+        )));
+    }
+    Ok(())
+}
+
 /// Gossip announcement of a team blob. The blob itself travels point to point over
 /// [`super::blob_transfer::TEAM_BLOB_ALPN`], so this message stays a few hundred bytes
 /// whatever the team holds.
@@ -57,5 +69,17 @@ impl SyncMessage {
             provider: provider.to_string(),
             nonce: fastrand::u64(..),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_beyond_one_frame_is_refused_before_it_is_queued() {
+        let wire = vec![0u8; MAX_SYNC_PAYLOAD_BYTES + 1];
+        assert!(ensure_fits_one_frame(&wire[..MAX_SYNC_PAYLOAD_BYTES]).is_ok());
+        assert!(ensure_fits_one_frame(&wire).is_err());
     }
 }

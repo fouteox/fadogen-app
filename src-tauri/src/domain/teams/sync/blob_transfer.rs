@@ -6,7 +6,7 @@
 //! the response is the blob, or nothing when that device does not hold it. Fetched
 //! bytes must match the digest, then the listener authenticates the blob like any other.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,7 +19,7 @@ use iroh_gossip::api::GossipSender;
 use sqlx::SqlitePool;
 
 use super::protocol::{
-    MAX_SYNC_PAYLOAD_BYTES, MAX_TEAM_BLOB_BYTES, SyncMessage, TEAM_BLOB_GROWTH_BUDGET_BYTES,
+    MAX_TEAM_BLOB_BYTES, SyncMessage, TEAM_BLOB_GROWTH_BUDGET_BYTES, ensure_fits_one_frame,
     peers_fetch,
 };
 use crate::domain::teams::crypto;
@@ -47,34 +47,46 @@ const PUBLISHED_MAX_BYTES: usize = 4 * MAX_TEAM_BLOB_BYTES;
 /// again; four full-size blobs a minute still serves every realistic team.
 const RESPONSE_BUDGET_BYTES: usize = 4 * MAX_TEAM_BLOB_BYTES;
 
-/// Window over which [`RESPONSE_BUDGET_BYTES`] is spent.
+/// Blob bytes one peer gets per [`RESPONSE_WINDOW`], a quarter of the whole budget, so
+/// that a single peer cannot spend what the others need.
+const PEER_RESPONSE_BUDGET_BYTES: usize = RESPONSE_BUDGET_BYTES / 4;
+
+/// Window over which the response budgets are spent.
 const RESPONSE_WINDOW: Duration = Duration::from_secs(60);
 
-/// Response bytes answered within the current window.
+/// Response bytes answered within the current window, in total and per peer.
 struct ResponseBudget {
-    limit: usize,
+    total: usize,
+    per_peer: usize,
     started: Instant,
     spent: usize,
+    spent_by_peer: HashMap<EndpointId, usize>,
 }
 
 impl ResponseBudget {
-    fn new(limit: usize) -> Self {
+    fn new(total: usize, per_peer: usize) -> Self {
         Self {
-            limit,
+            total,
+            per_peer,
             started: Instant::now(),
             spent: 0,
+            spent_by_peer: HashMap::new(),
         }
     }
 
-    /// Spends `len` bytes of the current window, or refuses when they do not fit.
-    fn take(&mut self, len: usize) -> bool {
+    /// Spends `len` bytes of the current window for `peer`, or refuses when they
+    /// exceed the peer's share or what remains of the whole budget.
+    fn take(&mut self, peer: EndpointId, len: usize) -> bool {
         if self.started.elapsed() >= RESPONSE_WINDOW {
             self.started = Instant::now();
             self.spent = 0;
+            self.spent_by_peer.clear();
         }
-        if self.spent + len > self.limit {
+        let spent_by_peer = self.spent_by_peer.entry(peer).or_default();
+        if self.spent + len > self.total || *spent_by_peer + len > self.per_peer {
             return false;
         }
+        *spent_by_peer += len;
         self.spent += len;
         true
     }
@@ -142,12 +154,7 @@ pub async fn publish(
         .map_err(|e| TeamError::Sync(format!("Failed to serialize: {e}")))?;
     // iroh-gossip queues a message too large for one frame, then silently stops sending
     // to every neighbor, as iroh-gossip#131 reports. Such a message fails here instead.
-    if wire.len() > MAX_SYNC_PAYLOAD_BYTES {
-        return Err(TeamError::Sync(format!(
-            "A {}-byte sync message does not fit one gossip frame",
-            wire.len()
-        )));
-    }
+    ensure_fits_one_frame(&wire)?;
     sender
         .broadcast(Bytes::from(wire))
         .await
@@ -163,7 +170,7 @@ pub struct BlobServer {
     pool: SqlitePool,
     /// Bound on answering one request, from stream acceptance to the last response byte.
     deadline: Duration,
-    /// Blob bytes left to answer with in the current window, shared by every request.
+    /// Blob bytes answered within the current window, in total and per peer.
     budget: parking_lot::Mutex<ResponseBudget>,
 }
 
@@ -173,14 +180,17 @@ impl BlobServer {
             published,
             pool,
             deadline: FETCH_TIMEOUT,
-            budget: parking_lot::Mutex::new(ResponseBudget::new(RESPONSE_BUDGET_BYTES)),
+            budget: parking_lot::Mutex::new(ResponseBudget::new(
+                RESPONSE_BUDGET_BYTES,
+                PEER_RESPONSE_BUDGET_BYTES,
+            )),
         }
     }
 
-    /// Replaces the response budget, so that a test sees responses stop once it is spent.
+    /// Replaces the response budgets, so that a test sees responses stop once spent.
     #[cfg(test)]
-    fn with_response_budget(mut self, bytes: usize) -> Self {
-        self.budget = parking_lot::Mutex::new(ResponseBudget::new(bytes));
+    fn with_response_budget(mut self, total: usize, per_peer: usize) -> Self {
+        self.budget = parking_lot::Mutex::new(ResponseBudget::new(total, per_peer));
         self
     }
 
@@ -248,7 +258,10 @@ async fn respond(
     let mut digest = [0u8; 32];
     recv.read_exact(&mut digest).await?;
     if let Some(blob) = server.lookup(&digest).await? {
-        let affordable = server.budget.lock().take(blob.len());
+        let affordable = server
+            .budget
+            .lock()
+            .take(connection.remote_id(), blob.len());
         if affordable {
             send.write_all(blob.as_bytes()).await?;
         } else {
@@ -432,18 +445,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn responses_stop_once_the_budget_of_the_window_is_spent() {
+    async fn one_peer_cannot_spend_the_response_budget_of_the_others() {
         let published = PublishedBlobs::default();
         let blob_hash = published.insert("tombstone");
+        let len = "tombstone".len();
         let server = BlobServer::new(published, shared_tests::pool().await)
-            .with_response_budget("tombstone".len() + 3);
+            .with_response_budget(3 * len, len);
         let (router, client, server_id) = serving(server).await;
+        let (other, other_lookup) = super::super::loopback_endpoint().await;
+        other_lookup.add_endpoint_info(router.endpoint().addr());
+        // A peer gets its share of the window, then nothing more...
         assert_eq!(
             fetch(&client, server_id, &blob_hash).await.unwrap(),
             "tombstone"
         );
         let refused = fetch(&client, server_id, &blob_hash).await.unwrap_err();
         assert!(refused.to_string().contains("does not hold"), "{refused}");
+        // ...while another peer is still served.
+        assert_eq!(
+            fetch(&other, server_id, &blob_hash).await.unwrap(),
+            "tombstone"
+        );
         router.shutdown().await.unwrap();
     }
 }

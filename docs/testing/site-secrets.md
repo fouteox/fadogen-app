@@ -24,7 +24,7 @@ The registered Tauri commands are:
 - `declare_site_secret_incident(scope, kind)`: append an incident. Disclosure and
   process compromise incidents cover the named site. A deployment channel incident
   names a site and covers every site deploying from its image repository. A host
-  compromise covers every server record reaching its machine's address, and a provider credential names the VPS provider
+  compromise covers every server record reaching its machine's address or presenting the SSH host key the declaring device pinned for it, and a provider credential names the VPS provider
   integration holding it and covers every server that integration created or
   linked, even after the servers are detached or the integration deleted. The
   incident blocks subsequent issuance and publication for the affected scope. On
@@ -206,6 +206,14 @@ advanced it. A device answered anyone holding a digest with the full blob, witho
 limit: it now serves at most 64 MiB of team blobs a minute. A status check also
 recomputed the relevant incidents for every emission; it now computes them once.
 
+A ninth pass found three more gaps. The same machine registered under a host name
+and an address escaped a host compromise declared on the other record: an incident
+now records the SSH host key the declaring device pinned, a device whose pin matches
+reports recovery, and no publication proceeds to a server presenting that key. One
+peer could spend the whole response budget: it now gets a quarter of it. The
+personal blob still travels whole over gossip: it is refused before sending when it
+does not fit one frame.
+
 The disposable VM controller passed on commit `d03f076`. The SSH/HTTPS deployment
 scenario served **13,158 HTTPS requests with zero failures** in 482.04 seconds,
 the secret scenario passed in 24.18 seconds, and after a VM reboot with the ACME
@@ -218,7 +226,7 @@ The local checks ran on macOS arm64 with every fix:
 
 | Local check                         | Result                       |
 | ----------------------------------- | ---------------------------- |
-| Rust workspace tests                | 873 passed; 6 ignored        |
+| Rust workspace tests                | 875 passed; 6 ignored        |
 | Strict workspace/all-targets Clippy | Passed with `-D warnings`    |
 | Rust formatting                     | Passed                       |
 | Python deployment/secret tests      | 58 passed; 1 skipped         |
