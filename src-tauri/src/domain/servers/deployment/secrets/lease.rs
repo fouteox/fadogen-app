@@ -10,7 +10,11 @@
 //! change.
 //!
 //! The lease is taken before the team blob lock, never while holding it. It only
-//! serializes this process; other devices learn of a revocation through sync.
+//! orders the changes made on this device, which other devices learn through sync. A
+//! removal or an incident received from a peer applies without waiting for it:
+//! waiting would not stop a publication that already passed its check, and issuance
+//! and the other team changes, which do not take the lease, would meanwhile keep
+//! running on the old trust state for as long as the remote call lasts.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
