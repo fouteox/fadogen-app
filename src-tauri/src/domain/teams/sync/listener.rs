@@ -8,12 +8,13 @@ use ed25519_dalek::SigningKey;
 use futures_lite::StreamExt;
 use iroh::{Endpoint, EndpointId};
 use iroh_gossip::api::{Event, GossipReceiver, GossipSender};
-use tokio::sync::{RwLock, Semaphore};
+use tokio::sync::RwLock;
 use tokio::task::{AbortHandle, JoinError, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use super::blob_transfer::{self, Announcer, PublishedBlobs};
-use super::fetch_queue::{Fetch, FetchQueue, Identity, Kind, Offer, Outcome, Ticket};
+use super::fetch_gate::FetchGate;
+use super::fetch_queue::{Fetch, FetchQueue, Identity, Kind, Offer, Origin, Outcome, Ticket};
 use super::peers::PeerRepository;
 use super::protocol::SyncMessage;
 use super::state::TeamTopicHandle;
@@ -38,7 +39,7 @@ pub struct ListenerContext {
     /// Blobs this device serves, extended by every announcement it publishes.
     pub published: PublishedBlobs,
     /// Bounds the blob fetches this device runs at once, across its teams.
-    pub fetch_permits: Arc<Semaphore>,
+    pub fetch_gate: Arc<FetchGate>,
     pub team_repo: TeamRepository,
     pub peer_repo: PeerRepository,
     pub team_id: String,
@@ -56,7 +57,7 @@ struct HandlerCtx<'a> {
     emitter: &'a EventEmitter,
     endpoint: &'a Endpoint,
     published: &'a PublishedBlobs,
-    fetch_permits: &'a Arc<Semaphore>,
+    fetch_gate: &'a Arc<FetchGate>,
     team_repo: &'a TeamRepository,
     peer_repo: &'a PeerRepository,
     team_id: &'a str,
@@ -89,7 +90,7 @@ pub fn spawn_team_listener(ctx: ListenerContext) {
         emitter,
         endpoint,
         published,
-        fetch_permits,
+        fetch_gate,
         team_repo,
         peer_repo,
         team_id,
@@ -114,7 +115,7 @@ pub fn spawn_team_listener(ctx: ListenerContext) {
             emitter: &emitter,
             endpoint: &endpoint,
             published: &published,
-            fetch_permits: &fetch_permits,
+            fetch_gate: &fetch_gate,
             team_repo: &team_repo,
             peer_repo: &peer_repo,
             team_id: &team_id,
@@ -296,35 +297,59 @@ impl Fetcher {
             );
             return Ok(());
         };
-        // 4. Nothing to fetch when the announced blob is already stored.
+        // 4. Nor is an announcement whose digest or provider does not parse.
+        let (Some(_), Some(provider)) = (announcement.digest(), announcement.provider_id()) else {
+            log::debug!(
+                "[Sync] Ignoring a malformed announcement for team {}",
+                ctx.team_id
+            );
+            return Ok(());
+        };
+        let origin = Origin {
+            identity: signer.to_bytes(),
+            kind: if announcement.recipient.is_some() {
+                Kind::Tombstone
+            } else {
+                Kind::TeamBlob
+            },
+            provider,
+        };
         let stored_hash = ctx.team_repo.get_blob_hash(ctx.team_id).await?;
+        self.refresh_members(ctx, stored_hash.clone()).await?;
+        let member = is_member(ctx, &self.members, &origin.identity);
+
+        // 5. A blob already stored needs no fetch. When the announcement agrees with the
+        //    version of the stored copy, it settles what its provider announced before.
         if stored_hash.as_deref() == Some(announcement.blob_hash.as_str()) {
+            let stored_version = ctx.blob_versions.read().await.get(ctx.team_id).copied();
+            if stored_version == Some(announcement.version) {
+                let left =
+                    self.queue
+                        .settle_stored(origin, member, announcement.version, Instant::now());
+                self.abort(left);
+            }
             return Ok(());
         }
-        self.refresh_members(ctx, stored_hash).await?;
 
-        // 5. Its lane depends on whether the stored copy lists the announcer.
-        let identity = signer.to_bytes();
-        let kind = if announcement.recipient.is_some() {
-            Kind::Tombstone
-        } else {
-            Kind::TeamBlob
-        };
+        // 6. Its lane depends on whether the stored copy lists the announcer.
         let offer = Offer {
             version: announcement.version,
-            sources: sources(ctx, &announcement.provider, delivered_from),
+            sources: sources(ctx, provider, delivered_from),
             blob_hash: announcement.blob_hash,
             size,
         };
-        let member = is_member(ctx, &self.members, &identity);
-        if let Some(replaced) = self
-            .queue
-            .offer(identity, kind, member, offer, Instant::now())
-            && let Some(handle) = self.handles.remove(&replaced)
-        {
-            handle.abort();
-        }
+        let cancelled = self.queue.offer(origin, member, offer, Instant::now());
+        self.abort(cancelled);
         Ok(())
+    }
+
+    /// Aborts the running fetches of `tickets`, whose announcements left their lanes.
+    fn abort(&mut self, tickets: Vec<Ticket>) {
+        for ticket in tickets {
+            if let Some(handle) = self.handles.remove(&ticket) {
+                handle.abort();
+            }
+        }
     }
 
     /// Reads the members of the stored copy again once its blob changed, and moves the
@@ -350,8 +375,10 @@ impl Fetcher {
             identities,
         };
         let members = &self.members;
-        self.queue
+        let cancelled = self
+            .queue
             .reclassify(|identity| is_member(ctx, members, identity));
+        self.abort(cancelled);
         Ok(())
     }
 
@@ -371,14 +398,15 @@ impl Fetcher {
             .flatten();
         for fetch in due {
             if stored_hash.as_deref() == Some(fetch.offer.blob_hash.as_str()) {
-                self.queue.finish(fetch.ticket, Outcome::Fetched, now);
+                self.queue
+                    .finish(fetch.ticket, Outcome::Fetched { version: None }, now);
                 continue;
             }
             let ticket = fetch.ticket;
             let handle = self.running.spawn(fetch_blob(
                 ctx.endpoint.clone(),
                 ctx.signer.clone(),
-                Arc::clone(ctx.fetch_permits),
+                Arc::clone(ctx.fetch_gate),
                 ctx.team_id.to_string(),
                 fetch,
             ));
@@ -410,7 +438,7 @@ impl Fetcher {
                 };
                 self.handles.remove(&ticket);
                 if error.is_panic() {
-                    let retry = may_retry(ctx, ticket.kind).await;
+                    let retry = may_retry(ctx, ticket.origin.kind).await;
                     self.queue.finish(ticket, Outcome::Failed { retry }, now);
                 }
                 return;
@@ -421,13 +449,12 @@ impl Fetcher {
             Ok(blob) => blob,
             Err(e) => {
                 log::debug!("[Sync] Blob fetch for team {} failed: {}", ctx.team_id, e);
-                let retry = may_retry(ctx, fetch.ticket.kind).await;
+                let retry = may_retry(ctx, fetch.ticket.origin.kind).await;
                 self.queue
                     .finish(fetch.ticket, Outcome::Failed { retry }, now);
                 return;
             }
         };
-        self.queue.finish(fetch.ticket, Outcome::Fetched, now);
         let received = ReceivedBlob {
             blob,
             version: fetch.offer.version,
@@ -442,14 +469,31 @@ impl Fetcher {
             let _guard = crate::domain::teams::blob_lock::lock(ctx.team_id).await;
             reconcile_locked(ctx, &received).await
         };
+        // The fetch counts as done only once its blob went through reconciliation, so that
+        // a local failure, such as an eviction that cannot be recorded, fetches it again.
         match reconciled {
-            Ok(true) => push_current_blob(ctx).await,
-            Ok(false) => {}
-            Err(e) => log::warn!(
-                "[Sync] Failed to process blob for team {}: {}",
-                ctx.team_id,
-                e
-            ),
+            Ok(Reconciled {
+                repush,
+                authenticated,
+            }) => {
+                let outcome = Outcome::Fetched {
+                    version: authenticated,
+                };
+                self.queue.finish(fetch.ticket, outcome, now);
+                if repush {
+                    push_current_blob(ctx).await;
+                }
+            }
+            Err(e) => {
+                log::warn!(
+                    "[Sync] Failed to process blob for team {}: {}",
+                    ctx.team_id,
+                    e
+                );
+                let retry = may_retry(ctx, fetch.ticket.origin.kind).await;
+                self.queue
+                    .finish(fetch.ticket, Outcome::Failed { retry }, now);
+            }
         }
 
         // The applied blob may have changed who the members are.
@@ -488,12 +532,13 @@ async fn may_retry(ctx: &HandlerCtx<'_>, kind: Kind) -> bool {
 /// Where to fetch an announced blob from: the device that published it, then the neighbor
 /// that relayed the announcement, which serves the blob once it has applied it. Never this
 /// device.
-fn sources(ctx: &HandlerCtx<'_>, provider: &str, delivered_from: EndpointId) -> Vec<EndpointId> {
-    let mut sources = Vec::with_capacity(2);
-    if let Ok(provider) = provider.parse::<EndpointId>() {
-        sources.push(provider);
-    }
-    if !sources.contains(&delivered_from) {
+fn sources(
+    ctx: &HandlerCtx<'_>,
+    provider: EndpointId,
+    delivered_from: EndpointId,
+) -> Vec<EndpointId> {
+    let mut sources = vec![provider];
+    if delivered_from != provider {
         sources.push(delivered_from);
     }
     sources.retain(|source| *source != ctx.endpoint.id());
@@ -501,21 +546,23 @@ fn sources(ctx: &HandlerCtx<'_>, provider: &str, delivered_from: EndpointId) -> 
 }
 
 /// Fetches an announced blob from its sources in turn, signing each request as the member
-/// of this device. Every attempt holds one of the device's fetch permits, so that a source
-/// that stalls takes up one of them at most.
+/// of this device. The fetch holds the identity of its announcer throughout, so that an
+/// identity runs one fetch at a time across teams, and each attempt holds a place for its
+/// sort of lane, so that a source that stalls takes up one place at most.
 async fn fetch_blob(
     endpoint: Endpoint,
     signer: SigningKey,
-    permits: Arc<Semaphore>,
+    gate: Arc<FetchGate>,
     team_id: String,
     fetch: Fetch,
 ) -> Fetched {
+    let _claim = gate.claim(fetch.ticket.origin.identity).await;
     let mut failure = TeamError::Sync(format!(
         "No peer to fetch blob {} from",
         fetch.offer.blob_hash
     ));
     for source in fetch.offer.sources.clone() {
-        let Ok(_permit) = permits.acquire().await else {
+        let Some(_place) = gate.place(fetch.shared).await else {
             break;
         };
         let fetched = blob_transfer::fetch(
@@ -543,9 +590,18 @@ fn sleep_until(due: Option<Instant>) -> tokio::time::Sleep {
     tokio::time::sleep_until(tokio::time::Instant::from_std(due))
 }
 
+/// What reconciling a fetched blob did.
+struct Reconciled {
+    /// Whether to announce our current blob again, once the lock is released.
+    repush: bool,
+    /// The version the fetched blob authenticated as, if it did.
+    authenticated: Option<u64>,
+}
+
 /// Reconciles a received frame against the **persisted** local blob while holding
-/// the team blob lock. Returns `true` when the caller should re-broadcast our
-/// current blob (done outside the lock to avoid sleeping under it).
+/// the team blob lock. Returns whether the caller should re-broadcast our current
+/// blob, outside the lock so as not to sleep under it, and the version the frame
+/// authenticated as.
 ///
 /// Conflict resolution is delegated to the CRDT: the decision comes from the two
 /// Loro version vectors ([`crdt::compare`]), not the `u64` version — which is now
@@ -554,7 +610,7 @@ fn sleep_until(due: Option<Instant>) -> tokio::time::Sleep {
 async fn reconcile_locked(
     ctx: &HandlerCtx<'_>,
     msg: &ReceivedBlob,
-) -> crate::domain::teams::error::Result<bool> {
+) -> crate::domain::teams::error::Result<Reconciled> {
     // The pinned genesis anchor is mandatory: with no anchor we cannot authenticate
     // anything, so the only safe action is to ignore the frame (fail-closed).
     let Some(trusted_genesis) = ctx.team_repo.get_trusted_genesis_hash(ctx.team_id).await? else {
@@ -562,7 +618,10 @@ async fn reconcile_locked(
             "[Sync] Team {} has no genesis anchor; ignoring frame",
             ctx.team_id
         );
-        return Ok(false);
+        return Ok(Reconciled {
+            repush: false,
+            authenticated: None,
+        });
     };
     let local_blob = ctx.team_repo.get_blob(ctx.team_id).await?;
     let local_hash = local_blob
@@ -575,7 +634,10 @@ async fn reconcile_locked(
             "[Sync] Same blob already stored for team {}, ignoring",
             ctx.team_id
         );
-        return Ok(false);
+        return Ok(Reconciled {
+            repush: false,
+            authenticated: None,
+        });
     }
 
     // Decrypt and authenticate the remote blob.
@@ -594,7 +656,10 @@ async fn reconcile_locked(
                 "[Sync] Ignoring unauthenticated or inconsistent frame for team {}",
                 ctx.team_id
             );
-            return Ok(false);
+            return Ok(Reconciled {
+                repush: false,
+                authenticated: None,
+            });
         }
         RemoteFrame::SelfAbsent(remote) => {
             // §9 anti-replay: the frame's fold drops us, but a replayed stale removal
@@ -611,7 +676,7 @@ async fn reconcile_locked(
                 None => false,
             };
             if genuinely_evicted {
-                handle_eviction(ctx).await;
+                handle_eviction(ctx).await?;
             } else {
                 log::debug!(
                     "[Sync] Ignoring a removal frame for team {} (we are still a member \
@@ -619,15 +684,22 @@ async fn reconcile_locked(
                     ctx.team_id
                 );
             }
-            return Ok(false);
+            return Ok(Reconciled {
+                repush: false,
+                authenticated: Some(remote.version),
+            });
         }
         RemoteFrame::Accept(decrypted) => *decrypted,
     };
+    let authenticated = Some(decrypted_remote.version);
 
     // No local blob yet → adopt the authenticated remote as our baseline.
     let Some(local_blob) = local_blob else {
         adopt_remote(ctx, &msg.blob, &decrypted_remote).await?;
-        return Ok(false);
+        return Ok(Reconciled {
+            repush: false,
+            authenticated,
+        });
     };
     let decrypted_local =
         envelope::decrypt_team_blob(&local_blob, ctx.secret_key, &trusted_genesis)?;
@@ -644,23 +716,27 @@ async fn reconcile_locked(
     ) {
         emit_control_audit(ctx.team_id, &decrypted_local, &decrypted_remote);
     }
-    match action {
-        ReconcileAction::KeepQuiet => Ok(false),
-        ReconcileAction::KeepAndRepush => Ok(true),
+    let repush = match action {
+        ReconcileAction::KeepQuiet => false,
+        ReconcileAction::KeepAndRepush => true,
         ReconcileAction::AdoptRemote => {
             adopt_remote(ctx, &msg.blob, &decrypted_remote).await?;
-            Ok(false)
+            false
         }
         ReconcileAction::ConvergeOntoRemote => {
-            converge_onto_remote(ctx, &msg.blob, &decrypted_local, &decrypted_remote).await
+            converge_onto_remote(ctx, &msg.blob, &decrypted_local, &decrypted_remote).await?
         }
         ReconcileAction::AdminMerge => {
             // Only an admin holds the signing key, so only an admin may sign the merge
             // and rebroadcast it — the convergence driver. Returns whether to re-push
             // (true only when we win an unmergeable gap).
-            apply_admin_merge(ctx, &msg.blob, &decrypted_local, &decrypted_remote).await
+            apply_admin_merge(ctx, &msg.blob, &decrypted_local, &decrypted_remote).await?
         }
-    }
+    };
+    Ok(Reconciled {
+        repush,
+        authenticated,
+    })
 }
 
 /// What [`reconcile_locked`] should do with an authenticated remote frame, once the
@@ -1404,22 +1480,17 @@ pub(crate) fn eviction_purge_cutoff() -> String {
 /// still lists us — we never adopted the tombstone) and the subscription, and only mark
 /// the team evicted; recovery clears the mark ([`persist_and_emit`]), and a genuine
 /// eviction that never recovers is hard-purged once the grace window elapses.
-async fn handle_eviction(ctx: &HandlerCtx<'_>) {
+async fn handle_eviction(ctx: &HandlerCtx<'_>) -> crate::domain::teams::error::Result<()> {
     let now = crate::infra::now_rfc3339();
-    if let Err(e) = ctx.team_repo.mark_evicted(ctx.team_id, &now).await {
-        log::error!(
-            "[Sync] Failed to mark team {} soft-evicted: {}",
-            ctx.team_id,
-            e
-        );
-    } else {
-        log::info!(
-            "[Sync] Soft-evicted from team {} — retaining blob + subscription for the \
-             {}-day recovery window",
-            ctx.team_id,
-            EVICTION_GRACE_DAYS
-        );
-    }
+    // An eviction that cannot be recorded fails the reconciliation, which fetches the
+    // tombstone again.
+    ctx.team_repo.mark_evicted(ctx.team_id, &now).await?;
+    log::info!(
+        "[Sync] Soft-evicted from team {} — retaining blob + subscription for the \
+         {}-day recovery window",
+        ctx.team_id,
+        EVICTION_GRACE_DAYS
+    );
 
     ctx.emitter.emit_serialized(
         events::TEAM_EVICTED,
@@ -1430,6 +1501,7 @@ async fn handle_eviction(ctx: &HandlerCtx<'_>) {
 
     // Opportunistically hard-purge teams whose grace window has already elapsed.
     purge_expired_evictions(ctx).await;
+    Ok(())
 }
 
 /// Hard-deletes teams soft-evicted longer than [`EVICTION_GRACE_DAYS`]: the recovery
