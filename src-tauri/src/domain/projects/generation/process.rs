@@ -153,7 +153,10 @@ pub fn js_command(
     cwd: &Path,
     args: &[&str],
 ) -> Result<Command> {
-    let mut cmd = silent_cmd("vp");
+    // Without a located vp, the PATH lookup makes the spawn fail through the
+    // generation step's usual error.
+    let mut cmd =
+        crate::domain::services::vp::service::vp_cmd().unwrap_or_else(|_| silent_cmd("vp"));
     cmd.args(args);
     cmd.current_dir(cwd);
     log::debug!(
