@@ -20,6 +20,7 @@ use sqlx::SqlitePool;
 
 use super::protocol::{
     MAX_SYNC_PAYLOAD_BYTES, MAX_TEAM_BLOB_BYTES, SyncMessage, TEAM_BLOB_GROWTH_BUDGET_BYTES,
+    peers_fetch,
 };
 use crate::domain::teams::crypto;
 use crate::domain::teams::error::{Result, TeamError};
@@ -77,7 +78,8 @@ impl PublishedBlobs {
 
 /// Announces a team blob on its topic once this device serves it. A gossip send only
 /// queues the message, so this is safe under the team blob lock; peers fetch the blob
-/// outside theirs.
+/// outside theirs. A blob larger than peers fetch is refused before anything is served
+/// or announced: no peer could apply it, and the caller must report that instead.
 pub async fn publish(
     sender: &GossipSender,
     published: &PublishedBlobs,
@@ -85,12 +87,13 @@ pub async fn publish(
     blob: &str,
     version: u64,
 ) -> Result<()> {
-    if blob.len() > MAX_TEAM_BLOB_BYTES {
-        log::error!(
-            "[Sync] Team blob v{version} is {} bytes, above the {MAX_TEAM_BLOB_BYTES} bytes peers fetch",
+    if !peers_fetch(blob.len()) {
+        return Err(TeamError::Sync(format!(
+            "Team blob v{version} is {} bytes, above the {MAX_TEAM_BLOB_BYTES} bytes peers fetch",
             blob.len()
-        );
-    } else if blob.len() > TEAM_BLOB_GROWTH_BUDGET_BYTES {
+        )));
+    }
+    if blob.len() > TEAM_BLOB_GROWTH_BUDGET_BYTES {
         log::warn!(
             "[Sync] Team blob v{version} is {} bytes, past the {TEAM_BLOB_GROWTH_BUDGET_BYTES} bytes growth budget",
             blob.len()
@@ -114,7 +117,8 @@ pub async fn publish(
 }
 
 /// Serves team blobs by digest over [`TEAM_BLOB_ALPN`]: a recently published blob, or
-/// the persisted blob of any team. A digest grants nothing a team topic subscriber
+/// the persisted blob of any team, found through the digest index so that an unknown
+/// digest costs one index lookup. A digest grants nothing a team topic subscriber
 /// does not already receive, and the blob stays encrypted end to end.
 pub struct BlobServer {
     published: PublishedBlobs,
@@ -131,11 +135,8 @@ impl BlobServer {
             return Ok(Some(blob));
         }
         Ok(TeamRepository::new(self.pool.clone())
-            .get_all()
+            .get_blob_by_hash(&hex::encode(digest))
             .await?
-            .into_iter()
-            .filter_map(|row| row.encrypted_blob)
-            .find(|blob| crypto::sha256(blob.as_bytes()) == *digest)
             .map(Arc::from))
     }
 }

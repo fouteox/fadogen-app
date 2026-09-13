@@ -80,11 +80,12 @@ pub async fn provision_server(server_id: String, state: State<'_, AppState>) -> 
     // for the same server is rejected without ever flipping the status twice.
     let (_run_guard, cancel) = ProvisioningGuard::register(&state.provisioning, &server_id)?;
 
-    // Reflect the in-flight state in the blob so the UI and peers see it.
+    // Reflect the in-flight state in the blob so the UI and peers see it. A team blob no
+    // peer can fetch does not stop the run: it is reported once the run completes.
     let blob_update = service
         .set_server_status(&team_id, &server_id, ServerStatus::Provisioning)
         .await?;
-    broadcast_and_notify(&state, &team_id, Some(blob_update)).await;
+    let mut synchronized = broadcast_and_notify(&state, &team_id, Some(blob_update)).await;
 
     // Materialize the Cloudflare tunnel (create it via the API) if one was
     // requested but not yet created. Done here, while the initial credentials
@@ -93,14 +94,17 @@ pub async fn provision_server(server_id: String, state: State<'_, AppState>) -> 
         .materialize_tunnel_if_needed(&team_id, &server_id)
         .await
     {
-        Ok(Some(blob_update)) => broadcast_and_notify(&state, &team_id, Some(blob_update)).await,
+        Ok(Some(blob_update)) => {
+            synchronized =
+                synchronized.and(broadcast_and_notify(&state, &team_id, Some(blob_update)).await);
+        }
         Ok(None) => {}
         Err(e) => {
             if let Ok(blob_update) = service
                 .set_server_status(&team_id, &server_id, ServerStatus::Failed)
                 .await
             {
-                broadcast_and_notify(&state, &team_id, Some(blob_update)).await;
+                log_unsynchronized(broadcast_and_notify(&state, &team_id, Some(blob_update)).await);
             }
             return Err(e.into());
         }
@@ -137,7 +141,7 @@ pub async fn provision_server(server_id: String, state: State<'_, AppState>) -> 
                 .set_server_status(&team_id, &server_id, ServerStatus::Failed)
                 .await
             {
-                broadcast_and_notify(&state, &team_id, Some(blob_update)).await;
+                log_unsynchronized(broadcast_and_notify(&state, &team_id, Some(blob_update)).await);
             }
             return Err(e.into());
         }
@@ -148,9 +152,7 @@ pub async fn provision_server(server_id: String, state: State<'_, AppState>) -> 
     let blob_update = service
         .mark_provisioned(&team_id, &server_id, managed_username)
         .await?;
-    broadcast_and_notify(&state, &team_id, Some(blob_update)).await;
-
-    Ok(())
+    synchronized.and(broadcast_and_notify(&state, &team_id, Some(blob_update)).await)
 }
 
 /// Configures a DNS provider on a provisioned server — **disabled until site
@@ -201,11 +203,12 @@ pub async fn reprovision_server(server_id: String, state: State<'_, AppState>) -
     // `require_acme_for_existing_dns`.
     let acme_email = settings_repo::get_acme_email(&state.db).await?;
 
+    let mut synchronized = Ok(());
     if let Ok(blob_update) = service
         .set_server_status(&team_id, &server_id, ServerStatus::Provisioning)
         .await
     {
-        broadcast_and_notify(&state, &team_id, Some(blob_update)).await;
+        synchronized = broadcast_and_notify(&state, &team_id, Some(blob_update)).await;
     }
 
     let emitter = state.emitter.clone();
@@ -237,11 +240,12 @@ pub async fn reprovision_server(server_id: String, state: State<'_, AppState>) -
         .set_server_status(&team_id, &server_id, ServerStatus::Ready)
         .await
     {
-        broadcast_and_notify(&state, &team_id, Some(blob_update)).await;
+        synchronized =
+            synchronized.and(broadcast_and_notify(&state, &team_id, Some(blob_update)).await);
     }
 
     result?;
-    Ok(())
+    synchronized
 }
 
 /// Cancels an in-flight provisioning run for `server_id`, if any.
@@ -418,7 +422,9 @@ async fn rotate_server_inner(
 
     // Flag in-progress so the UI and peers see the rotation start.
     match service.mark_rotation_in_progress(team_id, server_id).await {
-        Ok(blob_update) => broadcast_and_notify(&state, team_id, Some(blob_update)).await,
+        Ok(blob_update) => {
+            log_unsynchronized(broadcast_and_notify(&state, team_id, Some(blob_update)).await)
+        }
         Err(e) => {
             log::warn!("[Rotation] Failed to flag server {server_id} in-progress: {e}");
             return false;
@@ -460,7 +466,9 @@ async fn rotate_server_inner(
             ));
             match service.dematerialize_tunnel(team_id, server_id).await {
                 Ok(blob_update) => {
-                    broadcast_and_notify(&state, team_id, Some(blob_update)).await;
+                    log_unsynchronized(
+                        broadcast_and_notify(&state, team_id, Some(blob_update)).await,
+                    );
                     log::info!("[Rotation] Server {server_id} tunnel torn down");
                 }
                 Err(e) => {
@@ -489,7 +497,9 @@ async fn rotate_server_inner(
                 .teardown_materialized_tunnel(team_id, server_id)
                 .await
             {
-                Ok(blob_update) => broadcast_and_notify(&state, team_id, Some(blob_update)).await,
+                Ok(blob_update) => log_unsynchronized(
+                    broadcast_and_notify(&state, team_id, Some(blob_update)).await,
+                ),
                 Err(e) => {
                     log::warn!("[Rotation] Server {server_id} tunnel teardown failed: {e}");
                     mark_rotation_failed(&state, &service, team_id, server_id, &e.to_string())
@@ -639,7 +649,7 @@ where
             keys,
         )
         .await?;
-    broadcast_and_notify(state, team_id, Some(blob_update)).await;
+    log_unsynchronized(broadcast_and_notify(state, team_id, Some(blob_update)).await);
 
     // Re-fetch the server so the purge connects with the now-persisted new key.
     let server = service.get_server(team_id, server_id).await?;
@@ -719,7 +729,7 @@ where
             new.private_openssh,
         )
         .await?;
-    broadcast_and_notify(state, team_id, Some(blob_update)).await;
+    log_unsynchronized(broadcast_and_notify(state, team_id, Some(blob_update)).await);
 
     // Re-fetch the server so the purge connects with the now-persisted new key.
     let server = service.get_server(team_id, server_id).await?;
@@ -738,7 +748,9 @@ where
         .rotate_provider_bootstrap_key(team_id, server_id, &new.public_openssh)
         .await
     {
-        Ok(Some(blob_update)) => broadcast_and_notify(state, team_id, Some(blob_update)).await,
+        Ok(Some(blob_update)) => {
+            log_unsynchronized(broadcast_and_notify(state, team_id, Some(blob_update)).await)
+        }
         Ok(None) => {}
         Err(e) => {
             log::warn!("[Rotation] Server {server_id} provider bootstrap-key cleanup failed: {e}")
@@ -764,7 +776,7 @@ async fn settle_rotation(
         .await
     {
         Ok((needs_rerun, blob_update)) => {
-            broadcast_and_notify(state, team_id, Some(blob_update)).await;
+            log_unsynchronized(broadcast_and_notify(state, team_id, Some(blob_update)).await);
             if !needs_rerun {
                 log::info!("[Rotation] Server {server_id} rotated");
             }
@@ -934,7 +946,7 @@ where
                         new.tunnel_token.clone(),
                     )
                     .await?;
-                broadcast_and_notify(state, team_id, Some(blob_update)).await;
+                log_unsynchronized(broadcast_and_notify(state, team_id, Some(blob_update)).await);
             }
             Step::SwapConnector => {
                 // Detached; the session dies when the old connector stops (expected).
@@ -1020,6 +1032,15 @@ async fn best_effort_delete_old_tunnel(
     }
 }
 
+/// Logs a team blob no peer can fetch where returning the error would hide the failure
+/// being reported, or abort credential work that must finish: stopping a rotation
+/// would leave the exposed credentials in place.
+fn log_unsynchronized(result: crate::error::Result<()>) {
+    if let Err(e) = result {
+        log::error!("[Sync] {e}");
+    }
+}
+
 /// Records a failed rotation (retryable) in the blob and broadcasts it.
 async fn mark_rotation_failed(
     state: &AppState,
@@ -1032,7 +1053,9 @@ async fn mark_rotation_failed(
         .fail_rotation(team_id, server_id, error.to_string())
         .await
     {
-        Ok(blob_update) => broadcast_and_notify(state, team_id, Some(blob_update)).await,
+        Ok(blob_update) => {
+            log_unsynchronized(broadcast_and_notify(state, team_id, Some(blob_update)).await)
+        }
         Err(e) => log::warn!("[Rotation] Failed to flag server {server_id} as failed: {e}"),
     }
 }

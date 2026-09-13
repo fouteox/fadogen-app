@@ -12,6 +12,7 @@ use crate::AppState;
 use crate::domain::identity;
 use crate::domain::teams::error::TeamError;
 use crate::domain::teams::service::{BlobUpdate, TeamService};
+use crate::domain::teams::sync::protocol::peers_fetch;
 use crate::error::Result;
 use crate::shared::constants::events;
 use crate::shared::events as ev;
@@ -45,18 +46,30 @@ pub(crate) async fn maybe_broadcast_personal(state: &AppState) {
     }
 }
 
-/// Helper: broadcast a blob update to peers if sync is active.
+/// Helper: broadcast a blob update to peers if sync is active. A team blob larger than
+/// peers fetch is persisted but reaches no other device, so the change fails with an
+/// actionable error instead of reporting success. Other broadcast failures are only
+/// logged: a later announcement retries them.
 pub(crate) async fn maybe_broadcast(
     state: &AppState,
     team_id: &str,
     blob_update: Option<BlobUpdate>,
-) {
-    if let Some((blob, version)) = blob_update
-        && let Some(sync) = state.sync.read().await.as_ref()
+) -> Result<()> {
+    let Some((blob, version)) = blob_update else {
+        return Ok(());
+    };
+    if let Some(sync) = state.sync.read().await.as_ref()
         && let Err(e) = sync.broadcast_blob(team_id, &blob, version).await
     {
         log::warn!("[Sync] Broadcast failed for team {}: {}", team_id, e);
     }
+    if !peers_fetch(blob.len()) {
+        return Err(TeamError::InvalidInput(
+            "This change is recorded on this device, but the team data is too large to synchronize it with other devices".into(),
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// Emits a local `team:blob-updated` so the current window refetches team-scoped
@@ -71,17 +84,19 @@ pub(crate) fn notify_blob_changed(state: &AppState, team_id: &str) {
     );
 }
 
-/// Broadcasts a blob update to peers and notifies the local window.
+/// Broadcasts a blob update to peers and notifies the local window, which shows the
+/// change even when [`maybe_broadcast`] reports that no peer can receive it.
 pub(crate) async fn broadcast_and_notify(
     state: &AppState,
     team_id: &str,
     blob_update: Option<BlobUpdate>,
-) {
+) -> Result<()> {
     let changed = blob_update.is_some();
-    maybe_broadcast(state, team_id, blob_update).await;
+    let broadcast = maybe_broadcast(state, team_id, blob_update).await;
     if changed {
         notify_blob_changed(state, team_id);
     }
+    broadcast
 }
 
 /// Resolves the current team ID from settings, or errors if none is selected.

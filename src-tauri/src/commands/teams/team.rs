@@ -72,7 +72,7 @@ pub async fn update_team(
     if blob_update.is_some() {
         log::info!("[Teams] Team {} update broadcast to peers via P2P", id);
     }
-    maybe_broadcast(&state, &id, blob_update).await;
+    maybe_broadcast(&state, &id, blob_update).await?;
     Ok(team)
 }
 
@@ -86,7 +86,7 @@ pub async fn acknowledge_credential_rotation(
 ) -> Result<()> {
     let service = service_with_key(&state)?;
     let blob_update = service.acknowledge_credential_rotation(&team_id).await?;
-    maybe_broadcast(&state, &team_id, Some(blob_update)).await;
+    maybe_broadcast(&state, &team_id, Some(blob_update)).await?;
     Ok(())
 }
 

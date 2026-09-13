@@ -1,7 +1,5 @@
 //! Application boundary for shared, stateless production deployments.
-use crate::commands::teams::{
-    broadcast_and_notify, notify_blob_changed, require_current_team_id, service_with_key,
-};
+use crate::commands::teams::{broadcast_and_notify, require_current_team_id, service_with_key};
 use crate::domain::projects::service::ProjectService;
 use crate::domain::servers::{
     deployment::{
@@ -61,7 +59,7 @@ pub async fn link_http_site(
     let (site, update) = sites(&state)?
         .link(&team_id, &server_id, site, project.name)
         .await?;
-    broadcast_and_notify(&state, &team_id, Some(update)).await;
+    broadcast_and_notify(&state, &team_id, Some(update)).await?;
     Ok(site)
 }
 
@@ -130,13 +128,14 @@ pub async fn remove_http_site(
     let (site, update) = sites
         .request_removal(&team_id, &server_id, &site_id)
         .await?;
-    broadcast_and_notify(&state, &team_id, Some(update)).await;
+    // The removal proceeds when no peer can fetch the team blob, and reports it once done.
+    let requested = broadcast_and_notify(&state, &team_id, Some(update)).await;
     if !site.removed {
         service::remove(&state.db, &server, &site_id).await?;
         let update = sites.finish_removal(&team_id, &server_id, &site_id).await?;
-        broadcast_and_notify(&state, &team_id, Some(update)).await;
+        return requested.and(broadcast_and_notify(&state, &team_id, Some(update)).await);
     }
-    Ok(())
+    requested
 }
 
 #[tauri::command]
@@ -197,7 +196,7 @@ pub async fn generate_site_app_secret(
     let (id, update) = SiteSecretService::new(service_with_key(&state)?)
         .generate_app_secret(&team, &server_id, &site_id)
         .await?;
-    broadcast_and_notify(&state, &team, Some(update)).await;
+    broadcast_and_notify(&state, &team, Some(update)).await?;
     Ok(id)
 }
 
@@ -240,17 +239,9 @@ pub async fn declare_site_secret_incident(
     state: State<'_, AppState>,
 ) -> Result<()> {
     let team = require_current_team_id(&state).await?;
-    let declaration = SiteSecretService::new(service_with_key(&state)?)
+    let update = SiteSecretService::new(service_with_key(&state)?)
         .declare_incident(&team, scope, kind)
         .await?;
-    if !declaration.reaches_peers {
-        // Recorded here, where it blocks publication, but too large for peers to fetch.
-        notify_blob_changed(&state, &team);
-        return Err(ServerError::InvalidInput(
-            "The incident is recorded on this device, but the team data is too large to synchronize it with other devices".into(),
-        )
-        .into());
-    }
-    broadcast_and_notify(&state, &team, Some(declaration.update)).await;
-    Ok(())
+    // Recorded here, where it blocks publication, even when no peer can fetch it.
+    broadcast_and_notify(&state, &team, Some(update)).await
 }
