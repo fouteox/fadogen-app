@@ -34,3 +34,7 @@ src-tauri/resources/
 
 # Incremental build state written by `tsc -p tsconfig.node.json` (composite project)
 *.tsbuildinfo
+
+# Python bytecode
+__pycache__/
+*.py[cod]
