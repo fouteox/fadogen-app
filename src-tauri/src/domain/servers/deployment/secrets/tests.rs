@@ -545,7 +545,7 @@ async fn growth_writes_stop_at_the_budget_while_removals_and_incidents_persist()
         .await
         .unwrap();
     // Any team blob stands past a two-byte limit and its one-byte growth budget.
-    let past_budget = || teams().with_max_team_blob_bytes(2);
+    let past_budget = || teams().with_growth_budget_bytes(1);
     let version = teams().get_team_payload(&team).await.unwrap().version;
     let refused = |error: String| assert!(error.contains("too large to synchronize"), "{error}");
 

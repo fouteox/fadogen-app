@@ -799,7 +799,8 @@ async fn injector(
     (router, sender, drain)
 }
 
-/// The announcement of `blob_hash`, served by `provider`, that `signer` sends for `team`.
+/// The announcement of a 1 024-byte `blob_hash`, served by `provider`, that `signer` sends
+/// for `team`.
 fn announcement(
     team: &str,
     signer: &SigningKey,
@@ -807,11 +808,24 @@ fn announcement(
     blob_hash: &str,
     provider: iroh::EndpointId,
 ) -> bytes::Bytes {
+    announcement_of_size(team, signer, version, blob_hash, 1_024, provider)
+}
+
+/// The announcement of a `size`-byte `blob_hash`, served by `provider`, that `signer` sends
+/// for `team`.
+fn announcement_of_size(
+    team: &str,
+    signer: &SigningKey,
+    version: u64,
+    blob_hash: &str,
+    size: usize,
+    provider: iroh::EndpointId,
+) -> bytes::Bytes {
     let announcement = super::protocol::SyncMessage::announce(
         team,
         version,
         blob_hash.to_string(),
-        1_024,
+        size,
         provider,
         None,
         signer,
@@ -1016,6 +1030,50 @@ async fn a_forged_or_other_team_announcement_opens_no_connection() {
     let requested = recording.requested();
     assert!(!requested.contains(&forged), "{requested:?}");
     assert!(!requested.contains(&other_team), "{requested:?}");
+    provider.shutdown().await.unwrap();
+    devices.stop().await;
+}
+
+/// An announcement of a blob larger than peers fetch opens no connection, while a later one
+/// within that bound does.
+#[tokio::test]
+async fn an_announcement_larger_than_peers_fetch_opens_no_connection() {
+    let (a_db, secret, team, _) = shared_tests::setup().await;
+    let devices = Devices::subscribed(a_db, &secret, &team).await;
+    let recording = RecordingProvider::default();
+    let provider = devices.provider(recording.clone()).await;
+    let admin = TeamService::signing_keypair_from_secret(&secret).unwrap();
+    let provider_id = provider.endpoint().id();
+    let oversized = crypto::sha256_hex(b"oversized");
+    let within = crypto::sha256_hex(b"within the bound");
+    let too_large = super::protocol::MAX_TEAM_BLOB_BYTES + 1;
+    devices
+        .sender
+        .broadcast(announcement_of_size(
+            &team,
+            &admin,
+            1_000,
+            &oversized,
+            too_large,
+            provider_id,
+        ))
+        .await
+        .unwrap();
+    // A fetch of the oversized blob would have reached the provider by then.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    devices
+        .sender
+        .broadcast(announcement(&team, &admin, 1_001, &within, provider_id))
+        .await
+        .unwrap();
+    eventually(
+        Duration::from_secs(10),
+        "the announcement within the bound must be fetched",
+        async || recording.requested().contains(&within),
+    )
+    .await;
+    let requested = recording.requested();
+    assert!(!requested.contains(&oversized), "{requested:?}");
     provider.shutdown().await.unwrap();
     devices.stop().await;
 }
