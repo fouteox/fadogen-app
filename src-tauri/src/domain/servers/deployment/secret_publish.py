@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 
-from spin_deployment_runtime import acquire_lock, atomic_write
+from fadogen_deployment_runtime import acquire_lock, atomic_write
 
 
 UUID = r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
@@ -54,7 +54,7 @@ def inspect(name, run):
 def publish(home, request, run):
     """Caller holds the deployment lock through the object and metadata commits."""
     validate(request)
-    root = home / '.config/spin'
+    root = home / '.config/fadogen'
     site = request['siteId']
     registration = root / 'sites' / (site + '.json')
     if (not registration.is_file()
@@ -63,7 +63,7 @@ def publish(home, request, run):
     if json.loads(registration.read_text()).get('id') != site:
         raise ValueError('Site registration does not match')
     metadata = root / 'site-secrets' / (site + '.json')
-    name = 'spin-' + site + '-app-secret-' + request['id']
+    name = 'fadogen-' + site + '-app-secret-' + request['id']
     proposed = {key: request[key] for key in ('id', 'siteId', 'teamGeneration', 'incidentIds', 'predecessors')}
     proposed['name'] = name
     if metadata.exists():
@@ -78,8 +78,8 @@ def publish(home, request, run):
     stored = inspect(name, run)
     if stored is None:
         try:
-            run('podman', 'secret', 'create', '--label', 'spin.site=' + site,
-                '--label', 'spin.epoch=' + request['id'], name, '-', input=request['value'])
+            run('podman', 'secret', 'create', '--label', 'fadogen.site=' + site,
+                '--label', 'fadogen.epoch=' + request['id'], name, '-', input=request['value'])
         except subprocess.CalledProcessError:
             # A lost response or a concurrent creator is safe only after inspection.
             pass
@@ -99,7 +99,7 @@ def main():
     if len(data) > MAX_REQUEST:
         raise ValueError('Secret publication request is too large')
     request = json.loads(data)
-    root = Path.home() / '.config/spin'
+    root = Path.home() / '.config/fadogen'
     if not root.is_dir():
         raise ValueError('Deployment server is not prepared')
     with (root / 'deployment.lock').open('a') as lock:

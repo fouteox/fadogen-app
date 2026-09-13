@@ -24,16 +24,19 @@ pub(super) async fn publish_over_ssh(ssh: &SshClient, emission: &SecretEmission)
     let runtime =
         serde_json::to_string(include_str!("../runtime.py")).map_err(|_| publication_error())?;
     let script = format!(
-        "import sys, types\nruntime = types.ModuleType('spin_deployment_runtime')\nexec({runtime}, runtime.__dict__)\nsys.modules[runtime.__name__] = runtime\n{}",
+        "import sys, types\nruntime = types.ModuleType('fadogen_deployment_runtime')\nexec({runtime}, runtime.__dict__)\nsys.modules[runtime.__name__] = runtime\n{}",
         include_str!("../secret_publish.py")
     );
     let ready = ssh
-        .exec("test -d .local/bin && test -d .config/spin")
+        .exec("test -d .local/bin && test -d .config/fadogen")
         .await?;
     if !ready.success() {
         return Err(publication_error());
     }
-    let path = format!(".local/bin/spin-secret-publish-{}.py", uuid::Uuid::new_v4());
+    let path = format!(
+        ".local/bin/fadogen-secret-publish-{}.py",
+        uuid::Uuid::new_v4()
+    );
     ssh.upload(&path, script.as_bytes()).await?;
     let input = serde_json::to_vec(emission).map_err(|_| publication_error())?;
     let result = tokio::time::timeout(
@@ -43,7 +46,7 @@ pub(super) async fn publish_over_ssh(ssh: &SshClient, emission: &SecretEmission)
     .await;
     let _ = ssh.exec(&format!("rm -f {}", shell_quote(&path))).await;
     let output = result.map_err(|_| publication_error())??;
-    let expected = format!("spin-{}-app-secret-{}", emission.site_id, emission.id);
+    let expected = format!("fadogen-{}-app-secret-{}", emission.site_id, emission.id);
     // Never forward remote diagnostics: inspect --showsecret can contain values.
     if !output.success() || output.stdout.trim() != expected {
         return Err(publication_error());

@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).parent
-runtime_spec = importlib.util.spec_from_file_location('spin_deployment_runtime', ROOT / 'runtime.py')
+runtime_spec = importlib.util.spec_from_file_location('fadogen_deployment_runtime', ROOT / 'runtime.py')
 runtime = importlib.util.module_from_spec(runtime_spec)
 sys.modules[runtime_spec.name] = runtime
 runtime_spec.loader.exec_module(runtime)
@@ -47,7 +47,7 @@ class SecretPublicationTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.home = Path(self.temporary.name)
-        self.root = self.home / '.config/spin'
+        self.root = self.home / '.config/fadogen'
         (self.root / 'sites').mkdir(parents=True)
         (self.root / 'sites' / (SITE + '.json')).write_text(json.dumps({'id': SITE}))
         self.registry = Registry()
@@ -125,7 +125,7 @@ class SecretPublicationTests(unittest.TestCase):
 
     def test_main_redacts_input_and_subprocess_diagnostics(self):
         program = ('import sys; sys.path.insert(0, ' + repr(str(ROOT)) + '); '
-                   'import runtime; sys.modules["spin_deployment_runtime"] = runtime; '
+                   'import runtime; sys.modules["fadogen_deployment_runtime"] = runtime; '
                    'import runpy; runpy.run_path(' + repr(str(ROOT / 'secret_publish.py'))
                    + ', run_name="__main__")')
         for data in ['test-secret-malformed-json', 'test-secret-' * 30000]:

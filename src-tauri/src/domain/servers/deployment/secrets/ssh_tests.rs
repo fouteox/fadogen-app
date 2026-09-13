@@ -63,11 +63,11 @@ async fn verify_mount(ssh: &SshClient, container: &str, emission: &SecretEmissio
 #[ignore = "requires the opt-in disposable OrbStack SSH/ACME fixture"]
 async fn site_secrets_over_real_ssh() {
     assert_eq!(
-        std::env::var("SPIN_DISPOSABLE_DEPLOYMENT_TESTS").as_deref(),
+        std::env::var("FADOGEN_DISPOSABLE_DEPLOYMENT_TESTS").as_deref(),
         Ok("1")
     );
     let fixture: Fixture = serde_json::from_slice(
-        &std::fs::read(std::env::var("SPIN_DEPLOYMENT_FIXTURE").unwrap()).unwrap(),
+        &std::fs::read(std::env::var("FADOGEN_DEPLOYMENT_FIXTURE").unwrap()).unwrap(),
     )
     .unwrap();
     let fingerprint = russh::keys::PublicKey::from_openssh(&fixture.host_public_key)
@@ -86,7 +86,7 @@ async fn site_secrets_over_real_ssh() {
     })
     .await
     .unwrap();
-    checked(&ssh, "test -f /etc/spin-qualification-vm").await;
+    checked(&ssh, "test -f /etc/fadogen-qualification-vm").await;
     // Output exceeds the SSH receive window before the server starts reading.
     let input = vec![b'x'; 8 * 1024 * 1024];
     let duplex = tokio::time::timeout(Duration::from_secs(30), ssh.exec_with_stdin(
@@ -107,7 +107,7 @@ async fn site_secrets_over_real_ssh() {
         )
         .await
         .unwrap();
-    let registration = format!(".config/spin/sites/{}.json", site.id);
+    let registration = format!(".config/fadogen/sites/{}.json", site.id);
     ssh.upload(
         &registration,
         serde_json::to_string(&serde_json::json!({"id": site.id}))
@@ -159,13 +159,13 @@ async fn site_secrets_over_real_ssh() {
     verify_mount(&ssh, &new_container, &second).await;
     let metadata = checked(
         &ssh,
-        &format!("cat .config/spin/site-secrets/{}.json", site.id),
+        &format!("cat .config/fadogen/site-secrets/{}.json", site.id),
     )
     .await;
     assert!(!metadata.contains(&first.value.0) && !metadata.contains(&second.value.0));
     checked(
         &ssh,
-        &format!("touch .config/spin/sites/.removing-{}", site.id),
+        &format!("touch .config/fadogen/sites/.removing-{}", site.id),
     )
     .await;
     assert!(remote::publish_over_ssh(&ssh, &second).await.is_err());
@@ -191,7 +191,7 @@ async fn site_secrets_over_real_ssh() {
     checked(
         &ssh,
         &format!(
-            "rm -f {} .config/spin/sites/.removing-{} .config/spin/site-secrets/{}.json",
+            "rm -f {} .config/fadogen/sites/.removing-{} .config/fadogen/site-secrets/{}.json",
             shell_quote(&registration),
             site.id,
             site.id
