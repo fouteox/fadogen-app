@@ -24,10 +24,10 @@ const RESOURCES_DIR = "src-tauri/resources";
 // All bundled binary versions are pinned so a release builds the same
 // artifacts on every platform of the matrix, at any point in time.
 const CADDY_VERSION = "2.11.4";
-const MAILPIT_VERSION = "v1.30.1";
-const CLOUDFLARED_VERSION = "2026.6.0";
+const MAILPIT_VERSION = "v1.31.1";
+const CLOUDFLARED_VERSION = "2026.9.1";
 const PHP_VERSION = "8.4";
-const COMPOSER_VERSION = "2.10.1";
+const COMPOSER_VERSION = "2.10.2";
 
 const BINARIES_URL = "https://binaries.fadogen.app";
 const CADDY_URL = "https://github.com/caddyserver/caddy/releases/download";
