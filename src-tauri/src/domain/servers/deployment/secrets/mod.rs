@@ -1,9 +1,12 @@
 //! Internal, versioned publication of application-only site secrets.
 //! Recovery and mounting in ordinary deployments are separate operations.
-use crate::domain::teams::{
-    envelope::TeamPayload,
-    error::{Result, TeamError},
-    service::{BlobUpdate, TeamService},
+use crate::domain::{
+    integrations::model::IntegrationCapability,
+    teams::{
+        envelope::TeamPayload,
+        error::{Result, TeamError},
+        service::{BlobUpdate, TeamService},
+    },
 };
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +15,11 @@ pub mod remote;
 mod ssh_tests;
 #[cfg(test)]
 mod tests;
+
+/// Predecessors the publisher accepts in one request (`MAX_PREDECESSORS` in
+/// `secret_publish.py`). Issuance stops there: a head with more could never be
+/// published, and every later emission would carry them all.
+pub const MAX_EMISSION_PREDECESSORS: usize = 4096;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -35,11 +43,15 @@ pub struct SecretEmission {
     pub predecessors: Vec<String>,
 }
 
+/// The resource an administrator names when declaring an incident.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum IncidentScope {
     Site(String),
     Server(String),
+    /// A VPS provider integration, whose credential controls every server created
+    /// through it.
+    Integration(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -52,11 +64,26 @@ pub enum IncidentKind {
     ProviderCredential,
 }
 
+/// What a recorded incident covers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IncidentCoverage {
+    Site(String),
+    Server(String),
+    /// Every server linked to the integration, plus the ones it held when the
+    /// incident was declared: detaching a server does not take it out of the
+    /// provider's reach.
+    Integration {
+        id: String,
+        servers: Vec<String>,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretIncident {
     pub id: String,
-    pub scope: IncidentScope,
+    pub coverage: IncidentCoverage,
     pub kind: IncidentKind,
 }
 
@@ -90,18 +117,24 @@ impl SiteSecretService {
             .mutate_as_admin(team, |payload, _| {
                 require_site(payload, server, site)?;
                 require_publication_trust(payload, site)?;
-                let mut random = [0u8; 32];
-                getrandom::fill(&mut random).map_err(|_| {
-                    TeamError::InvalidInput("Cannot generate an application secret".into())
-                })?;
-                let value = SecretValue(random.iter().map(|byte| format!("{byte:02x}")).collect());
                 let mut predecessors: Vec<_> = payload
                     .site_secret_emissions
                     .iter()
                     .filter(|emission| emission.site_id == site)
                     .map(|emission| emission.id.clone())
                     .collect();
+                if predecessors.len() > MAX_EMISSION_PREDECESSORS {
+                    return Err(TeamError::InvalidInput(
+                        "This site has too many earlier application secrets to publish a new one"
+                            .into(),
+                    ));
+                }
                 predecessors.sort();
+                let mut random = [0u8; 32];
+                getrandom::fill(&mut random).map_err(|_| {
+                    TeamError::InvalidInput("Cannot generate an application secret".into())
+                })?;
+                let value = SecretValue(random.iter().map(|byte| format!("{byte:02x}")).collect());
                 let id = uuid::Uuid::new_v4().to_string();
                 payload.site_secret_emissions.push(SecretEmission {
                     id: id.clone(),
@@ -161,29 +194,10 @@ impl SiteSecretService {
         let ((), update) = self
             .teams
             .mutate_as_admin(team, |payload, _| {
-                let server_scope = matches!(
-                    kind,
-                    IncidentKind::HostCompromise | IncidentKind::ProviderCredential
-                );
-                match &scope {
-                    IncidentScope::Server(id)
-                        if server_scope
-                            && payload.servers.iter().any(|server| &server.id == id) => {}
-                    IncidentScope::Site(id)
-                        if !server_scope
-                            && payload
-                                .deployment_sites
-                                .iter()
-                                .any(|site| &site.id == id && !site.removed) => {}
-                    _ => {
-                        return Err(TeamError::InvalidInput(
-                            "Incident scope does not match its affected resource".into(),
-                        ));
-                    }
-                }
+                let coverage = incident_coverage(payload, scope, &kind)?;
                 payload.site_secret_incidents.push(SecretIncident {
                     id: uuid::Uuid::new_v4().to_string(),
-                    scope,
+                    coverage,
                     kind,
                 });
                 Ok(())
@@ -191,6 +205,59 @@ impl SiteSecretService {
             .await?;
         Ok(update)
     }
+}
+
+/// Resolves what a declaration covers. Site-level kinds name an active site, a host
+/// compromise names a server, and a provider credential names the VPS provider
+/// integration holding it, which controls every server created through it.
+fn incident_coverage(
+    payload: &TeamPayload,
+    scope: IncidentScope,
+    kind: &IncidentKind,
+) -> Result<IncidentCoverage> {
+    let coverage = match (kind, scope) {
+        (
+            IncidentKind::Disclosure
+            | IncidentKind::ProcessCompromise
+            | IncidentKind::DeploymentChannel,
+            IncidentScope::Site(id),
+        ) if payload
+            .deployment_sites
+            .iter()
+            .any(|site| site.id == id && !site.removed) =>
+        {
+            IncidentCoverage::Site(id)
+        }
+        (IncidentKind::HostCompromise, IncidentScope::Server(id))
+            if payload.servers.iter().any(|server| server.id == id) =>
+        {
+            IncidentCoverage::Server(id)
+        }
+        (IncidentKind::ProviderCredential, IncidentScope::Integration(id))
+            if payload.integrations.iter().any(|integration| {
+                integration.id == id
+                    && integration
+                        .provider
+                        .capabilities()
+                        .contains(&IntegrationCapability::VpsProvider)
+            }) =>
+        {
+            let mut servers: Vec<_> = payload
+                .servers
+                .iter()
+                .filter(|server| server.integration_id.as_deref() == Some(id.as_str()))
+                .map(|server| server.id.clone())
+                .collect();
+            servers.sort();
+            IncidentCoverage::Integration { id, servers }
+        }
+        _ => {
+            return Err(TeamError::InvalidInput(
+                "Incident scope does not match its affected resource".into(),
+            ));
+        }
+    };
+    Ok(coverage)
 }
 
 fn require_site(payload: &TeamPayload, server: &str, id: &str) -> Result<()> {
@@ -224,12 +291,21 @@ fn relevant_incidents(payload: &TeamPayload, site: &str) -> Vec<String> {
         .iter()
         .find(|candidate| candidate.id == site)
         .map(|site| site.server_id.as_str());
+    let integration = server
+        .and_then(|id| payload.servers.iter().find(|candidate| candidate.id == id))
+        .and_then(|server| server.integration_id.as_deref());
     let mut ids: Vec<_> = payload
         .site_secret_incidents
         .iter()
-        .filter(|incident| match &incident.scope {
-            IncidentScope::Site(id) => id == site,
-            IncidentScope::Server(id) => Some(id.as_str()) == server,
+        .filter(|incident| match &incident.coverage {
+            IncidentCoverage::Site(id) => id == site,
+            IncidentCoverage::Server(id) => Some(id.as_str()) == server,
+            IncidentCoverage::Integration { id, servers } => {
+                Some(id.as_str()) == integration
+                    || servers
+                        .iter()
+                        .any(|covered| Some(covered.as_str()) == server)
+            }
         })
         .map(|incident| incident.id.clone())
         .collect();
@@ -295,4 +371,33 @@ pub fn recovery_required(payload: &TeamPayload) -> bool {
                     SecretStatus::RecoveryRequired | SecretStatus::ConcurrentIssuances
                 )
         })
+}
+
+/// Adds the emissions and incidents `source` holds and `target` lacks. Both sets are
+/// additive and immutable (ADR 0023), so no reconciliation may leave one behind.
+/// Returns whether anything was added.
+pub fn carry_immutable_records(target: &mut TeamPayload, source: &TeamPayload) -> bool {
+    fn carry<T: Clone>(target: &mut Vec<T>, source: &[T], id: impl Fn(&T) -> &str) -> bool {
+        let known: std::collections::HashSet<String> =
+            target.iter().map(|record| id(record).to_owned()).collect();
+        let missing: Vec<T> = source
+            .iter()
+            .filter(|record| !known.contains(id(record)))
+            .cloned()
+            .collect();
+        let carried = !missing.is_empty();
+        target.extend(missing);
+        carried
+    }
+    let emissions = carry(
+        &mut target.site_secret_emissions,
+        &source.site_secret_emissions,
+        |emission| emission.id.as_str(),
+    );
+    let incidents = carry(
+        &mut target.site_secret_incidents,
+        &source.site_secret_incidents,
+        |incident| incident.id.as_str(),
+    );
+    emissions || incidents
 }

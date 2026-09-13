@@ -146,6 +146,16 @@ class SecretPublicationTests(unittest.TestCase):
                 publication.publish(self.home, request, self.registry)
         self.assertEqual(self.registry.calls, [])
 
+    def test_request_at_the_predecessor_limit_is_valid_and_fits_the_input_bound(self):
+        predecessors = ['%08x-0000-4000-8000-%012x' % (index, index)
+                        for index in range(publication.MAX_PREDECESSORS + 1)]
+        request = self.request(predecessors=predecessors[:-1])
+        publication.validate(request)
+        self.assertLessEqual(len(json.dumps(request).encode()), publication.MAX_REQUEST)
+        request['predecessors'] = predecessors
+        with self.assertRaises(ValueError):
+            publication.validate(request)
+
 
 if __name__ == '__main__':
     unittest.main()
