@@ -156,7 +156,7 @@ mod tests {
     use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
 
     fn mailpit_image() -> PinnedImage {
-        PinnedImage::new("docker.io/axllent/mailpit", "v1.30.1")
+        PinnedImage::new("docker.io/axllent/mailpit", "v1.31.1")
     }
 
     fn php_image() -> PinnedImage {
@@ -223,7 +223,7 @@ mod tests {
                     "podman",
                     "image",
                     "exists",
-                    "docker.io/axllent/mailpit:v1.30.1"
+                    "docker.io/axllent/mailpit:v1.31.1"
                 ]),
                 PodmanCall::ssh(&[
                     "podman",
@@ -334,7 +334,7 @@ mod tests {
         let batch = events[0].1["batch"].as_u64().expect("a batch identity");
         assert_eq!(
             events[0].1["reference"],
-            "docker.io/axllent/mailpit:v1.30.1"
+            "docker.io/axllent/mailpit:v1.31.1"
         );
         assert_eq!(events[0].1["index"], 1);
         assert_eq!(events[0].1["total"], 2);

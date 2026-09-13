@@ -22,7 +22,7 @@ pub const MAILPIT_UNIT: &str = "mailpit";
 /// Official Mailpit image, pinned to the same release as the bundled binary
 /// (`scripts/setup-binaries.ts`).
 pub const MAILPIT_IMAGE_REPOSITORY: &str = "docker.io/axllent/mailpit";
-pub const MAILPIT_IMAGE_TAG: &str = "v1.30.1";
+pub const MAILPIT_IMAGE_TAG: &str = "v1.31.1";
 
 /// Mount point of the Mailpit data directory inside the container.
 const MAILPIT_DATA_MOUNT: &str = "/data";
@@ -824,7 +824,7 @@ mod tests {
 Description=Fadogen Mailpit
 
 [Container]
-Image=docker.io/axllent/mailpit:v1.30.1
+Image=docker.io/axllent/mailpit:v1.31.1
 ContainerName=fadogen-mailpit
 Environment=MP_DATABASE=/data/mailpit.db
 Network=fadogen.network
