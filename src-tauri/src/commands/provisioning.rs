@@ -1,9 +1,5 @@
 //! Tauri commands for VPS provisioning.
 
-use std::collections::HashMap;
-use std::sync::Arc;
-
-use parking_lot::Mutex;
 use tauri::{AppHandle, Manager, State};
 use tokio_util::sync::CancellationToken;
 
@@ -19,6 +15,7 @@ use crate::domain::teams::service::TeamService;
 use crate::error::Result;
 use crate::shared::constants::events;
 use crate::shared::events as ev;
+use crate::state::{ProvisioningRun, ProvisioningRuns};
 
 /// Registers an in-flight provisioning run and frees the slot when dropped.
 ///
@@ -26,8 +23,10 @@ use crate::shared::events as ev;
 /// [`ProvisioningGuard::register`] rejects a second run for the same server while
 /// one is in flight, and the `Drop` impl removes the registration on every exit
 /// path (success, error, cancellation, or panic) so the slot never stays stuck.
+/// Work deferred through [`ProvisioningGuard::register_or_defer`] starts once the
+/// slot is released.
 pub(super) struct ProvisioningGuard {
-    runs: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    runs: ProvisioningRuns,
     server_id: String,
 }
 
@@ -36,7 +35,7 @@ impl ProvisioningGuard {
     /// cancellation token to hand to the runner. Errors if a run is already in
     /// flight for that server, leaving the existing run (and its token) intact.
     pub(super) fn register(
-        runs: &Arc<Mutex<HashMap<String, CancellationToken>>>,
+        runs: &ProvisioningRuns,
         server_id: &str,
     ) -> Result<(Self, CancellationToken)> {
         let token = CancellationToken::new();
@@ -48,9 +47,49 @@ impl ProvisioningGuard {
                 )
                 .into());
             }
-            guard.insert(server_id.to_string(), token.clone());
+            guard.insert(
+                server_id.to_string(),
+                ProvisioningRun {
+                    cancel: token.clone(),
+                    deferred: None,
+                },
+            );
         }
         Ok((
+            Self {
+                runs: runs.clone(),
+                server_id: server_id.to_string(),
+            },
+            token,
+        ))
+    }
+
+    /// Reserves the slot like [`Self::register`]. When a run already holds it, keeps
+    /// `start` to run once that run releases the slot and returns `None`; a later
+    /// deferral behind the same run is dropped, since one start covers it.
+    pub(super) fn register_or_defer(
+        runs: &ProvisioningRuns,
+        server_id: &str,
+        start: impl FnOnce() + Send + 'static,
+    ) -> Option<(Self, CancellationToken)> {
+        let token = CancellationToken::new();
+        {
+            let mut guard = runs.lock();
+            if let Some(run) = guard.get_mut(server_id) {
+                if run.deferred.is_none() {
+                    run.deferred = Some(Box::new(start));
+                }
+                return None;
+            }
+            guard.insert(
+                server_id.to_string(),
+                ProvisioningRun {
+                    cancel: token.clone(),
+                    deferred: None,
+                },
+            );
+        }
+        Some((
             Self {
                 runs: runs.clone(),
                 server_id: server_id.to_string(),
@@ -62,7 +101,15 @@ impl ProvisioningGuard {
 
 impl Drop for ProvisioningGuard {
     fn drop(&mut self) {
-        self.runs.lock().remove(&self.server_id);
+        let deferred = self
+            .runs
+            .lock()
+            .remove(&self.server_id)
+            .and_then(|run| run.deferred);
+        // Started once the lock is released, so the deferred work can take the slot.
+        if let Some(start) = deferred {
+            start();
+        }
     }
 }
 
@@ -252,8 +299,8 @@ pub async fn reprovision_server(server_id: String, state: State<'_, AppState>) -
 #[tauri::command]
 #[specta::specta]
 pub async fn cancel_provisioning(server_id: String, state: State<'_, AppState>) -> Result<()> {
-    if let Some(token) = state.provisioning.lock().get(&server_id) {
-        token.cancel();
+    if let Some(run) = state.provisioning.lock().get(&server_id) {
+        run.cancel.cancel();
     }
     Ok(())
 }
@@ -359,7 +406,8 @@ async fn rotate_server(app: AppHandle, team_id: String, secret_key: String, serv
 ///
 /// Single-flighted through the shared provisioning slot: if a provision,
 /// reprovision, or another rotation is already running for this server, this run
-/// is skipped. Cancellable via [`cancel_provisioning`] (shared token map).
+/// starts again once that run releases the slot. Cancellable via
+/// [`cancel_provisioning`] (shared token map).
 ///
 /// Returns `true` when the rotation completed but the server was re-flagged
 /// `Pending` mid-run (a removal landed during the rotation), signaling the caller
@@ -372,13 +420,23 @@ async fn rotate_server_inner(
 ) -> bool {
     let state = app.state::<AppState>();
 
-    // Reserve the shared run slot first; skip if anything is already in flight.
-    let (_run_guard, cancel) = match ProvisioningGuard::register(&state.provisioning, server_id) {
-        Ok(reserved) => reserved,
-        Err(_) => {
-            log::info!("[Rotation] Skipping server {server_id}: a run is already in flight");
-            return false;
-        }
+    // Reserve the shared run slot first. When a provisioning run, a deployment, a
+    // secret publication or another rotation holds it, this rotation starts again once
+    // that run releases the slot, so a removal landing meanwhile still gets rotated.
+    let restart = {
+        let app = app.clone();
+        let (team_id, secret_key, server_id) = (
+            team_id.to_string(),
+            secret_key.to_string(),
+            server_id.to_string(),
+        );
+        move || spawn_rotation(&app, team_id, secret_key, server_id)
+    };
+    let Some((_run_guard, cancel)) =
+        ProvisioningGuard::register_or_defer(&state.provisioning, server_id, restart)
+    else {
+        log::info!("[Rotation] Server {server_id} is busy; rotating once its run ends");
+        return false;
     };
 
     let service = ServerService::new(TeamService::with_key(
@@ -1079,8 +1137,8 @@ pub async fn retry_server_rotation(
 mod tests {
     use super::*;
 
-    fn empty_runs() -> Arc<Mutex<HashMap<String, CancellationToken>>> {
-        Arc::new(Mutex::new(HashMap::new()))
+    fn empty_runs() -> ProvisioningRuns {
+        ProvisioningRuns::default()
     }
 
     #[test]
@@ -1131,7 +1189,46 @@ mod tests {
 
         // Cancelling via the stored token (as `cancel_provisioning` does) cancels
         // the token handed to the runner — they share one cancellation source.
-        runs.lock().get("server-1").expect("token stored").cancel();
+        runs.lock()
+            .get("server-1")
+            .expect("token stored")
+            .cancel
+            .cancel();
         assert!(token.is_cancelled());
+    }
+
+    #[test]
+    fn a_start_deferred_behind_a_busy_slot_runs_once_the_slot_is_released() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let runs = empty_runs();
+        let (held, _token) =
+            ProvisioningGuard::register(&runs, "server-1").expect("first run should register");
+        let started = Arc::new(AtomicUsize::new(0));
+        for _ in 0..2 {
+            let started = started.clone();
+            let deferred = ProvisioningGuard::register_or_defer(&runs, "server-1", move || {
+                started.fetch_add(1, Ordering::SeqCst);
+            });
+            assert!(deferred.is_none(), "a busy slot defers the start");
+        }
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            0,
+            "nothing starts while the slot is held"
+        );
+        drop(held);
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            1,
+            "releasing the slot runs one deferred start"
+        );
+        assert!(!runs.lock().contains_key("server-1"));
+        assert!(
+            ProvisioningGuard::register_or_defer(&runs, "server-1", || {}).is_some(),
+            "a free slot registers at once"
+        );
     }
 }

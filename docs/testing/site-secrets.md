@@ -19,7 +19,8 @@ The registered Tauri commands are:
 - `publish_site_app_secret(server_id, site_id)`: re-read the persisted emission,
   publish it over pinned SSH as `deploy`, and return only its Podman name. It
   holds the team's publication lease until the remote call ends, and incident
-  declarations and member removals on this device wait for that lease.
+  declarations and member removals on this device wait for that lease. The whole
+  remote call, connection and cleanup included, stops after eight minutes.
 - `declare_site_secret_incident(scope, kind)`: append an incident. Disclosure and
   process compromise incidents cover the named site. A deployment channel incident
   names a site and covers every site deploying from its image repository. A host
@@ -185,6 +186,12 @@ hash every stored team blob: a digest column and its index now answer that looku
 A loser blob that revoked a removal only its branch carried left the rotation
 generation unchanged: it now advances the generation as the winner does.
 
+A sixth pass bounded what could still stall. A device serving a team blob drops a
+request that does not complete within 30 seconds. A whole secret publication,
+connection and cleanup included, stops after eight minutes, since the lease it
+holds keeps incident declarations and member removals waiting. A key rotation that
+finds the server busy with another run starts again once that run ends.
+
 The disposable VM controller passed on commit `d03f076`. The SSH/HTTPS deployment
 scenario served **13,158 HTTPS requests with zero failures** in 482.04 seconds,
 the secret scenario passed in 24.18 seconds, and after a VM reboot with the ACME
@@ -197,7 +204,7 @@ The local checks ran on macOS arm64 with every fix:
 
 | Local check                         | Result                       |
 | ----------------------------------- | ---------------------------- |
-| Rust workspace tests                | 868 passed; 6 ignored        |
+| Rust workspace tests                | \g<1>871\g<2>                |
 | Strict workspace/all-targets Clippy | Passed with `-D warnings`    |
 | Rust formatting                     | Passed                       |
 | Python deployment/secret tests      | 58 passed; 1 skipped         |
