@@ -58,17 +58,36 @@ pub struct SyncMessage {
     /// seconds after first receipt, which would swallow a re-announcement meant for a
     /// peer whose fetch failed.
     pub nonce: u64,
+    /// For a removal tombstone, the base64 signing identity of the only member it is
+    /// served to. Other members skip the announcement instead of a fetch they would be
+    /// refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<String>,
 }
 
 impl SyncMessage {
-    /// Announces the blob whose SHA-256 hex digest is `blob_hash`, served by `provider`.
-    pub fn announce(version: u64, blob_hash: String, provider: iroh::EndpointId) -> Self {
+    /// Announces the blob whose SHA-256 hex digest is `blob_hash`, served by `provider` to
+    /// every member, or to `recipient` alone for a removal tombstone.
+    pub fn announce(
+        version: u64,
+        blob_hash: String,
+        provider: iroh::EndpointId,
+        recipient: Option<String>,
+    ) -> Self {
         Self {
             version,
             blob_hash,
             provider: provider.to_string(),
             nonce: fastrand::u64(..),
+            recipient,
         }
+    }
+
+    /// Whether the member with this base64 signing identity may fetch the announced blob.
+    pub fn is_for(&self, signing_identity: &str) -> bool {
+        self.recipient
+            .as_deref()
+            .is_none_or(|recipient| recipient == signing_identity)
     }
 }
 
@@ -81,5 +100,21 @@ mod tests {
         let wire = vec![0u8; MAX_SYNC_PAYLOAD_BYTES + 1];
         assert!(ensure_fits_one_frame(&wire[..MAX_SYNC_PAYLOAD_BYTES]).is_ok());
         assert!(ensure_fits_one_frame(&wire).is_err());
+    }
+
+    #[test]
+    fn a_tombstone_announcement_is_only_for_its_recipient() {
+        let provider = iroh::SecretKey::from_bytes(&[1u8; 32]).public();
+        let team_blob = SyncMessage::announce(2, "digest".into(), provider, None);
+        assert!(team_blob.is_for("member"));
+        let tombstone = SyncMessage::announce(2, "digest".into(), provider, Some("removed".into()));
+        assert!(tombstone.is_for("removed"));
+        assert!(!tombstone.is_for("member"));
+        // An announcement for every member carries no recipient on the wire.
+        assert!(
+            !serde_json::to_string(&team_blob)
+                .unwrap()
+                .contains("recipient")
+        );
     }
 }

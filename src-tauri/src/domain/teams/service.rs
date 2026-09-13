@@ -36,6 +36,8 @@ enum SizePolicy {
 pub struct RemovalUpdate {
     pub blob: BlobUpdate,
     pub tombstone: Option<BlobUpdate>,
+    /// Signing identity of the removed member, the only peer the tombstone is served to.
+    pub removed_signing_identity: String,
 }
 
 /// Info needed at startup to subscribe and announce teams via P2P.
@@ -352,6 +354,7 @@ impl TeamService {
             .find(|m| m.public_key == public_key)
             .ok_or_else(|| TeamError::MemberNotFound(public_key.to_string()))?;
         let target_was_admin = target.role == TeamRole::Admin;
+        let removed_signing_identity = target.signing_identity.clone();
 
         if target_was_admin {
             Self::guard_last_admin(&decrypted.payload.members, public_key)?;
@@ -361,8 +364,15 @@ impl TeamService {
         payload.members.retain(|m| m.public_key != public_key);
         Self::record_member_removal(&mut payload)?;
 
-        self.rebuild_blob_for_removal(team_id, &payload, &decrypted, public_key, target_was_admin)
-            .await
+        self.rebuild_blob_for_removal(
+            team_id,
+            &payload,
+            &decrypted,
+            public_key,
+            removed_signing_identity,
+            target_was_admin,
+        )
+        .await
     }
 
     /// Records a member removal in the credential-rotation state.
@@ -1005,10 +1015,11 @@ impl TeamService {
     }
 
     /// Rebuilds the team blob after a member removal and additionally produces a
-    /// one-shot tombstone blob addressed to the removed member.
+    /// tombstone blob addressed to the removed member.
     ///
-    /// The tombstone is broadcast best-effort: a member offline at removal time
-    /// will not receive it and keeps a stale local copy until they leave
+    /// The sync layer serves the tombstone to the removed member alone and announces it
+    /// again while it waits, within a retention window and for as long as this device
+    /// runs. A member offline beyond either keeps a stale local copy until they leave
     /// manually (the listener never deletes a team from an unauthenticated frame).
     async fn rebuild_blob_for_removal(
         &self,
@@ -1016,6 +1027,7 @@ impl TeamService {
         payload: &envelope::TeamPayload,
         decrypted: &envelope::DecryptedTeam,
         removed_pubkey: &str,
+        removed_signing_identity: String,
         rotate_key: bool,
     ) -> Result<RemovalUpdate> {
         let material = Self::resolve_signing_material(decrypted, rotate_key)?;
@@ -1051,6 +1063,7 @@ impl TeamService {
         Ok(RemovalUpdate {
             blob: (new_blob, new_version),
             tombstone: Some((tombstone, new_version)),
+            removed_signing_identity,
         })
     }
 

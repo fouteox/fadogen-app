@@ -12,8 +12,13 @@ use iroh::{address_lookup::memory::MemoryLookup, protocol::Router};
 use iroh_gossip::{ALPN, net::Gossip};
 use std::time::Duration;
 
-/// A device serving the team blobs of `db`, wired like `transport::spawn_transport`.
-async fn replica(emitter: EventEmitter, db: &SqlitePool) -> (SyncState, MemoryLookup) {
+/// A device serving the team blobs of `db`, decrypted with `secret`, wired like
+/// `transport::spawn_transport`.
+async fn replica(
+    emitter: EventEmitter,
+    db: &SqlitePool,
+    secret: &str,
+) -> (SyncState, MemoryLookup) {
     let (endpoint, lookup) = loopback_endpoint().await;
     let gossip = Gossip::builder()
         .max_message_size(super::protocol::MAX_SYNC_MESSAGE_BYTES)
@@ -23,7 +28,7 @@ async fn replica(emitter: EventEmitter, db: &SqlitePool) -> (SyncState, MemoryLo
         .accept(ALPN, gossip.clone())
         .accept(
             blob_transfer::TEAM_BLOB_ALPN,
-            blob_transfer::BlobServer::new(published.clone(), db.clone()),
+            blob_transfer::BlobServer::new(published.clone(), db.clone()).with_secret_key(secret),
         )
         .spawn();
     (
@@ -118,8 +123,8 @@ async fn shared_site_creation_and_removal_converge_over_real_gossip() {
             changed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     });
-    let (a, a_lookup) = replica(emitter.clone(), &a_db).await;
-    let (b, b_lookup) = replica(emitter.clone(), &b_db).await;
+    let (a, a_lookup) = replica(emitter.clone(), &a_db, &secret).await;
+    let (b, b_lookup) = replica(emitter.clone(), &b_db, &secret).await;
     a_lookup.add_endpoint_info(b.endpoint.addr());
     b_lookup.add_endpoint_info(a.endpoint.addr());
     peers::PeerRepository::new(a_db.clone())
@@ -205,8 +210,8 @@ async fn an_incident_declared_past_one_gossip_frame_reaches_the_other_device() {
     let (a_db, secret, team, server) = shared_tests::setup().await;
     let b_db = second_device(&a_db, &team).await;
     let emitter: EventEmitter = Arc::new(|_: &str, _: serde_json::Value| {});
-    let (a, a_lookup) = replica(emitter.clone(), &a_db).await;
-    let (b, b_lookup) = replica(emitter.clone(), &b_db).await;
+    let (a, a_lookup) = replica(emitter.clone(), &a_db, &secret).await;
+    let (b, b_lookup) = replica(emitter.clone(), &b_db, &secret).await;
     a_lookup.add_endpoint_info(b.endpoint.addr());
     b_lookup.add_endpoint_info(a.endpoint.addr());
     peers::PeerRepository::new(a_db.clone())
@@ -338,8 +343,8 @@ async fn site_secret_histories_grown_offline_converge_and_carry_a_later_incident
     }
 
     let emitter: EventEmitter = Arc::new(|_: &str, _: serde_json::Value| {});
-    let (a, a_lookup) = replica(emitter.clone(), &a_db).await;
-    let (b, b_lookup) = replica(emitter.clone(), &b_db).await;
+    let (a, a_lookup) = replica(emitter.clone(), &a_db, &secret).await;
+    let (b, b_lookup) = replica(emitter.clone(), &b_db, &secret).await;
     a_lookup.add_endpoint_info(b.endpoint.addr());
     b_lookup.add_endpoint_info(a.endpoint.addr());
     peers::PeerRepository::new(a_db.clone())
@@ -430,7 +435,7 @@ async fn site_secret_histories_grown_offline_converge_and_carry_a_later_incident
 async fn a_team_blob_beyond_what_peers_fetch_is_refused_before_announcing() {
     let (db, secret, team, _) = shared_tests::setup().await;
     let emitter: EventEmitter = Arc::new(|_: &str, _: serde_json::Value| {});
-    let (device, _lookup) = replica(emitter.clone(), &db).await;
+    let (device, _lookup) = replica(emitter.clone(), &db, &secret).await;
     let topic = TeamService::with_key(db.clone(), secret.clone())
         .get_team(&team)
         .await
@@ -448,4 +453,108 @@ async fn a_team_blob_beyond_what_peers_fetch_is_refused_before_announcing() {
         .expect_err("no peer could ever fetch this blob");
     assert!(refusal.to_string().contains("peers fetch"), "{refusal}");
     device.stop().await.unwrap();
+}
+
+/// A member removed while its device is offline learns of the removal once it comes
+/// back: the removing device keeps the tombstone past later changes and announces it
+/// again when the member reconnects.
+#[tokio::test]
+async fn a_member_removed_while_offline_authenticates_its_eviction_on_reconnect() {
+    use crate::domain::teams::{crypto, model::TeamRole};
+    let (a_db, admin_secret, team, _) = shared_tests::setup().await;
+    let a_teams = || TeamService::with_key(a_db.clone(), admin_secret.clone());
+    let member_secret = crypto::test_helpers::generate_secret_key();
+    let member_public_key =
+        crate::domain::identity::service::derive_public_key(&member_secret).unwrap();
+    let member_identity = crypto::verifying_key_to_base64(
+        &TeamService::signing_keypair_from_secret(&member_secret)
+            .unwrap()
+            .verifying_key(),
+    );
+    a_teams()
+        .add_member(
+            &team,
+            &member_public_key,
+            &member_identity,
+            "Member",
+            TeamRole::Member,
+        )
+        .await
+        .unwrap();
+    let b_db = second_device(&a_db, &team).await;
+
+    let evicted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = evicted.clone();
+    let b_emitter: EventEmitter = Arc::new(move |name: &str, _: serde_json::Value| {
+        if name == events::TEAM_EVICTED {
+            seen.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    let a_emitter: EventEmitter = Arc::new(|_: &str, _: serde_json::Value| {});
+    let (a, a_lookup) = replica(a_emitter.clone(), &a_db, &admin_secret).await;
+    let (b, b_lookup) = replica(b_emitter.clone(), &b_db, &member_secret).await;
+    a_lookup.add_endpoint_info(b.endpoint.addr());
+    b_lookup.add_endpoint_info(a.endpoint.addr());
+    peers::PeerRepository::new(a_db.clone())
+        .upsert_peer(&team, &b.endpoint.id().to_string())
+        .await
+        .unwrap();
+    peers::PeerRepository::new(b_db.clone())
+        .upsert_peer(&team, &a.endpoint.id().to_string())
+        .await
+        .unwrap();
+    let topic = a_teams().get_team(&team).await.unwrap().topic_id.unwrap();
+    a.subscribe_team(&a_emitter, &a_db, &team, &topic, &admin_secret)
+        .await
+        .unwrap();
+
+    // The member's device is offline while the admin removes it.
+    let removal = a_teams()
+        .remove_member(&team, &member_public_key)
+        .await
+        .unwrap();
+    a.broadcast_blob(&team, &removal.blob.0, removal.blob.1)
+        .await
+        .unwrap();
+    let (tombstone, version) = removal.tombstone.unwrap();
+    a.publish_tombstone(
+        &team,
+        &tombstone,
+        version,
+        &removal.removed_signing_identity,
+    )
+    .await
+    .unwrap();
+    // More changes than the recent-blob cache holds come before it is back.
+    for change in 0..blob_transfer::PUBLISHED_CAPACITY {
+        let ((), (blob, version)) = a_teams()
+            .mutate_as_admin(&team, move |payload, _| {
+                payload.description = Some(format!("Change {change}"));
+                Ok(())
+            })
+            .await
+            .unwrap();
+        a.broadcast_blob(&team, &blob, version).await.unwrap();
+    }
+
+    b.subscribe_team(&b_emitter, &b_db, &team, &topic, &member_secret)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !evicted.load(std::sync::atomic::Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the removed member must authenticate its eviction once back online");
+    assert!(
+        TeamRepository::new(b_db.clone())
+            .get_by_id(&team)
+            .await
+            .unwrap()
+            .evicted_at
+            .is_some()
+    );
+    a.stop().await.unwrap();
+    b.stop().await.unwrap();
 }
