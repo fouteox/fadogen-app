@@ -23,8 +23,8 @@ use crate::state::{ProvisioningRun, ProvisioningRuns};
 /// [`ProvisioningGuard::register`] rejects a second run for the same server while
 /// one is in flight, and the `Drop` impl removes the registration on every exit
 /// path (success, error, cancellation, or panic) so the slot never stays stuck.
-/// Work deferred through [`ProvisioningGuard::register_or_defer`] starts once the
-/// slot is released.
+/// A rotation deferred through [`ProvisioningGuard::register_rotation`] starts once
+/// the slot is released.
 pub(super) struct ProvisioningGuard {
     runs: ProvisioningRuns,
     server_id: String,
@@ -51,6 +51,7 @@ impl ProvisioningGuard {
                 server_id.to_string(),
                 ProvisioningRun {
                     cancel: token.clone(),
+                    rotation: false,
                     deferred: None,
                 },
             );
@@ -64,20 +65,23 @@ impl ProvisioningGuard {
         ))
     }
 
-    /// Reserves the slot like [`Self::register`]. When a run already holds it, keeps
-    /// `start` to run once that run releases the slot and returns `None`; a later
-    /// deferral behind the same run is dropped, since one start covers it.
-    pub(super) fn register_or_defer(
+    /// Reserves the slot for a key rotation. When another kind of run holds it, keeps
+    /// `restart` to start once that run releases the slot and returns `None`; a later
+    /// rotation waiting behind the same run is dropped, since one restart covers it.
+    /// Behind a rotation already in flight nothing waits: that rotation covers the
+    /// server and runs again when a removal lands meanwhile, while a copy queued behind
+    /// it would restart a failed or cancelled rotation forever.
+    pub(super) fn register_rotation(
         runs: &ProvisioningRuns,
         server_id: &str,
-        start: impl FnOnce() + Send + 'static,
+        restart: impl FnOnce() + Send + 'static,
     ) -> Option<(Self, CancellationToken)> {
         let token = CancellationToken::new();
         {
             let mut guard = runs.lock();
             if let Some(run) = guard.get_mut(server_id) {
-                if run.deferred.is_none() {
-                    run.deferred = Some(Box::new(start));
+                if !run.rotation && run.deferred.is_none() {
+                    run.deferred = Some(Box::new(restart));
                 }
                 return None;
             }
@@ -85,6 +89,7 @@ impl ProvisioningGuard {
                 server_id.to_string(),
                 ProvisioningRun {
                     cancel: token.clone(),
+                    rotation: true,
                     deferred: None,
                 },
             );
@@ -106,7 +111,7 @@ impl Drop for ProvisioningGuard {
             .lock()
             .remove(&self.server_id)
             .and_then(|run| run.deferred);
-        // Started once the lock is released, so the deferred work can take the slot.
+        // Started once the lock is released, so the waiting rotation can take the slot.
         if let Some(start) = deferred {
             start();
         }
@@ -404,10 +409,11 @@ async fn rotate_server(app: AppHandle, team_id: String, secret_key: String, serv
 /// the rotation guide updates live for every member. The run guard is held for the
 /// whole function and released on return.
 ///
-/// Single-flighted through the shared provisioning slot: if a provision,
-/// reprovision, or another rotation is already running for this server, this run
-/// starts again once that run releases the slot. Cancellable via
-/// [`cancel_provisioning`] (shared token map).
+/// Single-flighted through the shared provisioning slot: if a provision, reprovision,
+/// deployment or secret publication is running for this server, this run starts again
+/// once that run releases the slot; if another rotation is, this run is skipped, as
+/// that rotation covers the server. Cancellable via [`cancel_provisioning`] (shared
+/// token map).
 ///
 /// Returns `true` when the rotation completed but the server was re-flagged
 /// `Pending` mid-run (a removal landed during the rotation), signaling the caller
@@ -420,9 +426,10 @@ async fn rotate_server_inner(
 ) -> bool {
     let state = app.state::<AppState>();
 
-    // Reserve the shared run slot first. When a provisioning run, a deployment, a
-    // secret publication or another rotation holds it, this rotation starts again once
-    // that run releases the slot, so a removal landing meanwhile still gets rotated.
+    // Reserve the shared run slot first. When a provisioning run, a deployment or a
+    // secret publication holds it, this rotation starts again once that run releases
+    // the slot, so a removal landing meanwhile still gets rotated. Another rotation in
+    // flight already covers the server.
     let restart = {
         let app = app.clone();
         let (team_id, secret_key, server_id) = (
@@ -433,9 +440,9 @@ async fn rotate_server_inner(
         move || spawn_rotation(&app, team_id, secret_key, server_id)
     };
     let Some((_run_guard, cancel)) =
-        ProvisioningGuard::register_or_defer(&state.provisioning, server_id, restart)
+        ProvisioningGuard::register_rotation(&state.provisioning, server_id, restart)
     else {
-        log::info!("[Rotation] Server {server_id} is busy; rotating once its run ends");
+        log::info!("[Rotation] Server {server_id} is busy; skipped or waiting for its run");
         return false;
     };
 
@@ -1198,21 +1205,33 @@ mod tests {
     }
 
     #[test]
-    fn a_start_deferred_behind_a_busy_slot_runs_once_the_slot_is_released() {
+    fn a_rotation_waits_behind_another_run_but_never_behind_a_rotation() {
         use std::sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},
         };
         let runs = empty_runs();
+        let started = Arc::new(AtomicUsize::new(0));
+        let restart = || {
+            let started = started.clone();
+            move || {
+                started.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+
+        // Behind a rotation already in flight, nothing waits: that rotation covers the
+        // server, and a failed or cancelled one must not restart itself.
+        let (rotating, _token) = ProvisioningGuard::register_rotation(&runs, "server-1", restart())
+            .expect("a free slot registers the rotation");
+        assert!(ProvisioningGuard::register_rotation(&runs, "server-1", restart()).is_none());
+        drop(rotating);
+        assert_eq!(started.load(Ordering::SeqCst), 0);
+
+        // Behind another kind of run, one restart waits and starts once it is released.
         let (held, _token) =
             ProvisioningGuard::register(&runs, "server-1").expect("first run should register");
-        let started = Arc::new(AtomicUsize::new(0));
         for _ in 0..2 {
-            let started = started.clone();
-            let deferred = ProvisioningGuard::register_or_defer(&runs, "server-1", move || {
-                started.fetch_add(1, Ordering::SeqCst);
-            });
-            assert!(deferred.is_none(), "a busy slot defers the start");
+            assert!(ProvisioningGuard::register_rotation(&runs, "server-1", restart()).is_none());
         }
         assert_eq!(
             started.load(Ordering::SeqCst),
@@ -1223,12 +1242,8 @@ mod tests {
         assert_eq!(
             started.load(Ordering::SeqCst),
             1,
-            "releasing the slot runs one deferred start"
+            "releasing the slot starts one waiting rotation"
         );
         assert!(!runs.lock().contains_key("server-1"));
-        assert!(
-            ProvisioningGuard::register_or_defer(&runs, "server-1", || {}).is_some(),
-            "a free slot registers at once"
-        );
     }
 }
