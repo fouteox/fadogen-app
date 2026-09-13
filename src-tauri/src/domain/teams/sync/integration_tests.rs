@@ -255,7 +255,7 @@ async fn an_incident_declared_past_one_gossip_frame_reaches_the_other_device() {
         assert!(added < 100, "the team blob never outgrew one gossip frame");
     }
 
-    let declaration = SiteSecretService::new(a_teams())
+    let (declared, version) = SiteSecretService::new(a_teams())
         .declare_incident(
             &team,
             IncidentScope::Server(server),
@@ -263,8 +263,6 @@ async fn an_incident_declared_past_one_gossip_frame_reaches_the_other_device() {
         )
         .await
         .unwrap();
-    assert!(declaration.reaches_peers);
-    let (declared, version) = declaration.update;
     a.broadcast_blob(&team, &declared, version).await.unwrap();
 
     let b_teams = TeamService::with_key(b_db, secret);
@@ -391,7 +389,7 @@ async fn site_secret_histories_grown_offline_converge_and_carry_a_later_incident
         merged.len()
     );
 
-    let declaration = b_secrets
+    let (blob, version) = b_secrets
         .declare_incident(
             &team,
             IncidentScope::Site(site.id.clone()),
@@ -399,8 +397,6 @@ async fn site_secret_histories_grown_offline_converge_and_carry_a_later_incident
         )
         .await
         .unwrap();
-    assert!(declaration.reaches_peers);
-    let (blob, version) = declaration.update;
     b.broadcast_blob(&team, &blob, version).await.unwrap();
     tokio::time::timeout(Duration::from_secs(30), async {
         while a_teams
@@ -425,4 +421,31 @@ async fn site_secret_histories_grown_offline_converge_and_carry_a_later_incident
     );
     a.stop().await.unwrap();
     b.stop().await.unwrap();
+}
+
+/// A team blob larger than peers fetch is refused before anything is announced, so the
+/// caller learns that the change stays on this device instead of a broadcast no peer
+/// can apply.
+#[tokio::test]
+async fn a_team_blob_beyond_what_peers_fetch_is_refused_before_announcing() {
+    let (db, secret, team, _) = shared_tests::setup().await;
+    let emitter: EventEmitter = Arc::new(|_: &str, _: serde_json::Value| {});
+    let (device, _lookup) = replica(emitter.clone(), &db).await;
+    let topic = TeamService::with_key(db.clone(), secret.clone())
+        .get_team(&team)
+        .await
+        .unwrap()
+        .topic_id
+        .unwrap();
+    device
+        .subscribe_team(&emitter, &db, &team, &topic, &secret)
+        .await
+        .unwrap();
+    let oversized = "x".repeat(super::protocol::MAX_TEAM_BLOB_BYTES + 1);
+    let refusal = device
+        .broadcast_blob(&team, &oversized, 2)
+        .await
+        .expect_err("no peer could ever fetch this blob");
+    assert!(refusal.to_string().contains("peers fetch"), "{refusal}");
+    device.stop().await.unwrap();
 }

@@ -102,14 +102,6 @@ pub enum IncidentCoverage {
     },
 }
 
-/// A persisted incident, and whether peers can receive the blob carrying it. An
-/// incident that cannot reach them still protects this device, so it is never
-/// refused, but the caller must say that other devices do not know it.
-pub struct IncidentDeclaration {
-    pub update: BlobUpdate,
-    pub reaches_peers: bool,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretIncident {
@@ -224,9 +216,9 @@ impl SiteSecretService {
         team: &str,
         scope: IncidentScope,
         kind: IncidentKind,
-    ) -> Result<IncidentDeclaration> {
+    ) -> Result<BlobUpdate> {
         let _exclusive = lease::exclusive(team).await;
-        let ((), (blob, version)) = self
+        let ((), update) = self
             .teams
             .mutate_as_admin(team, |payload, _| {
                 let coverage = incident_coverage(payload, scope, &kind)?;
@@ -238,11 +230,7 @@ impl SiteSecretService {
                 Ok(())
             })
             .await?;
-        let reaches_peers = self.teams.reaches_peers(&blob);
-        Ok(IncidentDeclaration {
-            update: (blob, version),
-            reaches_peers,
-        })
+        Ok(update)
     }
 }
 

@@ -146,7 +146,8 @@ pub async fn confirm_invitation(
         )
         .await?;
 
-    maybe_broadcast(
+    // The joiner is answered before a team blob peers cannot fetch is reported.
+    let broadcast = maybe_broadcast(
         &state,
         &invitation.team_id,
         Some((blob_content.clone(), version)),
@@ -166,6 +167,7 @@ pub async fn confirm_invitation(
         }
     }
 
+    broadcast?;
     Ok(member)
 }
 

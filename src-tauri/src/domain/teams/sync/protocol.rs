@@ -24,6 +24,12 @@ pub const fn growth_budget(max_team_blob_bytes: usize) -> usize {
 /// [`growth_budget`] under [`MAX_TEAM_BLOB_BYTES`].
 pub const TEAM_BLOB_GROWTH_BUDGET_BYTES: usize = growth_budget(MAX_TEAM_BLOB_BYTES);
 
+/// Whether peers fetch a team blob of `len` bytes. A larger blob stays on the device
+/// holding it, so the change that produced it must say so.
+pub const fn peers_fetch(len: usize) -> bool {
+    len <= MAX_TEAM_BLOB_BYTES
+}
+
 /// Gossip announcement of a team blob. The blob itself travels point to point over
 /// [`super::blob_transfer::TEAM_BLOB_ALPN`], so this message stays a few hundred bytes
 /// whatever the team holds.

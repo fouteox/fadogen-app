@@ -177,6 +177,14 @@ it for every team change: gossip now only announces a blob, which peers fetch
 point to point. The same pass asked revocations received from peers to wait for
 publications in flight; the lease documentation explains why they apply at once.
 
+A fifth pass found three more gaps. A change whose team blob exceeded what peers
+fetch still reported a successful broadcast: commands now fail with an error saying
+that the change stays on this device, while background credential rotations log it
+rather than stop. A digest missing from the serving device's cache made it read and
+hash every stored team blob: a digest column and its index now answer that lookup.
+A loser blob that revoked a removal only its branch carried left the rotation
+generation unchanged: it now advances the generation as the winner does.
+
 The disposable VM controller passed on commit `d03f076`. The SSH/HTTPS deployment
 scenario served **13,158 HTTPS requests with zero failures** in 482.04 seconds,
 the secret scenario passed in 24.18 seconds, and after a VM reboot with the ACME
@@ -189,7 +197,7 @@ The local checks ran on macOS arm64 with every fix:
 
 | Local check                         | Result                       |
 | ----------------------------------- | ---------------------------- |
-| Rust workspace tests                | 866 passed; 6 ignored        |
+| Rust workspace tests                | 868 passed; 6 ignored        |
 | Strict workspace/all-targets Clippy | Passed with `-D warnings`    |
 | Rust formatting                     | Passed                       |
 | Python deployment/secret tests      | 58 passed; 1 skipped         |

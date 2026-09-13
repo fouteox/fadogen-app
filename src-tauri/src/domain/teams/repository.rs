@@ -1,5 +1,6 @@
 //! Team repository implementation.
 
+use super::crypto::sha256_hex;
 use super::error::{Result, TeamError};
 use super::model::TeamRow;
 use sqlx::SqlitePool;
@@ -59,10 +60,11 @@ impl TeamRepository {
         genesis_hash: &str,
     ) -> Result<()> {
         sqlx::query(
-            "INSERT INTO teams (id, encrypted_blob, trusted_genesis_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO teams (id, encrypted_blob, blob_hash, trusted_genesis_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(id)
         .bind(blob_content)
+        .bind(sha256_hex(blob_content.as_bytes()))
         .bind(genesis_hash)
         .bind(now)
         .bind(now)
@@ -83,11 +85,12 @@ impl TeamRepository {
         trusted_genesis_hash: Option<&str>,
     ) -> Result<()> {
         sqlx::query(
-            r#"INSERT INTO teams (id, encrypted_blob, trusted_genesis_hash, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?)"#,
+            r#"INSERT INTO teams (id, encrypted_blob, blob_hash, trusted_genesis_hash, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?)"#,
         )
         .bind(id)
         .bind(encrypted_blob)
+        .bind(encrypted_blob.map(|blob| sha256_hex(blob.as_bytes())))
         .bind(trusted_genesis_hash)
         .bind(created_at)
         .bind(updated_at)
@@ -199,19 +202,21 @@ impl TeamRepository {
 
     /// Persists `blob_content` as the team's encrypted state. The TOFU anchor is the
     /// genesis hash, pinned once at create/join and NEVER advanced here (the eclipse-#4
-    /// defense), so a blob write touches only the blob + timestamp. A lone UPDATE is
-    /// already atomic in SQLite, so no explicit transaction is needed; this is the
-    /// single source of truth for the blob write that both the local-mutation and
-    /// remote-apply entry points delegate to.
+    /// defense), so a blob write touches only the blob, its digest and the timestamp.
+    /// A lone UPDATE is already atomic in SQLite, so no explicit transaction is needed;
+    /// this is the single source of truth for the blob write that both the
+    /// local-mutation and remote-apply entry points delegate to.
     async fn write_blob(&self, team_id: &str, blob_content: &str) -> Result<()> {
         let now = crate::infra::now_rfc3339();
-        let result =
-            sqlx::query("UPDATE teams SET encrypted_blob = ?, updated_at = ? WHERE id = ?")
-                .bind(blob_content)
-                .bind(&now)
-                .bind(team_id)
-                .execute(&self.pool)
-                .await?;
+        let result = sqlx::query(
+            "UPDATE teams SET encrypted_blob = ?, blob_hash = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(blob_content)
+        .bind(sha256_hex(blob_content.as_bytes()))
+        .bind(&now)
+        .bind(team_id)
+        .execute(&self.pool)
+        .await?;
 
         if result.rows_affected() == 0 {
             return Err(TeamError::NotFound(team_id.to_string()));
@@ -234,6 +239,17 @@ impl TeamRepository {
         Ok(blob)
     }
 
+    /// Gets the stored team blob whose SHA-256 hex digest is `blob_hash`, through the
+    /// digest index, so that an unknown digest reads no blob.
+    pub async fn get_blob_by_hash(&self, blob_hash: &str) -> Result<Option<String>> {
+        let blob: Option<Option<String>> =
+            sqlx::query_scalar("SELECT encrypted_blob FROM teams WHERE blob_hash = ? LIMIT 1")
+                .bind(blob_hash)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(blob.flatten())
+    }
+
     // =========================================================================
     // REMOTE BLOB APPLICATION
     // =========================================================================
@@ -243,5 +259,51 @@ impl TeamRepository {
     /// blob — the single source of truth — so there is no relational mirror to update.
     pub async fn apply_remote_blob(&self, team_id: &str, blob_content: &str) -> Result<()> {
         self.write_blob(team_id, blob_content).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_blob_is_found_by_its_digest_until_it_is_replaced() {
+        let repo =
+            TeamRepository::new(crate::domain::servers::deployment::shared_tests::pool().await);
+        let now = crate::infra::now_rfc3339();
+        repo.create_with_id("team", &now, &now, Some("first"), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.get_blob_by_hash(&sha256_hex(b"first"))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("first")
+        );
+        repo.update_blob("team", "second").await.unwrap();
+        assert_eq!(
+            repo.get_blob_by_hash(&sha256_hex(b"first")).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            repo.get_blob_by_hash(&sha256_hex(b"second"))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("second")
+        );
+        let mut tx = repo.pool().begin().await.unwrap();
+        TeamRepository::create_full_tx(&mut tx, "joined", &now, "third", "genesis")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(
+            repo.get_blob_by_hash(&sha256_hex(b"third"))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("third")
+        );
     }
 }

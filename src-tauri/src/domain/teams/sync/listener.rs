@@ -1065,10 +1065,13 @@ fn build_winner_blob(
 /// dropped here lets a compromised site publish again. Instead the winner's payload
 /// receives them and is sealed onto the WINNER's snapshot, so the result descends from
 /// the winner and merges losslessly with it and with its own reconciliation.
-/// Membership stays the winner's to reconcile ([`build_winner_blob`]): the recipients
-/// are only clamped to the unioned authority, as in any merge, and the generation
-/// never moves. Returns `None` when there is nothing to carry (the caller adopts the
-/// winner).
+/// The recipients are clamped to the unioned authority, which revokes any member only
+/// our branch removed, and each member the clamp drops advances the generation as in
+/// [`build_winner_blob`]: otherwise a winner adopting this descendant would count two
+/// removals as one. When the winner also reconciles our original blob, both advances
+/// merge and the generation may end one above the removals, which errs toward
+/// rotating credentials. Returns `None` when there is nothing to carry (the caller
+/// adopts the winner).
 fn build_loser_blob(
     local: &envelope::DecryptedTeam,
     remote: &envelope::DecryptedTeam,
@@ -1081,7 +1084,10 @@ fn build_loser_blob(
         return Ok(None);
     }
     let authority = seal_union_authority(local, remote)?;
+    let before_clamp = payload.members.len();
     align_members_with_fold(&mut payload.members, &authority.state);
+    payload.rotation_generation =
+        remote.payload.rotation_generation + (before_clamp - payload.members.len()) as u64;
     Ok(Some(seal_blob(
         &mut payload,
         &remote.snapshot,
@@ -2436,6 +2442,118 @@ mod tests {
         assert!(
             build_loser_blob(&winner, &reconciled).unwrap().is_none(),
             "a loser holding nothing new adopts the winner verbatim"
+        );
+    }
+
+    /// Two shallow branches each removed a different member at the same generation,
+    /// and the loser also holds an incident the winner lacks. The loser's re-signed
+    /// blob revokes both members, so it must also advance the generation for the
+    /// removal only it carries, as the winner's own reconciliation does.
+    #[test]
+    fn loser_blob_advances_the_generation_for_a_removal_only_it_carries() {
+        use crate::domain::servers::deployment::secrets::{
+            IncidentCoverage, IncidentKind, SecretIncident,
+        };
+        use crate::domain::teams::crdt;
+
+        let admin_secret = crypto::test_helpers::generate_secret_key();
+        let admin = TeamMember {
+            public_key: crypto::test_helpers::get_public_key(&admin_secret),
+            name: "admin".to_string(),
+            role: TeamRole::Admin,
+            added_at: "2025-01-01T00:00:00Z".to_string(),
+            signing_identity: String::new(),
+        };
+        let first_pk =
+            crypto::test_helpers::get_public_key(&crypto::test_helpers::generate_secret_key());
+        let second_pk =
+            crypto::test_helpers::get_public_key(&crypto::test_helpers::generate_secret_key());
+        let (founder_sk, founder_vk) = crypto::generate_signing_keypair().unwrap();
+        let (signing_key, verifying_key) = crypto::generate_signing_keypair().unwrap();
+
+        // One shared history, then each branch removes a different member.
+        let mut base = vec![op(
+            ControlOpKind::AddMember {
+                public_key: admin.public_key.clone(),
+                signing_identity: crypto::verifying_key_to_base64(&founder_vk),
+                role: TeamRole::Admin,
+            },
+            vec![],
+            &founder_sk,
+        )];
+        for pk in [&first_pk, &second_pk] {
+            let parents = vec![base.last().unwrap().id()];
+            base.push(add_op(
+                pk,
+                &format!("id-{pk}"),
+                TeamRole::Member,
+                parents,
+                &founder_sk,
+            ));
+        }
+        let parents = vec![base.last().unwrap().id()];
+        base.push(op(
+            ControlOpKind::RotateDataKey {
+                new_team_vk: crypto::verifying_key_to_base64(&verifying_key),
+            },
+            parents,
+            &founder_sk,
+        ));
+        let anchor = control::test_support::genesis_hash(&base);
+        let removing = |public_key: &str| {
+            let mut log = base.clone();
+            let parents = vec![log.last().unwrap().id()];
+            log.push(op(
+                ControlOpKind::RemoveMember {
+                    public_key: public_key.to_string(),
+                },
+                parents,
+                &founder_sk,
+            ));
+            log
+        };
+        let branch = |log: &[ControlOp], kept: &str, incidents: Vec<SecretIncident>| {
+            let payload = TeamPayload {
+                deployment_sites: vec![],
+                site_secret_emissions: vec![],
+                site_secret_incidents: incidents,
+                name: "T".to_string(),
+                description: None,
+                topic_id: None,
+                integrations: vec![],
+                servers: vec![],
+                members: vec![admin.clone(), member(kept)],
+                rotation_generation: 1,
+            };
+            let snap = crdt::snapshot_from_payload(&payload).unwrap();
+            let blob =
+                envelope::create_team_blob(&payload.members, &snap, &auth(&signing_key, log, 1))
+                    .unwrap();
+            envelope::decrypt_team_blob(&blob, &admin_secret, &anchor).unwrap()
+        };
+        let incident = SecretIncident {
+            id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string(),
+            coverage: IncidentCoverage::Site("11111111-1111-4111-8111-111111111111".to_string()),
+            kind: IncidentKind::Disclosure,
+        };
+        let winner = branch(&removing(&first_pk), &second_pk, vec![]);
+        let loser = branch(&removing(&second_pk), &first_pk, vec![incident]);
+
+        let (blob, _) = build_loser_blob(&loser, &winner)
+            .unwrap()
+            .expect("the loser holds an incident the winner lacks");
+        let carried = envelope::decrypt_team_blob(&blob, &admin_secret, &anchor).unwrap();
+        assert!(
+            carried
+                .payload
+                .members
+                .iter()
+                .all(|m| m.public_key != first_pk && m.public_key != second_pk),
+            "each branch's removal revokes its member"
+        );
+        assert_eq!(
+            carried.payload.rotation_generation, 2,
+            "the removal only the loser carried advances the generation"
         );
     }
 

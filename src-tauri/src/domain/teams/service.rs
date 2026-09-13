@@ -125,11 +125,6 @@ impl TeamService {
         self
     }
 
-    /// Whether peers fetch a team blob of this size.
-    pub(crate) fn reaches_peers(&self, blob: &str) -> bool {
-        blob.len() <= self.max_team_blob_bytes
-    }
-
     fn require_key(&self) -> Result<String> {
         match &self.secret_key {
             Some(k) => Ok(k.clone()),

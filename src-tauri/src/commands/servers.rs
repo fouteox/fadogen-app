@@ -57,7 +57,7 @@ pub async fn add_custom_server(
         .add_custom_server(&team_id, params)
         .await?;
 
-    maybe_broadcast(&state, &team_id, Some(blob_update)).await;
+    maybe_broadcast(&state, &team_id, Some(blob_update)).await?;
     Ok(server)
 }
 
@@ -72,7 +72,7 @@ pub async fn add_provider_server(
         .add_provider_server(&team_id, params)
         .await?;
 
-    maybe_broadcast(&state, &team_id, Some(blob_update)).await;
+    maybe_broadcast(&state, &team_id, Some(blob_update)).await?;
     Ok(server)
 }
 
@@ -91,7 +91,7 @@ pub async fn refresh_server_ip(server_id: String, state: State<'_, AppState>) ->
     // server reachable, so the local `team:blob-updated` listener must re-drive its
     // pending bootstrap-key rotation (Phase D) — `servers_needing_rotation` gates
     // such servers on having an IP.
-    broadcast_and_notify(&state, &team_id, blob_update).await;
+    broadcast_and_notify(&state, &team_id, blob_update).await?;
     Ok(server)
 }
 
@@ -110,7 +110,7 @@ pub async fn delete_server(server_id: String, state: State<'_, AppState>) -> Res
         log::warn!("[Servers] Failed to forget host key for {server_id}: {e}");
     }
 
-    maybe_broadcast(&state, &team_id, Some(blob_update)).await;
+    maybe_broadcast(&state, &team_id, Some(blob_update)).await?;
     Ok(())
 }
 
@@ -126,7 +126,7 @@ pub async fn rename_server(
         .rename_server(&team_id, &server_id, name)
         .await?;
 
-    maybe_broadcast(&state, &team_id, Some(blob_update)).await;
+    maybe_broadcast(&state, &team_id, Some(blob_update)).await?;
     Ok(())
 }
 
