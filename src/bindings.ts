@@ -1117,6 +1117,12 @@ export type Server = {
 	/**  ID of the integration used to provision this server (None for manual servers). */
 	integrationId: string | null,
 	/**
+	 *  Integration whose credential created this server. Detaching the server or
+	 *  deleting the integration clears [`Self::integration_id`] but keeps this: the
+	 *  provider credential may still control the machine.
+	 */
+	provisioningIntegrationId: string | null,
+	/**
 	 *  Provider-side SSH key id registered at creation, for teardown on delete
 	 *  (None for manual servers and for Linode, which inlines raw keys).
 	 */

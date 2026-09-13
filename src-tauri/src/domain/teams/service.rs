@@ -309,7 +309,12 @@ impl TeamService {
     /// Removes a member from a team.
     /// Only admins can remove members. Cannot remove yourself.
     /// If the removed member was an admin, triggers a signing key rotation.
+    /// The removal revokes trust in published site secrets, so it first waits for
+    /// this device's publications in flight.
     pub async fn remove_member(&self, team_id: &str, public_key: &str) -> Result<RemovalUpdate> {
+        // The lease is taken before the blob lock, like every trust-revoking change.
+        let _publications =
+            crate::domain::servers::deployment::secrets::lease::exclusive(team_id).await;
         let (_guard, decrypted) = self.lock_and_load_admin(team_id).await?;
 
         let my_pubkey = self.get_my_public_key()?;
@@ -1201,6 +1206,7 @@ mod rotation_tests {
             },
             provider_server_id: None,
             integration_id: None,
+            provisioning_integration_id: None,
             provider_ssh_key_id: None,
             username: Some("root".to_string()),
             port: Some(22),

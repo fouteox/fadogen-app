@@ -18,16 +18,20 @@ The registered Tauri commands are:
   can be published; it does not assert that a container consumes it.
 - `publish_site_app_secret(server_id, site_id)`: re-read the persisted emission,
   publish it over pinned SSH as `deploy`, and return only its Podman name. It
-  holds the team's publication lease until the remote call ends.
-- `declare_site_secret_incident(scope, kind)`: append an incident. Disclosure,
-  process compromise and deployment channel incidents name a site, a host
-  compromise names its server, and a provider credential names the VPS provider
-  integration holding it. A provider incident covers every server linked to that
-  integration, including servers detached after the declaration. The incident
-  blocks subsequent issuance and publication for the affected scope. On this
-  device it first waits for publications already in flight, and publications
-  starting meanwhile re-read the state after it. It does not freeze a running
-  workload, revoke credentials or settle a recovery.
+  holds the team's publication lease until the remote call ends, and incident
+  declarations and member removals on this device wait for that lease.
+- `declare_site_secret_incident(scope, kind)`: append an incident. Disclosure and
+  process compromise incidents cover the named site. A deployment channel incident
+  names a site and covers every site deploying from its image repository. A host
+  compromise covers its server, and a provider credential names the VPS provider
+  integration holding it and covers every server that integration created or
+  linked, even after the servers are detached or the integration deleted. The
+  incident blocks subsequent issuance and publication for the affected scope. On
+  this device it first waits for publications already in flight, and publications
+  starting meanwhile re-read the state after it. When the team blob no longer fits
+  one gossip message, the incident is still recorded here and the command reports
+  that other devices will not receive it. It does not freeze a running workload,
+  revoke credentials or settle a recovery.
 
 All four require a team administrator. No raw value crosses this IPC boundary;
 `Team` remains redacted and debug formatting of a secret value is redacted too.
@@ -114,10 +118,13 @@ SSH/HTTPS deployment and CA-offline VM reboot remain part of the same run.
 
 Rust tests cover encrypted persistence, IPC/debug redaction, concurrent CRDT
 issuance and incidents, immutable history, administrator permissions and recovery
-blocking. They also cover provider incidents across an integration's servers, the
-ancestry limit and the gossip frame bound on issuance, direct parents with the
-derived ancestry, site-secret records crossing an unmergeable reconciliation, and
-incident declarations waiting for a publication in flight.
+blocking. They also cover provider incidents across an integration's servers and
+after its deletion, deployment channel incidents across sites sharing a
+repository, the ancestry limit and the gossip frame bound on issuance, direct
+parents with the derived ancestry, site-secret records crossing an unmergeable
+reconciliation, incident declarations and member removals waiting for a
+publication in flight, and incidents recorded locally when they cannot reach
+peers.
 Python tests inject the object/metadata crash boundary and exercise input
 validation, the predecessor limit against the request bound, collision handling
 and redacted command diagnostics.
@@ -152,33 +159,36 @@ application build or image publication was run.
 This change was rebased onto the project rename. The rebase applied cleanly, and
 a follow-up commit renamed what the publisher, its remote runner and their tests
 still called `spin`: the server directory, the runtime module, the Podman secret
-name and labels, the uploaded script and the qualification variables. Two later
-commits fixed five review findings. Provider incidents cover their whole
-integration, issuance stops at the publisher's ancestry limit and at the gossip
-frame, emissions store only their direct parents, site-secret records survive an
-unmergeable reconciliation, and incident declarations wait for publications in
-flight.
+name and labels, the uploaded script and the qualification variables. Three later
+commits fixed nine review findings across three review passes: incident coverage
+for provider integrations, deleted integrations and shared deployment channels;
+issuance bounded by the publisher's ancestry limit and by the gossip frame, with
+direct parents only; site-secret records carried across an unmergeable
+reconciliation; incident declarations and member removals waiting for
+publications in flight; and incidents recorded locally when they cannot reach
+peers.
 
-The disposable VM controller then passed on the code of commit `d03f076`, which
-carries all five fixes. The SSH/HTTPS deployment scenario served **13,158 HTTPS
-requests with zero failures** in 482.04 seconds, the secret scenario passed in
-24.18 seconds, and after a VM reboot with the ACME and DNS fixtures stopped, HTTPS
-and both proxy Units recovered. The controller deleted its VM. An earlier run on
-`7d8b412`, before the last two fixes, had also passed with 13,474 requests.
+The disposable VM controller passed on commit `d03f076`. The SSH/HTTPS deployment
+scenario served **13,158 HTTPS requests with zero failures** in 482.04 seconds,
+the secret scenario passed in 24.18 seconds, and after a VM reboot with the ACME
+and DNS fixtures stopped, HTTPS and both proxy Units recovered. The controller
+deleted its VM. An earlier run on `7d8b412` had also passed with 13,474 requests.
+The last review pass changes neither the remote publisher nor its SSH runner, and
+the controller did not run again.
 
 The local checks ran on macOS arm64 with every fix:
 
-| Local check                         | Result                                |
-| ----------------------------------- | ------------------------------------- |
-| Rust workspace tests                | 855 passed; 6 ignored                 |
-| Strict workspace/all-targets Clippy | Passed with `-D warnings`             |
-| Rust formatting                     | Passed                                |
-| Python deployment/secret tests      | 58 passed; 1 skipped                  |
-| Authorized key rotation tests       | 2 passed                              |
-| Four TypeScript projects            | Passed                                |
-| Bun tests                           | 70 passed across 8 files              |
-| Frontend lint and i18n extraction   | Passed                                |
-| `src/bindings.ts`                   | Identical to the export test's output |
+| Local check                         | Result                         |
+| ----------------------------------- | ------------------------------ |
+| Rust workspace tests                | 859 passed; 6 ignored          |
+| Strict workspace/all-targets Clippy | Passed with `-D warnings`      |
+| Rust formatting                     | Passed                         |
+| Python deployment/secret tests      | 58 passed; 1 skipped           |
+| Authorized key rotation tests       | 2 passed                       |
+| Four TypeScript projects            | Passed                         |
+| Bun tests                           | 70 passed across 8 files       |
+| Frontend lint and i18n extraction   | Passed                         |
+| `src/bindings.ts`                   | Regenerated by the export test |
 
 `vp run format:check` reports only `src-tauri/tauri.conf.json`, which this change
 does not touch and which already fails on `main`.
