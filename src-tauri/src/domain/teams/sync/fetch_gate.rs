@@ -171,4 +171,26 @@ mod tests {
             .await
             .expect("an aborted fetch releases its place and identity");
     }
+
+    #[tokio::test]
+    async fn an_attempt_waiting_for_a_place_leaves_its_identity_free() {
+        let gate = Arc::new(FetchGate::default());
+        let other_team = gate.enter([1; 32], true).await.unwrap();
+        let mut shared = tokio::spawn({
+            let gate = Arc::clone(&gate);
+            async move { gate.enter([2; 32], true).await.map(|_| ()) }
+        });
+        // An attempt of the identity waits for the shared place...
+        assert!(tokio::time::timeout(WAIT, &mut shared).await.is_err());
+        // ...without its identity, which its attempt in a lane of members takes at once.
+        let member = tokio::time::timeout(WAIT, gate.enter([2; 32], false))
+            .await
+            .expect("an attempt waiting for a place holds no identity");
+        drop(member);
+        drop(other_team);
+        let entered = tokio::time::timeout(Duration::from_secs(1), shared)
+            .await
+            .expect("the shared place, once free, lets the waiting attempt in");
+        assert_eq!(entered.unwrap(), Some(()));
+    }
 }

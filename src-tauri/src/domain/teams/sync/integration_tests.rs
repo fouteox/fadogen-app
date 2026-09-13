@@ -1395,6 +1395,7 @@ async fn a_tombstone_whose_reconciliation_fails_is_fetched_again() {
     for statement in [
         "CREATE TABLE eviction_attempts (attempt INTEGER PRIMARY KEY)",
         "CREATE TRIGGER refuse_eviction BEFORE UPDATE OF evicted_at ON teams \
+         WHEN NEW.evicted_at IS NOT NULL \
          BEGIN INSERT INTO eviction_attempts (attempt) VALUES (NULL); \
          SELECT RAISE(FAIL, 'eviction refused'); END",
     ] {
