@@ -1250,8 +1250,8 @@ async fn push_current_blob(ctx: &HandlerCtx<'_>) {
     }
 }
 
-/// Announces again the removal tombstones still waiting for their member, which may be
-/// the neighbor that just connected.
+/// Announces again the removal tombstones within their retention: the neighbor that just
+/// connected may be a device of a member one of them removes.
 async fn announce_tombstones(ctx: &HandlerCtx<'_>) {
     if let Err(e) = blob_transfer::announce_tombstones(
         ctx.sender,

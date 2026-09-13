@@ -392,9 +392,9 @@ impl SyncState {
     }
 
     /// Publishes the tombstone of a member removal to that member alone, whose signing
-    /// identity is `recipient_signing_identity`. This device serves it until the member
-    /// confirms reading it or its retention ends, and announces it again, naming that
-    /// member, whenever a neighbor connects.
+    /// identity is `recipient_signing_identity`. This device serves it to every device of
+    /// that member until its retention ends, and announces it again, naming that member,
+    /// whenever a neighbor connects.
     pub async fn publish_tombstone(
         &self,
         team_id: &str,
