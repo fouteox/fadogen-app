@@ -14,19 +14,17 @@ pub const MAX_SYNC_MESSAGE_BYTES: usize = 65_536;
 /// prefixes.
 pub const MAX_SYNC_PAYLOAD_BYTES: usize = MAX_SYNC_MESSAGE_BYTES - 1_024;
 
-/// Largest team blob a device fetches from a peer or accepts in an invitation.
-pub const MAX_TEAM_BLOB_BYTES: usize = 16 * 1024 * 1024;
+/// Largest team blob a write that adds records to the team may persist. Member
+/// removals, incident declarations and credential rotations are never refused, and the
+/// listener merges offline branches whatever their size, so the blobs peers fetch reach
+/// far beyond it.
+pub const TEAM_BLOB_GROWTH_BUDGET_BYTES: usize = 8 * 1024 * 1024;
 
-/// Largest team blob a write that adds records to the team may persist when peers
-/// fetch blobs up to `max_team_blob_bytes`. The other half is headroom for the writes
-/// that are never refused, member removals, incident declarations and credential
-/// rotations, and for the listener's merges, so that they still reach every peer.
-pub const fn growth_budget(max_team_blob_bytes: usize) -> usize {
-    max_team_blob_bytes / 2
-}
-
-/// [`growth_budget`] under [`MAX_TEAM_BLOB_BYTES`].
-pub const TEAM_BLOB_GROWTH_BUDGET_BYTES: usize = growth_budget(MAX_TEAM_BLOB_BYTES);
+/// Largest team blob a device fetches from a peer or accepts in an invitation: 32 growth
+/// budgets, so that the union of that many offline branches, or of fewer branches with
+/// the writes never refused on top, still reaches every peer. A larger union stays on
+/// the device that merged it, which logs that peers cannot fetch it.
+pub const MAX_TEAM_BLOB_BYTES: usize = 32 * TEAM_BLOB_GROWTH_BUDGET_BYTES;
 
 /// Whether peers fetch a team blob of `len` bytes. A larger blob stays on the device
 /// holding it, so the change that produced it must say so.

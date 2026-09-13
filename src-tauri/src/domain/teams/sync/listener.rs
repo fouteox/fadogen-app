@@ -284,14 +284,26 @@ impl Fetcher {
         if !announcement.is_for(ctx.own_identity) {
             return Ok(());
         }
-        // 3. Nothing to fetch when the announced blob is already stored.
+        // 3. Nor is a blob larger than peers fetch.
+        let Some(size) = usize::try_from(announcement.size)
+            .ok()
+            .filter(|size| super::protocol::peers_fetch(*size))
+        else {
+            log::debug!(
+                "[Sync] Ignoring the announcement of a {}-byte blob for team {}",
+                announcement.size,
+                ctx.team_id
+            );
+            return Ok(());
+        };
+        // 4. Nothing to fetch when the announced blob is already stored.
         let stored_hash = ctx.team_repo.get_blob_hash(ctx.team_id).await?;
         if stored_hash.as_deref() == Some(announcement.blob_hash.as_str()) {
             return Ok(());
         }
         self.refresh_members(ctx, stored_hash).await?;
 
-        // 4. Its lane depends on whether the stored copy lists the announcer.
+        // 5. Its lane depends on whether the stored copy lists the announcer.
         let identity = signer.to_bytes();
         let kind = if announcement.recipient.is_some() {
             Kind::Tombstone
@@ -302,6 +314,7 @@ impl Fetcher {
             version: announcement.version,
             sources: sources(ctx, &announcement.provider, delivered_from),
             blob_hash: announcement.blob_hash,
+            size,
         };
         let member = is_member(ctx, &self.members, &identity);
         if let Some(replaced) = self
@@ -505,8 +518,14 @@ async fn fetch_blob(
         let Ok(_permit) = permits.acquire().await else {
             break;
         };
-        let fetched =
-            blob_transfer::fetch(&endpoint, &signer, source, &fetch.offer.blob_hash).await;
+        let fetched = blob_transfer::fetch(
+            &endpoint,
+            &signer,
+            source,
+            &fetch.offer.blob_hash,
+            fetch.offer.size,
+        )
+        .await;
         match fetched {
             Ok(blob) => return (fetch, Ok(blob)),
             Err(e) => {

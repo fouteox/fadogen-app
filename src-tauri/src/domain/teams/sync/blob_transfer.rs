@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use iroh::endpoint::{Connection, VarInt};
+use iroh::endpoint::{Connection, SendStream, VarInt};
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh::{Endpoint, EndpointId};
 use iroh_gossip::api::GossipSender;
@@ -39,6 +39,10 @@ pub const TEAM_BLOB_ALPN: &[u8] = b"fadogen/team-blob/1";
 /// Bound on one fetch, connection included, and on the serving side's answer to it.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Least transfer rate a response is given time for, one second per MiB, so that the
+/// largest team blob still crosses a slow relayed path.
+const MIN_TRANSFER_BYTES_PER_SECOND: usize = 1024 * 1024;
+
 /// How long a served connection waits for the peer to close it after the response.
 const SERVE_LINGER: Duration = Duration::from_secs(10);
 
@@ -53,7 +57,7 @@ const RESPONSE_READ: VarInt = VarInt::from_u32(2);
 pub(super) const PUBLISHED_CAPACITY: usize = 16;
 
 /// Byte bound on the published team blobs kept, the most recent one always included.
-const PUBLISHED_MAX_BYTES: usize = 4 * MAX_TEAM_BLOB_BYTES;
+const PUBLISHED_MAX_BYTES: usize = 8 * TEAM_BLOB_GROWTH_BUDGET_BYTES;
 
 /// Removal tombstones kept at once. A tombstone is never persisted, so it lives apart
 /// from the recent team blobs, and only a newer tombstone can push it out.
@@ -68,8 +72,8 @@ pub(super) const TOMBSTONE_RETENTION: Duration =
 
 /// Blob bytes this device answers with per [`RESPONSE_WINDOW`], across every signing
 /// identity. A member holding a digest could otherwise make it stream the whole blob
-/// again and again; four full-size blobs a minute still serves every realistic team.
-const RESPONSE_BUDGET_BYTES: usize = 4 * MAX_TEAM_BLOB_BYTES;
+/// again and again; eight growth budgets a minute still serves every realistic team.
+const RESPONSE_BUDGET_BYTES: usize = 8 * TEAM_BLOB_GROWTH_BUDGET_BYTES;
 
 /// Blob bytes one signing identity gets per [`RESPONSE_WINDOW`], a quarter of the whole
 /// budget, so that a single member cannot spend what the others need.
@@ -106,21 +110,34 @@ impl ResponseBudget {
         }
     }
 
-    /// Spends `len` bytes of the current window for `signer`, or refuses when they
-    /// exceed the signer's share or what remains of the whole budget.
+    /// Spends `len` bytes of the current window for `signer`, or refuses once the signer
+    /// spent its share or the window spent the whole budget. A response starting under
+    /// both is answered in full, however large, so that no team blob is too large to ever
+    /// be served, and it counts entirely against the window.
     fn take(&mut self, signer: Signer, len: usize) -> bool {
+        if !self.has_room(&signer) {
+            return false;
+        }
+        *self.spent_by_signer.entry(signer).or_default() += len;
+        self.spent += len;
+        true
+    }
+
+    /// Whether the window still answers `signer`: neither its share nor the whole budget
+    /// is spent.
+    fn has_room(&mut self, signer: &Signer) -> bool {
         if self.started.elapsed() >= RESPONSE_WINDOW {
             self.started = Instant::now();
             self.spent = 0;
             self.spent_by_signer.clear();
         }
-        let spent_by_signer = self.spent_by_signer.entry(signer).or_default();
-        if self.spent + len > self.total || *spent_by_signer + len > self.per_signer {
-            return false;
-        }
-        *spent_by_signer += len;
-        self.spent += len;
-        true
+        self.spent < self.total
+            && self
+                .spent_by_signer
+                .get(signer)
+                .copied()
+                .unwrap_or_default()
+                < self.per_signer
     }
 }
 
@@ -440,6 +457,9 @@ pub struct BlobServer {
     /// The age key teams are decrypted with, in place of the keychain identity.
     #[cfg(test)]
     secret_key: Option<String>,
+    /// Persisted team blobs read to answer requests, so that a test sees which ones did.
+    #[cfg(test)]
+    blob_loads: std::sync::atomic::AtomicUsize,
 }
 
 impl BlobServer {
@@ -455,6 +475,8 @@ impl BlobServer {
             members: parking_lot::Mutex::new(TeamMembers::new()),
             #[cfg(test)]
             secret_key: None,
+            #[cfg(test)]
+            blob_loads: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -489,9 +511,17 @@ impl BlobServer {
             .map_err(|e| TeamError::Identity(e.to_string()))
     }
 
-    /// The blob `signer` may fetch for `digest` within its response budget.
+    /// The blob `signer` may fetch for `digest` within its response budget. Membership and
+    /// budget are checked before a persisted blob is read, so a refused request reads none.
     async fn grant(&self, digest: &Digest, signer: Signer) -> Result<Option<Arc<str>>> {
-        let Some(blob) = self.authorize(digest, &signer).await? else {
+        let blob = match self.published.find(digest) {
+            Some(Servable::Tombstone { recipient, blob }) => (recipient == signer).then_some(blob),
+            Some(Servable::Team { team_id, blob }) => {
+                self.is_member(&team_id, &signer).await?.then_some(blob)
+            }
+            None => self.read_persisted(digest, &signer).await?,
+        };
+        let Some(blob) = blob else {
             return Ok(None);
         };
         if !self.budget.lock().take(signer, blob.len()) {
@@ -501,22 +531,28 @@ impl BlobServer {
         Ok(Some(blob))
     }
 
-    /// The blob held for `digest` if `signer` may read it.
-    async fn authorize(&self, digest: &Digest, signer: &Signer) -> Result<Option<Arc<str>>> {
-        let (team_id, blob) = match self.published.find(digest) {
-            Some(Servable::Tombstone { recipient, blob }) => {
-                return Ok((recipient == *signer).then_some(blob));
-            }
-            Some(Servable::Team { team_id, blob }) => (team_id, blob),
-            None => match TeamRepository::new(self.pool.clone())
-                .find_blob_by_hash(&hex::encode(digest))
-                .await?
-            {
-                Some((team_id, blob)) => (team_id, Arc::from(blob)),
-                None => return Ok(None),
-            },
+    /// The persisted team blob whose digest is `digest`, read only once `signer` is known
+    /// to be a current member of its team with budget left in the window.
+    async fn read_persisted(&self, digest: &Digest, signer: &Signer) -> Result<Option<Arc<str>>> {
+        let repo = TeamRepository::new(self.pool.clone());
+        let blob_hash = hex::encode(digest);
+        let Some(team_id) = repo.find_team_by_blob_hash(&blob_hash).await? else {
+            return Ok(None);
         };
-        Ok(self.is_member(&team_id, signer).await?.then_some(blob))
+        if !self.is_member(&team_id, signer).await? || !self.budget.lock().has_room(signer) {
+            return Ok(None);
+        }
+        #[cfg(test)]
+        {
+            self.blob_loads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        // The stored blob may have changed since its team was found.
+        Ok(repo
+            .find_blob_by_hash(&blob_hash)
+            .await?
+            .filter(|(found, _)| *found == team_id)
+            .map(|(_, blob)| Arc::from(blob)))
     }
 
     /// Whether `signer` is a current member of `team_id`, as this device's own copy of the
@@ -586,30 +622,47 @@ impl ProtocolHandler for BlobServer {
     }
 }
 
-async fn serve(
-    server: &BlobServer,
-    connection: &Connection,
-) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
+/// Outcome of serving one request, whose error is only logged.
+type Served<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// Time a transfer of `len` bytes takes at [`MIN_TRANSFER_BYTES_PER_SECOND`].
+fn transfer_time(len: usize) -> Duration {
+    Duration::from_secs(len.div_ceil(MIN_TRANSFER_BYTES_PER_SECOND) as u64)
+}
+
+async fn serve(server: &BlobServer, connection: &Connection) -> Served<()> {
     // A peer that never completes its request, or never reads the response, would
     // otherwise hold this task and its connection for as long as it keeps them alive.
-    let Ok(answered) = tokio::time::timeout(server.deadline, respond(server, connection)).await
+    // The request gets the server's deadline, and the response gets it again plus the
+    // time its size takes at the least transfer rate.
+    let Ok(requested) =
+        tokio::time::timeout(server.deadline, receive_request(server, connection)).await
     else {
         connection.close(REQUEST_TIMED_OUT, b"request timed out");
         return Err("team blob request timed out".into());
     };
-    answered?;
+    let (mut send, granted) = requested?;
+    let deadline = server.deadline + transfer_time(granted.as_ref().map_or(0, |blob| blob.len()));
+    let Ok(written) =
+        tokio::time::timeout(deadline, write_response(&mut send, granted.as_deref())).await
+    else {
+        connection.close(REQUEST_TIMED_OUT, b"response timed out");
+        return Err("team blob response timed out".into());
+    };
+    written?;
     // The peer closes the connection once it has read the whole response; returning
     // earlier would drop the connection with the response still in flight.
     let _ = tokio::time::timeout(SERVE_LINGER, connection.closed()).await;
     Ok(())
 }
 
-/// Reads a signed request and writes the blob its signer may fetch, if any.
-async fn respond(
+/// Reads a signed request, then returns the stream to answer on and the blob its signer
+/// may fetch, if any.
+async fn receive_request(
     server: &BlobServer,
     connection: &Connection,
-) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let (mut send, mut recv) = connection.accept_bi().await?;
+) -> Served<(SendStream, Option<Arc<str>>)> {
+    let (send, mut recv) = connection.accept_bi().await?;
     let mut request = [0u8; REQUEST_BYTES];
     recv.read_exact(&mut request).await?;
     // Verified before any lookup, so a forged or relayed request reads nothing.
@@ -617,6 +670,11 @@ async fn respond(
         Some((digest, signer)) => server.grant(&digest, signer).await?,
         None => None,
     };
+    Ok((send, granted))
+}
+
+/// Writes the granted blob, if any, then finishes the stream.
+async fn write_response(send: &mut SendStream, granted: Option<&str>) -> Served<()> {
     if let Some(blob) = granted {
         send.write_all(blob.as_bytes()).await?;
     }
@@ -624,19 +682,28 @@ async fn respond(
     Ok(())
 }
 
-/// Fetches the blob whose SHA-256 hex digest is `blob_hash` from `provider`, signing the
-/// request as `signer`, and checks the received bytes against that digest.
+/// Fetches the `size`-byte blob whose SHA-256 hex digest is `blob_hash` from `provider`,
+/// signing the request as `signer`, and checks the received bytes against that digest. A
+/// blob larger than peers fetch is refused before any connection, and a fetch gets the time
+/// its size takes at the least transfer rate on top of [`FETCH_TIMEOUT`].
 pub async fn fetch(
     endpoint: &Endpoint,
     signer: &SigningKey,
     provider: EndpointId,
     blob_hash: &str,
+    size: usize,
 ) -> Result<String> {
     let digest: Digest = hex::decode(blob_hash)
         .ok()
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or_else(|| TeamError::Sync(format!("Invalid blob digest {blob_hash}")))?;
-    let bytes = tokio::time::timeout(FETCH_TIMEOUT, request(endpoint, signer, provider, &digest))
+    if !peers_fetch(size) {
+        return Err(TeamError::Sync(format!(
+            "Blob {blob_hash} is announced at {size} bytes, above the {MAX_TEAM_BLOB_BYTES} bytes peers fetch"
+        )));
+    }
+    let deadline = FETCH_TIMEOUT + transfer_time(size);
+    let bytes = tokio::time::timeout(deadline, request(endpoint, signer, provider, &digest, size))
         .await
         .map_err(|_| TeamError::Sync(format!("Timed out fetching blob from {provider}")))??;
     if bytes.is_empty() {
@@ -658,6 +725,7 @@ async fn request(
     signer: &SigningKey,
     provider: EndpointId,
     digest: &Digest,
+    size: usize,
 ) -> Result<Vec<u8>> {
     let connection = endpoint
         .connect(provider, TEAM_BLOB_ALPN)
@@ -673,7 +741,7 @@ async fn request(
     send.finish()
         .map_err(|e| TeamError::Sync(format!("Failed to request a blob from {provider}: {e}")))?;
     let bytes = recv
-        .read_to_end(MAX_TEAM_BLOB_BYTES)
+        .read_to_end(size)
         .await
         .map_err(|e| TeamError::Sync(format!("Failed to read the blob from {provider}: {e}")))?;
     connection.close(RESPONSE_READ, b"response read");
@@ -736,9 +804,15 @@ mod tests {
         let server = BlobServer::new(published, db).with_secret_key(&secret);
         let (router, client, server_id) = serving(server).await;
         assert_eq!(
-            fetch(&client, &signer_of(&secret), server_id, &blob_hash)
-                .await
-                .unwrap(),
+            fetch(
+                &client,
+                &signer_of(&secret),
+                server_id,
+                &blob_hash,
+                MAX_TEAM_BLOB_BYTES
+            )
+            .await
+            .unwrap(),
             "published"
         );
         router.shutdown().await.unwrap();
@@ -751,9 +825,15 @@ mod tests {
         let server = BlobServer::new(PublishedBlobs::default(), db).with_secret_key(&secret);
         let (router, client, server_id) = serving(server).await;
         assert_eq!(
-            fetch(&client, &signer_of(&secret), server_id, &blob_hash)
-                .await
-                .unwrap(),
+            fetch(
+                &client,
+                &signer_of(&secret),
+                server_id,
+                &blob_hash,
+                MAX_TEAM_BLOB_BYTES
+            )
+            .await
+            .unwrap(),
             blob
         );
         router.shutdown().await.unwrap();
@@ -769,6 +849,7 @@ mod tests {
             &signer_of(&secret),
             server_id,
             &crypto::sha256_hex(b"never published"),
+            MAX_TEAM_BLOB_BYTES,
         )
         .await
         .unwrap_err();
@@ -806,6 +887,7 @@ mod tests {
             &outsider(1),
             server,
             &crypto::sha256_hex(b"expected"),
+            MAX_TEAM_BLOB_BYTES,
         )
         .await
         .unwrap_err();
@@ -853,14 +935,26 @@ mod tests {
         let server = BlobServer::new(PublishedBlobs::default(), db).with_secret_key(&secret);
         let (router, client, server_id) = serving(server).await;
         // A valid signature from a key the team does not know reads nothing.
-        let refused = fetch(&client, &outsider(7), server_id, &blob_hash)
-            .await
-            .unwrap_err();
+        let refused = fetch(
+            &client,
+            &outsider(7),
+            server_id,
+            &blob_hash,
+            MAX_TEAM_BLOB_BYTES,
+        )
+        .await
+        .unwrap_err();
         assert!(refused.to_string().contains("does not hold"), "{refused}");
         assert_eq!(
-            fetch(&client, &signer_of(&secret), server_id, &blob_hash)
-                .await
-                .unwrap(),
+            fetch(
+                &client,
+                &signer_of(&secret),
+                server_id,
+                &blob_hash,
+                MAX_TEAM_BLOB_BYTES
+            )
+            .await
+            .unwrap(),
             blob
         );
         router.shutdown().await.unwrap();
@@ -913,22 +1007,40 @@ mod tests {
         let other = another_device(&router).await;
         // A member gets its share of the window, then nothing more, from any endpoint...
         assert_eq!(
-            fetch(&member, &signer_of(&secret), server_id, &blob_hash)
-                .await
-                .unwrap(),
+            fetch(
+                &member,
+                &signer_of(&secret),
+                server_id,
+                &blob_hash,
+                MAX_TEAM_BLOB_BYTES
+            )
+            .await
+            .unwrap(),
             blob
         );
         for device in [&member, &second_endpoint] {
-            let refused = fetch(device, &signer_of(&secret), server_id, &blob_hash)
-                .await
-                .unwrap_err();
+            let refused = fetch(
+                device,
+                &signer_of(&secret),
+                server_id,
+                &blob_hash,
+                MAX_TEAM_BLOB_BYTES,
+            )
+            .await
+            .unwrap_err();
             assert!(refused.to_string().contains("does not hold"), "{refused}");
         }
         // ...while another member is still served.
         assert_eq!(
-            fetch(&other, &signer_of(&other_secret), server_id, &blob_hash)
-                .await
-                .unwrap(),
+            fetch(
+                &other,
+                &signer_of(&other_secret),
+                server_id,
+                &blob_hash,
+                MAX_TEAM_BLOB_BYTES
+            )
+            .await
+            .unwrap(),
             blob
         );
         router.shutdown().await.unwrap();
@@ -946,16 +1058,169 @@ mod tests {
         // Endpoint and signing keys cost nothing, yet four fresh ones spend nothing...
         for seed in 1..=4 {
             let throwaway = another_device(&router).await;
-            let _ = fetch(&throwaway, &outsider(seed), server_id, &blob_hash).await;
+            let _ = fetch(
+                &throwaway,
+                &outsider(seed),
+                server_id,
+                &blob_hash,
+                MAX_TEAM_BLOB_BYTES,
+            )
+            .await;
         }
         // ...and the team member still gets the blob.
         assert_eq!(
-            fetch(&member, &signer_of(&secret), server_id, &blob_hash)
-                .await
-                .unwrap(),
+            fetch(
+                &member,
+                &signer_of(&secret),
+                server_id,
+                &blob_hash,
+                MAX_TEAM_BLOB_BYTES
+            )
+            .await
+            .unwrap(),
             blob
         );
         router.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_blob_larger_than_a_share_is_served_once_per_window() {
+        let (db, secret, team, _) = shared_tests::setup().await;
+        let published = PublishedBlobs::default();
+        let blob = "x".repeat(1_024);
+        let blob_hash = published.insert(&team, &blob);
+        // Each signing identity's share of the window is smaller than the blob...
+        let server = BlobServer::new(published, db)
+            .with_secret_key(&secret)
+            .with_response_budget(64 * blob.len(), blob.len() / 2);
+        let (router, member, server_id) = serving(server).await;
+        // ...yet the member still gets it once, then nothing more within the window.
+        assert_eq!(
+            fetch(
+                &member,
+                &signer_of(&secret),
+                server_id,
+                &blob_hash,
+                MAX_TEAM_BLOB_BYTES
+            )
+            .await
+            .unwrap(),
+            blob
+        );
+        let refused = fetch(
+            &member,
+            &signer_of(&secret),
+            server_id,
+            &blob_hash,
+            MAX_TEAM_BLOB_BYTES,
+        )
+        .await
+        .unwrap_err();
+        assert!(refused.to_string().contains("does not hold"), "{refused}");
+        router.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_union_past_two_growth_budgets_reaches_a_member() {
+        let (db, secret, team, _) = shared_tests::setup().await;
+        let published = PublishedBlobs::default();
+        // Two offline branches at the growth budget, plus the removals and incidents that
+        // no write refuses, merge into a blob larger than both budgets together.
+        let union = "x".repeat(2 * TEAM_BLOB_GROWTH_BUDGET_BYTES + 1);
+        let blob_hash = published.insert(&team, &union);
+        let server = BlobServer::new(published, db).with_secret_key(&secret);
+        let (router, member, server_id) = serving(server).await;
+        let fetched = fetch(
+            &member,
+            &signer_of(&secret),
+            server_id,
+            &blob_hash,
+            MAX_TEAM_BLOB_BYTES,
+        )
+        .await
+        .unwrap();
+        assert_eq!(fetched.len(), union.len());
+        router.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_large_blob_read_slowly_is_served_past_the_request_deadline() {
+        let (db, secret, team, _) = shared_tests::setup().await;
+        let published = PublishedBlobs::default();
+        let blob = "x".repeat(2 * TEAM_BLOB_GROWTH_BUDGET_BYTES);
+        let blob_hash = published.insert(&team, &blob);
+        let server = BlobServer::new(published, db)
+            .with_secret_key(&secret)
+            .with_deadline(Duration::from_millis(300));
+        let (router, member, server_id) = serving(server).await;
+        let digest: Digest = hex::decode(&blob_hash).unwrap().try_into().unwrap();
+        let connection = member.connect(server_id, TEAM_BLOB_ALPN).await.unwrap();
+        let (mut send, mut recv) = connection.open_bi().await.unwrap();
+        send.write_all(&signed_request(&digest, &signer_of(&secret), &member.id()))
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        // The member reads at eight MiB a second, as a slow relayed path would, so the
+        // response lasts about two seconds, far past the request deadline.
+        let pace = 8.0 * 1024.0 * 1024.0;
+        let started = Instant::now();
+        let mut received = 0;
+        let mut buffer = vec![0u8; 256 * 1024];
+        while let Some(read) = recv.read(&mut buffer).await.unwrap() {
+            received += read;
+            let due = Duration::from_secs_f64(received as f64 / pace);
+            if let Some(ahead) = due.checked_sub(started.elapsed()) {
+                tokio::time::sleep(ahead).await;
+            }
+        }
+        assert_eq!(received, blob.len());
+        connection.close(RESPONSE_READ, b"response read");
+        router.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_blob_announced_larger_than_peers_fetch_is_refused_before_connecting() {
+        let (client, _) = super::super::loopback_endpoint().await;
+        let nowhere = iroh::SecretKey::from_bytes(&[3u8; 32]).public();
+        let error = tokio::time::timeout(
+            Duration::from_secs(1),
+            fetch(
+                &client,
+                &outsider(1),
+                nowhere,
+                &crypto::sha256_hex(b"any"),
+                MAX_TEAM_BLOB_BYTES + 1,
+            ),
+        )
+        .await
+        .expect("the refusal needs no connection")
+        .unwrap_err();
+        assert!(error.to_string().contains("peers fetch"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_request_reads_no_persisted_blob() {
+        let (db, secret, team, _) = shared_tests::setup().await;
+        let (blob, blob_hash) = stored_blob(&db, &team).await;
+        let digest: Digest = hex::decode(&blob_hash).unwrap().try_into().unwrap();
+        let server = BlobServer::new(PublishedBlobs::default(), db)
+            .with_secret_key(&secret)
+            .with_response_budget(64 * blob.len(), blob.len());
+        let loads = || server.blob_loads.load(std::sync::atomic::Ordering::Relaxed);
+        // A valid signature from a key the team does not know reads nothing from disk...
+        let outsider = outsider(9).verifying_key().to_bytes();
+        assert!(server.grant(&digest, outsider).await.unwrap().is_none());
+        assert_eq!(loads(), 0);
+        // ...a member reads the blob once...
+        let member = signer_of(&secret).verifying_key().to_bytes();
+        assert_eq!(
+            server.grant(&digest, member).await.unwrap().as_deref(),
+            Some(blob.as_str())
+        );
+        assert_eq!(loads(), 1);
+        // ...and once its share is spent, its next request reads nothing either.
+        assert!(server.grant(&digest, member).await.unwrap().is_none());
+        assert_eq!(loads(), 1);
     }
 
     #[tokio::test]
@@ -969,24 +1234,42 @@ mod tests {
         let (router, first_device, server_id) = serving(server).await;
         let second_device = another_device(&router).await;
         // A current member is not the member the tombstone removes...
-        let refused = fetch(&first_device, &signer_of(&secret), server_id, &blob_hash)
-            .await
-            .unwrap_err();
+        let refused = fetch(
+            &first_device,
+            &signer_of(&secret),
+            server_id,
+            &blob_hash,
+            MAX_TEAM_BLOB_BYTES,
+        )
+        .await
+        .unwrap_err();
         assert!(refused.to_string().contains("does not hold"), "{refused}");
         // ...while every device of the removed member signs with its identity and gets the
         // tombstone, however many of them already read it.
         assert_eq!(
-            fetch(&first_device, &removed, server_id, &blob_hash)
-                .await
-                .unwrap(),
+            fetch(
+                &first_device,
+                &removed,
+                server_id,
+                &blob_hash,
+                MAX_TEAM_BLOB_BYTES
+            )
+            .await
+            .unwrap(),
             "tombstone"
         );
         for _ in 0..10 {
             tokio::time::sleep(Duration::from_millis(50)).await;
             assert_eq!(
-                fetch(&second_device, &removed, server_id, &blob_hash)
-                    .await
-                    .unwrap(),
+                fetch(
+                    &second_device,
+                    &removed,
+                    server_id,
+                    &blob_hash,
+                    MAX_TEAM_BLOB_BYTES
+                )
+                .await
+                .unwrap(),
                 "tombstone"
             );
         }

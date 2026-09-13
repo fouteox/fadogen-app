@@ -61,6 +61,8 @@ impl Kind {
 pub(super) struct Offer {
     pub(super) version: u64,
     pub(super) blob_hash: String,
+    /// The size its announcement signs, which bounds what a fetch reads and how long it runs.
+    pub(super) size: usize,
     pub(super) sources: Vec<EndpointId>,
 }
 
@@ -358,6 +360,7 @@ mod tests {
         Offer {
             version,
             blob_hash: blob_hash.to_string(),
+            size: 1_024,
             sources: sources
                 .iter()
                 .map(|seed| iroh::SecretKey::from_bytes(&[*seed; 32]).public())

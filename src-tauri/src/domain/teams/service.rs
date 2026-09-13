@@ -12,9 +12,9 @@ use crate::domain::identity;
 pub struct TeamService {
     repo: TeamRepository,
     secret_key: Option<String>,
-    /// Largest team blob peers fetch, [`sync::protocol::MAX_TEAM_BLOB_BYTES`] outside
-    /// tests. Writes that add records stop at its [`sync::protocol::growth_budget`].
-    max_team_blob_bytes: usize,
+    /// Largest team blob a write that adds records may persist,
+    /// [`sync::protocol::TEAM_BLOB_GROWTH_BUDGET_BYTES`] outside tests.
+    growth_budget_bytes: usize,
 }
 
 /// Result of a blob rebuild: (blob_content, new_version).
@@ -106,7 +106,7 @@ impl TeamService {
         Self {
             repo: TeamRepository::new(pool),
             secret_key: None,
-            max_team_blob_bytes: sync::protocol::MAX_TEAM_BLOB_BYTES,
+            growth_budget_bytes: sync::protocol::TEAM_BLOB_GROWTH_BUDGET_BYTES,
         }
     }
 
@@ -115,15 +115,15 @@ impl TeamService {
         Self {
             repo: TeamRepository::new(pool),
             secret_key: Some(secret_key),
-            max_team_blob_bytes: sync::protocol::MAX_TEAM_BLOB_BYTES,
+            growth_budget_bytes: sync::protocol::TEAM_BLOB_GROWTH_BUDGET_BYTES,
         }
     }
 
-    /// Replaces the team blob limit, so that a test stands past it, and past the growth
-    /// budget derived from it, without a multi-megabyte team.
+    /// Replaces the growth budget, so that a test stands past it without a multi-megabyte
+    /// team.
     #[cfg(test)]
-    pub(crate) fn with_max_team_blob_bytes(mut self, bytes: usize) -> Self {
-        self.max_team_blob_bytes = bytes;
+    pub(crate) fn with_growth_budget_bytes(mut self, bytes: usize) -> Self {
+        self.growth_budget_bytes = bytes;
         self
     }
 
@@ -671,7 +671,7 @@ impl TeamService {
     /// created at a cloud provider, which must be persisted once it has happened.
     pub(crate) async fn ensure_within_growth_budget(&self, team_id: &str) -> Result<()> {
         let stored = self.repo.get_blob(team_id).await?.unwrap_or_default();
-        if stored.len() > sync::protocol::growth_budget(self.max_team_blob_bytes) {
+        if stored.len() > self.growth_budget_bytes {
             return Err(Self::too_large_to_synchronize());
         }
         Ok(())
@@ -947,9 +947,7 @@ impl TeamService {
         let snapshot = crdt::apply_onto(base_snapshot, payload)?;
         let snapshot = crdt::compact_if_oversized(&snapshot)?;
         let new_blob = envelope::create_team_blob(&payload.members, &snapshot, authority)?;
-        if policy == SizePolicy::GrowthBudget
-            && new_blob.len() > sync::protocol::growth_budget(self.max_team_blob_bytes)
-        {
+        if policy == SizePolicy::GrowthBudget && new_blob.len() > self.growth_budget_bytes {
             return Err(Self::too_large_to_synchronize());
         }
 

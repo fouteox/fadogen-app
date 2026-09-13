@@ -260,6 +260,16 @@ impl TeamRepository {
         Ok(row.and_then(|(team_id, blob)| blob.map(|blob| (team_id, blob))))
     }
 
+    /// Gets the id of the team whose stored blob has the SHA-256 hex digest `blob_hash`,
+    /// through the digest index and without reading the blob.
+    pub async fn find_team_by_blob_hash(&self, blob_hash: &str) -> Result<Option<String>> {
+        let team_id = sqlx::query_scalar("SELECT id FROM teams WHERE blob_hash = ? LIMIT 1")
+            .bind(blob_hash)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(team_id)
+    }
+
     /// Gets the SHA-256 hex digest of a team's stored blob.
     pub async fn get_blob_hash(&self, team_id: &str) -> Result<Option<String>> {
         let blob_hash: Option<Option<String>> =
