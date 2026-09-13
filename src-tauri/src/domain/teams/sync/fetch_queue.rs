@@ -103,8 +103,8 @@ pub(super) enum Outcome {
     /// already. `version`, when set, becomes the floor of its origin: the version the blob
     /// authenticated as, for an announcer that the stored copy or the blob itself lists.
     Fetched { version: Option<u64> },
-    /// No source delivered it, or reconciling it failed. Unless `retry`, its announcement
-    /// leaves the lane.
+    /// No source delivered it, or reconciling it met an infrastructure failure. Unless
+    /// `retry`, its announcement leaves the lane.
     Failed { retry: bool },
 }
 
@@ -320,33 +320,35 @@ impl FetchQueue {
 
     /// Settles what `origin` announced before a blob it announced now, which is stored
     /// already at `version`. Its waiting announcement at or below that version leaves its
-    /// lane. Settling costs no fetch, so it creates no floor: only a floor or an
-    /// announcement that `origin` has already rises to that version. Returns the ticket of
-    /// the fetch that left, which the caller aborts.
+    /// lane. Settling costs no fetch, so the floor of `origin` rises only if it exists
+    /// already or if a lane of members keeps an announcement of that provider: an identity
+    /// outside the stored copy gets none. Returns the ticket of the fetch that left, which
+    /// the caller aborts.
     pub(super) fn settle_stored(
         &mut self,
         origin: Origin,
         version: u64,
         now: Instant,
     ) -> Vec<Ticket> {
-        let mut known = self.floors.contains_key(&origin);
+        let mut raise = self.floors.contains_key(&origin);
         let mut left = None;
         if let Some(lane) = self.members.get_mut(&(origin.identity, origin.kind))
             && let Some(position) = lane
                 .iter()
                 .position(|(provider, _)| *provider == origin.provider)
         {
-            known = true;
+            raise = true;
             if lane[position].1.offer.version <= version {
                 left = Some(lane.swap_remove(position).1);
             }
-        } else if let Some(position) = self.shared.iter().position(|(held, _)| *held == origin) {
-            known = true;
-            if self.shared[position].1.offer.version <= version {
-                left = Some(self.shared.swap_remove(position).1);
-            }
+        } else if let Some(position) = self
+            .shared
+            .iter()
+            .position(|(held, waiting)| *held == origin && waiting.offer.version <= version)
+        {
+            left = Some(self.shared.swap_remove(position).1);
         }
-        if known {
+        if raise {
             self.raise_floor(origin, version, now);
         }
         tickets(origin, left.and_then(|waiting| waiting.running))
@@ -364,11 +366,16 @@ impl FetchQueue {
 
     /// Moves announcements between lanes once the members of the stored copy change. Those
     /// of an identity that is no longer a member move to the shared lane, and those of an
-    /// identity that became one move to its own lanes. A fetch running for a moved
-    /// announcement starts again, in a place of its new sort. Floors stay. Returns the
-    /// tickets of the running fetches that moved, were replaced or were pushed out, which the
-    /// caller aborts.
-    pub(super) fn reclassify(&mut self, is_member: impl Fn(&Identity) -> bool) -> Vec<Ticket> {
+    /// identity that became one move to its own lanes. A fetch still running for a moved
+    /// announcement starts again, in a place of its new sort, while one that `finished`
+    /// already keeps its ticket, so that its outcome settles the announcement where it
+    /// moved. Floors stay. Returns the tickets of the running fetches that moved, were
+    /// replaced or were pushed out, which the caller aborts.
+    pub(super) fn reclassify(
+        &mut self,
+        is_member: impl Fn(&Identity) -> bool,
+        finished: impl Fn(&Ticket) -> bool,
+    ) -> Vec<Ticket> {
         let mut cancelled = Vec::new();
         let left: Vec<_> = self
             .members
@@ -385,7 +392,7 @@ impl FetchQueue {
                     kind,
                     provider,
                 };
-                cancelled.extend(tickets(origin, waiting.running.take()));
+                cancelled.extend(restart(origin, &mut waiting, &finished));
                 cancelled.extend(self.admit_shared(origin, waiting));
             }
         }
@@ -394,7 +401,7 @@ impl FetchQueue {
             .partition(|(origin, _)| is_member(&origin.identity));
         self.shared = others;
         for (origin, mut waiting) in joined {
-            cancelled.extend(tickets(origin, waiting.running.take()));
+            cancelled.extend(restart(origin, &mut waiting, &finished));
             let lane = self
                 .members
                 .entry((origin.identity, origin.kind))
@@ -455,6 +462,24 @@ impl FetchQueue {
             self.floors.remove(&oldest);
         }
     }
+}
+
+/// Takes back the fetch running for `waiting` of `origin`, unless it `finished` already,
+/// and returns its ticket, which the caller aborts.
+fn restart(
+    origin: Origin,
+    waiting: &mut Waiting,
+    finished: &impl Fn(&Ticket) -> bool,
+) -> Option<Ticket> {
+    let ticket = Ticket {
+        origin,
+        id: waiting.running?,
+    };
+    if finished(&ticket) {
+        return None;
+    }
+    waiting.running = None;
+    Some(ticket)
 }
 
 /// The ticket of the fetch `id` of `origin`, if one ran.
@@ -676,7 +701,7 @@ mod tests {
         // A newer announcement reaches the admin's own lane before the shared one moves there.
         queue.offer(admin, true, offer(5, "v5", &[1]), now);
         assert_eq!(
-            queue.reclassify(|identity| *identity == OTHER),
+            queue.reclassify(|identity| *identity == OTHER, |_| false),
             [running.ticket]
         );
         assert!(queue.shared.is_empty());
@@ -684,7 +709,7 @@ mod tests {
         assert_eq!((fetch.offer.version, fetch.shared), (5, false));
         queue.finish(fetch.ticket, Outcome::Fetched { version: Some(5) }, now);
         // Once the admin leaves the stored copy, its floor still turns replays away.
-        assert!(queue.reclassify(|_| false).is_empty());
+        assert!(queue.reclassify(|_| false, |_| false).is_empty());
         queue.offer(admin, false, offer(5, "v5", &[1]), now);
         assert!(queue.start(now).is_empty());
     }
@@ -796,7 +821,11 @@ mod tests {
         queue.offer(new_admin, false, offer(5, "from a new admin", &[1]), now);
         queue.offer(removed, true, offer(2, "from a removed member", &[1]), now);
         // The stored copy now lists OTHER, and no longer MEMBER.
-        assert!(queue.reclassify(|identity| *identity == OTHER).is_empty());
+        assert!(
+            queue
+                .reclassify(|identity| *identity == OTHER, |_| false)
+                .is_empty()
+        );
         assert!(queue.members.contains_key(&(OTHER, Kind::Tombstone)));
         assert!(!queue.members.contains_key(&(MEMBER, Kind::TeamBlob)));
         let shared: Vec<_> = queue.shared.iter().map(|(held, _)| *held).collect();
@@ -845,13 +874,46 @@ mod tests {
         // Once the stored copy lists the admin, its fetch starts again in a place of the
         // members...
         assert_eq!(
-            queue.reclassify(|identity| *identity == OTHER),
+            queue.reclassify(|identity| *identity == OTHER, |_| false),
             [shared.ticket]
         );
         let member = one(queue.start(now));
         assert_eq!((member.offer.version, member.shared), (4, false));
         // ...and back in the shared place once it no longer does.
-        assert_eq!(queue.reclassify(|_| false), [member.ticket]);
+        assert_eq!(queue.reclassify(|_| false, |_| false), [member.ticket]);
         assert!(one(queue.start(now)).shared);
+    }
+
+    #[test]
+    fn an_unknown_identity_that_settles_a_stored_blob_leaves_no_floor() {
+        let mut queue = FetchQueue::default();
+        let now = Instant::now();
+        let unknown = origin(OTHER, Kind::TeamBlob, 1);
+        // A fresh key announces a bogus blob into the shared lane, then the stored one...
+        queue.offer(unknown, false, offer(2, "bogus", &[1]), now);
+        assert!(queue.settle_stored(unknown, 6, now).is_empty());
+        // ...which settles its waiting announcement without a floor to push others out.
+        assert!(queue.shared.is_empty());
+        assert!(queue.floors.is_empty());
+    }
+
+    #[test]
+    fn a_finished_fetch_keeps_its_ticket_when_its_identity_changes_lanes() {
+        let mut queue = FetchQueue::default();
+        let now = Instant::now();
+        let admin = origin(OTHER, Kind::Tombstone, 1);
+        queue.offer(admin, false, offer(4, "v4", &[1]), now);
+        let finished = one(queue.start(now));
+        // Its task ended before the stored copy listed the admin: nothing starts again...
+        let moved = queue.reclassify(
+            |identity| *identity == OTHER,
+            |ticket| *ticket == finished.ticket,
+        );
+        assert!(moved.is_empty());
+        assert!(queue.start(now).is_empty());
+        // ...and its outcome settles the announcement in its new lane.
+        queue.finish(finished.ticket, Outcome::Fetched { version: Some(4) }, now);
+        assert!(queue.members[&(OTHER, Kind::Tombstone)].is_empty());
+        assert_eq!(queue.next_due(), None);
     }
 }

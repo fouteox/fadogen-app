@@ -396,9 +396,12 @@ impl Fetcher {
     fn adopt_members(&mut self, ctx: &HandlerCtx<'_>, members: StoredMembers) {
         self.members = members;
         let members = &self.members;
-        let cancelled = self
-            .queue
-            .reclassify(|identity| is_member(ctx, members, identity));
+        let handles = &self.handles;
+        // A fetch whose task ended already has its outcome waiting, which settles it.
+        let cancelled = self.queue.reclassify(
+            |identity| is_member(ctx, members, identity),
+            |ticket| handles.get(ticket).is_some_and(AbortHandle::is_finished),
+        );
         self.abort(cancelled);
     }
 
@@ -524,8 +527,8 @@ impl Fetcher {
                     push_current_blob(ctx).await;
                 }
             }
-            // A local database or keychain failure, such as an eviction that cannot be
-            // recorded, passes: the blob is fetched again.
+            // An infrastructure failure, such as a database that does not record an
+            // eviction, passes: the blob is fetched again.
             Err(e @ TeamError::Infra(_)) => {
                 log::warn!(
                     "[Sync] Failed to process blob for team {}: {}",
