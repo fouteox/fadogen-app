@@ -19,10 +19,7 @@ beforeEach(() => {
 test("a backend batch unknown to the store is displayed", () => {
   // Batch A emitted its only progress before the app-root listeners
   // mounted: the store never saw it, only the polled backend mirror did.
-  const merged = mergeDisplayedProgress(
-    useImagePullStore.getState(),
-    pull(1, IMAGE),
-  );
+  const merged = mergeDisplayedProgress(useImagePullStore.getState(), pull(1, IMAGE));
   expect(merged?.batch).toBe(1);
 });
 
@@ -33,10 +30,7 @@ test("a pre-mount backend batch survives an unrelated batch's lifecycle", () => 
   const { setProgress, clearBatch } = useImagePullStore.getState();
   setProgress(pull(2, "docker.io/serversideup/php:8.4.24-frankenphp"));
   clearBatch(2);
-  const merged = mergeDisplayedProgress(
-    useImagePullStore.getState(),
-    pull(1, IMAGE),
-  );
+  const merged = mergeDisplayedProgress(useImagePullStore.getState(), pull(1, IMAGE));
   expect(merged?.batch).toBe(1);
 });
 
@@ -55,10 +49,7 @@ test("a batch the store saw complete is never resurrected by a stale poll", () =
 
 test("the newest of store and backend batches wins", () => {
   useImagePullStore.getState().setProgress(pull(3, "docker.io/library/redis:8.10.1"));
-  const merged = mergeDisplayedProgress(
-    useImagePullStore.getState(),
-    pull(1, IMAGE),
-  );
+  const merged = mergeDisplayedProgress(useImagePullStore.getState(), pull(1, IMAGE));
   expect(merged?.batch).toBe(3);
 });
 
