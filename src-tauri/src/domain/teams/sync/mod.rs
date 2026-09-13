@@ -1,6 +1,7 @@
 //! P2P team synchronization via iroh + iroh-gossip.
 
 pub mod blob_transfer;
+pub mod fetch_gate;
 mod fetch_queue;
 mod listener;
 pub mod peers;
@@ -15,7 +16,7 @@ use iroh_gossip::proto::TopicId;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{RwLock, Semaphore};
+use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::shared::event_emitter::EventEmitter;
@@ -58,7 +59,7 @@ pub async fn start_sync(emitter: EventEmitter, pool: SqlitePool) -> Result<SyncS
         gossip,
         router,
         published,
-        fetch_permits: Arc::new(Semaphore::new(fetch_queue::CONCURRENT_FETCHES)),
+        fetch_gate: Arc::default(),
         topics: Arc::new(RwLock::new(HashMap::new())),
         blob_versions: Arc::new(RwLock::new(HashMap::new())),
         invite: invite_handler,
@@ -244,7 +245,7 @@ pub(super) async fn subscribe_team_gossip(
         emitter: emitter.clone(),
         endpoint: res.endpoint.clone(),
         published: res.published.clone(),
-        fetch_permits: res.fetch_permits.clone(),
+        fetch_gate: res.fetch_gate.clone(),
         team_repo,
         peer_repo,
         team_id: team_id.to_string(),
@@ -273,7 +274,7 @@ impl SyncState {
             gossip: self.gossip.clone(),
             endpoint: self.endpoint.clone(),
             published: self.published.clone(),
-            fetch_permits: self.fetch_permits.clone(),
+            fetch_gate: self.fetch_gate.clone(),
             topics: self.topics.clone(),
             blob_versions: self.blob_versions.clone(),
             parent_cancel: self.cancel.clone(),

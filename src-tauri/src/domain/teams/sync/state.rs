@@ -21,7 +21,7 @@ pub struct SyncState {
     /// Team blobs this device announced recently, served to the peers fetching them.
     pub(super) published: PublishedBlobs,
     /// Bounds the blob fetches this device runs at once, across its teams.
-    pub(super) fetch_permits: Arc<tokio::sync::Semaphore>,
+    pub(super) fetch_gate: Arc<super::fetch_gate::FetchGate>,
     pub(super) topics: Arc<RwLock<HashMap<String, TeamTopicHandle>>>,
     /// In-memory blob version counter per team (anti-replay without DB).
     pub(super) blob_versions: Arc<RwLock<HashMap<String, u64>>>,

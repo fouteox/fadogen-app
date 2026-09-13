@@ -125,6 +125,23 @@ impl SyncMessage {
             .is_none_or(|recipient| recipient == signing_identity)
     }
 
+    /// The SHA-256 digest `blob_hash` spells, when it is 64 lowercase hexadecimal digits.
+    pub fn digest(&self) -> Option<[u8; 32]> {
+        let lowercase_hex = self
+            .blob_hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+        if self.blob_hash.len() != 64 || !lowercase_hex {
+            return None;
+        }
+        hex::decode(&self.blob_hash).ok()?.try_into().ok()
+    }
+
+    /// The endpoint named as the provider, when it parses as one.
+    pub fn provider_id(&self) -> Option<iroh::EndpointId> {
+        self.provider.parse().ok()
+    }
+
     /// What the signer signs: the domain tag, then each field but the signature, prefixed
     /// with its length so that no two announcements encode alike.
     fn signed_message(&self) -> Vec<u8> {
@@ -207,6 +224,19 @@ mod tests {
         ] {
             assert_eq!(altered.verified_signer("team"), None, "{altered:?}");
         }
+    }
+
+    #[test]
+    fn an_announcement_names_a_digest_of_64_lowercase_hexadecimal_digits() {
+        let signer = SigningKey::from_bytes(&[3; 32]);
+        let named = |blob_hash: String| {
+            SyncMessage::announce("team", 2, blob_hash, 5, provider(1), None, &signer).digest()
+        };
+        let digest = crypto::sha256(b"blob");
+        assert_eq!(named(hex::encode(digest)), Some(digest));
+        assert_eq!(named(hex::encode(digest).to_uppercase()), None);
+        assert_eq!(named(hex::encode(&digest[..31])), None);
+        assert_eq!(named("digest".into()), None);
     }
 
     #[test]
