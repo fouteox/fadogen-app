@@ -31,3 +31,46 @@ pub fn silent_async_cmd(program: impl AsRef<std::ffi::OsStr>) -> tokio::process:
     }
     cmd
 }
+
+/// Removes ANSI escape sequences (colors, styles, cursor moves) from CLI
+/// output so it can be shown to the user as plain text.
+pub fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        // CSI sequence: ESC [ <params> <final byte in 0x40..=0x7e>
+        if chars.next_if_eq(&'[').is_some() {
+            for c in chars.by_ref() {
+                if ('\x40'..='\x7e').contains(&c) {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// vp colors its diagnostics even without a TTY, and the app shows that
+    /// text verbatim in its error banner.
+    #[test]
+    fn strip_ansi_removes_color_and_style_sequences() {
+        let colored = "\x1b[1m\x1b[31merror:\x1b[39m\x1b[0m yarn v1.0.0 is not installed";
+        assert_eq!(strip_ansi(colored), "error: yarn v1.0.0 is not installed");
+    }
+
+    #[test]
+    fn strip_ansi_leaves_plain_text_untouched() {
+        assert_eq!(
+            strip_ansi("Installed yarn v4.18.0"),
+            "Installed yarn v4.18.0"
+        );
+    }
+}

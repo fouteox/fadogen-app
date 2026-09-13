@@ -1,4 +1,6 @@
 pub const METADATA_LOADED: &str = "metadata:loaded";
+/// The set of versions vp has installed changed on disk.
+pub const VP_ENV_CHANGED: &str = "vp:env-changed";
 pub const SERVICE_STATUS_CHANGED: &str = "service:status-changed";
 pub const SERVICES_READY: &str = "services:ready";
 pub const APP_FATAL_ERROR: &str = "app:fatal-error";

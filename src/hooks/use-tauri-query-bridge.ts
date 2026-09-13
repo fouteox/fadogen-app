@@ -146,6 +146,10 @@ export function useTauriQueryBridge() {
       }),
     );
 
+    // vp installed a version, or lost one, whoever asked for it: the app, a
+    // terminal, or a shim resolving a version on first use.
+    unlisteners.push(events.vpEnvChanged.listen(invalidate(vpKeys.envList())));
+
     // Metadata loaded (PHP versions updated from remote). The datastore lists
     // only need refreshing for their update-available flags, so scope the
     // invalidation to the service lists and skip it entirely while an install

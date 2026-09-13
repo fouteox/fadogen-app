@@ -1,10 +1,12 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
+import type { VpComponent } from "@/bindings";
 import * as api from "@/lib/api";
 import { vpQueries } from "@/lib/queries/vp";
 import { vpKeys } from "@/lib/query-keys";
 import { getFirstMutationError } from "@/lib/mutation-utils";
 import { getErrorMessage } from "@/lib/utils";
+import { buildVpCatalog, compareVersionsDesc } from "@/lib/vp-catalog";
 
 export function useVpStatus() {
   return useQuery(vpQueries.status());
@@ -14,170 +16,129 @@ export function useVpUpdateCheck() {
   return useQuery(vpQueries.updateCheck());
 }
 
-export function useVpVersions() {
+export function useVpEnvList() {
+  return useQuery(vpQueries.envList());
+}
+
+export function useVpEnvListRemote() {
+  return useQuery(vpQueries.envListRemote());
+}
+
+/** Installed Node.js versions, newest first. */
+export function useVpNodeVersions() {
   return useQuery({
-    ...vpQueries.versions(),
-    select: (data) =>
-      [...data].sort((a, b) => b.version.localeCompare(a.version, undefined, { numeric: true })),
+    ...vpQueries.envList(),
+    select: (data) => [...data.node].sort((a, b) => compareVersionsDesc(a.version, b.version)),
   });
 }
 
-export function useVpRemoteVersions() {
-  return useQuery(vpQueries.remoteVersions());
-}
-
-export function useInstallVp() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: () => api.installVp(),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: vpKeys.all });
-    },
-  });
-}
-
-export function useUpgradeVp() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: () => api.upgradeVp(),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: vpKeys.all });
-    },
-  });
-}
-
-export function useRemoveVp() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: () => api.removeVp(),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: vpKeys.all });
-    },
-  });
-}
-
-export function useVpInstall() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (version: string) => api.vpEnvInstall(version),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: vpKeys.versions() });
-    },
-  });
-}
-
-export function useVpUninstall() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (version: string) => api.vpEnvUninstall(version),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: vpKeys.versions() });
-    },
-  });
-}
-
-export function useVpDefault() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (version: string) => api.vpEnvDefault(version),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: vpKeys.versions() });
-    },
-  });
-}
-
-export interface MergedNodeVersion {
+/** One version of one component, as targeted by a `vp env` command. */
+export interface VpVersionTarget {
+  component: VpComponent;
   version: string;
-  isInstalled: boolean;
-  isDefault: boolean;
-  lts: string | null;
+}
+
+/** An installed version and the newer one of its major that replaces it. */
+export interface VpVersionUpdate extends VpVersionTarget {
+  to: string;
+}
+
+export type VpVersionAction = "install" | "update" | "uninstall" | "setDefault" | "unsetDefault";
+
+/** A mutation that refreshes the given vp queries once vp has answered, success or not. */
+function useVpMutation<TVariables = void>(
+  mutationFn: (variables: TVariables) => Promise<null>,
+  queryKey: readonly unknown[] = vpKeys.all,
+) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSettled: () => queryClient.invalidateQueries({ queryKey }),
+  });
 }
 
 export function useJsRuntime() {
   const queryClient = useQueryClient();
   const { data: vpStatus } = useVpStatus();
   const { data: vpUpdate } = useVpUpdateCheck();
-  const { data: installed = [] } = useVpVersions();
-  const { data: remote = [] } = useVpRemoteVersions();
+  const { data: envList } = useVpEnvList();
+  const { data: remote } = useVpEnvListRemote();
 
-  const installVpMutation = useInstallVp();
-  const upgradeVpMutation = useUpgradeVp();
-  const removeVpMutation = useRemoveVp();
-  const installMutation = useVpInstall();
-  const uninstallMutation = useVpUninstall();
-  const defaultMutation = useVpDefault();
+  const installVpMutation = useVpMutation(api.installVp);
+  const upgradeVpMutation = useVpMutation(api.upgradeVp);
+  const removeVpMutation = useVpMutation(api.removeVp);
+  const installMutation = useVpMutation(
+    ({ component, version }: VpVersionTarget) => api.vpEnvInstall(component, version),
+    vpKeys.envList(),
+  );
+  const updateMutation = useVpMutation(
+    ({ component, version, to }: VpVersionUpdate) => api.vpEnvUpdate(component, version, to),
+    vpKeys.envList(),
+  );
+  const uninstallMutation = useVpMutation(
+    ({ component, version }: VpVersionTarget) => api.vpEnvUninstall(component, version),
+    vpKeys.envList(),
+  );
+  const setDefaultMutation = useVpMutation(
+    ({ component, version }: VpVersionTarget) => api.vpEnvDefault(component, version),
+    vpKeys.envList(),
+  );
+  const unsetDefaultMutation = useVpMutation(
+    (component: VpComponent) => api.vpEnvUnsetDefault(component),
+    vpKeys.envList(),
+  );
 
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const vpMissing = !vpStatus || vpStatus === "Missing";
-  const vpReady =
-    vpStatus && typeof vpStatus === "object" && "Ready" in vpStatus ? vpStatus.Ready : null;
-  const vpVersion = vpReady?.version ?? null;
-  const vpUpdateAvailable = vpUpdate?.update_available ?? false;
-  const vpLatestVersion = vpUpdate?.latest_version ?? null;
+  const vpVersion = vpStatus && vpStatus !== "Missing" ? vpStatus.Ready.version : null;
 
-  const isOperating =
-    installVpMutation.isPending ||
-    upgradeVpMutation.isPending ||
-    removeVpMutation.isPending ||
-    installMutation.isPending ||
-    uninstallMutation.isPending ||
-    defaultMutation.isPending;
-
-  const mutationError = getFirstMutationError([
-    installVpMutation,
-    upgradeVpMutation,
-    removeVpMutation,
+  const versionMutations = [
     installMutation,
+    updateMutation,
     uninstallMutation,
-    defaultMutation,
-  ]);
+    setDefaultMutation,
+    unsetDefaultMutation,
+  ];
+  const lifecycleMutations = [installVpMutation, upgradeVpMutation, removeVpMutation];
+  const isOperating = [...lifecycleMutations, ...versionMutations].some((m) => m.isPending);
+
+  const mutationError = getFirstMutationError([...lifecycleMutations, ...versionMutations]);
   const error = mutationError ? getErrorMessage(mutationError, "Unknown error") : null;
 
-  const versions = useMemo((): MergedNodeVersion[] => {
-    const merged = new Map<string, MergedNodeVersion>();
+  const catalog = useMemo(() => buildVpCatalog(envList, remote), [envList, remote]);
 
-    const hasExplicitDefault = installed.some((v) => v.default);
-    const hasCurrent = installed.some((v) => v.current);
-    const singleInstalled = installed.length === 1;
-
-    for (const v of installed) {
-      const isEffectiveDefault =
-        v.default || (!hasExplicitDefault && (v.current || (singleInstalled && !hasCurrent)));
-      merged.set(v.version, {
-        version: v.version,
-        isInstalled: true,
-        isDefault: isEffectiveDefault,
-        lts: null,
-      });
+  // The row and action currently waiting on vp, so only that row shows busy.
+  const pending = useMemo((): { target: VpVersionTarget; action: VpVersionAction } | null => {
+    if (installMutation.isPending && installMutation.variables) {
+      return { target: installMutation.variables, action: "install" };
     }
-
-    const installedMajors = new Set(installed.map((v) => v.version.split(".")[0]));
-    const seenMajors = new Set<string>();
-
-    for (const rv of remote) {
-      const major = rv.version.split(".")[0];
-      const ltsName = rv.lts ?? null;
-
-      const existing = merged.get(rv.version);
-      if (existing) {
-        existing.lts = ltsName;
-        seenMajors.add(major);
-      } else if (!seenMajors.has(major) && !installedMajors.has(major)) {
-        seenMajors.add(major);
-        merged.set(rv.version, {
-          version: rv.version,
-          isInstalled: false,
-          isDefault: false,
-          lts: ltsName,
-        });
-      }
+    if (updateMutation.isPending && updateMutation.variables) {
+      const { component, version } = updateMutation.variables;
+      return { target: { component, version }, action: "update" };
     }
-
-    return [...merged.values()].sort((a, b) =>
-      b.version.localeCompare(a.version, undefined, { numeric: true }),
-    );
-  }, [installed, remote]);
+    if (uninstallMutation.isPending && uninstallMutation.variables) {
+      return { target: uninstallMutation.variables, action: "uninstall" };
+    }
+    if (setDefaultMutation.isPending && setDefaultMutation.variables) {
+      return { target: setDefaultMutation.variables, action: "setDefault" };
+    }
+    if (unsetDefaultMutation.isPending && unsetDefaultMutation.variables) {
+      const component = unsetDefaultMutation.variables;
+      const current = catalog[component].find((row) => row.isDefault);
+      return current
+        ? { target: { component, version: current.version }, action: "unsetDefault" }
+        : null;
+    }
+    return null;
+  }, [
+    installMutation,
+    updateMutation,
+    uninstallMutation,
+    setDefaultMutation,
+    unsetDefaultMutation,
+    catalog,
+  ]);
 
   const refresh = async () => {
     setIsRefreshing(true);
@@ -188,11 +149,13 @@ export function useJsRuntime() {
   return {
     vpMissing,
     vpVersion,
-    vpUpdateAvailable,
-    vpLatestVersion,
+    vpUpdateAvailable: vpUpdate?.update_available ?? false,
+    vpLatestVersion: vpUpdate?.latest_version ?? null,
     vpInstallPending: installVpMutation.isPending,
     vpUpgradePending: upgradeVpMutation.isPending,
-    versions,
+    vpRemovePending: removeVpMutation.isPending,
+    catalog,
+    pending,
     isRefreshing,
     isOperating,
     error,
@@ -200,8 +163,10 @@ export function useJsRuntime() {
     installVp: () => installVpMutation.mutate(),
     upgradeVp: () => upgradeVpMutation.mutate(),
     removeVp: () => removeVpMutation.mutate(),
-    installNode: (version: string) => installMutation.mutate(version),
-    uninstallNode: (version: string) => uninstallMutation.mutate(version),
-    setDefaultNode: (version: string) => defaultMutation.mutate(version),
+    install: (target: VpVersionTarget) => installMutation.mutate(target),
+    update: (update: VpVersionUpdate) => updateMutation.mutate(update),
+    uninstall: (target: VpVersionTarget) => uninstallMutation.mutate(target),
+    setDefault: (target: VpVersionTarget) => setDefaultMutation.mutate(target),
+    unsetDefault: (component: VpComponent) => unsetDefaultMutation.mutate(component),
   };
 }
