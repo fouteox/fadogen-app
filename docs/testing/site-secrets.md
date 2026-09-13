@@ -17,14 +17,17 @@ The registered Tauri commands are:
   `concurrentIssuances` or `recoveryRequired`. `ready` identifies an emission that
   can be published; it does not assert that a container consumes it.
 - `publish_site_app_secret(server_id, site_id)`: re-read the persisted emission,
-  publish it over pinned SSH as `deploy`, and return only its Podman name.
+  publish it over pinned SSH as `deploy`, and return only its Podman name. It
+  holds the team's publication lease until the remote call ends.
 - `declare_site_secret_incident(scope, kind)`: append an incident. Disclosure,
   process compromise and deployment channel incidents name a site, a host
   compromise names its server, and a provider credential names the VPS provider
   integration holding it. A provider incident covers every server linked to that
   integration, including servers detached after the declaration. The incident
-  blocks subsequent issuance and publication for the affected scope. It does not
-  freeze a running workload, revoke credentials or settle a recovery.
+  blocks subsequent issuance and publication for the affected scope. On this
+  device it first waits for publications already in flight, and publications
+  starting meanwhile re-read the state after it. It does not freeze a running
+  workload, revoke credentials or settle a recovery.
 
 All four require a team administrator. No raw value crosses this IPC boundary;
 `Team` remains redacted and debug formatting of a secret value is redacted too.
@@ -34,14 +37,22 @@ ADR 0008; the command permissions are not a cryptographic exclusion of members.
 ## Persistence and publication
 
 Each emission stores its UUID, site, value, observed team generation, incident
-IDs and all observed predecessor emissions in one atomic CRDT leaf. Emissions
-and incidents accumulate under separate UUIDs; a stale update cannot delete them
-or rewrite an existing record. Concurrent emissions remain visible and block
-publication until an administrator emits a new value after observing both
-branches. All older values remain available for future recovery and retirement.
-Issuance refuses a new emission once the site already has 4,096 earlier ones,
-the most predecessors the publisher accepts in one request, rather than
-persisting a value that could never be published.
+IDs and its direct parents, the site's head emissions when it was issued, in one
+atomic CRDT leaf. The publisher receives the complete ancestry derived from those
+parents. Emissions and incidents accumulate under separate UUIDs; a stale update
+cannot delete them or rewrite an existing record. Concurrent emissions remain
+visible and block publication until an administrator emits a new value after
+observing both branches. All older values remain available for future recovery
+and retirement. Issuance refuses a new emission once the site already has 4,096
+earlier ones, the most ancestors the publisher accepts in one request, rather
+than persisting a value that could never be published.
+
+Every change to the team travels as one gossip message of at most 65,536 bytes,
+and a blob that no longer fits stays on the device that wrote it while every
+later broadcast fails. Issuance therefore refuses an emission whose team blob
+would exceed that frame. Measured on a minimal team with one site, the sync
+message crossed 65,536 bytes at the 78th emission with direct parents, and at
+the 37th when every record listed all its predecessors.
 
 Compaction can leave two devices with histories that no longer merge. The sync
 listener then keeps one side's bytes, yet neither side loses emissions or
@@ -104,7 +115,9 @@ SSH/HTTPS deployment and CA-offline VM reboot remain part of the same run.
 Rust tests cover encrypted persistence, IPC/debug redaction, concurrent CRDT
 issuance and incidents, immutable history, administrator permissions and recovery
 blocking. They also cover provider incidents across an integration's servers, the
-issuance limit and site-secret records crossing an unmergeable reconciliation.
+ancestry limit and the gossip frame bound on issuance, direct parents with the
+derived ancestry, site-secret records crossing an unmergeable reconciliation, and
+incident declarations waiting for a publication in flight.
 Python tests inject the object/metadata crash boundary and exercise input
 validation, the predecessor limit against the request bound, collision handling
 and redacted command diagnostics.
@@ -139,27 +152,33 @@ application build or image publication was run.
 This change was rebased onto the project rename. The rebase applied cleanly, and
 a follow-up commit renamed what the publisher, its remote runner and their tests
 still called `spin`: the server directory, the runtime module, the Podman secret
-name and labels, the uploaded script and the qualification variables. A later
-commit fixed three review findings. Provider incidents now cover their whole
-integration, issuance stops at the publisher's predecessor limit, and site-secret
-records survive an unmergeable reconciliation.
+name and labels, the uploaded script and the qualification variables. Two later
+commits fixed five review findings. Provider incidents cover their whole
+integration, issuance stops at the publisher's ancestry limit and at the gossip
+frame, emissions store only their direct parents, site-secret records survive an
+unmergeable reconciliation, and incident declarations wait for publications in
+flight.
 
-The local checks then ran again on macOS arm64:
+The disposable VM controller then passed on the code of commit `d03f076`, which
+carries all five fixes. The SSH/HTTPS deployment scenario served **13,158 HTTPS
+requests with zero failures** in 482.04 seconds, the secret scenario passed in
+24.18 seconds, and after a VM reboot with the ACME and DNS fixtures stopped, HTTPS
+and both proxy Units recovered. The controller deleted its VM. An earlier run on
+`7d8b412`, before the last two fixes, had also passed with 13,474 requests.
 
-| Local check                         | Result                         |
-| ----------------------------------- | ------------------------------ |
-| Rust workspace tests                | 852 passed; 6 ignored          |
-| Strict workspace/all-targets Clippy | Passed with `-D warnings`      |
-| Rust formatting                     | Passed                         |
-| Python deployment/secret tests      | 58 passed; 1 skipped           |
-| Authorized key rotation tests       | 2 passed                       |
-| Four TypeScript projects            | Passed                         |
-| Bun tests                           | 70 passed across 8 files       |
-| Frontend lint and i18n extraction   | Passed                         |
-| `src/bindings.ts`                   | Regenerated by the export test |
+The local checks ran on macOS arm64 with every fix:
+
+| Local check                         | Result                                |
+| ----------------------------------- | ------------------------------------- |
+| Rust workspace tests                | 855 passed; 6 ignored                 |
+| Strict workspace/all-targets Clippy | Passed with `-D warnings`             |
+| Rust formatting                     | Passed                                |
+| Python deployment/secret tests      | 58 passed; 1 skipped                  |
+| Authorized key rotation tests       | 2 passed                              |
+| Four TypeScript projects            | Passed                                |
+| Bun tests                           | 70 passed across 8 files              |
+| Frontend lint and i18n extraction   | Passed                                |
+| `src/bindings.ts`                   | Identical to the export test's output |
 
 `vp run format:check` reports only `src-tauri/tauri.conf.json`, which this change
 does not touch and which already fails on `main`.
-
-The disposable VM controller did not run again, so the real SSH/Podman secret
-scenario has not yet exercised the renamed server paths or the review fixes.
