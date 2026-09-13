@@ -8,14 +8,39 @@ use crate::domain::servers::{
 use crate::domain::teams::model::Server;
 use crate::infra::ssh::SshClient;
 use sqlx::SqlitePool;
+use std::time::Duration;
+
+/// Bound on the publisher script itself.
+const EXECUTION_TIMEOUT: Duration = Duration::from_secs(420);
+
+/// Bound on removing the uploaded script, attempted whatever the outcome.
+const CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Bound on a whole publication, connection and cleanup included. The caller holds the
+/// team's publication lease until [`publish`] returns, and incident declarations and
+/// member removals on this device wait for that lease.
+const PUBLICATION_DEADLINE: Duration = Duration::from_secs(480);
 
 pub async fn publish(
     pool: &SqlitePool,
     server: &Server,
     publication: &SecretPublication,
 ) -> Result<String> {
-    let ssh = service::connect(pool, server).await?;
-    publish_over_ssh(&ssh, publication).await
+    within(PUBLICATION_DEADLINE, async {
+        let ssh = service::connect(pool, server).await?;
+        publish_over_ssh(&ssh, publication).await
+    })
+    .await
+}
+
+/// Runs a publication under `deadline`, reporting an expired one as a failed publication.
+async fn within<T>(
+    deadline: Duration,
+    publication: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::time::timeout(deadline, publication)
+        .await
+        .map_err(|_| publication_error())?
 }
 
 pub(super) async fn publish_over_ssh(
@@ -43,11 +68,15 @@ pub(super) async fn publish_over_ssh(
     ssh.upload(&path, script.as_bytes()).await?;
     let input = serde_json::to_vec(publication).map_err(|_| publication_error())?;
     let result = tokio::time::timeout(
-        std::time::Duration::from_secs(420),
+        EXECUTION_TIMEOUT,
         ssh.exec_with_stdin(&format!("python3 {}", shell_quote(&path)), &input),
     )
     .await;
-    let _ = ssh.exec(&format!("rm -f {}", shell_quote(&path))).await;
+    let _ = tokio::time::timeout(
+        CLEANUP_TIMEOUT,
+        ssh.exec(&format!("rm -f {}", shell_quote(&path))),
+    )
+    .await;
     let output = result.map_err(|_| publication_error())??;
     let expected = format!(
         "fadogen-{}-app-secret-{}",
@@ -64,4 +93,20 @@ fn publication_error() -> ServerError {
     ServerError::Validation(
         "Site secret publication failed; existing secrets were preserved".into(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_publication_that_never_ends_fails_at_its_deadline() {
+        let error = within(
+            std::time::Duration::from_millis(50),
+            std::future::pending::<Result<String>>(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), publication_error().to_string());
+    }
 }

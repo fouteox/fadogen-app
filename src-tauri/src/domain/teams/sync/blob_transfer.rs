@@ -28,7 +28,7 @@ use crate::domain::teams::repository::TeamRepository;
 
 pub const TEAM_BLOB_ALPN: &[u8] = b"fadogen/team-blob/1";
 
-/// Bound on one fetch, connection included.
+/// Bound on one fetch, connection included, and on the serving side's answer to it.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a served connection waits for the peer to close it after the response.
@@ -123,11 +123,24 @@ pub async fn publish(
 pub struct BlobServer {
     published: PublishedBlobs,
     pool: SqlitePool,
+    /// Bound on answering one request, from stream acceptance to the last response byte.
+    deadline: Duration,
 }
 
 impl BlobServer {
     pub fn new(published: PublishedBlobs, pool: SqlitePool) -> Self {
-        Self { published, pool }
+        Self {
+            published,
+            pool,
+            deadline: FETCH_TIMEOUT,
+        }
+    }
+
+    /// Replaces the request deadline, so that a test sees a stalled request dropped.
+    #[cfg(test)]
+    fn with_deadline(mut self, deadline: Duration) -> Self {
+        self.deadline = deadline;
+        self
     }
 
     async fn lookup(&self, digest: &Digest) -> Result<Option<Arc<str>>> {
@@ -164,6 +177,25 @@ async fn serve(
     server: &BlobServer,
     connection: &Connection,
 ) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // A peer that never completes its request, or never reads the response, would
+    // otherwise hold this task and its connection for as long as it keeps them alive.
+    let Ok(answered) = tokio::time::timeout(server.deadline, respond(server, connection)).await
+    else {
+        connection.close(1u32.into(), b"request timed out");
+        return Err("team blob request timed out".into());
+    };
+    answered?;
+    // The peer closes the connection once it has read the whole response; returning
+    // earlier would drop the connection with the response still in flight.
+    let _ = tokio::time::timeout(SERVE_LINGER, connection.closed()).await;
+    Ok(())
+}
+
+/// Reads the requested digest and writes the blob this device holds for it, if any.
+async fn respond(
+    server: &BlobServer,
+    connection: &Connection,
+) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (mut send, mut recv) = connection.accept_bi().await?;
     let mut digest = [0u8; 32];
     recv.read_exact(&mut digest).await?;
@@ -171,9 +203,6 @@ async fn serve(
         send.write_all(blob.as_bytes()).await?;
     }
     send.finish()?;
-    // The peer closes the connection once it has read the whole response; returning
-    // earlier would drop the connection with the response still in flight.
-    let _ = tokio::time::timeout(SERVE_LINGER, connection.closed()).await;
     Ok(())
 }
 
@@ -332,5 +361,20 @@ mod tests {
         published.insert("one more");
         assert!(published.get(&crypto::sha256(b"blob 0")).is_some());
         assert!(published.get(&crypto::sha256(b"blob 1")).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_request_that_never_completes_is_dropped_at_the_deadline() {
+        let server = BlobServer::new(PublishedBlobs::default(), shared_tests::pool().await)
+            .with_deadline(Duration::from_millis(200));
+        let (router, client, server_id) = serving(server).await;
+        let connection = client.connect(server_id, TEAM_BLOB_ALPN).await.unwrap();
+        let (mut send, _recv) = connection.open_bi().await.unwrap();
+        // Fewer than the 32 digest bytes, on a stream the client never finishes.
+        send.write_all(&[0u8; 8]).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), connection.closed())
+            .await
+            .expect("the server must give up on a request that never completes");
+        router.shutdown().await.unwrap();
     }
 }
