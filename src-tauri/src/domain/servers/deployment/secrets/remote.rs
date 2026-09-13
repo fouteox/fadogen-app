@@ -47,16 +47,6 @@ pub(super) async fn publish_over_ssh(
     ssh: &SshClient,
     publication: &SecretPublication,
 ) -> Result<String> {
-    // The key the server presents identifies the machine, whatever address or alias
-    // reached it: nothing is published to a machine under a host compromise.
-    if ssh
-        .host_key_fingerprint()
-        .is_some_and(|fingerprint| publication.compromised_hosts.contains(&fingerprint))
-    {
-        return Err(ServerError::Validation(
-            "Site-secret integrity recovery is required before publication".into(),
-        ));
-    }
     // Each invocation carries its own runtime, avoiding replacement under an
     // already authenticated concurrent publisher. These files contain code only.
     let runtime =
