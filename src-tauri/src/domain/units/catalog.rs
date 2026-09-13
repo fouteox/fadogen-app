@@ -19,10 +19,17 @@ pub const FADOGEN_NETWORK_UNIT: &str = "fadogen";
 /// Name of the Mailpit container Unit.
 pub const MAILPIT_UNIT: &str = "mailpit";
 
-/// Official Mailpit image, pinned to the same release as the bundled binary
-/// (`scripts/setup-binaries.ts`).
+/// Official Mailpit image, pinned to the same release as the bundled binary:
+/// the tag comes from `bundled-versions.json` through `build.rs`, so both
+/// modes run the Mailpit that `scripts/setup-binaries.ts` downloads.
 pub const MAILPIT_IMAGE_REPOSITORY: &str = "docker.io/axllent/mailpit";
-pub const MAILPIT_IMAGE_TAG: &str = "v1.30.1";
+pub const MAILPIT_IMAGE_TAG: &str = env!("BUNDLED_MAILPIT_VERSION");
+
+/// The pinned Mailpit image, shared by the Unit and by the tests that expect
+/// its reference.
+pub fn mailpit_image() -> PinnedImage {
+    PinnedImage::new(MAILPIT_IMAGE_REPOSITORY, MAILPIT_IMAGE_TAG)
+}
 
 /// Mount point of the Mailpit data directory inside the container.
 const MAILPIT_DATA_MOUNT: &str = "/data";
@@ -764,10 +771,7 @@ pub fn fadogen_network() -> NetworkUnit {
 /// binary binds them; inside the Machine the host IP is honoured by gvproxy on
 /// the host and stripped in the VM.
 pub fn mailpit(data_dir: &Path) -> ContainerUnit {
-    let mut unit = ContainerUnit::new(
-        MAILPIT_UNIT,
-        PinnedImage::new(MAILPIT_IMAGE_REPOSITORY, MAILPIT_IMAGE_TAG),
-    );
+    let mut unit = ContainerUnit::new(MAILPIT_UNIT, mailpit_image());
     unit.description = Some("Fadogen Mailpit".into());
     unit.container_name = Some(format!("fadogen-{MAILPIT_UNIT}"));
     unit.environment = vec![EnvVar::new(
@@ -819,12 +823,14 @@ mod tests {
     fn mailpit_unit_renders_as_expected() {
         let unit = mailpit(Path::new(DATA_DIR));
         assert_eq!(unit.file_name(), "mailpit.container");
-        let expected = "\
+        let image = mailpit_image().reference();
+        let expected = format!(
+            "\
 [Unit]
 Description=Fadogen Mailpit
 
 [Container]
-Image=docker.io/axllent/mailpit:v1.30.1
+Image={image}
 ContainerName=fadogen-mailpit
 Environment=MP_DATABASE=/data/mailpit.db
 Network=fadogen.network
@@ -837,21 +843,26 @@ Restart=always
 
 [Install]
 WantedBy=default.target
-";
+"
+        );
         assert_eq!(unit.render(), expected);
     }
 
     #[test]
-    fn mailpit_image_tag_matches_the_bundled_binary_release() {
-        // `scripts/setup-binaries.ts` pins the native binary; the container
-        // image must follow it so both modes run the same Mailpit.
-        let script = include_str!("../../../../scripts/setup-binaries.ts");
-        let pinned = script
-            .lines()
-            .find_map(|line| line.strip_prefix("const MAILPIT_VERSION = \""))
-            .and_then(|rest| rest.strip_suffix("\";"))
-            .expect("MAILPIT_VERSION constant in scripts/setup-binaries.ts");
-        assert_eq!(MAILPIT_IMAGE_TAG, pinned);
+    fn mailpit_image_tag_is_a_full_release_pin() {
+        // The tag is fed from `bundled-versions.json` by build.rs; only a
+        // `vX.Y.Z` value pins the image (ADR 0015).
+        let version = MAILPIT_IMAGE_TAG
+            .strip_prefix('v')
+            .expect("Mailpit release tags are v-prefixed");
+        let parts: Vec<&str> = version.split('.').collect();
+        assert_eq!(parts.len(), 3, "{MAILPIT_IMAGE_TAG} is not a vX.Y.Z pin");
+        assert!(
+            parts
+                .iter()
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())),
+            "{MAILPIT_IMAGE_TAG} is not a vX.Y.Z pin"
+        );
     }
 
     #[test]
@@ -881,14 +892,9 @@ WantedBy=default.target
 
     #[test]
     fn frankenphp_table_covers_the_bundled_php_version() {
-        // `scripts/setup-binaries.ts` pins the PHP version bundled with the
-        // app; a project on that version must be runnable in container mode.
-        let script = include_str!("../../../../scripts/setup-binaries.ts");
-        let bundled = script
-            .lines()
-            .find_map(|line| line.strip_prefix("const PHP_VERSION = \""))
-            .and_then(|rest| rest.strip_suffix("\";"))
-            .expect("PHP_VERSION constant in scripts/setup-binaries.ts");
+        // `bundled-versions.json` pins the PHP minor bundled with the app; a
+        // project on that version must be runnable in container mode.
+        let bundled = env!("BUNDLED_PHP_VERSION");
         assert!(
             FRANKENPHP_IMAGE_TAGS
                 .iter()

@@ -2163,7 +2163,9 @@ mod tests {
                 "podman",
                 "image",
                 "exists",
-                "docker.io/axllent/mailpit:v1.30.1",
+                crate::domain::units::catalog::mailpit_image()
+                    .reference()
+                    .as_str(),
             ])
         );
         // One batched deposit (the heredoc script on stdin), detailed in
@@ -2781,7 +2783,9 @@ mod tests {
                 "podman",
                 "image",
                 "exists",
-                "docker.io/axllent/mailpit:v1.30.1",
+                crate::domain::units::catalog::mailpit_image()
+                    .reference()
+                    .as_str(),
             ])
         );
         assert_eq!(
@@ -3330,7 +3334,7 @@ mod tests {
         assert!(matches!(
             err,
             ServiceError::ImagePullFailed { reference, .. }
-                if reference == "docker.io/axllent/mailpit:v1.30.1"
+                if reference == crate::domain::units::catalog::mailpit_image().reference()
         ));
         assert_eq!(steps.steps, vec![]);
         assert_eq!(get_dev_mode(&pool).await.unwrap(), DevMode::Native);

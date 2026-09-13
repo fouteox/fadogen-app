@@ -17,7 +17,7 @@ use std::path::PathBuf;
 pub struct PinnedImage {
     /// Fully qualified repository, e.g. `docker.io/axllent/mailpit`.
     pub repository: String,
-    /// Tag, e.g. `v1.30.1`.
+    /// Tag, e.g. `v1.2.3`.
     pub tag: String,
 }
 
