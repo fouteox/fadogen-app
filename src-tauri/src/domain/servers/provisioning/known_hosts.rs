@@ -14,10 +14,7 @@ use crate::infra::ssh::{SshAuth, SshClient, SshConfig};
 
 /// Returns the pinned host-key fingerprint for `server_id`, if first contact has
 /// already happened on this device.
-pub(crate) async fn pinned_fingerprint(
-    pool: &SqlitePool,
-    server_id: &str,
-) -> Result<Option<String>> {
+async fn pinned_fingerprint(pool: &SqlitePool, server_id: &str) -> Result<Option<String>> {
     let fingerprint =
         sqlx::query_scalar("SELECT fingerprint FROM ssh_known_hosts WHERE server_id = ?")
             .bind(server_id)

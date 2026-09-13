@@ -1,6 +1,5 @@
 //! Internal, versioned publication of application-only site secrets.
 //! Recovery and mounting in ordinary deployments are separate operations.
-use crate::domain::servers::provisioning::known_hosts;
 use crate::domain::{
     integrations::model::{IntegrationCapability, IntegrationType},
     teams::{
@@ -55,16 +54,13 @@ pub struct SecretEmission {
 #[serde(rename_all = "camelCase")]
 pub struct SecretPublication {
     pub id: String,
+    /// The UUID the deployment site was linked under, the only site id form the
+    /// publisher accepts.
     pub site_id: String,
     pub value: SecretValue,
     pub team_generation: u64,
     pub incident_ids: Vec<String>,
     pub predecessors: Vec<String>,
-    /// SSH host key fingerprints of the machines under a host compromise, checked
-    /// against the key the server presents once connected and never sent to the
-    /// publisher.
-    #[serde(skip)]
-    pub compromised_hosts: Vec<String>,
 }
 
 /// The resource an administrator names when declaring an incident.
@@ -93,16 +89,12 @@ pub enum IncidentKind {
 #[serde(rename_all = "camelCase")]
 pub enum IncidentCoverage {
     Site(String),
-    /// Every server record reaching the machine at `address`, whichever record the
-    /// declaration named: the same machine registered twice is compromised through
-    /// both. The port is left out, so another SSH port on that address is covered too.
-    /// `fingerprint` is the SSH host key the declaring device pinned for that record,
-    /// if any: a record whose pinned or presented key matches it reaches the same
-    /// machine behind another address or alias.
+    /// A host compromise declared on `server`, covering every site of the team. The
+    /// compromised machine may answer behind other server records, under addresses and
+    /// SSH host keys it controls, so no record is known to be out of its reach until
+    /// integrity recovery establishes a new trusted host baseline.
     Host {
         server: String,
-        address: String,
-        fingerprint: Option<String>,
     },
     /// Every site deploying from the image repository: a compromised repository or
     /// package writer reaches all of them, whichever site the declaration named.
@@ -193,14 +185,6 @@ impl SiteSecretService {
             return Err(TeamError::NotAdmin("Publish site secrets".into()));
         }
         require_site(&decrypted.payload, server, site)?;
-        if self
-            .reaches_compromised_host(&decrypted.payload, server)
-            .await?
-        {
-            return Err(TeamError::InvalidInput(
-                "Site-secret integrity recovery is required before publication".into(),
-            ));
-        }
         let SecretStatus::Ready(id) = status(&decrypted.payload, site) else {
             return Err(TeamError::InvalidInput(
                 "No unambiguous, trusted secret is ready for publication".into(),
@@ -218,7 +202,6 @@ impl SiteSecretService {
             team_generation: head.team_generation,
             incident_ids: head.incident_ids.clone(),
             predecessors: ancestry(&emissions, head),
-            compromised_hosts: compromised_hosts(&decrypted.payload),
         };
         Ok((publication, lease))
     }
@@ -229,25 +212,7 @@ impl SiteSecretService {
             return Err(TeamError::NotAdmin("Read site secret status".into()));
         }
         require_site(&decrypted.payload, server, site)?;
-        if self
-            .reaches_compromised_host(&decrypted.payload, server)
-            .await?
-        {
-            return Ok(SecretStatus::RecoveryRequired);
-        }
         Ok(status(&decrypted.payload, site))
-    }
-
-    /// Whether this device pinned, for `server`, the SSH host key of a machine under a
-    /// host compromise: the record then reaches that machine under another address.
-    async fn reaches_compromised_host(&self, payload: &TeamPayload, server: &str) -> Result<bool> {
-        let compromised = compromised_hosts(payload);
-        if compromised.is_empty() {
-            return Ok(false);
-        }
-        Ok(known_hosts::pinned_fingerprint(self.teams.pool(), server)
-            .await?
-            .is_some_and(|fingerprint| compromised.contains(&fingerprint)))
     }
 
     /// Incidents are immutable additive records. This slice has no acknowledgement
@@ -260,19 +225,11 @@ impl SiteSecretService {
         scope: IncidentScope,
         kind: IncidentKind,
     ) -> Result<BlobUpdate> {
-        // The SSH host key this device pinned for a compromised server identifies the
-        // machine behind any other address or alias it is registered under.
-        let host_fingerprint = match (&kind, &scope) {
-            (IncidentKind::HostCompromise, IncidentScope::Server(id)) => {
-                known_hosts::pinned_fingerprint(self.teams.pool(), id).await?
-            }
-            _ => None,
-        };
         let _exclusive = lease::exclusive(team).await;
         let ((), update) = self
             .teams
             .mutate_as_admin(team, |payload, _| {
-                let coverage = incident_coverage(payload, scope, &kind, host_fingerprint)?;
+                let coverage = incident_coverage(payload, scope, &kind)?;
                 payload.site_secret_incidents.push(SecretIncident {
                     id: uuid::Uuid::new_v4().to_string(),
                     coverage,
@@ -288,13 +245,11 @@ impl SiteSecretService {
 /// Resolves what a declaration covers. Disclosure and process compromise name an
 /// active site; a deployment channel incident names one of its sites and covers the
 /// image repository they deploy from; a host compromise names a server and covers the
-/// machine at its address; and a provider credential names the VPS provider
-/// integration holding it.
+/// whole team; and a provider credential names the VPS provider integration holding it.
 fn incident_coverage(
     payload: &TeamPayload,
     scope: IncidentScope,
     kind: &IncidentKind,
-    host_fingerprint: Option<String>,
 ) -> Result<IncidentCoverage> {
     let active_site = |id: &str| {
         payload
@@ -314,15 +269,10 @@ fn incident_coverage(
             },
             None => return Err(scope_mismatch()),
         },
-        (IncidentKind::HostCompromise, IncidentScope::Server(id)) => {
-            match payload.servers.iter().find(|record| record.id == id) {
-                Some(record) => IncidentCoverage::Host {
-                    address: host_address(&record.ip),
-                    fingerprint: host_fingerprint,
-                    server: id,
-                },
-                None => return Err(scope_mismatch()),
-            }
+        (IncidentKind::HostCompromise, IncidentScope::Server(id))
+            if payload.servers.iter().any(|server| server.id == id) =>
+        {
+            IncidentCoverage::Host { server: id }
         }
         (IncidentKind::ProviderCredential, IncidentScope::Integration(id))
             if holds_vps_credential(payload, &id) =>
@@ -368,35 +318,6 @@ fn created_or_linked_by(server: &Server, integration: &str) -> bool {
         || server.provisioning_integration_id.as_deref() == Some(integration)
 }
 
-/// SSH host key fingerprints of the machines under a host compromise, as the declaring
-/// devices pinned them.
-fn compromised_hosts(payload: &TeamPayload) -> Vec<String> {
-    payload
-        .site_secret_incidents
-        .iter()
-        .filter_map(|incident| match &incident.coverage {
-            IncidentCoverage::Host {
-                fingerprint: Some(fingerprint),
-                ..
-            } => Some(fingerprint.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The machine a server record reaches: the canonical form of its IP address, or its
-/// lowercased host name, so that two records of one machine yield the same address.
-fn host_address(ip: &str) -> String {
-    let ip = ip.trim();
-    match ip.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V6(v6)) => v6
-            .to_ipv4_mapped()
-            .map_or_else(|| v6.to_string(), |v4| v4.to_string()),
-        Ok(address) => address.to_string(),
-        Err(_) => ip.trim_end_matches('.').to_ascii_lowercase(),
-    }
-}
-
 fn require_site(payload: &TeamPayload, server: &str, id: &str) -> Result<()> {
     let site = payload
         .deployment_sites
@@ -438,16 +359,7 @@ fn relevant_incidents(payload: &TeamPayload, site: &str) -> Vec<String> {
         .iter()
         .filter(|incident| match &incident.coverage {
             IncidentCoverage::Site(id) => id == site,
-            IncidentCoverage::Host {
-                server: id,
-                address,
-                ..
-            } => {
-                deployment.is_some_and(|deployment| &deployment.server_id == id)
-                    || server.is_some_and(|server| {
-                        !address.is_empty() && host_address(&server.ip) == *address
-                    })
-            }
+            IncidentCoverage::Host { .. } => true,
             IncidentCoverage::Channel { repository } => deployment
                 .is_some_and(|deployment| &deployment.configuration.repository == repository),
             IncidentCoverage::Integration { id, servers } => {

@@ -146,6 +146,12 @@ class SecretPublicationTests(unittest.TestCase):
                 publication.publish(self.home, request, self.registry)
         self.assertEqual(self.registry.calls, [])
 
+    def test_a_site_request_label_is_refused_as_site_id(self):
+        request = self.request()
+        request['siteId'] = 'my-app'
+        with self.assertRaises(ValueError):
+            publication.validate(request)
+
     def test_request_at_the_predecessor_limit_is_valid_and_fits_the_input_bound(self):
         predecessors = ['%08x-0000-4000-8000-%012x' % (index, index)
                         for index in range(publication.MAX_PREDECESSORS + 1)]

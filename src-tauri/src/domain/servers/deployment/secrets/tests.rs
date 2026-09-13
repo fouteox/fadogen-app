@@ -479,6 +479,35 @@ fn issuance_limit_matches_the_publisher() {
     )));
 }
 
+#[tokio::test]
+async fn a_publication_names_its_site_by_the_uuid_the_publisher_accepts() {
+    let (db, key, team, server) = shared_tests::setup().await;
+    let teams = || TeamService::with_key(db.clone(), key.clone());
+    let request = shared_tests::request();
+    let label = request.id.clone();
+    let (site, _) = DeploymentSiteService::new(teams())
+        .link(&team, &server, request, "App".into())
+        .await
+        .unwrap();
+    let secrets = SiteSecretService::new(teams());
+    assert!(
+        secrets
+            .generate_app_secret(&team, &server, &label)
+            .await
+            .is_err()
+    );
+    secrets
+        .generate_app_secret(&team, &server, &site.id)
+        .await
+        .unwrap();
+    let publication = published(&secrets, &team, &server, &site.id).await.unwrap();
+    // The publisher accepts only a lowercase, hyphenated RFC 4122 UUID v4 as site id.
+    let site_id = uuid::Uuid::parse_str(&publication.site_id).unwrap();
+    assert_eq!(site_id.get_version_num(), 4);
+    assert_eq!(site_id.get_variant(), uuid::Variant::RFC4122);
+    assert_eq!(publication.site_id, site_id.hyphenated().to_string());
+}
+
 /// A member's age public key and signing identity, as an invitation pins them.
 fn new_member() -> (String, String) {
     let secret = crate::domain::teams::crypto::test_helpers::generate_secret_key();
@@ -863,34 +892,24 @@ async fn provider_credential_incident_survives_the_deletion_of_its_integration()
 }
 
 #[tokio::test]
-async fn host_compromise_covers_every_record_of_the_same_machine() {
+async fn host_compromise_blocks_every_site_of_the_team() {
     let (db, key, team, server) = shared_tests::setup().await;
     let teams = TeamService::with_key(db.clone(), key.clone());
-    // The qualification machine registered a second time, and another machine.
-    let (duplicate, elsewhere) = (
-        "duplicate-server".to_string(),
-        "elsewhere-server".to_string(),
-    );
-    let (added_duplicate, added_elsewhere) = (duplicate.clone(), elsewhere.clone());
+    let other = "other-server".to_string();
+    let added = other.clone();
     teams
         .mutate_as_admin(&team, move |payload, _| {
-            let template = payload.servers[0].clone();
-            for (id, ip) in [
-                (added_duplicate, "192.0.2.1"),
-                (added_elsewhere, "192.0.2.2"),
-            ] {
-                let mut record = template.clone();
-                record.id = id;
-                record.ip = ip.into();
-                payload.servers.push(record);
-            }
+            let mut record = payload.servers[0].clone();
+            record.id = added;
+            record.ip = "198.51.100.7".into();
+            payload.servers.push(record);
             Ok(())
         })
         .await
         .unwrap();
     let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()));
     let mut linked = Vec::new();
-    for (index, record) in [&server, &duplicate, &elsewhere].into_iter().enumerate() {
+    for (index, record) in [&server, &other].into_iter().enumerate() {
         let mut request = shared_tests::request();
         request.id = format!("site-{index}");
         request.project_id = format!("site-{index}");
@@ -902,84 +921,9 @@ async fn host_compromise_covers_every_record_of_the_same_machine() {
         linked.push((record.clone(), site.id));
     }
     let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
+    let (other_record, other_site) = &linked[1];
     secrets
-        .declare_incident(
-            &team,
-            IncidentScope::Server(server.clone()),
-            IncidentKind::HostCompromise,
-        )
-        .await
-        .unwrap();
-    for (record, site) in &linked[..2] {
-        assert_eq!(
-            secrets.get_status(&team, record, site).await.unwrap(),
-            SecretStatus::RecoveryRequired,
-            "every record of the compromised machine is covered"
-        );
-    }
-    let (record, site) = &linked[2];
-    assert_eq!(
-        secrets.get_status(&team, record, site).await.unwrap(),
-        SecretStatus::Missing,
-        "another machine is not"
-    );
-}
-
-#[tokio::test]
-async fn host_compromise_follows_the_pinned_host_key_to_every_alias() {
-    let (db, key, team, server) = shared_tests::setup().await;
-    let teams = TeamService::with_key(db.clone(), key.clone());
-    // The qualification machine registered again under a host name, and another machine.
-    let (alias, elsewhere) = ("alias-server".to_string(), "elsewhere-server".to_string());
-    let (added_alias, added_elsewhere) = (alias.clone(), elsewhere.clone());
-    teams
-        .mutate_as_admin(&team, move |payload, _| {
-            let template = payload.servers[0].clone();
-            for (id, ip) in [
-                (added_alias, "prod.example.com"),
-                (added_elsewhere, "198.51.100.7"),
-            ] {
-                let mut record = template.clone();
-                record.id = id;
-                record.ip = ip.into();
-                payload.servers.push(record);
-            }
-            Ok(())
-        })
-        .await
-        .unwrap();
-    for (record, fingerprint) in [
-        (&server, "SHA256:compromised"),
-        (&alias, "SHA256:compromised"),
-        (&elsewhere, "SHA256:other"),
-    ] {
-        sqlx::query(
-            "INSERT INTO ssh_known_hosts (server_id, fingerprint, captured_at) VALUES (?, ?, ?)",
-        )
-        .bind(record.as_str())
-        .bind(fingerprint)
-        .bind("2026-09-13T00:00:00Z")
-        .execute(&db)
-        .await
-        .unwrap();
-    }
-    let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()));
-    let mut linked = Vec::new();
-    for (index, record) in [&server, &alias, &elsewhere].into_iter().enumerate() {
-        let mut request = shared_tests::request();
-        request.id = format!("site-{index}");
-        request.project_id = format!("site-{index}");
-        request.domain = format!("site-{index}.example.com");
-        let (site, _) = sites
-            .link(&team, record, request, format!("Site {index}"))
-            .await
-            .unwrap();
-        linked.push((record.clone(), site.id));
-    }
-    let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
-    let (alias_record, alias_site) = &linked[1];
-    secrets
-        .generate_app_secret(&team, alias_record, alias_site)
+        .generate_app_secret(&team, other_record, other_site)
         .await
         .unwrap();
     secrets
@@ -990,24 +934,24 @@ async fn host_compromise_follows_the_pinned_host_key_to_every_alias() {
         )
         .await
         .unwrap();
+    // Nothing the compromised machine cannot replace tells its records apart, so every
+    // site of the team waits for recovery.
     assert_eq!(
         secrets
-            .get_status(&team, alias_record, alias_site)
+            .get_status(&team, other_record, other_site)
             .await
             .unwrap(),
-        SecretStatus::RecoveryRequired,
-        "the alias presents the compromised host key"
+        SecretStatus::RecoveryRequired
     );
     assert!(
-        published(&secrets, &team, alias_record, alias_site)
+        published(&secrets, &team, other_record, other_site)
             .await
-            .is_err(),
-        "no secret is published to the compromised machine"
+            .is_err()
     );
-    let (record, site) = &linked[2];
-    assert_eq!(
-        secrets.get_status(&team, record, site).await.unwrap(),
-        SecretStatus::Missing,
-        "another machine is not"
+    assert!(
+        secrets
+            .generate_app_secret(&team, other_record, other_site)
+            .await
+            .is_err()
     );
 }

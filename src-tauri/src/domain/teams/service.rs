@@ -127,11 +127,6 @@ impl TeamService {
         self
     }
 
-    /// The database holding the team, and the device-local records of its servers.
-    pub(crate) fn pool(&self) -> &SqlitePool {
-        self.repo.pool()
-    }
-
     fn require_key(&self) -> Result<String> {
         match &self.secret_key {
             Some(k) => Ok(k.clone()),
