@@ -106,7 +106,7 @@ pub async fn initialize_sync(
         Ok(Some(k)) => k,
         Ok(None) => {
             log::info!("[Sync] No identity key yet, skipping team subscriptions");
-            *sync_slot.write().await = Some(sync);
+            store_sync(&sync_slot, sync, &pool, None).await;
             emitter.emit_serialized(events::SYNC_READY, &typed_events::SyncReady);
             return;
         }
@@ -127,8 +127,40 @@ pub async fn initialize_sync(
         log::error!("[Sync] Failed to subscribe personal topic: {}", e);
     }
 
-    *sync_slot.write().await = Some(sync);
+    store_sync(&sync_slot, sync, &pool, Some(&secret_key)).await;
     emitter.emit_serialized(events::SYNC_READY, &typed_events::SyncReady);
+}
+
+/// Makes `sync` available in `sync_slot`. A removal made while sync started recorded its
+/// tombstone but found no sync to publish it through, so the tombstones are loaded again
+/// under the write lock, which a command publishing one waits for, and those the load adds
+/// are announced to the neighbors connected already when `secret_key` signs for this
+/// device.
+async fn store_sync(
+    sync_slot: &RwLock<Option<SyncState>>,
+    sync: SyncState,
+    pool: &SqlitePool,
+    secret_key: Option<&str>,
+) {
+    let mut slot = sync_slot.write().await;
+    let added = sync
+        .published
+        .load_tombstones(pool)
+        .await
+        .unwrap_or_else(|e| {
+            log::warn!("[Sync] Failed to load the removal tombstones this device serves: {e}");
+            Vec::new()
+        });
+    *slot = Some(sync);
+    let slot = slot.downgrade();
+    let (Some(sync), Some(secret_key)) = (slot.as_ref(), secret_key) else {
+        return;
+    };
+    for team_id in added {
+        if let Err(e) = sync.announce_tombstones(&team_id, secret_key).await {
+            log::warn!("[Sync] Failed to announce the removal tombstones of team {team_id}: {e}");
+        }
+    }
 }
 
 /// Watches the endpoint's home-relay connection status and emits a
@@ -414,6 +446,17 @@ impl SyncState {
             crate::domain::teams::service::TeamService::signing_keypair_from_secret(secret_key)?;
         self.announcer(team_id, &sender, &signer)
             .publish_tombstone(tombstone, version, recipient_signing_identity)
+            .await
+    }
+
+    /// Announces again the removal tombstones of `team_id` within their retention, for the
+    /// neighbors connected already, signed by the member whose age key is `secret_key`.
+    pub async fn announce_tombstones(&self, team_id: &str, secret_key: &str) -> Result<()> {
+        let sender = self.team_sender(team_id).await?;
+        let signer =
+            crate::domain::teams::service::TeamService::signing_keypair_from_secret(secret_key)?;
+        self.announcer(team_id, &sender, &signer)
+            .announce_tombstones()
             .await
     }
 

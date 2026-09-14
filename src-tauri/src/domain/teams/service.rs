@@ -944,15 +944,26 @@ impl TeamService {
         authority: &envelope::BlobAuthority<'_>,
         policy: SizePolicy,
     ) -> Result<String> {
+        let new_blob = self.build_blob(payload, base_snapshot, authority, policy)?;
+        self.repo.update_blob(team_id, &new_blob).await?;
+        Ok(new_blob)
+    }
+
+    /// Builds the next team blob as [`Self::build_and_persist_blob`] does, without
+    /// persisting it.
+    fn build_blob(
+        &self,
+        payload: &envelope::TeamPayload,
+        base_snapshot: &[u8],
+        authority: &envelope::BlobAuthority<'_>,
+        policy: SizePolicy,
+    ) -> Result<String> {
         let snapshot = crdt::apply_onto(base_snapshot, payload)?;
         let snapshot = crdt::compact_if_oversized(&snapshot)?;
         let new_blob = envelope::create_team_blob(&payload.members, &snapshot, authority)?;
         if policy == SizePolicy::GrowthBudget && new_blob.len() > self.growth_budget_bytes {
             return Err(Self::too_large_to_synchronize());
         }
-
-        self.repo.update_blob(team_id, &new_blob).await?;
-
         Ok(new_blob)
     }
 
@@ -1010,10 +1021,13 @@ impl TeamService {
     /// Rebuilds the team blob after a member removal and additionally produces a
     /// tombstone blob addressed to the removed member.
     ///
-    /// The sync layer serves the tombstone to the removed member alone and announces it
-    /// again while it waits, within a retention window and for as long as this device
-    /// runs. A member offline beyond either keeps a stale local copy until they leave
-    /// manually (the listener never deletes a team from an unauthenticated frame).
+    /// The blob and the tombstone are written in one transaction, so that no removal
+    /// persists without its tombstone, and a failure to record the tombstone fails the
+    /// removal as a failure to write the blob does. The sync layer serves the tombstone to
+    /// the removed member alone and announces it again while it waits, across restarts of
+    /// this device, until its retention ends. A member offline beyond that keeps a stale
+    /// local copy until they leave manually (the listener never deletes a team from an
+    /// unauthenticated frame).
     async fn rebuild_blob_for_removal(
         &self,
         team_id: &str,
@@ -1026,19 +1040,17 @@ impl TeamService {
         let material = Self::resolve_signing_material(decrypted, rotate_key)?;
         let new_version = decrypted.version + 1;
         let control_log = self.next_control_log(payload, decrypted, &material, rotate_key)?;
-        let new_blob = self
-            .build_and_persist_blob(
-                team_id,
-                payload,
-                &decrypted.snapshot,
-                &envelope::BlobAuthority {
-                    signing_key: &material.signing_key,
-                    control_log: &control_log,
-                    version: new_version,
-                },
-                SizePolicy::Unrefusable,
-            )
-            .await?;
+        let authority = envelope::BlobAuthority {
+            signing_key: &material.signing_key,
+            control_log: &control_log,
+            version: new_version,
+        };
+        let new_blob = self.build_blob(
+            payload,
+            &decrypted.snapshot,
+            &authority,
+            SizePolicy::Unrefusable,
+        )?;
 
         // The tombstone carries the post-removal log (it includes the RemoveMember),
         // so a removed member authenticates their own eviction from the DAG fold.
@@ -1046,16 +1058,12 @@ impl TeamService {
             removed_pubkey,
             &payload.members,
             &payload.name,
-            &envelope::BlobAuthority {
-                signing_key: &material.signing_key,
-                control_log: &control_log,
-                version: new_version,
-            },
+            &authority,
         )?;
 
-        // The tombstone outlives a restart of this device, which serves it to every device
-        // of the removed member until its retention ends. A failure to record it never
-        // refuses the removal, and loses only what a restart would.
+        // The blob and its tombstone are written together, so that a restart of this device
+        // still serves the tombstone to every device of the removed member until its
+        // retention ends.
         let now = chrono::Utc::now();
         let recorded = super::model::TombstoneRow {
             blob_hash: crypto::sha256_hex(tombstone.as_bytes()),
@@ -1065,11 +1073,9 @@ impl TeamService {
             version: new_version as i64,
             expires_at: super::sync::blob_transfer::tombstone_expiry(now),
         };
-        if let Err(e) = self.repo.save_tombstone(&recorded, &now.to_rfc3339()).await {
-            log::warn!(
-                "[Teams] Failed to record the tombstone of a removal from team {team_id}: {e}"
-            );
-        }
+        self.repo
+            .write_removal(team_id, &new_blob, &recorded, &now.to_rfc3339())
+            .await?;
 
         Ok(RemovalUpdate {
             blob: (new_blob, new_version),
@@ -2372,5 +2378,51 @@ mod lost_update_tests {
         );
 
         pool.close().await;
+    }
+}
+
+#[cfg(test)]
+mod removal_tests {
+    use super::TeamService;
+    use crate::domain::servers::deployment::shared_tests;
+    use crate::domain::teams::crypto;
+    use crate::domain::teams::model::TeamRole;
+    use crate::domain::teams::repository::TeamRepository;
+
+    /// A removal writes its blob and its tombstone together. When the tombstone cannot be
+    /// recorded, the removal fails and leaves the stored blob as it was, so that no removal
+    /// persists without the tombstone that lets the removed member authenticate it.
+    #[tokio::test]
+    async fn a_removal_whose_tombstone_cannot_be_recorded_leaves_the_team_unchanged() {
+        let (pool, secret, team, _) = shared_tests::setup().await;
+        let teams = TeamService::with_key(pool.clone(), secret);
+        let member_secret = crypto::test_helpers::generate_secret_key();
+        let member_key = crypto::test_helpers::get_public_key(&member_secret);
+        let member_identity = crypto::verifying_key_to_base64(
+            &TeamService::signing_keypair_from_secret(&member_secret)
+                .unwrap()
+                .verifying_key(),
+        );
+        teams
+            .add_member(
+                &team,
+                &member_key,
+                &member_identity,
+                "Member",
+                TeamRole::Member,
+            )
+            .await
+            .unwrap();
+        let repository = TeamRepository::new(pool.clone());
+        let before = repository.get_blob(&team).await.unwrap();
+        sqlx::query(
+            "CREATE TRIGGER refuse_tombstones BEFORE INSERT ON team_tombstones BEGIN SELECT RAISE(FAIL, 'tombstone refused'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert!(teams.remove_member(&team, &member_key).await.is_err());
+        assert_eq!(repository.get_blob(&team).await.unwrap(), before);
     }
 }

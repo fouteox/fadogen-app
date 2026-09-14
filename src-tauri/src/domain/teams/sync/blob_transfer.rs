@@ -305,13 +305,14 @@ impl PublishedBlobs {
     }
 
     /// Serves again the tombstones that the removals of this device recorded, as long as
-    /// their retention runs, as when sync starts after a restart. A record that does not
-    /// parse is skipped.
-    pub async fn load_tombstones(&self, pool: &SqlitePool) -> Result<()> {
+    /// their retention runs, as when sync starts after a restart, and returns the teams of
+    /// those it did not hold yet, once each. A record that does not parse is skipped.
+    pub async fn load_tombstones(&self, pool: &SqlitePool) -> Result<Vec<String>> {
         let now = chrono::Utc::now();
         let recorded = TeamRepository::new(pool.clone())
             .pending_tombstones(&now.to_rfc3339())
             .await?;
+        let mut added = Vec::new();
         for tombstone in recorded {
             let remaining = chrono::DateTime::parse_from_rfc3339(&tombstone.expires_at)
                 .ok()
@@ -320,6 +321,10 @@ impl PublishedBlobs {
             let (Some(remaining), Ok(recipient)) = (remaining, recipient) else {
                 continue;
             };
+            let digest = crypto::sha256(tombstone.blob.as_bytes());
+            if self.0.lock().tombstones.contains_key(&digest) {
+                continue;
+            }
             self.hold_tombstone(
                 &tombstone.team_id,
                 &tombstone.blob,
@@ -327,8 +332,11 @@ impl PublishedBlobs {
                 recipient.to_bytes(),
                 Instant::now() + remaining,
             );
+            if !added.contains(&tombstone.team_id) {
+                added.push(tombstone.team_id);
+            }
         }
-        Ok(())
+        Ok(added)
     }
 
     /// The tombstones of `team_id` within their retention.
@@ -1538,5 +1546,40 @@ mod tests {
                 Some(Servable::Tombstone { .. })
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn loading_the_recorded_tombstones_again_adds_only_the_new_ones() {
+        let (db, secret, team, _) = shared_tests::setup().await;
+        let teams = TeamService::with_key(db.clone(), secret);
+        let member_secret = crypto::test_helpers::generate_secret_key();
+        let member_key = crypto::test_helpers::get_public_key(&member_secret);
+        let member_identity = crypto::verifying_key_to_base64(
+            &TeamService::signing_keypair_from_secret(&member_secret)
+                .unwrap()
+                .verifying_key(),
+        );
+        teams
+            .add_member(
+                &team,
+                &member_key,
+                &member_identity,
+                "Member",
+                TeamRole::Member,
+            )
+            .await
+            .unwrap();
+        let published = PublishedBlobs::default();
+        assert!(published.load_tombstones(&db).await.unwrap().is_empty());
+        // A removal recorded after a load is served by the next one, which reports its team
+        // once...
+        teams.remove_member(&team, &member_key).await.unwrap();
+        assert_eq!(
+            published.load_tombstones(&db).await.unwrap(),
+            std::slice::from_ref(&team)
+        );
+        // ...and a load that adds nothing reports no team.
+        assert!(published.load_tombstones(&db).await.unwrap().is_empty());
+        assert_eq!(published.pending_tombstones(&team).len(), 1);
     }
 }
