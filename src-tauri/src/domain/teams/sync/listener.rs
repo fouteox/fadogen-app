@@ -1435,10 +1435,12 @@ async fn reconcile_unmergeable(
 /// below our shallow root so that its delete op could not merge, AND any member the
 /// folded control plane rejects but the data plane still lists, a recipient the
 /// authority never granted. The clamp also re-aligns roles and pinned identities with
-/// the folded control plane. The rotation generation starts from the higher of both
-/// sides and advances by the total number dropped, so that credentials those members
-/// held are re-flagged exposed, matching the count a lossless merge would accumulate;
-/// it may end one above the removals, which errs toward rotating credentials. It also
+/// the folded control plane. The rotation generation starts from ours, which winner
+/// selection already makes the higher one, and advances by the total number dropped, so
+/// that credentials those members held are re-flagged exposed, matching the count a
+/// lossless merge would accumulate. When the loser also re-seals from our original blob,
+/// both advances merge, and the generation may exceed the removals by the members only
+/// the loser's branch removed, which errs toward rotating credentials. It also
 /// carries in the site-secret emissions and incidents only the loser holds, which are
 /// additive and immutable (ADR 0023). Returns `None` only when the clamped member list
 /// equals ours entry for entry and the loser holds no such record: nothing to
@@ -1491,11 +1493,7 @@ fn build_winner_blob(
     if !carried && payload.members == local.payload.members {
         return Ok(None);
     }
-    payload.rotation_generation = local
-        .payload
-        .rotation_generation
-        .max(remote.payload.rotation_generation)
-        + dropped;
+    payload.rotation_generation = local.payload.rotation_generation + dropped;
 
     Ok(Some(seal_blob(
         &mut payload,
@@ -1515,11 +1513,12 @@ fn build_winner_blob(
 /// announcement of ours can keep it from doing. Instead the winner's payload receives
 /// them and is sealed onto the WINNER's snapshot, so the result descends from the
 /// winner and merges losslessly with it and with its own reconciliation. The
-/// generation starts from the higher of both sides and advances by each member the
-/// clamp drops, as in [`build_winner_blob`]: otherwise a winner adopting this
-/// descendant would count two removals as one. When the winner also reconciles our
-/// original blob, both advances merge and the generation may end one above the
-/// removals, which errs toward rotating credentials. Returns `None` when the winner
+/// generation starts from the winner's, which winner selection already makes the higher
+/// one, and advances by each member the clamp drops, as in [`build_winner_blob`]:
+/// otherwise a winner adopting this descendant would count two removals as one. When
+/// the winner also reconciles our original blob, both advances merge, and the
+/// generation may exceed the removals by the members only our branch removed, which
+/// errs toward rotating credentials. Returns `None` when the winner
 /// already reflects all of them, and the caller adopts it.
 fn build_loser_blob(
     local: &envelope::DecryptedTeam,
@@ -1536,11 +1535,7 @@ fn build_loser_blob(
         return Ok(None);
     }
     let dropped = (remote.payload.members.len() - payload.members.len()) as u64;
-    payload.rotation_generation = local
-        .payload
-        .rotation_generation
-        .max(remote.payload.rotation_generation)
-        + dropped;
+    payload.rotation_generation = remote.payload.rotation_generation + dropped;
     Ok(Some(seal_blob(
         &mut payload,
         &remote.snapshot,
@@ -3716,38 +3711,5 @@ mod tests {
         let reconciled = fx.decrypt(&blob);
         assert_eq!(fx.role_of_first(&reconciled), TeamRole::Admin);
         assert_eq!(reconciled.payload.rotation_generation, 0);
-    }
-
-    /// A reconciled blob starts from the higher generation of both sides before counting
-    /// the removals its clamp applies, so that credentials one side flagged as exposed
-    /// stay exposed whichever side seals.
-    #[test]
-    fn reconciled_blobs_keep_the_higher_generation_of_either_side() {
-        use crate::domain::servers::deployment::secrets::{
-            IncidentCoverage, IncidentKind, SecretIncident,
-        };
-
-        let fx = Divergence::new();
-        let members = [fx.first_pk.as_str(), fx.second_pk.as_str()];
-        // The winner seals while the loser, which removes no one, carries the higher
-        // generation...
-        let winner = fx.branch(&fx.base, &members, 1, vec![]);
-        let loser = fx.branch(&fx.log(fx.promotion()), &members, 3, vec![]);
-        let (blob, _) = build_winner_blob(&winner, &loser)
-            .unwrap()
-            .expect("the loser's log sets a role the winner lacks");
-        assert_eq!(fx.decrypt(&blob).payload.rotation_generation, 3);
-
-        // ...and the loser, holding the higher generation, seals onto the winner.
-        let incident = SecretIncident {
-            id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string(),
-            coverage: IncidentCoverage::Site("11111111-1111-4111-8111-111111111111".to_string()),
-            kind: IncidentKind::Disclosure,
-        };
-        let loser = fx.branch(&fx.base, &members, 3, vec![incident]);
-        let (blob, _) = build_loser_blob(&loser, &winner)
-            .unwrap()
-            .expect("the loser holds an incident the winner lacks");
-        assert_eq!(fx.decrypt(&blob).payload.rotation_generation, 3);
     }
 }
