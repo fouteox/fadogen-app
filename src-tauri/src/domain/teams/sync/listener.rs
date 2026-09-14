@@ -18,7 +18,7 @@ use super::fetch_gate::FetchGate;
 use super::fetch_queue::{Fetch, FetchQueue, Identity, Kind, Offer, Origin, Outcome, Seen, Ticket};
 use super::peers::PeerRepository;
 use super::protocol::SyncMessage;
-use super::state::TeamTopicHandle;
+use super::state::{BlobVersions, TeamTopicHandle};
 use crate::domain::teams::control;
 use crate::domain::teams::control::audit::AuditRecord;
 use crate::domain::teams::crdt::{self, Causality};
@@ -29,8 +29,6 @@ use crate::domain::teams::{crypto, envelope, repository::TeamRepository};
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
 use crate::shared::events as typed_events;
-
-type BlobVersions = Arc<RwLock<HashMap<String, u64>>>;
 
 /// All context needed to run a team's gossip listener.
 pub struct ListenerContext {
@@ -86,6 +84,7 @@ impl HandlerCtx<'_> {
             provider: self.endpoint.id(),
             signer: self.signer,
             sequence: self.sequence,
+            versions: self.blob_versions,
         }
     }
 }
@@ -665,9 +664,11 @@ fn vouches_for(team: &envelope::DecryptedTeam, identity: &Identity) -> bool {
 /// authenticated, and whether it lists its announcer.
 ///
 /// Conflict resolution is delegated to the CRDT: the decision comes from the two
-/// Loro version vectors ([`crdt::compare`]), not the `u64` version — which is now
-/// only a pre-decrypt anti-replay hint. This removes the old blind
-/// "higher version wins" overwrite that could erase a peer's concurrent edit.
+/// Loro version vectors ([`crdt::compare`]), not the `u64` version, which orders
+/// nothing: the sequence of their provider orders announcements, and the version a
+/// frame is announced under only has to match the version its blob signs. This removes
+/// the old blind "higher version wins" overwrite that could erase a peer's concurrent
+/// edit.
 async fn reconcile_locked(
     ctx: &HandlerCtx<'_>,
     msg: &ReceivedBlob,
@@ -921,9 +922,9 @@ fn classify_remote_frame(
         return RemoteFrame::Ignore;
     };
 
-    // The signed version is authoritative; the wire version is only a cheap
-    // pre-decryption hint. Reject frames where they disagree (a replayed blob
-    // carrying an inflated wire version would otherwise wedge sync).
+    // The signed version is authoritative, and every announcement carries the version
+    // its blob signs. A frame announced under another version was misannounced, so it is
+    // ignored rather than reconciled under a claim its blob contradicts.
     if decrypted.version != wire_version {
         return RemoteFrame::Ignore;
     }
@@ -1062,8 +1063,8 @@ fn evicted_after_union(
         .is_none()
 }
 
-/// Persists a blob as the team's new local state, refreshes the version tracker,
-/// and emits a UI event.
+/// Persists a blob as the team's new local state, records the version it signs, and
+/// emits a UI event.
 async fn persist_and_emit(
     ctx: &HandlerCtx<'_>,
     blob: &str,
@@ -1084,7 +1085,9 @@ async fn persist_and_emit(
     ctx.blob_versions
         .write()
         .await
-        .insert(ctx.team_id.to_string(), version);
+        .entry(ctx.team_id.to_string())
+        .or_default()
+        .record(crypto::sha256_hex(blob.as_bytes()), version);
     log::info!("[Sync] Applied blob v{} for team {}", version, ctx.team_id);
     ctx.emitter.emit_serialized(
         events::TEAM_BLOB_UPDATED,
@@ -1295,8 +1298,8 @@ fn unmergeable_winner_is_remote(
 ///
 /// Only an admin reaches this path (holds the signing key). The broadcast is a
 /// non-blocking send with no jitter, so it does not sleep while the blob lock is
-/// held. The merged version is `max(local, remote) + 1`, keeping the `u64` a
-/// monotonic anti-replay hint atop the CRDT's own causality.
+/// held. The merged version is `max(local, remote) + 1`, so that the `u64` grows past
+/// both sides, although the CRDT's own causality decides merges.
 ///
 /// The merge is signed with the data key the unioned control log folds to (see
 /// [`merge_signing_material`]): re-signing with a stale key would silently revert a
@@ -1621,44 +1624,32 @@ async fn purge_expired_evictions(ctx: &HandlerCtx<'_>) {
     }
 }
 
-/// Re-announces the current local blob so that stale peers converge.
+/// Re-announces the current local blob so that stale peers converge, under the version
+/// recorded for that very blob, since peers discard a blob announced under a version it
+/// does not sign. Without a recorded version, nothing is announced.
 async fn push_current_blob(ctx: &HandlerCtx<'_>) {
-    let version = ctx
-        .blob_versions
-        .read()
-        .await
-        .get(ctx.team_id)
-        .copied()
-        .unwrap_or(0);
-    if version == 0 {
-        return;
-    }
-
     let blob = match ctx.team_repo.get_blob(ctx.team_id).await {
         Ok(Some(b)) => b,
         _ => return,
     };
-
-    // Jitter to avoid thundering herd on simultaneous peer reconnects
-    super::sleep_jitter().await;
-
-    // Re-check version after jitter — skip if a newer write happened in the meantime
-    let current_version = ctx
+    let blob_hash = crypto::sha256_hex(blob.as_bytes());
+    let recorded = ctx
         .blob_versions
         .read()
         .await
         .get(ctx.team_id)
-        .copied()
-        .unwrap_or(0);
-    if current_version != version {
+        .and_then(|versions| versions.of(&blob_hash));
+    let Some(version) = recorded else {
         log::debug!(
-            "[Sync] Skipping re-push for team {}: version changed {} -> {}",
-            ctx.team_id,
-            version,
-            current_version
+            "[Sync] Skipping re-push for team {}: no version recorded for its stored blob",
+            ctx.team_id
         );
         return;
-    }
+    };
+
+    // Jitter to avoid thundering herd on simultaneous peer reconnects. `publish` skips a
+    // blob replaced meanwhile.
+    super::sleep_jitter().await;
 
     match ctx.announcer().publish(&blob, version).await {
         Ok(false) => log::debug!(
@@ -1767,9 +1758,8 @@ mod tests {
         ));
     }
 
-    /// SECURITY: the signed version is authoritative. A wire version that
-    /// disagrees with the signed one signals replay/tampering → ignore, so an
-    /// inflated wire version cannot wedge sync.
+    /// The signed version is authoritative: a frame announced under a version its blob
+    /// does not sign is ignored.
     #[test]
     fn wire_version_mismatch_is_ignored() {
         let authentic = Ok(decrypted(5, &[SELF_PK, OTHER_PK]));

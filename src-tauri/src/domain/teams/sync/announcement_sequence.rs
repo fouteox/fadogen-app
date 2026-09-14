@@ -127,7 +127,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_sequence_is_drawn_for_a_team_blob_only_while_it_stays_stored() {
+    async fn a_sequence_drawn_for_a_replaced_team_blob_is_withheld() {
         let (pool, secret, team, _) = shared_tests::setup().await;
         let teams = TeamService::with_key(pool.clone(), secret);
         let mut stored = Vec::new();
@@ -145,7 +145,8 @@ mod tests {
         let sequence = AnnouncementSequence::load_with_clock(pool, clock(&millis))
             .await
             .unwrap();
-        // The older blob, replaced before its announcement, gets no sequence to sign...
+        // The sequence drawn for the older blob, replaced before its announcement, is
+        // recorded but withheld...
         assert_eq!(
             sequence.next_for_stored(&team, &stored[0]).await.unwrap(),
             None

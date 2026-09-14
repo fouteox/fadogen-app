@@ -123,7 +123,8 @@ pub(super) enum Outcome {
 #[derive(Debug)]
 struct Waiting {
     offer: Offer,
-    /// When it was announced, from which its horizon runs.
+    /// When its horizon starts: its announcement for a team blob, and for a tombstone the
+    /// first announcement of it that a lane saw.
     announced: Instant,
     /// When its origin last announced anything.
     touched: Instant,
@@ -135,10 +136,10 @@ struct Waiting {
 }
 
 impl Waiting {
-    fn new(offer: Offer, now: Instant) -> Self {
+    fn new(offer: Offer, announced: Instant, now: Instant) -> Self {
         Self {
             offer,
-            announced: now,
+            announced,
             touched: now,
             failures: 0,
             due: now,
@@ -146,20 +147,21 @@ impl Waiting {
         }
     }
 
-    /// Takes a new announcement of `kind` from the same origin. Another blob under a strictly
-    /// higher sequence replaces this one and returns the id of the fetch it cancels. A newer
-    /// announcement of the same blob keeps its fetch and refreshes its sequence. It restarts
-    /// the horizon of a team blob, but not the horizon of a tombstone, which its provider
-    /// serves only until its retention ends, however often it announces it again. New sources
-    /// join it and make it due at once. Anything else changes nothing.
-    fn take(&mut self, kind: Kind, offer: Offer, now: Instant) -> Option<u64> {
+    /// Takes a new announcement of `kind` from the same origin, whose horizon starts at
+    /// `announced`. Another blob under a strictly higher sequence replaces this one and
+    /// returns the id of the fetch it cancels. A newer announcement of the same blob keeps its
+    /// fetch and refreshes its sequence. It restarts the horizon of a team blob, but not the
+    /// horizon of a tombstone, which its provider serves only until its retention ends,
+    /// however often it announces it again. New sources join it and make it due at once.
+    /// Anything else changes nothing.
+    fn take(&mut self, kind: Kind, offer: Offer, announced: Instant, now: Instant) -> Option<u64> {
         self.touched = now;
         if offer.blob_hash != self.offer.blob_hash {
             if offer.sequence <= self.offer.sequence {
                 return None;
             }
             let cancelled = self.running;
-            *self = Self::new(offer, now);
+            *self = Self::new(offer, announced, now);
             return cancelled;
         }
         if offer.sequence > self.offer.sequence {
@@ -203,14 +205,23 @@ fn backoff(failures: u32) -> Duration {
     (doubled + doubled.mul_f64(fastrand::f64() / 4.0)).min(RETRY_CAP)
 }
 
-/// The floor of one origin: the highest sequence of its announcements of blobs fetched or
-/// settled, the last of those blobs, and when the floor last served.
+/// The floor of one origin: the highest sequence of its announcements that were fetched,
+/// settled, or turned away by the floor, the digests of the last blobs fetched or settled
+/// from it, and when the floor last served.
 #[derive(Clone, Debug)]
 struct Floor {
     sequence: u64,
     /// Digests of the last blobs fetched or settled from the origin, as many as a lane keeps
     /// providers at most, since a provider announces each of its tombstones again in turn.
     blob_hashes: VecDeque<String>,
+    used: Instant,
+}
+
+/// The last tombstones of one origin, each with when a lane first saw its announcement, and
+/// when this record last served.
+#[derive(Clone, Debug)]
+struct FirstSeen {
+    tombstones: VecDeque<(String, Instant)>,
     used: Instant,
 }
 
@@ -228,6 +239,10 @@ pub(super) struct FetchQueue {
     /// the sequence of its origin's floor is a replay, and an announcement of a blob the
     /// floor names has nothing new to fetch.
     floors: HashMap<Origin, Floor>,
+    /// When a lane first saw each of the last tombstones of an origin, so that a tombstone
+    /// announced again, even in turn with another one, keeps the horizon of its first
+    /// announcement.
+    first_seen: HashMap<Origin, FirstSeen>,
     last_id: u64,
 }
 
@@ -249,12 +264,13 @@ impl FetchQueue {
                 return Vec::new();
             }
         }
+        let announced = self.horizon_start(origin, &offer.blob_hash, now);
         if !member {
             if let Some((_, waiting)) = self.shared.iter_mut().find(|(held, _)| *held == origin) {
-                return tickets(origin, waiting.take(origin.kind, offer, now));
+                return tickets(origin, waiting.take(origin.kind, offer, announced, now));
             }
             return self
-                .admit_shared(origin, Waiting::new(offer, now))
+                .admit_shared(origin, Waiting::new(offer, announced, now))
                 .into_iter()
                 .collect();
         }
@@ -266,7 +282,7 @@ impl FetchQueue {
             .iter_mut()
             .find(|(provider, _)| *provider == origin.provider)
         {
-            return tickets(origin, waiting.take(origin.kind, offer, now));
+            return tickets(origin, waiting.take(origin.kind, offer, announced, now));
         }
         let pushed_out = if lane.len() >= PROVIDERS_PER_LANE {
             push_out(lane).map(|(provider, id)| Ticket {
@@ -276,8 +292,46 @@ impl FetchQueue {
         } else {
             None
         };
-        lane.push((origin.provider, Waiting::new(offer, now)));
+        lane.push((origin.provider, Waiting::new(offer, announced, now)));
         pushed_out.into_iter().collect()
+    }
+
+    /// When the horizon of the blob `blob_hash` that `origin` announces starts: now for a team
+    /// blob, and for a tombstone when a lane first saw its announcement. A listener remembers
+    /// the last tombstones of as many origins per identity as a lane keeps providers, and of
+    /// `FLOOR_CAPACITY` origins in all, forgetting the least recently used first.
+    fn horizon_start(&mut self, origin: Origin, blob_hash: &str, now: Instant) -> Instant {
+        if origin.kind == Kind::TeamBlob {
+            return now;
+        }
+        let record = self.first_seen.entry(origin).or_insert_with(|| FirstSeen {
+            tombstones: VecDeque::new(),
+            used: now,
+        });
+        record.used = now;
+        if let Some((_, seen)) = record.tombstones.iter().find(|(held, _)| held == blob_hash) {
+            return *seen;
+        }
+        record.tombstones.push_back((blob_hash.to_string(), now));
+        if record.tombstones.len() > PROVIDERS_PER_LANE {
+            record.tombstones.pop_front();
+        }
+        let same_identity = |held: &Origin| held.identity == origin.identity;
+        if self
+            .first_seen
+            .keys()
+            .filter(|held| same_identity(held))
+            .count()
+            > PROVIDERS_PER_LANE
+        {
+            forget_least_recent(&mut self.first_seen, origin, same_identity, |record| {
+                record.used
+            });
+        }
+        if self.first_seen.len() > FLOOR_CAPACITY {
+            forget_least_recent(&mut self.first_seen, origin, |_| true, |record| record.used);
+        }
+        now
     }
 
     /// Puts an announcement in the shared lane, pushing out its least recent announcement
@@ -481,25 +535,29 @@ impl FetchQueue {
         let same_lane =
             |held: &Origin| held.identity == origin.identity && held.kind == origin.kind;
         if self.floors.keys().filter(|held| same_lane(held)).count() > PROVIDERS_PER_LANE {
-            self.forget_least_recent_floor(origin, same_lane);
+            forget_least_recent(&mut self.floors, origin, same_lane, |floor| floor.used);
         }
         if self.floors.len() > FLOOR_CAPACITY {
-            self.forget_least_recent_floor(origin, |_| true);
+            forget_least_recent(&mut self.floors, origin, |_| true, |floor| floor.used);
         }
     }
+}
 
-    /// Forgets the least recently used floor among those `among` selects, other than the
-    /// floor of `kept`.
-    fn forget_least_recent_floor(&mut self, kept: Origin, among: impl Fn(&Origin) -> bool) {
-        if let Some(oldest) = self
-            .floors
-            .iter()
-            .filter(|(held, _)| **held != kept && among(held))
-            .min_by_key(|(_, floor)| floor.used)
-            .map(|(held, _)| *held)
-        {
-            self.floors.remove(&oldest);
-        }
+/// Forgets, among the entries of `map` that `among` selects other than the entry of `kept`,
+/// the one `used` reads as the least recently used.
+fn forget_least_recent<V>(
+    map: &mut HashMap<Origin, V>,
+    kept: Origin,
+    among: impl Fn(&Origin) -> bool,
+    used: impl Fn(&V) -> Instant,
+) {
+    if let Some(oldest) = map
+        .iter()
+        .filter(|(held, _)| **held != kept && among(held))
+        .min_by_key(|(_, value)| used(value))
+        .map(|(held, _)| *held)
+    {
+        map.remove(&oldest);
     }
 }
 
@@ -1115,6 +1173,33 @@ mod tests {
         // ...it still leaves its lane once its first announcement is past the retention of
         // its provider.
         let past = announced + super::super::blob_transfer::TOMBSTONE_RETENTION;
+        let retry = one(queue.start(past));
+        queue.finish(retry.ticket, Outcome::Failed { retry: true }, past);
+        assert_eq!(queue.next_due(), None);
+    }
+
+    #[test]
+    fn tombstones_failing_in_turn_keep_the_horizon_of_their_first_announcement() {
+        let mut queue = FetchQueue::default();
+        let first_seen = Instant::now();
+        let from = origin(MEMBER, Kind::Tombstone, 1);
+        let mut sequence = 0;
+        let mut announce_and_fail = |queue: &mut FetchQueue, tombstone: &str, at: Instant| {
+            sequence += 1;
+            queue.offer(from, true, offer(sequence, tombstone, &[1]), at);
+            let attempt = one(queue.start(at));
+            queue.finish(attempt.ticket, Outcome::Failed { retry: true }, at);
+        };
+        // Two tombstones of one provider fail when first announced...
+        announce_and_fail(&mut queue, "first removal", first_seen);
+        announce_and_fail(&mut queue, "second removal", first_seen);
+        // ...and again when announced in turn ten days later...
+        let later = first_seen + Duration::from_secs(10 * 24 * 60 * 60);
+        announce_and_fail(&mut queue, "first removal", later);
+        announce_and_fail(&mut queue, "second removal", later);
+        // ...yet the one waiting leaves its lane once the retention of its provider, counted
+        // from when the lane first saw it, has passed.
+        let past = first_seen + super::super::blob_transfer::TOMBSTONE_RETENTION;
         let retry = one(queue.start(past));
         queue.finish(retry.ticket, Outcome::Failed { retry: true }, past);
         assert_eq!(queue.next_due(), None);

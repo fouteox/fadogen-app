@@ -22,8 +22,9 @@ pub struct TeamBlobInner {
     /// Ed25519 signature (Base64) over [`signed_message`], made by the current team
     /// data key — the key the control log's latest `RotateDataKey` establishes.
     pub signature: String,
-    /// Monotonic version counter (starts at 1). A pre-decrypt anti-replay hint only;
-    /// authority is the control-plane fold.
+    /// Version counter, starting at 1. A write raises it, while adopting another branch may
+    /// lower it, so it orders nothing: authority is the control-plane fold, the CRDT decides
+    /// merges, and the sequence of their provider orders announcements.
     pub version: u64,
     /// Author-signed control-plane operation log (the membership/rotation op-DAG,
     /// see [`super::control`]). Bound by the team signature ([`signed_message`]) so

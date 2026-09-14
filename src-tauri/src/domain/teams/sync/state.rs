@@ -1,6 +1,6 @@
 //! Long-lived sync state for the P2P layer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use iroh::Endpoint;
@@ -12,6 +12,39 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::invite::{InviteHandler, PendingInvitations};
 use super::blob_transfer::PublishedBlobs;
+
+/// Blobs of one team whose signed version a device records, the oldest recorded forgotten
+/// first: enough for the stored blob and for the blobs of the commands still announcing
+/// when a newer one is recorded.
+const SIGNED_VERSIONS_PER_TEAM: usize = 8;
+
+/// The versions the recent blobs of each team sign, by team.
+pub type BlobVersions = Arc<RwLock<HashMap<String, SignedVersions>>>;
+
+/// The versions the recent blobs of one team sign, by the SHA-256 hex digest of each blob.
+/// A digest names the exact bytes of a blob, and so the version they sign, so that no
+/// record goes stale when another blob replaces that one.
+#[derive(Debug, Default)]
+pub struct SignedVersions(VecDeque<(String, u64)>);
+
+impl SignedVersions {
+    /// Records that the blob whose digest is `blob_hash` signs `version`.
+    pub fn record(&mut self, blob_hash: String, version: u64) {
+        self.0.retain(|(held, _)| *held != blob_hash);
+        self.0.push_back((blob_hash, version));
+        if self.0.len() > SIGNED_VERSIONS_PER_TEAM {
+            self.0.pop_front();
+        }
+    }
+
+    /// The version the blob whose digest is `blob_hash` signs, when recorded.
+    pub fn of(&self, blob_hash: &str) -> Option<u64> {
+        self.0
+            .iter()
+            .find(|(held, _)| held == blob_hash)
+            .map(|(_, version)| *version)
+    }
+}
 
 /// Global sync state, managed as `Option<SyncState>` in AppState.
 pub struct SyncState {
@@ -25,9 +58,9 @@ pub struct SyncState {
     /// Orders the team blob announcements of this device.
     pub(super) announcement_sequence: Arc<super::announcement_sequence::AnnouncementSequence>,
     pub(super) topics: Arc<RwLock<HashMap<String, TeamTopicHandle>>>,
-    /// Version of the blob each team stores, which its re-announcements carry and check to
-    /// skip a blob replaced meanwhile.
-    pub(super) blob_versions: Arc<RwLock<HashMap<String, u64>>>,
+    /// The versions the recent blobs of each team sign, by digest, which a re-announcement
+    /// of the stored blob carries.
+    pub(super) blob_versions: BlobVersions,
     pub(super) invite: InviteHandler,
     pub(super) cancel: CancellationToken,
     /// Personal topic handle for cross-device sync.
