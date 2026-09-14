@@ -26,15 +26,16 @@ The registered Tauri commands are:
   names a site and covers every site deploying from its image repository. A host
   compromise names a server and covers every site of the team, since the machine
   controls its SSH host key and may answer behind any other server record. A
-  provider credential names the VPS provider integration holding it and covers
-  every server that integration created or linked, even after the servers are
-  detached or the integration deleted. The incident blocks subsequent issuance and
-  publication for the affected scope. On this device it first waits for
-  publications already in flight, and publications starting meanwhile re-read the
-  state after it. When the team blob exceeds the 256 MiB peers fetch, the incident
-  is still recorded here and the command reports that other devices will not
-  receive it. It does not freeze a running workload, revoke credentials or settle a
-  recovery.
+  provider credential names the VPS provider integration holding it and covers every
+  site of the team, since ADR 0023 turns its theft into a host compromise: a machine
+  its holder controls or clones gives away the tokens and values it holds, and the
+  team cannot tell which account or project another integration holds a token of,
+  nor where a server added by hand runs. The incident blocks subsequent issuance and
+  publication for the affected scope. On this device it first waits for publications
+  already in flight, and publications starting meanwhile re-read the state after it.
+  When the team blob exceeds the 256 MiB peers fetch, the incident is still recorded
+  here and the command reports that other devices will not receive it. It does not
+  freeze a running workload, revoke credentials or settle a recovery.
 
 All four require a team administrator. No raw value crosses this IPC boundary;
 `Team` remains redacted and debug formatting of a secret value is redacted too.
@@ -92,7 +93,10 @@ nonzero or a relevant incident exists. Rotating SSH keys cannot settle that
 condition. This conservative first slice has no recovery acknowledgement or
 trusted-host reset; even a previously exposed team without an existing site
 secret cannot generate one through this path. Affected sites with existing
-emissions keep the team's `rotation_required` flag set.
+emissions keep the team's `rotation_required` flag set. This holds whatever the
+cause, so that a host or provider credential incident on a team that never
+removed a member shows the member removal notice, which marking the rotation
+complete cannot clear until the recovery protocol exists.
 
 These checks act on the locally known team state. They do not provide the
 cross-device recovery lease, workload/traffic freeze, deployment-channel
@@ -122,8 +126,8 @@ SSH/HTTPS deployment and CA-offline VM reboot remain part of the same run.
 
 Rust tests cover encrypted persistence, IPC/debug redaction, concurrent CRDT
 issuance and incidents, immutable history, administrator permissions and recovery
-blocking. They also cover provider incidents across an integration's servers and
-after its deletion, deployment channel incidents across sites sharing a
+blocking. They also cover provider incidents covering the whole team, including
+after an integration's deletion, deployment channel incidents across sites sharing a
 repository, the ancestry limit and the team blob growth budget on issuance,
 direct parents with the derived ancestry, site-secret records crossing an
 unmergeable reconciliation, incident declarations and member removals waiting for
@@ -288,6 +292,17 @@ showed that an announcement understating a genuine blob's size made its holder
 stream the blob at every retry, so a request now names the size and a holder answers
 only when its blob has exactly that length.
 
+A fourteenth pass raised two findings. A provider credential incident covered only
+the servers of the integration it named, although another integration may hold a
+token of the same account or project, which the team cannot tell apart, and a server
+added by hand may run there too: as ADR 0023 escalates such a theft into a host
+incident, it now covers every site of the team. A device also announced its pending
+tombstones again in hash map order, so that when a member was removed, added back
+and removed again within the retention, the older tombstone could take the higher
+sequence and hide the newer one until the next round: tombstones now go out in the
+order their removals recorded them, kept across restarts whatever the clock, and a
+new tombstone never takes its sequence in the middle of such a round.
+
 The disposable VM controller passed again on commit `744801b`, which includes the
 single deadline of the SSH runner and the team transport of ADR 0024. The SSH/HTTPS
 deployment scenario served **21,424 HTTPS requests with zero failures** in 510.56
@@ -300,7 +315,7 @@ The local checks ran on macOS arm64 with every fix:
 
 | Local check                         | Result                       |
 | ----------------------------------- | ---------------------------- |
-| Rust workspace tests                | 963 passed; 6 ignored        |
+| Rust workspace tests                | 968 passed; 6 ignored        |
 | Strict workspace/all-targets Clippy | Passed with `-D warnings`    |
 | Rust formatting                     | Passed                       |
 | Python deployment/secret tests      | 59 passed; 1 skipped         |
