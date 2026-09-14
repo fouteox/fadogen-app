@@ -1545,8 +1545,8 @@ fn build_winner_blob(
     )?))
 }
 
-/// Builds the LOSING side's blob when it holds site-secret emissions or incidents the
-/// byte winner lacks, or when clamping the winner's member list to the unioned
+/// Builds the LOSING side's blob when it holds site-secret emissions, incidents or retired
+/// integrations the byte winner lacks, or when clamping the winner's member list to the unioned
 /// authority changes it: a member only our branch removed, or a role or pinned
 /// identity only our branch set. Adopting the winner verbatim would drop them. An
 /// incident dropped here lets a compromised site publish again, and a removal dropped
@@ -1771,6 +1771,7 @@ mod tests {
                 deployment_sites: vec![],
                 site_secret_emissions: vec![],
                 site_secret_incidents: vec![],
+                retired_integrations: vec![],
                 name: "T".to_string(),
                 description: None,
                 topic_id: None,
@@ -1978,6 +1979,7 @@ mod tests {
             deployment_sites: vec![],
             site_secret_emissions: vec![],
             site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -2117,6 +2119,7 @@ mod tests {
             deployment_sites: vec![],
             site_secret_emissions: vec![],
             site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -2237,6 +2240,7 @@ mod tests {
             deployment_sites: vec![],
             site_secret_emissions: vec![],
             site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -2351,6 +2355,7 @@ mod tests {
             deployment_sites: vec![],
             site_secret_emissions: vec![],
             site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -2532,6 +2537,7 @@ mod tests {
             deployment_sites: vec![],
             site_secret_emissions: vec![],
             site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "Team".to_string(),
             description: None,
             topic_id: None,
@@ -2814,6 +2820,7 @@ mod tests {
                 deployment_sites: vec![],
                 site_secret_emissions: vec![],
                 site_secret_incidents: vec![],
+                retired_integrations: vec![],
                 name: "T".to_string(),
                 description: None,
                 topic_id: None,
@@ -2914,6 +2921,7 @@ mod tests {
                     deployment_sites: vec![],
                     site_secret_emissions: emissions,
                     site_secret_incidents: incidents,
+                    retired_integrations: Vec::new(),
                     name: name.to_string(),
                     description: None,
                     topic_id: None,
@@ -3044,6 +3052,7 @@ mod tests {
                 deployment_sites: vec![],
                 site_secret_emissions: vec![],
                 site_secret_incidents: incidents,
+                retired_integrations: Vec::new(),
                 name: "T".to_string(),
                 description: None,
                 topic_id: None,
@@ -3146,6 +3155,7 @@ mod tests {
             deployment_sites: vec![],
             site_secret_emissions: vec![],
             site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -3250,6 +3260,7 @@ mod tests {
                 deployment_sites: vec![],
                 site_secret_emissions: vec![],
                 site_secret_incidents: vec![],
+                retired_integrations: vec![],
                 name: "T".to_string(),
                 description: None,
                 topic_id: None,
@@ -3348,6 +3359,7 @@ mod tests {
             deployment_sites: vec![],
             site_secret_emissions: vec![],
             site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -3535,6 +3547,7 @@ mod tests {
             deployment_sites: vec![],
             site_secret_emissions: vec![],
             site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -3676,6 +3689,7 @@ mod tests {
                 deployment_sites: vec![],
                 site_secret_emissions: vec![],
                 site_secret_incidents: incidents,
+                retired_integrations: Vec::new(),
                 name: "T".to_string(),
                 description: None,
                 topic_id: None,

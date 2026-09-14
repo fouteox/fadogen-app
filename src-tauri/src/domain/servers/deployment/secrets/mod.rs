@@ -317,8 +317,8 @@ fn scope_mismatch() -> TeamError {
     TeamError::InvalidInput("Incident scope does not match its affected resource".into())
 }
 
-/// Whether `integration` holds a VPS provider credential: a live VPS integration, or
-/// a deleted one whose servers still carry its provenance.
+/// Whether `integration` holds a VPS provider credential: a live VPS integration, a deleted
+/// one the team retired, or a deleted one whose servers still carry its provenance.
 fn holds_vps_credential(payload: &TeamPayload, integration: &str) -> bool {
     let vps = |provider: IntegrationType| {
         provider
@@ -329,6 +329,10 @@ fn holds_vps_credential(payload: &TeamPayload, integration: &str) -> bool {
         .integrations
         .iter()
         .any(|candidate| candidate.id == integration && vps(candidate.provider))
+        || payload
+            .retired_integrations
+            .iter()
+            .any(|retired| retired.id == integration && vps(retired.provider))
         || payload.servers.iter().any(|server| {
             server.provisioning_integration_id.as_deref() == Some(integration)
                 && server.provider.is_some_and(vps)
@@ -497,9 +501,9 @@ pub fn blocked_site_secrets(payload: &TeamPayload) -> Vec<BlockedSiteSecret> {
         .collect()
 }
 
-/// Adds the emissions and incidents `source` holds and `target` lacks. Both sets are
-/// additive and immutable (ADR 0023), so no reconciliation may leave one behind.
-/// Returns whether anything was added.
+/// Adds the emissions, incidents and retired integrations `source` holds and `target` lacks.
+/// These sets are additive and immutable (ADR 0023), so no reconciliation may leave one
+/// behind. Returns whether anything was added.
 pub fn carry_immutable_records(target: &mut TeamPayload, source: &TeamPayload) -> bool {
     fn carry<T: Clone>(target: &mut Vec<T>, source: &[T], id: impl Fn(&T) -> &str) -> bool {
         let known: HashSet<String> = target.iter().map(|record| id(record).to_owned()).collect();
@@ -522,5 +526,10 @@ pub fn carry_immutable_records(target: &mut TeamPayload, source: &TeamPayload) -
         &source.site_secret_incidents,
         |incident| incident.id.as_str(),
     );
-    emissions || incidents
+    let retired = carry(
+        &mut target.retired_integrations,
+        &source.retired_integrations,
+        |retired| retired.id.as_str(),
+    );
+    emissions || incidents || retired
 }

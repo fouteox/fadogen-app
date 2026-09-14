@@ -1237,3 +1237,90 @@ async fn host_compromise_blocks_every_site_of_the_team() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn provider_credential_incident_names_an_integration_deleted_with_its_servers() {
+    use crate::domain::{
+        integrations::{
+            model::{IntegrationType, ServerStrategy},
+            service::IntegrationService,
+        },
+        teams::model::Integration,
+    };
+    let (db, key, team, server) = shared_tests::setup().await;
+    let teams = TeamService::with_key(db.clone(), key.clone());
+    teams
+        .mutate_as_admin(&team, |payload, _| {
+            payload.integrations.push(Integration {
+                id: "vps".into(),
+                provider: IntegrationType::Hetzner,
+                credentials: "{}".into(),
+                created_at: "2026-09-14T00:00:00Z".into(),
+                rotated_generation: 0,
+                rotation: None,
+            });
+            let mut created = payload.servers[0].clone();
+            created.id = uuid::Uuid::new_v4().to_string();
+            created.provider = Some(IntegrationType::Hetzner);
+            created.integration_id = Some("vps".into());
+            created.provisioning_integration_id = Some("vps".into());
+            payload.servers.push(created);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
+        .link(&team, &server, shared_tests::request(), "App".into())
+        .await
+        .unwrap();
+    // The administrator deletes the stolen integration with the servers it created before
+    // declaring the theft, so no server carries its provenance anymore...
+    IntegrationService::new(TeamService::with_key(db.clone(), key.clone()))
+        .delete_integration(&team, "vps", ServerStrategy::Delete)
+        .await
+        .unwrap();
+    let payload = teams.get_team_payload(&team).await.unwrap().payload;
+    assert!(
+        payload
+            .servers
+            .iter()
+            .all(|server| server.provisioning_integration_id.is_none())
+    );
+    // ...yet the credential may still control machines, so the theft can be declared and
+    // reaches the sites left on other servers.
+    let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
+    secrets
+        .declare_incident(
+            &team,
+            IncidentScope::Integration("vps".into()),
+            IncidentKind::ProviderCredential,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        secrets.get_status(&team, &server, &site.id).await.unwrap(),
+        SecretStatus::RecoveryRequired
+    );
+}
+
+#[tokio::test]
+async fn a_divergence_carries_the_integrations_a_branch_retired() {
+    use crate::domain::{integrations::model::IntegrationType, teams::model::RetiredIntegration};
+    let (db, key, team, _) = shared_tests::setup().await;
+    let payload = TeamService::with_key(db, key)
+        .get_team_payload(&team)
+        .await
+        .unwrap()
+        .payload;
+    let mut winner = payload.clone();
+    let mut loser = payload;
+    loser.retired_integrations.push(RetiredIntegration {
+        id: "vps".into(),
+        provider: IntegrationType::Hetzner,
+    });
+    // The branch losing the divergence retired an integration the winner never knew...
+    assert!(carry_immutable_records(&mut winner, &loser));
+    // ...and the winner keeps it, so the theft of its credential can still be declared.
+    assert_eq!(winner.retired_integrations, loser.retired_integrations);
+    assert!(!carry_immutable_records(&mut winner, &loser));
+}

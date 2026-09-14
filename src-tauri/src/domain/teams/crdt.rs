@@ -352,6 +352,13 @@ fn apply_payload(doc: &LoroDoc, target: &TeamPayload) -> Result<()> {
             to_json(incident)?,
         )?;
     }
+    for retired in &target.retired_integrations {
+        append_immutable(
+            &doc.get_map("retiredIntegrations"),
+            &retired.id,
+            to_json(retired)?,
+        )?;
+    }
     apply_records(&doc.get_map(SERVERS), &target.servers, |s| s.id.as_str())?;
     apply_records(&doc.get_map(INTEGRATIONS), &target.integrations, |i| {
         i.id.as_str()
@@ -538,9 +545,13 @@ fn payload_from_json(json: &JsonValue) -> Result<TeamPayload> {
         crate::domain::servers::deployment::secrets::SecretIncident,
     > = collect_records(json.get("siteSecretIncidents"))?;
     site_secret_incidents.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut retired_integrations: Vec<crate::domain::teams::model::RetiredIntegration> =
+        collect_records(json.get("retiredIntegrations"))?;
+    retired_integrations.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(TeamPayload {
         site_secret_emissions,
         site_secret_incidents,
+        retired_integrations,
         deployment_sites,
         name: meta_str(META_NAME).unwrap_or_default(),
         description: meta_str(META_DESCRIPTION),
@@ -631,6 +642,7 @@ mod tests {
             deployment_sites: vec![],
             site_secret_emissions: vec![],
             site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "Team".to_string(),
             description: Some("desc".to_string()),
             topic_id: Some("abcd".to_string()),

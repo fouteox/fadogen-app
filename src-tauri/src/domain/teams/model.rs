@@ -296,6 +296,17 @@ impl Integration {
     }
 }
 
+/// A VPS provider integration the team deleted, kept so that the theft of its credential
+/// can still be declared once no server carries its provenance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetiredIntegration {
+    /// The deleted integration's identifier.
+    pub id: String,
+    /// Its cloud provider.
+    pub provider: IntegrationType,
+}
+
 /// Status of a deployed server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
