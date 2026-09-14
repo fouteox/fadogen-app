@@ -99,6 +99,9 @@ struct ResponseBudget {
     started: Instant,
     spent: usize,
     spent_by_signer: HashMap<Signer, usize>,
+    /// Signers a persisted blob is being read for, so that a concurrent request of theirs
+    /// reads none.
+    reading: HashSet<Signer>,
 }
 
 impl ResponseBudget {
@@ -109,6 +112,7 @@ impl ResponseBudget {
             started: Instant::now(),
             spent: 0,
             spent_by_signer: HashMap::new(),
+            reading: HashSet::new(),
         }
     }
 
@@ -140,6 +144,41 @@ impl ResponseBudget {
                 .copied()
                 .unwrap_or_default()
                 < self.per_signer
+    }
+
+    /// Reserves the reading of a persisted blob for `signer`, when the window still answers
+    /// it and no other request of theirs is reading one.
+    fn reserve_read(&mut self, signer: &Signer) -> bool {
+        if !self.has_room(signer) || self.reading.contains(signer) {
+            return false;
+        }
+        self.reading.insert(*signer);
+        true
+    }
+}
+
+/// The reading of a persisted blob reserved for one signer, released when dropped. The
+/// request holds it until its response is charged, so that the concurrent requests of one
+/// signer read the database once.
+struct PersistedRead<'a> {
+    budget: &'a parking_lot::Mutex<ResponseBudget>,
+    signer: Signer,
+}
+
+impl<'a> PersistedRead<'a> {
+    /// Reserves the reading for `signer`, unless [`ResponseBudget::reserve_read`] refuses.
+    fn reserve(budget: &'a parking_lot::Mutex<ResponseBudget>, signer: Signer) -> Option<Self> {
+        if budget.lock().reserve_read(&signer) {
+            Some(Self { budget, signer })
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for PersistedRead<'_> {
+    fn drop(&mut self) {
+        self.budget.lock().reading.remove(&self.signer);
     }
 }
 
@@ -548,12 +587,19 @@ impl BlobServer {
     /// The blob `signer` may fetch for `digest` within its response budget. Membership and
     /// budget are checked before a persisted blob is read, so a refused request reads none.
     async fn grant(&self, digest: &Digest, signer: Signer) -> Result<Option<Arc<str>>> {
-        let blob = match self.published.find(digest) {
-            Some(Servable::Tombstone { recipient, blob }) => (recipient == signer).then_some(blob),
-            Some(Servable::Team { team_id, blob }) => {
-                self.is_member(&team_id, &signer).await?.then_some(blob)
+        // A persisted blob comes with its reserved reading, held until the response is charged.
+        let (blob, _read) = match self.published.find(digest) {
+            Some(Servable::Tombstone { recipient, blob }) => {
+                ((recipient == signer).then_some(blob), None)
             }
-            None => self.read_persisted(digest, &signer).await?,
+            Some(Servable::Team { team_id, blob }) => (
+                self.is_member(&team_id, &signer).await?.then_some(blob),
+                None,
+            ),
+            None => match self.read_persisted(digest, &signer).await? {
+                Some((blob, read)) => (Some(blob), Some(read)),
+                None => (None, None),
+            },
         };
         let Some(blob) = blob else {
             return Ok(None);
@@ -565,17 +611,25 @@ impl BlobServer {
         Ok(Some(blob))
     }
 
-    /// The persisted team blob whose digest is `digest`, read only once `signer` is known
-    /// to be a current member of its team with budget left in the window.
-    async fn read_persisted(&self, digest: &Digest, signer: &Signer) -> Result<Option<Arc<str>>> {
+    /// The persisted team blob whose digest is `digest`, with the reading reserved for
+    /// `signer`. It is read only once `signer` is known to be a current member of its team
+    /// with budget left in the window and no other request of theirs reading one.
+    async fn read_persisted(
+        &self,
+        digest: &Digest,
+        signer: &Signer,
+    ) -> Result<Option<(Arc<str>, PersistedRead<'_>)>> {
         let repo = TeamRepository::new(self.pool.clone());
         let blob_hash = hex::encode(digest);
         let Some(team_id) = repo.find_team_by_blob_hash(&blob_hash).await? else {
             return Ok(None);
         };
-        if !self.is_member(&team_id, signer).await? || !self.budget.lock().has_room(signer) {
+        if !self.is_member(&team_id, signer).await? {
             return Ok(None);
         }
+        let Some(read) = PersistedRead::reserve(&self.budget, *signer) else {
+            return Ok(None);
+        };
         #[cfg(test)]
         {
             self.blob_loads
@@ -586,7 +640,7 @@ impl BlobServer {
             .find_blob_by_hash(&blob_hash)
             .await?
             .filter(|(found, _)| *found == team_id)
-            .map(|(_, blob)| Arc::from(blob)))
+            .map(|(_, blob)| (Arc::from(blob), read)))
     }
 
     /// Whether `signer` is a current member of `team_id`, as this device's own copy of the
@@ -1307,6 +1361,34 @@ mod tests {
         .expect("the refusal needs no connection")
         .unwrap_err();
         assert!(error.to_string().contains("peers fetch"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn concurrent_requests_of_a_member_read_its_persisted_blob_once() {
+        let (db, secret, team, _) = shared_tests::setup().await;
+        let (blob, blob_hash) = stored_blob(&db, &team).await;
+        let digest: Digest = hex::decode(&blob_hash).unwrap().try_into().unwrap();
+        let server = BlobServer::new(PublishedBlobs::default(), db)
+            .with_secret_key(&secret)
+            .with_response_budget(64 * blob.len(), blob.len());
+        let member = signer_of(&secret).verifying_key().to_bytes();
+        // Requests of one member race for a blob this device no longer keeps in memory...
+        let granted = tokio::join!(
+            server.grant(&digest, member),
+            server.grant(&digest, member),
+            server.grant(&digest, member),
+            server.grant(&digest, member),
+        );
+        let answered = [granted.0, granted.1, granted.2, granted.3]
+            .into_iter()
+            .filter(|grant| matches!(grant, Ok(Some(_))))
+            .count();
+        assert_eq!(answered, 1);
+        // ...and only the one answered reads it from the database.
+        assert_eq!(
+            server.blob_loads.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
     }
 
     #[tokio::test]
