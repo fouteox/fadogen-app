@@ -55,11 +55,12 @@ earlier ones, the most ancestors the publisher accepts in one request, rather
 than persisting a value that could never be published.
 
 Emissions accumulate in the team blob. Since ADR 0024, peers fetch that blob
-point to point after a gossip announcement and refuse it beyond 16 MiB. Issuance
-therefore refuses an emission once the blob would pass the 8 MiB growth budget,
-like every write that adds records, leaving the other half to incident
-declarations and member removals, which are never refused. An emission adds
-about 650 bytes with direct parents, so a site reaches its ancestry limit first.
+point to point after a gossip announcement and refuse it beyond 256 MiB, 32 times
+the 8 MiB growth budget. Issuance refuses an emission once the blob would pass
+that budget, like every write that adds records, and leaves the rest of the cap to
+incident declarations, member removals and the union of branches kept offline,
+which are never refused. An emission adds about 650 bytes with direct parents, so
+a site reaches its ancestry limit first.
 
 Compaction can leave two devices with histories that no longer merge. The sync
 listener then keeps one side's bytes, yet neither side loses emissions or
@@ -287,14 +288,13 @@ showed that an announcement understating a genuine blob's size made its holder
 stream the blob at every retry, so a request now names the size and a holder answers
 only when its blob has exactly that length.
 
-The disposable VM controller passed on commit `d03f076`. The SSH/HTTPS deployment
-scenario served **13,158 HTTPS requests with zero failures** in 482.04 seconds,
-the secret scenario passed in 24.18 seconds, and after a VM reboot with the ACME
-and DNS fixtures stopped, HTTPS and both proxy Units recovered. The controller
-deleted its VM. An earlier run on `7d8b412` had also passed with 13,474 requests.
-A later commit changed the SSH runner: one deadline bounds the whole publication,
-connection and cleanup included, and the cleanup has its own ten-second bound. The
-remote publisher is unchanged, and the controller has not run since `d03f076`.
+The disposable VM controller passed again on commit `744801b`, which includes the
+single deadline of the SSH runner and the team transport of ADR 0024. The SSH/HTTPS
+deployment scenario served **21,424 HTTPS requests with zero failures** in 510.56
+seconds, the secret scenario passed in 24.69 seconds, the real QUIC gossip
+convergence passed, and after a VM reboot with the ACME and DNS fixtures stopped,
+HTTPS and both proxy Units recovered. The controller deleted its VM. Earlier runs
+on `d03f076` and `7d8b412` had passed with 13,158 and 13,474 requests.
 
 The local checks ran on macOS arm64 with every fix:
 
