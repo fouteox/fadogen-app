@@ -256,6 +256,18 @@ larger than a share of the budget is still served once per window, a slow transf
 the time its size needs while a silent provider is dropped after 30 seconds, and a
 device reads a persisted blob only for a current member with budget left.
 
+A twelfth pass found that a device's blob version can go back. A device that lost a
+fork adopts the survivors' branch verbatim, and peers that had fetched its higher
+version then ignored its later announcements, removals and incidents included. Each
+announcement now carries a signed sequence that only grows for its device, across
+restarts, and floors and replacements compare that sequence instead of the blob
+version. A device draws that sequence only for the team blob it still stores, so an
+older blob never takes a later sequence than the blob that replaced it. Reviewing the
+fix also showed that when two branches could not merge, a removal or a role change
+held by only one of them could be lost: the device on either side now re-signs every
+member change the combined control log decides, and keeps the higher rotation
+generation.
+
 The disposable VM controller passed on commit `d03f076`. The SSH/HTTPS deployment
 scenario served **13,158 HTTPS requests with zero failures** in 482.04 seconds,
 the secret scenario passed in 24.18 seconds, and after a VM reboot with the ACME
@@ -269,7 +281,7 @@ The local checks ran on macOS arm64 with every fix:
 
 | Local check                         | Result                       |
 | ----------------------------------- | ---------------------------- |
-| Rust workspace tests                | 920 passed; 6 ignored        |
+| Rust workspace tests                | 939 passed; 6 ignored        |
 | Strict workspace/all-targets Clippy | Passed with `-D warnings`    |
 | Rust formatting                     | Passed                       |
 | Python deployment/secret tests      | 59 passed; 1 skipped         |
