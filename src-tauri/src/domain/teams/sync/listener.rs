@@ -12,9 +12,10 @@ use tokio::sync::RwLock;
 use tokio::task::{AbortHandle, JoinError, JoinSet};
 use tokio_util::sync::CancellationToken;
 
+use super::announcement_sequence::AnnouncementSequence;
 use super::blob_transfer::{self, Announcer, PublishedBlobs};
 use super::fetch_gate::FetchGate;
-use super::fetch_queue::{Fetch, FetchQueue, Identity, Kind, Offer, Origin, Outcome, Ticket};
+use super::fetch_queue::{Fetch, FetchQueue, Identity, Kind, Offer, Origin, Outcome, Seen, Ticket};
 use super::peers::PeerRepository;
 use super::protocol::SyncMessage;
 use super::state::TeamTopicHandle;
@@ -40,6 +41,8 @@ pub struct ListenerContext {
     pub published: PublishedBlobs,
     /// Bounds the blob fetches this device runs at once, across its teams.
     pub fetch_gate: Arc<FetchGate>,
+    /// Orders the announcements of this device.
+    pub announcement_sequence: Arc<AnnouncementSequence>,
     pub team_repo: TeamRepository,
     pub peer_repo: PeerRepository,
     pub team_id: String,
@@ -58,6 +61,8 @@ struct HandlerCtx<'a> {
     endpoint: &'a Endpoint,
     published: &'a PublishedBlobs,
     fetch_gate: &'a Arc<FetchGate>,
+    /// Orders the announcements of this device.
+    sequence: &'a AnnouncementSequence,
     team_repo: &'a TeamRepository,
     peer_repo: &'a PeerRepository,
     team_id: &'a str,
@@ -80,6 +85,7 @@ impl HandlerCtx<'_> {
             published: self.published,
             provider: self.endpoint.id(),
             signer: self.signer,
+            sequence: self.sequence,
         }
     }
 }
@@ -91,6 +97,7 @@ pub fn spawn_team_listener(ctx: ListenerContext) {
         endpoint,
         published,
         fetch_gate,
+        announcement_sequence,
         team_repo,
         peer_repo,
         team_id,
@@ -116,6 +123,7 @@ pub fn spawn_team_listener(ctx: ListenerContext) {
             endpoint: &endpoint,
             published: &published,
             fetch_gate: &fetch_gate,
+            sequence: &announcement_sequence,
             team_repo: &team_repo,
             peer_repo: &peer_repo,
             team_id: &team_id,
@@ -320,21 +328,21 @@ impl Fetcher {
         self.refresh_members(ctx, stored_hash.clone()).await?;
         let member = is_member(ctx, &self.members, &origin.identity);
 
-        // 5. A blob already stored needs no fetch. When the announcement agrees with the
-        //    version of the stored copy, it settles what its provider announced before.
+        // 5. A blob already stored needs no fetch, and settles what its provider announced
+        //    before it.
         if stored_hash.as_deref() == Some(announcement.blob_hash.as_str()) {
-            let stored_version = ctx.blob_versions.read().await.get(ctx.team_id).copied();
-            if stored_version == Some(announcement.version) {
-                let left = self
-                    .queue
-                    .settle_stored(origin, announcement.version, Instant::now());
-                self.abort(left);
-            }
+            let seen = Seen {
+                sequence: announcement.sequence,
+                blob_hash: announcement.blob_hash,
+            };
+            let left = self.queue.settle_stored(origin, seen, Instant::now());
+            self.abort(left);
             return Ok(());
         }
 
         // 6. Its lane depends on whether the stored copy lists the announcer.
         let offer = Offer {
+            sequence: announcement.sequence,
             version: announcement.version,
             sources: sources(ctx, provider, delivered_from),
             blob_hash: announcement.blob_hash,
@@ -422,7 +430,7 @@ impl Fetcher {
         for fetch in due {
             if stored_hash.as_deref() == Some(fetch.offer.blob_hash.as_str()) {
                 self.queue
-                    .finish(fetch.ticket, Outcome::Fetched { version: None }, now);
+                    .finish(fetch.ticket, Outcome::Fetched { floor: None }, now);
                 continue;
             }
             let ticket = fetch.ticket;
@@ -482,7 +490,7 @@ impl Fetcher {
         let received = ReceivedBlob {
             blob,
             version: fetch.offer.version,
-            blob_hash: fetch.offer.blob_hash,
+            blob_hash: fetch.offer.blob_hash.clone(),
             announcer,
         };
 
@@ -515,14 +523,17 @@ impl Fetcher {
                 authenticated,
                 vouched,
             }) => {
-                // The envelope authenticates the blob, not its announcer: the version becomes
-                // a floor only for an announcer that the stored copy or the blob itself lists
-                // as a member.
+                // The envelope authenticates the blob, not its announcer: the announcement
+                // becomes a floor only for an announcer that the stored copy or the blob
+                // itself lists as a member.
                 let listed = vouched
                     || is_member(ctx, members.as_ref().unwrap_or(&self.members), &announcer);
-                let version = authenticated.filter(|_| listed);
+                let floor = (authenticated && listed).then_some(Seen {
+                    sequence: fetch.offer.sequence,
+                    blob_hash: fetch.offer.blob_hash,
+                });
                 self.queue
-                    .finish(fetch.ticket, Outcome::Fetched { version }, now);
+                    .finish(fetch.ticket, Outcome::Fetched { floor }, now);
                 if repush {
                     push_current_blob(ctx).await;
                 }
@@ -545,7 +556,7 @@ impl Fetcher {
             Err(e) => {
                 log::warn!("[Sync] Cannot process blob for team {}: {}", ctx.team_id, e);
                 self.queue
-                    .finish(fetch.ticket, Outcome::Fetched { version: None }, now);
+                    .finish(fetch.ticket, Outcome::Fetched { floor: None }, now);
             }
         }
         if let Some(members) = members {
@@ -631,8 +642,8 @@ fn sleep_until(due: Option<Instant>) -> tokio::time::Sleep {
 struct Reconciled {
     /// Whether to announce our current blob again, once the lock is released.
     repush: bool,
-    /// The version the fetched blob authenticated as, if it did.
-    authenticated: Option<u64>,
+    /// Whether the fetched blob authenticated.
+    authenticated: bool,
     /// Whether the fetched blob, once authenticated, lists its announcer as a member.
     vouched: bool,
 }
@@ -650,8 +661,8 @@ fn vouches_for(team: &envelope::DecryptedTeam, identity: &Identity) -> bool {
 
 /// Reconciles a received frame against the **persisted** local blob while holding
 /// the team blob lock. Returns whether the caller should re-broadcast our current
-/// blob, outside the lock so as not to sleep under it, the version the frame
-/// authenticated as, and whether it lists its announcer.
+/// blob, outside the lock so as not to sleep under it, whether the frame
+/// authenticated, and whether it lists its announcer.
 ///
 /// Conflict resolution is delegated to the CRDT: the decision comes from the two
 /// Loro version vectors ([`crdt::compare`]), not the `u64` version — which is now
@@ -670,7 +681,7 @@ async fn reconcile_locked(
         );
         return Ok(Reconciled {
             repush: false,
-            authenticated: None,
+            authenticated: false,
             vouched: false,
         });
     };
@@ -687,7 +698,7 @@ async fn reconcile_locked(
         );
         return Ok(Reconciled {
             repush: false,
-            authenticated: None,
+            authenticated: false,
             vouched: false,
         });
     }
@@ -710,7 +721,7 @@ async fn reconcile_locked(
             );
             return Ok(Reconciled {
                 repush: false,
-                authenticated: None,
+                authenticated: false,
                 vouched: false,
             });
         }
@@ -739,13 +750,13 @@ async fn reconcile_locked(
             }
             return Ok(Reconciled {
                 repush: false,
-                authenticated: Some(remote.version),
+                authenticated: true,
                 vouched: vouches_for(&remote, &msg.announcer),
             });
         }
         RemoteFrame::Accept(decrypted) => *decrypted,
     };
-    let authenticated = Some(decrypted_remote.version);
+    let authenticated = true;
     let vouched = vouches_for(&decrypted_remote, &msg.announcer);
 
     // No local blob yet → adopt the authenticated remote as our baseline.

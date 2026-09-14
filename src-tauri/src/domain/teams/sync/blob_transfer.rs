@@ -26,9 +26,10 @@ use iroh::{Endpoint, EndpointId};
 use iroh_gossip::api::GossipSender;
 use sqlx::SqlitePool;
 
+use super::announcement_sequence::AnnouncementSequence;
 use super::protocol::{
-    MAX_TEAM_BLOB_BYTES, SyncMessage, TEAM_BLOB_GROWTH_BUDGET_BYTES, ensure_fits_one_frame,
-    peers_fetch,
+    AnnouncedBlob, MAX_TEAM_BLOB_BYTES, SyncMessage, TEAM_BLOB_GROWTH_BUDGET_BYTES,
+    ensure_fits_one_frame, peers_fetch,
 };
 use crate::domain::teams::error::{Result, TeamError};
 use crate::domain::teams::repository::TeamRepository;
@@ -304,6 +305,8 @@ pub struct Announcer<'a> {
     pub published: &'a PublishedBlobs,
     pub provider: EndpointId,
     pub signer: &'a SigningKey,
+    /// Orders the announcements of this device.
+    pub sequence: &'a AnnouncementSequence,
 }
 
 impl Announcer<'_> {
@@ -367,11 +370,18 @@ impl Announcer<'_> {
         size: usize,
         recipient: Option<String>,
     ) -> Result<()> {
-        let announcement = SyncMessage::announce(
-            self.team_id,
+        // A sequence is recorded before it is signed: when it cannot be, the announcement
+        // fails, and the blob stays persisted for the next one.
+        let sequence = self.sequence.next().await?;
+        let blob = AnnouncedBlob {
             version,
             blob_hash,
             size,
+        };
+        let announcement = SyncMessage::announce(
+            self.team_id,
+            sequence,
+            blob,
             self.provider,
             recipient,
             self.signer,

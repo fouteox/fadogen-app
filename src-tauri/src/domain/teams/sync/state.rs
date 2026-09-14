@@ -22,6 +22,8 @@ pub struct SyncState {
     pub(super) published: PublishedBlobs,
     /// Bounds the blob fetches this device runs at once, across its teams.
     pub(super) fetch_gate: Arc<super::fetch_gate::FetchGate>,
+    /// Orders the team blob announcements of this device.
+    pub(super) announcement_sequence: Arc<super::announcement_sequence::AnnouncementSequence>,
     pub(super) topics: Arc<RwLock<HashMap<String, TeamTopicHandle>>>,
     /// In-memory blob version counter per team (anti-replay without DB).
     pub(super) blob_versions: Arc<RwLock<HashMap<String, u64>>>,

@@ -54,6 +54,9 @@ const ANNOUNCEMENT_TAG: &[u8] = b"fadogen/team-announcement/1";
 pub struct SyncMessage {
     /// Team the announcement is for, so that it means nothing on another team's topic.
     pub team_id: String,
+    /// Orders this announcement among those of its provider: the announcing device signs a
+    /// strictly growing sequence, whereas the version of a blob may go back.
+    pub sequence: u64,
     /// Monotonic version for fast anti-replay (before decryption).
     pub version: u64,
     /// SHA-256 hex digest of the complete TeamBlobFile JSON, which the receiver fetches
@@ -78,24 +81,32 @@ pub struct SyncMessage {
     pub signature: String,
 }
 
+/// The blob an announcement names: its version, its SHA-256 hex digest and its size.
+#[derive(Debug, Clone)]
+pub struct AnnouncedBlob {
+    pub version: u64,
+    pub blob_hash: String,
+    pub size: usize,
+}
+
 impl SyncMessage {
-    /// Announces, as the member signing with `signer`, the blob of `team_id` whose SHA-256
-    /// hex digest is `blob_hash` and length `size`, served by `provider` to every member,
-    /// or to `recipient` alone for a removal tombstone.
+    /// Announces, as the member signing with `signer`, the `blob` of `team_id` under the
+    /// `sequence` of this device, served by `provider` to every member, or to `recipient`
+    /// alone for a removal tombstone.
     pub fn announce(
         team_id: &str,
-        version: u64,
-        blob_hash: String,
-        size: usize,
+        sequence: u64,
+        blob: AnnouncedBlob,
         provider: iroh::EndpointId,
         recipient: Option<String>,
         signer: &SigningKey,
     ) -> Self {
         let mut announcement = Self {
             team_id: team_id.to_string(),
-            version,
-            blob_hash,
-            size: size as u64,
+            sequence,
+            version: blob.version,
+            blob_hash: blob.blob_hash,
+            size: blob.size as u64,
             provider: provider.to_string(),
             nonce: fastrand::u64(..),
             recipient,
@@ -149,6 +160,7 @@ impl SyncMessage {
         let mut message = ANNOUNCEMENT_TAG.to_vec();
         for field in [
             self.team_id.as_bytes(),
+            &self.sequence.to_be_bytes(),
             &self.version.to_be_bytes(),
             self.blob_hash.as_bytes(),
             &self.size.to_be_bytes(),
@@ -173,6 +185,18 @@ mod tests {
         iroh::SecretKey::from_bytes(&[seed; 32]).public()
     }
 
+    /// An announcement under sequence 7 of a 5-byte blob at version 2, whose SHA-256 hex
+    /// digest is `blob_hash`.
+    fn announcement(blob_hash: &str, recipient: Option<String>) -> SyncMessage {
+        let blob = AnnouncedBlob {
+            version: 2,
+            blob_hash: blob_hash.to_string(),
+            size: 5,
+        };
+        let signer = SigningKey::from_bytes(&[3; 32]);
+        SyncMessage::announce("team", 7, blob, provider(1), recipient, &signer)
+    }
+
     #[test]
     fn a_message_beyond_one_frame_is_refused_before_it_is_queued() {
         let wire = vec![0u8; MAX_SYNC_PAYLOAD_BYTES + 1];
@@ -183,8 +207,7 @@ mod tests {
     #[test]
     fn a_signed_announcement_verifies_only_unaltered_and_for_its_team() {
         let signer = SigningKey::from_bytes(&[3; 32]);
-        let announcement =
-            SyncMessage::announce("team", 2, "digest".into(), 5, provider(1), None, &signer);
+        let announcement = announcement("digest", None);
         assert_eq!(
             announcement.verified_signer("team"),
             Some(signer.verifying_key())
@@ -193,6 +216,10 @@ mod tests {
         let another_identity =
             crypto::verifying_key_to_base64(&SigningKey::from_bytes(&[4; 32]).verifying_key());
         for altered in [
+            SyncMessage {
+                sequence: 8,
+                ..announcement.clone()
+            },
             SyncMessage {
                 version: 3,
                 ..announcement.clone()
@@ -228,11 +255,8 @@ mod tests {
 
     #[test]
     fn an_announcement_names_a_digest_of_64_lowercase_hexadecimal_digits() {
-        let signer = SigningKey::from_bytes(&[3; 32]);
-        let named = |blob_hash: String| {
-            SyncMessage::announce("team", 2, blob_hash, 5, provider(1), None, &signer).digest()
-        };
         let digest = crypto::sha256(b"blob");
+        let named = |blob_hash: String| announcement(&blob_hash, None).digest();
         assert_eq!(named(hex::encode(digest)), Some(digest));
         assert_eq!(named(hex::encode(digest).to_uppercase()), None);
         assert_eq!(named(hex::encode(&digest[..31])), None);
@@ -241,19 +265,9 @@ mod tests {
 
     #[test]
     fn a_tombstone_announcement_is_only_for_its_recipient() {
-        let signer = SigningKey::from_bytes(&[3; 32]);
-        let team_blob =
-            SyncMessage::announce("team", 2, "digest".into(), 5, provider(1), None, &signer);
+        let team_blob = announcement("digest", None);
         assert!(team_blob.is_for("member"));
-        let tombstone = SyncMessage::announce(
-            "team",
-            2,
-            "digest".into(),
-            5,
-            provider(1),
-            Some("removed".into()),
-            &signer,
-        );
+        let tombstone = announcement("digest", Some("removed".into()));
         assert!(tombstone.is_for("removed"));
         assert!(!tombstone.is_for("member"));
         // An announcement for every member carries no recipient on the wire.

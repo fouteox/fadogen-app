@@ -17,7 +17,7 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler, Router},
 };
 use iroh_gossip::{ALPN, api::GossipSender, net::Gossip};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// A device serving the team blobs of `db`, decrypted with `secret`, wired like
@@ -59,6 +59,11 @@ async fn replica_serving<H: ProtocolHandler>(
             router,
             published,
             fetch_gate: Arc::default(),
+            announcement_sequence: Arc::new(
+                super::announcement_sequence::AnnouncementSequence::load(db.clone())
+                    .await
+                    .unwrap(),
+            ),
             topics: Arc::new(RwLock::new(HashMap::new())),
             blob_versions: Arc::new(RwLock::new(HashMap::new())),
             invite: crate::domain::teams::invite::InviteHandler::new(emitter),
@@ -819,15 +824,13 @@ fn announcement_of_size(
     size: usize,
     provider: iroh::EndpointId,
 ) -> bytes::Bytes {
-    let announcement = super::protocol::SyncMessage::announce(
-        team,
+    let blob = super::protocol::AnnouncedBlob {
         version,
-        blob_hash.to_string(),
+        blob_hash: blob_hash.to_string(),
         size,
-        provider,
-        None,
-        signer,
-    );
+    };
+    let announcement =
+        super::protocol::SyncMessage::announce(team, next_sequence(), blob, provider, None, signer);
     serde_json::to_vec(&announcement).unwrap().into()
 }
 
@@ -838,17 +841,28 @@ fn forged_announcement(
     blob_hash: &str,
     provider: iroh::EndpointId,
 ) -> bytes::Bytes {
+    let blob = super::protocol::AnnouncedBlob {
+        version: 1_000,
+        blob_hash: blob_hash.to_string(),
+        size: 1_024,
+    };
     let mut forged = super::protocol::SyncMessage::announce(
         team,
-        1_000,
-        blob_hash.to_string(),
-        1_024,
+        next_sequence(),
+        blob,
         provider,
         None,
         &SigningKey::from_bytes(&[0xee; 32]),
     );
     forged.signer = crypto::verifying_key_to_base64(&claimed.verifying_key());
     serde_json::to_vec(&forged).unwrap().into()
+}
+
+/// A sequence above every one handed out before in this test process, as the next
+/// announcement of a provider carries.
+fn next_sequence() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 /// Two devices of one admin subscribed to their team's topic, and a peer of that topic
@@ -1209,11 +1223,15 @@ fn tombstone_announcement(
     blob_hash: &str,
     provider: iroh::EndpointId,
 ) -> bytes::Bytes {
+    let blob = super::protocol::AnnouncedBlob {
+        version: 1_000,
+        blob_hash: blob_hash.to_string(),
+        size: 1_024,
+    };
     let announcement = super::protocol::SyncMessage::announce(
         team,
-        1_000,
-        blob_hash.to_string(),
-        1_024,
+        next_sequence(),
+        blob,
         provider,
         Some(recipient.to_string()),
         signer,
@@ -1451,4 +1469,101 @@ async fn a_tombstone_whose_reconciliation_fails_is_fetched_again() {
     .await;
     a.stop().await.unwrap();
     b.stop().await.unwrap();
+}
+
+/// A provider whose blob went back to a lower version, as when a device adopts the branch
+/// of the survivors, still has its next announcement fetched by a device that fetched its
+/// higher version.
+#[tokio::test]
+async fn a_provider_whose_version_went_back_is_fetched_again() {
+    let (a_db, secret, team, _) = shared_tests::setup().await;
+    // One branch runs six versions ahead of the common base...
+    let ahead_db = second_device(&a_db, &team).await;
+    let mut ahead = (String::new(), 0);
+    for change in 0..6 {
+        let ((), sealed) = TeamService::with_key(ahead_db.clone(), secret.clone())
+            .mutate_as_admin(&team, move |payload, _| {
+                payload.description = Some(format!("Ahead {change}"));
+                Ok(())
+            })
+            .await
+            .unwrap();
+        ahead = sealed;
+    }
+    // ...and the branch the provider adopts next runs one version ahead of it.
+    let behind_db = second_device(&a_db, &team).await;
+    let ((), behind) = TeamService::with_key(behind_db, secret.clone())
+        .mutate_as_admin(&team, |payload, _| {
+            payload.name = "Renamed on the adopted branch".into();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(behind.1 < ahead.1);
+
+    let (device, lookup) = replica(quiet(), &a_db, &secret).await;
+    let published = blob_transfer::PublishedBlobs::default();
+    published.insert(&team, &ahead.0);
+    published.insert(&team, &behind.0);
+    let server = blob_transfer::BlobServer::new(published, second_device(&a_db, &team).await)
+        .with_secret_key(&secret);
+    let provider = blob_provider(server, &[&lookup]).await;
+    let topic = TeamService::with_key(a_db.clone(), secret.clone())
+        .get_team(&team)
+        .await
+        .unwrap()
+        .topic_id
+        .unwrap();
+    device
+        .subscribe_team(&quiet(), &a_db, &team, &topic, &secret)
+        .await
+        .unwrap();
+    let (peer, sender, _drain) = injector(&topic, &[&device], &[&lookup]).await;
+    let admin = TeamService::signing_keypair_from_secret(&secret).unwrap();
+
+    sender
+        .broadcast(announcement_of_size(
+            &team,
+            &admin,
+            ahead.1,
+            &crypto::sha256_hex(ahead.0.as_bytes()),
+            ahead.0.len(),
+            provider.endpoint().id(),
+        ))
+        .await
+        .unwrap();
+    eventually(
+        Duration::from_secs(10),
+        "the device must apply the blob ahead",
+        async || stored(&a_db, &team).await.as_deref() == Some(ahead.0.as_str()),
+    )
+    .await;
+    sender
+        .broadcast(announcement_of_size(
+            &team,
+            &admin,
+            behind.1,
+            &crypto::sha256_hex(behind.0.as_bytes()),
+            behind.0.len(),
+            provider.endpoint().id(),
+        ))
+        .await
+        .unwrap();
+    eventually(
+        Duration::from_secs(15),
+        "the provider's announcement below the version fetched from it must be fetched",
+        async || {
+            TeamService::with_key(a_db.clone(), secret.clone())
+                .get_team(&team)
+                .await
+                .unwrap()
+                .name
+                == "Renamed on the adopted branch"
+        },
+    )
+    .await;
+    for router in [provider, peer] {
+        router.shutdown().await.unwrap();
+    }
+    device.stop().await.unwrap();
 }
