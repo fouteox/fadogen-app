@@ -56,6 +56,21 @@ struct SigningMaterial {
     verifying_key: ed25519_dalek::VerifyingKey,
 }
 
+/// The RFC 3339 instant `instant` rounded up to the minute, for a message that tells when
+/// to try again, or `instant` itself when it does not parse.
+fn minute_after(instant: &str) -> String {
+    use chrono::Timelike;
+    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(instant) else {
+        return instant.to_string();
+    };
+    let rounded = if parsed.second() == 0 && parsed.nanosecond() == 0 {
+        parsed
+    } else {
+        parsed + chrono::Duration::seconds(60 - i64::from(parsed.second()))
+    };
+    rounded.format("%Y-%m-%d %H:%M UTC").to_string()
+}
+
 impl TeamService {
     /// Creates a team inside an existing transaction (shared logic for standalone and blob bootstrap).
     /// Returns the topic_id so the caller can subscribe to gossip after commit.
@@ -299,23 +314,32 @@ impl TeamService {
         Ok((team, Some(update)))
     }
 
-    /// Refuses to delete a team while this device still owes a removed member of it the
-    /// tombstone that authenticates its eviction: deleting the team would drop the tombstone
-    /// and leave the topic that announces it, so the deletion waits for its retention to end.
-    pub async fn ensure_deletable(&self, id: &str) -> Result<()> {
-        let now = chrono::Utc::now().to_rfc3339();
-        match self.repo.tombstones_pending_until(id, &now).await? {
-            Some(until) => Err(TeamError::InvalidInput(format!(
-                "This device still delivers the removal of a member of this team until {until}, so the team cannot be deleted before then"
-            ))),
-            None => Ok(()),
-        }
-    }
-
-    /// Deletes a team from this device, once [`Self::ensure_deletable`] allows it.
+    /// Deletes a team from this device, unless this device still owes a removed member of it
+    /// the tombstone that authenticates its eviction, which deleting the team would drop: the
+    /// deletion then waits for the retention of that tombstone to end. It checks and deletes
+    /// in one statement, under the lease and the blob lock a removal takes, so that no
+    /// removal lands between the two.
     pub async fn delete_team(&self, id: &str) -> Result<()> {
-        self.ensure_deletable(id).await?;
-        self.repo.delete(id).await
+        let _publications = crate::domain::servers::deployment::secrets::lease::exclusive(id).await;
+        let _guard = crate::domain::teams::blob_lock::lock(id).await;
+        loop {
+            let now = chrono::Utc::now().to_rfc3339();
+            if self.repo.delete_unless_tombstones_pending(id, &now).await? {
+                return Ok(());
+            }
+            match self.repo.tombstones_pending_until(id, &now).await? {
+                Some(until) => {
+                    return Err(TeamError::InvalidInput(format!(
+                        "This device still delivers the removal of a member of this team until {}, so the team cannot be deleted before then",
+                        minute_after(&until)
+                    )));
+                }
+                None if !self.repo.exists(id).await? => return Ok(()),
+                // The last tombstone expired between the two statements, which a removal on
+                // another team may have forgotten meanwhile: try the deletion again.
+                None => {}
+            }
+        }
     }
 
     /// Saves a team received via an invitation (invitee side). `genesis_hash` pins the

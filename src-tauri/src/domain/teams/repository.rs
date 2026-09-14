@@ -204,6 +204,21 @@ impl TeamRepository {
         Ok(tombstones)
     }
 
+    /// Deletes the team `id` unless one of its removal tombstones runs past `now`, an RFC 3339
+    /// instant, in one statement, and returns whether it was deleted.
+    pub async fn delete_unless_tombstones_pending(&self, id: &str, now: &str) -> Result<bool> {
+        let deleted = sqlx::query(
+            "DELETE FROM teams WHERE id = ? AND NOT EXISTS (SELECT 1 FROM team_tombstones WHERE team_id = ? AND expires_at > ?)",
+        )
+        .bind(id)
+        .bind(id)
+        .bind(now)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(deleted > 0)
+    }
+
     /// The end of the latest retention among the removal tombstones of `team_id` that run
     /// past `now`, an RFC 3339 instant, or `None` when this device owes none.
     pub async fn tombstones_pending_until(
