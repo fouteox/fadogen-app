@@ -111,16 +111,14 @@ pub async fn select_team(id: String, state: State<'_, AppState>) -> Result<()> {
 #[specta::specta]
 pub async fn delete_team(id: String, state: State<'_, AppState>) -> Result<()> {
     let secret_key = crate::domain::identity::service::require_private_key()?;
-    let service = TeamService::new(state.db.clone());
-    // Checked before leaving the topic, which still announces the tombstones this device owes.
-    service.ensure_deletable(&id).await?;
+    // The team leaves its topic only once deleted, since the topic announces the tombstones
+    // this device owes until then.
+    TeamService::new(state.db.clone()).delete_team(&id).await?;
     if let Some(sync) = state.sync.read().await.as_ref()
         && let Err(e) = sync.on_team_left(&state.db, &id, &secret_key).await
     {
         log::warn!("[Sync] Failed to sync team removal {}: {}", id, e);
     }
-
-    service.delete_team(&id).await?;
 
     Ok(())
 }
