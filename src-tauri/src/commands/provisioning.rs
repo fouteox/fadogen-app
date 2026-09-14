@@ -395,52 +395,86 @@ fn spawn_rotation(app: &AppHandle, team_id: String, secret_key: String, server_i
 /// Rotates one server's SSH keypairs in the background, then rotates it again when a
 /// member removal advanced the team generation past the one the run targeted, so the
 /// just-removed member's freshly deployed key is revoked too. The generation is read
-/// only after [`rotate_server_inner`] returns and its run guard is dropped: a removal
-/// persisted up to that read is caught here, including one whose own trigger found
-/// the slot still held, and a later one finds the slot free.
+/// before the run takes its slot, so that retrying that read never holds the slot, and
+/// again only after [`rotate_server_inner`] returns and its run guard is dropped: a
+/// removal persisted up to that read is caught here, including one whose own trigger
+/// found the slot still held, and a later one finds the slot free. Both reads retry until
+/// they succeed, so that a transient failure never drops the second run.
 async fn rotate_server(app: AppHandle, team_id: String, secret_key: String, server_id: String) {
     let Some(target_generation) =
-        rotate_server_inner(&app, &team_id, &secret_key, &server_id).await
+        read_until_found(|| read_generation(&app, &team_id, &secret_key)).await
     else {
         return;
     };
-    if team_generation_advanced(&app, &team_id, &secret_key, target_generation).await {
+    if rotate_server_inner(&app, &team_id, &secret_key, &server_id, target_generation)
+        .await
+        .is_none()
+    {
+        return;
+    }
+    let generation = read_until_found(|| read_generation(&app, &team_id, &secret_key)).await;
+    if generation.is_some_and(|generation| generation > target_generation) {
         log::info!("[Rotation] Server {server_id} was exposed again by a removal; rotating again");
         spawn_rotation(&app, team_id, secret_key, server_id);
     }
 }
 
-/// Whether a member removal advanced the team generation past `target_generation`, as
-/// [`rotates_again`] decides from the generation read now.
-async fn team_generation_advanced(
-    app: &AppHandle,
-    team_id: &str,
-    secret_key: &str,
-    target_generation: u64,
-) -> bool {
+/// What a read that decides whether a rotation runs found.
+enum Read<T> {
+    Found(T),
+    /// The team is gone, so that no rotation is owed any more.
+    Gone,
+    Failed,
+}
+
+/// How long [`read_until_found`] retries a failing read. A restart resumes the pending
+/// rotations past it.
+const READ_RETRY_HORIZON: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Runs `read` until it finds a value or the team is gone, waiting after each failure from
+/// one second, doubling up to five minutes, and gives up after [`READ_RETRY_HORIZON`]. A
+/// read that decides whether a rotation runs retries a transient failure, since the member
+/// removal it would show has no other trigger.
+async fn read_until_found<T, F, Fut>(mut read: F) -> Option<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Read<T>>,
+{
+    let started = tokio::time::Instant::now();
+    let mut delay = std::time::Duration::from_secs(1);
+    loop {
+        match read().await {
+            Read::Found(value) => return Some(value),
+            Read::Gone => return None,
+            Read::Failed if started.elapsed() >= READ_RETRY_HORIZON => {
+                log::error!(
+                    "[Rotation] A read failed for a day; the next restart resumes the pending rotations"
+                );
+                return None;
+            }
+            Read::Failed => {
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(std::time::Duration::from_secs(5 * 60));
+            }
+        }
+    }
+}
+
+/// Reads the rotation generation of `team_id`, telling a team that is gone from a failure.
+async fn read_generation(app: &AppHandle, team_id: &str, secret_key: &str) -> Read<u64> {
     let state = app.state::<AppState>();
     let service = ServerService::new(TeamService::with_key(
         state.db.clone(),
         secret_key.to_string(),
     ));
-    let generation = match service.rotation_generation(team_id).await {
-        Ok(generation) => Some(generation),
+    match service.rotation_generation(team_id).await {
+        Ok(generation) => Read::Found(generation),
+        Err(ServerError::Team(crate::domain::teams::error::TeamError::NotFound(_))) => Read::Gone,
         Err(e) => {
-            log::warn!(
-                "[Rotation] Team {team_id} generation read failed after a rotation, rotating again: {e}"
-            );
-            None
+            log::warn!("[Rotation] Team {team_id} generation read failed, retrying: {e}");
+            Read::Failed
         }
-    };
-    rotates_again(generation, target_generation)
-}
-
-/// Whether a rotation that targeted `target_generation` runs again, given the team
-/// generation read once its run guard was released, or `None` when that read failed. An
-/// unread generation counts as advanced: a removal that landed meanwhile has no other
-/// trigger, and running once more only costs one rotation.
-fn rotates_again(generation: Option<u64>, target_generation: u64) -> bool {
-    generation.is_none_or(|generation| generation > target_generation)
+    }
 }
 
 /// Runs one full rotation of a server's SSH keypairs, recording the lifecycle in
@@ -454,13 +488,15 @@ fn rotates_again(generation: Option<u64>, target_generation: u64) -> bool {
 /// that rotation covers the server. Cancellable via [`cancel_provisioning`] (shared
 /// token map).
 ///
-/// Returns the generation the run targeted once it held the slot, so that the caller
-/// can check, after the slot is released, whether a removal advanced the team past it.
+/// Returns `target_generation`, which the caller read before the run, once the run held
+/// the slot, so that the caller can check, after the slot is released, whether a removal
+/// advanced the team past it, or `None` when another run covers the server.
 async fn rotate_server_inner(
     app: &AppHandle,
     team_id: &str,
     secret_key: &str,
     server_id: &str,
+    target_generation: u64,
 ) -> Option<u64> {
     let state = app.state::<AppState>();
 
@@ -488,16 +524,6 @@ async fn rotate_server_inner(
         state.db.clone(),
         secret_key.to_string(),
     ));
-
-    // The generation this rotation targets. If a member removal advances it while we
-    // run, or before the slot is released, the caller rotates again.
-    let target_generation = match service.rotation_generation(team_id).await {
-        Ok(generation) => generation,
-        Err(e) => {
-            log::warn!("[Rotation] Server {server_id} generation read failed: {e}");
-            return None;
-        }
-    };
 
     let server = match service.get_server(team_id, server_id).await {
         Ok(server) => server,
@@ -1180,16 +1206,32 @@ pub async fn retry_server_rotation(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_rotation_runs_again_when_the_team_generation_cannot_be_read() {
-        assert!(super::rotates_again(Some(4), 3));
-        assert!(!super::rotates_again(Some(3), 3));
-        // A removal that landed meanwhile has no other trigger, so an unread generation
-        // counts as advanced.
-        assert!(super::rotates_again(None, 3));
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failing_generation_read_is_retried_until_it_succeeds() {
+        let attempts = std::cell::Cell::new(0);
+        let generation = read_until_found(|| {
+            attempts.set(attempts.get() + 1);
+            let failed = attempts.get() < 3;
+            async move { if failed { Read::Failed } else { Read::Found(4) } }
+        })
+        .await;
+        // Two failures in a row still end with the generation that decides the next run.
+        assert_eq!(generation, Some(4));
+        assert_eq!(attempts.get(), 3);
     }
 
-    use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn a_generation_read_stops_once_the_team_is_gone_or_after_its_horizon() {
+        assert_eq!(read_until_found(|| async { Read::<u64>::Gone }).await, None);
+        let started = tokio::time::Instant::now();
+        assert_eq!(
+            read_until_found(|| async { Read::<u64>::Failed }).await,
+            None
+        );
+        assert!(started.elapsed() >= READ_RETRY_HORIZON);
+    }
 
     fn empty_runs() -> ProvisioningRuns {
         ProvisioningRuns::default()
