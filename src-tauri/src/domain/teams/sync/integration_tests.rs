@@ -1653,96 +1653,157 @@ async fn a_blob_replaced_before_its_announcement_is_not_announced() {
     device.stop().await.unwrap();
 }
 
-/// A device that loses an unmergeable divergence adopts the winner verbatim, dropping its
-/// own removals, which the winner recovers only from the blob it replaced. The device
-/// announces that blob before adopting the winner, since the command that stored it
-/// announces it only while it stays stored.
+/// A device that loses an unmergeable divergence while holding a removal the winner lacks
+/// re-signs that removal onto the winner's snapshot, so that the winner applies it even
+/// if it never fetches the device's former blob. Here the device answers no fetch until
+/// it has announced its current blob again, which ends the winner's wait for any older
+/// announcement of that device.
 #[tokio::test]
-async fn a_blob_replaced_by_an_unmergeable_winner_is_announced_first() {
+async fn an_unmergeable_loser_carries_its_removal_to_the_winner() {
     let (db, secret, team, _) = shared_tests::setup().await;
     let teams = TeamService::with_key(db.clone(), secret.clone());
-    let base = teams.get_team_payload(&team).await.unwrap();
-    let signing_key = crypto::signing_key_from_base64(base.require_signing_key().unwrap()).unwrap();
-    let seal = |snapshot: &[u8], version: u64| {
-        envelope::create_team_blob(
-            &base.payload.members,
-            snapshot,
-            &envelope::BlobAuthority {
-                signing_key: &signing_key,
-                control_log: &base.control_log,
-                version,
-            },
-        )
-        .unwrap()
-    };
-    // This device ran far ahead of the common base and compacted its history...
-    let mut ahead = base.snapshot.clone();
+    let removed_by_loser = crypto::test_helpers::generate_secret_key();
+    let removed_by_winner = crypto::test_helpers::generate_secret_key();
+    for member in [&removed_by_loser, &removed_by_winner] {
+        add_member(&teams, &team, member, TeamRole::Member).await;
+    }
+    let winner_db = second_device(&db, &team).await;
+    let winner_teams = TeamService::with_key(winner_db.clone(), secret.clone());
+    // Each side removes another plain member, which rotates no key and leaves both
+    // generations equal...
+    winner_teams
+        .remove_member(&team, &public_key_of(&removed_by_winner))
+        .await
+        .unwrap();
+    teams
+        .remove_member(&team, &public_key_of(&removed_by_loser))
+        .await
+        .unwrap();
+    // ...the winner then signs a higher version...
+    for change in 0..5 {
+        winner_teams
+            .mutate_as_admin(&team, move |payload, _| {
+                payload.description = Some(format!("Winner {change}"));
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+    // ...while the loser runs far ahead and compacts its history.
+    let removed = teams.get_team_payload(&team).await.unwrap();
+    let signing_key =
+        crypto::signing_key_from_base64(removed.require_signing_key().unwrap()).unwrap();
+    let mut ahead = removed.snapshot.clone();
     for change in 0..400 {
         let mut payload = crdt::hydrate(&ahead).unwrap();
         payload.description = Some(format!("Ahead {change}"));
         ahead = crdt::apply_onto(&ahead, &payload).unwrap();
     }
-    let local_version = base.version + 1;
-    let local = seal(&crdt::compact(&ahead).unwrap(), local_version);
-    // ...while the winner changed the base once, under a higher version.
-    let mut renamed = crdt::hydrate(&base.snapshot).unwrap();
-    renamed.name = "Renamed by the winner".into();
-    let winner_version = base.version + 5;
-    let winner = seal(
-        &crdt::apply_onto(&base.snapshot, &renamed).unwrap(),
-        winner_version,
-    );
+    let compacted = envelope::create_team_blob(
+        &removed.payload.members,
+        &crdt::compact(&ahead).unwrap(),
+        &envelope::BlobAuthority {
+            signing_key: &signing_key,
+            control_log: &removed.control_log,
+            version: removed.version + 1,
+        },
+    )
+    .unwrap();
+    TeamRepository::new(db.clone())
+        .update_blob(&team, &compacted)
+        .await
+        .unwrap();
 
-    let (device, lookup) = replica(quiet(), &db, &secret).await;
-    let published = blob_transfer::PublishedBlobs::default();
-    published.insert(&team, &winner);
-    let server = blob_transfer::BlobServer::new(published, second_device(&db, &team).await)
-        .with_secret_key(&secret);
-    let provider = blob_provider(server, &[&lookup]).await;
+    let available = Arc::new(AtomicBool::new(false));
+    let refused = Arc::new(AtomicUsize::new(0));
+    let (loser, loser_lookup) = replica_serving(quiet(), &db, &secret, |server| Unavailable {
+        inner: server,
+        available: available.clone(),
+        refused: refused.clone(),
+    })
+    .await;
+    let (winner, winner_lookup) = replica(quiet(), &winner_db, &secret).await;
+    introduce(
+        &team,
+        [
+            (&loser, &db, &loser_lookup),
+            (&winner, &winner_db, &winner_lookup),
+        ],
+    )
+    .await;
     let topic = teams.get_team(&team).await.unwrap().topic_id.unwrap();
-    device
+    loser
         .subscribe_team(&quiet(), &db, &team, &topic, &secret)
         .await
         .unwrap();
-    let (peer, sender, announced, _recorder) =
-        announcement_observer(&topic, &[&device], &[&lookup]).await;
-    // The device stores its blob, as a command does before announcing it...
-    TeamRepository::new(db.clone())
-        .update_blob(&team, &local)
+    winner
+        .subscribe_team(&quiet(), &winner_db, &team, &topic, &secret)
         .await
         .unwrap();
-    // ...and adopts the winner announced meanwhile.
-    sender
-        .broadcast(announcement_of_size(
-            &team,
-            &TeamService::signing_keypair_from_secret(&secret).unwrap(),
-            winner_version,
-            &crypto::sha256_hex(winner.as_bytes()),
-            winner.len(),
-            provider.endpoint().id(),
-        ))
+    let (observer, _sender, announced, _recorder) =
+        announcement_observer(&topic, &[&loser, &winner], &[&loser_lookup, &winner_lookup]).await;
+
+    // The winner announces its blob, which the loser reconciles...
+    let winner_blob = stored(&winner_db, &team).await.unwrap();
+    let winner_version = winner_teams.get_team_payload(&team).await.unwrap().version;
+    winner
+        .broadcast_blob(&team, &winner_blob, winner_version, &secret)
         .await
         .unwrap();
     eventually(
         Duration::from_secs(10),
-        "the device must adopt the winner",
-        async || stored(&db, &team).await.as_deref() == Some(winner.as_str()),
+        "the loser must reconcile the winner's blob",
+        async || stored(&db, &team).await.as_deref() != Some(compacted.as_str()),
     )
     .await;
-    // The command announces its blob only now.
-    device
-        .broadcast_blob(&team, &local, local_version, &secret)
-        .await
-        .unwrap();
-    let local_hash = crypto::sha256_hex(local.as_bytes());
+    // ...the winner fails to fetch what the loser announced then...
     eventually(
         Duration::from_secs(10),
-        "the blob the winner replaced must be announced",
-        async || announced.lock().unwrap().contains(&local_hash),
+        "the winner must try to fetch from the loser",
+        async || refused.load(Ordering::Relaxed) >= 1,
     )
     .await;
-    for router in [provider, peer] {
-        router.shutdown().await.unwrap();
-    }
-    device.stop().await.unwrap();
+    // ...and the loser announces its current blob again before answering.
+    let current = stored(&db, &team).await.unwrap();
+    let current_version = teams.get_team_payload(&team).await.unwrap().version;
+    loser
+        .broadcast_blob(&team, &current, current_version, &secret)
+        .await
+        .unwrap();
+    let current_hash = crypto::sha256_hex(current.as_bytes());
+    eventually(
+        Duration::from_secs(10),
+        "the announcement of the current blob must spread",
+        async || {
+            announced
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|digest| **digest == current_hash)
+                .count()
+                >= 2
+        },
+    )
+    .await;
+    available.store(true, Ordering::Relaxed);
+
+    let removed_pk = public_key_of(&removed_by_loser);
+    eventually(
+        Duration::from_secs(20),
+        "the winner must apply the removal only the loser held",
+        async || {
+            !winner_teams
+                .get_team_payload(&team)
+                .await
+                .unwrap()
+                .payload
+                .members
+                .iter()
+                .any(|member| member.public_key == removed_pk)
+        },
+    )
+    .await;
+    observer.shutdown().await.unwrap();
+    loser.stop().await.unwrap();
+    winner.stop().await.unwrap();
 }
