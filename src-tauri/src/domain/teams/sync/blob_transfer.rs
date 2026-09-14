@@ -6,12 +6,13 @@
 //! [`TEAM_BLOB_ALPN`]. Fetched bytes must match the
 //! digest, then the listener authenticates the blob like any other.
 //!
-//! A request carries the digest, the requester's control-plane signing identity and its
-//! signature over `request_message`, which binds the digest to the requesting endpoint
-//! that the QUIC handshake authenticates. The response is the blob or nothing. A device
-//! serves a team blob only to a current member of that team and a removal tombstone
-//! only to the member it removes, and charges the response to the signing identity,
-//! which nobody can mint the way anyone mints endpoint keys.
+//! A request carries the digest, the announced size, the requester's control-plane signing
+//! identity and its signature over `request_message`, which binds the digest and the size
+//! to the requesting endpoint that the QUIC handshake authenticates. The response is the
+//! blob or nothing, and only a blob of exactly that size is sent. A device serves a team
+//! blob only to a current member of that team and a removal tombstone only to the member
+//! it removes, and charges the response to the signing identity, which nobody can mint
+//! the way anyone mints endpoint keys.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
