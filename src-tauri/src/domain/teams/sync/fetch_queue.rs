@@ -111,15 +111,17 @@ pub(super) struct Ticket {
 /// How a fetch ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
-    /// The blob arrived and went through reconciliation, or turned out to be stored
-    /// already. `floor`, when set, becomes the floor of its origin: the listener sets it for
-    /// an authenticated blob whose announcer the stored copy or the blob itself lists.
+    /// The blob arrived and went to reconciliation. `floor`, when set, becomes the floor of
+    /// its origin: the listener sets it for an authenticated blob whose announcer the stored
+    /// copy or the blob itself lists. Without a floor, fetching the same blob again would
+    /// change nothing while the stored copy stays the same: it did not authenticate,
+    /// reconciliation cannot process it, or neither it nor the stored copy lists its
+    /// announcer. Every announcement of that blob, waiting ones included, is then turned
+    /// away until the horizon of its kind or until the stored copy changes.
     Fetched { floor: Option<Seen> },
-    /// The blob arrived but did not authenticate, or reconciliation cannot process it, and
-    /// it would fail the same way again. Its announcement leaves the lane, and every
-    /// announcement of the same blob is turned away until the horizon of its kind or until
-    /// the stored copy changes.
-    Rejected,
+    /// The blob is stored already, so that fetching it again changes nothing. Its
+    /// announcement leaves the lane.
+    Stored,
     /// No source delivered it, or reconciling it met an infrastructure failure. Unless
     /// `retry`, its announcement leaves the lane.
     Failed { retry: bool },
@@ -252,11 +254,13 @@ pub(super) struct FetchQueue {
     /// The same for the origins of every other identity, bounded apart like the shared lane,
     /// so that a flood of unknown identities never evicts what the members recorded.
     shared_first_seen: HashMap<Origin, FirstSeen>,
-    /// The blobs a lane of members rejected, by digest, each until the horizon of its kind.
-    rejected: HashMap<String, Instant>,
+    /// The blobs a lane of members fetched without a floor, by digest, each turned away until
+    /// the horizon of its kind, since fetching one again would change nothing while the
+    /// stored copy stays the same.
+    turned_away: HashMap<String, Instant>,
     /// The same for the shared lane, bounded apart like it, so that a flood of unknown
-    /// identities never evicts what the lanes of members rejected.
-    shared_rejected: HashMap<String, Instant>,
+    /// identities never evicts what the lanes of members turned away.
+    shared_turned_away: HashMap<String, Instant>,
     last_id: u64,
 }
 
@@ -271,7 +275,7 @@ impl FetchQueue {
         offer: Offer,
         now: Instant,
     ) -> Vec<Ticket> {
-        if self.rejects(&offer.blob_hash, now) {
+        if self.turns_away(&offer.blob_hash, now) {
             return Vec::new();
         }
         if let Some(floor) = self.floors.get_mut(&origin) {
@@ -394,36 +398,34 @@ impl FetchQueue {
         fetches
     }
 
-    /// Records how the fetch of `ticket` ended. A fetched blob raises the floor of its origin
-    /// when the outcome carries one, and its announcement leaves the lane. A rejected blob
-    /// leaves it too, and announcements of that blob are turned away until its rejection
-    /// ends. A failed one waits for its next attempt, unless it may not be retried or that
-    /// attempt falls past its horizon. The outcome of a fetch whose announcement left in the
-    /// meantime changes nothing else.
+    /// Records how the fetch of `ticket` ended. A blob fetched with a floor raises the floor
+    /// of its origin, and its announcement leaves the lane. A blob fetched without one leaves
+    /// it too, and every lane turns that blob away until its turn ends. A blob stored already
+    /// leaves it as well. A failed one waits for its next attempt, unless it may not be
+    /// retried or that attempt falls past its horizon. The outcome of a fetch whose
+    /// announcement left in the meantime changes nothing else.
     pub(super) fn finish(&mut self, ticket: Ticket, outcome: Outcome, now: Instant) {
         let origin = ticket.origin;
-        let rejected = outcome == Outcome::Rejected;
-        let retry = match outcome {
-            Outcome::Fetched { floor } => {
-                if let Some(seen) = floor {
-                    self.raise_floor(origin, seen, now);
-                }
-                None
+        let (retry, turned_away) = match outcome {
+            Outcome::Fetched { floor: Some(seen) } => {
+                self.raise_floor(origin, seen, now);
+                (None, false)
             }
-            Outcome::Rejected => None,
-            Outcome::Failed { retry } => Some(retry),
+            Outcome::Fetched { floor: None } => (None, true),
+            Outcome::Stored => (None, false),
+            Outcome::Failed { retry } => (Some(retry), false),
         };
         if let Some(lane) = self.members.get_mut(&(origin.identity, origin.kind))
             && let Some(position) = lane.iter().position(|(provider, held)| {
                 *provider == origin.provider && held.running == Some(ticket.id)
             })
         {
-            let blob_hash = rejected.then(|| lane[position].1.offer.blob_hash.clone());
+            let blob_hash = turned_away.then(|| lane[position].1.offer.blob_hash.clone());
             if lane[position].1.settle(origin.kind, retry, now) {
                 lane.swap_remove(position);
             }
             if let Some(blob_hash) = blob_hash {
-                self.reject(blob_hash, origin.kind, true, now);
+                self.turn_away(blob_hash, origin.kind, true, now);
             }
             return;
         }
@@ -432,45 +434,52 @@ impl FetchQueue {
             .iter()
             .position(|(held, waiting)| *held == origin && waiting.running == Some(ticket.id))
         {
-            let blob_hash = rejected.then(|| self.shared[position].1.offer.blob_hash.clone());
+            let blob_hash = turned_away.then(|| self.shared[position].1.offer.blob_hash.clone());
             if self.shared[position].1.settle(origin.kind, retry, now) {
                 self.shared.swap_remove(position);
             }
             if let Some(blob_hash) = blob_hash {
-                self.reject(blob_hash, origin.kind, false, now);
+                self.turn_away(blob_hash, origin.kind, false, now);
             }
         }
     }
 
-    /// Whether an announcement of the blob `blob_hash` is turned away, a rejection of that
-    /// blob running past `now`.
-    fn rejects(&self, blob_hash: &str, now: Instant) -> bool {
-        [&self.rejected, &self.shared_rejected]
+    /// Whether an announcement of the blob `blob_hash` is turned away, a turn of that blob
+    /// running past `now`.
+    fn turns_away(&self, blob_hash: &str, now: Instant) -> bool {
+        [&self.turned_away, &self.shared_turned_away]
             .into_iter()
-            .any(|rejected| rejected.get(blob_hash).is_some_and(|ends| *ends > now))
+            .any(|turned_away| turned_away.get(blob_hash).is_some_and(|ends| *ends > now))
     }
 
-    /// Rejects the blob `blob_hash` of `kind` until its horizon, for a lane of members when
-    /// `member`, and for the shared lane otherwise. A listener remembers `FLOOR_CAPACITY`
-    /// rejections for the lanes of members and `SHARED_CAPACITY` apart for the shared lane,
-    /// forgetting first the one that ends first.
-    fn reject(&mut self, blob_hash: String, kind: Kind, member: bool, now: Instant) {
-        let (rejected, capacity) = if member {
-            (&mut self.rejected, FLOOR_CAPACITY)
+    /// Turns the blob `blob_hash` of `kind` away until its horizon, for a lane of members when
+    /// `member`, and for the shared lane otherwise, and drops every waiting announcement of
+    /// that blob that runs no fetch, in every lane, so that none of them starts one. A
+    /// listener remembers `FLOOR_CAPACITY` blobs turned away for the lanes of members and
+    /// `SHARED_CAPACITY` apart for the shared lane, forgetting first the one whose turn ends
+    /// first.
+    fn turn_away(&mut self, blob_hash: String, kind: Kind, member: bool, now: Instant) {
+        let kept = |held: &Waiting| held.running.is_some() || held.offer.blob_hash != blob_hash;
+        for lane in self.members.values_mut() {
+            lane.retain(|(_, held)| kept(held));
+        }
+        self.shared.retain(|(_, held)| kept(held));
+        let (turned_away, capacity) = if member {
+            (&mut self.turned_away, FLOOR_CAPACITY)
         } else {
-            (&mut self.shared_rejected, SHARED_CAPACITY)
+            (&mut self.shared_turned_away, SHARED_CAPACITY)
         };
-        rejected.retain(|_, ends| *ends > now);
-        rejected.insert(blob_hash, now + kind.horizon());
-        while rejected.len() > capacity {
-            let Some(first_to_end) = rejected
+        turned_away.retain(|_, ends| *ends > now);
+        turned_away.insert(blob_hash, now + kind.horizon());
+        while turned_away.len() > capacity {
+            let Some(first_to_end) = turned_away
                 .iter()
                 .min_by_key(|(_, ends)| **ends)
                 .map(|(digest, _)| digest.clone())
             else {
                 break;
             };
-            rejected.remove(&first_to_end);
+            turned_away.remove(&first_to_end);
         }
     }
 
@@ -524,17 +533,17 @@ impl FetchQueue {
     /// identity that became one move to its own lanes. A fetch still running for a moved
     /// announcement starts again, in a place of its new sort, while one that `finished`
     /// already keeps its ticket, so that its outcome settles the announcement where it
-    /// moved. Floors stay, while rejected blobs are forgotten, since the new copy may process
-    /// them, as when a received rotation brings the key one lacked. Returns the tickets of
-    /// the running fetches that moved, were replaced or were pushed out, which the caller
-    /// aborts.
+    /// moved. Floors stay, while the blobs turned away are forgotten, since the new copy may
+    /// take them up differently, as when a received rotation brings the key one lacked.
+    /// Returns the tickets of the running fetches that moved, were replaced or were pushed
+    /// out, which the caller aborts.
     pub(super) fn reclassify(
         &mut self,
         is_member: impl Fn(&Identity) -> bool,
         finished: impl Fn(&Ticket) -> bool,
     ) -> Vec<Ticket> {
-        self.rejected.clear();
-        self.shared_rejected.clear();
+        self.turned_away.clear();
+        self.shared_turned_away.clear();
         let mut cancelled = Vec::new();
         let left: Vec<_> = self
             .members
@@ -925,21 +934,23 @@ mod tests {
     fn a_floor_needs_a_fetch_the_listener_vouches_for() {
         let mut queue = FetchQueue::default();
         let now = Instant::now();
-        let from = origin(MEMBER, Kind::Tombstone, 1);
-        // A fetch settled without a floor lets the same announcement in again...
+        let from = origin(MEMBER, Kind::TeamBlob, 1);
+        // A fetch settled without a floor turns its blob away for a while, but leaves no
+        // floor, so that the same announcement is let in again once that turn ends...
         queue.offer(from, true, offer(4, "s4", &[1]), now);
         let unvouched = one(queue.start(now));
         queue.finish(unvouched.ticket, Outcome::Fetched { floor: None }, now);
-        queue.offer(from, true, offer(4, "s4", &[1]), now);
-        let fetch = one(queue.start(now));
-        // ...a failed reconciliation leaves none either, and the tombstone is fetched again...
-        queue.finish(fetch.ticket, Outcome::Failed { retry: true }, now);
-        let retry = one(queue.start(now + RETRY_CAP));
+        let later = now + TEAM_BLOB_HORIZON + Duration::from_secs(1);
+        queue.offer(from, true, offer(4, "s4", &[1]), later);
+        let fetch = one(queue.start(later));
+        // ...a failed reconciliation leaves none either, and the blob is fetched again...
+        queue.finish(fetch.ticket, Outcome::Failed { retry: true }, later);
+        let retry = one(queue.start(later + RETRY_CAP));
         assert_eq!(retry.offer.sequence, 4);
         // ...while a vouched fetch turns its replays away.
-        queue.finish(retry.ticket, fetched(&retry), now);
-        queue.offer(from, true, offer(4, "s4", &[1]), now);
-        assert!(queue.start(now + RETRY_CAP).is_empty());
+        queue.finish(retry.ticket, fetched(&retry), later);
+        queue.offer(from, true, offer(4, "s4", &[1]), later);
+        assert!(queue.start(later + RETRY_CAP).is_empty());
     }
 
     #[test]
@@ -1328,14 +1339,15 @@ mod tests {
     }
 
     #[test]
-    fn a_rejected_blob_announced_again_is_not_fetched_before_its_horizon() {
+    fn a_blob_turned_away_is_not_fetched_again_before_its_horizon() {
         let mut queue = FetchQueue::default();
         let now = Instant::now();
         let from = origin(MEMBER, Kind::TeamBlob, 1);
         queue.offer(from, true, offer(1, "bogus", &[1]), now);
         let fetch = one(queue.start(now));
-        queue.finish(fetch.ticket, Outcome::Rejected, now);
-        // Announced again under a higher sequence, the rejected blob is turned away...
+        queue.finish(fetch.ticket, Outcome::Fetched { floor: None }, now);
+        // Announced again under a higher sequence, the blob fetched without a floor is
+        // turned away...
         assert!(
             queue
                 .offer(from, true, offer(2, "bogus", &[1]), now)
@@ -1349,15 +1361,15 @@ mod tests {
     }
 
     #[test]
-    fn a_flood_of_unknown_rejections_keeps_the_rejection_of_a_member() {
+    fn a_flood_of_unknown_blobs_turned_away_keeps_what_a_member_lane_turned_away() {
         let mut queue = FetchQueue::default();
         let now = Instant::now();
         let admin = origin(MEMBER, Kind::TeamBlob, 1);
         queue.offer(admin, true, offer(1, "bogus", &[1]), now);
         let fetch = one(queue.start(now));
-        queue.finish(fetch.ticket, Outcome::Rejected, now);
-        // More unknown identities than a listener remembers rejections for have their blobs
-        // rejected...
+        queue.finish(fetch.ticket, Outcome::Fetched { floor: None }, now);
+        // More unknown identities than a listener remembers blobs turned away for have their
+        // blobs turned away...
         for seed in 0..=FLOOR_CAPACITY {
             let mut identity = [9; 32];
             identity[..8].copy_from_slice(&(seed as u64).to_be_bytes());
@@ -1377,9 +1389,9 @@ mod tests {
                 .into_iter()
                 .find(|fetch| fetch.ticket.origin == stranger)
                 .unwrap();
-            queue.finish(fetch.ticket, Outcome::Rejected, now);
+            queue.finish(fetch.ticket, Outcome::Fetched { floor: None }, now);
         }
-        // ...and the blob the member's lane rejected is still turned away.
+        // ...and the blob that the lane of the member turned away still is.
         assert!(
             queue
                 .offer(admin, true, offer(2, "bogus", &[1]), now)
@@ -1394,13 +1406,13 @@ mod tests {
     }
 
     #[test]
-    fn a_rejection_ends_once_the_stored_copy_changes() {
+    fn a_blob_turned_away_is_fetched_again_once_the_stored_copy_changes() {
         let mut queue = FetchQueue::default();
         let now = Instant::now();
         let from = origin(MEMBER, Kind::TeamBlob, 1);
         queue.offer(from, true, offer(1, "undecryptable", &[1]), now);
         let fetch = one(queue.start(now));
-        queue.finish(fetch.ticket, Outcome::Rejected, now);
+        queue.finish(fetch.ticket, Outcome::Fetched { floor: None }, now);
         assert!(
             queue
                 .offer(from, true, offer(2, "undecryptable", &[1]), now)
@@ -1411,5 +1423,71 @@ mod tests {
         // ...so that the blob is fetched again.
         queue.offer(from, true, offer(3, "undecryptable", &[1]), now);
         assert_eq!(one(queue.start(now)).offer, offer(3, "undecryptable", &[1]));
+    }
+
+    #[test]
+    fn a_blob_fetched_without_a_floor_is_not_fetched_again_under_a_fresh_key() {
+        let mut queue = FetchQueue::default();
+        let now = Instant::now();
+        // An identity the stored copy does not list announces an authentic blob, which
+        // applies without a floor...
+        let first_key = origin(OTHER, Kind::TeamBlob, 1);
+        queue.offer(first_key, false, offer(1, "old blob", &[1]), now);
+        let fetch = one(queue.start(now));
+        queue.finish(fetch.ticket, Outcome::Fetched { floor: None }, now);
+        // ...then announces it again under a fresh key.
+        let fresh_key = origin([3; 32], Kind::TeamBlob, 1);
+        queue.offer(fresh_key, false, offer(2, "old blob", &[1]), now);
+        assert!(queue.start(now).is_empty());
+    }
+
+    #[test]
+    fn a_waiting_announcement_of_a_blob_turned_away_is_never_fetched() {
+        let mut queue = FetchQueue::default();
+        let now = Instant::now();
+        let first = origin(MEMBER, Kind::TeamBlob, 1);
+        let second = origin(MEMBER, Kind::TeamBlob, 2);
+        let busy = origin(OTHER, Kind::TeamBlob, 3);
+        let stranger = origin([3; 32], Kind::TeamBlob, 4);
+        // A provider of a member and an unknown identity each run a fetch...
+        queue.offer(first, true, offer(1, "newer snapshot", &[1]), now);
+        queue.offer(busy, false, offer(1, "other blob", &[3]), now);
+        let running = queue.start(now);
+        assert_eq!(running.len(), 2);
+        // ...while another provider of the member and another unknown identity announce the
+        // blob of the first fetch, and wait.
+        queue.offer(second, true, offer(1, "newer snapshot", &[2]), now);
+        queue.offer(stranger, false, offer(1, "newer snapshot", &[4]), now);
+        assert!(queue.start(now).is_empty());
+        // Once the first fetch ends without a floor, neither waiting announcement starts one.
+        for fetch in running {
+            let outcome = if fetch.ticket.origin == first {
+                Outcome::Fetched { floor: None }
+            } else {
+                Outcome::Failed { retry: false }
+            };
+            queue.finish(fetch.ticket, outcome, now);
+        }
+        assert!(queue.start(now).is_empty());
+        assert_eq!(queue.next_due(), None);
+    }
+
+    #[test]
+    fn a_blob_stored_already_is_not_turned_away() {
+        let mut queue = FetchQueue::default();
+        let now = Instant::now();
+        queue.offer(
+            origin(MEMBER, Kind::TeamBlob, 1),
+            true,
+            offer(1, "stored blob", &[1]),
+            now,
+        );
+        let fetch = one(queue.start(now));
+        queue.finish(fetch.ticket, Outcome::Stored, now);
+        // Nothing keeps another provider from announcing it: the stored copy settles such
+        // an announcement before any lane takes it.
+        let second = origin(MEMBER, Kind::TeamBlob, 2);
+        queue.offer(second, true, offer(2, "stored blob", &[2]), now);
+        assert_eq!(one(queue.start(now)).offer, offer(2, "stored blob", &[2]));
     }
 }
