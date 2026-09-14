@@ -52,8 +52,9 @@ pub(super) enum Kind {
 }
 
 impl Kind {
-    /// How long a failed fetch of this kind is tried again after its announcement: a day
-    /// for a team blob, and as long as its announcer serves a tombstone.
+    /// How long a failed fetch of this kind is tried again: a day from the announcement of a
+    /// team blob, and for a tombstone as long as its announcer serves it, from the first
+    /// announcement of it that a lane saw.
     fn horizon(self) -> Duration {
         match self {
             Self::TeamBlob => TEAM_BLOB_HORIZON,
@@ -239,10 +240,13 @@ pub(super) struct FetchQueue {
     /// the sequence of its origin's floor is a replay, and an announcement of a blob the
     /// floor names has nothing new to fetch.
     floors: HashMap<Origin, Floor>,
-    /// When a lane first saw each of the last tombstones of an origin, so that a tombstone
-    /// announced again, even in turn with another one, keeps the horizon of its first
-    /// announcement.
+    /// When a lane first saw each of the last tombstones of an origin whose identity the
+    /// stored copy lists, so that a tombstone announced again, even in turn with another
+    /// one, keeps the horizon of its first announcement.
     first_seen: HashMap<Origin, FirstSeen>,
+    /// The same for the origins of every other identity, bounded apart like the shared lane,
+    /// so that a flood of unknown identities never evicts what the members recorded.
+    shared_first_seen: HashMap<Origin, FirstSeen>,
     last_id: u64,
 }
 
@@ -264,7 +268,7 @@ impl FetchQueue {
                 return Vec::new();
             }
         }
-        let announced = self.horizon_start(origin, &offer.blob_hash, now);
+        let announced = self.horizon_start(origin, member, &offer.blob_hash, now);
         if !member {
             if let Some((_, waiting)) = self.shared.iter_mut().find(|(held, _)| *held == origin) {
                 return tickets(origin, waiting.take(origin.kind, offer, announced, now));
@@ -299,12 +303,29 @@ impl FetchQueue {
     /// When the horizon of the blob `blob_hash` that `origin` announces starts: now for a team
     /// blob, and for a tombstone when a lane first saw its announcement. A listener remembers
     /// the last tombstones of as many origins per identity as a lane keeps providers, and of
-    /// `FLOOR_CAPACITY` origins in all, forgetting the least recently used first.
-    fn horizon_start(&mut self, origin: Origin, blob_hash: &str, now: Instant) -> Instant {
+    /// `FLOOR_CAPACITY` origins in all for identities that are a `member`, but of
+    /// `SHARED_CAPACITY` origins apart for every other identity, forgetting the least
+    /// recently used first. A record kept apart joins those of members once its identity is
+    /// one, and the record of a former member stays among them.
+    fn horizon_start(
+        &mut self,
+        origin: Origin,
+        member: bool,
+        blob_hash: &str,
+        now: Instant,
+    ) -> Instant {
         if origin.kind == Kind::TeamBlob {
             return now;
         }
-        let record = self.first_seen.entry(origin).or_insert_with(|| FirstSeen {
+        if member && let Some(kept) = self.shared_first_seen.remove(&origin) {
+            self.first_seen.insert(origin, kept);
+        }
+        let (records, capacity) = if member || self.first_seen.contains_key(&origin) {
+            (&mut self.first_seen, FLOOR_CAPACITY)
+        } else {
+            (&mut self.shared_first_seen, SHARED_CAPACITY)
+        };
+        let record = records.entry(origin).or_insert_with(|| FirstSeen {
             tombstones: VecDeque::new(),
             used: now,
         });
@@ -317,19 +338,11 @@ impl FetchQueue {
             record.tombstones.pop_front();
         }
         let same_identity = |held: &Origin| held.identity == origin.identity;
-        if self
-            .first_seen
-            .keys()
-            .filter(|held| same_identity(held))
-            .count()
-            > PROVIDERS_PER_LANE
-        {
-            forget_least_recent(&mut self.first_seen, origin, same_identity, |record| {
-                record.used
-            });
+        if records.keys().filter(|held| same_identity(held)).count() > PROVIDERS_PER_LANE {
+            forget_least_recent(records, origin, same_identity, |record| record.used);
         }
-        if self.first_seen.len() > FLOOR_CAPACITY {
-            forget_least_recent(&mut self.first_seen, origin, |_| true, |record| record.used);
+        if records.len() > capacity {
+            forget_least_recent(records, origin, |_| true, |record| record.used);
         }
         now
     }
@@ -1203,5 +1216,53 @@ mod tests {
         let retry = one(queue.start(past));
         queue.finish(retry.ticket, Outcome::Failed { retry: true }, past);
         assert_eq!(queue.next_due(), None);
+    }
+
+    #[test]
+    fn a_flood_of_unknown_origins_keeps_the_horizon_of_a_member_tombstone() {
+        let mut queue = FetchQueue::default();
+        let first_seen = Instant::now();
+        let admin = origin(MEMBER, Kind::Tombstone, 1);
+        let fail = |queue: &mut FetchQueue, at: Instant| {
+            let attempt = queue
+                .start(at)
+                .into_iter()
+                .find(|fetch| fetch.ticket.origin == admin)
+                .unwrap();
+            queue.finish(attempt.ticket, Outcome::Failed { retry: true }, at);
+        };
+        // The tombstone of a member fails when first announced...
+        queue.offer(admin, true, offer(1, "removal", &[1]), first_seen);
+        fail(&mut queue, first_seen);
+        // ...then more unknown identities than a listener remembers origins announce
+        // tombstones for this device...
+        for seed in 0..=FLOOR_CAPACITY {
+            let mut identity = [9; 32];
+            identity[..8].copy_from_slice(&(seed as u64).to_be_bytes());
+            let stranger = Origin {
+                identity,
+                kind: Kind::Tombstone,
+                provider: provider(2),
+            };
+            let at = first_seen + Duration::from_secs(1 + seed as u64);
+            queue.offer(
+                stranger,
+                false,
+                offer(1, &format!("forged {seed}"), &[2]),
+                at,
+            );
+        }
+        // ...and ten days later the member announces another tombstone, then the first one
+        // again.
+        let later = first_seen + Duration::from_secs(10 * 24 * 60 * 60);
+        queue.offer(admin, true, offer(2, "another removal", &[1]), later);
+        fail(&mut queue, later);
+        queue.offer(admin, true, offer(3, "removal", &[1]), later);
+        fail(&mut queue, later);
+        // The first tombstone still leaves its lane once the retention counted from when it
+        // was first seen has passed.
+        let past = first_seen + super::super::blob_transfer::TOMBSTONE_RETENTION;
+        fail(&mut queue, past);
+        assert!(queue.members[&(MEMBER, Kind::Tombstone)].is_empty());
     }
 }

@@ -307,7 +307,7 @@ pub struct Announcer<'a> {
     pub signer: &'a SigningKey,
     /// Orders the announcements of this device.
     pub sequence: &'a AnnouncementSequence,
-    /// The versions the recent blobs of each team sign, which every announcement records.
+    /// The versions the recent blobs of each team sign, which each announced team blob records.
     pub versions: &'a super::state::BlobVersions,
 }
 
