@@ -128,6 +128,25 @@ pub enum SecretStatus {
     RecoveryRequired,
 }
 
+/// Why the secret of a site cannot be published again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SecretBlock {
+    /// A member removal or a declared incident exposed the secrets issued for the site, which
+    /// wait for an integrity recovery the app does not offer yet.
+    RecoveryRequired,
+    /// Two devices issued a secret for the site at the same time, which a new secret settles.
+    ConcurrentIssuances,
+}
+
+/// A site whose secret cannot be published again, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockedSiteSecret {
+    pub site_id: String,
+    pub reason: SecretBlock,
+}
+
 pub struct SiteSecretService {
     teams: TeamService,
 }
@@ -441,25 +460,32 @@ pub fn status(payload: &TeamPayload, site: &str) -> SecretStatus {
     }
 }
 
-/// The active sites holding a secret that cannot be published again: a member removal or a
-/// declared incident waits for a recovery, and concurrent issuances wait for a new secret.
-pub fn blocked_site_secrets(payload: &TeamPayload) -> Vec<String> {
+/// The active sites holding a secret that cannot be published again, and why: a member
+/// removal or a declared incident waits for a recovery, and concurrent issuances wait for a
+/// new secret. A site whose removal was requested is not active, since no secret can be
+/// issued or published for it any more.
+pub fn blocked_site_secrets(payload: &TeamPayload) -> Vec<BlockedSiteSecret> {
     payload
         .deployment_sites
         .iter()
-        .filter(|site| !site.removed)
+        .filter(|site| !site.removed && !site.removal_requested)
         .filter(|site| {
-            let has_secret = payload
+            payload
                 .site_secret_emissions
                 .iter()
-                .any(|emission| emission.site_id == site.id);
-            has_secret
-                && matches!(
-                    status(payload, &site.id),
-                    SecretStatus::RecoveryRequired | SecretStatus::ConcurrentIssuances
-                )
+                .any(|emission| emission.site_id == site.id)
         })
-        .map(|site| site.id.clone())
+        .filter_map(|site| {
+            let reason = match status(payload, &site.id) {
+                SecretStatus::RecoveryRequired => SecretBlock::RecoveryRequired,
+                SecretStatus::ConcurrentIssuances => SecretBlock::ConcurrentIssuances,
+                SecretStatus::Missing | SecretStatus::Ready(_) => return None,
+            };
+            Some(BlockedSiteSecret {
+                site_id: site.id.clone(),
+                reason,
+            })
+        })
         .collect()
 }
 

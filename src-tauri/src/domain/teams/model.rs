@@ -75,10 +75,10 @@ pub struct Team {
     /// rotation is still required (drives the rotation guide). Cleared when an
     /// admin acknowledges completion.
     pub rotation_required: bool,
-    /// The active sites whose secret cannot be published again, which the notice of blocked
-    /// site secrets lists: a member removal or a declared incident waits for a recovery the
+    /// The active sites whose secret cannot be published again, and why, which the site
+    /// secret notice lists: a member removal or a declared incident waits for a recovery the
     /// app does not offer yet, and concurrent issuances wait for a new secret.
-    pub blocked_site_secrets: Vec<String>,
+    pub blocked_site_secrets: Vec<crate::domain::servers::deployment::secrets::BlockedSiteSecret>,
     /// When the team was created.
     pub created_at: String,
     /// When the team was last updated.
