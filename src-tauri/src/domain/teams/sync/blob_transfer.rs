@@ -587,12 +587,18 @@ pub struct BlobServer {
     budget: parking_lot::Mutex<ResponseBudget>,
     /// Members read from this device's own copy of each team, refreshed when it changes.
     members: parking_lot::Mutex<TeamMembers>,
+    /// Held by the one request that reads a changed copy for its members, so that concurrent
+    /// requests read that copy once.
+    member_reading: tokio::sync::Mutex<()>,
     /// The age key teams are decrypted with, in place of the keychain identity.
     #[cfg(test)]
     secret_key: Option<String>,
     /// Persisted team blobs read to answer requests, so that a test sees which ones did.
     #[cfg(test)]
     blob_loads: std::sync::atomic::AtomicUsize,
+    /// Stored copies read to learn their members, so that a test sees how many requests did.
+    #[cfg(test)]
+    member_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl BlobServer {
@@ -606,10 +612,13 @@ impl BlobServer {
                 SIGNER_RESPONSE_BUDGET_BYTES,
             )),
             members: parking_lot::Mutex::new(TeamMembers::new()),
+            member_reading: tokio::sync::Mutex::new(()),
             #[cfg(test)]
             secret_key: None,
             #[cfg(test)]
             blob_loads: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            member_reads: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -722,23 +731,31 @@ impl BlobServer {
     }
 
     /// Whether `signer` is a current member of `team_id`, as this device's own copy of the
-    /// team resolves its control plane, read again only once the stored blob changes.
+    /// team resolves its control plane, read again only once the stored blob changes. One
+    /// request at a time reads a changed copy, and the requests that waited for it take the
+    /// members it read.
     async fn is_member(&self, team_id: &str, signer: &Signer) -> Result<bool> {
         let repo = TeamRepository::new(self.pool.clone());
-        let Some(stored_hash) = repo.get_blob_hash(team_id).await? else {
+        if let Some(allowed) = self.cached_member(&repo, team_id, signer).await? {
+            return Ok(allowed);
+        }
+        let _reading = self.member_reading.lock().await;
+        if let Some(allowed) = self.cached_member(&repo, team_id, signer).await? {
+            return Ok(allowed);
+        }
+        // The copy is read only once this device holds what decrypts it.
+        let (Some(secret_key), Some(genesis)) = (
+            self.secret_key()?,
+            repo.get_trusted_genesis_hash(team_id).await?,
+        ) else {
             return Ok(false);
         };
-        if let Some((read_from, members)) = self.members.lock().get(team_id)
-            && *read_from == stored_hash
+        #[cfg(test)]
         {
-            return Ok(members.contains(signer));
+            self.member_reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-        let row = repo.get_by_id(team_id).await?;
-        let (Some(blob), Some(genesis), Some(secret_key)) = (
-            row.encrypted_blob,
-            row.trusted_genesis_hash,
-            self.secret_key()?,
-        ) else {
+        let Some(blob) = repo.get_blob(team_id).await? else {
             return Ok(false);
         };
         let members = member_identities(&blob, &secret_key, &genesis);
@@ -748,6 +765,26 @@ impl BlobServer {
             (crypto::sha256_hex(blob.as_bytes()), members),
         );
         Ok(allowed)
+    }
+
+    /// Whether the members cached for `team_id` admit `signer`, when they were read from the
+    /// blob the team stores now, or `None` when that blob must be read again. A team without
+    /// a stored blob admits no one.
+    async fn cached_member(
+        &self,
+        repo: &TeamRepository,
+        team_id: &str,
+        signer: &Signer,
+    ) -> Result<Option<bool>> {
+        let Some(stored_hash) = repo.get_blob_hash(team_id).await? else {
+            return Ok(Some(false));
+        };
+        Ok(self
+            .members
+            .lock()
+            .get(team_id)
+            .filter(|(read_from, _)| *read_from == stored_hash)
+            .map(|(_, members)| members.contains(signer)))
     }
 }
 
@@ -1538,6 +1575,70 @@ mod tests {
                 .is_none()
         );
         assert_eq!(loads(), 1);
+    }
+
+    #[tokio::test]
+    async fn concurrent_requests_read_a_changed_copy_for_its_members_once() {
+        let (db, secret, team, _) = shared_tests::setup().await;
+        let (blob, blob_hash) = stored_blob(&db, &team).await;
+        let digest: Digest = hex::decode(&blob_hash).unwrap().try_into().unwrap();
+        let server = BlobServer::new(PublishedBlobs::default(), db)
+            .with_secret_key(&secret)
+            .with_response_budget(64 * blob.len(), blob.len());
+        // Keys the team does not know race for a blob this device has just stored...
+        let [first, second, third, fourth] =
+            [1, 2, 3, 4].map(|seed| outsider(seed).verifying_key().to_bytes());
+        let granted = tokio::join!(
+            server.grant(&digest, blob.len(), first),
+            server.grant(&digest, blob.len(), second),
+            server.grant(&digest, blob.len(), third),
+            server.grant(&digest, blob.len(), fourth),
+        );
+        assert!(
+            [granted.0, granted.1, granted.2, granted.3]
+                .into_iter()
+                .all(|grant| matches!(grant, Ok(None)))
+        );
+        // ...and only one of them reads the stored copy to learn its members.
+        assert_eq!(
+            server
+                .member_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_copy_this_device_cannot_decrypt_is_not_read_for_its_members() {
+        let (db, secret, team, _) = shared_tests::setup().await;
+        let (blob, blob_hash) = stored_blob(&db, &team).await;
+        sqlx::query("UPDATE teams SET trusted_genesis_hash = NULL WHERE id = ?")
+            .bind(&team)
+            .execute(&db)
+            .await
+            .unwrap();
+        let digest: Digest = hex::decode(&blob_hash).unwrap().try_into().unwrap();
+        let server = BlobServer::new(PublishedBlobs::default(), db)
+            .with_secret_key(&secret)
+            .with_response_budget(64 * blob.len(), blob.len());
+        let member = signer_of(&secret).verifying_key().to_bytes();
+        // A team without its anchor admits no one, request after request...
+        for _ in 0..2 {
+            assert!(
+                server
+                    .grant(&digest, blob.len(), member)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        // ...without its stored copy ever being read.
+        assert_eq!(
+            server
+                .member_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
     }
 
     #[tokio::test]
