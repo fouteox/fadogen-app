@@ -655,7 +655,8 @@ fn sleep_until(due: Option<Instant>) -> tokio::time::Sleep {
 struct Reconciled {
     /// Whether to announce our current blob again, once the lock is released.
     repush: bool,
-    /// Whether the fetched blob authenticated.
+    /// Whether the fetched blob authenticated under the version its announcement names. A
+    /// genuine blob announced under another version does not, and sets `misversioned`.
     authenticated: bool,
     /// Whether the fetched blob, once authenticated, lists its announcer as a member.
     vouched: bool,
@@ -678,7 +679,7 @@ fn vouches_for(team: &envelope::DecryptedTeam, identity: &Identity) -> bool {
 /// Reconciles a received frame against the **persisted** local blob while holding
 /// the team blob lock. Returns whether the caller should re-broadcast our current
 /// blob, outside the lock so as not to sleep under it, whether the frame
-/// authenticated, and whether it lists its announcer.
+/// authenticated under its announced version, and whether it lists its announcer.
 ///
 /// Conflict resolution is delegated to the CRDT: the decision comes from the two
 /// Loro version vectors ([`crdt::compare`]), not the `u64` version, which orders neither
