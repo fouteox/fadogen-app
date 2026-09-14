@@ -75,6 +75,10 @@ pub struct Team {
     /// rotation is still required (drives the rotation guide). Cleared when an
     /// admin acknowledges completion.
     pub rotation_required: bool,
+    /// The active sites whose secret cannot be published again, which the notice of blocked
+    /// site secrets lists: a member removal or a declared incident waits for a recovery the
+    /// app does not offer yet, and concurrent issuances wait for a new secret.
+    pub blocked_site_secrets: Vec<String>,
     /// When the team was created.
     pub created_at: String,
     /// When the team was last updated.
@@ -120,8 +124,8 @@ impl TeamRow {
     /// `rotation_required`) is **derived** here from the rotation generations —
     /// the single source of truth in the blob.
     pub fn into_team(self, payload: TeamPayload, role: TeamRole) -> Team {
-        let secret_recovery =
-            crate::domain::servers::deployment::secrets::recovery_required(&payload);
+        let blocked_site_secrets =
+            crate::domain::servers::deployment::secrets::blocked_site_secrets(&payload);
         let member_count = payload.members.len() as u32;
         let team_gen = payload.rotation_generation;
 
@@ -147,10 +151,9 @@ impl TeamRow {
             .collect();
 
         // A rotation is required while any credential is still exposed.
-        let rotation_required = secret_recovery
-            || integrations
-                .iter()
-                .any(|i| i.rotation == Some(RotationStatus::Pending))
+        let rotation_required = integrations
+            .iter()
+            .any(|i| i.rotation == Some(RotationStatus::Pending))
             || servers.iter().any(|s| {
                 matches!(
                     s.rotation,
@@ -174,6 +177,7 @@ impl TeamRow {
             member_count,
             role,
             rotation_required,
+            blocked_site_secrets,
             created_at: self.created_at,
             updated_at: self.updated_at,
         }

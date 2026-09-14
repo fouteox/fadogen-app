@@ -440,12 +440,14 @@ pub fn status(payload: &TeamPayload, site: &str) -> SecretStatus {
     }
 }
 
-pub fn recovery_required(payload: &TeamPayload) -> bool {
+/// The active sites holding a secret that cannot be published again: a member removal or a
+/// declared incident waits for a recovery, and concurrent issuances wait for a new secret.
+pub fn blocked_site_secrets(payload: &TeamPayload) -> Vec<String> {
     payload
         .deployment_sites
         .iter()
         .filter(|site| !site.removed)
-        .any(|site| {
+        .filter(|site| {
             let has_secret = payload
                 .site_secret_emissions
                 .iter()
@@ -456,6 +458,8 @@ pub fn recovery_required(payload: &TeamPayload) -> bool {
                     SecretStatus::RecoveryRequired | SecretStatus::ConcurrentIssuances
                 )
         })
+        .map(|site| site.id.clone())
+        .collect()
 }
 
 /// Adds the emissions and incidents `source` holds and `target` lacks. Both sets are

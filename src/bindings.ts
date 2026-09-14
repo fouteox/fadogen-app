@@ -401,6 +401,12 @@ export const commands = {
 	 *  admin acknowledges completion.
 	 */
 	rotationRequired: boolean,
+	/**
+	 *  The active sites whose secret cannot be published again, which the notice of blocked
+	 *  site secrets lists: a member removal or a declared incident waits for a recovery the
+	 *  app does not offer yet, and concurrent issuances wait for a new secret.
+	 */
+	blockedSiteSecrets: string[],
 	/**  When the team was created. */
 	createdAt: string,
 	/**  When the team was last updated. */
@@ -1571,6 +1577,12 @@ export type Team = {
 	 *  admin acknowledges completion.
 	 */
 	rotationRequired: boolean,
+	/**
+	 *  The active sites whose secret cannot be published again, which the notice of blocked
+	 *  site secrets lists: a member removal or a declared incident waits for a recovery the
+	 *  app does not offer yet, and concurrent issuances wait for a new secret.
+	 */
+	blockedSiteSecrets: string[],
 	/**  When the team was created. */
 	createdAt: string,
 	/**  When the team was last updated. */
