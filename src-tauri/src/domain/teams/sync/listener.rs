@@ -1104,6 +1104,38 @@ async fn adopt_remote(
     persist_and_emit(ctx, blob, decrypted.version).await
 }
 
+/// Announces the stored blob before an adoption drops those of its ops that `remote`
+/// lacks, when both sit on the same authority branch: the remote side recovers such an
+/// op, a removal for one, only from a blob it sees, and a command no longer announces
+/// its blob once another one replaces it. A superseded branch, such as a forgery this
+/// device followed, is never announced.
+async fn announce_before_adopting(
+    ctx: &HandlerCtx<'_>,
+    local: &envelope::DecryptedTeam,
+    remote: &envelope::DecryptedTeam,
+) {
+    if fork_authority(local, remote) != ForkAuthority::Aligned {
+        return;
+    }
+    let blob = match ctx.team_repo.get_blob(ctx.team_id).await {
+        Ok(Some(blob)) => blob,
+        Ok(None) => return,
+        Err(e) => {
+            log::warn!(
+                "[Sync] Failed to read the blob of team {} before adopting another: {e}",
+                ctx.team_id
+            );
+            return;
+        }
+    };
+    if let Err(e) = ctx.announcer().publish(&blob, local.version).await {
+        log::warn!(
+            "[Sync] Failed to announce the blob of team {} before adopting another: {e}",
+            ctx.team_id
+        );
+    }
+}
+
 /// Converges onto the remote's authority branch (§7 recovery, and the log-preserving
 /// replacement of a plain adoption). When we hold the signing key for the data key
 /// the UNIONED control log folds to, we merge: the signed result carries the union
@@ -1389,11 +1421,13 @@ async fn reconcile_unmergeable(
         } else {
             // Remote wins the byte tiebreak: adopt it. As the deterministic winner, the
             // remote peer applies remove-wins for any removal WE hold (when it sees our
-            // blob), so we converge onto its reconciled, higher-version result.
+            // blob), so we announce ours first, then converge onto its reconciled,
+            // higher-version result.
             log::warn!(
                 "[Sync] Unmergeable shallow gap for team {}; re-onboarding onto remote winner",
                 ctx.team_id
             );
+            announce_before_adopting(ctx, decrypted_local, decrypted_remote).await;
             adopt_remote(ctx, remote_blob, decrypted_remote).await?;
         }
         Ok(false)
@@ -1639,7 +1673,11 @@ async fn push_current_blob(ctx: &HandlerCtx<'_>) {
     }
 
     match ctx.announcer().publish(&blob, version).await {
-        Ok(()) => log::info!(
+        Ok(false) => log::debug!(
+            "[Sync] Skipped re-announcing a blob of team {} replaced meanwhile",
+            ctx.team_id
+        ),
+        Ok(true) => log::info!(
             "[Sync] Re-announced blob v{} for team {} ({} bytes)",
             version,
             ctx.team_id,

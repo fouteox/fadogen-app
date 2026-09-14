@@ -386,9 +386,14 @@ impl SyncState {
 
         let signer =
             crate::domain::teams::service::TeamService::signing_keypair_from_secret(secret_key)?;
-        self.announcer(team_id, &sender, &signer)
+        let announced = self
+            .announcer(team_id, &sender, &signer)
             .publish(blob_content, version)
             .await?;
+        if !announced {
+            log::debug!("[Sync] Skipped announcing a blob of team {team_id} replaced meanwhile");
+            return Ok(());
+        }
 
         log::info!(
             "[Sync] Announced blob v{} for team {} ({} bytes)",
