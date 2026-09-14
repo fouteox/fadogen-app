@@ -319,45 +319,73 @@ async fn member_cannot_issue_publish_or_declare_incidents() {
 }
 
 #[tokio::test]
-async fn provider_credential_incident_covers_every_server_of_its_integration() {
-    use crate::domain::{integrations::model::IntegrationType, teams::model::Integration};
+async fn provider_credential_incident_covers_every_site_of_the_team() {
+    use crate::domain::{
+        integrations::model::IntegrationType,
+        teams::model::{Integration, Server},
+    };
     let (db, key, team, first_server) = shared_tests::setup().await;
     let teams = TeamService::with_key(db.clone(), key.clone());
-    let second_server = uuid::Uuid::new_v4().to_string();
-    let custom_server = uuid::Uuid::new_v4().to_string();
-    let (second, custom) = (second_server.clone(), custom_server.clone());
+    let [sibling_server, other_server, custom_server] =
+        [(); 3].map(|()| uuid::Uuid::new_v4().to_string());
+    let (sibling, other, custom) = (
+        sibling_server.clone(),
+        other_server.clone(),
+        custom_server.clone(),
+    );
     teams
         .mutate_as_admin(&team, move |payload, _| {
+            // Two Hetzner records, which may hold tokens of the same project, a record of
+            // another provider and a DNS record.
             for (id, provider) in [
                 ("vps", IntegrationType::Hetzner),
+                ("sibling", IntegrationType::Hetzner),
+                ("other", IntegrationType::DigitalOcean),
                 ("dns", IntegrationType::Bunny),
             ] {
                 payload.integrations.push(Integration {
                     id: id.into(),
                     provider,
                     credentials: "{}".into(),
-                    created_at: "2026-09-13T00:00:00Z".into(),
+                    created_at: "2026-09-14T00:00:00Z".into(),
                     rotated_generation: 0,
                     rotation: None,
                 });
             }
+            let created = |server: &mut Server, integration: &str, provider| {
+                server.provider = Some(provider);
+                server.integration_id = Some(integration.into());
+                server.provisioning_integration_id = Some(integration.into());
+            };
             let template = payload.servers[0].clone();
-            payload.servers[0].integration_id = Some("vps".into());
-            for (id, integration) in [(second, Some("vps")), (custom, None)] {
+            created(&mut payload.servers[0], "vps", IntegrationType::Hetzner);
+            for (id, integration, provider) in [
+                (sibling, "sibling", IntegrationType::Hetzner),
+                (other, "other", IntegrationType::DigitalOcean),
+            ] {
                 let mut server = template.clone();
                 server.id = id;
-                server.integration_id = integration.map(Into::into);
+                created(&mut server, integration, provider);
                 payload.servers.push(server);
             }
+            // A server added by hand, which may run in the same project too.
+            let mut server = template;
+            server.id = custom;
+            payload.servers.push(server);
             Ok(())
         })
         .await
         .unwrap();
     let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()));
     let mut linked = Vec::new();
-    for (index, server) in [&first_server, &second_server, &custom_server]
-        .into_iter()
-        .enumerate()
+    for (index, server) in [
+        &first_server,
+        &sibling_server,
+        &other_server,
+        &custom_server,
+    ]
+    .into_iter()
+    .enumerate()
     {
         let mut request = shared_tests::request();
         request.id = format!("site-{index}");
@@ -392,8 +420,9 @@ async fn provider_credential_incident_covers_every_server_of_its_integration() {
         )
         .await
         .unwrap();
-    // The provider token controls every server created through it.
-    for (server, site) in &linked[..2] {
+    // The theft amounts to a host compromise, which reaches every site, whether a sibling
+    // record, another provider or a server added by hand runs it.
+    for (server, site) in &linked {
         assert_eq!(
             secrets.get_status(&team, server, site).await.unwrap(),
             SecretStatus::RecoveryRequired
@@ -403,33 +432,6 @@ async fn provider_credential_incident_covers_every_server_of_its_integration() {
                 .generate_app_secret(&team, server, site)
                 .await
                 .is_err()
-        );
-    }
-    let (server, site) = &linked[2];
-    assert_eq!(
-        secrets.get_status(&team, server, site).await.unwrap(),
-        SecretStatus::Missing
-    );
-    // Detaching a server leaves it within the provider's reach, and a server linked
-    // after the declaration falls under the same credential.
-    let (second, custom) = (second_server.clone(), custom_server.clone());
-    teams
-        .mutate_as_admin(&team, move |payload, _| {
-            for server in &mut payload.servers {
-                if server.id == second {
-                    server.integration_id = None;
-                } else if server.id == custom {
-                    server.integration_id = Some("vps".into());
-                }
-            }
-            Ok(())
-        })
-        .await
-        .unwrap();
-    for (server, site) in &linked[1..] {
-        assert_eq!(
-            secrets.get_status(&team, server, site).await.unwrap(),
-            SecretStatus::RecoveryRequired
         );
     }
 }
