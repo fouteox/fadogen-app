@@ -1856,3 +1856,39 @@ async fn a_peer_connecting_after_a_late_announcement_applies_the_stored_blob() {
     a.stop().await.unwrap();
     b.stop().await.unwrap();
 }
+
+/// A device announces again a stored blob whose version nothing recorded, such as one a
+/// command persisted while its announcement failed, under the version it reads from that
+/// blob, so that a peer connecting afterwards applies it.
+#[tokio::test]
+async fn a_stored_blob_without_a_recorded_version_reaches_a_connecting_peer() {
+    let (a_db, secret, team, _) = shared_tests::setup().await;
+    let b_db = second_device(&a_db, &team).await;
+    let teams = TeamService::with_key(a_db.clone(), secret.clone());
+    // A change persists, and no announcement records its version.
+    let ((), (changed, _)) = teams
+        .mutate_as_admin(&team, |payload, _| {
+            payload.description = Some("Changed without an announcement".into());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (a, a_lookup) = replica(quiet(), &a_db, &secret).await;
+    let (b, b_lookup) = replica(quiet(), &b_db, &secret).await;
+    introduce(&team, [(&a, &a_db, &a_lookup), (&b, &b_db, &b_lookup)]).await;
+    let topic = teams.get_team(&team).await.unwrap().topic_id.unwrap();
+    a.subscribe_team(&quiet(), &a_db, &team, &topic, &secret)
+        .await
+        .unwrap();
+    b.subscribe_team(&quiet(), &b_db, &team, &topic, &secret)
+        .await
+        .unwrap();
+    eventually(
+        Duration::from_secs(15),
+        "the connecting device must apply the stored blob",
+        async || stored(&b_db, &team).await.as_deref() == Some(changed.as_str()),
+    )
+    .await;
+    a.stop().await.unwrap();
+    b.stop().await.unwrap();
+}

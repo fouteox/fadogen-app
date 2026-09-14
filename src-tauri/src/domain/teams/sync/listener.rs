@@ -664,11 +664,12 @@ fn vouches_for(team: &envelope::DecryptedTeam, identity: &Identity) -> bool {
 /// authenticated, and whether it lists its announcer.
 ///
 /// Conflict resolution is delegated to the CRDT: the decision comes from the two
-/// Loro version vectors ([`crdt::compare`]), not the `u64` version, which orders
-/// nothing: the sequence of their provider orders announcements, and the version a
-/// frame is announced under only has to match the version its blob signs. This removes
-/// the old blind "higher version wins" overwrite that could erase a peer's concurrent
-/// edit.
+/// Loro version vectors ([`crdt::compare`]), not the `u64` version, which orders neither
+/// announcements nor CRDT merges. The sequence of their provider orders announcements,
+/// the version a frame is announced under only has to match the version its blob signs,
+/// and an unmergeable divergence reads it only to break a tie between rotation
+/// generations. This removes the old blind "higher version wins" overwrite that could
+/// erase a peer's concurrent edit.
 async fn reconcile_locked(
     ctx: &HandlerCtx<'_>,
     msg: &ReceivedBlob,
@@ -1620,8 +1621,10 @@ async fn purge_expired_evictions(ctx: &HandlerCtx<'_>) {
 }
 
 /// Re-announces the current local blob so that stale peers converge, under the version
-/// recorded for that very blob, since peers discard a blob announced under a version it
-/// does not sign. Without a recorded version, nothing is announced.
+/// that very blob signs, since peers discard a blob announced under another version. The
+/// version recorded for its digest serves when there is one. Otherwise the version is read
+/// from the blob once it authenticates, so that a blob no announcement recorded, such as
+/// one persisted while its announcement failed or before sync started, still reaches peers.
 async fn push_current_blob(ctx: &HandlerCtx<'_>) {
     let blob = match ctx.team_repo.get_blob(ctx.team_id).await {
         Ok(Some(b)) => b,
@@ -1634,12 +1637,26 @@ async fn push_current_blob(ctx: &HandlerCtx<'_>) {
         .await
         .get(ctx.team_id)
         .and_then(|versions| versions.of(&blob_hash));
-    let Some(version) = recorded else {
-        log::debug!(
-            "[Sync] Skipping re-push for team {}: no version recorded for its stored blob",
-            ctx.team_id
-        );
-        return;
+    let version = match recorded {
+        Some(version) => version,
+        None => match signed_version(ctx, &blob).await {
+            Ok(version) => {
+                ctx.blob_versions
+                    .write()
+                    .await
+                    .entry(ctx.team_id.to_string())
+                    .or_default()
+                    .record(blob_hash, version);
+                version
+            }
+            Err(e) => {
+                log::warn!(
+                    "[Sync] Skipping re-push for team {}: cannot read the version of its stored blob: {e}",
+                    ctx.team_id
+                );
+                return;
+            }
+        },
     };
 
     // Jitter to avoid thundering herd on simultaneous peer reconnects. `publish` skips a
@@ -1659,6 +1676,20 @@ async fn push_current_blob(ctx: &HandlerCtx<'_>) {
         ),
         Err(e) => log::warn!("[Sync] Re-push failed for team {}: {}", ctx.team_id, e),
     }
+}
+
+/// The version the stored blob `blob` of the team signs, read from that blob once it
+/// authenticates against the genesis anchor of the team.
+async fn signed_version(
+    ctx: &HandlerCtx<'_>,
+    blob: &str,
+) -> crate::domain::teams::error::Result<u64> {
+    let genesis = ctx
+        .team_repo
+        .get_trusted_genesis_hash(ctx.team_id)
+        .await?
+        .ok_or_else(|| TeamError::SignatureInvalid("the team has no genesis anchor".into()))?;
+    Ok(envelope::decrypt_team_blob(blob, ctx.secret_key, &genesis)?.version)
 }
 
 /// Announces again the removal tombstones within their retention: the neighbor that just

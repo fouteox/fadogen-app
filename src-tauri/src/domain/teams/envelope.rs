@@ -23,8 +23,10 @@ pub struct TeamBlobInner {
     /// data key — the key the control log's latest `RotateDataKey` establishes.
     pub signature: String,
     /// Version counter, starting at 1. A write raises it, while adopting another branch may
-    /// lower it, so it orders nothing: authority is the control-plane fold, the CRDT decides
-    /// merges, and the sequence of their provider orders announcements.
+    /// lower it, so it orders neither announcements, which the sequence of their provider
+    /// orders, nor CRDT merges, which version vectors decide. Authority is the control-plane
+    /// fold, and an unmergeable divergence reads the version only to break a tie between
+    /// rotation generations.
     pub version: u64,
     /// Author-signed control-plane operation log (the membership/rotation op-DAG,
     /// see [`super::control`]). Bound by the team signature ([`signed_message`]) so
