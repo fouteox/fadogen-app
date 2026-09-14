@@ -204,6 +204,23 @@ impl TeamRepository {
         Ok(tombstones)
     }
 
+    /// The end of the latest retention among the removal tombstones of `team_id` that run
+    /// past `now`, an RFC 3339 instant, or `None` when this device owes none.
+    pub async fn tombstones_pending_until(
+        &self,
+        team_id: &str,
+        now: &str,
+    ) -> Result<Option<String>> {
+        let until = sqlx::query_scalar(
+            "SELECT MAX(expires_at) FROM team_tombstones WHERE team_id = ? AND expires_at > ?",
+        )
+        .bind(team_id)
+        .bind(now)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(until)
+    }
+
     /// Forgets the removal tombstones whose retention ended by `now`, an RFC 3339 instant.
     async fn forget_expired_tombstones(&self, now: &str) -> Result<()> {
         sqlx::query("DELETE FROM team_tombstones WHERE expires_at <= ?")
