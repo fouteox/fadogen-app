@@ -307,6 +307,8 @@ pub struct Announcer<'a> {
     pub signer: &'a SigningKey,
     /// Orders the announcements of this device.
     pub sequence: &'a AnnouncementSequence,
+    /// The versions the recent blobs of each team sign, which every announcement records.
+    pub versions: &'a super::state::BlobVersions,
 }
 
 impl Announcer<'_> {
@@ -316,6 +318,7 @@ impl Announcer<'_> {
     /// anything is served or announced: no peer could apply it, and the caller must report
     /// that instead. A blob the team no longer stores once its sequence is drawn is not
     /// announced, since its announcement would follow the one of the blob that replaced it.
+    /// An announced blob records the version it signs, which announcing it again carries.
     pub async fn publish(&self, blob: &str, version: u64) -> Result<bool> {
         ensure_peers_fetch(blob, version)?;
         if blob.len() > TEAM_BLOB_GROWTH_BUDGET_BYTES {
@@ -332,6 +335,12 @@ impl Announcer<'_> {
         else {
             return Ok(false);
         };
+        self.versions
+            .write()
+            .await
+            .entry(self.team_id.to_string())
+            .or_default()
+            .record(blob_hash.clone(), version);
         self.published.insert(self.team_id, blob);
         self.announce(sequence, version, blob_hash, blob.len(), None)
             .await?;

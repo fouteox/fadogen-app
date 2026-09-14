@@ -325,15 +325,10 @@ impl SyncState {
         let teams = service.get_all_with_topic().await?;
 
         for info in &teams {
+            self.record_signed_version(&info.team_id, &info.encrypted_blob, info.version)
+                .await;
             if let Err(e) = self
-                .subscribe_new_team(
-                    emitter,
-                    pool,
-                    &info.team_id,
-                    &info.topic_id,
-                    info.version,
-                    secret_key,
-                )
+                .subscribe_team(emitter, pool, &info.team_id, &info.topic_id, secret_key)
                 .await
             {
                 log::warn!("[Sync] Failed to subscribe team {}: {}", info.team_id, e);
@@ -365,24 +360,17 @@ impl SyncState {
         .await
     }
 
-    /// Publishes a blob update to the peers of a team: this device serves the blob and
-    /// the team's gossip topic announces it, signed by the member whose age key is
-    /// `secret_key`.
+    /// Publishes a blob update to the peers of a team, and returns whether it did: this
+    /// device serves the blob and the team's gossip topic announces it, signed by the
+    /// member whose age key is `secret_key`, unless the team stores another blob by then.
     pub async fn broadcast_blob(
         &self,
         team_id: &str,
         blob_content: &str,
         version: u64,
         secret_key: &str,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let sender = self.team_sender(team_id).await?;
-
-        // The stored blob is at `version` whether or not the announcement goes out, and
-        // a later re-push announces the two together.
-        self.blob_versions
-            .write()
-            .await
-            .insert(team_id.to_string(), version);
 
         let signer =
             crate::domain::teams::service::TeamService::signing_keypair_from_secret(secret_key)?;
@@ -392,7 +380,7 @@ impl SyncState {
             .await?;
         if !announced {
             log::debug!("[Sync] Skipped announcing a blob of team {team_id} replaced meanwhile");
-            return Ok(());
+            return Ok(false);
         }
 
         log::info!(
@@ -402,7 +390,7 @@ impl SyncState {
             blob_content.len()
         );
 
-        Ok(())
+        Ok(true)
     }
 
     /// Publishes the tombstone of a member removal to that member alone, whose signing
@@ -441,6 +429,7 @@ impl SyncState {
             provider: self.endpoint.id(),
             signer,
             sequence: &self.announcement_sequence,
+            versions: &self.blob_versions,
         }
     }
 
@@ -472,7 +461,8 @@ impl SyncState {
                 )
                 .await
             {
-                Ok(()) => count += 1,
+                Ok(true) => count += 1,
+                Ok(false) => {}
                 Err(e) => log::warn!(
                     "[Sync] Startup announce failed for team {}: {}",
                     team.team_id,
@@ -488,26 +478,22 @@ impl SyncState {
         }
     }
 
-    /// Registers a new team in the sync layer: sets the initial blob version and subscribes to gossip.
-    pub async fn subscribe_new_team(
-        &self,
-        emitter: &EventEmitter,
-        pool: &SqlitePool,
-        team_id: &str,
-        topic_id: &str,
-        version: u64,
-        secret_key: &str,
-    ) -> Result<()> {
+    /// Records that `blob`, the stored blob of `team_id`, signs `version`, which the
+    /// re-announcements of that blob carry.
+    async fn record_signed_version(&self, team_id: &str, blob: &str, version: u64) {
         self.blob_versions
             .write()
             .await
-            .insert(team_id.to_string(), version);
-        self.subscribe_team(emitter, pool, team_id, topic_id, secret_key)
-            .await
+            .entry(team_id.to_string())
+            .or_default()
+            .record(
+                crate::domain::teams::crypto::sha256_hex(blob.as_bytes()),
+                version,
+            );
     }
 
     /// Subscribes to a new team's gossip topic and broadcasts the personal blob.
-    /// Called after creating or joining a team.
+    /// Called after creating or joining a team, whose stored blob signs `version`.
     pub async fn on_team_joined(
         &self,
         emitter: &EventEmitter,
@@ -517,7 +503,12 @@ impl SyncState {
         version: u64,
         secret_key: &str,
     ) -> Result<()> {
-        self.subscribe_new_team(emitter, pool, team_id, topic_id, version, secret_key)
+        let blob = TeamRepository::new(pool.clone())
+            .get_blob(team_id)
+            .await?
+            .ok_or_else(|| TeamError::NotFound(team_id.to_string()))?;
+        self.record_signed_version(team_id, &blob, version).await;
+        self.subscribe_team(emitter, pool, team_id, topic_id, secret_key)
             .await?;
         if let Err(e) = self.broadcast_personal_blob(pool, secret_key).await {
             log::warn!(

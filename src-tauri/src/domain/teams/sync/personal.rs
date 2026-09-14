@@ -33,7 +33,7 @@ pub struct GossipResources {
     pub fetch_gate: Arc<super::fetch_gate::FetchGate>,
     pub announcement_sequence: Arc<super::announcement_sequence::AnnouncementSequence>,
     pub topics: Arc<RwLock<HashMap<String, TeamTopicHandle>>>,
-    pub blob_versions: Arc<RwLock<HashMap<String, u64>>>,
+    pub blob_versions: super::state::BlobVersions,
     pub parent_cancel: CancellationToken,
     pub own_node_id: String,
 }
@@ -559,12 +559,6 @@ async fn reconcile_teams(
             "[Sync] Created placeholder for new team {} from personal blob",
             entry.team_id
         );
-
-        // Set version=0 so the listener will accept the first blob it receives
-        res.blob_versions
-            .write()
-            .await
-            .insert(entry.team_id.clone(), 0);
 
         // Seed team_peers with known device NodeIds so gossip has bootstrap peers.
         // Without this, the team_peers table would be empty for the new team and

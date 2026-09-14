@@ -1807,3 +1807,52 @@ async fn an_unmergeable_loser_carries_its_removal_to_the_winner() {
     loser.stop().await.unwrap();
     winner.stop().await.unwrap();
 }
+
+/// A device whose command announces a blob only once a newer one replaced it keeps
+/// announcing the stored blob under the version that blob signs, so that a peer
+/// connecting afterwards applies it.
+#[tokio::test]
+async fn a_peer_connecting_after_a_late_announcement_applies_the_stored_blob() {
+    let (a_db, secret, team, _) = shared_tests::setup().await;
+    let b_db = second_device(&a_db, &team).await;
+    let teams = TeamService::with_key(a_db.clone(), secret.clone());
+    let mut sealed = Vec::new();
+    for change in ["First change", "Second change"] {
+        let ((), blob) = teams
+            .mutate_as_admin(&team, move |payload, _| {
+                payload.description = Some(change.into());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        sealed.push(blob);
+    }
+    let [(older, older_version), (newer, newer_version)] = sealed.try_into().unwrap();
+    let (a, a_lookup) = replica(quiet(), &a_db, &secret).await;
+    let (b, b_lookup) = replica(quiet(), &b_db, &secret).await;
+    introduce(&team, [(&a, &a_db, &a_lookup), (&b, &b_db, &b_lookup)]).await;
+    let topic = teams.get_team(&team).await.unwrap().topic_id.unwrap();
+    a.subscribe_team(&quiet(), &a_db, &team, &topic, &secret)
+        .await
+        .unwrap();
+    // The newer blob is announced first, then the command that stored the older one
+    // announces it too late.
+    a.broadcast_blob(&team, &newer, newer_version, &secret)
+        .await
+        .unwrap();
+    a.broadcast_blob(&team, &older, older_version, &secret)
+        .await
+        .unwrap();
+    // A device that missed both connects afterwards.
+    b.subscribe_team(&quiet(), &b_db, &team, &topic, &secret)
+        .await
+        .unwrap();
+    eventually(
+        Duration::from_secs(15),
+        "the connecting device must apply the stored blob",
+        async || stored(&b_db, &team).await.as_deref() == Some(newer.as_str()),
+    )
+    .await;
+    a.stop().await.unwrap();
+    b.stop().await.unwrap();
+}
