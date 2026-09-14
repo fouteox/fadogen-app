@@ -383,6 +383,18 @@ deleting a VPS provider integration now records its identifier and provider in t
 team blob, append-only like incidents and carried with them across an unmergeable
 divergence, and the incident accepts it.
 
+A nineteenth pass raised two findings. The listener of a team awaited a whole
+tombstone round on each neighbor or lag event, drawing a sequence and broadcasting
+every retained tombstone, so that announcements and completed fetches waited behind
+the round: rounds now run in a task beside the listener, which only asks for them,
+one round at a time and at least a second after the previous one, the requests made
+meanwhile coalescing into one more, and recording a sequence never lowers the one
+recorded, which a round stopped during its draw could otherwise do. And a device
+kept a refused blob request's connection open for its ten-second linger, although
+the request cost its peer no response budget: a refused request now gets its empty
+answer and is closed with a code the fetching device reads as the blob not being
+held, as soon as the peer acknowledges that answer or after two seconds.
+
 The disposable VM controller passed again on commit `9bec679`, whose supervisor
 starts, kills and reaps the publication on the server. The SSH/HTTPS deployment
 scenario served **13,184 HTTPS requests with zero failures** in 706.77 seconds, the
@@ -396,7 +408,7 @@ The local checks ran on macOS arm64 with every fix:
 
 | Local check                         | Result                       |
 | ----------------------------------- | ---------------------------- |
-| Rust workspace tests                | 999 passed; 6 ignored        |
+| Rust workspace tests                | 1002 passed; 6 ignored       |
 | Strict workspace/all-targets Clippy | Passed with `-D warnings`    |
 | Rust formatting                     | Passed                       |
 | Python deployment/secret tests      | 69 passed; 1 skipped         |
