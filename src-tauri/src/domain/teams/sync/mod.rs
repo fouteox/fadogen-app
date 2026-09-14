@@ -51,6 +51,9 @@ pub fn generate_topic_id() -> Result<String> {
 pub async fn start_sync(emitter: EventEmitter, pool: SqlitePool) -> Result<SyncState> {
     let secret_key = transport::get_or_create_secret_key().await?;
     let published = PublishedBlobs::default();
+    if let Err(e) = published.load_tombstones(&pool).await {
+        log::warn!("[Sync] Failed to load the removal tombstones this device serves: {e}");
+    }
     let announcement_sequence =
         Arc::new(announcement_sequence::AnnouncementSequence::load(pool.clone()).await?);
     let blob_server = BlobServer::new(published.clone(), pool);

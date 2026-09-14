@@ -81,6 +81,20 @@ pub struct Team {
     pub updated_at: String,
 }
 
+/// Database row for a removal tombstone this device publishes.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct TombstoneRow {
+    /// SHA-256 hex digest of `blob`.
+    pub blob_hash: String,
+    pub team_id: String,
+    /// Base64 signing identity of the removed member it is served to.
+    pub recipient: String,
+    pub blob: String,
+    pub version: i64,
+    /// RFC 3339 instant its retention ends.
+    pub expires_at: String,
+}
+
 /// Database row for teams table.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct TeamRow {

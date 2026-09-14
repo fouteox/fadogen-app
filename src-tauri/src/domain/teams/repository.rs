@@ -2,7 +2,7 @@
 
 use super::crypto::sha256_hex;
 use super::error::{Result, TeamError};
-use super::model::TeamRow;
+use super::model::{TeamRow, TombstoneRow};
 use sqlx::SqlitePool;
 
 const TEAM_COLUMNS: &str =
@@ -158,6 +158,46 @@ impl TeamRepository {
         .fetch_all(&self.pool)
         .await?;
         Ok(ids)
+    }
+
+    /// Records a removal tombstone this device publishes, once the tombstones whose
+    /// retention ended by `now`, an RFC 3339 instant, are forgotten.
+    pub async fn save_tombstone(&self, tombstone: &TombstoneRow, now: &str) -> Result<()> {
+        self.forget_expired_tombstones(now).await?;
+        sqlx::query(
+            "INSERT OR REPLACE INTO team_tombstones (blob_hash, team_id, recipient, blob, version, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&tombstone.blob_hash)
+        .bind(&tombstone.team_id)
+        .bind(&tombstone.recipient)
+        .bind(&tombstone.blob)
+        .bind(tombstone.version)
+        .bind(&tombstone.expires_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The removal tombstones whose retention runs past `now`, an RFC 3339 instant, once
+    /// those whose retention ended are forgotten.
+    pub async fn pending_tombstones(&self, now: &str) -> Result<Vec<TombstoneRow>> {
+        self.forget_expired_tombstones(now).await?;
+        let tombstones = sqlx::query_as::<_, TombstoneRow>(
+            "SELECT blob_hash, team_id, recipient, blob, version, expires_at FROM team_tombstones WHERE expires_at > ?",
+        )
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(tombstones)
+    }
+
+    /// Forgets the removal tombstones whose retention ended by `now`, an RFC 3339 instant.
+    async fn forget_expired_tombstones(&self, now: &str) -> Result<()> {
+        sqlx::query("DELETE FROM team_tombstones WHERE expires_at <= ?")
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     // =========================================================================

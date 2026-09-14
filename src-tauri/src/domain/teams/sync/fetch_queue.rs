@@ -115,6 +115,11 @@ pub(super) enum Outcome {
     /// already. `floor`, when set, becomes the floor of its origin: the listener sets it for
     /// an authenticated blob whose announcer the stored copy or the blob itself lists.
     Fetched { floor: Option<Seen> },
+    /// The blob arrived but did not authenticate, or reconciliation cannot process it, and
+    /// it would fail the same way again. Its announcement leaves the lane, and every
+    /// announcement of the same blob is turned away until the horizon of its kind or until
+    /// the stored copy changes.
+    Rejected,
     /// No source delivered it, or reconciling it met an infrastructure failure. Unless
     /// `retry`, its announcement leaves the lane.
     Failed { retry: bool },
@@ -247,6 +252,11 @@ pub(super) struct FetchQueue {
     /// The same for the origins of every other identity, bounded apart like the shared lane,
     /// so that a flood of unknown identities never evicts what the members recorded.
     shared_first_seen: HashMap<Origin, FirstSeen>,
+    /// The blobs a lane of members rejected, by digest, each until the horizon of its kind.
+    rejected: HashMap<String, Instant>,
+    /// The same for the shared lane, bounded apart like it, so that a flood of unknown
+    /// identities never evicts what the lanes of members rejected.
+    shared_rejected: HashMap<String, Instant>,
     last_id: u64,
 }
 
@@ -261,6 +271,9 @@ impl FetchQueue {
         offer: Offer,
         now: Instant,
     ) -> Vec<Ticket> {
+        if self.rejects(&offer.blob_hash, now) {
+            return Vec::new();
+        }
         if let Some(floor) = self.floors.get_mut(&origin) {
             floor.used = now;
             if offer.sequence <= floor.sequence || floor.blob_hashes.contains(&offer.blob_hash) {
@@ -382,12 +395,14 @@ impl FetchQueue {
     }
 
     /// Records how the fetch of `ticket` ended. A fetched blob raises the floor of its origin
-    /// when the outcome carries one, and its announcement leaves the lane. A failed one
-    /// waits for its next attempt, unless it may not be retried or that attempt falls past
-    /// its horizon. The outcome of a fetch whose announcement left in the meantime changes
-    /// nothing else.
+    /// when the outcome carries one, and its announcement leaves the lane. A rejected blob
+    /// leaves it too, and announcements of that blob are turned away until its rejection
+    /// ends. A failed one waits for its next attempt, unless it may not be retried or that
+    /// attempt falls past its horizon. The outcome of a fetch whose announcement left in the
+    /// meantime changes nothing else.
     pub(super) fn finish(&mut self, ticket: Ticket, outcome: Outcome, now: Instant) {
         let origin = ticket.origin;
+        let rejected = outcome == Outcome::Rejected;
         let retry = match outcome {
             Outcome::Fetched { floor } => {
                 if let Some(seen) = floor {
@@ -395,6 +410,7 @@ impl FetchQueue {
                 }
                 None
             }
+            Outcome::Rejected => None,
             Outcome::Failed { retry } => Some(retry),
         };
         if let Some(lane) = self.members.get_mut(&(origin.identity, origin.kind))
@@ -402,8 +418,12 @@ impl FetchQueue {
                 *provider == origin.provider && held.running == Some(ticket.id)
             })
         {
+            let blob_hash = rejected.then(|| lane[position].1.offer.blob_hash.clone());
             if lane[position].1.settle(origin.kind, retry, now) {
                 lane.swap_remove(position);
+            }
+            if let Some(blob_hash) = blob_hash {
+                self.reject(blob_hash, origin.kind, true, now);
             }
             return;
         }
@@ -411,9 +431,46 @@ impl FetchQueue {
             .shared
             .iter()
             .position(|(held, waiting)| *held == origin && waiting.running == Some(ticket.id))
-            && self.shared[position].1.settle(origin.kind, retry, now)
         {
-            self.shared.swap_remove(position);
+            let blob_hash = rejected.then(|| self.shared[position].1.offer.blob_hash.clone());
+            if self.shared[position].1.settle(origin.kind, retry, now) {
+                self.shared.swap_remove(position);
+            }
+            if let Some(blob_hash) = blob_hash {
+                self.reject(blob_hash, origin.kind, false, now);
+            }
+        }
+    }
+
+    /// Whether an announcement of the blob `blob_hash` is turned away, a rejection of that
+    /// blob running past `now`.
+    fn rejects(&self, blob_hash: &str, now: Instant) -> bool {
+        [&self.rejected, &self.shared_rejected]
+            .into_iter()
+            .any(|rejected| rejected.get(blob_hash).is_some_and(|ends| *ends > now))
+    }
+
+    /// Rejects the blob `blob_hash` of `kind` until its horizon, for a lane of members when
+    /// `member`, and for the shared lane otherwise. A listener remembers `FLOOR_CAPACITY`
+    /// rejections for the lanes of members and `SHARED_CAPACITY` apart for the shared lane,
+    /// forgetting first the one that ends first.
+    fn reject(&mut self, blob_hash: String, kind: Kind, member: bool, now: Instant) {
+        let (rejected, capacity) = if member {
+            (&mut self.rejected, FLOOR_CAPACITY)
+        } else {
+            (&mut self.shared_rejected, SHARED_CAPACITY)
+        };
+        rejected.retain(|_, ends| *ends > now);
+        rejected.insert(blob_hash, now + kind.horizon());
+        while rejected.len() > capacity {
+            let Some(first_to_end) = rejected
+                .iter()
+                .min_by_key(|(_, ends)| **ends)
+                .map(|(digest, _)| digest.clone())
+            else {
+                break;
+            };
+            rejected.remove(&first_to_end);
         }
     }
 
@@ -467,13 +524,17 @@ impl FetchQueue {
     /// identity that became one move to its own lanes. A fetch still running for a moved
     /// announcement starts again, in a place of its new sort, while one that `finished`
     /// already keeps its ticket, so that its outcome settles the announcement where it
-    /// moved. Floors stay. Returns the tickets of the running fetches that moved, were
-    /// replaced or were pushed out, which the caller aborts.
+    /// moved. Floors stay, while rejected blobs are forgotten, since the new copy may process
+    /// them, as when a received rotation brings the key one lacked. Returns the tickets of
+    /// the running fetches that moved, were replaced or were pushed out, which the caller
+    /// aborts.
     pub(super) fn reclassify(
         &mut self,
         is_member: impl Fn(&Identity) -> bool,
         finished: impl Fn(&Ticket) -> bool,
     ) -> Vec<Ticket> {
+        self.rejected.clear();
+        self.shared_rejected.clear();
         let mut cancelled = Vec::new();
         let left: Vec<_> = self
             .members
@@ -1264,5 +1325,91 @@ mod tests {
         let past = first_seen + super::super::blob_transfer::TOMBSTONE_RETENTION;
         fail(&mut queue, past);
         assert!(queue.members[&(MEMBER, Kind::Tombstone)].is_empty());
+    }
+
+    #[test]
+    fn a_rejected_blob_announced_again_is_not_fetched_before_its_horizon() {
+        let mut queue = FetchQueue::default();
+        let now = Instant::now();
+        let from = origin(MEMBER, Kind::TeamBlob, 1);
+        queue.offer(from, true, offer(1, "bogus", &[1]), now);
+        let fetch = one(queue.start(now));
+        queue.finish(fetch.ticket, Outcome::Rejected, now);
+        // Announced again under a higher sequence, the rejected blob is turned away...
+        assert!(
+            queue
+                .offer(from, true, offer(2, "bogus", &[1]), now)
+                .is_empty()
+        );
+        assert!(queue.start(now).is_empty());
+        // ...until the horizon of its kind, and it never became a floor.
+        let past = now + TEAM_BLOB_HORIZON + Duration::from_secs(1);
+        queue.offer(from, true, offer(2, "bogus", &[1]), past);
+        assert_eq!(one(queue.start(past)).offer, offer(2, "bogus", &[1]));
+    }
+
+    #[test]
+    fn a_flood_of_unknown_rejections_keeps_the_rejection_of_a_member() {
+        let mut queue = FetchQueue::default();
+        let now = Instant::now();
+        let admin = origin(MEMBER, Kind::TeamBlob, 1);
+        queue.offer(admin, true, offer(1, "bogus", &[1]), now);
+        let fetch = one(queue.start(now));
+        queue.finish(fetch.ticket, Outcome::Rejected, now);
+        // More unknown identities than a listener remembers rejections for have their blobs
+        // rejected...
+        for seed in 0..=FLOOR_CAPACITY {
+            let mut identity = [9; 32];
+            identity[..8].copy_from_slice(&(seed as u64).to_be_bytes());
+            let stranger = Origin {
+                identity,
+                kind: Kind::TeamBlob,
+                provider: provider(2),
+            };
+            queue.offer(
+                stranger,
+                false,
+                offer(1, &format!("forged {seed}"), &[2]),
+                now,
+            );
+            let fetch = queue
+                .start(now)
+                .into_iter()
+                .find(|fetch| fetch.ticket.origin == stranger)
+                .unwrap();
+            queue.finish(fetch.ticket, Outcome::Rejected, now);
+        }
+        // ...and the blob the member's lane rejected is still turned away.
+        assert!(
+            queue
+                .offer(admin, true, offer(2, "bogus", &[1]), now)
+                .is_empty()
+        );
+        assert!(
+            queue
+                .start(now)
+                .iter()
+                .all(|fetch| fetch.ticket.origin != admin)
+        );
+    }
+
+    #[test]
+    fn a_rejection_ends_once_the_stored_copy_changes() {
+        let mut queue = FetchQueue::default();
+        let now = Instant::now();
+        let from = origin(MEMBER, Kind::TeamBlob, 1);
+        queue.offer(from, true, offer(1, "undecryptable", &[1]), now);
+        let fetch = one(queue.start(now));
+        queue.finish(fetch.ticket, Outcome::Rejected, now);
+        assert!(
+            queue
+                .offer(from, true, offer(2, "undecryptable", &[1]), now)
+                .is_empty()
+        );
+        // A new stored copy may hold the key that the blob lacked...
+        queue.reclassify(|_| true, |_| false);
+        // ...so that the blob is fetched again.
+        queue.offer(from, true, offer(3, "undecryptable", &[1]), now);
+        assert_eq!(one(queue.start(now)).offer, offer(3, "undecryptable", &[1]));
     }
 }
