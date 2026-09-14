@@ -458,10 +458,11 @@ async fn provider_credential_incident_covers_every_site_of_the_team() {
 
 #[tokio::test]
 async fn host_compromise_is_declared_on_a_server_whose_record_was_deleted() {
+    use crate::domain::servers::service::ServerService;
     let (db, key, team, server) = shared_tests::setup().await;
     let teams = TeamService::with_key(db.clone(), key.clone());
-    let deleted_server = uuid::Uuid::new_v4().to_string();
-    let added = deleted_server.clone();
+    let compromised = uuid::Uuid::new_v4().to_string();
+    let added = compromised.clone();
     teams
         .mutate_as_admin(&team, move |payload, _| {
             let mut record = payload.servers[0].clone();
@@ -471,17 +472,31 @@ async fn host_compromise_is_declared_on_a_server_whose_record_was_deleted() {
         })
         .await
         .unwrap();
-    let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
+    let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()));
+    let (remaining, _) = sites
         .link(&team, &server, shared_tests::request(), "App".into())
         .await
         .unwrap();
-    // The record of the compromised machine is deleted before its compromise is reported...
-    let removed = deleted_server.clone();
-    teams
-        .mutate_as_admin(&team, move |payload, _| {
-            payload.servers.retain(|record| record.id != removed);
-            Ok(())
-        })
+    let mut request = shared_tests::request();
+    request.id = "compromised".into();
+    request.project_id = "compromised".into();
+    request.domain = "compromised.example.com".into();
+    let (removed, _) = sites
+        .link(&team, &compromised, request, "Compromised".into())
+        .await
+        .unwrap();
+    // The sites of the compromised machine are removed and its record deleted before its
+    // compromise is reported...
+    sites
+        .request_removal(&team, &compromised, &removed.id)
+        .await
+        .unwrap();
+    sites
+        .finish_removal(&team, &compromised, &removed.id)
+        .await
+        .unwrap();
+    ServerService::new(TeamService::with_key(db.clone(), key.clone()))
+        .delete_server(&team, &compromised)
         .await
         .unwrap();
     // ...which proves nothing about the machine, so the incident still covers the team.
@@ -489,14 +504,53 @@ async fn host_compromise_is_declared_on_a_server_whose_record_was_deleted() {
     secrets
         .declare_incident(
             &team,
-            IncidentScope::Server(deleted_server),
+            IncidentScope::Server(compromised),
             IncidentKind::HostCompromise,
         )
         .await
         .unwrap();
     assert_eq!(
-        secrets.get_status(&team, &server, &site.id).await.unwrap(),
+        secrets
+            .get_status(&team, &server, &remaining.id)
+            .await
+            .unwrap(),
         SecretStatus::RecoveryRequired
+    );
+}
+
+#[tokio::test]
+async fn host_compromise_is_refused_on_a_server_nothing_names() {
+    use crate::domain::teams::repository::TeamRepository;
+    let (db, key, team, server) = shared_tests::setup().await;
+    let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
+        .link(&team, &server, shared_tests::request(), "App".into())
+        .await
+        .unwrap();
+    let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
+    let repository = TeamRepository::new(db.clone());
+    let before = repository.get_blob(&team).await.unwrap();
+    // An incident stays in the team blob forever, so neither a site id, an unknown server nor
+    // an oversized string is recorded as a compromised host.
+    for named in [
+        site.id.clone(),
+        uuid::Uuid::new_v4().to_string(),
+        "x".repeat(1 << 20),
+    ] {
+        assert!(
+            secrets
+                .declare_incident(
+                    &team,
+                    IncidentScope::Server(named),
+                    IncidentKind::HostCompromise
+                )
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(repository.get_blob(&team).await.unwrap(), before);
+    assert_eq!(
+        secrets.get_status(&team, &server, &site.id).await.unwrap(),
+        SecretStatus::Missing
     );
 }
 

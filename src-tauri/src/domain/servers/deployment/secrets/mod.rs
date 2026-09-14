@@ -92,7 +92,8 @@ pub enum IncidentCoverage {
     /// compromised machine may answer behind other server records, under addresses and
     /// SSH host keys it controls, so no record is known to be out of its reach until
     /// integrity recovery establishes a new trusted host baseline. The record of `server`
-    /// may be gone, since deleting it proves nothing about the machine.
+    /// may be gone once its sites were removed, since deleting it proves nothing about the
+    /// machine.
     Host {
         server: String,
     },
@@ -264,9 +265,9 @@ impl SiteSecretService {
 
 /// Resolves what a declaration covers. Disclosure and process compromise name an
 /// active site; a deployment channel incident names one of its sites and covers the
-/// image repository they deploy from; a host compromise names a server, even one whose record was deleted, and covers the
-/// whole team; and a provider credential names the VPS provider integration holding it
-/// and covers the whole team too.
+/// image repository they deploy from; a host compromise names a server that a record or
+/// a site still names, and covers the whole team; and a provider credential names the
+/// VPS provider integration holding it and covers the whole team too.
 fn incident_coverage(
     payload: &TeamPayload,
     scope: IncidentScope,
@@ -290,9 +291,16 @@ fn incident_coverage(
             },
             None => return Err(scope_mismatch()),
         },
-        // A deleted record proves nothing about the machine, and the incident covers the
-        // whole team anyway, so any server the administrator names is accepted.
-        (IncidentKind::HostCompromise, IncidentScope::Server(id)) if !id.trim().is_empty() => {
+        // A host compromise may name a server whose record was deleted once its sites were
+        // removed, since deleting a record proves nothing about the machine. The incident
+        // stays in the team blob forever, so only a server a record or a site names counts.
+        (IncidentKind::HostCompromise, IncidentScope::Server(id))
+            if payload.servers.iter().any(|server| server.id == id)
+                || payload
+                    .deployment_sites
+                    .iter()
+                    .any(|site| site.server_id == id) =>
+        {
             IncidentCoverage::Host { server: id }
         }
         (IncidentKind::ProviderCredential, IncidentScope::Integration(id))
