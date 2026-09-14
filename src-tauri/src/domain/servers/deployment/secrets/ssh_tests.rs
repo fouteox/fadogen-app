@@ -89,7 +89,8 @@ async fn site_secrets_over_real_ssh() {
     checked(&ssh, "test -f /etc/fadogen-qualification-vm").await;
     // Output exceeds the SSH receive window before the server starts reading.
     let input = vec![b'x'; 8 * 1024 * 1024];
-    let duplex = tokio::time::timeout(Duration::from_secs(30), ssh.exec_with_stdin(
+    let session = ssh.open_session().await.unwrap();
+    let duplex = tokio::time::timeout(Duration::from_secs(30), session.exec_with_stdin(
         "python3 -c 'import sys; sys.stdout.write(\"y\" * 4194304); sys.stdout.flush(); print(len(sys.stdin.buffer.read()))'", &input,
     )).await.expect("SSH input and output must not deadlock").unwrap();
     assert!(duplex.success());
