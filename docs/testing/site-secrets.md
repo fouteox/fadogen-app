@@ -33,17 +33,17 @@ The registered Tauri commands are:
   compromise names a server that a record or a site still names, including one whose
   record was deleted once its sites were removed, and covers every site of the team,
   since the machine controls its SSH host key and may answer behind any other server
-  record. A provider credential names the VPS provider integration holding it and
-  covers every site of the team, since ADR 0023 turns its theft into a host
-  compromise: a machine its holder controls or clones gives away the tokens and
-  values it holds, and the team cannot tell which account or project another
-  integration holds a token of, nor where a server added by hand runs. The incident
-  blocks subsequent issuance and publication for the affected scope. On this device
-  it first waits for publications already in flight, and publications starting
-  meanwhile re-read the state after it. When the team blob exceeds the 256 MiB peers
-  fetch, the incident is still recorded here and the command reports that other
-  devices will not receive it. It does not freeze a running workload, revoke
-  credentials or settle a recovery.
+  record. A provider credential names the VPS provider integration holding it,
+  including one the team deleted, and covers every site of the team, since ADR 0023
+  turns its theft into a host compromise: a machine its holder controls or clones
+  gives away the tokens and values it holds, and the team cannot tell which account
+  or project another integration holds a token of, nor where a server added by hand
+  runs. The incident blocks subsequent issuance and publication for the affected
+  scope. On this device it first waits for publications already in flight, and
+  publications starting meanwhile re-read the state after it. When the team blob
+  exceeds the 256 MiB peers fetch, the incident is still recorded here and the
+  command reports that other devices will not receive it. It does not freeze a
+  running workload, revoke credentials or settle a recovery.
 
 All four require a team administrator. No raw value crosses this IPC boundary;
 `Team` remains redacted and debug formatting of a secret value is redacted too.
@@ -365,6 +365,24 @@ from the window and from its signer's share before it loads, so that a request
 arriving meanwhile finds those bytes spent. A read that ends without an answer keeps
 them spent, so that cancelled reads cannot hold the window at no cost.
 
+An eighteenth pass raised three findings. A device whose two loads of the recorded
+tombstones failed at startup still reported sync ready, and nothing loaded them
+before a restart, since neighbor and lag events only announce the tombstones held in
+memory: a failed load is now tried again in the background, with a delay doubling up
+to five minutes and without the sync lock commands wait for, until it succeeds or
+sync stops. A load also restores the order of removals under one lock, so that no
+announcement round sees it half restored: every recorded tombstone, held already or
+not, takes its place again in the order the removals recorded them, and one
+published after the records were read goes after them. A joiner read an invitation
+answer up to the 256 MiB peers fetch before parsing it, although an accepted answer
+carries the team blob its invitation has just grown within the 8 MiB growth budget,
+JSON around one base64 string that escaping grows by a few bytes: it now reads at
+most that budget plus 4 KiB of framing. And a provider credential incident was
+refused once its integration had been deleted along with the servers it created:
+deleting a VPS provider integration now records its identifier and provider in the
+team blob, append-only like incidents and carried with them across an unmergeable
+divergence, and the incident accepts it.
+
 The disposable VM controller passed again on commit `9bec679`, whose supervisor
 starts, kills and reaps the publication on the server. The SSH/HTTPS deployment
 scenario served **13,184 HTTPS requests with zero failures** in 706.77 seconds, the
@@ -378,7 +396,7 @@ The local checks ran on macOS arm64 with every fix:
 
 | Local check                         | Result                       |
 | ----------------------------------- | ---------------------------- |
-| Rust workspace tests                | 990 passed; 6 ignored        |
+| Rust workspace tests                | 999 passed; 6 ignored        |
 | Strict workspace/all-targets Clippy | Passed with `-D warnings`    |
 | Rust formatting                     | Passed                       |
 | Python deployment/secret tests      | 69 passed; 1 skipped         |
