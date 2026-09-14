@@ -150,10 +150,13 @@ impl ResponseBudget {
                 < self.per_signer
     }
 
-    /// Reserves the reading of a persisted blob for `signer`, when the window still answers
-    /// it and no other request of theirs is reading one.
-    fn reserve_read(&mut self, signer: &Signer) -> bool {
-        if !self.has_room(signer) || self.reading.contains(signer) {
+    /// Reserves the reading of a persisted blob of `len` bytes for `signer`, when no other
+    /// request of theirs is reading one, and spends those bytes at once as [`Self::take`]
+    /// does. A request arriving while the blob loads thus finds them spent, and a read that
+    /// ends without an answer still costs its signer, so that cancelling reads cannot hold
+    /// the window at no cost.
+    fn reserve_read(&mut self, signer: &Signer, len: usize) -> bool {
+        if self.reading.contains(signer) || !self.take(*signer, len) {
             return false;
         }
         self.reading.insert(*signer);
@@ -161,22 +164,24 @@ impl ResponseBudget {
     }
 }
 
-/// The reading of a persisted blob reserved for one signer, released when dropped. The
-/// request holds it until its response is charged, so that the concurrent requests of one
-/// signer read the database once.
+/// The reading of a persisted blob reserved for one signer, its bytes already spent, and
+/// released when dropped. The request holds it until it returns, so that the concurrent
+/// requests of one signer read the database once.
 struct PersistedRead<'a> {
     budget: &'a parking_lot::Mutex<ResponseBudget>,
     signer: Signer,
 }
 
 impl<'a> PersistedRead<'a> {
-    /// Reserves the reading for `signer`, unless [`ResponseBudget::reserve_read`] refuses.
-    fn reserve(budget: &'a parking_lot::Mutex<ResponseBudget>, signer: Signer) -> Option<Self> {
-        if budget.lock().reserve_read(&signer) {
-            Some(Self { budget, signer })
-        } else {
-            None
-        }
+    /// Reserves the reading of `len` bytes for `signer`, unless
+    /// [`ResponseBudget::reserve_read`] refuses.
+    fn reserve(
+        budget: &'a parking_lot::Mutex<ResponseBudget>,
+        signer: Signer,
+        len: usize,
+    ) -> Option<Self> {
+        let reserved = budget.lock().reserve_read(&signer, len);
+        reserved.then(|| Self { budget, signer })
     }
 }
 
@@ -708,8 +713,8 @@ impl BlobServer {
         size: usize,
         signer: Signer,
     ) -> Result<Option<Arc<str>>> {
-        // A persisted blob comes with its reserved reading, held until the response is charged.
-        let (blob, _read) = match self.published.find(digest) {
+        // A persisted blob comes with its reserved reading, whose bytes are already spent.
+        let (blob, read) = match self.published.find(digest) {
             Some(Servable::Tombstone { recipient, blob }) => {
                 ((recipient == signer).then_some(blob), None)
             }
@@ -727,17 +732,18 @@ impl BlobServer {
         let Some(blob) = blob.filter(|blob| blob.len() == size) else {
             return Ok(None);
         };
-        if !self.budget.lock().take(signer, blob.len()) {
+        if read.is_none() && !self.budget.lock().take(signer, blob.len()) {
             log::debug!("[Sync] Team blob response budget spent for this window");
             return Ok(None);
         }
         Ok(Some(blob))
     }
 
-    /// The persisted team blob whose digest is `digest`, with the reading reserved for
-    /// `signer`. It is read only once `signer` is known to be a current member of its team,
-    /// its stored length is the announced `size`, and `signer` has budget left in the
-    /// window with no other request of theirs reading one.
+    /// The persisted team blob whose digest is `digest`, with the reading of its `size` bytes
+    /// reserved for `signer`. It is read only once `signer` is known to be a current member
+    /// of its team, its stored length is the announced `size`, and the window, which spends
+    /// those bytes before the blob loads, still answers `signer` with no other request of
+    /// theirs reading one. Members racing for a blob that fills the window thus load it once.
     async fn read_persisted(
         &self,
         digest: &Digest,
@@ -752,7 +758,7 @@ impl BlobServer {
         if !self.is_member(&team_id, signer).await? || len != size as u64 {
             return Ok(None);
         }
-        let Some(read) = PersistedRead::reserve(&self.budget, *signer) else {
+        let Some(read) = PersistedRead::reserve(&self.budget, *signer, size) else {
             return Ok(None);
         };
         #[cfg(test)]
@@ -1572,6 +1578,69 @@ mod tests {
             server.blob_loads.load(std::sync::atomic::Ordering::Relaxed),
             1
         );
+    }
+
+    #[test]
+    fn a_persisted_read_charges_the_window_before_it_loads() {
+        let budget = parking_lot::Mutex::new(ResponseBudget::new(100, 100));
+        let [first, second] = [[1; 32], [2; 32]];
+        let read = PersistedRead::reserve(&budget, first, 100).expect("the window is unspent");
+        // Another member's request sees the bytes of the read in flight as spent...
+        assert!(PersistedRead::reserve(&budget, second, 100).is_none());
+        // ...and they stay spent once that read ends unanswered, so that cancelling a read
+        // cannot be repeated to hold the window at no cost.
+        drop(read);
+        assert!(PersistedRead::reserve(&budget, second, 100).is_none());
+        assert_eq!(budget.lock().spent, 100);
+    }
+
+    #[test]
+    fn a_persisted_read_spends_its_signer_share_before_it_loads() {
+        let budget = parking_lot::Mutex::new(ResponseBudget::new(1000, 100));
+        let signer = [1; 32];
+        let _read = PersistedRead::reserve(&budget, signer, 100).expect("the share is unspent");
+        // A published blob this signer asks for meanwhile finds its share spent.
+        assert!(!budget.lock().take(signer, 10));
+    }
+
+    #[tokio::test]
+    async fn a_persisted_read_in_flight_leaves_other_members_nothing_to_load() {
+        let (db, secret, team, _) = shared_tests::setup().await;
+        let (blob, blob_hash) = stored_blob(&db, &team).await;
+        let digest: Digest = hex::decode(&blob_hash).unwrap().try_into().unwrap();
+        let published = PublishedBlobs::default();
+        let published_digest: Digest = hex::decode(published.insert(&team, "published"))
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let server = BlobServer::new(published, db)
+            .with_secret_key(&secret)
+            .with_response_budget(blob.len(), blob.len());
+        let member = signer_of(&secret).verifying_key().to_bytes();
+        let loads = || server.blob_loads.load(std::sync::atomic::Ordering::Relaxed);
+        // Another member's read of a blob that fills the window is in flight...
+        let read = PersistedRead::reserve(&server.budget, [7; 32], blob.len()).unwrap();
+        // ...so this member's request loads nothing, and a published blob goes unanswered too.
+        let persisted = server.grant(&digest, blob.len(), member).await.unwrap();
+        assert!(persisted.is_none());
+        let cached = server
+            .grant(&published_digest, "published".len(), member)
+            .await
+            .unwrap();
+        assert!(cached.is_none());
+        assert_eq!(loads(), 0);
+        drop(read);
+        // The next window answers the member with a single load.
+        server.budget.lock().started -= RESPONSE_WINDOW;
+        assert_eq!(
+            server
+                .grant(&digest, blob.len(), member)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(blob.as_str())
+        );
+        assert_eq!(loads(), 1);
     }
 
     #[tokio::test]
