@@ -3,12 +3,13 @@
 //! A verified announcement waits in a lane. Each member of the team, as the stored copy
 //! of this device resolves it, has one lane per kind of blob, and every other identity
 //! shares one bounded lane. A stale copy thus still fetches from a member it does not know
-//! yet, such as an admin added while the device was away. Every device counts its versions
-//! on its own, so two devices of one member may announce different blobs at the same
-//! version: a lane keeps one announcement per provider, and a version only replaces or
-//! turns away another from the same provider. A lane runs one fetch at a time, a failed
-//! fetch is tried again after a capped exponential backoff until the horizon of its kind of
-//! blob, and [`super::fetch_gate::FetchGate`] bounds the fetches of every team together.
+//! yet, such as an admin added while the device was away. The version of a blob does not
+//! order announcements: it goes back when a device adopts another branch, and two devices
+//! of one member may announce different blobs at the same version. The sequence their
+//! provider signs orders them instead, and a lane keeps one announcement per provider. A
+//! lane runs one fetch at a time, a failed fetch is tried again after a capped exponential
+//! backoff until the horizon of its kind of blob, and [`super::fetch_gate::FetchGate`]
+//! bounds the fetches of every team together.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -62,7 +63,7 @@ impl Kind {
 }
 
 /// Who announced a blob: the identity that signed the announcement, the kind of blob, and
-/// the device named as its provider, whose versions only grow.
+/// the device named as its provider, whose sequence orders its announcements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Origin {
     pub(super) identity: Identity,
@@ -73,11 +74,21 @@ pub(super) struct Origin {
 /// The blob a verified announcement names, and where to fetch it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Offer {
+    /// The sequence of the announcement, which orders it among those of its provider.
+    pub(super) sequence: u64,
+    /// The version of the blob, which only reconciliation reads.
     pub(super) version: u64,
     pub(super) blob_hash: String,
     /// The size its announcement signs, which bounds what a fetch reads and how long it runs.
     pub(super) size: usize,
     pub(super) sources: Vec<EndpointId>,
+}
+
+/// The announcement a floor remembers: its sequence and the blob it named.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Seen {
+    pub(super) sequence: u64,
+    pub(super) blob_hash: String,
 }
 
 /// A fetch to start, under the ticket that reports how it ended.
@@ -97,12 +108,12 @@ pub(super) struct Ticket {
 }
 
 /// How a fetch ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
     /// The blob arrived and went through reconciliation, or turned out to be stored
-    /// already. `version`, when set, becomes the floor of its origin: the version the blob
-    /// authenticated as, for an announcer that the stored copy or the blob itself lists.
-    Fetched { version: Option<u64> },
+    /// already. `floor`, when set, becomes the floor of its origin: the listener sets it for
+    /// an authenticated blob whose announcer the stored copy or the blob itself lists.
+    Fetched { floor: Option<Seen> },
     /// No source delivered it, or reconciling it met an infrastructure failure. Unless
     /// `retry`, its announcement leaves the lane.
     Failed { retry: bool },
@@ -135,36 +146,44 @@ impl Waiting {
         }
     }
 
-    /// Takes a new announcement from the same origin. A strictly higher version replaces
-    /// this one and returns the id of the fetch it cancels, and new sources for the same
-    /// blob join it and make it due at once. Anything else changes nothing.
+    /// Takes a new announcement from the same origin. Another blob under a strictly higher
+    /// sequence replaces this one and returns the id of the fetch it cancels. A newer
+    /// announcement of the same blob keeps its fetch: it refreshes the sequence and the
+    /// start of the horizon, and new sources join it and make it due at once. Anything else
+    /// changes nothing.
     fn take(&mut self, offer: Offer, now: Instant) -> Option<u64> {
         self.touched = now;
-        if offer.version > self.offer.version {
+        if offer.blob_hash != self.offer.blob_hash {
+            if offer.sequence <= self.offer.sequence {
+                return None;
+            }
             let cancelled = self.running;
             *self = Self::new(offer, now);
             return cancelled;
         }
-        if offer.version == self.offer.version && offer.blob_hash == self.offer.blob_hash {
-            let known = self.offer.sources.len();
-            for source in offer.sources {
-                if self.offer.sources.len() < SOURCES_PER_BLOB
-                    && !self.offer.sources.contains(&source)
-                {
-                    self.offer.sources.push(source);
-                }
+        if offer.sequence > self.offer.sequence {
+            self.offer.sequence = offer.sequence;
+            self.announced = now;
+        }
+        let known = self.offer.sources.len();
+        for source in offer.sources {
+            if self.offer.sources.len() < SOURCES_PER_BLOB && !self.offer.sources.contains(&source)
+            {
+                self.offer.sources.push(source);
             }
-            if self.offer.sources.len() > known && self.running.is_none() {
-                self.due = now;
-            }
+        }
+        if self.offer.sources.len() > known && self.running.is_none() {
+            self.due = now;
         }
         None
     }
 
-    /// Records how its running fetch ended, and returns whether it leaves its lane.
-    fn settle(&mut self, kind: Kind, outcome: Outcome, now: Instant) -> bool {
+    /// Records how its running fetch ended, and returns whether it leaves its lane. `retry`
+    /// is `None` for a fetched blob, and says for a failed fetch whether it may be tried
+    /// again.
+    fn settle(&mut self, kind: Kind, retry: Option<bool>, now: Instant) -> bool {
         self.running = None;
-        let Outcome::Failed { retry } = outcome else {
+        let Some(retry) = retry else {
             return true;
         };
         self.failures = self.failures.saturating_add(1);
@@ -181,10 +200,11 @@ fn backoff(failures: u32) -> Duration {
     (doubled + doubled.mul_f64(fastrand::f64() / 4.0)).min(RETRY_CAP)
 }
 
-/// The highest version fetched and authenticated for one origin, and when it last served.
-#[derive(Clone, Copy, Debug)]
+/// The floor of one origin: the most recent announcement fetched or settled from it, and
+/// when the floor last served.
+#[derive(Clone, Debug)]
 struct Floor {
-    version: u64,
+    seen: Seen,
     used: Instant,
 }
 
@@ -198,8 +218,9 @@ pub(super) struct FetchQueue {
     members: HashMap<(Identity, Kind), MemberLane>,
     /// The lane of every identity outside the stored copy, one announcement per origin.
     shared: Vec<(Origin, Waiting)>,
-    /// Floors by origin, whichever lane its identity belongs to: an announcement at or
-    /// below the floor of its origin is a replay.
+    /// Floors by origin, whichever lane its identity belongs to: an announcement at or below
+    /// the sequence of its origin's floor is a replay, and one of the blob the floor names
+    /// has nothing new to fetch.
     floors: HashMap<Origin, Floor>,
     last_id: u64,
 }
@@ -217,7 +238,8 @@ impl FetchQueue {
     ) -> Vec<Ticket> {
         if let Some(floor) = self.floors.get_mut(&origin) {
             floor.used = now;
-            if offer.version <= floor.version {
+            if offer.sequence <= floor.seen.sequence || offer.blob_hash == floor.seen.blob_hash {
+                floor.seen.sequence = floor.seen.sequence.max(offer.sequence);
                 return Vec::new();
             }
         }
@@ -286,24 +308,28 @@ impl FetchQueue {
         fetches
     }
 
-    /// Records how the fetch of `ticket` ended. A fetched blob that authenticated raises the
-    /// floor of its origin, and its announcement leaves the lane. A failed one waits for its
-    /// next attempt, unless it may not be retried or that attempt falls past its horizon.
-    /// The outcome of a fetch whose announcement left in the meantime changes nothing else.
+    /// Records how the fetch of `ticket` ended. A fetched blob raises the floor of its origin
+    /// when the outcome carries one, and its announcement leaves the lane. A failed one
+    /// waits for its next attempt, unless it may not be retried or that attempt falls past
+    /// its horizon. The outcome of a fetch whose announcement left in the meantime changes
+    /// nothing else.
     pub(super) fn finish(&mut self, ticket: Ticket, outcome: Outcome, now: Instant) {
         let origin = ticket.origin;
-        if let Outcome::Fetched {
-            version: Some(version),
-        } = outcome
-        {
-            self.raise_floor(origin, version, now);
-        }
+        let retry = match outcome {
+            Outcome::Fetched { floor } => {
+                if let Some(seen) = floor {
+                    self.raise_floor(origin, seen, now);
+                }
+                None
+            }
+            Outcome::Failed { retry } => Some(retry),
+        };
         if let Some(lane) = self.members.get_mut(&(origin.identity, origin.kind))
             && let Some(position) = lane.iter().position(|(provider, held)| {
                 *provider == origin.provider && held.running == Some(ticket.id)
             })
         {
-            if lane[position].1.settle(origin.kind, outcome, now) {
+            if lane[position].1.settle(origin.kind, retry, now) {
                 lane.swap_remove(position);
             }
             return;
@@ -312,22 +338,21 @@ impl FetchQueue {
             .shared
             .iter()
             .position(|(held, waiting)| *held == origin && waiting.running == Some(ticket.id))
-            && self.shared[position].1.settle(origin.kind, outcome, now)
+            && self.shared[position].1.settle(origin.kind, retry, now)
         {
             self.shared.swap_remove(position);
         }
     }
 
-    /// Settles what `origin` announced before a blob it announced now, which is stored
-    /// already at `version`. Its waiting announcement at or below that version leaves its
-    /// lane. Settling costs no fetch, so the floor of `origin` rises only if it exists
-    /// already or if a lane of members keeps an announcement of that provider: an identity
-    /// outside the stored copy gets none. Returns the ticket of the fetch that left, which
-    /// the caller aborts.
+    /// Settles what `origin` announced before `seen`, its announcement of a blob stored
+    /// already. Its waiting announcement at or below that sequence leaves its lane. Settling
+    /// costs no fetch, so the floor of `origin` rises only if it exists already or if a lane
+    /// of members keeps an announcement of that provider: an identity outside the stored
+    /// copy gets none. Returns the ticket of the fetch that left, which the caller aborts.
     pub(super) fn settle_stored(
         &mut self,
         origin: Origin,
-        version: u64,
+        seen: Seen,
         now: Instant,
     ) -> Vec<Ticket> {
         let mut raise = self.floors.contains_key(&origin);
@@ -338,18 +363,18 @@ impl FetchQueue {
                 .position(|(provider, _)| *provider == origin.provider)
         {
             raise = true;
-            if lane[position].1.offer.version <= version {
+            if lane[position].1.offer.sequence <= seen.sequence {
                 left = Some(lane.swap_remove(position).1);
             }
         } else if let Some(position) = self
             .shared
             .iter()
-            .position(|(held, waiting)| *held == origin && waiting.offer.version <= version)
+            .position(|(held, waiting)| *held == origin && waiting.offer.sequence <= seen.sequence)
         {
             left = Some(self.shared.swap_remove(position).1);
         }
         if raise {
-            self.raise_floor(origin, version, now);
+            self.raise_floor(origin, seen, now);
         }
         tickets(origin, left.and_then(|waiting| waiting.running))
     }
@@ -410,7 +435,7 @@ impl FetchQueue {
                 .iter_mut()
                 .find(|(provider, _)| *provider == origin.provider)
             {
-                if waiting.offer.version > held.offer.version {
+                if waiting.offer.sequence > held.offer.sequence {
                     let replaced = std::mem::replace(held, waiting);
                     cancelled.extend(tickets(origin, replaced.running));
                 }
@@ -429,16 +454,21 @@ impl FetchQueue {
         cancelled
     }
 
-    /// Raises the floor of `origin` to `version`. A listener remembers as many floors per
-    /// identity and kind as a lane keeps providers, and `FLOOR_CAPACITY` in all, forgetting
-    /// the least recently used first.
-    fn raise_floor(&mut self, origin: Origin, version: u64, now: Instant) {
-        let floor = self
-            .floors
-            .entry(origin)
-            .or_insert(Floor { version, used: now });
-        floor.version = floor.version.max(version);
-        floor.used = now;
+    /// Raises the floor of `origin` to `seen`, unless it stands at a later announcement
+    /// already. A listener remembers as many floors per identity and kind as a lane keeps
+    /// providers, and `FLOOR_CAPACITY` in all, forgetting the least recently used first.
+    fn raise_floor(&mut self, origin: Origin, seen: Seen, now: Instant) {
+        match self.floors.get_mut(&origin) {
+            Some(floor) => {
+                floor.used = now;
+                if seen.sequence >= floor.seen.sequence {
+                    floor.seen = seen;
+                }
+            }
+            None => {
+                self.floors.insert(origin, Floor { seen, used: now });
+            }
+        }
         let same_lane =
             |held: &Origin| held.identity == origin.identity && held.kind == origin.kind;
         if self.floors.keys().filter(|held| same_lane(held)).count() > PROVIDERS_PER_LANE {
@@ -551,12 +581,29 @@ mod tests {
         }
     }
 
-    fn offer(version: u64, blob_hash: &str, sources: &[u8]) -> Offer {
+    /// An announcement under `sequence` of the blob `blob_hash`, which stands at that version
+    /// too.
+    fn offer(sequence: u64, blob_hash: &str, sources: &[u8]) -> Offer {
         Offer {
-            version,
+            sequence,
+            version: sequence,
             blob_hash: blob_hash.to_string(),
             size: 1_024,
             sources: sources.iter().map(|seed| provider(*seed)).collect(),
+        }
+    }
+
+    fn seen(sequence: u64, blob_hash: &str) -> Seen {
+        Seen {
+            sequence,
+            blob_hash: blob_hash.to_string(),
+        }
+    }
+
+    /// The outcome of `fetch` reconciled for an announcer the listener vouches for.
+    fn fetched(fetch: &Fetch) -> Outcome {
+        Outcome::Fetched {
+            floor: Some(seen(fetch.offer.sequence, &fetch.offer.blob_hash)),
         }
     }
 
@@ -566,21 +613,21 @@ mod tests {
     }
 
     #[test]
-    fn a_member_lane_takes_only_a_version_above_what_its_provider_announced_and_fetched() {
+    fn a_member_lane_takes_only_an_announcement_newer_than_what_its_provider_sent() {
         let mut queue = FetchQueue::default();
         let now = Instant::now();
         let from = origin(MEMBER, Kind::TeamBlob, 1);
         assert!(
             queue
-                .offer(from, true, offer(2, "v2", &[1]), now)
+                .offer(from, true, offer(2, "s2", &[1]), now)
                 .is_empty()
         );
         let first = one(queue.start(now));
-        assert_eq!(first.offer, offer(2, "v2", &[1]));
-        // A lower version, or another blob at the same version, changes nothing...
+        assert_eq!(first.offer, offer(2, "s2", &[1]));
+        // An older announcement, or another blob under the same sequence, changes nothing...
         assert!(
             queue
-                .offer(from, true, offer(1, "v1", &[1]), now)
+                .offer(from, true, offer(1, "s1", &[1]), now)
                 .is_empty()
         );
         assert!(
@@ -588,22 +635,22 @@ mod tests {
                 .offer(from, true, offer(2, "other", &[1]), now)
                 .is_empty()
         );
-        // ...while a higher one replaces the running fetch.
+        // ...while a newer one of another blob replaces the running fetch.
         assert_eq!(
-            queue.offer(from, true, offer(3, "v3", &[1]), now),
+            queue.offer(from, true, offer(3, "s3", &[1]), now),
             [first.ticket]
         );
         let second = one(queue.start(now));
-        queue.finish(first.ticket, Outcome::Fetched { version: Some(2) }, now);
+        queue.finish(first.ticket, fetched(&first), now);
         assert!(
             queue.start(now).is_empty(),
             "a replaced fetch no longer counts"
         );
-        queue.finish(second.ticket, Outcome::Fetched { version: Some(3) }, now);
-        // The version its blob authenticated turns the same version away when announced again.
+        queue.finish(second.ticket, fetched(&second), now);
+        // A replay of the announcement fetched last is turned away.
         assert!(
             queue
-                .offer(from, true, offer(3, "v3", &[2]), now)
+                .offer(from, true, offer(3, "s3", &[2]), now)
                 .is_empty()
         );
         assert!(queue.start(now).is_empty());
@@ -611,16 +658,108 @@ mod tests {
     }
 
     #[test]
-    fn versions_compare_within_one_provider_only() {
+    fn a_provider_announcing_back_below_what_was_fetched_is_fetched_again() {
+        let mut queue = FetchQueue::default();
+        let now = Instant::now();
+        let from = origin(MEMBER, Kind::TeamBlob, 1);
+        let at_version = |sequence, blob_hash, version| Offer {
+            version,
+            ..offer(sequence, blob_hash, &[1])
+        };
+        queue.offer(from, true, at_version(1, "v30", 30), now);
+        let fetched_v30 = one(queue.start(now));
+        queue.finish(fetched_v30.ticket, fetched(&fetched_v30), now);
+        // The provider adopted another branch, whose blob stands at a lower version, and
+        // announces it under its next sequence.
+        queue.offer(from, true, at_version(2, "adopted v25", 25), now);
+        assert_eq!(one(queue.start(now)).offer.blob_hash, "adopted v25");
+    }
+
+    #[test]
+    fn a_newer_announcement_replaces_a_waiting_one_whatever_its_version() {
+        let mut queue = FetchQueue::default();
+        let now = Instant::now();
+        let from = origin(MEMBER, Kind::TeamBlob, 1);
+        let at_version = |sequence, blob_hash, version| Offer {
+            version,
+            ..offer(sequence, blob_hash, &[1])
+        };
+        queue.offer(from, true, at_version(1, "dead v30", 30), now);
+        let failed = one(queue.start(now));
+        queue.finish(failed.ticket, Outcome::Failed { retry: true }, now);
+        queue.offer(from, true, at_version(2, "recent v25", 25), now);
+        assert_eq!(one(queue.start(now)).offer.blob_hash, "recent v25");
+    }
+
+    #[test]
+    fn a_newer_announcement_of_the_blob_fetched_last_is_turned_away() {
+        let mut queue = FetchQueue::default();
+        let now = Instant::now();
+        let from = origin(MEMBER, Kind::Tombstone, 1);
+        queue.offer(from, true, offer(5, "tombstone", &[1]), now);
+        let fetch = one(queue.start(now));
+        queue.finish(fetch.ticket, fetched(&fetch), now);
+        // Announced again to every neighbor that connects, the tombstone is fetched no more...
+        assert!(
+            queue
+                .offer(from, true, offer(6, "tombstone", &[1]), now)
+                .is_empty()
+        );
+        assert!(queue.start(now).is_empty());
+        // ...and an announcement of another blob that is not newer stays behind it...
+        assert!(
+            queue
+                .offer(from, true, offer(6, "older", &[1]), now)
+                .is_empty()
+        );
+        assert!(queue.start(now).is_empty());
+        // ...while a newer one is fetched.
+        queue.offer(from, true, offer(7, "newer", &[1]), now);
+        assert_eq!(one(queue.start(now)).offer.blob_hash, "newer");
+    }
+
+    #[test]
+    fn a_newer_announcement_of_the_blob_being_fetched_keeps_its_fetch() {
+        let mut queue = FetchQueue::default();
+        let now = Instant::now();
+        let from = origin(MEMBER, Kind::TeamBlob, 1);
+        queue.offer(from, true, offer(1, "blob", &[1]), now);
+        let running = one(queue.start(now));
+        // Announced again under a newer sequence and from another neighbor, the blob keeps
+        // its fetch and gains a source...
+        assert!(
+            queue
+                .offer(from, true, offer(2, "blob", &[2]), now)
+                .is_empty()
+        );
+        assert!(queue.start(now).is_empty());
+        let (_, waiting) = &queue.members[&(MEMBER, Kind::TeamBlob)][0];
+        assert_eq!(
+            (waiting.offer.sequence, waiting.offer.sources.len()),
+            (2, 2)
+        );
+        // ...and once fetched, it is not fetched twice.
+        queue.finish(running.ticket, fetched(&running), now);
+        assert!(
+            queue
+                .offer(from, true, offer(3, "blob", &[2]), now)
+                .is_empty()
+        );
+        assert!(queue.start(now).is_empty());
+    }
+
+    #[test]
+    fn sequences_compare_within_one_provider_only() {
         let mut queue = FetchQueue::default();
         let now = Instant::now();
         let first_device = origin(MEMBER, Kind::TeamBlob, 1);
         queue.offer(first_device, true, offer(10, "first device", &[1]), now);
         let fetch = one(queue.start(now));
-        queue.finish(fetch.ticket, Outcome::Fetched { version: Some(10) }, now);
-        // The second device of the member sealed its own v10 apart: it is fetched too.
+        queue.finish(fetch.ticket, fetched(&fetch), now);
+        // The second device of the member counts its own sequence, lower here: it is fetched
+        // too.
         let second_device = origin(MEMBER, Kind::TeamBlob, 2);
-        queue.offer(second_device, true, offer(10, "second device", &[2]), now);
+        queue.offer(second_device, true, offer(3, "second device", &[2]), now);
         assert_eq!(one(queue.start(now)).offer.blob_hash, "second device");
     }
 
@@ -642,23 +781,23 @@ mod tests {
     }
 
     #[test]
-    fn a_fetch_sets_its_floor_to_the_version_its_blob_authenticated() {
+    fn a_floor_needs_a_fetch_the_listener_vouches_for() {
         let mut queue = FetchQueue::default();
         let now = Instant::now();
         let from = origin(MEMBER, Kind::Tombstone, 1);
-        // An announced version its blob does not authenticate leaves no floor...
-        queue.offer(from, true, offer(u64::MAX, "lying", &[1]), now);
-        let lying = one(queue.start(now));
-        queue.finish(lying.ticket, Outcome::Fetched { version: None }, now);
-        queue.offer(from, true, offer(4, "v4", &[1]), now);
+        // A fetch settled without a floor lets the same announcement in again...
+        queue.offer(from, true, offer(4, "s4", &[1]), now);
+        let unvouched = one(queue.start(now));
+        queue.finish(unvouched.ticket, Outcome::Fetched { floor: None }, now);
+        queue.offer(from, true, offer(4, "s4", &[1]), now);
         let fetch = one(queue.start(now));
         // ...a failed reconciliation leaves none either, and the tombstone is fetched again...
         queue.finish(fetch.ticket, Outcome::Failed { retry: true }, now);
         let retry = one(queue.start(now + RETRY_CAP));
-        assert_eq!(retry.offer.version, 4);
-        // ...while the version it authenticated turns its replays away.
-        queue.finish(retry.ticket, Outcome::Fetched { version: Some(4) }, now);
-        queue.offer(from, true, offer(4, "v4", &[1]), now);
+        assert_eq!(retry.offer.sequence, 4);
+        // ...while a vouched fetch turns its replays away.
+        queue.finish(retry.ticket, fetched(&retry), now);
+        queue.offer(from, true, offer(4, "s4", &[1]), now);
         assert!(queue.start(now + RETRY_CAP).is_empty());
     }
 
@@ -667,14 +806,15 @@ mod tests {
         let mut queue = FetchQueue::default();
         let now = Instant::now();
         let from = origin(MEMBER, Kind::TeamBlob, 1);
-        queue.offer(from, true, offer(5, "v5", &[1]), now);
+        queue.offer(from, true, offer(5, "s5", &[1]), now);
         let unreachable = one(queue.start(now));
         queue.finish(unreachable.ticket, Outcome::Failed { retry: true }, now);
-        // The provider's v6 is stored already: its v5 is tried no more...
-        assert!(queue.settle_stored(from, 6, now).is_empty());
+        // The provider now announces the blob stored already: its earlier announcement is
+        // tried no more...
+        assert!(queue.settle_stored(from, seen(6, "stored"), now).is_empty());
         assert_eq!(queue.next_due(), None);
-        // ...and its announcements up to v6 are replays.
-        queue.offer(from, true, offer(6, "v6", &[1]), now);
+        // ...and its announcements up to that one are replays.
+        queue.offer(from, true, offer(6, "s6", &[1]), now);
         assert!(queue.start(now).is_empty());
     }
 
@@ -683,10 +823,31 @@ mod tests {
         let mut queue = FetchQueue::default();
         let now = Instant::now();
         let unknown = origin(OTHER, Kind::TeamBlob, 1);
-        assert!(queue.settle_stored(unknown, 6, now).is_empty());
+        assert!(
+            queue
+                .settle_stored(unknown, seen(6, "stored"), now)
+                .is_empty()
+        );
         queue.offer(unknown, false, offer(2, "junk", &[1]), now);
         let fetch = one(queue.start(now));
-        queue.finish(fetch.ticket, Outcome::Fetched { version: None }, now);
+        queue.finish(fetch.ticket, Outcome::Fetched { floor: None }, now);
+        assert!(queue.floors.is_empty());
+    }
+
+    #[test]
+    fn an_unknown_identity_that_settles_a_stored_blob_leaves_no_floor() {
+        let mut queue = FetchQueue::default();
+        let now = Instant::now();
+        let unknown = origin(OTHER, Kind::TeamBlob, 1);
+        // A fresh key announces a bogus blob into the shared lane, then the stored one...
+        queue.offer(unknown, false, offer(2, "bogus", &[1]), now);
+        assert!(
+            queue
+                .settle_stored(unknown, seen(6, "stored"), now)
+                .is_empty()
+        );
+        // ...which settles its waiting announcement without a floor to push others out.
+        assert!(queue.shared.is_empty());
         assert!(queue.floors.is_empty());
     }
 
@@ -695,22 +856,22 @@ mod tests {
         let mut queue = FetchQueue::default();
         let now = Instant::now();
         let admin = origin(OTHER, Kind::Tombstone, 1);
-        queue.offer(admin, false, offer(4, "v4", &[1]), now);
+        queue.offer(admin, false, offer(4, "s4", &[1]), now);
         let running = one(queue.start(now));
         assert!(running.shared);
         // A newer announcement reaches the admin's own lane before the shared one moves there.
-        queue.offer(admin, true, offer(5, "v5", &[1]), now);
+        queue.offer(admin, true, offer(5, "s5", &[1]), now);
         assert_eq!(
             queue.reclassify(|identity| *identity == OTHER, |_| false),
             [running.ticket]
         );
         assert!(queue.shared.is_empty());
         let fetch = one(queue.start(now));
-        assert_eq!((fetch.offer.version, fetch.shared), (5, false));
-        queue.finish(fetch.ticket, Outcome::Fetched { version: Some(5) }, now);
+        assert_eq!((fetch.offer.sequence, fetch.shared), (5, false));
+        queue.finish(fetch.ticket, fetched(&fetch), now);
         // Once the admin leaves the stored copy, its floor still turns replays away.
         assert!(queue.reclassify(|_| false, |_| false).is_empty());
-        queue.offer(admin, false, offer(5, "v5", &[1]), now);
+        queue.offer(admin, false, offer(5, "s5", &[1]), now);
         assert!(queue.start(now).is_empty());
     }
 
@@ -719,14 +880,14 @@ mod tests {
         let mut queue = FetchQueue::default();
         let now = Instant::now();
         let from = origin(MEMBER, Kind::TeamBlob, 1);
-        queue.offer(from, true, offer(2, "v2", &[1]), now);
+        queue.offer(from, true, offer(2, "s2", &[1]), now);
         let failed = one(queue.start(now));
         queue.finish(failed.ticket, Outcome::Failed { retry: true }, now);
         assert!(queue.start(now).is_empty());
         assert!(queue.next_due() >= Some(now + RETRY_BASE));
         // The same blob relayed by more neighbors adds them, up to a bound.
-        queue.offer(from, true, offer(2, "v2", &[1, 2, 3, 4, 5]), now);
-        assert_eq!(one(queue.start(now)).offer, offer(2, "v2", &[1, 2, 3, 4]));
+        queue.offer(from, true, offer(2, "s2", &[1, 2, 3, 4, 5]), now);
+        assert_eq!(one(queue.start(now)).offer, offer(2, "s2", &[1, 2, 3, 4]));
     }
 
     #[test]
@@ -804,12 +965,12 @@ mod tests {
         let mut queue = FetchQueue::default();
         let now = Instant::now();
         let from = origin(MEMBER, Kind::TeamBlob, 1);
-        queue.offer(from, true, offer(2, "v2", &[1]), now);
+        queue.offer(from, true, offer(2, "s2", &[1]), now);
         let failed = one(queue.start(now));
         queue.finish(failed.ticket, Outcome::Failed { retry: false }, now);
         assert_eq!(queue.next_due(), None);
-        queue.offer(from, true, offer(2, "v2", &[1]), now);
-        assert_eq!(one(queue.start(now)).offer.version, 2);
+        queue.offer(from, true, offer(2, "s2", &[1]), now);
+        assert_eq!(one(queue.start(now)).offer.sequence, 2);
     }
 
     #[test]
@@ -844,11 +1005,11 @@ mod tests {
         let mut queue = FetchQueue::default();
         let now = Instant::now();
         let member = origin(MEMBER, Kind::TeamBlob, 0);
-        queue.raise_floor(member, 1, now);
+        queue.raise_floor(member, seen(1, "blob"), now);
         // An identity announcing authentic blobs under many providers...
         for seed in 1..=10 {
             let later = now + Duration::from_millis(seed.into());
-            queue.raise_floor(origin(OTHER, Kind::TeamBlob, seed), 1, later);
+            queue.raise_floor(origin(OTHER, Kind::TeamBlob, seed), seen(1, "blob"), later);
         }
         // ...keeps floors for its most recent providers only...
         let providers: Vec<_> = queue
@@ -868,7 +1029,7 @@ mod tests {
         let mut queue = FetchQueue::default();
         let now = Instant::now();
         let admin = origin(OTHER, Kind::Tombstone, 1);
-        queue.offer(admin, false, offer(4, "v4", &[1]), now);
+        queue.offer(admin, false, offer(4, "s4", &[1]), now);
         let shared = one(queue.start(now));
         assert!(shared.shared);
         // Once the stored copy lists the admin, its fetch starts again in a place of the
@@ -878,23 +1039,10 @@ mod tests {
             [shared.ticket]
         );
         let member = one(queue.start(now));
-        assert_eq!((member.offer.version, member.shared), (4, false));
+        assert_eq!((member.offer.sequence, member.shared), (4, false));
         // ...and back in the shared place once it no longer does.
         assert_eq!(queue.reclassify(|_| false, |_| false), [member.ticket]);
         assert!(one(queue.start(now)).shared);
-    }
-
-    #[test]
-    fn an_unknown_identity_that_settles_a_stored_blob_leaves_no_floor() {
-        let mut queue = FetchQueue::default();
-        let now = Instant::now();
-        let unknown = origin(OTHER, Kind::TeamBlob, 1);
-        // A fresh key announces a bogus blob into the shared lane, then the stored one...
-        queue.offer(unknown, false, offer(2, "bogus", &[1]), now);
-        assert!(queue.settle_stored(unknown, 6, now).is_empty());
-        // ...which settles its waiting announcement without a floor to push others out.
-        assert!(queue.shared.is_empty());
-        assert!(queue.floors.is_empty());
     }
 
     #[test]
@@ -902,7 +1050,7 @@ mod tests {
         let mut queue = FetchQueue::default();
         let now = Instant::now();
         let admin = origin(OTHER, Kind::Tombstone, 1);
-        queue.offer(admin, false, offer(4, "v4", &[1]), now);
+        queue.offer(admin, false, offer(4, "s4", &[1]), now);
         let finished = one(queue.start(now));
         // Its task ended before the stored copy listed the admin: nothing starts again...
         let moved = queue.reclassify(
@@ -912,7 +1060,7 @@ mod tests {
         assert!(moved.is_empty());
         assert!(queue.start(now).is_empty());
         // ...and its outcome settles the announcement in its new lane.
-        queue.finish(finished.ticket, Outcome::Fetched { version: Some(4) }, now);
+        queue.finish(finished.ticket, fetched(&finished), now);
         assert!(queue.members[&(OTHER, Kind::Tombstone)].is_empty());
         assert_eq!(queue.next_due(), None);
     }

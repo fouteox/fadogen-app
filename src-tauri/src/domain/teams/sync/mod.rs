@@ -1,5 +1,6 @@
 //! P2P team synchronization via iroh + iroh-gossip.
 
+pub mod announcement_sequence;
 pub mod blob_transfer;
 pub mod fetch_gate;
 mod fetch_queue;
@@ -50,6 +51,8 @@ pub fn generate_topic_id() -> Result<String> {
 pub async fn start_sync(emitter: EventEmitter, pool: SqlitePool) -> Result<SyncState> {
     let secret_key = transport::get_or_create_secret_key().await?;
     let published = PublishedBlobs::default();
+    let announcement_sequence =
+        Arc::new(announcement_sequence::AnnouncementSequence::load(pool.clone()).await?);
     let blob_server = BlobServer::new(published.clone(), pool);
     let (endpoint, gossip, router, invite_handler) =
         transport::spawn_transport(secret_key, emitter, blob_server).await?;
@@ -60,6 +63,7 @@ pub async fn start_sync(emitter: EventEmitter, pool: SqlitePool) -> Result<SyncS
         router,
         published,
         fetch_gate: Arc::default(),
+        announcement_sequence,
         topics: Arc::new(RwLock::new(HashMap::new())),
         blob_versions: Arc::new(RwLock::new(HashMap::new())),
         invite: invite_handler,
@@ -246,6 +250,7 @@ pub(super) async fn subscribe_team_gossip(
         endpoint: res.endpoint.clone(),
         published: res.published.clone(),
         fetch_gate: res.fetch_gate.clone(),
+        announcement_sequence: res.announcement_sequence.clone(),
         team_repo,
         peer_repo,
         team_id: team_id.to_string(),
@@ -275,6 +280,7 @@ impl SyncState {
             endpoint: self.endpoint.clone(),
             published: self.published.clone(),
             fetch_gate: self.fetch_gate.clone(),
+            announcement_sequence: self.announcement_sequence.clone(),
             topics: self.topics.clone(),
             blob_versions: self.blob_versions.clone(),
             parent_cancel: self.cancel.clone(),
@@ -429,6 +435,7 @@ impl SyncState {
             published: &self.published,
             provider: self.endpoint.id(),
             signer,
+            sequence: &self.announcement_sequence,
         }
     }
 
