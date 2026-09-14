@@ -428,8 +428,7 @@ impl Fetcher {
             .flatten();
         for fetch in due {
             if stored_hash.as_deref() == Some(fetch.offer.blob_hash.as_str()) {
-                self.queue
-                    .finish(fetch.ticket, Outcome::Fetched { floor: None }, now);
+                self.queue.finish(fetch.ticket, Outcome::Stored, now);
                 continue;
             }
             let ticket = fetch.ticket;
@@ -529,19 +528,17 @@ impl Fetcher {
                 // itself lists as a member.
                 let listed = vouched
                     || is_member(ctx, members.as_ref().unwrap_or(&self.members), &announcer);
-                // A blob stored already is settled. Any other blob that did not authenticate
-                // would fail the same way again, so it is rejected.
-                let outcome = if authenticated {
+                // A blob stored already is settled. Any other blob gets a floor only once it
+                // authenticated for a listed announcer, and without one the lanes turn it away.
+                let outcome = if stored && !authenticated {
+                    Outcome::Stored
+                } else {
                     Outcome::Fetched {
-                        floor: listed.then_some(Seen {
+                        floor: (authenticated && listed).then_some(Seen {
                             sequence: fetch.offer.sequence,
                             blob_hash: fetch.offer.blob_hash,
                         }),
                     }
-                } else if stored {
-                    Outcome::Fetched { floor: None }
-                } else {
-                    Outcome::Rejected
                 };
                 self.queue.finish(fetch.ticket, outcome, now);
                 if repush {
@@ -561,11 +558,13 @@ impl Fetcher {
                     .finish(fetch.ticket, Outcome::Failed { retry }, now);
             }
             // A blob that reconciliation cannot process fails the same way every time, so it
-            // is rejected, without a floor, until the horizon of its kind or until the stored
-            // copy changes, instead of being fetched again at each announcement.
+            // counts as fetched without a floor, and the lanes turn it away until the horizon
+            // of its kind or until the stored copy changes, instead of fetching it again at
+            // each announcement.
             Err(e) => {
                 log::warn!("[Sync] Cannot process blob for team {}: {}", ctx.team_id, e);
-                self.queue.finish(fetch.ticket, Outcome::Rejected, now);
+                self.queue
+                    .finish(fetch.ticket, Outcome::Fetched { floor: None }, now);
             }
         }
         if let Some(members) = members {
