@@ -732,8 +732,8 @@ export type IncidentKind = "disclosure" | "processCompromise" | "hostCompromise"
 /**  The resource an administrator names when declaring an incident. */
 export type IncidentScope = ({ site: string }) & { integration?: never; server?: never } | ({ server: string }) & { integration?: never; site?: never } | 
 /**
- *  A VPS provider integration, whose credential controls every server created
- *  through it.
+ *  A VPS provider integration whose credential leaked. The theft amounts to a host
+ *  compromise, so the incident covers every site of the team.
  */
 ({ integration: string }) & { server?: never; site?: never };
 
