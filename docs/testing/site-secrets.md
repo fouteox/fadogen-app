@@ -24,18 +24,20 @@ The registered Tauri commands are:
 - `declare_site_secret_incident(scope, kind)`: append an incident. Disclosure and
   process compromise incidents cover the named site. A deployment channel incident
   names a site and covers every site deploying from its image repository. A host
-  compromise names a server and covers every site of the team, since the machine
-  controls its SSH host key and may answer behind any other server record. A
-  provider credential names the VPS provider integration holding it and covers every
-  site of the team, since ADR 0023 turns its theft into a host compromise: a machine
-  its holder controls or clones gives away the tokens and values it holds, and the
-  team cannot tell which account or project another integration holds a token of,
-  nor where a server added by hand runs. The incident blocks subsequent issuance and
-  publication for the affected scope. On this device it first waits for publications
-  already in flight, and publications starting meanwhile re-read the state after it.
-  When the team blob exceeds the 256 MiB peers fetch, the incident is still recorded
-  here and the command reports that other devices will not receive it. It does not
-  freeze a running workload, revoke credentials or settle a recovery.
+  compromise names a server that a record or a site still names, including one whose
+  record was deleted once its sites were removed, and covers every site of the team,
+  since the machine controls its SSH host key and may answer behind any other server
+  record. A provider credential names the VPS provider integration holding it and
+  covers every site of the team, since ADR 0023 turns its theft into a host
+  compromise: a machine its holder controls or clones gives away the tokens and
+  values it holds, and the team cannot tell which account or project another
+  integration holds a token of, nor where a server added by hand runs. The incident
+  blocks subsequent issuance and publication for the affected scope. On this device
+  it first waits for publications already in flight, and publications starting
+  meanwhile re-read the state after it. When the team blob exceeds the 256 MiB peers
+  fetch, the incident is still recorded here and the command reports that other
+  devices will not receive it. It does not freeze a running workload, revoke
+  credentials or settle a recovery.
 
 All four require a team administrator. No raw value crosses this IPC boundary;
 `Team` remains redacted and debug formatting of a secret value is redacted too.
@@ -92,11 +94,14 @@ Initial publication and replacement are refused once the team generation is
 nonzero or a relevant incident exists. Rotating SSH keys cannot settle that
 condition. This conservative first slice has no recovery acknowledgement or
 trusted-host reset; even a previously exposed team without an existing site
-secret cannot generate one through this path. Affected sites with existing
-emissions keep the team's `rotation_required` flag set. This holds whatever the
-cause, so that a host or provider credential incident on a team that never
-removed a member shows the member removal notice, which marking the rotation
-complete cannot clear until the recovery protocol exists.
+secret cannot generate one through this path. Team administrators see the
+affected sites holding emissions in a separate site secret notice, which tells
+them to treat those secrets as exposed and stays until the recovery protocol
+exists, and which lists apart the sites whose concurrent issuances a new secret
+would settle, although the app cannot issue one yet. Sites whose removal was
+requested are left out. The credential rotation notice follows exposed
+credentials only, and clears once every server key rotation has settled and the
+rotation is marked complete.
 
 These checks act on the locally known team state. They do not provide the
 cross-device recovery lease, workload/traffic freeze, deployment-channel
@@ -301,7 +306,24 @@ tombstones again in hash map order, so that when a member was removed, added bac
 and removed again within the retention, the older tombstone could take the higher
 sequence and hide the newer one until the next round: tombstones now go out in the
 order their removals recorded them, kept across restarts whatever the clock, and a
-new tombstone never takes its sequence in the middle of such a round.
+new tombstone never takes its sequence in the middle of such a round. Reviewing
+these fixes also showed that site secret recovery kept the credential rotation
+notice open under a member removal message that marking the rotation complete never
+cleared: blocked site secrets now have their own notice, which tells an exposure
+apart from concurrent issuances.
+
+A fifteenth pass raised three findings. A host compromise could not be declared on a
+server whose record was deleted once its sites were removed, although deleting a
+record proves nothing about the machine and the incident covers every site anyway:
+it now accepts any server that a record or a site still names, and nothing else,
+since an incident stays in the team blob forever. Deleting a team dropped the
+tombstones this device still owed its removed members and left the topic that
+announces them: the deletion is now refused until their retention ends, in one
+statement under the lease and the lock a removal takes, and the device leaves the
+topic only once the team is gone. And a failed read of the team generation around a
+key rotation dropped the only trigger that rotates again for a removal landing
+meanwhile: both reads now retry with a backoff capped at five minutes, for a day at
+most, until they succeed or the team is gone.
 
 The disposable VM controller passed again on commit `744801b`, which includes the
 single deadline of the SSH runner and the team transport of ADR 0024. The SSH/HTTPS
@@ -315,7 +337,7 @@ The local checks ran on macOS arm64 with every fix:
 
 | Local check                         | Result                       |
 | ----------------------------------- | ---------------------------- |
-| Rust workspace tests                | 968 passed; 6 ignored        |
+| Rust workspace tests                | 978 passed; 6 ignored        |
 | Strict workspace/all-targets Clippy | Passed with `-D warnings`    |
 | Rust formatting                     | Passed                       |
 | Python deployment/secret tests      | 59 passed; 1 skipped         |
