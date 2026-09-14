@@ -268,6 +268,25 @@ held by only one of them could be lost: the device on either side now re-signs e
 member change the combined control log decides, and keeps the higher rotation
 generation.
 
+A thirteenth pass raised three findings. Concurrent requests of one member for a
+persisted team blob all passed the budget check before the first response was
+charged, so each read up to 256 MiB from the database: a request now reserves the
+read for its signer until its response is charged, and concurrent requests from any
+key read a changed team copy for its members once. Removal tombstones lived only in
+memory under a cap of 64, so a burst of removals or a restart could leave a removed
+member unable to authenticate its eviction: a removal now writes its tombstone in
+the same transaction as the team blob, and sync loads the unexpired ones when it
+starts and again just before it becomes available. A fetched blob that settled
+without a floor was downloaded again at each re-announcement: the lanes now turn its
+digest away as that kind until its horizon, waiting announcements included, bound
+the records of unknown identities apart, and forget them once the stored copy
+changes. Reviewing these fixes showed that a misversioned announcement turned the
+genuine blob away for everyone, so a blob ignored only for its announced version
+keeps the version it signs, and announcements under that version still pass. It also
+showed that an announcement understating a genuine blob's size made its holder
+stream the blob at every retry, so a request now names the size and a holder answers
+only when its blob has exactly that length.
+
 The disposable VM controller passed on commit `d03f076`. The SSH/HTTPS deployment
 scenario served **13,158 HTTPS requests with zero failures** in 482.04 seconds,
 the secret scenario passed in 24.18 seconds, and after a VM reboot with the ACME
@@ -281,7 +300,7 @@ The local checks ran on macOS arm64 with every fix:
 
 | Local check                         | Result                       |
 | ----------------------------------- | ---------------------------- |
-| Rust workspace tests                | 939 passed; 6 ignored        |
+| Rust workspace tests                | 963 passed; 6 ignored        |
 | Strict workspace/all-targets Clippy | Passed with `-D warnings`    |
 | Rust formatting                     | Passed                       |
 | Python deployment/secret tests      | 59 passed; 1 skipped         |
