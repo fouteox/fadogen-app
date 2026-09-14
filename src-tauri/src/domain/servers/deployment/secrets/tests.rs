@@ -212,7 +212,16 @@ async fn incidents_block_the_affected_scope_and_ssh_rotation_never_settles_recov
             .await
             .is_err()
     );
-    assert!(teams.get_team(&team).await.unwrap().rotation_required);
+    // No credential is exposed, so no rotation is required, even though both sites wait for a
+    // recovery.
+    let sorted = |mut ids: Vec<String>| {
+        ids.sort();
+        ids
+    };
+    let both = sorted(vec![first.id.clone(), second.id.clone()]);
+    let view = teams.get_team(&team).await.unwrap();
+    assert!(!view.rotation_required);
+    assert_eq!(sorted(view.blocked_site_secrets), both);
     teams
         .mutate_as_admin(&team, |payload, _| {
             payload.rotation_generation += 1;
@@ -223,7 +232,10 @@ async fn incidents_block_the_affected_scope_and_ssh_rotation_never_settles_recov
         })
         .await
         .unwrap();
-    assert!(teams.get_team(&team).await.unwrap().rotation_required);
+    // Rotating the keys settles no site secret, and requires no rotation either.
+    let view = teams.get_team(&team).await.unwrap();
+    assert!(!view.rotation_required);
+    assert_eq!(sorted(view.blocked_site_secrets), both);
     assert!(
         secrets
             .generate_app_secret(&team, &server, &second.id)
