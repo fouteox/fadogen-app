@@ -449,6 +449,50 @@ async fn provider_credential_incident_covers_every_site_of_the_team() {
 }
 
 #[tokio::test]
+async fn host_compromise_is_declared_on_a_server_whose_record_was_deleted() {
+    let (db, key, team, server) = shared_tests::setup().await;
+    let teams = TeamService::with_key(db.clone(), key.clone());
+    let deleted_server = uuid::Uuid::new_v4().to_string();
+    let added = deleted_server.clone();
+    teams
+        .mutate_as_admin(&team, move |payload, _| {
+            let mut record = payload.servers[0].clone();
+            record.id = added;
+            payload.servers.push(record);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
+        .link(&team, &server, shared_tests::request(), "App".into())
+        .await
+        .unwrap();
+    // The record of the compromised machine is deleted before its compromise is reported...
+    let removed = deleted_server.clone();
+    teams
+        .mutate_as_admin(&team, move |payload, _| {
+            payload.servers.retain(|record| record.id != removed);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // ...which proves nothing about the machine, so the incident still covers the team.
+    let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
+    secrets
+        .declare_incident(
+            &team,
+            IncidentScope::Server(deleted_server),
+            IncidentKind::HostCompromise,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        secrets.get_status(&team, &server, &site.id).await.unwrap(),
+        SecretStatus::RecoveryRequired
+    );
+}
+
+#[tokio::test]
 async fn issuance_stops_where_the_publisher_would_reject_the_predecessors() {
     let (db, key, team, server) = shared_tests::setup().await;
     let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
