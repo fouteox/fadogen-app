@@ -357,6 +357,14 @@ lease lives in memory, so quitting the app releases it at once. A declaration ma
 after a restart then applies without waiting, as one received from a peer does, and
 a publication still running stops at its deadline on the server.
 
+A seventeenth pass found that members racing for a persisted team blob that had left
+the recent cache each loaded their own copy, up to 256 MiB, since a response was
+charged to the budget only once its read had completed, and the budget then refused
+the copies loaded after the window was spent. A persisted read now spends its length
+from the window and from its signer's share before it loads, so that a request
+arriving meanwhile finds those bytes spent. A read that ends without an answer keeps
+them spent, so that cancelled reads cannot hold the window at no cost.
+
 The disposable VM controller passed again on commit `9bec679`, whose supervisor
 starts, kills and reaps the publication on the server. The SSH/HTTPS deployment
 scenario served **13,184 HTTPS requests with zero failures** in 706.77 seconds, the
@@ -370,7 +378,7 @@ The local checks ran on macOS arm64 with every fix:
 
 | Local check                         | Result                       |
 | ----------------------------------- | ---------------------------- |
-| Rust workspace tests                | 987 passed; 6 ignored        |
+| Rust workspace tests                | 990 passed; 6 ignored        |
 | Strict workspace/all-targets Clippy | Passed with `-D warnings`    |
 | Rust formatting                     | Passed                       |
 | Python deployment/secret tests      | 69 passed; 1 skipped         |
