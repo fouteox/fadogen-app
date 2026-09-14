@@ -402,11 +402,11 @@ export const commands = {
 	 */
 	rotationRequired: boolean,
 	/**
-	 *  The active sites whose secret cannot be published again, which the notice of blocked
-	 *  site secrets lists: a member removal or a declared incident waits for a recovery the
+	 *  The active sites whose secret cannot be published again, and why, which the site
+	 *  secret notice lists: a member removal or a declared incident waits for a recovery the
 	 *  app does not offer yet, and concurrent issuances wait for a new secret.
 	 */
-	blockedSiteSecrets: string[],
+	blockedSiteSecrets: BlockedSiteSecret[],
 	/**  When the team was created. */
 	createdAt: string,
 	/**  When the team was last updated. */
@@ -546,6 +546,12 @@ export type AvailableServiceVersion = {
 	latest: string,
 	/**  Whether this version is already installed. */
 	isInstalled: boolean,
+};
+
+/**  A site whose secret cannot be published again, and why. */
+export type BlockedSiteSecret = {
+	siteId: string,
+	reason: SecretBlock,
 };
 
 /**  Caddy process status. */
@@ -1104,6 +1110,16 @@ export type RotationStatus =
 /**  The automated rotation failed and can be retried (server SSH keys only). */
 "failed";
 
+/**  Why the secret of a site cannot be published again. */
+export type SecretBlock = 
+/**
+ *  A member removal or a declared incident exposed the secrets issued for the site, which
+ *  wait for an integrity recovery the app does not offer yet.
+ */
+"recoveryRequired" | 
+/**  Two devices issued a secret for the site at the same time, which a new secret settles. */
+"concurrentIssuances";
+
 export type SecretStatus = { kind: "missing" } | { kind: "ready"; emissionId: string } | { kind: "concurrentIssuances" } | { kind: "recoveryRequired" };
 
 /**  A deployed server. */
@@ -1578,11 +1594,11 @@ export type Team = {
 	 */
 	rotationRequired: boolean,
 	/**
-	 *  The active sites whose secret cannot be published again, which the notice of blocked
-	 *  site secrets lists: a member removal or a declared incident waits for a recovery the
+	 *  The active sites whose secret cannot be published again, and why, which the site
+	 *  secret notice lists: a member removal or a declared incident waits for a recovery the
 	 *  app does not offer yet, and concurrent issuances wait for a new secret.
 	 */
-	blockedSiteSecrets: string[],
+	blockedSiteSecrets: BlockedSiteSecret[],
 	/**  When the team was created. */
 	createdAt: string,
 	/**  When the team was last updated. */
