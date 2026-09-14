@@ -42,6 +42,7 @@ async fn replica_serving<H: ProtocolHandler>(
         .max_message_size(super::protocol::MAX_SYNC_MESSAGE_BYTES)
         .spawn(endpoint.clone());
     let published = blob_transfer::PublishedBlobs::default();
+    published.load_tombstones(db).await.unwrap();
     let router = Router::builder(endpoint.clone())
         .accept(ALPN, gossip.clone())
         .accept(
@@ -1891,4 +1892,171 @@ async fn a_stored_blob_without_a_recorded_version_reaches_a_connecting_peer() {
     .await;
     a.stop().await.unwrap();
     b.stop().await.unwrap();
+}
+
+/// A device that restarts after removing a member still serves and announces the
+/// tombstone, so that the device of that member applies its eviction once it connects.
+#[tokio::test]
+async fn a_tombstone_outlives_a_restart_of_the_removing_device() {
+    let (a_db, admin_secret, team, _) = shared_tests::setup().await;
+    let a_teams = TeamService::with_key(a_db.clone(), admin_secret.clone());
+    let member_secret = crypto::test_helpers::generate_secret_key();
+    add_member(&a_teams, &team, &member_secret, TeamRole::Member).await;
+    let b_db = second_device(&a_db, &team).await;
+    let topic = a_teams.get_team(&team).await.unwrap().topic_id.unwrap();
+    // The admin's device removes the member while the member's device is away...
+    let (a, _) = replica(quiet(), &a_db, &admin_secret).await;
+    a.subscribe_team(&quiet(), &a_db, &team, &topic, &admin_secret)
+        .await
+        .unwrap();
+    let removal = a_teams
+        .remove_member(&team, &public_key_of(&member_secret))
+        .await
+        .unwrap();
+    a.broadcast_blob(&team, &removal.blob.0, removal.blob.1, &admin_secret)
+        .await
+        .unwrap();
+    let (tombstone, version) = removal.tombstone.unwrap();
+    a.publish_tombstone(
+        &team,
+        &tombstone,
+        version,
+        &removal.removed_signing_identity,
+        &admin_secret,
+    )
+    .await
+    .unwrap();
+    // ...then restarts before that device connects.
+    a.stop().await.unwrap();
+    let (a, a_lookup) = replica(quiet(), &a_db, &admin_secret).await;
+    let (b_emitter, b_events) = recording();
+    let (b, b_lookup) = replica(b_emitter.clone(), &b_db, &member_secret).await;
+    introduce(&team, [(&a, &a_db, &a_lookup), (&b, &b_db, &b_lookup)]).await;
+    a.subscribe_team(&quiet(), &a_db, &team, &topic, &admin_secret)
+        .await
+        .unwrap();
+    b.subscribe_team(&b_emitter, &b_db, &team, &topic, &member_secret)
+        .await
+        .unwrap();
+    eventually(
+        Duration::from_secs(20),
+        "the member's device must apply its eviction",
+        async || emitted(&b_events, events::TEAM_EVICTED),
+    )
+    .await;
+    a.stop().await.unwrap();
+    b.stop().await.unwrap();
+}
+
+/// Answers team blob requests through `inner`, counting the connections it takes.
+#[derive(Debug)]
+struct Counting<H> {
+    inner: H,
+    connections: Arc<AtomicUsize>,
+}
+
+impl<H: ProtocolHandler> ProtocolHandler for Counting<H> {
+    async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
+        self.connections.fetch_add(1, Ordering::Relaxed);
+        self.inner.accept(connection).await
+    }
+}
+
+/// A fetched blob that does not authenticate is not fetched again when its provider
+/// announces it again under a higher sequence, since it would fail the same way.
+#[tokio::test]
+async fn a_blob_that_does_not_authenticate_is_not_fetched_again() {
+    let (db, secret, team, _) = shared_tests::setup().await;
+    let teams = TeamService::with_key(db.clone(), secret.clone());
+    let topic = teams.get_team(&team).await.unwrap().topic_id.unwrap();
+    let (device, lookup) = replica(quiet(), &db, &secret).await;
+    device
+        .subscribe_team(&quiet(), &db, &team, &topic, &secret)
+        .await
+        .unwrap();
+    // Two providers serve bytes that are no team blob, counting the fetches they answer.
+    let mut providers = Vec::new();
+    for bogus in [
+        &["first bogus blob"][..],
+        &["second bogus blob", "third bogus blob"],
+    ] {
+        let published = blob_transfer::PublishedBlobs::default();
+        for blob in bogus {
+            published.insert(&team, blob);
+        }
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let server = blob_transfer::BlobServer::new(published, second_device(&db, &team).await)
+            .with_secret_key(&secret);
+        let handler = Counting {
+            inner: server,
+            connections: fetches.clone(),
+        };
+        providers.push((blob_provider(handler, &[&lookup]).await, fetches));
+    }
+    let mut providers = providers.into_iter();
+    let (first_provider, first_fetches) = providers.next().unwrap();
+    let (second_provider, second_fetches) = providers.next().unwrap();
+    let (peer, sender, _drain) = injector(&topic, &[&device], &[&lookup]).await;
+    let admin = TeamService::signing_keypair_from_secret(&secret).unwrap();
+    async fn announce(
+        sender: &GossipSender,
+        team: &str,
+        signer: &SigningKey,
+        blob: &str,
+        provider: &Router,
+    ) {
+        sender
+            .broadcast(announcement_of_size(
+                team,
+                signer,
+                1,
+                &crypto::sha256_hex(blob.as_bytes()),
+                blob.len(),
+                provider.endpoint().id(),
+            ))
+            .await
+            .unwrap();
+    }
+
+    // The lane of the announcer runs one fetch at a time, so the second bogus blob is
+    // fetched once the first one is settled...
+    announce(&sender, &team, &admin, "first bogus blob", &first_provider).await;
+    eventually(
+        Duration::from_secs(10),
+        "the first bogus blob must be fetched",
+        async || first_fetches.load(Ordering::Relaxed) == 1,
+    )
+    .await;
+    announce(
+        &sender,
+        &team,
+        &admin,
+        "second bogus blob",
+        &second_provider,
+    )
+    .await;
+    eventually(
+        Duration::from_secs(10),
+        "the second bogus blob must be fetched",
+        async || second_fetches.load(Ordering::Relaxed) == 1,
+    )
+    .await;
+    // ...and the first one, announced again, would be fetched before the third one.
+    announce(&sender, &team, &admin, "first bogus blob", &first_provider).await;
+    announce(&sender, &team, &admin, "third bogus blob", &second_provider).await;
+    eventually(
+        Duration::from_secs(10),
+        "the third bogus blob must be fetched",
+        async || second_fetches.load(Ordering::Relaxed) == 2,
+    )
+    .await;
+    assert_eq!(
+        first_fetches.load(Ordering::Relaxed),
+        1,
+        "the first bogus blob must not be fetched again"
+    );
+    for router in [first_provider, second_provider, peer] {
+        router.shutdown().await.unwrap();
+    }
+    device.stop().await.unwrap();
 }

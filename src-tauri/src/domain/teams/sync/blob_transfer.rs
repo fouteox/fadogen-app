@@ -61,16 +61,18 @@ pub(super) const PUBLISHED_CAPACITY: usize = 16;
 /// Byte bound on the published team blobs kept, the most recent one always included.
 const PUBLISHED_MAX_BYTES: usize = 8 * TEAM_BLOB_GROWTH_BUDGET_BYTES;
 
-/// Removal tombstones kept at once. A tombstone is never persisted, so it lives apart
-/// from the recent team blobs, and only a newer tombstone can push it out.
-const TOMBSTONE_CAPACITY: usize = 64;
-
 /// How long a tombstone stays served and announced: the grace window a soft-evicted
 /// device keeps its team for. A read does not end it, since every device of the
 /// removed member signs with the same identity and an eviction applied on one of them
 /// does not reach the others.
 pub(super) const TOMBSTONE_RETENTION: Duration =
     Duration::from_secs(super::listener::EVICTION_GRACE_DAYS.unsigned_abs() * 24 * 60 * 60);
+
+/// The RFC 3339 instant the retention of a tombstone published at `now` ends, which the
+/// removal that produced it records.
+pub(crate) fn tombstone_expiry(now: chrono::DateTime<chrono::Utc>) -> String {
+    (now + chrono::Duration::days(super::listener::EVICTION_GRACE_DAYS)).to_rfc3339()
+}
 
 /// Blob bytes this device answers with per [`RESPONSE_WINDOW`], across every signing
 /// identity. A member holding a digest could otherwise make it stream the whole blob
@@ -271,10 +273,24 @@ impl PublishedBlobs {
         version: u64,
         recipient: Signer,
     ) -> String {
+        let expires = Instant::now() + TOMBSTONE_RETENTION;
+        self.hold_tombstone(team_id, blob, version, recipient, expires)
+    }
+
+    /// Keeps a removal tombstone servable to every device of `recipient` until `expires`,
+    /// and returns its SHA-256 hex digest. No count bounds the tombstones held, since only a
+    /// removal by this device adds one.
+    fn hold_tombstone(
+        &self,
+        team_id: &str,
+        blob: &str,
+        version: u64,
+        recipient: Signer,
+        expires: Instant,
+    ) -> String {
         let digest = crypto::sha256(blob.as_bytes());
-        let now = Instant::now();
         let mut held = self.0.lock();
-        held.prune_tombstones(now);
+        held.prune_tombstones(Instant::now());
         held.tombstones.insert(
             digest,
             Tombstone {
@@ -282,21 +298,37 @@ impl PublishedBlobs {
                 blob: Arc::from(blob),
                 version,
                 recipient,
-                expires: now + TOMBSTONE_RETENTION,
+                expires,
             },
         );
-        while held.tombstones.len() > TOMBSTONE_CAPACITY {
-            let Some(oldest) = held
-                .tombstones
-                .iter()
-                .min_by_key(|(_, tombstone)| tombstone.expires)
-                .map(|(digest, _)| *digest)
-            else {
-                break;
-            };
-            held.tombstones.remove(&oldest);
-        }
         hex::encode(digest)
+    }
+
+    /// Serves again the tombstones that the removals of this device recorded, as long as
+    /// their retention runs, as when sync starts after a restart. A record that does not
+    /// parse is skipped.
+    pub async fn load_tombstones(&self, pool: &SqlitePool) -> Result<()> {
+        let now = chrono::Utc::now();
+        let recorded = TeamRepository::new(pool.clone())
+            .pending_tombstones(&now.to_rfc3339())
+            .await?;
+        for tombstone in recorded {
+            let remaining = chrono::DateTime::parse_from_rfc3339(&tombstone.expires_at)
+                .ok()
+                .and_then(|expires| (expires.with_timezone(&chrono::Utc) - now).to_std().ok());
+            let recipient = crypto::verifying_key_from_base64(&tombstone.recipient);
+            let (Some(remaining), Ok(recipient)) = (remaining, recipient) else {
+                continue;
+            };
+            self.hold_tombstone(
+                &tombstone.team_id,
+                &tombstone.blob,
+                tombstone.version as u64,
+                recipient.to_bytes(),
+                Instant::now() + remaining,
+            );
+        }
+        Ok(())
     }
 
     /// The tombstones of `team_id` within their retention.
@@ -389,7 +421,8 @@ impl Announcer<'_> {
     /// Publishes the tombstone of a member removal, served only to the removed member whose
     /// base64 signing identity is `recipient`. It never enters the recent team blobs: it
     /// stays servable to every device of that member until `TOMBSTONE_RETENTION` ends, and
-    /// [`Self::announce_tombstones`] repeats its announcement meanwhile.
+    /// [`Self::announce_tombstones`] repeats its announcement meanwhile. The removal that
+    /// produced it recorded it, so that sync serves it again after a restart.
     pub async fn publish_tombstone(&self, blob: &str, version: u64, recipient: &str) -> Result<()> {
         ensure_peers_fetch(blob, version)?;
         let recipient = crypto::verifying_key_from_base64(recipient)?;
@@ -397,7 +430,7 @@ impl Announcer<'_> {
             self.published
                 .insert_tombstone(self.team_id, blob, version, recipient.to_bytes());
         let recipient = crypto::verifying_key_to_base64(&recipient);
-        // A tombstone is never stored, so no stored blob replaces it.
+        // A tombstone is never the stored team blob, so no stored blob replaces it.
         let sequence = self.sequence.next().await?;
         self.announce(sequence, version, blob_hash, blob.len(), Some(recipient))
             .await
@@ -1488,5 +1521,22 @@ mod tests {
             .prune_tombstones(Instant::now() + TOMBSTONE_RETENTION + Duration::from_secs(1));
         assert!(published.pending_tombstones("team").is_empty());
         assert!(published.find(&crypto::sha256(b"tombstone")).is_none());
+    }
+
+    #[test]
+    fn every_tombstone_within_its_retention_stays_servable() {
+        let published = PublishedBlobs::default();
+        let removals = 100;
+        for removal in 0..removals {
+            published.insert_tombstone("team", &format!("tombstone {removal}"), 2, [1u8; 32]);
+        }
+        assert_eq!(published.pending_tombstones("team").len(), removals);
+        for removal in 0..removals {
+            let digest = crypto::sha256(format!("tombstone {removal}").as_bytes());
+            assert!(matches!(
+                published.find(&digest),
+                Some(Servable::Tombstone { .. })
+            ));
+        }
     }
 }

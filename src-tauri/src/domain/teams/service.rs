@@ -1053,6 +1053,24 @@ impl TeamService {
             },
         )?;
 
+        // The tombstone outlives a restart of this device, which serves it to every device
+        // of the removed member until its retention ends. A failure to record it never
+        // refuses the removal, and loses only what a restart would.
+        let now = chrono::Utc::now();
+        let recorded = super::model::TombstoneRow {
+            blob_hash: crypto::sha256_hex(tombstone.as_bytes()),
+            team_id: team_id.to_string(),
+            recipient: removed_signing_identity.clone(),
+            blob: tombstone.clone(),
+            version: new_version as i64,
+            expires_at: super::sync::blob_transfer::tombstone_expiry(now),
+        };
+        if let Err(e) = self.repo.save_tombstone(&recorded, &now.to_rfc3339()).await {
+            log::warn!(
+                "[Teams] Failed to record the tombstone of a removal from team {team_id}: {e}"
+            );
+        }
+
         Ok(RemovalUpdate {
             blob: (new_blob, new_version),
             tombstone: Some((tombstone, new_version)),

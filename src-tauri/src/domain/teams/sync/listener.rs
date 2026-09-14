@@ -502,7 +502,9 @@ impl Fetcher {
             reconcile_locked(ctx, &received).await
         };
         // The applied blob may have changed who the members are.
-        let members = match ctx.team_repo.get_blob_hash(ctx.team_id).await {
+        let stored_hash = ctx.team_repo.get_blob_hash(ctx.team_id).await;
+        let stored = matches!(&stored_hash, Ok(Some(hash)) if *hash == fetch.offer.blob_hash);
+        let members = match stored_hash {
             Ok(stored_hash) => self.read_members(ctx, stored_hash).await,
             Err(e) => Err(e),
         }
@@ -527,12 +529,21 @@ impl Fetcher {
                 // itself lists as a member.
                 let listed = vouched
                     || is_member(ctx, members.as_ref().unwrap_or(&self.members), &announcer);
-                let floor = (authenticated && listed).then_some(Seen {
-                    sequence: fetch.offer.sequence,
-                    blob_hash: fetch.offer.blob_hash,
-                });
-                self.queue
-                    .finish(fetch.ticket, Outcome::Fetched { floor }, now);
+                // A blob stored already is settled. Any other blob that did not authenticate
+                // would fail the same way again, so it is rejected.
+                let outcome = if authenticated {
+                    Outcome::Fetched {
+                        floor: listed.then_some(Seen {
+                            sequence: fetch.offer.sequence,
+                            blob_hash: fetch.offer.blob_hash,
+                        }),
+                    }
+                } else if stored {
+                    Outcome::Fetched { floor: None }
+                } else {
+                    Outcome::Rejected
+                };
+                self.queue.finish(fetch.ticket, outcome, now);
                 if repush {
                     push_current_blob(ctx).await;
                 }
@@ -550,12 +561,11 @@ impl Fetcher {
                     .finish(fetch.ticket, Outcome::Failed { retry }, now);
             }
             // A blob that reconciliation cannot process fails the same way every time, so it
-            // counts as fetched, without a floor, instead of being fetched again until its
-            // horizon.
+            // is rejected, without a floor, until the horizon of its kind or until the stored
+            // copy changes, instead of being fetched again at each announcement.
             Err(e) => {
                 log::warn!("[Sync] Cannot process blob for team {}: {}", ctx.team_id, e);
-                self.queue
-                    .finish(fetch.ticket, Outcome::Fetched { floor: None }, now);
+                self.queue.finish(fetch.ticket, Outcome::Rejected, now);
             }
         }
         if let Some(members) = members {
