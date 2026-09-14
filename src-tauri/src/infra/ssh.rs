@@ -340,15 +340,81 @@ impl SshClient {
 
     /// Runs a command and buffers its full output.
     pub async fn exec(&self, command: &str) -> Result<CommandOutput> {
-        self.exec_buffered(command, None).await
+        self.open_session()
+            .await?
+            .exec_buffered(command, None)
+            .await
     }
 
+    /// Runs a command, forwarding output chunks to `on_chunk` as they arrive,
+    /// and returns the exit code.
+    pub async fn exec_streaming<F>(&self, command: &str, on_chunk: F) -> Result<i32>
+    where
+        F: FnMut(SshChunk),
+    {
+        self.open_session()
+            .await?
+            .exec_streaming_input(command, None, on_chunk)
+            .await
+    }
+
+    /// Opens a session channel for one later command, so that a failure to open it is known
+    /// before that command is sent.
+    pub async fn open_session(&self) -> Result<SessionChannel> {
+        let channel = self.handle.channel_open_session().await.map_err(ssh_err)?;
+        Ok(SessionChannel { channel })
+    }
+
+    /// Writes `data` to `remote_path` over SFTP, creating or truncating it.
+    pub async fn upload(&self, remote_path: &str, data: &[u8]) -> Result<()> {
+        let channel = self.handle.channel_open_session().await.map_err(ssh_err)?;
+        channel
+            .request_subsystem(true, "sftp")
+            .await
+            .map_err(ssh_err)?;
+
+        let sftp = SftpSession::new(channel.into_stream())
+            .await
+            .map_err(ssh_err)?;
+        let mut file = sftp
+            .open_with_flags(
+                remote_path,
+                OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::TRUNCATE,
+            )
+            .await
+            .map_err(ssh_err)?;
+        file.write_all(data).await.map_err(ssh_err)?;
+        file.shutdown().await.map_err(ssh_err)?;
+
+        Ok(())
+    }
+
+    /// Closes the session, sending a clean disconnect to the server, and tears
+    /// down the transport proxy (if any).
+    pub async fn disconnect(mut self) -> Result<()> {
+        self.handle
+            .disconnect(Disconnect::ByApplication, "", "en")
+            .await
+            .map_err(ssh_err)?;
+        if let Some(mut child) = self.transport.take() {
+            let _ = child.start_kill();
+        }
+        Ok(())
+    }
+}
+
+/// A session channel from [`SshClient::open_session`], which runs one command.
+pub struct SessionChannel {
+    channel: russh::Channel<client::Msg>,
+}
+
+impl SessionChannel {
     /// Sends bytes on stdin while draining output, then closes stdin with EOF.
-    pub async fn exec_with_stdin(&self, command: &str, input: &[u8]) -> Result<CommandOutput> {
+    pub async fn exec_with_stdin(self, command: &str, input: &[u8]) -> Result<CommandOutput> {
         self.exec_buffered(command, Some(input)).await
     }
 
-    async fn exec_buffered(&self, command: &str, input: Option<&[u8]>) -> Result<CommandOutput> {
+    async fn exec_buffered(self, command: &str, input: Option<&[u8]>) -> Result<CommandOutput> {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
 
@@ -366,17 +432,8 @@ impl SshClient {
         })
     }
 
-    /// Runs a command, forwarding output chunks to `on_chunk` as they arrive,
-    /// and returns the exit code.
-    pub async fn exec_streaming<F>(&self, command: &str, on_chunk: F) -> Result<i32>
-    where
-        F: FnMut(SshChunk),
-    {
-        self.exec_streaming_input(command, None, on_chunk).await
-    }
-
     async fn exec_streaming_input<F>(
-        &self,
+        self,
         command: &str,
         input: Option<&[u8]>,
         mut on_chunk: F,
@@ -384,7 +441,7 @@ impl SshClient {
     where
         F: FnMut(SshChunk),
     {
-        let channel = self.handle.channel_open_session().await.map_err(ssh_err)?;
+        let channel = self.channel;
         channel.exec(true, command).await.map_err(ssh_err)?;
         let (mut reader, writer) = channel.split();
         let send = async {
@@ -425,43 +482,6 @@ impl SshClient {
         };
         let ((), status) = tokio::try_join!(send, receive)?;
         Ok(status)
-    }
-
-    /// Writes `data` to `remote_path` over SFTP, creating or truncating it.
-    pub async fn upload(&self, remote_path: &str, data: &[u8]) -> Result<()> {
-        let channel = self.handle.channel_open_session().await.map_err(ssh_err)?;
-        channel
-            .request_subsystem(true, "sftp")
-            .await
-            .map_err(ssh_err)?;
-
-        let sftp = SftpSession::new(channel.into_stream())
-            .await
-            .map_err(ssh_err)?;
-        let mut file = sftp
-            .open_with_flags(
-                remote_path,
-                OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::TRUNCATE,
-            )
-            .await
-            .map_err(ssh_err)?;
-        file.write_all(data).await.map_err(ssh_err)?;
-        file.shutdown().await.map_err(ssh_err)?;
-
-        Ok(())
-    }
-
-    /// Closes the session, sending a clean disconnect to the server, and tears
-    /// down the transport proxy (if any).
-    pub async fn disconnect(mut self) -> Result<()> {
-        self.handle
-            .disconnect(Disconnect::ByApplication, "", "en")
-            .await
-            .map_err(ssh_err)?;
-        if let Some(mut child) = self.transport.take() {
-            let _ = child.start_kill();
-        }
-        Ok(())
     }
 }
 
@@ -1049,6 +1069,28 @@ mod transport_tests {
             !out.success(),
             "a non-zero exit code must not be reported as success"
         );
+        let _ = within(ssh.disconnect()).await;
+    }
+
+    #[tokio::test]
+    async fn a_session_opened_ahead_runs_its_command() {
+        let port = start_server(Behavior {
+            accept_password: Some("pw".to_string()),
+            exec_stdout: b"deploy\n".to_vec(),
+            exec_exit_status: 0,
+            ..Default::default()
+        })
+        .await;
+
+        let ssh = within(SshClient::connect(password_config(port, "pw")))
+            .await
+            .unwrap();
+        let session = within(ssh.open_session()).await.expect("open");
+        let out = within(session.exec_with_stdin("id -un", b"input"))
+            .await
+            .expect("exec");
+        assert_eq!(out.stdout, "deploy\n");
+        assert!(out.success());
         let _ = within(ssh.disconnect()).await;
     }
 
