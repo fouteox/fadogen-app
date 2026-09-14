@@ -8,6 +8,7 @@ use ed25519_dalek::SigningKey;
 use futures_lite::StreamExt;
 use iroh::{Endpoint, EndpointId};
 use iroh_gossip::api::{Event, GossipReceiver, GossipSender};
+use tokio::sync::Notify;
 use tokio::sync::RwLock;
 use tokio::task::{AbortHandle, JoinError, JoinSet};
 use tokio_util::sync::CancellationToken;
@@ -72,6 +73,8 @@ struct HandlerCtx<'a> {
     blob_versions: &'a BlobVersions,
     sender: &'a GossipSender,
     topics: &'a Arc<RwLock<HashMap<String, TeamTopicHandle>>>,
+    /// Asks the task announcing the tombstones of the team for another round.
+    tombstone_rounds: &'a Notify,
 }
 
 impl HandlerCtx<'_> {
@@ -117,6 +120,24 @@ pub fn spawn_team_listener(ctx: ListenerContext) {
             }
         };
         let own_identity = crypto::verifying_key_to_base64(&signer.verifying_key());
+        // Tombstone rounds run beside the event loop, which only asks for them, so that a
+        // round waiting for the turn of the team, or broadcasting many tombstones, never
+        // keeps announcements or completed fetches waiting. The task stops with this loop.
+        let tombstone_rounds = Arc::new(Notify::new());
+        let rounds_stop = cancel.child_token();
+        let _stop_rounds_on_exit = rounds_stop.clone().drop_guard();
+        tokio::spawn(
+            TombstoneRounds {
+                team_id: team_id.clone(),
+                sender: sender.clone(),
+                published: published.clone(),
+                provider: endpoint.id(),
+                signer: signer.clone(),
+                sequence: Arc::clone(&announcement_sequence),
+                versions: blob_versions.clone(),
+            }
+            .run(Arc::clone(&tombstone_rounds), rounds_stop),
+        );
         let hctx = HandlerCtx {
             emitter: &emitter,
             endpoint: &endpoint,
@@ -132,6 +153,7 @@ pub fn spawn_team_listener(ctx: ListenerContext) {
             blob_versions: &blob_versions,
             sender: &sender,
             topics: &topics,
+            tombstone_rounds: &tombstone_rounds,
         };
         let mut fetcher = Fetcher::default();
 
@@ -211,7 +233,7 @@ async fn handle_event(ctx: &HandlerCtx<'_>, fetcher: &mut Fetcher, event: Event)
                 },
             );
             push_current_blob(ctx).await;
-            announce_tombstones(ctx).await;
+            ctx.tombstone_rounds.notify_one();
         }
         Event::NeighborDown(node_id) => {
             log::info!(
@@ -233,7 +255,7 @@ async fn handle_event(ctx: &HandlerCtx<'_>, fetcher: &mut Fetcher, event: Event)
                 ctx.team_id
             );
             push_current_blob(ctx).await;
-            announce_tombstones(ctx).await;
+            ctx.tombstone_rounds.notify_one();
         }
     }
 }
@@ -1732,14 +1754,58 @@ async fn signed_version(
     Ok(envelope::decrypt_team_blob(blob, ctx.secret_key, &genesis)?.version)
 }
 
-/// Announces again the removal tombstones within their retention: the neighbor that just
-/// connected may be a device of a member one of them removes.
-async fn announce_tombstones(ctx: &HandlerCtx<'_>) {
-    if let Err(e) = ctx.announcer().announce_tombstones().await {
-        log::warn!(
-            "[Sync] Tombstone re-announce failed for team {}: {e}",
-            ctx.team_id
-        );
+/// Least time between the end of a round announcing the tombstones of a team and the start of
+/// the next one.
+const ROUND_SPACING: Duration = Duration::from_secs(1);
+
+/// What the task announcing the removal tombstones of one team again owns. A neighbor that
+/// connects, or a lag, asks it for a round, since the neighbor may be a device of a member
+/// one of them removes.
+struct TombstoneRounds {
+    team_id: String,
+    sender: GossipSender,
+    published: PublishedBlobs,
+    provider: EndpointId,
+    signer: SigningKey,
+    sequence: Arc<AnnouncementSequence>,
+    versions: BlobVersions,
+}
+
+impl TombstoneRounds {
+    /// Runs a round each time `requests` asks for one, one round at a time and at least
+    /// [`ROUND_SPACING`] after the previous one, until `stop` fires. Requests made meanwhile
+    /// leave a single pending one, so that neighbor churn starts rounds that far apart only.
+    async fn run(self, requests: Arc<Notify>, stop: CancellationToken) {
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = requests.notified() => {}
+            }
+            let announcer = Announcer {
+                team_id: &self.team_id,
+                sender: &self.sender,
+                published: &self.published,
+                provider: self.provider,
+                signer: &self.signer,
+                sequence: &self.sequence,
+                versions: &self.versions,
+            };
+            tokio::select! {
+                () = stop.cancelled() => return,
+                announced = announcer.announce_tombstones() => {
+                    if let Err(e) = announced {
+                        log::warn!(
+                            "[Sync] Tombstone re-announce failed for team {}: {e}",
+                            self.team_id
+                        );
+                    }
+                }
+            }
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = tokio::time::sleep(ROUND_SPACING) => {}
+            }
+        }
     }
 }
 
