@@ -2189,3 +2189,108 @@ async fn a_blob_turned_away_is_not_fetched_from_a_provider_already_waiting() {
     }
     device.stop().await.unwrap();
 }
+
+/// An announcement that names a genuine blob under a version the blob does not sign, from a
+/// key the team does not know, never keeps the correct announcement of that blob by the
+/// admin from being applied.
+#[tokio::test]
+async fn a_misversioned_announcement_leaves_the_genuine_blob_to_its_admin() {
+    let (a_db, secret, team, _) = shared_tests::setup().await;
+    let elsewhere = second_device(&a_db, &team).await;
+    let ((), (blob, version)) = TeamService::with_key(elsewhere, secret.clone())
+        .mutate_as_admin(&team, |payload, _| {
+            payload.name = "Changed elsewhere".into();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (device, lookup) = replica(quiet(), &a_db, &secret).await;
+    // One provider holds the genuine blob, and another one a blob the same key announces next.
+    let signal_blob = "signal blob";
+    let mut providers = Vec::new();
+    for served in [blob.as_str(), signal_blob] {
+        let published = blob_transfer::PublishedBlobs::default();
+        published.insert(&team, served);
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let server = blob_transfer::BlobServer::new(published, second_device(&a_db, &team).await)
+            .with_secret_key(&secret);
+        let handler = Counting {
+            inner: server,
+            connections: fetches.clone(),
+        };
+        providers.push((blob_provider(handler, &[&lookup]).await, fetches));
+    }
+    let mut providers = providers.into_iter();
+    let (holder, holder_fetches) = providers.next().unwrap();
+    let (signal, signal_fetches) = providers.next().unwrap();
+    let topic = TeamService::with_key(a_db.clone(), secret.clone())
+        .get_team(&team)
+        .await
+        .unwrap()
+        .topic_id
+        .unwrap();
+    device
+        .subscribe_team(&quiet(), &a_db, &team, &topic, &secret)
+        .await
+        .unwrap();
+    let (peer, sender, _drain) = injector(&topic, &[&device], &[&lookup]).await;
+    let admin = TeamService::signing_keypair_from_secret(&secret).unwrap();
+    let stranger = SigningKey::from_bytes(&[0x42; 32]);
+    let blob_hash = crypto::sha256_hex(blob.as_bytes());
+
+    // A key the team does not know names the genuine blob under a version it does not
+    // sign...
+    sender
+        .broadcast(announcement_of_size(
+            &team,
+            &stranger,
+            version + 7,
+            &blob_hash,
+            blob.len(),
+            holder.endpoint().id(),
+        ))
+        .await
+        .unwrap();
+    // ...and the shared lane, which runs one fetch at a time, fetches the next blob of that
+    // key once it settled the genuine one.
+    sender
+        .broadcast(announcement_of_size(
+            &team,
+            &stranger,
+            1,
+            &crypto::sha256_hex(signal_blob.as_bytes()),
+            signal_blob.len(),
+            signal.endpoint().id(),
+        ))
+        .await
+        .unwrap();
+    eventually(
+        Duration::from_secs(10),
+        "the next blob of the unknown key must be fetched",
+        async || signal_fetches.load(Ordering::Relaxed) == 1,
+    )
+    .await;
+    assert_eq!(holder_fetches.load(Ordering::Relaxed), 1);
+    // The correct announcement of the admin is then applied.
+    sender
+        .broadcast(announcement_of_size(
+            &team,
+            &admin,
+            version,
+            &blob_hash,
+            blob.len(),
+            holder.endpoint().id(),
+        ))
+        .await
+        .unwrap();
+    eventually(
+        Duration::from_secs(10),
+        "the correct announcement of the admin must be applied",
+        async || stored(&a_db, &team).await.as_deref() == Some(blob.as_str()),
+    )
+    .await;
+    for router in [holder, signal, peer] {
+        router.shutdown().await.unwrap();
+    }
+    device.stop().await.unwrap();
+}

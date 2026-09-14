@@ -522,16 +522,21 @@ impl Fetcher {
                 repush,
                 authenticated,
                 vouched,
+                misversioned,
             }) => {
                 // The envelope authenticates the blob, not its announcer: the announcement
                 // becomes a floor only for an announcer that the stored copy or the blob
                 // itself lists as a member.
                 let listed = vouched
                     || is_member(ctx, members.as_ref().unwrap_or(&self.members), &announcer);
-                // A blob stored already is settled. Any other blob gets a floor only once it
-                // authenticated for a listed announcer, and without one the lanes turn it away.
+                // A blob stored already is settled. A blob announced under another version than
+                // the one it signs turns away only its other versions. Any other blob gets a
+                // floor only once it authenticated for a listed announcer, and without one the
+                // lanes turn it away.
                 let outcome = if stored && !authenticated {
                     Outcome::Stored
+                } else if let Some(signed) = misversioned {
+                    Outcome::Misversioned { signed }
                 } else {
                     Outcome::Fetched {
                         floor: (authenticated && listed).then_some(Seen {
@@ -654,6 +659,9 @@ struct Reconciled {
     authenticated: bool,
     /// Whether the fetched blob, once authenticated, lists its announcer as a member.
     vouched: bool,
+    /// The version the fetched blob signs, when it authenticated but its announcement named
+    /// another one.
+    misversioned: Option<u64>,
 }
 
 /// Whether the authenticated control plane of `team` lists `identity` as a member.
@@ -694,6 +702,7 @@ async fn reconcile_locked(
             repush: false,
             authenticated: false,
             vouched: false,
+            misversioned: None,
         });
     };
     let local_blob = ctx.team_repo.get_blob(ctx.team_id).await?;
@@ -711,6 +720,7 @@ async fn reconcile_locked(
             repush: false,
             authenticated: false,
             vouched: false,
+            misversioned: None,
         });
     }
 
@@ -734,6 +744,19 @@ async fn reconcile_locked(
                 repush: false,
                 authenticated: false,
                 vouched: false,
+                misversioned: None,
+            });
+        }
+        RemoteFrame::Misversioned(signed) => {
+            log::debug!(
+                "[Sync] Ignoring a frame for team {} announced under another version than its v{signed}",
+                ctx.team_id
+            );
+            return Ok(Reconciled {
+                repush: false,
+                authenticated: false,
+                vouched: false,
+                misversioned: Some(signed),
             });
         }
         RemoteFrame::SelfAbsent(remote) => {
@@ -763,6 +786,7 @@ async fn reconcile_locked(
                 repush: false,
                 authenticated: true,
                 vouched: vouches_for(&remote, &msg.announcer),
+                misversioned: None,
             });
         }
         RemoteFrame::Accept(decrypted) => *decrypted,
@@ -777,6 +801,7 @@ async fn reconcile_locked(
             repush: false,
             authenticated,
             vouched,
+            misversioned: None,
         });
     };
     let decrypted_local =
@@ -815,6 +840,7 @@ async fn reconcile_locked(
         repush,
         authenticated,
         vouched,
+        misversioned: None,
     })
 }
 
@@ -905,8 +931,11 @@ fn decide_reconcile(
 /// Security verdict for a received frame, decided after attempting to decrypt and
 /// fully authenticate it (genesis anchor + signature, inside `decrypt_team_blob`).
 enum RemoteFrame {
-    /// Unauthenticated or self-inconsistent — drop without any side effect.
+    /// Unauthenticated or self-inconsistent: drop without any side effect.
     Ignore,
+    /// Authenticated, but announced under another version than the one it signs, which it
+    /// carries: drop, since only an announcement under that version may be reconciled.
+    Misversioned(u64),
     /// Authenticated, but the frame's own fold no longer lists us. Carries the
     /// decrypted blob so the caller can run the §9 anti-replay guard (re-fold against
     /// our local log) before actually evicting.
@@ -934,9 +963,10 @@ fn classify_remote_frame(
 
     // The signed version is authoritative, and every announcement carries the version
     // its blob signs. A frame announced under another version was misannounced, so it is
-    // ignored rather than reconciled under a claim its blob contradicts.
+    // not reconciled under a claim its blob contradicts, and the version it signs tells
+    // which announcements of it still may be.
     if decrypted.version != wire_version {
-        return RemoteFrame::Ignore;
+        return RemoteFrame::Misversioned(decrypted.version);
     }
 
     if !decrypted.is_member {
@@ -1794,13 +1824,13 @@ mod tests {
     }
 
     /// The signed version is authoritative: a frame announced under a version its blob
-    /// does not sign is ignored.
+    /// does not sign is not reconciled, and keeps the version its blob signs.
     #[test]
     fn wire_version_mismatch_is_ignored() {
         let authentic = Ok(decrypted(5, &[SELF_PK, OTHER_PK]));
         assert!(matches!(
             classify_remote_frame(1000, authentic),
-            RemoteFrame::Ignore
+            RemoteFrame::Misversioned(5)
         ));
     }
 

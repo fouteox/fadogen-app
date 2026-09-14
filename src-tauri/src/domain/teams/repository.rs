@@ -160,10 +160,22 @@ impl TeamRepository {
         Ok(ids)
     }
 
-    /// Records a removal tombstone this device publishes, once the tombstones whose
-    /// retention ended by `now`, an RFC 3339 instant, are forgotten.
-    pub async fn save_tombstone(&self, tombstone: &TombstoneRow, now: &str) -> Result<()> {
-        self.forget_expired_tombstones(now).await?;
+    /// Writes the blob of a member removal and the tombstone that tells the removed member in
+    /// one transaction, once the tombstones whose retention ended by `now`, an RFC 3339
+    /// instant, are forgotten, so that neither is written unless both are.
+    pub async fn write_removal(
+        &self,
+        team_id: &str,
+        blob_content: &str,
+        tombstone: &TombstoneRow,
+        now: &str,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        Self::write_blob_with(&mut *tx, team_id, blob_content).await?;
+        sqlx::query("DELETE FROM team_tombstones WHERE expires_at <= ?")
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(
             "INSERT OR REPLACE INTO team_tombstones (blob_hash, team_id, recipient, blob, version, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
         )
@@ -173,8 +185,9 @@ impl TeamRepository {
         .bind(&tombstone.blob)
         .bind(tombstone.version)
         .bind(&tombstone.expires_at)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -257,6 +270,16 @@ impl TeamRepository {
     /// this is the single source of truth for the blob write that both the
     /// local-mutation and remote-apply entry points delegate to.
     async fn write_blob(&self, team_id: &str, blob_content: &str) -> Result<()> {
+        Self::write_blob_with(&self.pool, team_id, blob_content).await
+    }
+
+    /// The blob write of [`Self::write_blob`], through `executor`, which a transaction may
+    /// be.
+    async fn write_blob_with<'e>(
+        executor: impl sqlx::SqliteExecutor<'e>,
+        team_id: &str,
+        blob_content: &str,
+    ) -> Result<()> {
         let now = crate::infra::now_rfc3339();
         let result = sqlx::query(
             "UPDATE teams SET encrypted_blob = ?, blob_hash = ?, updated_at = ? WHERE id = ?",
@@ -265,7 +288,7 @@ impl TeamRepository {
         .bind(sha256_hex(blob_content.as_bytes()))
         .bind(&now)
         .bind(team_id)
-        .execute(&self.pool)
+        .execute(executor)
         .await?;
 
         if result.rows_affected() == 0 {
