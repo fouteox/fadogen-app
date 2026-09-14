@@ -410,7 +410,8 @@ async fn rotate_server(app: AppHandle, team_id: String, secret_key: String, serv
     }
 }
 
-/// Whether a member removal advanced the team generation past `target_generation`.
+/// Whether a member removal advanced the team generation past `target_generation`, as
+/// [`rotates_again`] decides from the generation read now.
 async fn team_generation_advanced(
     app: &AppHandle,
     team_id: &str,
@@ -422,13 +423,24 @@ async fn team_generation_advanced(
         state.db.clone(),
         secret_key.to_string(),
     ));
-    match service.rotation_generation(team_id).await {
-        Ok(generation) => generation > target_generation,
+    let generation = match service.rotation_generation(team_id).await {
+        Ok(generation) => Some(generation),
         Err(e) => {
-            log::warn!("[Rotation] Team {team_id} generation read failed after a rotation: {e}");
-            false
+            log::warn!(
+                "[Rotation] Team {team_id} generation read failed after a rotation, rotating again: {e}"
+            );
+            None
         }
-    }
+    };
+    rotates_again(generation, target_generation)
+}
+
+/// Whether a rotation that targeted `target_generation` runs again, given the team
+/// generation read once its run guard was released, or `None` when that read failed. An
+/// unread generation counts as advanced: a removal that landed meanwhile has no other
+/// trigger, and running once more only costs one rotation.
+fn rotates_again(generation: Option<u64>, target_generation: u64) -> bool {
+    generation.is_none_or(|generation| generation > target_generation)
 }
 
 /// Runs one full rotation of a server's SSH keypairs, recording the lifecycle in
@@ -1168,6 +1180,15 @@ pub async fn retry_server_rotation(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_rotation_runs_again_when_the_team_generation_cannot_be_read() {
+        assert!(super::rotates_again(Some(4), 3));
+        assert!(!super::rotates_again(Some(3), 3));
+        // A removal that landed meanwhile has no other trigger, so an unread generation
+        // counts as advanced.
+        assert!(super::rotates_again(None, 3));
+    }
+
     use super::*;
 
     fn empty_runs() -> ProvisioningRuns {
