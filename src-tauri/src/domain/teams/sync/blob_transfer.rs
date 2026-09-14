@@ -91,8 +91,9 @@ type Digest = [u8; 32];
 /// A control-plane signing identity, the Ed25519 public key a member signs with.
 type Signer = [u8; 32];
 
-/// Length of a request: the digest, the signing identity, then its signature.
-pub(super) const REQUEST_BYTES: usize = 32 + 32 + 64;
+/// Length of a request: the digest, the announced size, the signing identity, then its
+/// signature.
+pub(super) const REQUEST_BYTES: usize = 32 + 8 + 32 + 64;
 
 /// Response bytes answered within the current window, in total and per signing identity.
 struct ResponseBudget {
@@ -512,43 +513,60 @@ fn ensure_peers_fetch(blob: &str, version: u64) -> Result<()> {
     )))
 }
 
-/// The message a requester signs: the ALPN, the digest and the requesting endpoint. The
-/// QUIC handshake authenticates that endpoint, so a signature relayed from any other
-/// connection no longer matches.
-fn request_message(digest: &Digest, requester: &EndpointId) -> Vec<u8> {
+/// The message a requester signs: the ALPN, the digest, the announced size as eight
+/// big-endian bytes and the requesting endpoint. The QUIC handshake authenticates that
+/// endpoint, so a signature relayed from any other connection no longer matches.
+fn request_message(digest: &Digest, size: &[u8; 8], requester: &EndpointId) -> Vec<u8> {
     [
         TEAM_BLOB_ALPN,
         digest.as_slice(),
+        size.as_slice(),
         requester.as_bytes().as_slice(),
     ]
     .concat()
 }
 
-/// The request `signer` sends from the `requester` endpoint for `digest`.
+/// The request `signer` sends from the `requester` endpoint for the `size`-byte blob
+/// `digest`.
 fn signed_request(
     digest: &Digest,
+    size: usize,
     signer: &SigningKey,
     requester: &EndpointId,
 ) -> [u8; REQUEST_BYTES] {
+    let size = (size as u64).to_be_bytes();
     let mut request = [0u8; REQUEST_BYTES];
     request[..32].copy_from_slice(digest);
-    request[32..64].copy_from_slice(signer.verifying_key().as_bytes());
-    request[64..].copy_from_slice(&crypto::sign(&request_message(digest, requester), signer));
+    request[32..40].copy_from_slice(&size);
+    request[40..72].copy_from_slice(signer.verifying_key().as_bytes());
+    request[72..].copy_from_slice(&crypto::sign(
+        &request_message(digest, &size, requester),
+        signer,
+    ));
     request
 }
 
-/// The digest a request names and its signing identity, when that identity signed it
-/// for the connection's authenticated `requester`.
+/// The digest a request names, the size it announces and its signing identity, when that
+/// identity signed them for the connection's authenticated `requester`.
 fn verify_request(
     request: &[u8; REQUEST_BYTES],
     requester: &EndpointId,
-) -> Option<(Digest, Signer)> {
+) -> Option<(Digest, usize, Signer)> {
     let digest: Digest = request[..32].try_into().ok()?;
-    let signer: Signer = request[32..64].try_into().ok()?;
-    let signature: [u8; 64] = request[64..].try_into().ok()?;
+    let size: [u8; 8] = request[32..40].try_into().ok()?;
+    let signer: Signer = request[40..72].try_into().ok()?;
+    let signature: [u8; 64] = request[72..].try_into().ok()?;
     let key = VerifyingKey::from_bytes(&signer).ok()?;
-    crypto::verify_signature(&request_message(&digest, requester), &signature, &key)
-        .then_some((digest, signer))
+    if !crypto::verify_signature(
+        &request_message(&digest, &size, requester),
+        &signature,
+        &key,
+    ) {
+        return None;
+    }
+    // A size this device cannot address is the length of no blob it holds.
+    let size = usize::try_from(u64::from_be_bytes(size)).ok()?;
+    Some((digest, size, signer))
 }
 
 /// Current members' signing identities per team, with the digest of the stored blob they
@@ -556,9 +574,10 @@ fn verify_request(
 type TeamMembers = HashMap<String, (String, HashSet<Signer>)>;
 
 /// Serves team blobs by digest over [`TEAM_BLOB_ALPN`] to the signing identities allowed
-/// to read them. A recently published team blob, or the persisted blob of a team found
-/// through the digest index, goes to a current member of that team, and a removal
-/// tombstone to the member it removes. The blob stays encrypted end to end.
+/// to read them, under the exact length a request announces. A recently published team
+/// blob, or the persisted blob of a team found through the digest index, goes to a current
+/// member of that team, and a removal tombstone to the member it removes. The blob stays
+/// encrypted end to end.
 pub struct BlobServer {
     published: PublishedBlobs,
     pool: SqlitePool,
@@ -615,6 +634,13 @@ impl BlobServer {
         self
     }
 
+    /// Blob bytes answered within the current window, so that a test sees what requests
+    /// cost this device.
+    #[cfg(test)]
+    pub(super) fn answered_bytes(&self) -> usize {
+        self.budget.lock().spent
+    }
+
     /// The age key this device decrypts its teams with.
     fn secret_key(&self) -> Result<Option<String>> {
         #[cfg(test)]
@@ -625,9 +651,16 @@ impl BlobServer {
             .map_err(|e| TeamError::Identity(e.to_string()))
     }
 
-    /// The blob `signer` may fetch for `digest` within its response budget. Membership and
-    /// budget are checked before a persisted blob is read, so a refused request reads none.
-    async fn grant(&self, digest: &Digest, signer: Signer) -> Result<Option<Arc<str>>> {
+    /// The blob `signer` may fetch for `digest` within its response budget, only when its
+    /// length is the announced `size`. Membership, length and budget are checked before a
+    /// persisted blob is read, so a refused request reads none, and a wrong size is charged
+    /// nothing.
+    async fn grant(
+        &self,
+        digest: &Digest,
+        size: usize,
+        signer: Signer,
+    ) -> Result<Option<Arc<str>>> {
         // A persisted blob comes with its reserved reading, held until the response is charged.
         let (blob, _read) = match self.published.find(digest) {
             Some(Servable::Tombstone { recipient, blob }) => {
@@ -637,12 +670,14 @@ impl BlobServer {
                 self.is_member(&team_id, &signer).await?.then_some(blob),
                 None,
             ),
-            None => match self.read_persisted(digest, &signer).await? {
+            None => match self.read_persisted(digest, size, &signer).await? {
                 Some((blob, read)) => (Some(blob), Some(read)),
                 None => (None, None),
             },
         };
-        let Some(blob) = blob else {
+        // Served only under its exact length, so that an announcement understating the size
+        // of a genuine blob makes its holder send nothing.
+        let Some(blob) = blob.filter(|blob| blob.len() == size) else {
             return Ok(None);
         };
         if !self.budget.lock().take(signer, blob.len()) {
@@ -653,19 +688,21 @@ impl BlobServer {
     }
 
     /// The persisted team blob whose digest is `digest`, with the reading reserved for
-    /// `signer`. It is read only once `signer` is known to be a current member of its team
-    /// with budget left in the window and no other request of theirs reading one.
+    /// `signer`. It is read only once `signer` is known to be a current member of its team,
+    /// its stored length is the announced `size`, and `signer` has budget left in the
+    /// window with no other request of theirs reading one.
     async fn read_persisted(
         &self,
         digest: &Digest,
+        size: usize,
         signer: &Signer,
     ) -> Result<Option<(Arc<str>, PersistedRead<'_>)>> {
         let repo = TeamRepository::new(self.pool.clone());
         let blob_hash = hex::encode(digest);
-        let Some(team_id) = repo.find_team_by_blob_hash(&blob_hash).await? else {
+        let Some((team_id, len)) = repo.find_team_by_blob_hash(&blob_hash).await? else {
             return Ok(None);
         };
-        if !self.is_member(&team_id, signer).await? {
+        if !self.is_member(&team_id, signer).await? || len != size as u64 {
             return Ok(None);
         }
         let Some(read) = PersistedRead::reserve(&self.budget, *signer) else {
@@ -796,7 +833,7 @@ async fn receive_request(
     recv.read_exact(&mut request).await?;
     // Verified before any lookup, so a forged or relayed request reads nothing.
     let granted = match verify_request(&request, &connection.remote_id()) {
-        Some((digest, signer)) => server.grant(&digest, signer).await?,
+        Some((digest, size, signer)) => server.grant(&digest, size, signer).await?,
         None => None,
     };
     Ok((send, granted))
@@ -858,11 +895,11 @@ async fn fetch_within(
         .map_err(|e| TeamError::Sync(format!("Blob from {provider} is not UTF-8: {e}")))
 }
 
-/// Requests `digest` from `provider` and reads at most `size` bytes of the answer. The
-/// request gets `grace` to connect and get an answer going, then every byte received buys
-/// the time it takes at the least transfer rate. A provider that sends nothing is thus
-/// dropped once `grace` ends, whatever size was announced, while a slow transfer of a large
-/// blob still completes.
+/// Requests `digest` under its announced `size` from `provider`, and reads at most `size`
+/// bytes of the answer. The request gets `grace` to connect and get an answer going, then
+/// every byte received buys the time it takes at the least transfer rate. A provider that
+/// sends nothing is thus dropped once `grace` ends, whatever size was announced, while a
+/// slow transfer of a large blob still completes.
 async fn request(
     grace: Duration,
     endpoint: &Endpoint,
@@ -882,7 +919,7 @@ async fn request(
             .open_bi()
             .await
             .map_err(|e| TeamError::Sync(format!("Failed to open a stream to {provider}: {e}")))?;
-        send.write_all(&signed_request(digest, signer, &endpoint.id()))
+        send.write_all(&signed_request(digest, size, signer, &endpoint.id()))
             .await
             .map_err(|e| {
                 TeamError::Sync(format!("Failed to request a blob from {provider}: {e}"))
@@ -979,7 +1016,7 @@ mod tests {
                 &signer_of(&secret),
                 server_id,
                 &blob_hash,
-                MAX_TEAM_BLOB_BYTES
+                "published".len()
             )
             .await
             .unwrap(),
@@ -1000,7 +1037,7 @@ mod tests {
                 &signer_of(&secret),
                 server_id,
                 &blob_hash,
-                MAX_TEAM_BLOB_BYTES
+                blob.len()
             )
             .await
             .unwrap(),
@@ -1105,15 +1142,9 @@ mod tests {
         let server = BlobServer::new(PublishedBlobs::default(), db).with_secret_key(&secret);
         let (router, client, server_id) = serving(server).await;
         // A valid signature from a key the team does not know reads nothing.
-        let refused = fetch(
-            &client,
-            &outsider(7),
-            server_id,
-            &blob_hash,
-            MAX_TEAM_BLOB_BYTES,
-        )
-        .await
-        .unwrap_err();
+        let refused = fetch(&client, &outsider(7), server_id, &blob_hash, blob.len())
+            .await
+            .unwrap_err();
         assert!(refused.to_string().contains("does not hold"), "{refused}");
         assert_eq!(
             fetch(
@@ -1121,7 +1152,7 @@ mod tests {
                 &signer_of(&secret),
                 server_id,
                 &blob_hash,
-                MAX_TEAM_BLOB_BYTES
+                blob.len()
             )
             .await
             .unwrap(),
@@ -1133,14 +1164,45 @@ mod tests {
     #[tokio::test]
     async fn a_member_request_relayed_from_another_endpoint_reads_nothing() {
         let (db, secret, team, _) = shared_tests::setup().await;
-        let (_, blob_hash) = stored_blob(&db, &team).await;
+        let (blob, blob_hash) = stored_blob(&db, &team).await;
         let server = BlobServer::new(PublishedBlobs::default(), db).with_secret_key(&secret);
         let (router, member, server_id) = serving(server).await;
         let relay = another_device(&router).await;
         let digest: Digest = hex::decode(&blob_hash).unwrap().try_into().unwrap();
         // The member signed for its own endpoint, and the relay replays those bytes.
-        let request = signed_request(&digest, &signer_of(&secret), &member.id());
+        let request = signed_request(&digest, blob.len(), &signer_of(&secret), &member.id());
         let connection = relay.connect(server_id, TEAM_BLOB_ALPN).await.unwrap();
+        let (mut send, mut recv) = connection.open_bi().await.unwrap();
+        send.write_all(&request).await.unwrap();
+        send.finish().unwrap();
+        assert!(
+            recv.read_to_end(MAX_TEAM_BLOB_BYTES)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        connection.close(RESPONSE_READ, b"response read");
+        router.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_request_naming_another_size_than_it_signs_reads_nothing() {
+        let (db, secret, team, _) = shared_tests::setup().await;
+        let published = PublishedBlobs::default();
+        let blob_hash = published.insert(&team, "published");
+        let server = BlobServer::new(published, db).with_secret_key(&secret);
+        let (router, member, server_id) = serving(server).await;
+        let digest: Digest = hex::decode(&blob_hash).unwrap().try_into().unwrap();
+        // The member signed one byte more than the blob holds, and the request then names
+        // the exact length of the blob.
+        let mut request = signed_request(
+            &digest,
+            "published".len() + 1,
+            &signer_of(&secret),
+            &member.id(),
+        );
+        request[32..40].copy_from_slice(&("published".len() as u64).to_be_bytes());
+        let connection = member.connect(server_id, TEAM_BLOB_ALPN).await.unwrap();
         let (mut send, mut recv) = connection.open_bi().await.unwrap();
         send.write_all(&request).await.unwrap();
         send.finish().unwrap();
@@ -1182,7 +1244,7 @@ mod tests {
                 &signer_of(&secret),
                 server_id,
                 &blob_hash,
-                MAX_TEAM_BLOB_BYTES
+                blob.len()
             )
             .await
             .unwrap(),
@@ -1194,7 +1256,7 @@ mod tests {
                 &signer_of(&secret),
                 server_id,
                 &blob_hash,
-                MAX_TEAM_BLOB_BYTES,
+                blob.len(),
             )
             .await
             .unwrap_err();
@@ -1207,7 +1269,7 @@ mod tests {
                 &signer_of(&other_secret),
                 server_id,
                 &blob_hash,
-                MAX_TEAM_BLOB_BYTES
+                blob.len()
             )
             .await
             .unwrap(),
@@ -1233,7 +1295,7 @@ mod tests {
                 &outsider(seed),
                 server_id,
                 &blob_hash,
-                MAX_TEAM_BLOB_BYTES,
+                blob.len(),
             )
             .await;
         }
@@ -1244,7 +1306,7 @@ mod tests {
                 &signer_of(&secret),
                 server_id,
                 &blob_hash,
-                MAX_TEAM_BLOB_BYTES
+                blob.len()
             )
             .await
             .unwrap(),
@@ -1271,7 +1333,7 @@ mod tests {
                 &signer_of(&secret),
                 server_id,
                 &blob_hash,
-                MAX_TEAM_BLOB_BYTES
+                blob.len()
             )
             .await
             .unwrap(),
@@ -1282,7 +1344,7 @@ mod tests {
             &signer_of(&secret),
             server_id,
             &blob_hash,
-            MAX_TEAM_BLOB_BYTES,
+            blob.len(),
         )
         .await
         .unwrap_err();
@@ -1305,7 +1367,7 @@ mod tests {
             &signer_of(&secret),
             server_id,
             &blob_hash,
-            MAX_TEAM_BLOB_BYTES,
+            union.len(),
         )
         .await
         .unwrap();
@@ -1326,9 +1388,14 @@ mod tests {
         let digest: Digest = hex::decode(&blob_hash).unwrap().try_into().unwrap();
         let connection = member.connect(server_id, TEAM_BLOB_ALPN).await.unwrap();
         let (mut send, mut recv) = connection.open_bi().await.unwrap();
-        send.write_all(&signed_request(&digest, &signer_of(&secret), &member.id()))
-            .await
-            .unwrap();
+        send.write_all(&signed_request(
+            &digest,
+            blob.len(),
+            &signer_of(&secret),
+            &member.id(),
+        ))
+        .await
+        .unwrap();
         send.finish().unwrap();
         // The member reads at eight MiB a second, as a slow relayed path would, so the
         // response lasts about two seconds, far past the request deadline.
@@ -1415,10 +1482,10 @@ mod tests {
         let member = signer_of(&secret).verifying_key().to_bytes();
         // Requests of one member race for a blob this device no longer keeps in memory...
         let granted = tokio::join!(
-            server.grant(&digest, member),
-            server.grant(&digest, member),
-            server.grant(&digest, member),
-            server.grant(&digest, member),
+            server.grant(&digest, blob.len(), member),
+            server.grant(&digest, blob.len(), member),
+            server.grant(&digest, blob.len(), member),
+            server.grant(&digest, blob.len(), member),
         );
         let answered = [granted.0, granted.1, granted.2, granted.3]
             .into_iter()
@@ -1443,17 +1510,33 @@ mod tests {
         let loads = || server.blob_loads.load(std::sync::atomic::Ordering::Relaxed);
         // A valid signature from a key the team does not know reads nothing from disk...
         let outsider = outsider(9).verifying_key().to_bytes();
-        assert!(server.grant(&digest, outsider).await.unwrap().is_none());
+        assert!(
+            server
+                .grant(&digest, blob.len(), outsider)
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(loads(), 0);
         // ...a member reads the blob once...
         let member = signer_of(&secret).verifying_key().to_bytes();
         assert_eq!(
-            server.grant(&digest, member).await.unwrap().as_deref(),
+            server
+                .grant(&digest, blob.len(), member)
+                .await
+                .unwrap()
+                .as_deref(),
             Some(blob.as_str())
         );
         assert_eq!(loads(), 1);
         // ...and once its share is spent, its next request reads nothing either.
-        assert!(server.grant(&digest, member).await.unwrap().is_none());
+        assert!(
+            server
+                .grant(&digest, blob.len(), member)
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(loads(), 1);
     }
 
@@ -1473,7 +1556,7 @@ mod tests {
             &signer_of(&secret),
             server_id,
             &blob_hash,
-            MAX_TEAM_BLOB_BYTES,
+            "tombstone".len(),
         )
         .await
         .unwrap_err();
@@ -1486,7 +1569,7 @@ mod tests {
                 &removed,
                 server_id,
                 &blob_hash,
-                MAX_TEAM_BLOB_BYTES
+                "tombstone".len()
             )
             .await
             .unwrap(),
@@ -1500,7 +1583,7 @@ mod tests {
                     &removed,
                     server_id,
                     &blob_hash,
-                    MAX_TEAM_BLOB_BYTES
+                    "tombstone".len()
                 )
                 .await
                 .unwrap(),
@@ -1581,5 +1664,62 @@ mod tests {
         // ...and a load that adds nothing reports no team.
         assert!(published.load_tombstones(&db).await.unwrap().is_empty());
         assert_eq!(published.pending_tombstones(&team).len(), 1);
+    }
+
+    /// Requests `blob_hash` from `server` one byte short of its `len`, and returns the
+    /// answer with the blob bytes `server` answered and the persisted blobs it read.
+    async fn request_one_byte_short(
+        server: &Arc<BlobServer>,
+        signer: &SigningKey,
+        blob_hash: &str,
+        len: usize,
+    ) -> (Result<String>, usize, usize) {
+        let (router, client, server_id) = serving(Arc::clone(server)).await;
+        let answer = fetch(&client, signer, server_id, blob_hash, len - 1).await;
+        router.shutdown().await.unwrap();
+        let loads = server.blob_loads.load(std::sync::atomic::Ordering::Relaxed);
+        (answer, server.answered_bytes(), loads)
+    }
+
+    #[tokio::test]
+    async fn a_published_blob_under_a_wrong_size_is_answered_empty_without_charge() {
+        let (db, secret, team, _) = shared_tests::setup().await;
+        let published = PublishedBlobs::default();
+        let blob_hash = published.insert(&team, "published");
+        let server = Arc::new(BlobServer::new(published, db).with_secret_key(&secret));
+        let (answer, answered, loads) =
+            request_one_byte_short(&server, &signer_of(&secret), &blob_hash, "published".len())
+                .await;
+        assert_eq!((answered, loads), (0, 0));
+        let refused = answer.unwrap_err();
+        assert!(refused.to_string().contains("does not hold"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_tombstone_under_a_wrong_size_is_answered_empty_without_charge() {
+        let (db, secret, team, _) = shared_tests::setup().await;
+        let removed = signer_of(&crypto::test_helpers::generate_secret_key());
+        let published = PublishedBlobs::default();
+        let blob_hash =
+            published.insert_tombstone(&team, "tombstone", 3, removed.verifying_key().to_bytes());
+        let server = Arc::new(BlobServer::new(published, db).with_secret_key(&secret));
+        let (answer, answered, loads) =
+            request_one_byte_short(&server, &removed, &blob_hash, "tombstone".len()).await;
+        assert_eq!((answered, loads), (0, 0));
+        let refused = answer.unwrap_err();
+        assert!(refused.to_string().contains("does not hold"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_persisted_blob_under_a_wrong_size_is_answered_empty_without_charge_or_read() {
+        let (db, secret, team, _) = shared_tests::setup().await;
+        let (blob, blob_hash) = stored_blob(&db, &team).await;
+        let server =
+            Arc::new(BlobServer::new(PublishedBlobs::default(), db).with_secret_key(&secret));
+        let (answer, answered, loads) =
+            request_one_byte_short(&server, &signer_of(&secret), &blob_hash, blob.len()).await;
+        assert_eq!((answered, loads), (0, 0));
+        let refused = answer.unwrap_err();
+        assert!(refused.to_string().contains("does not hold"), "{refused}");
     }
 }
