@@ -25,7 +25,8 @@ pub struct SyncState {
     /// Orders the team blob announcements of this device.
     pub(super) announcement_sequence: Arc<super::announcement_sequence::AnnouncementSequence>,
     pub(super) topics: Arc<RwLock<HashMap<String, TeamTopicHandle>>>,
-    /// In-memory blob version counter per team (anti-replay without DB).
+    /// Version of the blob each team stores, which its re-announcements carry and check to
+    /// skip a blob replaced meanwhile.
     pub(super) blob_versions: Arc<RwLock<HashMap<String, u64>>>,
     pub(super) invite: InviteHandler,
     pub(super) cancel: CancellationToken,

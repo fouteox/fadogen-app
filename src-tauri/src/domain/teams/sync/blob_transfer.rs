@@ -310,11 +310,13 @@ pub struct Announcer<'a> {
 }
 
 impl Announcer<'_> {
-    /// Announces a team blob on its topic once this device serves it. A gossip send only
-    /// queues the message, so this is safe under the team blob lock; peers fetch the blob
-    /// outside theirs. A blob larger than peers fetch is refused before anything is served
-    /// or announced: no peer could apply it, and the caller must report that instead.
-    pub async fn publish(&self, blob: &str, version: u64) -> Result<()> {
+    /// Announces a team blob on its topic once this device serves it, and returns whether it
+    /// did. A gossip send only queues the message, so this is safe under the team blob lock;
+    /// peers fetch the blob outside theirs. A blob larger than peers fetch is refused before
+    /// anything is served or announced: no peer could apply it, and the caller must report
+    /// that instead. A blob the team no longer stores once its sequence is drawn is not
+    /// announced, since its announcement would follow the one of the blob that replaced it.
+    pub async fn publish(&self, blob: &str, version: u64) -> Result<bool> {
         ensure_peers_fetch(blob, version)?;
         if blob.len() > TEAM_BLOB_GROWTH_BUDGET_BYTES {
             log::warn!(
@@ -322,8 +324,18 @@ impl Announcer<'_> {
                 blob.len()
             );
         }
-        let blob_hash = self.published.insert(self.team_id, blob);
-        self.announce(version, blob_hash, blob.len(), None).await
+        let blob_hash = crypto::sha256_hex(blob.as_bytes());
+        let Some(sequence) = self
+            .sequence
+            .next_for_stored(self.team_id, &blob_hash)
+            .await?
+        else {
+            return Ok(false);
+        };
+        self.published.insert(self.team_id, blob);
+        self.announce(sequence, version, blob_hash, blob.len(), None)
+            .await?;
+        Ok(true)
     }
 
     /// Publishes the tombstone of a member removal, served only to the removed member whose
@@ -337,7 +349,9 @@ impl Announcer<'_> {
             self.published
                 .insert_tombstone(self.team_id, blob, version, recipient.to_bytes());
         let recipient = crypto::verifying_key_to_base64(&recipient);
-        self.announce(version, blob_hash, blob.len(), Some(recipient))
+        // A tombstone is never stored, so no stored blob replaces it.
+        let sequence = self.sequence.next().await?;
+        self.announce(sequence, version, blob_hash, blob.len(), Some(recipient))
             .await
     }
 
@@ -349,7 +363,9 @@ impl Announcer<'_> {
                 continue;
             };
             let recipient = crypto::verifying_key_to_base64(&recipient);
+            let sequence = self.sequence.next().await?;
             self.announce(
+                sequence,
                 tombstone.version,
                 tombstone.blob_hash,
                 tombstone.size,
@@ -360,19 +376,17 @@ impl Announcer<'_> {
         Ok(())
     }
 
-    /// Broadcasts the signed announcement of the blob whose SHA-256 hex digest is
-    /// `blob_hash` and length `size`, for every member or, for a removal tombstone, for the
-    /// member whose base64 signing identity is `recipient`.
+    /// Broadcasts the announcement of the blob whose SHA-256 hex digest is `blob_hash` and
+    /// length `size`, signed under `sequence`, for every member or, for a removal tombstone,
+    /// for the member whose base64 signing identity is `recipient`.
     async fn announce(
         &self,
+        sequence: u64,
         version: u64,
         blob_hash: String,
         size: usize,
         recipient: Option<String>,
     ) -> Result<()> {
-        // A sequence is recorded before it is signed: when it cannot be, the announcement
-        // fails, and the blob stays persisted for the next one.
-        let sequence = self.sequence.next().await?;
         let blob = AnnouncedBlob {
             version,
             blob_hash,

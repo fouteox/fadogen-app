@@ -57,7 +57,8 @@ pub struct SyncMessage {
     /// Orders this announcement among those of its provider: the announcing device signs a
     /// strictly growing sequence, whereas the version of a blob may go back.
     pub sequence: u64,
-    /// Monotonic version for fast anti-replay (before decryption).
+    /// Version of the announced blob, which the listener checks against the version the
+    /// fetched blob authenticates.
     pub version: u64,
     /// SHA-256 hex digest of the complete TeamBlobFile JSON, which the receiver fetches
     /// and verifies against it.

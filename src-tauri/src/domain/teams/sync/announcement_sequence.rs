@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 
 use crate::domain::settings::repository;
 use crate::domain::teams::error::Result;
+use crate::domain::teams::repository::TeamRepository;
 
 /// Reads the milliseconds elapsed since the Unix epoch.
 type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
@@ -52,6 +53,19 @@ impl AnnouncementSequence {
         *last = sequence;
         Ok(sequence)
     }
+
+    /// The next sequence to sign for the announcement of the blob of `team_id` whose digest
+    /// is `blob_hash`, or `None` once that team stores another blob. Every blob is stored
+    /// before it draws its sequence, so a blob stored after this check draws a higher one,
+    /// while a blob stored before it has replaced this one, whose announcement would then
+    /// follow the newer one's.
+    pub async fn next_for_stored(&self, team_id: &str, blob_hash: &str) -> Result<Option<u64>> {
+        let sequence = self.next().await?;
+        let stored = TeamRepository::new(self.pool.clone())
+            .get_blob_hash(team_id)
+            .await?;
+        Ok((stored.as_deref() == Some(blob_hash)).then_some(sequence))
+    }
 }
 
 /// Milliseconds since the Unix epoch.
@@ -67,6 +81,8 @@ fn now_millis() -> u64 {
 mod tests {
     use super::*;
     use crate::domain::servers::deployment::shared_tests;
+    use crate::domain::teams::crypto;
+    use crate::domain::teams::service::TeamService;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -108,5 +124,36 @@ mod tests {
         pool.close().await;
         assert!(sequence.next().await.is_err());
         assert_eq!(*sequence.last.lock().await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_sequence_is_drawn_for_a_team_blob_only_while_it_stays_stored() {
+        let (pool, secret, team, _) = shared_tests::setup().await;
+        let teams = TeamService::with_key(pool.clone(), secret);
+        let mut stored = Vec::new();
+        for change in ["First change", "Second change"] {
+            let ((), (blob, _)) = teams
+                .mutate_as_admin(&team, move |payload, _| {
+                    payload.description = Some(change.into());
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            stored.push(crypto::sha256_hex(blob.as_bytes()));
+        }
+        let millis = Arc::new(AtomicU64::new(1_000));
+        let sequence = AnnouncementSequence::load_with_clock(pool, clock(&millis))
+            .await
+            .unwrap();
+        // The older blob, replaced before its announcement, gets no sequence to sign...
+        assert_eq!(
+            sequence.next_for_stored(&team, &stored[0]).await.unwrap(),
+            None
+        );
+        // ...while the stored one gets the next sequence.
+        assert_eq!(
+            sequence.next_for_stored(&team, &stored[1]).await.unwrap(),
+            Some(1_001)
+        );
     }
 }

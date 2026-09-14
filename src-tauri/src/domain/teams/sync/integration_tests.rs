@@ -7,7 +7,7 @@ use crate::domain::servers::deployment::{
 };
 use crate::domain::servers::{model::AddCustomServerParams, service::ServerService};
 use crate::domain::teams::{
-    crypto, model::TeamRole, repository::TeamRepository, service::TeamService,
+    crdt, crypto, envelope, model::TeamRole, repository::TeamRepository, service::TeamService,
 };
 use ed25519_dalek::SigningKey;
 use futures_lite::StreamExt;
@@ -1560,6 +1560,185 @@ async fn a_provider_whose_version_went_back_is_fetched_again() {
                 .name
                 == "Renamed on the adopted branch"
         },
+    )
+    .await;
+    for router in [provider, peer] {
+        router.shutdown().await.unwrap();
+    }
+    device.stop().await.unwrap();
+}
+
+/// Digests of the blobs announced on a topic, as a plain gossip peer receives them.
+type AnnouncedDigests = Arc<std::sync::Mutex<Vec<String>>>;
+
+/// A plain gossip peer of `topic` that records the digest of every blob announced on it,
+/// and broadcasts what a test hands it.
+async fn announcement_observer(
+    topic: &str,
+    devices: &[&SyncState],
+    lookups: &[&MemoryLookup],
+) -> (
+    Router,
+    GossipSender,
+    AnnouncedDigests,
+    tokio::task::JoinHandle<()>,
+) {
+    let (router, subscription) = topic_peer(topic, devices, lookups).await;
+    let (sender, mut messages) = subscription.split();
+    let digests = AnnouncedDigests::default();
+    let recorded = digests.clone();
+    let recorder = tokio::spawn(async move {
+        while let Some(Ok(event)) = messages.next().await {
+            if let iroh_gossip::api::Event::Received(message) = event
+                && let Ok(announcement) =
+                    serde_json::from_slice::<super::protocol::SyncMessage>(&message.content)
+            {
+                recorded.lock().unwrap().push(announcement.blob_hash);
+            }
+        }
+    });
+    (router, sender, digests, recorder)
+}
+
+/// A device that stores a newer blob before announcing an older one announces the newer
+/// one alone: peers would otherwise order the older one after it, under its later sequence.
+#[tokio::test]
+async fn a_blob_replaced_before_its_announcement_is_not_announced() {
+    let (db, secret, team, _) = shared_tests::setup().await;
+    let (device, lookup) = replica(quiet(), &db, &secret).await;
+    let teams = TeamService::with_key(db.clone(), secret.clone());
+    let topic = teams.get_team(&team).await.unwrap().topic_id.unwrap();
+    device
+        .subscribe_team(&quiet(), &db, &team, &topic, &secret)
+        .await
+        .unwrap();
+    let (observer, _sender, announced, _recorder) =
+        announcement_observer(&topic, &[&device], &[&lookup]).await;
+    // Both blobs are stored before either is announced, the older one first.
+    let mut sealed = Vec::new();
+    for change in ["First change", "Second change"] {
+        let ((), blob) = teams
+            .mutate_as_admin(&team, move |payload, _| {
+                payload.description = Some(change.into());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        sealed.push(blob);
+    }
+    let [(older, older_version), (newer, newer_version)] = sealed.try_into().unwrap();
+    device
+        .broadcast_blob(&team, &older, older_version, &secret)
+        .await
+        .unwrap();
+    device
+        .broadcast_blob(&team, &newer, newer_version, &secret)
+        .await
+        .unwrap();
+    let newer_hash = crypto::sha256_hex(newer.as_bytes());
+    eventually(
+        Duration::from_secs(10),
+        "the newer blob must be announced",
+        async || announced.lock().unwrap().contains(&newer_hash),
+    )
+    .await;
+    // Gossip delivers the announcements of one sender in order, so an announcement of the
+    // older blob would have arrived first.
+    let digests = announced.lock().unwrap().clone();
+    assert!(
+        !digests.contains(&crypto::sha256_hex(older.as_bytes())),
+        "{digests:?}"
+    );
+    observer.shutdown().await.unwrap();
+    device.stop().await.unwrap();
+}
+
+/// A device that loses an unmergeable divergence adopts the winner verbatim, dropping its
+/// own removals, which the winner recovers only from the blob it replaced. The device
+/// announces that blob before adopting the winner, since the command that stored it
+/// announces it only while it stays stored.
+#[tokio::test]
+async fn a_blob_replaced_by_an_unmergeable_winner_is_announced_first() {
+    let (db, secret, team, _) = shared_tests::setup().await;
+    let teams = TeamService::with_key(db.clone(), secret.clone());
+    let base = teams.get_team_payload(&team).await.unwrap();
+    let signing_key = crypto::signing_key_from_base64(base.require_signing_key().unwrap()).unwrap();
+    let seal = |snapshot: &[u8], version: u64| {
+        envelope::create_team_blob(
+            &base.payload.members,
+            snapshot,
+            &envelope::BlobAuthority {
+                signing_key: &signing_key,
+                control_log: &base.control_log,
+                version,
+            },
+        )
+        .unwrap()
+    };
+    // This device ran far ahead of the common base and compacted its history...
+    let mut ahead = base.snapshot.clone();
+    for change in 0..400 {
+        let mut payload = crdt::hydrate(&ahead).unwrap();
+        payload.description = Some(format!("Ahead {change}"));
+        ahead = crdt::apply_onto(&ahead, &payload).unwrap();
+    }
+    let local_version = base.version + 1;
+    let local = seal(&crdt::compact(&ahead).unwrap(), local_version);
+    // ...while the winner changed the base once, under a higher version.
+    let mut renamed = crdt::hydrate(&base.snapshot).unwrap();
+    renamed.name = "Renamed by the winner".into();
+    let winner_version = base.version + 5;
+    let winner = seal(
+        &crdt::apply_onto(&base.snapshot, &renamed).unwrap(),
+        winner_version,
+    );
+
+    let (device, lookup) = replica(quiet(), &db, &secret).await;
+    let published = blob_transfer::PublishedBlobs::default();
+    published.insert(&team, &winner);
+    let server = blob_transfer::BlobServer::new(published, second_device(&db, &team).await)
+        .with_secret_key(&secret);
+    let provider = blob_provider(server, &[&lookup]).await;
+    let topic = teams.get_team(&team).await.unwrap().topic_id.unwrap();
+    device
+        .subscribe_team(&quiet(), &db, &team, &topic, &secret)
+        .await
+        .unwrap();
+    let (peer, sender, announced, _recorder) =
+        announcement_observer(&topic, &[&device], &[&lookup]).await;
+    // The device stores its blob, as a command does before announcing it...
+    TeamRepository::new(db.clone())
+        .update_blob(&team, &local)
+        .await
+        .unwrap();
+    // ...and adopts the winner announced meanwhile.
+    sender
+        .broadcast(announcement_of_size(
+            &team,
+            &TeamService::signing_keypair_from_secret(&secret).unwrap(),
+            winner_version,
+            &crypto::sha256_hex(winner.as_bytes()),
+            winner.len(),
+            provider.endpoint().id(),
+        ))
+        .await
+        .unwrap();
+    eventually(
+        Duration::from_secs(10),
+        "the device must adopt the winner",
+        async || stored(&db, &team).await.as_deref() == Some(winner.as_str()),
+    )
+    .await;
+    // The command announces its blob only now.
+    device
+        .broadcast_blob(&team, &local, local_version, &secret)
+        .await
+        .unwrap();
+    let local_hash = crypto::sha256_hex(local.as_bytes());
+    eventually(
+        Duration::from_secs(10),
+        "the blob the winner replaced must be announced",
+        async || announced.lock().unwrap().contains(&local_hash),
     )
     .await;
     for router in [provider, peer] {
