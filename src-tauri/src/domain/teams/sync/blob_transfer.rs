@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use iroh::endpoint::{Connection, SendStream, VarInt};
+use iroh::endpoint::{Connection, ConnectionError, ReadError, SendStream, VarInt};
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh::{Endpoint, EndpointId};
 use iroh_gossip::api::GossipSender;
@@ -54,6 +54,14 @@ const REQUEST_TIMED_OUT: VarInt = VarInt::from_u32(1);
 
 /// Close code of a fetch that read the whole response.
 const RESPONSE_READ: VarInt = VarInt::from_u32(2);
+
+/// Close code of a request this device answers with nothing: it holds no blob of that digest
+/// and size its signer may fetch, or the request does not verify.
+const NOT_HELD: VarInt = VarInt::from_u32(3);
+
+/// How long a refused request waits for its peer to acknowledge the empty answer before the
+/// connection is closed.
+const REFUSAL_WAIT: Duration = Duration::from_secs(2);
 
 /// Most recent published team blobs kept for serving. A persisted team blob is served
 /// even once evicted from here.
@@ -923,10 +931,17 @@ async fn serve(server: &BlobServer, connection: &Connection) -> Served<()> {
         return Err("team blob request timed out".into());
     };
     let (mut send, granted) = requested?;
-    let deadline = server.deadline + transfer_time(granted.as_ref().map_or(0, |blob| blob.len()));
-    let Ok(written) =
-        tokio::time::timeout(deadline, write_response(&mut send, granted.as_deref())).await
-    else {
+    // A refusal is an empty answer, then the close code once the peer acknowledged it or after
+    // a short wait, so that a peer keeping the connection open holds nothing here for long,
+    // while a lost close still leaves it the answer.
+    let Some(blob) = granted else {
+        let _ = send.finish();
+        let _ = tokio::time::timeout(REFUSAL_WAIT, send.stopped()).await;
+        connection.close(NOT_HELD, b"not held");
+        return Ok(());
+    };
+    let deadline = server.deadline + transfer_time(blob.len());
+    let Ok(written) = tokio::time::timeout(deadline, write_response(&mut send, &blob)).await else {
         connection.close(REQUEST_TIMED_OUT, b"response timed out");
         return Err("team blob response timed out".into());
     };
@@ -954,11 +969,9 @@ async fn receive_request(
     Ok((send, granted))
 }
 
-/// Writes the granted blob, if any, then finishes the stream.
-async fn write_response(send: &mut SendStream, granted: Option<&str>) -> Served<()> {
-    if let Some(blob) = granted {
-        send.write_all(blob.as_bytes()).await?;
-    }
+/// Writes the granted blob, then finishes the stream.
+async fn write_response(send: &mut SendStream, blob: &str) -> Served<()> {
+    send.write_all(blob.as_bytes()).await?;
     send.finish()?;
     Ok(())
 }
@@ -1050,12 +1063,23 @@ async fn request(
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
         let due = started + grace + transfer_time(bytes.len());
-        let read = tokio::time::timeout_at(due, recv.read(&mut chunk))
+        let read = match tokio::time::timeout_at(due, recv.read(&mut chunk))
             .await
             .map_err(|_| timed_out())?
-            .map_err(|e| {
-                TeamError::Sync(format!("Failed to read the blob from {provider}: {e}"))
-            })?;
+        {
+            Ok(read) => read,
+            // The serving device refuses a request by closing with this code alone.
+            Err(ReadError::ConnectionLost(ConnectionError::ApplicationClosed(close)))
+                if close.error_code == NOT_HELD && bytes.is_empty() =>
+            {
+                return Ok(Vec::new());
+            }
+            Err(e) => {
+                return Err(TeamError::Sync(format!(
+                    "Failed to read the blob from {provider}: {e}"
+                )));
+            }
+        };
         let Some(read) = read else {
             break;
         };
@@ -1290,13 +1314,20 @@ mod tests {
         let (mut send, mut recv) = connection.open_bi().await.unwrap();
         send.write_all(&request).await.unwrap();
         send.finish().unwrap();
-        assert!(
-            recv.read_to_end(MAX_TEAM_BLOB_BYTES)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-        connection.close(RESPONSE_READ, b"response read");
+        // The serving device refuses it with an empty answer, or with its close code when
+        // that arrives first, sending no byte either way.
+        match recv.read_to_end(MAX_TEAM_BLOB_BYTES).await {
+            Ok(answer) => assert!(answer.is_empty()),
+            Err(refused) => assert!(
+                matches!(
+                    &refused,
+                    iroh::endpoint::ReadToEndError::Read(ReadError::ConnectionLost(
+                        ConnectionError::ApplicationClosed(close)
+                    )) if close.error_code == NOT_HELD
+                ),
+                "{refused:?}"
+            ),
+        }
         router.shutdown().await.unwrap();
     }
 
@@ -1321,13 +1352,20 @@ mod tests {
         let (mut send, mut recv) = connection.open_bi().await.unwrap();
         send.write_all(&request).await.unwrap();
         send.finish().unwrap();
-        assert!(
-            recv.read_to_end(MAX_TEAM_BLOB_BYTES)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-        connection.close(RESPONSE_READ, b"response read");
+        // The serving device refuses it with an empty answer, or with its close code when
+        // that arrives first, sending no byte either way.
+        match recv.read_to_end(MAX_TEAM_BLOB_BYTES).await {
+            Ok(answer) => assert!(answer.is_empty()),
+            Err(refused) => assert!(
+                matches!(
+                    &refused,
+                    iroh::endpoint::ReadToEndError::Read(ReadError::ConnectionLost(
+                        ConnectionError::ApplicationClosed(close)
+                    )) if close.error_code == NOT_HELD
+                ),
+                "{refused:?}"
+            ),
+        }
         router.shutdown().await.unwrap();
     }
 
@@ -2068,7 +2106,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_published_blob_under_a_wrong_size_is_answered_empty_without_charge() {
+    async fn a_published_blob_under_a_wrong_size_is_refused_without_charge() {
         let (db, secret, team, _) = shared_tests::setup().await;
         let published = PublishedBlobs::default();
         let blob_hash = published.insert(&team, "published");
@@ -2082,7 +2120,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_tombstone_under_a_wrong_size_is_answered_empty_without_charge() {
+    async fn a_tombstone_under_a_wrong_size_is_refused_without_charge() {
         let (db, secret, team, _) = shared_tests::setup().await;
         let removed = signer_of(&crypto::test_helpers::generate_secret_key());
         let published = PublishedBlobs::default();
@@ -2097,7 +2135,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_persisted_blob_under_a_wrong_size_is_answered_empty_without_charge_or_read() {
+    async fn a_refused_request_is_closed_promptly_although_its_peer_keeps_the_connection() {
+        let (db, secret, _, _) = shared_tests::setup().await;
+        let server = BlobServer::new(PublishedBlobs::default(), db).with_secret_key(&secret);
+        let (router, client, server_id) = serving(server).await;
+        let connection = client.connect(server_id, TEAM_BLOB_ALPN).await.unwrap();
+        let (mut send, _recv) = connection.open_bi().await.unwrap();
+        // A complete request, signed by a key no team knows, for a digest nobody serves...
+        send.write_all(&signed_request(&[9; 32], 64, &outsider(3), &client.id()))
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        // ...is answered and closed by the serving device within its short wait, without
+        // waiting for this peer to close it.
+        let closed = tokio::time::timeout(Duration::from_secs(5), connection.closed())
+            .await
+            .expect("the refused request lingers");
+        assert!(
+            matches!(&closed, ConnectionError::ApplicationClosed(close) if close.error_code == NOT_HELD),
+            "{closed:?}"
+        );
+        router.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_persisted_blob_under_a_wrong_size_is_refused_without_charge_or_read() {
         let (db, secret, team, _) = shared_tests::setup().await;
         let (blob, blob_hash) = stored_blob(&db, &team).await;
         let server =
