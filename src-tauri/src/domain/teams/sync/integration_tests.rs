@@ -1948,6 +1948,158 @@ async fn a_tombstone_outlives_a_restart_of_the_removing_device() {
     b.stop().await.unwrap();
 }
 
+/// Publishing a tombstone waits for the turn of its team, which a round announcing the older
+/// tombstones again holds, and never for the turn of another team.
+#[tokio::test]
+async fn a_tombstone_publication_waits_for_the_turn_of_its_team_only() {
+    let (db, secret, team, _) = shared_tests::setup().await;
+    let topic = TeamService::with_key(db.clone(), secret.clone())
+        .get_team(&team)
+        .await
+        .unwrap()
+        .topic_id
+        .unwrap();
+    let (device, _lookup) = replica(quiet(), &db, &secret).await;
+    device
+        .subscribe_team(&quiet(), &db, &team, &topic, &secret)
+        .await
+        .unwrap();
+    let recipient = crypto::verifying_key_to_base64(
+        &TeamService::signing_keypair_from_secret(&crypto::test_helpers::generate_secret_key())
+            .unwrap()
+            .verifying_key(),
+    );
+    // The turn of another team leaves the publication free...
+    let other_turn = device
+        .announcement_sequence
+        .tombstone_turn("another team")
+        .await;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        device.publish_tombstone(&team, "first tombstone", 2, &recipient, &secret),
+    )
+    .await
+    .expect("the turn of another team must not hold the publication")
+    .unwrap();
+    drop(other_turn);
+    // ...while the turn of its own team holds it until released.
+    let turn = device.announcement_sequence.tombstone_turn(&team).await;
+    let publication = device.publish_tombstone(&team, "second tombstone", 2, &recipient, &secret);
+    tokio::pin!(publication);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), &mut publication)
+            .await
+            .is_err(),
+        "the publication must wait for the turn of its team"
+    );
+    drop(turn);
+    publication.await.unwrap();
+    device.stop().await.unwrap();
+}
+
+/// A round whose broadcasts fail still draws a sequence for every tombstone, and a round
+/// that cannot draw a sequence returns an error.
+#[tokio::test]
+async fn a_failed_broadcast_does_not_end_the_tombstone_round() {
+    let (db, secret, team, _) = shared_tests::setup().await;
+    let topic = TeamService::with_key(db.clone(), secret.clone())
+        .get_team(&team)
+        .await
+        .unwrap()
+        .topic_id
+        .unwrap();
+    // Far above the clock, so that each drawn sequence is the last one plus one.
+    let base = 1_000_000_000_000_000u64;
+    crate::domain::settings::repository::set_announcement_sequence(&db, base)
+        .await
+        .unwrap();
+    let (device, _lookup) = replica(quiet(), &db, &secret).await;
+    device
+        .subscribe_team(&quiet(), &db, &team, &topic, &secret)
+        .await
+        .unwrap();
+    let recipient = crypto::verifying_key_to_base64(
+        &TeamService::signing_keypair_from_secret(&crypto::test_helpers::generate_secret_key())
+            .unwrap()
+            .verifying_key(),
+    );
+    for tombstone in ["first", "second", "third"] {
+        device
+            .publish_tombstone(&team, tombstone, 2, &recipient, &secret)
+            .await
+            .unwrap();
+    }
+    let sender = device.team_sender(&team).await.unwrap();
+    let signer = TeamService::signing_keypair_from_secret(&secret).unwrap();
+    device.gossip.shutdown().await.unwrap();
+    let before = crate::domain::settings::repository::get_announcement_sequence(&db)
+        .await
+        .unwrap();
+    assert_eq!(before, base + 3);
+    let announcer = device.announcer(&team, &sender, &signer);
+    assert!(announcer.announce_tombstones().await.is_err());
+    let after = crate::domain::settings::repository::get_announcement_sequence(&db)
+        .await
+        .unwrap();
+    assert_eq!(
+        after - before,
+        3,
+        "every tombstone of the round must be tried"
+    );
+    db.close().await;
+    assert!(announcer.announce_tombstones().await.is_err());
+}
+
+/// A round with pending tombstones waits for the turn of its team, while a team without
+/// tombstones returns at once even when its turn is held.
+#[tokio::test]
+async fn a_tombstone_round_waits_for_the_turn_of_its_team() {
+    let (db, secret, team, _) = shared_tests::setup().await;
+    let topic = TeamService::with_key(db.clone(), secret.clone())
+        .get_team(&team)
+        .await
+        .unwrap()
+        .topic_id
+        .unwrap();
+    let (device, _lookup) = replica(quiet(), &db, &secret).await;
+    device
+        .subscribe_team(&quiet(), &db, &team, &topic, &secret)
+        .await
+        .unwrap();
+    let recipient = crypto::verifying_key_to_base64(
+        &TeamService::signing_keypair_from_secret(&crypto::test_helpers::generate_secret_key())
+            .unwrap()
+            .verifying_key(),
+    );
+    device
+        .publish_tombstone(&team, "pending", 2, &recipient, &secret)
+        .await
+        .unwrap();
+    let sender = device.team_sender(&team).await.unwrap();
+    let signer = TeamService::signing_keypair_from_secret(&secret).unwrap();
+    let announcer = device.announcer(&team, &sender, &signer);
+    let turn = device.announcement_sequence.tombstone_turn(&team).await;
+    let round = announcer.announce_tombstones();
+    tokio::pin!(round);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), &mut round)
+            .await
+            .is_err()
+    );
+    drop(turn);
+    round.await.unwrap();
+    let _held = device
+        .announcement_sequence
+        .tombstone_turn("empty team")
+        .await;
+    let empty = device.announcer("empty team", &sender, &signer);
+    tokio::time::timeout(Duration::from_secs(5), empty.announce_tombstones())
+        .await
+        .expect("a team without tombstones takes no turn")
+        .unwrap();
+    device.stop().await.unwrap();
+}
+
 /// Answers team blob requests through `inner`, counting the connections it takes.
 #[derive(Debug)]
 struct Counting<H> {
