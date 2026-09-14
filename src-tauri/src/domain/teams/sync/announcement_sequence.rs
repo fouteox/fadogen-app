@@ -6,6 +6,8 @@
 //! corrections: each announcement takes the later of the clock in milliseconds and the last
 //! sequence plus one, which the device records before signing it.
 
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sqlx::SqlitePool;
@@ -23,6 +25,10 @@ pub struct AnnouncementSequence {
     pool: SqlitePool,
     /// The last sequence handed out, which the settings record too.
     last: Mutex<u64>,
+    /// The turns of the teams whose tombstones this device publishes or announces again, so
+    /// that a new tombstone never takes its sequence among the announcements of the older
+    /// ones of its team.
+    tombstones: parking_lot::Mutex<HashMap<String, Arc<Mutex<()>>>>,
     clock: Clock,
 }
 
@@ -38,6 +44,7 @@ impl AnnouncementSequence {
         Ok(Self {
             pool,
             last: Mutex::new(last),
+            tombstones: parking_lot::Mutex::default(),
             clock,
         })
     }
@@ -52,6 +59,19 @@ impl AnnouncementSequence {
         repository::set_announcement_sequence(&self.pool, sequence).await?;
         *last = sequence;
         Ok(sequence)
+    }
+
+    /// Takes the turn to announce the tombstones of `team_id`, which the publication of a
+    /// tombstone and a round announcing them again each hold throughout. Teams take their
+    /// turns apart, since each team orders the announcements it receives apart.
+    pub async fn tombstone_turn(&self, team_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = Arc::clone(
+            self.tombstones
+                .lock()
+                .entry(team_id.to_string())
+                .or_default(),
+        );
+        turn.lock_owned().await
     }
 
     /// The next sequence to sign for the announcement of the blob of `team_id` whose digest

@@ -191,12 +191,12 @@ impl TeamRepository {
         Ok(())
     }
 
-    /// The removal tombstones whose retention runs past `now`, an RFC 3339 instant, once
-    /// those whose retention ended are forgotten.
+    /// The removal tombstones whose retention runs past `now`, an RFC 3339 instant, in the
+    /// order they were recorded, once those whose retention ended are forgotten.
     pub async fn pending_tombstones(&self, now: &str) -> Result<Vec<TombstoneRow>> {
         self.forget_expired_tombstones(now).await?;
         let tombstones = sqlx::query_as::<_, TombstoneRow>(
-            "SELECT blob_hash, team_id, recipient, blob, version, expires_at FROM team_tombstones WHERE expires_at > ?",
+            "SELECT blob_hash, team_id, recipient, blob, version, expires_at FROM team_tombstones WHERE expires_at > ? ORDER BY rowid",
         )
         .bind(now)
         .fetch_all(&self.pool)
