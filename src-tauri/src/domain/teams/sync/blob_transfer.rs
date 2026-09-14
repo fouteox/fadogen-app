@@ -321,43 +321,77 @@ impl PublishedBlobs {
 
     /// Serves again the tombstones that the removals of this device recorded, as long as
     /// their retention runs, as when sync starts after a restart, and returns the teams of
-    /// those it did not hold yet, once each. It holds them in the order the removals recorded
-    /// them. A record that does not parse is skipped.
+    /// those it did not hold yet, once each. The order of removals is restored under one
+    /// lock, so that no announcement round sees it half restored: every recorded tombstone,
+    /// held already or not, takes its place again in the order the removals recorded them,
+    /// and a tombstone held but not among the records read, published after they were read,
+    /// goes after them. A record that does not parse is skipped.
     pub async fn load_tombstones(&self, pool: &SqlitePool) -> Result<Vec<String>> {
         let now = chrono::Utc::now();
-        let recorded = TeamRepository::new(pool.clone())
+        let recorded: Vec<_> = TeamRepository::new(pool.clone())
             .pending_tombstones(&now.to_rfc3339())
-            .await?;
+            .await?
+            .into_iter()
+            .filter_map(|tombstone| {
+                let remaining = chrono::DateTime::parse_from_rfc3339(&tombstone.expires_at)
+                    .ok()
+                    .and_then(|expires| {
+                        (expires.with_timezone(&chrono::Utc) - now).to_std().ok()
+                    })?;
+                let recipient = crypto::verifying_key_from_base64(&tombstone.recipient).ok()?;
+                let digest = crypto::sha256(tombstone.blob.as_bytes());
+                Some((digest, tombstone, recipient.to_bytes(), remaining))
+            })
+            .collect();
+        let recorded_digests: HashSet<Digest> =
+            recorded.iter().map(|(digest, ..)| *digest).collect();
+        let mut guard = self.0.lock();
+        let held = &mut *guard;
+        let loaded_at = Instant::now();
+        held.prune_tombstones(loaded_at);
+        let mut unrecorded: Vec<(u64, Digest)> = held
+            .tombstones
+            .iter()
+            .filter(|(digest, _)| !recorded_digests.contains(*digest))
+            .map(|(digest, tombstone)| (tombstone.order, *digest))
+            .collect();
+        unrecorded.sort_unstable();
         let mut added = Vec::new();
-        for tombstone in recorded {
-            let remaining = chrono::DateTime::parse_from_rfc3339(&tombstone.expires_at)
-                .ok()
-                .and_then(|expires| (expires.with_timezone(&chrono::Utc) - now).to_std().ok());
-            let recipient = crypto::verifying_key_from_base64(&tombstone.recipient);
-            let (Some(remaining), Ok(recipient)) = (remaining, recipient) else {
-                continue;
-            };
-            let digest = crypto::sha256(tombstone.blob.as_bytes());
-            if self.0.lock().tombstones.contains_key(&digest) {
-                continue;
+        for (digest, tombstone, recipient, remaining) in recorded {
+            let order = held.next_order;
+            held.next_order += 1;
+            match held.tombstones.entry(digest) {
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    entry.get_mut().order = order;
+                }
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(Tombstone {
+                        team_id: tombstone.team_id.clone(),
+                        blob: Arc::from(tombstone.blob.as_str()),
+                        version: tombstone.version as u64,
+                        recipient,
+                        expires: loaded_at + remaining,
+                        order,
+                    });
+                    if !added.contains(&tombstone.team_id) {
+                        added.push(tombstone.team_id);
+                    }
+                }
             }
-            self.hold_tombstone(
-                &tombstone.team_id,
-                &tombstone.blob,
-                tombstone.version as u64,
-                recipient.to_bytes(),
-                Instant::now() + remaining,
-            );
-            if !added.contains(&tombstone.team_id) {
-                added.push(tombstone.team_id);
+        }
+        for (_, digest) in unrecorded {
+            if let Some(tombstone) = held.tombstones.get_mut(&digest) {
+                tombstone.order = held.next_order;
+                held.next_order += 1;
             }
         }
         Ok(added)
     }
 
-    /// The tombstones of `team_id` within their retention, in the order they were first held,
-    /// which is the order their removals recorded them, so that announcing them again gives
-    /// the latest removal of a member the highest sequence.
+    /// The tombstones of `team_id` within their retention, in the order of removals: the order
+    /// they were first held, which each load of the recorded tombstones restores to the order
+    /// their removals recorded them, so that announcing them again gives the latest removal of
+    /// a member the highest sequence.
     fn pending_tombstones(&self, team_id: &str) -> Vec<PendingTombstone> {
         let mut held = self.0.lock();
         held.prune_tombstones(Instant::now());
@@ -1905,6 +1939,82 @@ mod tests {
             .map(|blob| crypto::sha256_hex(blob.as_bytes()))
             .collect();
         assert_eq!(announced, recorded);
+    }
+
+    #[tokio::test]
+    async fn loading_tombstones_after_a_later_one_was_held_keeps_the_order_of_removals() {
+        let (db, secret, team, _) = shared_tests::setup().await;
+        let teams = TeamService::with_key(db.clone(), secret);
+        let mut removed = Vec::new();
+        for name in ["First", "Second"] {
+            let member_secret = crypto::test_helpers::generate_secret_key();
+            let member_key = crypto::test_helpers::get_public_key(&member_secret);
+            let identity =
+                crypto::verifying_key_to_base64(&signer_of(&member_secret).verifying_key());
+            teams
+                .add_member(&team, &member_key, &identity, name, TeamRole::Member)
+                .await
+                .unwrap();
+            removed.push(member_key);
+        }
+        for member_key in &removed {
+            teams.remove_member(&team, member_key).await.unwrap();
+        }
+        let recorded = TeamRepository::new(db.clone())
+            .pending_tombstones(&chrono::Utc::now().to_rfc3339())
+            .await
+            .unwrap();
+        assert_eq!(recorded.len(), 2);
+        // The later removal's tombstone is held before the recorded ones load, as when it is
+        // published after the load at startup failed...
+        let published = PublishedBlobs::default();
+        let later = &recorded[1];
+        published.insert_tombstone(
+            &team,
+            &later.blob,
+            later.version as u64,
+            crypto::verifying_key_from_base64(&later.recipient)
+                .unwrap()
+                .to_bytes(),
+        );
+        published.load_tombstones(&db).await.unwrap();
+        // ...and they are still announced in the order the removals recorded them.
+        let announced: Vec<_> = published
+            .pending_tombstones(&team)
+            .into_iter()
+            .map(|tombstone| tombstone.blob_hash)
+            .collect();
+        let removals: Vec<_> = recorded
+            .iter()
+            .map(|row| crypto::sha256_hex(row.blob.as_bytes()))
+            .collect();
+        assert_eq!(announced, removals);
+    }
+
+    #[tokio::test]
+    async fn a_tombstone_held_after_the_records_were_read_goes_after_them() {
+        let (db, secret, team, _) = shared_tests::setup().await;
+        let teams = TeamService::with_key(db.clone(), secret);
+        let member_secret = crypto::test_helpers::generate_secret_key();
+        let member_key = crypto::test_helpers::get_public_key(&member_secret);
+        let identity = crypto::verifying_key_to_base64(&signer_of(&member_secret).verifying_key());
+        teams
+            .add_member(&team, &member_key, &identity, "Member", TeamRole::Member)
+            .await
+            .unwrap();
+        teams.remove_member(&team, &member_key).await.unwrap();
+        // A removal the load did not read the record of has published its tombstone already...
+        let published = PublishedBlobs::default();
+        let later = published.insert_tombstone(&team, "later removal", 9, [5; 32]);
+        published.load_tombstones(&db).await.unwrap();
+        // ...and it still goes out after the removal recorded before it.
+        let announced: Vec<_> = published
+            .pending_tombstones(&team)
+            .into_iter()
+            .map(|tombstone| tombstone.blob_hash)
+            .collect();
+        assert_eq!(announced.len(), 2);
+        assert_eq!(announced[1], later);
     }
 
     #[tokio::test]

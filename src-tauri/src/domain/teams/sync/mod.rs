@@ -135,31 +135,115 @@ pub async fn initialize_sync(
 /// tombstone but found no sync to publish it through, so the tombstones are loaded again
 /// under the write lock, which a command publishing one waits for, and those the load adds
 /// are announced to the neighbors connected already when `secret_key` signs for this
-/// device.
+/// device. A load that fails is tried again in the background until it succeeds or sync
+/// stops, since nothing else loads the recorded tombstones before a restart.
 async fn store_sync(
-    sync_slot: &RwLock<Option<SyncState>>,
+    sync_slot: &Arc<RwLock<Option<SyncState>>>,
     sync: SyncState,
     pool: &SqlitePool,
     secret_key: Option<&str>,
 ) {
+    let published = sync.published.clone();
+    let cancel = sync.cancel.child_token();
     let mut slot = sync_slot.write().await;
-    let added = sync
-        .published
-        .load_tombstones(pool)
-        .await
-        .unwrap_or_else(|e| {
-            log::warn!("[Sync] Failed to load the removal tombstones this device serves: {e}");
-            Vec::new()
-        });
+    let loaded = published.load_tombstones(pool).await;
     *slot = Some(sync);
     let slot = slot.downgrade();
-    let (Some(sync), Some(secret_key)) = (slot.as_ref(), secret_key) else {
+    match loaded {
+        Ok(added) => announce_tombstones_of(slot.as_ref(), &added, secret_key).await,
+        Err(e) => {
+            log::warn!("[Sync] Failed to load the removal tombstones this device serves: {e}");
+            drop(slot);
+            tokio::spawn(keep_loading_tombstones(
+                published,
+                pool.clone(),
+                Arc::clone(sync_slot),
+                secret_key.map(str::to_string),
+                cancel,
+            ));
+        }
+    }
+}
+
+/// Loads the removal tombstones this device recorded into `published` as [`until_loaded`]
+/// schedules it, until a load succeeds or `cancel` fires, and announces those of the teams
+/// the load adds. A load runs without the sync lock, which commands wait for, since one
+/// that fails may have waited on a busy database; it restores the order of removals by
+/// itself.
+async fn keep_loading_tombstones(
+    published: PublishedBlobs,
+    pool: SqlitePool,
+    sync_slot: Arc<RwLock<Option<SyncState>>>,
+    secret_key: Option<String>,
+    cancel: CancellationToken,
+) {
+    until_loaded(&cancel, || {
+        let (published, pool, sync_slot, secret_key) = (
+            published.clone(),
+            pool.clone(),
+            Arc::clone(&sync_slot),
+            secret_key.clone(),
+        );
+        async move {
+            match published.load_tombstones(&pool).await {
+                Ok(added) => {
+                    let slot = sync_slot.read().await;
+                    announce_tombstones_of(slot.as_ref(), &added, secret_key.as_deref()).await;
+                    true
+                }
+                Err(e) => {
+                    log::warn!(
+                        "[Sync] Failed to load the removal tombstones this device serves: {e}"
+                    );
+                    false
+                }
+            }
+        }
+    })
+    .await;
+}
+
+/// Announces the removal tombstones of the teams in `added` to the neighbors connected
+/// already, when `sync` runs and `secret_key` signs for this device.
+async fn announce_tombstones_of(
+    sync: Option<&SyncState>,
+    added: &[String],
+    secret_key: Option<&str>,
+) {
+    let (Some(sync), Some(secret_key)) = (sync, secret_key) else {
         return;
     };
     for team_id in added {
-        if let Err(e) = sync.announce_tombstones(&team_id, secret_key).await {
+        if let Err(e) = sync.announce_tombstones(team_id, secret_key).await {
             log::warn!("[Sync] Failed to announce the removal tombstones of team {team_id}: {e}");
         }
+    }
+}
+
+/// First delay before loading the recorded tombstones again after a failed load, doubled
+/// after each failure up to [`TOMBSTONE_RELOAD_MAX_DELAY`].
+const TOMBSTONE_RELOAD_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Longest delay between two loads of the recorded tombstones.
+const TOMBSTONE_RELOAD_MAX_DELAY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// Runs `load` after [`TOMBSTONE_RELOAD_DELAY`], then again after a delay doubling up to
+/// [`TOMBSTONE_RELOAD_MAX_DELAY`] while it fails, until it succeeds or `cancel` fires.
+async fn until_loaded<F, Fut>(cancel: &CancellationToken, mut load: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let mut delay = TOMBSTONE_RELOAD_DELAY;
+    loop {
+        tokio::select! {
+            () = cancel.cancelled() => return,
+            () = tokio::time::sleep(delay) => {}
+        }
+        if load().await {
+            return;
+        }
+        delay = (delay * 2).min(TOMBSTONE_RELOAD_MAX_DELAY);
     }
 }
 
@@ -804,7 +888,7 @@ impl SyncState {
 
 /// A loopback endpoint whose peers resolve through the returned in-memory lookup.
 #[cfg(test)]
-async fn loopback_endpoint() -> (Endpoint, iroh::address_lookup::memory::MemoryLookup) {
+pub(super) async fn loopback_endpoint() -> (Endpoint, iroh::address_lookup::memory::MemoryLookup) {
     let lookup = iroh::address_lookup::memory::MemoryLookup::new();
     let endpoint = Endpoint::builder(iroh::endpoint::presets::Minimal)
         .address_lookup(lookup.clone())
@@ -818,3 +902,86 @@ async fn loopback_endpoint() -> (Endpoint, iroh::address_lookup::memory::MemoryL
 
 #[cfg(test)]
 mod integration_tests;
+
+#[cfg(test)]
+mod tombstone_reload_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_load_is_tried_again_after_a_growing_delay_until_it_succeeds() {
+        let attempts = AtomicUsize::new(0);
+        let started = tokio::time::Instant::now();
+        until_loaded(&CancellationToken::new(), || {
+            let attempt = attempts.fetch_add(1, Ordering::Relaxed);
+            async move { attempt == 2 }
+        })
+        .await;
+        assert_eq!(attempts.load(Ordering::Relaxed), 3);
+        // One, then two, then four seconds.
+        assert_eq!(started.elapsed(), Duration::from_secs(7));
+    }
+
+    #[tokio::test]
+    async fn the_recorded_tombstones_load_once_the_database_answers_again() {
+        use crate::domain::teams::{crypto, model::TeamRole, service::TeamService};
+        let (db, secret, team, _) = crate::domain::servers::deployment::shared_tests::setup().await;
+        let teams = TeamService::with_key(db.clone(), secret);
+        let member_secret = crypto::test_helpers::generate_secret_key();
+        let member_key = crypto::test_helpers::get_public_key(&member_secret);
+        let identity = crypto::verifying_key_to_base64(
+            &TeamService::signing_keypair_from_secret(&member_secret)
+                .unwrap()
+                .verifying_key(),
+        );
+        teams
+            .add_member(&team, &member_key, &identity, "Member", TeamRole::Member)
+            .await
+            .unwrap();
+        teams.remove_member(&team, &member_key).await.unwrap();
+        // The table the tombstone is recorded in cannot be read when the loads start...
+        sqlx::query("ALTER TABLE team_tombstones RENAME TO team_tombstones_unavailable")
+            .execute(&db)
+            .await
+            .unwrap();
+        let published = PublishedBlobs::default();
+        let loads = tokio::spawn(keep_loading_tombstones(
+            published.clone(),
+            db.clone(),
+            Arc::new(RwLock::new(None)),
+            None,
+            CancellationToken::new(),
+        ));
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        sqlx::query("ALTER TABLE team_tombstones_unavailable RENAME TO team_tombstones")
+            .execute(&db)
+            .await
+            .unwrap();
+        // ...and a later load holds it once the table is back, so the next one adds nothing.
+        tokio::time::timeout(Duration::from_secs(10), loads)
+            .await
+            .expect("the tombstones load once the database answers")
+            .unwrap();
+        assert!(published.load_tombstones(&db).await.unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_sync_ends_the_loads() {
+        let cancel = CancellationToken::new();
+        let attempts = AtomicUsize::new(0);
+        let loads = until_loaded(&cancel, || {
+            attempts.fetch_add(1, Ordering::Relaxed);
+            async { false }
+        });
+        tokio::pin!(loads);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(10), &mut loads)
+                .await
+                .is_err()
+        );
+        cancel.cancel();
+        loads.await;
+        assert_eq!(attempts.load(Ordering::Relaxed), 3);
+    }
+}
