@@ -17,10 +17,16 @@ The registered Tauri commands are:
   `concurrentIssuances` or `recoveryRequired`. `ready` identifies an emission that
   can be published; it does not assert that a container consumes it.
 - `publish_site_app_secret(server_id, site_id)`: re-read the persisted emission,
-  publish it over pinned SSH as `deploy`, and return only its Podman name. It
-  holds the team's publication lease until the remote call ends, and incident
-  declarations and member removals on this device wait for that lease. The whole
-  remote call, connection and cleanup included, stops after eight minutes.
+  publish it over pinned SSH as `deploy`, and return only its Podman name. It holds
+  the team's publication lease until the remote call ends, and incident declarations
+  and member removals on this device wait for that lease. The app reads the server's
+  boot id and uptime before the upload. On the server, a supervisor starts the
+  publication only on that boot while fewer than 400 seconds of uptime have passed
+  since the reading, kills its process group once the publication exits or that time
+  runs out, and exits with a status the app trusts only when no process of that
+  group remains. After any other outcome the call keeps the lease until 415 seconds
+  after the reading arrived. Connection, preparation and cleanup have their own
+  bounds, so the whole call still ends within eight minutes.
 - `declare_site_secret_incident(scope, kind)`: append an incident. Disclosure and
   process compromise incidents cover the named site. A deployment channel incident
   names a site and covers every site deploying from its image repository. A host
@@ -325,22 +331,49 @@ key rotation dropped the only trigger that rotates again for a removal landing
 meanwhile: both reads now retry with a backoff capped at five minutes, for a day at
 most, until they succeed or the team is gone.
 
-The disposable VM controller passed again on commit `744801b`, which includes the
-single deadline of the SSH runner and the team transport of ADR 0024. The SSH/HTTPS
-deployment scenario served **21,424 HTTPS requests with zero failures** in 510.56
-seconds, the secret scenario passed in 24.69 seconds, the real QUIC gossip
+A sixteenth pass found that a publication past its local deadline, or cut off by a
+lost connection, only dropped the client side of the SSH command: the uploaded
+publisher could still take the deployment lock and create a secret after the command
+had released the lease that held a member removal or an incident back. The uploaded
+script now supervises its own publication on the server, against a deadline 400
+seconds of server uptime after a reading of the boot id and uptime that the app
+takes before the upload. The supervisor reads the uptime once more to refuse a start
+past that deadline or on another boot, and counts the rest on the boot clock, which
+never blocks. It runs the publication in its own process group and kills that group
+when the publication exits, however it exits, or when the deadline comes, since a
+Podman client killed on its 30-second timeout, or a publication killed from outside,
+could otherwise leave a child that still creates the secret. A publication whose
+Podman call times out kills its whole group itself, so that the Podman child dies
+with the process holding the deployment lock. The supervisor exits with a status the
+app trusts only once no process of that group remains, and the publication kills its
+own group if the supervisor dies first. After a transport failure or any other exit,
+the call keeps the lease until 415 seconds after the reading arrived, ten seconds
+past the time the supervisor gives killed processes to exit. A channel that fails to
+open releases the lease at once, since the command was never sent, a preparation cut
+off by its deadline still removes the uploaded script, and a publication waits at
+most 240 seconds for the deployment lock. Killing the supervisor and the publication
+together from outside still lets a Podman call they started finish on its own. The
+lease lives in memory, so quitting the app releases it at once. A declaration made
+after a restart then applies without waiting, as one received from a peer does, and
+a publication still running stops at its deadline on the server.
+
+The disposable VM controller passed again on commit `9bec679`, whose supervisor
+starts, kills and reaps the publication on the server. The SSH/HTTPS deployment
+scenario served **13,184 HTTPS requests with zero failures** in 706.77 seconds, the
+secret scenario passed in 25.38 seconds through the supervisor, the real QUIC gossip
 convergence passed, and after a VM reboot with the ACME and DNS fixtures stopped,
-HTTPS and both proxy Units recovered. The controller deleted its VM. Earlier runs
-on `d03f076` and `7d8b412` had passed with 13,158 and 13,474 requests.
+HTTPS and both proxy Units recovered. The controller deleted its VM. Earlier runs on
+`744801b`, `d03f076` and `7d8b412` had passed with 21,424, 13,158 and 13,474
+requests.
 
 The local checks ran on macOS arm64 with every fix:
 
 | Local check                         | Result                       |
 | ----------------------------------- | ---------------------------- |
-| Rust workspace tests                | 978 passed; 6 ignored        |
+| Rust workspace tests                | 987 passed; 6 ignored        |
 | Strict workspace/all-targets Clippy | Passed with `-D warnings`    |
 | Rust formatting                     | Passed                       |
-| Python deployment/secret tests      | 59 passed; 1 skipped         |
+| Python deployment/secret tests      | 69 passed; 1 skipped         |
 | Authorized key rotation tests       | 2 passed                     |
 | Four TypeScript projects            | Passed                       |
 | Bun tests                           | 70 passed across 8 files     |
