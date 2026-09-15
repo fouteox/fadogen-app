@@ -11,45 +11,45 @@ Banc du 2026-09-15 pour l'ADR 0025. Question : une copie logique des données d'
 
 ## Débit brut des voies
 
-| Voie | 300 Mo | Débit |
-|---|---|---|
+| Voie                                                | 300 Mo | Débit      |
+| --------------------------------------------------- | ------ | ---------- |
 | Pod vers hôte en TCP par `host.containers.internal` | 0,20 s | 1 490 Mo/s |
-| Hôte vers pod par `podman exec -i` sur stdin | 1,77 s | 170 Mo/s |
-| Pod vers hôte par `podman exec` sur stdout | 1,55 s | 190 Mo/s |
+| Hôte vers pod par `podman exec -i` sur stdin        | 1,77 s | 170 Mo/s   |
+| Pod vers hôte par `podman exec` sur stdout          | 1,55 s | 190 Mo/s   |
 
 La passerelle est huit fois plus rapide que le canal exec, mais aucune des deux voies n'est le goulot : le chargement par le moteur l'est.
 
 ## Résultats
 
-| Moteur, sens | Voie | Durée | Intégrité |
-|---|---|---|---|
-| MariaDB natif vers pod | `mariadb-dump` et `mariadb` tous deux dans le pod, source jointe par la passerelle | 2,1 s | sommes identiques |
-| MariaDB natif vers pod | `mariadb-dump` natif, `podman exec -i mariadb` | 1,8 s | sommes identiques |
-| MariaDB pod vers natif | tout dans le pod, cible jointe par la passerelle | 1,8 s | sommes identiques |
-| PostgreSQL natif vers pod | `pg_dump` 17 du pod contre le serveur 18 natif | refusé | `server version mismatch` |
-| PostgreSQL natif vers pod | `pg_dump` 18 natif en SQL, `podman exec -i psql` | 0,7 s | comptes identiques |
-| PostgreSQL natif vers pod | `pg_dump` 18 natif en format custom, `podman exec -i pg_restore` 17 | passe | comptes identiques |
-| PostgreSQL pod vers natif | `pg_dump` 17 et `psql` dans le pod, cible jointe par la passerelle | 3,8 s | comptes identiques |
-| Valkey natif vers pod | `REPLICAOF` vers le natif depuis le pod, attente de la synchro, `REPLICAOF NO ONE` | 5,6 s dont la scrutation à 100 ms | 251 500 clés, TTL conservés |
-| Valkey, élagage du préfixe étranger dans le pod | `SCAN` puis `UNLINK` par lots de 2 000 | 1,5 s | 201 500 clés restantes |
-| Valkey pod vers natif | `MIGRATE ... COPY REPLACE KEYS` par lots de 1 000, depuis le pod | 1,7 s | 201 500 clés, TTL conservés |
+| Moteur, sens                                    | Voie                                                                               | Durée                             | Intégrité                   |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------- | --------------------------------- | --------------------------- |
+| MariaDB natif vers pod                          | `mariadb-dump` et `mariadb` tous deux dans le pod, source jointe par la passerelle | 2,1 s                             | sommes identiques           |
+| MariaDB natif vers pod                          | `mariadb-dump` natif, `podman exec -i mariadb`                                     | 1,8 s                             | sommes identiques           |
+| MariaDB pod vers natif                          | tout dans le pod, cible jointe par la passerelle                                   | 1,8 s                             | sommes identiques           |
+| PostgreSQL natif vers pod                       | `pg_dump` 17 du pod contre le serveur 18 natif                                     | refusé                            | `server version mismatch`   |
+| PostgreSQL natif vers pod                       | `pg_dump` 18 natif en SQL, `podman exec -i psql`                                   | 0,7 s                             | comptes identiques          |
+| PostgreSQL natif vers pod                       | `pg_dump` 18 natif en format custom, `podman exec -i pg_restore` 17                | passe                             | comptes identiques          |
+| PostgreSQL pod vers natif                       | `pg_dump` 17 et `psql` dans le pod, cible jointe par la passerelle                 | 3,8 s                             | comptes identiques          |
+| Valkey natif vers pod                           | `REPLICAOF` vers le natif depuis le pod, attente de la synchro, `REPLICAOF NO ONE` | 5,6 s dont la scrutation à 100 ms | 251 500 clés, TTL conservés |
+| Valkey, élagage du préfixe étranger dans le pod | `SCAN` puis `UNLINK` par lots de 2 000                                             | 1,5 s                             | 201 500 clés restantes      |
+| Valkey pod vers natif                           | `MIGRATE ... COPY REPLACE KEYS` par lots de 1 000, depuis le pod                   | 1,7 s                             | 201 500 clés, TTL conservés |
 
 ## Lecture
 
 - La copie d'une base de développement de 100 Mo tient en deux à quatre secondes dans chaque sens, moteur compris. À cette échelle elle peut faire partie du geste de bascule sans écran dédié, une barre de progression suffit au-delà.
-- L'écart de version se lit dans le sens attendu par Fadogen : le natif installé est plus récent que l'image épinglée. Les dumps SQL passent dans les deux sens pour MariaDB et PostgreSQL. Le seul refus est outillé, `pg_dump` exige une version au moins égale à celle du serveur ; le sens natif vers pod de PostgreSQL doit donc partir du `pg_dump` natif et entrer dans le pod par `podman exec -i`, les autres voies peuvent tourner entièrement dans le pod.
+- L'écart de version se lit dans le sens attendu par Fadogen : le natif installé est plus récent que l'image épinglée. Les dumps SQL passent dans les deux sens pour MariaDB et PostgreSQL. Le seul refus est outillé, `pg_dump` exige une version au moins égale à celle du serveur ; à majors différents, le sens natif vers pod de PostgreSQL doit donc partir du `pg_dump` natif et entrer dans le pod par `podman exec -i`. Ajout du 2026-09-15, après le découpage #132 : sous la règle de même major de l'ADR 0025, le `pg_dump` du pod partage le major du serveur natif, et toutes les voies tournent dans le pod.
 - Valkey et Redis n'ont pas de notion de base par projet côté natif, seulement le préfixe de clés. La réplication copie tout puis élague le préfixe étranger, ce qui suffit en développement ; `MIGRATE` fait le sens inverse clé par clé sans toucher au reste de l'instance native et conserve les TTL.
 - Rien dans ce banc n'a détruit une source : le côté cible est vidé puis rechargé, le côté source n'est que lu.
 
-## Doublure du Redis natif Windows
+## Redis 5 face à Valkey 9
 
-Windows n'a pas de Valkey natif et son Redis natif est le port communautaire tporadowski, figé en 5.0.14.1. Pour mesurer ce que la copie donne face à un natif bien plus ancien que l'image, un conteneur `redis:5.0.14` publié sur `127.0.0.1:16379` a joué le natif, le pod gardant `valkey:9.1.1`, 100 000 clés du préfixe du projet dont hashes, une liste de 1 000 jobs et 500 clés à TTL, plus 20 000 clés étrangères.
+Erratum du 2026-09-15, relevé au découpage #132. Ce banc tenait le Redis natif de Windows pour le port communautaire tporadowski, figé en 5.0.14.1. Les métadonnées que Fadogen télécharge servent en fait sous Windows un Redis 8.10.1, bâti depuis un port communautaire, et seul Valkey y manque. La mesure garde sa valeur pour le sens dangereux, face à un natif bien plus ancien que l'image : un conteneur `redis:5.0.14` publié sur `127.0.0.1:16379` a joué le natif, le pod gardant `valkey:9.1.1`, 100 000 clés du préfixe du projet dont hashes, une liste de 1 000 jobs et 500 clés à TTL, plus 20 000 clés étrangères.
 
-| Sens | Voie | Résultat |
-|---|---|---|
-| Redis 5.0.14 natif vers Valkey 9.1.1 pod | réplication depuis le pod | 0,6 s, 121 501 clés, TTL, liste et hashes conservés |
-| Valkey 9.1.1 pod vers Redis 5.0.14 natif | `MIGRATE` | `ERR Target instance replied with error: ERR DUMP payload version or checksum are wrong` |
-| Valkey 9.1.1 pod vers Redis 5.0.14 natif | `DUMP` puis `RESTORE` explicites | même refus |
+| Sens                                     | Voie                             | Résultat                                                                                 |
+| ---------------------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------- |
+| Redis 5.0.14 natif vers Valkey 9.1.1 pod | réplication depuis le pod        | 0,6 s, 121 501 clés, TTL, liste et hashes conservés                                      |
+| Valkey 9.1.1 pod vers Redis 5.0.14 natif | `MIGRATE`                        | `ERR Target instance replied with error: ERR DUMP payload version or checksum are wrong` |
+| Valkey 9.1.1 pod vers Redis 5.0.14 natif | `DUMP` puis `RESTORE` explicites | même refus                                                                               |
 
 Un serveur plus récent produit des charges `DUMP` dans une version RDB que l'ancien ne lit pas, et une réplique plus ancienne que son maître ne chargerait pas non plus son RDB. Le sens natif ancien vers pod récent passe, le retour ne passe pas : c'est ce que la règle de même version de l'ADR 0025 interdit avant même d'essayer.
 
