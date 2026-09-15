@@ -10,7 +10,7 @@ use super::model::{DevMode, Settings, SettingsUpdate};
 pub async fn get_settings(pool: &SqlitePool) -> Result<Settings> {
     Ok(sqlx::query_as(
         "SELECT onboarding_completed, php_default_version, theme, dev_mode,
-                sidebar_expanded, user_name, language, preferred_ide,
+                user_name, language, preferred_ide,
                 minimize_on_startup, autostart, pki_completed, acme_email,
                 mode_data_notice_acknowledged
          FROM settings WHERE id = 1",
@@ -32,15 +32,13 @@ pub async fn update_settings(pool: &SqlitePool, updates: SettingsUpdate) -> Resu
     let merged = get_settings(pool).await?.merge(updates);
     sqlx::query(
         "UPDATE settings SET
-            onboarding_completed = ?, theme = ?,
-            sidebar_expanded = ?, user_name = ?, language = ?,
+            onboarding_completed = ?, theme = ?, user_name = ?, language = ?,
             preferred_ide = ?, minimize_on_startup = ?, autostart = ?,
             acme_email = ?, mode_data_notice_acknowledged = ?
          WHERE id = 1",
     )
     .bind(merged.onboarding_completed)
     .bind(merged.theme)
-    .bind(merged.sidebar_expanded)
     .bind(&merged.user_name)
     .bind(&merged.language)
     .bind(&merged.preferred_ide)
