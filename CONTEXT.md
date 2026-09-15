@@ -1,22 +1,30 @@
 # Fadogen
 
-Application desktop qui fait tourner des projets web en local, dans deux modes interchangeables, et qui provisionne et pilote des serveurs distants.
+Application desktop qui fait tourner des projets web en local, chacun dans l'un de deux modes cumulables sur la même machine, et qui provisionne et pilote des serveurs distants.
 
 ## Language
 
 ### Modes locaux
 
 **Mode natif** :
-Mode local où tous les services (proxy, PHP, bases, caches, Mailpit) tournent directement sur la machine de l'utilisateur.
-_Avoid_ : mode classique, mode binaire
+Mode d'un projet dont PHP, base et cache tournent directement sur la machine de l'utilisateur, servis par les instances natives partagées.
+_Avoid_ : mode classique, mode binaire, mode global
 
 **Mode conteneur** :
-Mode local, choisi délibérément par le développeur, où tous les services gérés par Fadogen tournent dans des conteneurs Podman, à la seule exception du Proxy local ; l'outillage de développement (runtimes JS, dev servers, éditeur) reste natif dans les deux modes.
-_Avoid_ : mode Docker, mode Podman, mode compose, mode hybride
+Mode d'un projet, choisi délibérément par le développeur, dont PHP, base et cache tournent dans son pod ; les services partagés et l'outillage de développement restent natifs.
+_Avoid_ : mode Docker, mode Podman, mode compose, mode hybride, mode global
+
+**Bascule de mode** :
+Geste qui fait passer un projet d'un mode local à l'autre, avec la copie de ses données.
+_Avoid_ : switch, migration, bascule globale
 
 **Proxy local** :
-L'unique reverse proxy Caddy de la machine de l'utilisateur, natif, commun aux deux modes locaux.
+L'unique reverse proxy Caddy de la machine de l'utilisateur, natif, commun à tous les projets quel que soit leur mode.
 _Avoid_ : Traefik, proxy conteneur, proxy de dev
+
+**Service partagé** :
+Service natif commun à tous les projets quel que soit leur mode, Mailpit, Reverb, Typesense ou Garage, qu'un pod joint par la passerelle hôte.
+_Avoid_ : singleton, service global
 
 **Moteur** :
 Podman, seul moteur de conteneurs pris en charge, en local comme sur les serveurs.
@@ -33,8 +41,12 @@ Fichier Quadlet généré par Fadogen qui décrit un conteneur, un pod, un rése
 _Avoid_ : service compose, stack, spec de conteneur
 
 **Projet allumé** :
-En mode conteneur, projet dont le pod doit tourner ; l'état, choisi par interrupteur, survit à la fermeture de l'app et au reboot de la Machine.
+Projet en mode conteneur dont le pod doit tourner ; l'état, choisi par interrupteur, survit à la fermeture de l'app et au reboot de la Machine.
 _Avoid_ : projet ouvert, projet actif, projet démarré
+
+**Passerelle hôte** :
+Adresse fixe propre à chaque OS, par laquelle un pod joint les services liés au loopback de la machine de l'utilisateur.
+_Avoid_ : host gateway, IP de l'hôte
 
 ### Déploiement
 
