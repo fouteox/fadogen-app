@@ -2891,6 +2891,7 @@ mod tests {
                 service_type,
                 "9",
                 "9.1",
+                "test-archive",
                 port,
             ),
         )

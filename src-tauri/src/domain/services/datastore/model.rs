@@ -136,6 +136,8 @@ pub struct ServiceVersion {
     pub major: String,
     /// Full version (e.g., "10.11.14", "8.0.40", "17.2").
     pub minor: String,
+    /// SHA256 checksum of the successfully installed archive.
+    pub archive_sha256: String,
     /// TCP port for the service.
     pub port: u16,
     /// Auto-start when app launches.
@@ -150,6 +152,7 @@ impl ServiceVersion {
         service_type: ServiceType,
         major: impl Into<String>,
         minor: impl Into<String>,
+        archive_sha256: impl Into<String>,
         port: u16,
     ) -> Self {
         let major = major.into();
@@ -158,6 +161,7 @@ impl ServiceVersion {
             service_type,
             major,
             minor: minor.into(),
+            archive_sha256: archive_sha256.into(),
             port,
             auto_start: true,
             installed_at: crate::infra::now_rfc3339(),
@@ -167,6 +171,11 @@ impl ServiceVersion {
     /// Creates the service ID from type and major version.
     pub fn make_id(service_type: ServiceType, major: &str) -> String {
         format!("{}-{}", service_type.as_str(), major)
+    }
+
+    /// Checks whether the published version or its archive has changed.
+    pub fn has_update(&self, metadata: &ServiceVersionMeta) -> bool {
+        self.minor != metadata.latest || self.archive_sha256 != metadata.sha256
     }
 }
 
@@ -202,30 +211,26 @@ pub struct ServiceVersionInfo {
 
 impl ServiceVersionInfo {
     /// Creates a new service version info from a service version.
-    pub fn from_version(version: ServiceVersion, status: ServiceStatus) -> Self {
+    pub fn from_version(
+        version: ServiceVersion,
+        status: ServiceStatus,
+        metadata: Option<&ServiceVersionMeta>,
+    ) -> Self {
+        let update_available = metadata.is_some_and(|metadata| version.has_update(metadata));
         Self {
             id: version.id,
             display_name: version.service_type.display_name().to_string(),
             service_type: version.service_type,
             category: version.service_type.category(),
             major: version.major,
-            minor: version.minor.clone(),
+            minor: version.minor,
             port: version.port,
             auto_start: version.auto_start,
             status,
             installed_at: version.installed_at,
-            latest_minor: None,
-            update_available: false,
+            latest_minor: metadata.map(|metadata| metadata.latest.clone()),
+            update_available,
         }
-    }
-
-    /// Sets the latest minor version and update availability.
-    pub fn with_latest(mut self, latest: Option<String>) -> Self {
-        if let Some(ref latest_version) = latest {
-            self.update_available = *latest_version != self.minor;
-        }
-        self.latest_minor = latest;
-        self
     }
 }
 

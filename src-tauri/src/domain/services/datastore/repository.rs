@@ -9,14 +9,15 @@ pub async fn register_service(pool: &SqlitePool, service: &ServiceVersion) -> Re
     sqlx::query(
         r#"
         INSERT OR REPLACE INTO installed_services
-        (id, service_type, major, minor, port, auto_start, installed_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        (id, service_type, major, minor, archive_sha256, port, auto_start, installed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         "#,
     )
     .bind(&service.id)
     .bind(service.service_type)
     .bind(&service.major)
     .bind(&service.minor)
+    .bind(&service.archive_sha256)
     .bind(service.port as i64)
     .bind(service.auto_start)
     .bind(&service.installed_at)
@@ -37,7 +38,7 @@ pub async fn unregister_service(pool: &SqlitePool, id: &str) -> Result<()> {
 /// Gets all installed services.
 pub async fn get_all_services(pool: &SqlitePool) -> Result<Vec<ServiceVersion>> {
     let rows: Vec<ServiceRow> = sqlx::query_as(
-        "SELECT id, service_type, major, minor, port, auto_start, installed_at FROM installed_services ORDER BY service_type, major",
+        "SELECT id, service_type, major, minor, archive_sha256, port, auto_start, installed_at FROM installed_services ORDER BY service_type, major",
     )
     .fetch_all(pool)
     .await?;
@@ -48,7 +49,7 @@ pub async fn get_all_services(pool: &SqlitePool) -> Result<Vec<ServiceVersion>> 
 /// Gets services with auto_start=true.
 pub async fn get_auto_start_services(pool: &SqlitePool) -> Result<Vec<ServiceVersion>> {
     let rows: Vec<ServiceRow> = sqlx::query_as(
-        "SELECT id, service_type, major, minor, port, auto_start, installed_at FROM installed_services WHERE auto_start = 1 ORDER BY service_type, major",
+        "SELECT id, service_type, major, minor, archive_sha256, port, auto_start, installed_at FROM installed_services WHERE auto_start = 1 ORDER BY service_type, major",
     )
     .fetch_all(pool)
     .await?;
@@ -59,7 +60,7 @@ pub async fn get_auto_start_services(pool: &SqlitePool) -> Result<Vec<ServiceVer
 /// Gets a specific service by ID.
 pub async fn get_service(pool: &SqlitePool, id: &str) -> Result<Option<ServiceVersion>> {
     let row: Option<ServiceRow> = sqlx::query_as(
-        "SELECT id, service_type, major, minor, port, auto_start, installed_at FROM installed_services WHERE id = ?",
+        "SELECT id, service_type, major, minor, archive_sha256, port, auto_start, installed_at FROM installed_services WHERE id = ?",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -103,13 +104,20 @@ pub async fn update_service_config(
     Ok(())
 }
 
-/// Updates the minor version of a service (after update).
-pub async fn update_service_minor(pool: &SqlitePool, id: &str, minor: &str) -> Result<()> {
-    let result = sqlx::query("UPDATE installed_services SET minor = ? WHERE id = ?")
-        .bind(minor)
-        .bind(id)
-        .execute(pool)
-        .await?;
+/// Records the version and archive digest after a successful installation.
+pub async fn update_service_package(
+    pool: &SqlitePool,
+    id: &str,
+    minor: &str,
+    archive_sha256: &str,
+) -> Result<()> {
+    let result =
+        sqlx::query("UPDATE installed_services SET minor = ?, archive_sha256 = ? WHERE id = ?")
+            .bind(minor)
+            .bind(archive_sha256)
+            .bind(id)
+            .execute(pool)
+            .await?;
 
     if result.rows_affected() == 0 {
         return Err(ServiceError::NotFound(id.to_string()));
@@ -136,6 +144,7 @@ struct ServiceRow {
     service_type: ServiceType,
     major: String,
     minor: String,
+    archive_sha256: String,
     port: i64,
     auto_start: bool,
     installed_at: String,
@@ -148,6 +157,7 @@ impl ServiceRow {
             service_type: self.service_type,
             major: self.major,
             minor: self.minor,
+            archive_sha256: self.archive_sha256,
             port: self.port as u16,
             auto_start: self.auto_start,
             installed_at: self.installed_at,
