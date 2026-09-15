@@ -58,7 +58,9 @@ export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
         </Badge>
         {service.updateAvailable && !isInstalling && (
           <span className="text-xs italic text-muted-foreground">
-            ({service.minor} &rarr; {service.latestMinor})
+            {service.latestMinor === service.minor
+              ? t("Package update available")
+              : `(${service.minor} → ${service.latestMinor})`}
           </span>
         )}
       </div>

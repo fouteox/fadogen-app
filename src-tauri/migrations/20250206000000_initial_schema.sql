@@ -119,6 +119,7 @@ CREATE TABLE IF NOT EXISTS installed_services (
     service_type TEXT NOT NULL,
     major TEXT NOT NULL,
     minor TEXT NOT NULL,
+    archive_sha256 TEXT NOT NULL,
     port INTEGER NOT NULL,
     auto_start INTEGER NOT NULL DEFAULT 1,
     installed_at TEXT NOT NULL,

@@ -703,6 +703,7 @@ mod tests {
             service_type: ServiceType::MariaDB,
             major: major.into(),
             minor: minor.into(),
+            archive_sha256: "test-archive".into(),
             port,
             auto_start: true,
             installed_at: String::new(),
