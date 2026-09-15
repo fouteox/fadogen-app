@@ -12,7 +12,6 @@ const defaultSettings: Settings = {
   onboardingCompleted: false,
   phpDefaultVersion: "8.4",
   theme: THEME.SYSTEM,
-  sidebarExpanded: true,
   userName: null,
   language: null,
   devMode: DEV_MODE.NATIVE,

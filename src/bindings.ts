@@ -167,7 +167,7 @@ export const commands = {
 	refreshServicesMetadata: () => typedError<{ [key in string]: { [key in string]: ServiceVersionMeta } }, AppError>(__TAURI_INVOKE("refresh_services_metadata")),
 	/**  Downloads and installs a service version. */
 	installService: (serviceType: ServiceType, major: string, port: number, autoStart: boolean) => typedError<ServiceVersionInfo, AppError>(__TAURI_INVOKE("install_service", { serviceType, major, port, autoStart })),
-	/**  Updates a service to the latest patch version. */
+	/**  Updates a service to the latest published version and archive. */
 	updateService: (id: string) => typedError<ServiceVersionInfo, AppError>(__TAURI_INVOKE("update_service", { id })),
 	/**  Removes a service version. */
 	removeService: (id: string, deleteData: boolean) => typedError<null, AppError>(__TAURI_INVOKE("remove_service", { id, deleteData })),
@@ -1408,8 +1408,6 @@ export type Settings = {
 	phpDefaultVersion: string,
 	/**  UI theme. */
 	theme: Theme,
-	/**  Whether the sidebar is expanded. */
-	sidebarExpanded: boolean,
 	/**  User's display name (set during onboarding). */
 	userName: string | null,
 	/**  UI language: "en" or "fr". */
@@ -1444,7 +1442,6 @@ export type Settings = {
 export type SettingsUpdate = {
 	onboardingCompleted?: boolean | null,
 	theme?: Theme | null,
-	sidebarExpanded?: boolean | null,
 	userName?: string | null,
 	language?: string | null,
 	preferredIde?: string | null,
