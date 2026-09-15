@@ -1,7 +1,8 @@
 //! Team repository implementation.
 
+use super::crypto::sha256_hex;
 use super::error::{Result, TeamError};
-use super::model::TeamRow;
+use super::model::{TeamRow, TombstoneRow};
 use sqlx::SqlitePool;
 
 const TEAM_COLUMNS: &str =
@@ -59,10 +60,11 @@ impl TeamRepository {
         genesis_hash: &str,
     ) -> Result<()> {
         sqlx::query(
-            "INSERT INTO teams (id, encrypted_blob, trusted_genesis_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO teams (id, encrypted_blob, blob_hash, trusted_genesis_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(id)
         .bind(blob_content)
+        .bind(sha256_hex(blob_content.as_bytes()))
         .bind(genesis_hash)
         .bind(now)
         .bind(now)
@@ -83,11 +85,12 @@ impl TeamRepository {
         trusted_genesis_hash: Option<&str>,
     ) -> Result<()> {
         sqlx::query(
-            r#"INSERT INTO teams (id, encrypted_blob, trusted_genesis_hash, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?)"#,
+            r#"INSERT INTO teams (id, encrypted_blob, blob_hash, trusted_genesis_hash, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?)"#,
         )
         .bind(id)
         .bind(encrypted_blob)
+        .bind(encrypted_blob.map(|blob| sha256_hex(blob.as_bytes())))
         .bind(trusted_genesis_hash)
         .bind(created_at)
         .bind(updated_at)
@@ -134,6 +137,16 @@ impl TeamRepository {
         Ok(())
     }
 
+    /// Whether the team is soft-evicted.
+    pub async fn is_evicted(&self, id: &str) -> Result<bool> {
+        let evicted: Option<bool> =
+            sqlx::query_scalar("SELECT evicted_at IS NOT NULL FROM teams WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(evicted.unwrap_or(false))
+    }
+
     /// The IDs of teams soft-evicted strictly before `cutoff` (RFC3339) — the ones whose
     /// recovery grace window has elapsed and that the caller should hard-purge (delete +
     /// cancel their gossip subscription).
@@ -145,6 +158,91 @@ impl TeamRepository {
         .fetch_all(&self.pool)
         .await?;
         Ok(ids)
+    }
+
+    /// Writes the blob of a member removal and the tombstone that tells the removed member in
+    /// one transaction, once the tombstones whose retention ended by `now`, an RFC 3339
+    /// instant, are forgotten, so that neither is written unless both are.
+    pub async fn write_removal(
+        &self,
+        team_id: &str,
+        blob_content: &str,
+        tombstone: &TombstoneRow,
+        now: &str,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        Self::write_blob_with(&mut *tx, team_id, blob_content).await?;
+        sqlx::query("DELETE FROM team_tombstones WHERE expires_at <= ?")
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT OR REPLACE INTO team_tombstones (blob_hash, team_id, recipient, blob, version, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&tombstone.blob_hash)
+        .bind(&tombstone.team_id)
+        .bind(&tombstone.recipient)
+        .bind(&tombstone.blob)
+        .bind(tombstone.version)
+        .bind(&tombstone.expires_at)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The removal tombstones whose retention runs past `now`, an RFC 3339 instant, in the
+    /// order they were recorded, once those whose retention ended are forgotten.
+    pub async fn pending_tombstones(&self, now: &str) -> Result<Vec<TombstoneRow>> {
+        self.forget_expired_tombstones(now).await?;
+        let tombstones = sqlx::query_as::<_, TombstoneRow>(
+            "SELECT blob_hash, team_id, recipient, blob, version, expires_at FROM team_tombstones WHERE expires_at > ? ORDER BY rowid",
+        )
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(tombstones)
+    }
+
+    /// Deletes the team `id` unless one of its removal tombstones runs past `now`, an RFC 3339
+    /// instant, in one statement, and returns whether it was deleted.
+    pub async fn delete_unless_tombstones_pending(&self, id: &str, now: &str) -> Result<bool> {
+        let deleted = sqlx::query(
+            "DELETE FROM teams WHERE id = ? AND NOT EXISTS (SELECT 1 FROM team_tombstones WHERE team_id = ? AND expires_at > ?)",
+        )
+        .bind(id)
+        .bind(id)
+        .bind(now)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(deleted > 0)
+    }
+
+    /// The end of the latest retention among the removal tombstones of `team_id` that run
+    /// past `now`, an RFC 3339 instant, or `None` when this device owes none.
+    pub async fn tombstones_pending_until(
+        &self,
+        team_id: &str,
+        now: &str,
+    ) -> Result<Option<String>> {
+        let until = sqlx::query_scalar(
+            "SELECT MAX(expires_at) FROM team_tombstones WHERE team_id = ? AND expires_at > ?",
+        )
+        .bind(team_id)
+        .bind(now)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(until)
+    }
+
+    /// Forgets the removal tombstones whose retention ended by `now`, an RFC 3339 instant.
+    async fn forget_expired_tombstones(&self, now: &str) -> Result<()> {
+        sqlx::query("DELETE FROM team_tombstones WHERE expires_at <= ?")
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     // =========================================================================
@@ -199,19 +297,31 @@ impl TeamRepository {
 
     /// Persists `blob_content` as the team's encrypted state. The TOFU anchor is the
     /// genesis hash, pinned once at create/join and NEVER advanced here (the eclipse-#4
-    /// defense), so a blob write touches only the blob + timestamp. A lone UPDATE is
-    /// already atomic in SQLite, so no explicit transaction is needed; this is the
-    /// single source of truth for the blob write that both the local-mutation and
-    /// remote-apply entry points delegate to.
+    /// defense), so a blob write touches only the blob, its digest and the timestamp.
+    /// A lone UPDATE is already atomic in SQLite, so no explicit transaction is needed;
+    /// this is the single source of truth for the blob write that both the
+    /// local-mutation and remote-apply entry points delegate to.
     async fn write_blob(&self, team_id: &str, blob_content: &str) -> Result<()> {
+        Self::write_blob_with(&self.pool, team_id, blob_content).await
+    }
+
+    /// The blob write of [`Self::write_blob`], through `executor`, which a transaction may
+    /// be.
+    async fn write_blob_with<'e>(
+        executor: impl sqlx::SqliteExecutor<'e>,
+        team_id: &str,
+        blob_content: &str,
+    ) -> Result<()> {
         let now = crate::infra::now_rfc3339();
-        let result =
-            sqlx::query("UPDATE teams SET encrypted_blob = ?, updated_at = ? WHERE id = ?")
-                .bind(blob_content)
-                .bind(&now)
-                .bind(team_id)
-                .execute(&self.pool)
-                .await?;
+        let result = sqlx::query(
+            "UPDATE teams SET encrypted_blob = ?, blob_hash = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(blob_content)
+        .bind(sha256_hex(blob_content.as_bytes()))
+        .bind(&now)
+        .bind(team_id)
+        .execute(executor)
+        .await?;
 
         if result.rows_affected() == 0 {
             return Err(TeamError::NotFound(team_id.to_string()));
@@ -234,6 +344,40 @@ impl TeamRepository {
         Ok(blob)
     }
 
+    /// Gets the team whose stored blob has the SHA-256 hex digest `blob_hash`, with that
+    /// blob, through the digest index, so that an unknown digest reads no blob.
+    pub async fn find_blob_by_hash(&self, blob_hash: &str) -> Result<Option<(String, String)>> {
+        let row: Option<(String, Option<String>)> =
+            sqlx::query_as("SELECT id, encrypted_blob FROM teams WHERE blob_hash = ? LIMIT 1")
+                .bind(blob_hash)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.and_then(|(team_id, blob)| blob.map(|blob| (team_id, blob))))
+    }
+
+    /// Gets the id of the team whose stored blob has the SHA-256 hex digest `blob_hash`, and
+    /// the byte length of that blob, through the digest index and without reading the blob,
+    /// since SQLite takes the length of a text column from the header of its row.
+    pub async fn find_team_by_blob_hash(&self, blob_hash: &str) -> Result<Option<(String, u64)>> {
+        let found: Option<(String, u64)> = sqlx::query_as(
+            "SELECT id, octet_length(encrypted_blob) FROM teams WHERE blob_hash = ? LIMIT 1",
+        )
+        .bind(blob_hash)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(found)
+    }
+
+    /// Gets the SHA-256 hex digest of a team's stored blob.
+    pub async fn get_blob_hash(&self, team_id: &str) -> Result<Option<String>> {
+        let blob_hash: Option<Option<String>> =
+            sqlx::query_scalar("SELECT blob_hash FROM teams WHERE id = ?")
+                .bind(team_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(blob_hash.flatten())
+    }
+
     // =========================================================================
     // REMOTE BLOB APPLICATION
     // =========================================================================
@@ -243,5 +387,44 @@ impl TeamRepository {
     /// blob — the single source of truth — so there is no relational mirror to update.
     pub async fn apply_remote_blob(&self, team_id: &str, blob_content: &str) -> Result<()> {
         self.write_blob(team_id, blob_content).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_blob_is_found_by_its_digest_until_it_is_replaced() {
+        let repo =
+            TeamRepository::new(crate::domain::servers::deployment::shared_tests::pool().await);
+        let now = crate::infra::now_rfc3339();
+        repo.create_with_id("team", &now, &now, Some("first"), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.find_blob_by_hash(&sha256_hex(b"first")).await.unwrap(),
+            Some(("team".to_string(), "first".to_string()))
+        );
+        repo.update_blob("team", "second").await.unwrap();
+        assert_eq!(
+            repo.find_blob_by_hash(&sha256_hex(b"first")).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            repo.find_blob_by_hash(&sha256_hex(b"second"))
+                .await
+                .unwrap(),
+            Some(("team".to_string(), "second".to_string()))
+        );
+        let mut tx = repo.pool().begin().await.unwrap();
+        TeamRepository::create_full_tx(&mut tx, "joined", &now, "third", "genesis")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(
+            repo.find_blob_by_hash(&sha256_hex(b"third")).await.unwrap(),
+            Some(("joined".to_string(), "third".to_string()))
+        );
     }
 }

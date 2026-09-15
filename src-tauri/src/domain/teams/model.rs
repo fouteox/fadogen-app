@@ -75,10 +75,28 @@ pub struct Team {
     /// rotation is still required (drives the rotation guide). Cleared when an
     /// admin acknowledges completion.
     pub rotation_required: bool,
+    /// The active sites whose secret cannot be published again, and why, which the site
+    /// secret notice lists: a member removal or a declared incident waits for a recovery the
+    /// app does not offer yet, and concurrent issuances wait for a new secret.
+    pub blocked_site_secrets: Vec<crate::domain::servers::deployment::secrets::BlockedSiteSecret>,
     /// When the team was created.
     pub created_at: String,
     /// When the team was last updated.
     pub updated_at: String,
+}
+
+/// Database row for a removal tombstone this device publishes.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct TombstoneRow {
+    /// SHA-256 hex digest of `blob`.
+    pub blob_hash: String,
+    pub team_id: String,
+    /// Base64 signing identity of the removed member it is served to.
+    pub recipient: String,
+    pub blob: String,
+    pub version: i64,
+    /// RFC 3339 instant its retention ends.
+    pub expires_at: String,
 }
 
 /// Database row for teams table.
@@ -106,6 +124,8 @@ impl TeamRow {
     /// `rotation_required`) is **derived** here from the rotation generations —
     /// the single source of truth in the blob.
     pub fn into_team(self, payload: TeamPayload, role: TeamRole) -> Team {
+        let blocked_site_secrets =
+            crate::domain::servers::deployment::secrets::blocked_site_secrets(&payload);
         let member_count = payload.members.len() as u32;
         let team_gen = payload.rotation_generation;
 
@@ -157,6 +177,7 @@ impl TeamRow {
             member_count,
             role,
             rotation_required,
+            blocked_site_secrets,
             created_at: self.created_at,
             updated_at: self.updated_at,
         }
@@ -275,6 +296,17 @@ impl Integration {
     }
 }
 
+/// A VPS provider integration the team deleted, kept so that the theft of its credential
+/// can still be declared once no server carries its provenance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetiredIntegration {
+    /// The deleted integration's identifier.
+    pub id: String,
+    /// Its cloud provider.
+    pub provider: IntegrationType,
+}
+
 /// Status of a deployed server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
@@ -350,6 +382,10 @@ pub struct Server {
     pub provider_server_id: Option<String>,
     /// ID of the integration used to provision this server (None for manual servers).
     pub integration_id: Option<String>,
+    /// Integration whose credential created this server. Detaching the server or
+    /// deleting the integration clears [`Self::integration_id`] but keeps this: the
+    /// provider credential may still control the machine.
+    pub provisioning_integration_id: Option<String>,
     /// Provider-side SSH key id registered at creation, for teardown on delete
     /// (None for manual servers and for Linode, which inlines raw keys).
     pub provider_ssh_key_id: Option<String>,
@@ -591,6 +627,7 @@ mod tests {
             status: ServerStatus::Ready,
             provider_server_id: None,
             integration_id: None,
+            provisioning_integration_id: None,
             provider_ssh_key_id: None,
             username: Some("root".to_string()),
             port: Some(22),

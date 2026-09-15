@@ -12,10 +12,23 @@ use crate::domain::identity;
 pub struct TeamService {
     repo: TeamRepository,
     secret_key: Option<String>,
+    /// Largest team blob a write that adds records may persist,
+    /// [`sync::protocol::TEAM_BLOB_GROWTH_BUDGET_BYTES`] outside tests.
+    growth_budget_bytes: usize,
 }
 
 /// Result of a blob rebuild: (blob_content, new_version).
 pub type BlobUpdate = (String, u64);
+
+/// Size policy of a team blob write (ADR 0024).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SizePolicy {
+    /// Persisted whatever its size, so that a member removal, an incident declaration
+    /// or a credential rotation is never refused.
+    Unrefusable,
+    /// A write that adds records to the team, refused past the growth budget.
+    GrowthBudget,
+}
 
 /// Outcome of removing a member: the new team blob to broadcast, plus a one-shot
 /// tombstone blob addressed to the removed member so they can authenticate their
@@ -23,6 +36,8 @@ pub type BlobUpdate = (String, u64);
 pub struct RemovalUpdate {
     pub blob: BlobUpdate,
     pub tombstone: Option<BlobUpdate>,
+    /// Signing identity of the removed member, the only peer the tombstone is served to.
+    pub removed_signing_identity: String,
 }
 
 /// Info needed at startup to subscribe and announce teams via P2P.
@@ -39,6 +54,21 @@ pub struct TeamSyncInfo {
 struct SigningMaterial {
     signing_key: ed25519_dalek::SigningKey,
     verifying_key: ed25519_dalek::VerifyingKey,
+}
+
+/// The RFC 3339 instant `instant` rounded up to the minute, for a message that tells when
+/// to try again, or `instant` itself when it does not parse.
+fn minute_after(instant: &str) -> String {
+    use chrono::Timelike;
+    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(instant) else {
+        return instant.to_string();
+    };
+    let rounded = if parsed.second() == 0 && parsed.nanosecond() == 0 {
+        parsed
+    } else {
+        parsed + chrono::Duration::seconds(60 - i64::from(parsed.second()))
+    };
+    rounded.format("%Y-%m-%d %H:%M UTC").to_string()
 }
 
 impl TeamService {
@@ -58,6 +88,9 @@ impl TeamService {
 
         let payload = envelope::TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: name.to_string(),
             description: description
                 .filter(|s| !s.trim().is_empty())
@@ -89,6 +122,7 @@ impl TeamService {
         Self {
             repo: TeamRepository::new(pool),
             secret_key: None,
+            growth_budget_bytes: sync::protocol::TEAM_BLOB_GROWTH_BUDGET_BYTES,
         }
     }
 
@@ -97,7 +131,16 @@ impl TeamService {
         Self {
             repo: TeamRepository::new(pool),
             secret_key: Some(secret_key),
+            growth_budget_bytes: sync::protocol::TEAM_BLOB_GROWTH_BUDGET_BYTES,
         }
+    }
+
+    /// Replaces the growth budget, so that a test stands past it without a multi-megabyte
+    /// team.
+    #[cfg(test)]
+    pub(crate) fn with_growth_budget_bytes(mut self, bytes: usize) -> Self {
+        self.growth_budget_bytes = bytes;
+        self
     }
 
     fn require_key(&self) -> Result<String> {
@@ -272,8 +315,32 @@ impl TeamService {
         Ok((team, Some(update)))
     }
 
+    /// Deletes a team from this device, unless this device still owes a removed member of it
+    /// the tombstone that authenticates its eviction, which deleting the team would drop: the
+    /// deletion then waits for the retention of that tombstone to end. It checks and deletes
+    /// in one statement, under the lease and the blob lock a removal takes, so that no
+    /// removal lands between the two.
     pub async fn delete_team(&self, id: &str) -> Result<()> {
-        self.repo.delete(id).await
+        let _publications = crate::domain::servers::deployment::secrets::lease::exclusive(id).await;
+        let _guard = crate::domain::teams::blob_lock::lock(id).await;
+        loop {
+            let now = chrono::Utc::now().to_rfc3339();
+            if self.repo.delete_unless_tombstones_pending(id, &now).await? {
+                return Ok(());
+            }
+            match self.repo.tombstones_pending_until(id, &now).await? {
+                Some(until) => {
+                    return Err(TeamError::InvalidInput(format!(
+                        "This device still delivers the removal of a member of this team until {}, so the team cannot be deleted before then",
+                        minute_after(&until)
+                    )));
+                }
+                None if !self.repo.exists(id).await? => return Ok(()),
+                // The last tombstone expired between the two statements, which a removal on
+                // another team may have forgotten meanwhile: try the deletion again.
+                None => {}
+            }
+        }
     }
 
     /// Saves a team received via an invitation (invitee side). `genesis_hash` pins the
@@ -300,7 +367,12 @@ impl TeamService {
     /// Removes a member from a team.
     /// Only admins can remove members. Cannot remove yourself.
     /// If the removed member was an admin, triggers a signing key rotation.
+    /// The removal revokes trust in published site secrets, so it first waits for
+    /// this device's publications in flight.
     pub async fn remove_member(&self, team_id: &str, public_key: &str) -> Result<RemovalUpdate> {
+        // The lease is taken before the blob lock, like every trust-revoking change.
+        let _publications =
+            crate::domain::servers::deployment::secrets::lease::exclusive(team_id).await;
         let (_guard, decrypted) = self.lock_and_load_admin(team_id).await?;
 
         let my_pubkey = self.get_my_public_key()?;
@@ -317,6 +389,7 @@ impl TeamService {
             .find(|m| m.public_key == public_key)
             .ok_or_else(|| TeamError::MemberNotFound(public_key.to_string()))?;
         let target_was_admin = target.role == TeamRole::Admin;
+        let removed_signing_identity = target.signing_identity.clone();
 
         if target_was_admin {
             Self::guard_last_admin(&decrypted.payload.members, public_key)?;
@@ -326,8 +399,15 @@ impl TeamService {
         payload.members.retain(|m| m.public_key != public_key);
         Self::record_member_removal(&mut payload)?;
 
-        self.rebuild_blob_for_removal(team_id, &payload, &decrypted, public_key, target_was_admin)
-            .await
+        self.rebuild_blob_for_removal(
+            team_id,
+            &payload,
+            &decrypted,
+            public_key,
+            removed_signing_identity,
+            target_was_admin,
+        )
+        .await
     }
 
     /// Records a member removal in the credential-rotation state.
@@ -558,7 +638,15 @@ impl TeamService {
         };
         payload.members.push(member.clone());
 
-        let blob_update = self.rebuild_blob(team_id, &payload, &decrypted).await?;
+        let blob_update = self
+            .rebuild_blob_internal(
+                team_id,
+                &payload,
+                &decrypted,
+                false,
+                SizePolicy::GrowthBudget,
+            )
+            .await?;
         Ok((member, blob_update))
     }
 
@@ -598,11 +686,60 @@ impl TeamService {
     where
         F: FnOnce(&mut envelope::TeamPayload, &str) -> Result<T>,
     {
+        self.mutate_with_policy(team_id, SizePolicy::Unrefusable, mutate)
+            .await
+    }
+
+    /// Like [`Self::mutate_as_admin`], but refuses to persist a blob past the growth
+    /// budget ([`sync::protocol::TEAM_BLOB_GROWTH_BUDGET_BYTES`]). Writes that add records
+    /// to the team use it, which leaves the headroom below what peers fetch to the
+    /// writes that are never refused and to the listener's merges.
+    pub(crate) async fn mutate_as_admin_within_growth_budget<T, F>(
+        &self,
+        team_id: &str,
+        mutate: F,
+    ) -> Result<(T, BlobUpdate)>
+    where
+        F: FnOnce(&mut envelope::TeamPayload, &str) -> Result<T>,
+    {
+        self.mutate_with_policy(team_id, SizePolicy::GrowthBudget, mutate)
+            .await
+    }
+
+    /// Refuses up front a write that adds records once the stored blob is past the
+    /// growth budget. For a write that records an external side effect, such as a server
+    /// created at a cloud provider, which must be persisted once it has happened.
+    pub(crate) async fn ensure_within_growth_budget(&self, team_id: &str) -> Result<()> {
+        let stored = self.repo.get_blob(team_id).await?.unwrap_or_default();
+        if stored.len() > self.growth_budget_bytes {
+            return Err(Self::too_large_to_synchronize());
+        }
+        Ok(())
+    }
+
+    fn too_large_to_synchronize() -> TeamError {
+        TeamError::InvalidInput(
+            "This change would make the team data too large to synchronize with other devices"
+                .into(),
+        )
+    }
+
+    async fn mutate_with_policy<T, F>(
+        &self,
+        team_id: &str,
+        policy: SizePolicy,
+        mutate: F,
+    ) -> Result<(T, BlobUpdate)>
+    where
+        F: FnOnce(&mut envelope::TeamPayload, &str) -> Result<T>,
+    {
         let (_guard, decrypted) = self.lock_and_load_admin(team_id).await?;
         let my_pubkey = self.get_my_public_key()?;
         let mut payload = decrypted.payload.clone();
         let result = mutate(&mut payload, &my_pubkey)?;
-        let blob_update = self.rebuild_blob(team_id, &payload, &decrypted).await?;
+        let blob_update = self
+            .rebuild_blob_internal(team_id, &payload, &decrypted, false, policy)
+            .await?;
         Ok((result, blob_update))
     }
 
@@ -782,7 +919,7 @@ impl TeamService {
         payload: &envelope::TeamPayload,
         decrypted: &envelope::DecryptedTeam,
     ) -> Result<BlobUpdate> {
-        self.rebuild_blob_internal(team_id, payload, decrypted, false)
+        self.rebuild_blob_internal(team_id, payload, decrypted, false, SizePolicy::Unrefusable)
             .await
     }
 
@@ -795,7 +932,7 @@ impl TeamService {
         payload: &envelope::TeamPayload,
         decrypted: &envelope::DecryptedTeam,
     ) -> Result<BlobUpdate> {
-        self.rebuild_blob_internal(team_id, payload, decrypted, true)
+        self.rebuild_blob_internal(team_id, payload, decrypted, true, SizePolicy::Unrefusable)
             .await
     }
 
@@ -821,9 +958,10 @@ impl TeamService {
         }
     }
 
-    /// Builds and persists the next team blob from already-resolved signing
-    /// material. Shared by the normal rebuild and the removal rebuild (which also
-    /// needs the resolved keys to additionally sign a tombstone).
+    /// Builds and persists the next team blob under an already-resolved authority:
+    /// signing key, control log and version. Shared by the normal rebuild and the
+    /// removal rebuild (which also needs the resolved keys to additionally sign a
+    /// tombstone).
     ///
     /// `base_snapshot` is the current blob's Loro snapshot; the target `payload`
     /// is applied *onto* it so the CRDT op history carries forward and remote
@@ -835,29 +973,37 @@ impl TeamService {
     /// compacted snapshot keeps the same version, so this mutation's version bump
     /// still propagates it to peers (they adopt and shrink); only a peer staler
     /// than the retained window must re-onboard.
+    ///
+    /// With [`SizePolicy::GrowthBudget`], a blob past the growth budget is refused
+    /// before anything is persisted.
     async fn build_and_persist_blob(
         &self,
         team_id: &str,
         payload: &envelope::TeamPayload,
         base_snapshot: &[u8],
-        material: &SigningMaterial,
-        control_log: &[ControlOp],
-        new_version: u64,
+        authority: &envelope::BlobAuthority<'_>,
+        policy: SizePolicy,
+    ) -> Result<String> {
+        let new_blob = self.build_blob(payload, base_snapshot, authority, policy)?;
+        self.repo.update_blob(team_id, &new_blob).await?;
+        Ok(new_blob)
+    }
+
+    /// Builds the next team blob as [`Self::build_and_persist_blob`] does, without
+    /// persisting it.
+    fn build_blob(
+        &self,
+        payload: &envelope::TeamPayload,
+        base_snapshot: &[u8],
+        authority: &envelope::BlobAuthority<'_>,
+        policy: SizePolicy,
     ) -> Result<String> {
         let snapshot = crdt::apply_onto(base_snapshot, payload)?;
         let snapshot = crdt::compact_if_oversized(&snapshot)?;
-        let new_blob = envelope::create_team_blob(
-            &payload.members,
-            &snapshot,
-            &envelope::BlobAuthority {
-                signing_key: &material.signing_key,
-                control_log,
-                version: new_version,
-            },
-        )?;
-
-        self.repo.update_blob(team_id, &new_blob).await?;
-
+        let new_blob = envelope::create_team_blob(&payload.members, &snapshot, authority)?;
+        if policy == SizePolicy::GrowthBudget && new_blob.len() > self.growth_budget_bytes {
+            return Err(Self::too_large_to_synchronize());
+        }
         Ok(new_blob)
     }
 
@@ -890,6 +1036,7 @@ impl TeamService {
         payload: &envelope::TeamPayload,
         decrypted: &envelope::DecryptedTeam,
         rotate_key: bool,
+        policy: SizePolicy,
     ) -> Result<BlobUpdate> {
         let material = Self::resolve_signing_material(decrypted, rotate_key)?;
         let new_version = decrypted.version + 1;
@@ -899,9 +1046,12 @@ impl TeamService {
                 team_id,
                 payload,
                 &decrypted.snapshot,
-                &material,
-                &control_log,
-                new_version,
+                &envelope::BlobAuthority {
+                    signing_key: &material.signing_key,
+                    control_log: &control_log,
+                    version: new_version,
+                },
+                policy,
             )
             .await?;
 
@@ -909,32 +1059,38 @@ impl TeamService {
     }
 
     /// Rebuilds the team blob after a member removal and additionally produces a
-    /// one-shot tombstone blob addressed to the removed member.
+    /// tombstone blob addressed to the removed member.
     ///
-    /// The tombstone is broadcast best-effort: a member offline at removal time
-    /// will not receive it and keeps a stale local copy until they leave
-    /// manually (the listener never deletes a team from an unauthenticated frame).
+    /// The blob and the tombstone are written in one transaction, so that no removal
+    /// persists without its tombstone, and a failure to record the tombstone fails the
+    /// removal as a failure to write the blob does. The sync layer serves the tombstone to
+    /// the removed member alone and announces it again while it waits, across restarts of
+    /// this device, until its retention ends. A member offline beyond that keeps a stale
+    /// local copy until they leave manually (the listener never deletes a team from an
+    /// unauthenticated frame).
     async fn rebuild_blob_for_removal(
         &self,
         team_id: &str,
         payload: &envelope::TeamPayload,
         decrypted: &envelope::DecryptedTeam,
         removed_pubkey: &str,
+        removed_signing_identity: String,
         rotate_key: bool,
     ) -> Result<RemovalUpdate> {
         let material = Self::resolve_signing_material(decrypted, rotate_key)?;
         let new_version = decrypted.version + 1;
         let control_log = self.next_control_log(payload, decrypted, &material, rotate_key)?;
-        let new_blob = self
-            .build_and_persist_blob(
-                team_id,
-                payload,
-                &decrypted.snapshot,
-                &material,
-                &control_log,
-                new_version,
-            )
-            .await?;
+        let authority = envelope::BlobAuthority {
+            signing_key: &material.signing_key,
+            control_log: &control_log,
+            version: new_version,
+        };
+        let new_blob = self.build_blob(
+            payload,
+            &decrypted.snapshot,
+            &authority,
+            SizePolicy::Unrefusable,
+        )?;
 
         // The tombstone carries the post-removal log (it includes the RemoveMember),
         // so a removed member authenticates their own eviction from the DAG fold.
@@ -942,16 +1098,29 @@ impl TeamService {
             removed_pubkey,
             &payload.members,
             &payload.name,
-            &envelope::BlobAuthority {
-                signing_key: &material.signing_key,
-                control_log: &control_log,
-                version: new_version,
-            },
+            &authority,
         )?;
+
+        // The blob and its tombstone are written together, so that a restart of this device
+        // still serves the tombstone to every device of the removed member until its
+        // retention ends.
+        let now = chrono::Utc::now();
+        let recorded = super::model::TombstoneRow {
+            blob_hash: crypto::sha256_hex(tombstone.as_bytes()),
+            team_id: team_id.to_string(),
+            recipient: removed_signing_identity.clone(),
+            blob: tombstone.clone(),
+            version: new_version as i64,
+            expires_at: super::sync::blob_transfer::tombstone_expiry(now),
+        };
+        self.repo
+            .write_removal(team_id, &new_blob, &recorded, &now.to_rfc3339())
+            .await?;
 
         Ok(RemovalUpdate {
             blob: (new_blob, new_version),
             tombstone: Some((tombstone, new_version)),
+            removed_signing_identity,
         })
     }
 
@@ -1150,6 +1319,7 @@ mod rotation_tests {
             },
             provider_server_id: None,
             integration_id: None,
+            provisioning_integration_id: None,
             provider_ssh_key_id: None,
             username: Some("root".to_string()),
             port: Some(22),
@@ -1178,6 +1348,9 @@ mod rotation_tests {
     fn payload(integrations: Vec<Integration>) -> TeamPayload {
         TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -1690,9 +1863,12 @@ mod rotation_tests {
             &team_id,
             &payload,
             &base,
-            &material,
-            &decrypted.control_log,
-            decrypted.version + 1,
+            &crate::domain::teams::envelope::BlobAuthority {
+                signing_key: &material.signing_key,
+                control_log: &decrypted.control_log,
+                version: decrypted.version + 1,
+            },
+            crate::domain::teams::service::SizePolicy::Unrefusable,
         )
         .await
         .expect("persist oversized blob");
@@ -2072,6 +2248,7 @@ mod rotation_tests {
 
         // Active: the team is listed and is the resolvable current team.
         assert_eq!(svc.list_teams().await.unwrap().len(), 1);
+        assert!(!repo.is_evicted(&team_id).await.unwrap());
         assert!(svc.resolve_current_team().await.unwrap().is_some());
 
         // Soft-evict: hidden from the listing, current-team resolution drops it, but the
@@ -2079,6 +2256,7 @@ mod rotation_tests {
         repo.mark_evicted(&team_id, "2026-01-01T00:00:00+00:00")
             .await
             .unwrap();
+        assert!(repo.is_evicted(&team_id).await.unwrap());
         assert!(
             svc.list_teams().await.unwrap().is_empty(),
             "a soft-evicted team is hidden from the listing"
@@ -2124,6 +2302,7 @@ mod rotation_tests {
 
         // Recovery: clearing the marker reinstates the team.
         repo.clear_evicted(&team_id).await.unwrap();
+        assert!(!repo.is_evicted(&team_id).await.unwrap());
         assert_eq!(
             svc.list_teams().await.unwrap().len(),
             1,
@@ -2240,5 +2419,88 @@ mod lost_update_tests {
         );
 
         pool.close().await;
+    }
+}
+
+#[cfg(test)]
+mod removal_tests {
+    use super::TeamService;
+    use crate::domain::servers::deployment::shared_tests;
+    use crate::domain::teams::crypto;
+    use crate::domain::teams::model::TeamRole;
+    use crate::domain::teams::repository::TeamRepository;
+
+    /// Deleting a team would drop the tombstones this device owes its removed members and
+    /// leave the topic that announces them, so the team stays until their retention ends.
+    #[tokio::test]
+    async fn a_team_is_not_deleted_while_this_device_owes_a_tombstone() {
+        let (pool, secret, team, _) = shared_tests::setup().await;
+        let teams = TeamService::with_key(pool.clone(), secret);
+        let member_secret = crypto::test_helpers::generate_secret_key();
+        let member_key = crypto::test_helpers::get_public_key(&member_secret);
+        let member_identity = crypto::verifying_key_to_base64(
+            &TeamService::signing_keypair_from_secret(&member_secret)
+                .unwrap()
+                .verifying_key(),
+        );
+        teams
+            .add_member(
+                &team,
+                &member_key,
+                &member_identity,
+                "Member",
+                TeamRole::Member,
+            )
+            .await
+            .unwrap();
+        teams.remove_member(&team, &member_key).await.unwrap();
+        let repository = TeamRepository::new(pool.clone());
+        assert!(teams.delete_team(&team).await.is_err());
+        assert!(repository.get_by_id(&team).await.is_ok());
+        // Once the retention ends, nothing is owed any more.
+        sqlx::query("UPDATE team_tombstones SET expires_at = ?")
+            .bind((chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339())
+            .execute(&pool)
+            .await
+            .unwrap();
+        teams.delete_team(&team).await.unwrap();
+        assert!(repository.get_by_id(&team).await.is_err());
+    }
+
+    /// A removal writes its blob and its tombstone together. When the tombstone cannot be
+    /// recorded, the removal fails and leaves the stored blob as it was, so that no removal
+    /// persists without the tombstone that lets the removed member authenticate it.
+    #[tokio::test]
+    async fn a_removal_whose_tombstone_cannot_be_recorded_leaves_the_team_unchanged() {
+        let (pool, secret, team, _) = shared_tests::setup().await;
+        let teams = TeamService::with_key(pool.clone(), secret);
+        let member_secret = crypto::test_helpers::generate_secret_key();
+        let member_key = crypto::test_helpers::get_public_key(&member_secret);
+        let member_identity = crypto::verifying_key_to_base64(
+            &TeamService::signing_keypair_from_secret(&member_secret)
+                .unwrap()
+                .verifying_key(),
+        );
+        teams
+            .add_member(
+                &team,
+                &member_key,
+                &member_identity,
+                "Member",
+                TeamRole::Member,
+            )
+            .await
+            .unwrap();
+        let repository = TeamRepository::new(pool.clone());
+        let before = repository.get_blob(&team).await.unwrap();
+        sqlx::query(
+            "CREATE TRIGGER refuse_tombstones BEFORE INSERT ON team_tombstones BEGIN SELECT RAISE(FAIL, 'tombstone refused'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert!(teams.remove_member(&team, &member_key).await.is_err());
+        assert_eq!(repository.get_blob(&team).await.unwrap(), before);
     }
 }

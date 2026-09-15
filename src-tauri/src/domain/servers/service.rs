@@ -77,7 +77,7 @@ impl ServerService {
         });
 
         self.team_service
-            .mutate_as_admin(team_id, move |payload, _| {
+            .mutate_as_admin_within_growth_budget(team_id, move |payload, _| {
                 let server = Server {
                     id: uuid::Uuid::new_v4().to_string(),
                     name,
@@ -86,6 +86,7 @@ impl ServerService {
                     status: ServerStatus::Ready,
                     provider_server_id: None,
                     integration_id: None,
+                    provisioning_integration_id: None,
                     provider_ssh_key_id: None,
                     username: Some(username.unwrap_or_else(|| "root".to_string())),
                     port: Some(port.unwrap_or(22)),
@@ -130,6 +131,12 @@ impl ServerService {
         team_id: &str,
         params: AddProviderServerParams,
     ) -> Result<(Server, BlobUpdate)> {
+        // Checked before the provider creates anything: once the server exists, it is
+        // recorded below whatever the size of the team blob.
+        self.team_service
+            .ensure_within_growth_budget(team_id)
+            .await
+            .map_err(ServerError::from)?;
         let (provider, token, int_type) = self
             .resolve_provider(team_id, &params.integration_id)
             .await?;
@@ -205,7 +212,8 @@ impl ServerService {
                     ip,
                     status,
                     provider_server_id: Some(provider_server_id),
-                    integration_id: Some(iid),
+                    integration_id: Some(iid.clone()),
+                    provisioning_integration_id: Some(iid),
                     provider_ssh_key_id: registered_id,
                     username: Some("root".to_string()),
                     port: Some(22),
@@ -1159,6 +1167,7 @@ mod tunnel_rotation_tests {
             status: ServerStatus::Ready,
             provider_server_id: None,
             integration_id: None,
+            provisioning_integration_id: None,
             provider_ssh_key_id: None,
             username: Some("root".to_string()),
             port: Some(22),
@@ -1315,6 +1324,7 @@ mod tunnel_rotation_tests {
             },
             provider_server_id: Some("123".to_string()),
             integration_id: Some("int-do".to_string()),
+            provisioning_integration_id: Some("int-do".to_string()),
             provider_ssh_key_id: Some("key-1".to_string()),
             username: Some("root".to_string()),
             port: Some(22),
