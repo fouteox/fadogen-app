@@ -37,13 +37,13 @@ La passerelle est huit fois plus rapide que le canal exec, mais aucune des deux 
 ## Lecture
 
 - La copie d'une base de développement de 100 Mo tient en deux à quatre secondes dans chaque sens, moteur compris. À cette échelle elle peut faire partie du geste de bascule sans écran dédié, une barre de progression suffit au-delà.
-- L'écart de version se lit dans le sens attendu par Fadogen : le natif installé est plus récent que l'image épinglée. Les dumps SQL passent dans les deux sens pour MariaDB et PostgreSQL. Le seul refus est outillé, `pg_dump` exige une version au moins égale à celle du serveur ; le sens natif vers pod de PostgreSQL doit donc partir du `pg_dump` natif et entrer dans le pod par `podman exec -i`, les autres voies peuvent tourner entièrement dans le pod.
+- L'écart de version se lit dans le sens attendu par Fadogen : le natif installé est plus récent que l'image épinglée. Les dumps SQL passent dans les deux sens pour MariaDB et PostgreSQL. Le seul refus est outillé, `pg_dump` exige une version au moins égale à celle du serveur ; à majors différents, le sens natif vers pod de PostgreSQL doit donc partir du `pg_dump` natif et entrer dans le pod par `podman exec -i`. Ajout du 2026-09-15, après le découpage #132 : sous la règle de même major de l'ADR 0025, le `pg_dump` du pod partage le major du serveur natif, et toutes les voies tournent dans le pod.
 - Valkey et Redis n'ont pas de notion de base par projet côté natif, seulement le préfixe de clés. La réplication copie tout puis élague le préfixe étranger, ce qui suffit en développement ; `MIGRATE` fait le sens inverse clé par clé sans toucher au reste de l'instance native et conserve les TTL.
 - Rien dans ce banc n'a détruit une source : le côté cible est vidé puis rechargé, le côté source n'est que lu.
 
-## Doublure du Redis natif Windows
+## Redis 5 face à Valkey 9
 
-Windows n'a pas de Valkey natif et son Redis natif est le port communautaire tporadowski, figé en 5.0.14.1. Pour mesurer ce que la copie donne face à un natif bien plus ancien que l'image, un conteneur `redis:5.0.14` publié sur `127.0.0.1:16379` a joué le natif, le pod gardant `valkey:9.1.1`, 100 000 clés du préfixe du projet dont hashes, une liste de 1 000 jobs et 500 clés à TTL, plus 20 000 clés étrangères.
+Erratum du 2026-09-15, relevé au découpage #132. Ce banc tenait le Redis natif de Windows pour le port communautaire tporadowski, figé en 5.0.14.1. Les métadonnées que Fadogen télécharge servent en fait sous Windows un Redis 8.10.1, bâti depuis un port communautaire, et seul Valkey y manque. La mesure garde sa valeur pour le sens dangereux, face à un natif bien plus ancien que l'image : un conteneur `redis:5.0.14` publié sur `127.0.0.1:16379` a joué le natif, le pod gardant `valkey:9.1.1`, 100 000 clés du préfixe du projet dont hashes, une liste de 1 000 jobs et 500 clés à TTL, plus 20 000 clés étrangères.
 
 | Sens | Voie | Résultat |
 |---|---|---|
