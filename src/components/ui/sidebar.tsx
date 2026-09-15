@@ -30,7 +30,7 @@ function Sidebar({ className, children, ...props }: React.ComponentProps<"div">)
     <div
       data-slot="sidebar"
       className={cn(
-        "bg-sidebar text-sidebar-foreground flex h-full w-(--sidebar-width) flex-col rounded-xl border border-sidebar-border",
+        "flex h-full w-(--sidebar-width) shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground",
         className,
       )}
       {...props}
