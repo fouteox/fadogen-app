@@ -264,6 +264,11 @@ export const commands = {
 	generateSiteWorkflow: (serverId: string, siteId: string) => typedError<string, AppError>(__TAURI_INVOKE("generate_site_workflow", { serverId, siteId })),
 	exportSiteWorkflow: (serverId: string, siteId: string) => typedError<string | null, AppError>(__TAURI_INVOKE("export_site_workflow", { serverId, siteId })),
 	configureSiteDeploymentKey: (serverId: string, siteId: string, publicKey: string) => typedError<null, AppError>(__TAURI_INVOKE("configure_site_deployment_key", { serverId, siteId, publicKey })),
+	/**  Internal preparation only; ordinary deployments still require a stateless image. */
+	generateSiteAppSecret: (serverId: string, siteId: string) => typedError<string, AppError>(__TAURI_INVOKE("generate_site_app_secret", { serverId, siteId })),
+	getSiteAppSecretStatus: (serverId: string, siteId: string) => typedError<SecretStatus, AppError>(__TAURI_INVOKE("get_site_app_secret_status", { serverId, siteId })),
+	publishSiteAppSecret: (serverId: string, siteId: string) => typedError<string, AppError>(__TAURI_INVOKE("publish_site_app_secret", { serverId, siteId })),
+	declareSiteSecretIncident: (scope: IncidentScope, kind: IncidentKind) => typedError<null, AppError>(__TAURI_INVOKE("declare_site_secret_incident", { scope, kind })),
 	addCustomServer: (params: AddCustomServerParams) => typedError<Server, AppError>(__TAURI_INVOKE("add_custom_server", { params })),
 	addProviderServer: (params: AddProviderServerParams) => typedError<Server, AppError>(__TAURI_INVOKE("add_provider_server", { params })),
 	/**
@@ -396,6 +401,12 @@ export const commands = {
 	 *  admin acknowledges completion.
 	 */
 	rotationRequired: boolean,
+	/**
+	 *  The active sites whose secret cannot be published again, and why, which the site
+	 *  secret notice lists: a member removal or a declared incident waits for a recovery the
+	 *  app does not offer yet, and concurrent issuances wait for a new secret.
+	 */
+	blockedSiteSecrets: BlockedSiteSecret[],
 	/**  When the team was created. */
 	createdAt: string,
 	/**  When the team was last updated. */
@@ -535,6 +546,12 @@ export type AvailableServiceVersion = {
 	latest: string,
 	/**  Whether this version is already installed. */
 	isInstalled: boolean,
+};
+
+/**  A site whose secret cannot be published again, and why. */
+export type BlockedSiteSecret = {
+	siteId: string,
+	reason: SecretBlock,
 };
 
 /**  Caddy process status. */
@@ -721,6 +738,16 @@ export type ImagePullProgress = {
 	/**  How many images the batch pulls in total. */
 	total: number,
 };
+
+export type IncidentKind = "disclosure" | "processCompromise" | "hostCompromise" | "deploymentChannel" | "providerCredential";
+
+/**  The resource an administrator names when declaring an incident. */
+export type IncidentScope = ({ site: string }) & { integration?: never; server?: never } | ({ server: string }) & { integration?: never; site?: never } | 
+/**
+ *  A VPS provider integration whose credential leaked. The theft amounts to a host
+ *  compromise, so the incident covers every site of the team.
+ */
+({ integration: string }) & { server?: never; site?: never };
 
 /**  Granular installation phase emitted by all service families. */
 export type InstallPhase = "requested" | "downloading" | "extracting" | "initializing";
@@ -1083,6 +1110,18 @@ export type RotationStatus =
 /**  The automated rotation failed and can be retried (server SSH keys only). */
 "failed";
 
+/**  Why the secret of a site cannot be published again. */
+export type SecretBlock = 
+/**
+ *  A member removal or a declared incident exposed the secrets issued for the site, which
+ *  wait for an integrity recovery the app does not offer yet.
+ */
+"recoveryRequired" | 
+/**  Two devices issued a secret for the site at the same time, which a new secret settles. */
+"concurrentIssuances";
+
+export type SecretStatus = { kind: "missing" } | { kind: "ready"; emissionId: string } | { kind: "concurrentIssuances" } | { kind: "recoveryRequired" };
+
 /**  A deployed server. */
 export type Server = {
 	/**  Unique identifier (UUID). */
@@ -1099,6 +1138,12 @@ export type Server = {
 	providerServerId: string | null,
 	/**  ID of the integration used to provision this server (None for manual servers). */
 	integrationId: string | null,
+	/**
+	 *  Integration whose credential created this server. Detaching the server or
+	 *  deleting the integration clears [`Self::integration_id`] but keeps this: the
+	 *  provider credential may still control the machine.
+	 */
+	provisioningIntegrationId: string | null,
 	/**
 	 *  Provider-side SSH key id registered at creation, for teardown on delete
 	 *  (None for manual servers and for Linode, which inlines raw keys).
@@ -1545,6 +1590,12 @@ export type Team = {
 	 *  admin acknowledges completion.
 	 */
 	rotationRequired: boolean,
+	/**
+	 *  The active sites whose secret cannot be published again, and why, which the site
+	 *  secret notice lists: a member removal or a declared incident waits for a recovery the
+	 *  app does not offer yet, and concurrent issuances wait for a new secret.
+	 */
+	blockedSiteSecrets: BlockedSiteSecret[],
 	/**  When the team was created. */
 	createdAt: string,
 	/**  When the team was last updated. */

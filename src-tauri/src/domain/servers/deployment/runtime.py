@@ -48,7 +48,7 @@ def acquire_lock(lock, timeout=300):
             return
         except BlockingIOError:
             if time.monotonic() >= deadline:
-                raise RuntimeError('Another deployment still holds the server lock after five minutes')
+                raise RuntimeError(f'Another deployment still holds the server lock after {timeout} seconds')
             time.sleep(min(0.25, max(0, deadline - time.monotonic())))
 
 

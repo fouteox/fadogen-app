@@ -3,7 +3,9 @@ use crate::commands::teams::{broadcast_and_notify, require_current_team_id, serv
 use crate::domain::projects::service::ProjectService;
 use crate::domain::servers::{
     deployment::{
-        SiteDeployment, SiteRequest, service,
+        SiteDeployment, SiteRequest,
+        secrets::{IncidentKind, IncidentScope, SecretStatus, SiteSecretService, remote},
+        service,
         shared::{DeploymentSite, DeploymentSiteService},
     },
     error::ServerError,
@@ -57,7 +59,7 @@ pub async fn link_http_site(
     let (site, update) = sites(&state)?
         .link(&team_id, &server_id, site, project.name)
         .await?;
-    broadcast_and_notify(&state, &team_id, Some(update)).await;
+    broadcast_and_notify(&state, &team_id, Some(update)).await?;
     Ok(site)
 }
 
@@ -126,13 +128,14 @@ pub async fn remove_http_site(
     let (site, update) = sites
         .request_removal(&team_id, &server_id, &site_id)
         .await?;
-    broadcast_and_notify(&state, &team_id, Some(update)).await;
+    // The removal proceeds when no peer can fetch the team blob, and reports it once done.
+    let requested = broadcast_and_notify(&state, &team_id, Some(update)).await;
     if !site.removed {
         service::remove(&state.db, &server, &site_id).await?;
         let update = sites.finish_removal(&team_id, &server_id, &site_id).await?;
-        broadcast_and_notify(&state, &team_id, Some(update)).await;
+        return requested.and(broadcast_and_notify(&state, &team_id, Some(update)).await);
     }
-    Ok(())
+    requested
 }
 
 #[tauri::command]
@@ -179,4 +182,66 @@ pub async fn export_site_workflow(
 ) -> Result<Option<String>> {
     let content = generate_site_workflow(server_id, site_id, state).await?;
     super::save_text_file(app, "GitHub Actions", "yml", "fadogen-deploy.yml", content).await
+}
+
+/// Internal preparation only; ordinary deployments still require a stateless image.
+#[tauri::command]
+#[specta::specta]
+pub async fn generate_site_app_secret(
+    server_id: String,
+    site_id: String,
+    state: State<'_, AppState>,
+) -> Result<String> {
+    let team = require_current_team_id(&state).await?;
+    let (id, update) = SiteSecretService::new(service_with_key(&state)?)
+        .generate_app_secret(&team, &server_id, &site_id)
+        .await?;
+    broadcast_and_notify(&state, &team, Some(update)).await?;
+    Ok(id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_site_app_secret_status(
+    server_id: String,
+    site_id: String,
+    state: State<'_, AppState>,
+) -> Result<SecretStatus> {
+    let team = require_current_team_id(&state).await?;
+    Ok(SiteSecretService::new(service_with_key(&state)?)
+        .get_status(&team, &server_id, &site_id)
+        .await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn publish_site_app_secret(
+    server_id: String,
+    site_id: String,
+    state: State<'_, AppState>,
+) -> Result<String> {
+    let team = require_current_team_id(&state).await?;
+    let server = server(&state, &team, &server_id).await?;
+    let (_run_guard, _cancel) =
+        super::provisioning::ProvisioningGuard::register(&state.provisioning, &server_id)?;
+    // The lease keeps incident declarations out until the remote call ends.
+    let (publication, _lease) = SiteSecretService::new(service_with_key(&state)?)
+        .publication(&team, &server_id, &site_id)
+        .await?;
+    Ok(remote::publish(&state.db, &server, &publication).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn declare_site_secret_incident(
+    scope: IncidentScope,
+    kind: IncidentKind,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    let team = require_current_team_id(&state).await?;
+    let update = SiteSecretService::new(service_with_key(&state)?)
+        .declare_incident(&team, scope, kind)
+        .await?;
+    // Recorded here, where it blocks publication, even when no peer can fetch it.
+    broadcast_and_notify(&state, &team, Some(update)).await
 }

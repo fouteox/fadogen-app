@@ -340,59 +340,29 @@ impl SshClient {
 
     /// Runs a command and buffers its full output.
     pub async fn exec(&self, command: &str) -> Result<CommandOutput> {
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-
-        let exit_code = self
-            .exec_streaming(command, |chunk| match chunk {
-                SshChunk::Stdout(bytes) => stdout.extend_from_slice(&bytes),
-                SshChunk::Stderr(bytes) => stderr.extend_from_slice(&bytes),
-            })
-            .await?;
-
-        Ok(CommandOutput {
-            exit_code,
-            stdout: String::from_utf8_lossy(&stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&stderr).into_owned(),
-        })
+        self.open_session()
+            .await?
+            .exec_buffered(command, None)
+            .await
     }
 
     /// Runs a command, forwarding output chunks to `on_chunk` as they arrive,
     /// and returns the exit code.
-    pub async fn exec_streaming<F>(&self, command: &str, mut on_chunk: F) -> Result<i32>
+    pub async fn exec_streaming<F>(&self, command: &str, on_chunk: F) -> Result<i32>
     where
         F: FnMut(SshChunk),
     {
-        let mut channel = self.handle.channel_open_session().await.map_err(ssh_err)?;
-        channel.exec(true, command).await.map_err(ssh_err)?;
+        self.open_session()
+            .await?
+            .exec_streaming_input(command, None, on_chunk)
+            .await
+    }
 
-        let mut exit_code = None;
-        let mut signal_code = None;
-        // Loop until the channel fully closes; the exit status may arrive
-        // before or after the final data, so we don't break early.
-        while let Some(msg) = channel.wait().await {
-            match msg {
-                ChannelMsg::Data { data } => on_chunk(SshChunk::Stdout(data.to_vec())),
-                ChannelMsg::ExtendedData { data, ext } if ext == SSH_EXTENDED_DATA_STDERR => {
-                    on_chunk(SshChunk::Stderr(data.to_vec()));
-                }
-                ChannelMsg::ExitStatus { exit_status } => exit_code = Some(exit_status as i32),
-                // A process killed by a signal (OOM killer, operator kill, crash)
-                // carries no exit status. Map it to a non-zero code (128 + signal,
-                // the POSIX convention) so a signaled remote command — e.g. an
-                // interrupted ansible-playbook — is never mistaken for success.
-                ChannelMsg::ExitSignal { signal_name, .. } => {
-                    signal_code = Some(signal_exit_code(&signal_name));
-                }
-                _ => {}
-            }
-        }
-
-        // An explicit exit status wins; a signal otherwise means failure. A
-        // channel that closes with neither leaves the remote outcome unknown.
-        exit_code.or(signal_code).ok_or_else(|| {
-            InfraError::Ssh("SSH channel closed without a remote exit status".into())
-        })
+    /// Opens a session channel for one later command, so that a failure to open it is known
+    /// before that command is sent.
+    pub async fn open_session(&self) -> Result<SessionChannel> {
+        let channel = self.handle.channel_open_session().await.map_err(ssh_err)?;
+        Ok(SessionChannel { channel })
     }
 
     /// Writes `data` to `remote_path` over SFTP, creating or truncating it.
@@ -430,6 +400,88 @@ impl SshClient {
             let _ = child.start_kill();
         }
         Ok(())
+    }
+}
+
+/// A session channel from [`SshClient::open_session`], which runs one command.
+pub struct SessionChannel {
+    channel: russh::Channel<client::Msg>,
+}
+
+impl SessionChannel {
+    /// Sends bytes on stdin while draining output, then closes stdin with EOF.
+    pub async fn exec_with_stdin(self, command: &str, input: &[u8]) -> Result<CommandOutput> {
+        self.exec_buffered(command, Some(input)).await
+    }
+
+    async fn exec_buffered(self, command: &str, input: Option<&[u8]>) -> Result<CommandOutput> {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let exit_code = self
+            .exec_streaming_input(command, input, |chunk| match chunk {
+                SshChunk::Stdout(bytes) => stdout.extend_from_slice(&bytes),
+                SshChunk::Stderr(bytes) => stderr.extend_from_slice(&bytes),
+            })
+            .await?;
+
+        Ok(CommandOutput {
+            exit_code,
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        })
+    }
+
+    async fn exec_streaming_input<F>(
+        self,
+        command: &str,
+        input: Option<&[u8]>,
+        mut on_chunk: F,
+    ) -> Result<i32>
+    where
+        F: FnMut(SshChunk),
+    {
+        let channel = self.channel;
+        channel.exec(true, command).await.map_err(ssh_err)?;
+        let (mut reader, writer) = channel.split();
+        let send = async {
+            if let Some(input) = input {
+                writer.data(input).await.map_err(ssh_err)?;
+                writer.eof().await.map_err(ssh_err)?;
+            }
+            Ok::<_, InfraError>(())
+        };
+        let receive = async {
+            let mut exit_code = None;
+            let mut signal_code = None;
+            // Loop until the channel fully closes; the exit status may arrive
+            // before or after the final data, so we don't break early.
+            while let Some(msg) = reader.wait().await {
+                match msg {
+                    ChannelMsg::Data { data } => on_chunk(SshChunk::Stdout(data.to_vec())),
+                    ChannelMsg::ExtendedData { data, ext } if ext == SSH_EXTENDED_DATA_STDERR => {
+                        on_chunk(SshChunk::Stderr(data.to_vec()));
+                    }
+                    ChannelMsg::ExitStatus { exit_status } => exit_code = Some(exit_status as i32),
+                    // A process killed by a signal (OOM killer, operator kill, crash)
+                    // carries no exit status. Map it to a non-zero code (128 + signal,
+                    // the POSIX convention) so a signaled remote command — e.g. an
+                    // interrupted ansible-playbook — is never mistaken for success.
+                    ChannelMsg::ExitSignal { signal_name, .. } => {
+                        signal_code = Some(signal_exit_code(&signal_name));
+                    }
+                    _ => {}
+                }
+            }
+
+            // An explicit exit status wins; a signal otherwise means failure. A
+            // channel that closes with neither leaves the remote outcome unknown.
+            exit_code.or(signal_code).ok_or_else(|| {
+                InfraError::Ssh("SSH channel closed without a remote exit status".into())
+            })
+        };
+        let ((), status) = tokio::try_join!(send, receive)?;
+        Ok(status)
     }
 }
 
@@ -1017,6 +1069,28 @@ mod transport_tests {
             !out.success(),
             "a non-zero exit code must not be reported as success"
         );
+        let _ = within(ssh.disconnect()).await;
+    }
+
+    #[tokio::test]
+    async fn a_session_opened_ahead_runs_its_command() {
+        let port = start_server(Behavior {
+            accept_password: Some("pw".to_string()),
+            exec_stdout: b"deploy\n".to_vec(),
+            exec_exit_status: 0,
+            ..Default::default()
+        })
+        .await;
+
+        let ssh = within(SshClient::connect(password_config(port, "pw")))
+            .await
+            .unwrap();
+        let session = within(ssh.open_session()).await.expect("open");
+        let out = within(session.exec_with_stdin("id -un", b"input"))
+            .await
+            .expect("exec");
+        assert_eq!(out.stdout, "deploy\n");
+        assert!(out.success());
         let _ = within(ssh.disconnect()).await;
     }
 

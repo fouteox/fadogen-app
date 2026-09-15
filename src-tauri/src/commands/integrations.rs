@@ -27,7 +27,7 @@ pub async fn add_integration(
         .add_integration(&team_id, provider, credentials)
         .await?;
 
-    maybe_broadcast(&state, &team_id, Some(blob_update)).await;
+    maybe_broadcast(&state, &team_id, Some(blob_update)).await?;
     Ok(integration)
 }
 
@@ -44,7 +44,7 @@ pub async fn update_integration(
         .update_integration(&team_id, &integration_id, provider, credentials)
         .await?;
 
-    maybe_broadcast(&state, &team_id, Some(blob_update)).await;
+    maybe_broadcast(&state, &team_id, Some(blob_update)).await?;
     Ok(integration)
 }
 
@@ -60,7 +60,7 @@ pub async fn delete_integration(
         .delete_integration(&team_id, &integration_id, server_strategy)
         .await?;
 
-    maybe_broadcast(&state, &team_id, Some(blob_update)).await;
+    maybe_broadcast(&state, &team_id, Some(blob_update)).await?;
     Ok(())
 }
 

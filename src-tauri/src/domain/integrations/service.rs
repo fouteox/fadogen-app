@@ -2,11 +2,11 @@
 
 use super::credentials::IntegrationCredentials;
 use super::error::{self, Result};
-use super::model::{IntegrationType, ServerStrategy};
+use super::model::{IntegrationCapability, IntegrationType, ServerStrategy};
 use super::validation;
 use crate::domain::servers::providers;
 use crate::domain::teams::error::TeamError;
-use crate::domain::teams::model::Integration;
+use crate::domain::teams::model::{Integration, RetiredIntegration};
 use crate::domain::teams::service::{BlobUpdate, TeamService};
 
 /// Service for integration CRUD operations.
@@ -35,7 +35,7 @@ impl IntegrationService {
         let now = crate::infra::now_rfc3339();
 
         self.team_service
-            .mutate_as_admin(team_id, move |payload, _| {
+            .mutate_as_admin_within_growth_budget(team_id, move |payload, _| {
                 // Born at the current generation: a token added now was never seen
                 // by any already-removed member, so it is not exposed.
                 let integration = Integration {
@@ -121,14 +121,28 @@ impl IntegrationService {
                     ServerStrategy::None => {}
                 }
 
-                // Delete the integration
-                let before = payload.integrations.len();
-                payload.integrations.retain(|i| i.id != iid);
-                if payload.integrations.len() == before {
+                // Delete the integration, keeping the provenance of a VPS credential, whose
+                // theft an incident may name once no server carries it.
+                let Some(position) = payload.integrations.iter().position(|i| i.id == iid) else {
                     return Err(TeamError::InvalidInput(format!(
                         "Integration {} not found",
                         iid
                     )));
+                };
+                let deleted = payload.integrations.remove(position);
+                if deleted
+                    .provider
+                    .capabilities()
+                    .contains(&IntegrationCapability::VpsProvider)
+                    && !payload
+                        .retired_integrations
+                        .iter()
+                        .any(|retired| retired.id == deleted.id)
+                {
+                    payload.retired_integrations.push(RetiredIntegration {
+                        id: deleted.id,
+                        provider: deleted.provider,
+                    });
                 }
                 Ok(())
             })

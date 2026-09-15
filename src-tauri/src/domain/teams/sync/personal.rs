@@ -28,8 +28,12 @@ use crate::shared::events as typed_events;
 /// Shared gossip resources needed for team subscription from the personal listener.
 pub struct GossipResources {
     pub gossip: iroh_gossip::net::Gossip,
+    pub endpoint: iroh::Endpoint,
+    pub published: super::blob_transfer::PublishedBlobs,
+    pub fetch_gate: Arc<super::fetch_gate::FetchGate>,
+    pub announcement_sequence: Arc<super::announcement_sequence::AnnouncementSequence>,
     pub topics: Arc<RwLock<HashMap<String, TeamTopicHandle>>>,
-    pub blob_versions: Arc<RwLock<HashMap<String, u64>>>,
+    pub blob_versions: super::state::BlobVersions,
     pub parent_cancel: CancellationToken,
     pub own_node_id: String,
 }
@@ -334,6 +338,10 @@ async fn push_current_personal_blob(ctx: &PersonalHandlerCtx<'_>) {
         }
     };
 
+    if let Err(e) = super::protocol::ensure_fits_one_frame(&wire) {
+        log::warn!("[Sync] Personal re-push refused: {e}");
+        return;
+    }
     let wire_len = wire.len();
     if let Err(e) = ctx.personal_sender.broadcast(Bytes::from(wire)).await {
         log::warn!("[Sync] Personal re-push broadcast failed: {}", e);
@@ -551,12 +559,6 @@ async fn reconcile_teams(
             "[Sync] Created placeholder for new team {} from personal blob",
             entry.team_id
         );
-
-        // Set version=0 so the listener will accept the first blob it receives
-        res.blob_versions
-            .write()
-            .await
-            .insert(entry.team_id.clone(), 0);
 
         // Seed team_peers with known device NodeIds so gossip has bootstrap peers.
         // Without this, the team_peers table would be empty for the new team and

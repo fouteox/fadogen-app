@@ -1,17 +1,25 @@
 //! Background task for gossip event loop per team.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use bytes::Bytes;
+use ed25519_dalek::SigningKey;
 use futures_lite::StreamExt;
+use iroh::{Endpoint, EndpointId};
 use iroh_gossip::api::{Event, GossipReceiver, GossipSender};
+use tokio::sync::Notify;
 use tokio::sync::RwLock;
+use tokio::task::{AbortHandle, JoinError, JoinSet};
 use tokio_util::sync::CancellationToken;
 
+use super::announcement_sequence::AnnouncementSequence;
+use super::blob_transfer::{self, Announcer, PublishedBlobs};
+use super::fetch_gate::FetchGate;
+use super::fetch_queue::{Fetch, FetchQueue, Identity, Kind, Offer, Origin, Outcome, Seen, Ticket};
 use super::peers::PeerRepository;
 use super::protocol::SyncMessage;
-use super::state::TeamTopicHandle;
+use super::state::{BlobVersions, TeamTopicHandle};
 use crate::domain::teams::control;
 use crate::domain::teams::control::audit::AuditRecord;
 use crate::domain::teams::crdt::{self, Causality};
@@ -23,11 +31,17 @@ use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
 use crate::shared::events as typed_events;
 
-type BlobVersions = Arc<RwLock<HashMap<String, u64>>>;
-
 /// All context needed to run a team's gossip listener.
 pub struct ListenerContext {
     pub emitter: EventEmitter,
+    /// Fetches announced blobs and names this device in its own announcements.
+    pub endpoint: Endpoint,
+    /// Blobs this device serves, extended by every announcement it publishes.
+    pub published: PublishedBlobs,
+    /// Bounds the blob fetches this device runs at once, across its teams.
+    pub fetch_gate: Arc<FetchGate>,
+    /// Orders the announcements of this device.
+    pub announcement_sequence: Arc<AnnouncementSequence>,
     pub team_repo: TeamRepository,
     pub peer_repo: PeerRepository,
     pub team_id: String,
@@ -43,19 +57,49 @@ pub struct ListenerContext {
 /// Borrowed references shared by event handlers within a single listener task.
 struct HandlerCtx<'a> {
     emitter: &'a EventEmitter,
+    endpoint: &'a Endpoint,
+    published: &'a PublishedBlobs,
+    fetch_gate: &'a Arc<FetchGate>,
+    /// Orders the announcements of this device.
+    sequence: &'a AnnouncementSequence,
     team_repo: &'a TeamRepository,
     peer_repo: &'a PeerRepository,
     team_id: &'a str,
     secret_key: &'a str,
+    /// Signs the announcements and blob requests of this device as its member.
+    signer: &'a SigningKey,
+    /// Base64 signing identity of the member of this device.
+    own_identity: &'a str,
     blob_versions: &'a BlobVersions,
     sender: &'a GossipSender,
     topics: &'a Arc<RwLock<HashMap<String, TeamTopicHandle>>>,
+    /// Asks the task announcing the tombstones of the team for another round.
+    tombstone_rounds: &'a Notify,
+}
+
+impl HandlerCtx<'_> {
+    /// Announces blobs on the team's topic as this device.
+    fn announcer(&self) -> Announcer<'_> {
+        Announcer {
+            team_id: self.team_id,
+            sender: self.sender,
+            published: self.published,
+            provider: self.endpoint.id(),
+            signer: self.signer,
+            sequence: self.sequence,
+            versions: self.blob_versions,
+        }
+    }
 }
 
 /// Spawns a background task that processes gossip events for a team.
 pub fn spawn_team_listener(ctx: ListenerContext) {
     let ListenerContext {
         emitter,
+        endpoint,
+        published,
+        fetch_gate,
+        announcement_sequence,
         team_repo,
         peer_repo,
         team_id,
@@ -68,18 +112,53 @@ pub fn spawn_team_listener(ctx: ListenerContext) {
     } = ctx;
 
     tokio::spawn(async move {
+        let signer = match TeamService::signing_keypair_from_secret(&secret_key) {
+            Ok(signer) => signer,
+            Err(e) => {
+                log::error!("[Sync] No signing identity for team {}: {}", team_id, e);
+                return;
+            }
+        };
+        let own_identity = crypto::verifying_key_to_base64(&signer.verifying_key());
+        // Tombstone rounds run beside the event loop, which only asks for them, so that a
+        // round waiting for the turn of the team, or broadcasting many tombstones, never
+        // keeps announcements or completed fetches waiting. The task stops with this loop.
+        let tombstone_rounds = Arc::new(Notify::new());
+        let rounds_stop = cancel.child_token();
+        let _stop_rounds_on_exit = rounds_stop.clone().drop_guard();
+        tokio::spawn(
+            TombstoneRounds {
+                team_id: team_id.clone(),
+                sender: sender.clone(),
+                published: published.clone(),
+                provider: endpoint.id(),
+                signer: signer.clone(),
+                sequence: Arc::clone(&announcement_sequence),
+                versions: blob_versions.clone(),
+            }
+            .run(Arc::clone(&tombstone_rounds), rounds_stop),
+        );
         let hctx = HandlerCtx {
             emitter: &emitter,
+            endpoint: &endpoint,
+            published: &published,
+            fetch_gate: &fetch_gate,
+            sequence: &announcement_sequence,
             team_repo: &team_repo,
             peer_repo: &peer_repo,
             team_id: &team_id,
             secret_key: &secret_key,
+            signer: &signer,
+            own_identity: &own_identity,
             blob_versions: &blob_versions,
             sender: &sender,
             topics: &topics,
+            tombstone_rounds: &tombstone_rounds,
         };
+        let mut fetcher = Fetcher::default();
 
         loop {
+            let due = fetcher.queue.next_due();
             tokio::select! {
                 _ = cancel.cancelled() => {
                     log::info!("[Sync] Listener cancelled for team {}", team_id);
@@ -88,7 +167,7 @@ pub fn spawn_team_listener(ctx: ListenerContext) {
                 event = receiver.try_next() => {
                     match event {
                         Ok(Some(event)) => {
-                            handle_event(&hctx, event).await;
+                            handle_event(&hctx, &mut fetcher, event).await;
                         }
                         Ok(None) => {
                             log::info!("[Sync] Gossip stream ended for team {}", team_id);
@@ -100,12 +179,17 @@ pub fn spawn_team_listener(ctx: ListenerContext) {
                         }
                     }
                 }
+                Some(joined) = fetcher.running.join_next_with_id(), if !fetcher.running.is_empty() => {
+                    fetcher.complete(&hctx, joined).await;
+                }
+                () = sleep_until(due), if due.is_some() => {}
             }
+            fetcher.start(&hctx).await;
         }
     });
 }
 
-async fn handle_event(ctx: &HandlerCtx<'_>, event: Event) {
+async fn handle_event(ctx: &HandlerCtx<'_>, fetcher: &mut Fetcher, event: Event) {
     match event {
         Event::Received(message) => {
             log::info!(
@@ -113,9 +197,12 @@ async fn handle_event(ctx: &HandlerCtx<'_>, event: Event) {
                 ctx.team_id,
                 message.content.len()
             );
-            if let Err(e) = handle_received(ctx, &message.content).await {
+            if let Err(e) = fetcher
+                .offer(ctx, &message.content, message.delivered_from)
+                .await
+            {
                 log::warn!(
-                    "[Sync] Failed to process blob for team {}: {}",
+                    "[Sync] Failed to take an announcement for team {}: {}",
                     ctx.team_id,
                     e
                 );
@@ -145,7 +232,8 @@ async fn handle_event(ctx: &HandlerCtx<'_>, event: Event) {
                     node_id: node_id.to_string(),
                 },
             );
-            push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
+            push_current_blob(ctx).await;
+            ctx.tombstone_rounds.notify_one();
         }
         Event::NeighborDown(node_id) => {
             log::info!(
@@ -166,52 +254,466 @@ async fn handle_event(ctx: &HandlerCtx<'_>, event: Event) {
                 "[Sync] Lagged on team {}, some messages may have been missed",
                 ctx.team_id
             );
-            push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
+            push_current_blob(ctx).await;
+            ctx.tombstone_rounds.notify_one();
         }
     }
 }
 
-async fn handle_received(
+/// A team blob fetched after its announcement, matching the announced digest.
+struct ReceivedBlob {
+    blob: String,
+    version: u64,
+    blob_hash: String,
+    /// The signing identity that announced it.
+    announcer: Identity,
+}
+
+/// What a fetch running beside the event loop returns: the fetch, and the blob it got.
+type Fetched = (Fetch, crate::domain::teams::error::Result<String>);
+
+/// Signing identities of the members of the stored copy, with the digest of the stored
+/// blob they were read from.
+#[derive(Default)]
+struct StoredMembers {
+    read_from: Option<String>,
+    identities: HashSet<Identity>,
+}
+
+/// The fetches of a team's listener: announcements waiting in their lanes, and the fetches
+/// running beside the event loop.
+#[derive(Default)]
+struct Fetcher {
+    queue: FetchQueue,
+    running: JoinSet<Fetched>,
+    /// How to abort each running fetch.
+    handles: HashMap<Ticket, AbortHandle>,
+    members: StoredMembers,
+}
+
+impl Fetcher {
+    /// Takes an announcement into its lane, reading nothing but the local database: fetches
+    /// run beside the event loop, so an announcer whose provider stalls holds up its own
+    /// lane alone.
+    async fn offer(
+        &mut self,
+        ctx: &HandlerCtx<'_>,
+        content: &[u8],
+        delivered_from: EndpointId,
+    ) -> crate::domain::teams::error::Result<()> {
+        let announcement: SyncMessage = serde_json::from_slice(content)
+            .map_err(|e| TeamError::Sync(format!("Invalid sync message: {e}")))?;
+
+        // 1. Only an announcement signed for this team counts.
+        let Some(signer) = announcement.verified_signer(ctx.team_id) else {
+            log::debug!(
+                "[Sync] Ignoring an announcement not signed for team {}",
+                ctx.team_id
+            );
+            return Ok(());
+        };
+        // 2. A removal tombstone announced for another member is not ours to fetch.
+        if !announcement.is_for(ctx.own_identity) {
+            return Ok(());
+        }
+        // 3. Nor is a blob larger than peers fetch.
+        let Some(size) = usize::try_from(announcement.size)
+            .ok()
+            .filter(|size| super::protocol::peers_fetch(*size))
+        else {
+            log::debug!(
+                "[Sync] Ignoring the announcement of a {}-byte blob for team {}",
+                announcement.size,
+                ctx.team_id
+            );
+            return Ok(());
+        };
+        // 4. Nor is an announcement whose digest or provider does not parse.
+        let (Some(_), Some(provider)) = (announcement.digest(), announcement.provider_id()) else {
+            log::debug!(
+                "[Sync] Ignoring a malformed announcement for team {}",
+                ctx.team_id
+            );
+            return Ok(());
+        };
+        let origin = Origin {
+            identity: signer.to_bytes(),
+            kind: if announcement.recipient.is_some() {
+                Kind::Tombstone
+            } else {
+                Kind::TeamBlob
+            },
+            provider,
+        };
+        let stored_hash = ctx.team_repo.get_blob_hash(ctx.team_id).await?;
+        self.refresh_members(ctx, stored_hash.clone()).await?;
+        let member = is_member(ctx, &self.members, &origin.identity);
+
+        // 5. A blob already stored needs no fetch, and settles what its provider announced
+        //    before it.
+        if stored_hash.as_deref() == Some(announcement.blob_hash.as_str()) {
+            let seen = Seen {
+                sequence: announcement.sequence,
+                blob_hash: announcement.blob_hash,
+            };
+            let left = self.queue.settle_stored(origin, seen, Instant::now());
+            self.abort(left);
+            return Ok(());
+        }
+
+        // 6. Its lane depends on whether the stored copy lists the announcer.
+        let offer = Offer {
+            sequence: announcement.sequence,
+            version: announcement.version,
+            sources: sources(ctx, provider, delivered_from),
+            blob_hash: announcement.blob_hash,
+            size,
+        };
+        let cancelled = self.queue.offer(origin, member, offer, Instant::now());
+        self.abort(cancelled);
+        Ok(())
+    }
+
+    /// Aborts the running fetches of `tickets`, whose announcements left their lanes.
+    fn abort(&mut self, tickets: Vec<Ticket>) {
+        for ticket in tickets {
+            if let Some(handle) = self.handles.remove(&ticket) {
+                handle.abort();
+            }
+        }
+    }
+
+    /// Reads the members of the stored copy again once its blob changed, and moves the
+    /// waiting announcements to the lanes their identities now belong to.
+    async fn refresh_members(
+        &mut self,
+        ctx: &HandlerCtx<'_>,
+        stored_hash: Option<String>,
+    ) -> crate::domain::teams::error::Result<()> {
+        if let Some(members) = self.read_members(ctx, stored_hash).await? {
+            self.adopt_members(ctx, members);
+        }
+        Ok(())
+    }
+
+    /// The members of the stored copy whose blob has the digest `stored_hash`, unless they
+    /// were read from that blob already.
+    async fn read_members(
+        &self,
+        ctx: &HandlerCtx<'_>,
+        stored_hash: Option<String>,
+    ) -> crate::domain::teams::error::Result<Option<StoredMembers>> {
+        if self.members.read_from == stored_hash {
+            return Ok(None);
+        }
+        let blob = ctx.team_repo.get_blob(ctx.team_id).await?;
+        let genesis = ctx.team_repo.get_trusted_genesis_hash(ctx.team_id).await?;
+        let identities = match (blob, genesis) {
+            (Some(blob), Some(genesis)) => {
+                blob_transfer::member_identities(&blob, ctx.secret_key, &genesis)
+            }
+            _ => HashSet::new(),
+        };
+        Ok(Some(StoredMembers {
+            read_from: stored_hash,
+            identities,
+        }))
+    }
+
+    /// Takes `members` as the members of the stored copy, and moves the waiting
+    /// announcements to the lanes their identities now belong to.
+    fn adopt_members(&mut self, ctx: &HandlerCtx<'_>, members: StoredMembers) {
+        self.members = members;
+        let members = &self.members;
+        let handles = &self.handles;
+        // A fetch whose task ended already has its outcome waiting, which settles it.
+        let cancelled = self.queue.reclassify(
+            |identity| is_member(ctx, members, identity),
+            |ticket| handles.get(ticket).is_some_and(AbortHandle::is_finished),
+        );
+        self.abort(cancelled);
+    }
+
+    /// Starts the fetches that fell due, beside the event loop. A blob stored since its
+    /// announcement needs no fetch.
+    async fn start(&mut self, ctx: &HandlerCtx<'_>) {
+        let now = Instant::now();
+        let due = self.queue.start(now);
+        if due.is_empty() {
+            return;
+        }
+        let stored_hash = ctx
+            .team_repo
+            .get_blob_hash(ctx.team_id)
+            .await
+            .ok()
+            .flatten();
+        for fetch in due {
+            if stored_hash.as_deref() == Some(fetch.offer.blob_hash.as_str()) {
+                self.queue.finish(fetch.ticket, Outcome::Stored, now);
+                continue;
+            }
+            let ticket = fetch.ticket;
+            let handle = self.running.spawn(fetch_blob(
+                ctx.endpoint.clone(),
+                ctx.signer.clone(),
+                Arc::clone(ctx.fetch_gate),
+                ctx.team_id.to_string(),
+                fetch,
+            ));
+            self.handles.insert(ticket, handle);
+        }
+    }
+
+    /// Settles a fetch that ended: a fetched blob is reconciled under the team blob lock,
+    /// and a failed fetch waits for its next attempt.
+    async fn complete(
+        &mut self,
+        ctx: &HandlerCtx<'_>,
+        joined: Result<(tokio::task::Id, Fetched), JoinError>,
+    ) {
+        let now = Instant::now();
+        let (fetch, fetched) = match joined {
+            Ok((_, ended)) => ended,
+            Err(error) => {
+                // An aborted fetch had its announcement replaced. A fetch that panicked
+                // still frees its lane, as a failure.
+                let id = error.id();
+                let Some(ticket) = self
+                    .handles
+                    .iter()
+                    .find(|(_, handle)| handle.id() == id)
+                    .map(|(ticket, _)| *ticket)
+                else {
+                    return;
+                };
+                self.handles.remove(&ticket);
+                if error.is_panic() {
+                    let retry = may_retry(ctx, ticket.origin.kind).await;
+                    self.queue.finish(ticket, Outcome::Failed { retry }, now);
+                }
+                return;
+            }
+        };
+        self.handles.remove(&fetch.ticket);
+        let blob = match fetched {
+            Ok(blob) => blob,
+            Err(e) => {
+                log::debug!("[Sync] Blob fetch for team {} failed: {}", ctx.team_id, e);
+                let retry = may_retry(ctx, fetch.ticket.origin.kind).await;
+                self.queue
+                    .finish(fetch.ticket, Outcome::Failed { retry }, now);
+                return;
+            }
+        };
+        let announcer = fetch.ticket.origin.identity;
+        let received = ReceivedBlob {
+            blob,
+            version: fetch.offer.version,
+            blob_hash: fetch.offer.blob_hash.clone(),
+            announcer,
+        };
+
+        // Decide and apply under the per-team blob lock, so that a concurrent local
+        // `mutate_as_admin` cannot interleave between our read and our write. A re-push
+        // jitters, so it waits until the guard is released: we never sleep while holding
+        // the lock.
+        let reconciled = {
+            let _guard = crate::domain::teams::blob_lock::lock(ctx.team_id).await;
+            reconcile_locked(ctx, &received).await
+        };
+        // The applied blob may have changed who the members are.
+        let stored_hash = ctx.team_repo.get_blob_hash(ctx.team_id).await;
+        let stored = matches!(&stored_hash, Ok(Some(hash)) if *hash == fetch.offer.blob_hash);
+        let members = match stored_hash {
+            Ok(stored_hash) => self.read_members(ctx, stored_hash).await,
+            Err(e) => Err(e),
+        }
+        .unwrap_or_else(|e| {
+            log::warn!(
+                "[Sync] Failed to read the members of team {}: {}",
+                ctx.team_id,
+                e
+            );
+            None
+        });
+
+        // The fetch counts as done only once its blob went through reconciliation.
+        match reconciled {
+            Ok(Reconciled {
+                repush,
+                authenticated,
+                vouched,
+                misversioned,
+            }) => {
+                // The envelope authenticates the blob, not its announcer: the announcement
+                // becomes a floor only for an announcer that the stored copy or the blob
+                // itself lists as a member.
+                let listed = vouched
+                    || is_member(ctx, members.as_ref().unwrap_or(&self.members), &announcer);
+                // A blob stored already is settled. A blob announced under another version than
+                // the one it signs turns away only its other versions. Any other blob gets a
+                // floor only once it authenticated for a listed announcer, and without one the
+                // lanes turn it away.
+                let outcome = if stored && !authenticated {
+                    Outcome::Stored
+                } else if let Some(signed) = misversioned {
+                    Outcome::Misversioned { signed }
+                } else {
+                    Outcome::Fetched {
+                        floor: (authenticated && listed).then_some(Seen {
+                            sequence: fetch.offer.sequence,
+                            blob_hash: fetch.offer.blob_hash,
+                        }),
+                    }
+                };
+                self.queue.finish(fetch.ticket, outcome, now);
+                if repush {
+                    push_current_blob(ctx).await;
+                }
+            }
+            // An infrastructure failure, such as a database that does not record an
+            // eviction, passes: the blob is fetched again.
+            Err(e @ TeamError::Infra(_)) => {
+                log::warn!(
+                    "[Sync] Failed to process blob for team {}: {}",
+                    ctx.team_id,
+                    e
+                );
+                let retry = may_retry(ctx, fetch.ticket.origin.kind).await;
+                self.queue
+                    .finish(fetch.ticket, Outcome::Failed { retry }, now);
+            }
+            // A blob that reconciliation cannot process fails the same way every time, so it
+            // counts as fetched without a floor, and the lanes turn it away until the horizon
+            // of its kind or until the stored copy changes, instead of fetching it again at
+            // each announcement.
+            Err(e) => {
+                log::warn!("[Sync] Cannot process blob for team {}: {}", ctx.team_id, e);
+                self.queue
+                    .finish(fetch.ticket, Outcome::Fetched { floor: None }, now);
+            }
+        }
+        if let Some(members) = members {
+            self.adopt_members(ctx, members);
+        }
+    }
+}
+
+/// Whether the stored copy lists `identity`, which always holds for the member of this
+/// device.
+fn is_member(ctx: &HandlerCtx<'_>, members: &StoredMembers, identity: &Identity) -> bool {
+    *identity == ctx.signer.verifying_key().to_bytes() || members.identities.contains(identity)
+}
+
+/// Whether a failed fetch of `kind` may be tried again. A soft-evicted device stops trying
+/// the team blob fetches its former peers refuse, but still takes fresh announcements,
+/// through which the survivors' branch recovers it (ADR 0007).
+async fn may_retry(ctx: &HandlerCtx<'_>, kind: Kind) -> bool {
+    kind == Kind::Tombstone || !ctx.team_repo.is_evicted(ctx.team_id).await.unwrap_or(false)
+}
+
+/// Where to fetch an announced blob from: the device that published it, then the neighbor
+/// that relayed the announcement, which serves the blob once it has applied it. Never this
+/// device.
+fn sources(
     ctx: &HandlerCtx<'_>,
-    content: &[u8],
-) -> crate::domain::teams::error::Result<()> {
-    let msg: SyncMessage = serde_json::from_slice(content)
-        .map_err(|e| TeamError::Sync(format!("Invalid sync message: {e}")))?;
-
-    // 1. Integrity check (cheap, lock-free).
-    let computed_hash = crypto::sha256_hex(msg.blob.as_bytes());
-    if computed_hash != msg.blob_hash {
-        log::warn!("[Sync] Hash mismatch for team {}, ignoring", ctx.team_id);
-        return Ok(());
+    provider: EndpointId,
+    delivered_from: EndpointId,
+) -> Vec<EndpointId> {
+    let mut sources = vec![provider];
+    if delivered_from != provider {
+        sources.push(delivered_from);
     }
+    sources.retain(|source| *source != ctx.endpoint.id());
+    sources
+}
 
-    // 2. Decide + apply under the per-team blob lock so a concurrent local
-    //    `mutate_as_admin` cannot interleave between our read and our write
-    //    (clobbering each other). A re-push jitters, so it is deferred until
-    //    after the guard is released — we never sleep while holding the lock.
-    let repush = {
-        let _guard = crate::domain::teams::blob_lock::lock(ctx.team_id).await;
-        reconcile_locked(ctx, &msg).await?
-    };
-
-    if repush {
-        push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
+/// Fetches an announced blob from its sources in turn, signing each request as the member
+/// of this device. Each attempt holds a place for its sort of lane and the identity of its
+/// announcer, so that a source that stalls takes up one place at most and an identity runs
+/// one attempt at a time across teams, without keeping a place while it waits for its turn.
+async fn fetch_blob(
+    endpoint: Endpoint,
+    signer: SigningKey,
+    gate: Arc<FetchGate>,
+    team_id: String,
+    fetch: Fetch,
+) -> Fetched {
+    let mut failure = TeamError::Sync(format!(
+        "No peer to fetch blob {} from",
+        fetch.offer.blob_hash
+    ));
+    for source in fetch.offer.sources.clone() {
+        let Some(_entry) = gate.enter(fetch.ticket.origin.identity, fetch.shared).await else {
+            break;
+        };
+        let fetched = blob_transfer::fetch(
+            &endpoint,
+            &signer,
+            source,
+            &fetch.offer.blob_hash,
+            fetch.offer.size,
+        )
+        .await;
+        match fetched {
+            Ok(blob) => return (fetch, Ok(blob)),
+            Err(e) => {
+                log::debug!("[Sync] Blob fetch for team {team_id} from {source} failed: {e}");
+                failure = e;
+            }
+        }
     }
-    Ok(())
+    (fetch, Err(failure))
+}
+
+/// Sleeps until `due`, or for an hour when nothing is due.
+fn sleep_until(due: Option<Instant>) -> tokio::time::Sleep {
+    let due = due.unwrap_or_else(|| Instant::now() + Duration::from_secs(60 * 60));
+    tokio::time::sleep_until(tokio::time::Instant::from_std(due))
+}
+
+/// What reconciling a fetched blob did.
+struct Reconciled {
+    /// Whether to announce our current blob again, once the lock is released.
+    repush: bool,
+    /// Whether the fetched blob authenticated under the version its announcement names. A
+    /// genuine blob announced under another version does not, and sets `misversioned`.
+    authenticated: bool,
+    /// Whether the fetched blob, once authenticated, lists its announcer as a member.
+    vouched: bool,
+    /// The version the fetched blob signs, when it authenticated but its announcement named
+    /// another one.
+    misversioned: Option<u64>,
+}
+
+/// Whether the authenticated control plane of `team` lists `identity` as a member.
+fn vouches_for(team: &envelope::DecryptedTeam, identity: &Identity) -> bool {
+    control::fold::resolve(&team.control_log)
+        .state
+        .members()
+        .any(|member| {
+            crypto::verifying_key_from_base64(&member.signing_identity)
+                .is_ok_and(|key| key.to_bytes() == *identity)
+        })
 }
 
 /// Reconciles a received frame against the **persisted** local blob while holding
-/// the team blob lock. Returns `true` when the caller should re-broadcast our
-/// current blob (done outside the lock to avoid sleeping under it).
+/// the team blob lock. Returns whether the caller should re-broadcast our current
+/// blob, outside the lock so as not to sleep under it, whether the frame
+/// authenticated under its announced version, and whether it lists its announcer.
 ///
 /// Conflict resolution is delegated to the CRDT: the decision comes from the two
-/// Loro version vectors ([`crdt::compare`]), not the `u64` version — which is now
-/// only a pre-decrypt anti-replay hint. This removes the old blind
-/// "higher version wins" overwrite that could erase a peer's concurrent edit.
+/// Loro version vectors ([`crdt::compare`]), not the `u64` version, which orders neither
+/// announcements nor CRDT merges. The sequence of their provider orders announcements,
+/// the version a frame is announced under only has to match the version its blob signs,
+/// and an unmergeable divergence reads it only to break a tie between rotation
+/// generations. This removes the old blind "higher version wins" overwrite that could
+/// erase a peer's concurrent edit.
 async fn reconcile_locked(
     ctx: &HandlerCtx<'_>,
-    msg: &SyncMessage,
-) -> crate::domain::teams::error::Result<bool> {
+    msg: &ReceivedBlob,
+) -> crate::domain::teams::error::Result<Reconciled> {
     // The pinned genesis anchor is mandatory: with no anchor we cannot authenticate
     // anything, so the only safe action is to ignore the frame (fail-closed).
     let Some(trusted_genesis) = ctx.team_repo.get_trusted_genesis_hash(ctx.team_id).await? else {
@@ -219,7 +721,12 @@ async fn reconcile_locked(
             "[Sync] Team {} has no genesis anchor; ignoring frame",
             ctx.team_id
         );
-        return Ok(false);
+        return Ok(Reconciled {
+            repush: false,
+            authenticated: false,
+            vouched: false,
+            misversioned: None,
+        });
     };
     let local_blob = ctx.team_repo.get_blob(ctx.team_id).await?;
     let local_hash = local_blob
@@ -232,13 +739,19 @@ async fn reconcile_locked(
             "[Sync] Same blob already stored for team {}, ignoring",
             ctx.team_id
         );
-        return Ok(false);
+        return Ok(Reconciled {
+            repush: false,
+            authenticated: false,
+            vouched: false,
+            misversioned: None,
+        });
     }
 
     // Decrypt and authenticate the remote blob.
     //
-    // SECURITY: `msg.blob` and `msg.version` live OUTSIDE the signed envelope and
-    // are fully attacker-controlled. Any destructive action (eviction) must be derived
+    // SECURITY: `msg.blob` and `msg.version` live OUTSIDE the signed envelope, and any
+    // identity can sign an announcement, so they are fully attacker-controlled. Any
+    // destructive action (eviction) must be derived
     // only from a blob that decrypts AND whose genesis anchor + Ed25519 signature
     // verify (`decrypt_team_blob` enforces all three). A frame we cannot authenticate
     // is always ignored, never actioned, so a remote peer cannot trigger local deletion.
@@ -250,7 +763,24 @@ async fn reconcile_locked(
                 "[Sync] Ignoring unauthenticated or inconsistent frame for team {}",
                 ctx.team_id
             );
-            return Ok(false);
+            return Ok(Reconciled {
+                repush: false,
+                authenticated: false,
+                vouched: false,
+                misversioned: None,
+            });
+        }
+        RemoteFrame::Misversioned(signed) => {
+            log::debug!(
+                "[Sync] Ignoring a frame for team {} announced under another version than its v{signed}",
+                ctx.team_id
+            );
+            return Ok(Reconciled {
+                repush: false,
+                authenticated: false,
+                vouched: false,
+                misversioned: Some(signed),
+            });
         }
         RemoteFrame::SelfAbsent(remote) => {
             // §9 anti-replay: the frame's fold drops us, but a replayed stale removal
@@ -267,7 +797,7 @@ async fn reconcile_locked(
                 None => false,
             };
             if genuinely_evicted {
-                handle_eviction(ctx).await;
+                handle_eviction(ctx).await?;
             } else {
                 log::debug!(
                     "[Sync] Ignoring a removal frame for team {} (we are still a member \
@@ -275,15 +805,27 @@ async fn reconcile_locked(
                     ctx.team_id
                 );
             }
-            return Ok(false);
+            return Ok(Reconciled {
+                repush: false,
+                authenticated: true,
+                vouched: vouches_for(&remote, &msg.announcer),
+                misversioned: None,
+            });
         }
         RemoteFrame::Accept(decrypted) => *decrypted,
     };
+    let authenticated = true;
+    let vouched = vouches_for(&decrypted_remote, &msg.announcer);
 
     // No local blob yet → adopt the authenticated remote as our baseline.
     let Some(local_blob) = local_blob else {
         adopt_remote(ctx, &msg.blob, &decrypted_remote).await?;
-        return Ok(false);
+        return Ok(Reconciled {
+            repush: false,
+            authenticated,
+            vouched,
+            misversioned: None,
+        });
     };
     let decrypted_local =
         envelope::decrypt_team_blob(&local_blob, ctx.secret_key, &trusted_genesis)?;
@@ -300,23 +842,29 @@ async fn reconcile_locked(
     ) {
         emit_control_audit(ctx.team_id, &decrypted_local, &decrypted_remote);
     }
-    match action {
-        ReconcileAction::KeepQuiet => Ok(false),
-        ReconcileAction::KeepAndRepush => Ok(true),
+    let repush = match action {
+        ReconcileAction::KeepQuiet => false,
+        ReconcileAction::KeepAndRepush => true,
         ReconcileAction::AdoptRemote => {
             adopt_remote(ctx, &msg.blob, &decrypted_remote).await?;
-            Ok(false)
+            false
         }
         ReconcileAction::ConvergeOntoRemote => {
-            converge_onto_remote(ctx, &msg.blob, &decrypted_local, &decrypted_remote).await
+            converge_onto_remote(ctx, &msg.blob, &decrypted_local, &decrypted_remote).await?
         }
         ReconcileAction::AdminMerge => {
             // Only an admin holds the signing key, so only an admin may sign the merge
             // and rebroadcast it — the convergence driver. Returns whether to re-push
             // (true only when we win an unmergeable gap).
-            apply_admin_merge(ctx, &msg.blob, &decrypted_local, &decrypted_remote).await
+            apply_admin_merge(ctx, &msg.blob, &decrypted_local, &decrypted_remote).await?
         }
-    }
+    };
+    Ok(Reconciled {
+        repush,
+        authenticated,
+        vouched,
+        misversioned: None,
+    })
 }
 
 /// What [`reconcile_locked`] should do with an authenticated remote frame, once the
@@ -406,8 +954,11 @@ fn decide_reconcile(
 /// Security verdict for a received frame, decided after attempting to decrypt and
 /// fully authenticate it (genesis anchor + signature, inside `decrypt_team_blob`).
 enum RemoteFrame {
-    /// Unauthenticated or self-inconsistent — drop without any side effect.
+    /// Unauthenticated or self-inconsistent: drop without any side effect.
     Ignore,
+    /// Authenticated, but announced under another version than the one it signs, which it
+    /// carries: drop, since only an announcement under that version may be reconciled.
+    Misversioned(u64),
     /// Authenticated, but the frame's own fold no longer lists us. Carries the
     /// decrypted blob so the caller can run the §9 anti-replay guard (re-fold against
     /// our local log) before actually evicting.
@@ -433,11 +984,12 @@ fn classify_remote_frame(
         return RemoteFrame::Ignore;
     };
 
-    // The signed version is authoritative; the wire version is only a cheap
-    // pre-decryption hint. Reject frames where they disagree (a replayed blob
-    // carrying an inflated wire version would otherwise wedge sync).
+    // The signed version is authoritative, and every announcement carries the version
+    // its blob signs. A frame announced under another version was misannounced, so it is
+    // not reconciled under a claim its blob contradicts, and the version it signs tells
+    // which announcements of it still may be.
     if decrypted.version != wire_version {
-        return RemoteFrame::Ignore;
+        return RemoteFrame::Misversioned(decrypted.version);
     }
 
     if !decrypted.is_member {
@@ -574,8 +1126,8 @@ fn evicted_after_union(
         .is_none()
 }
 
-/// Persists a blob as the team's new local state, refreshes the version tracker,
-/// and emits a UI event.
+/// Persists a blob as the team's new local state, records the version it signs, and
+/// emits a UI event.
 async fn persist_and_emit(
     ctx: &HandlerCtx<'_>,
     blob: &str,
@@ -596,7 +1148,9 @@ async fn persist_and_emit(
     ctx.blob_versions
         .write()
         .await
-        .insert(ctx.team_id.to_string(), version);
+        .entry(ctx.team_id.to_string())
+        .or_default()
+        .record(crypto::sha256_hex(blob.as_bytes()), version);
     log::info!("[Sync] Applied blob v{} for team {}", version, ctx.team_id);
     ctx.emitter.emit_serialized(
         events::TEAM_BLOB_UPDATED,
@@ -778,10 +1332,11 @@ fn seal_blob(
 
 /// Picks the deterministic BYTE winner between two divergent blobs that CANNOT be
 /// merged (a shallow-history gap left them un-reconcilable). Both peers run this on
-/// the same pair and necessarily agree, so only one side emits new bytes and the
-/// pair converges without oscillation. It decides *whose bytes survive*, NOT
-/// whether a removal is preserved — that is [`build_remove_wins_blob`]'s job, run
-/// by the winner before it re-signs.
+/// the same pair and necessarily agree, so only the winner's bytes survive: the
+/// loser at most re-signs a descendant of them, and the pair converges without
+/// oscillation. It decides *whose bytes survive*, NOT whether a removal or a
+/// site-secret record is preserved; that is the job of [`build_winner_blob`], run
+/// by the winner before it re-signs, and of [`build_loser_blob`].
 ///
 /// Order: higher **rotation generation** first (more removals — keep the larger
 /// revocation state), then the higher signed **version**, then a content **hash**
@@ -806,8 +1361,8 @@ fn unmergeable_winner_is_remote(
 ///
 /// Only an admin reaches this path (holds the signing key). The broadcast is a
 /// non-blocking send with no jitter, so it does not sleep while the blob lock is
-/// held. The merged version is `max(local, remote) + 1`, keeping the `u64` a
-/// monotonic anti-replay hint atop the CRDT's own causality.
+/// held. The merged version is `max(local, remote) + 1`, so that the `u64` grows past
+/// both sides, although the CRDT's own causality decides merges.
 ///
 /// The merge is signed with the data key the unioned control log folds to (see
 /// [`merge_signing_material`]): re-signing with a stale key would silently revert a
@@ -835,50 +1390,58 @@ async fn apply_admin_merge(
     Ok(false)
 }
 
-/// Persists a signed blob as our new local state and broadcasts it to the topic so
-/// peers converge. A non-blocking send with no jitter — safe under the blob lock.
-/// Serialize/broadcast failures are logged, not propagated: the persist already
-/// succeeded, and a peer's re-push (or ours on the next event) retries delivery.
+/// Persists a signed blob as our new local state and announces it to the topic so
+/// peers converge. A non-blocking send with no jitter — safe under the blob lock, and
+/// peers fetch the blob outside theirs. Announcement failures are logged, not
+/// propagated: the persist already succeeded, and a peer's re-push (or ours on the
+/// next event) retries delivery.
 async fn persist_and_broadcast(
     ctx: &HandlerCtx<'_>,
     blob: String,
     version: u64,
 ) -> crate::domain::teams::error::Result<()> {
     persist_and_emit(ctx, &blob, version).await?;
-    let msg = SyncMessage::new(blob, version);
-    match serde_json::to_vec(&msg) {
-        Ok(wire) => {
-            if let Err(e) = ctx.sender.broadcast(Bytes::from(wire)).await {
-                log::warn!(
-                    "[Sync] Failed to broadcast blob for team {}: {e}",
-                    ctx.team_id
-                );
-            }
-        }
-        Err(e) => log::warn!("[Sync] Serialize blob for team {}: {e}", ctx.team_id),
+    if let Err(e) = ctx.announcer().publish(&blob, version).await {
+        log::warn!(
+            "[Sync] Failed to announce blob for team {}: {e}",
+            ctx.team_id
+        );
     }
     Ok(())
 }
 
 /// Converges two blobs that a shallow-history gap made un-mergeable.
 ///
-/// A verbatim adopt of one side would silently DROP the other's ops — and if those
+/// A verbatim adopt of one side would silently DROP the other's ops, and if those
 /// include a member removal, that re-admits a removed member: the removal's CRDT
 /// delete op lives below the shallow root and cannot merge, so it is invisible to
-/// the lossless path. So the deterministic byte winner is not adopted blindly: the
-/// winning admin first applies **remove-wins** against the loser
-/// ([`build_remove_wins_blob`]) — dropping any member the loser no longer lists and
-/// advancing the rotation generation — then re-signs and rebroadcasts; the loser
-/// adopts that reconciled, higher-version blob. A member survives only if BOTH
-/// sides still list it, so a removal on either side is preserved. Only the winner
-/// emits new bytes and a no-op reconcile re-pushes without bumping, so it
-/// terminates.
+/// the lossless path. So neither side adopts the deterministic byte winner blindly.
+/// Both clamp the winner's member list to the unioned control plane, which drops any
+/// member either branch removed and re-aligns roles and pinned identities. The winning
+/// admin also drops any member the loser no longer lists ([`build_winner_blob`]), then
+/// re-signs and rebroadcasts. A loser whose clamp changes the winner's member list
+/// re-signs that list onto the winner's snapshot ([`build_loser_blob`]) instead of
+/// adopting the winner verbatim, so a removal on either side is preserved even when
+/// the winner never fetches the loser's own blob.
+///
+/// Site-secret emissions and incidents are additive, immutable records (ADR 0023),
+/// so they cross the gap in both directions. The winner carries the loser's into its
+/// re-signed blob, and a loser holding records the winner lacks re-signs them onto
+/// the winner's snapshot as well. A re-signed blob starts from the higher generation
+/// of both sides and advances it by each member its clamp drops. The loser's blob
+/// descends from the winner, so it merges losslessly with the winner and with the
+/// winner's own reconciliation. A no-op reconcile re-pushes without bumping, so it
+/// terminates. A loser that cannot sign the union fails here and keeps its blob,
+/// which the winner reconciles once it fetches it.
 ///
 /// Residual: a removal on a branch the winner has not itself observed cannot be
-/// applied here (we only hold the two blobs in front of us); it is recovered once
+/// applied here, since we only hold the two blobs in front of us; it is recovered once
 /// that branch reaches the winner. The complete fix is explicit removal tombstones
-/// carried in snapshot state (a separate follow-up). Non-membership concurrent
-/// edits on the losing side are still dropped — the documented re-onboard cost of
+/// carried in snapshot state, a separate follow-up. A removal written on a branch
+/// whose data key the union supersedes is lost when its device cannot sign the union:
+/// [`converge_onto_remote`] then adopts the rotated branch verbatim, and the peers of
+/// that branch reject the superseded blob as stale. Other non-membership concurrent
+/// edits on the losing side are still dropped, the documented re-onboard cost of
 /// out-running the retention window.
 async fn reconcile_unmergeable(
     ctx: &HandlerCtx<'_>,
@@ -887,30 +1450,41 @@ async fn reconcile_unmergeable(
     decrypted_remote: &envelope::DecryptedTeam,
 ) -> crate::domain::teams::error::Result<bool> {
     if unmergeable_winner_is_remote(decrypted_local, decrypted_remote) {
-        // Remote wins the byte tiebreak: adopt it. As the deterministic winner, the
-        // remote peer applies remove-wins for any removal WE hold (when it sees our
-        // blob), so we converge onto its reconciled, higher-version result.
-        log::warn!(
-            "[Sync] Unmergeable shallow gap for team {}; re-onboarding onto remote winner",
-            ctx.team_id
-        );
-        adopt_remote(ctx, remote_blob, decrypted_remote).await?;
+        if let Some((blob, version)) = build_loser_blob(decrypted_local, decrypted_remote)? {
+            // We lose the byte tiebreak but hold removals, roles or site-secret records
+            // the winner lacks: re-sign them onto its snapshot instead of dropping them
+            // with our bytes.
+            log::warn!(
+                "[Sync] Unmergeable shallow gap for team {}; carried members and site-secret records onto the remote winner, re-signed v{}",
+                ctx.team_id,
+                version
+            );
+            persist_and_broadcast(ctx, blob, version).await?;
+        } else {
+            // Remote wins the byte tiebreak and already reflects every removal, role and
+            // site-secret record we hold: adopt it verbatim.
+            log::warn!(
+                "[Sync] Unmergeable shallow gap for team {}; re-onboarding onto remote winner",
+                ctx.team_id
+            );
+            adopt_remote(ctx, remote_blob, decrypted_remote).await?;
+        }
         Ok(false)
-    } else if let Some((blob, version)) = build_remove_wins_blob(decrypted_local, decrypted_remote)?
-    {
-        // We win and the remote reveals member removals we had not applied: preserve
-        // them (remove-wins) + advance the generation, re-sign and rebroadcast so the
-        // revocation is never silently undone.
+    } else if let Some((blob, version)) = build_winner_blob(decrypted_local, decrypted_remote)? {
+        // We win and the remote reveals member removals we had not applied, roles or
+        // identities the unioned control plane sets, or site-secret records we lack:
+        // preserve them, advance the generation for any removal, re-sign and
+        // rebroadcast so that neither a revocation nor an incident is silently undone.
         log::warn!(
-            "[Sync] Unmergeable shallow gap for team {}; applied remove-wins, re-signed v{}",
+            "[Sync] Unmergeable shallow gap for team {}; aligned members and carried site-secret records, re-signed v{}",
             ctx.team_id,
             version
         );
         persist_and_broadcast(ctx, blob, version).await?;
         Ok(false)
     } else {
-        // We win and already reflect every removal the remote knows: keep ours and
-        // re-push so the lagged peer adopts it.
+        // We win and already reflect every member and site-secret record the remote
+        // knows: keep ours and re-push so the lagged peer adopts it.
         log::warn!(
             "[Sync] Unmergeable shallow gap for team {}; keeping local winner and re-pushing",
             ctx.team_id
@@ -920,24 +1494,30 @@ async fn reconcile_unmergeable(
 }
 
 /// Builds the winning side's blob with **remove-wins** membership applied against
-/// the loser: drops any member the `remote` no longer lists — a removal that
-/// branched below our shallow root, so its delete op could not merge — AND any member
-/// the folded control plane rejects but the data plane still lists (a recipient the
-/// authority never granted). It advances the rotation generation by the total number
-/// dropped, so credentials those members held are re-flagged exposed (matching the
-/// counter-accumulation a lossless merge would have produced). Returns `None` only
-/// when NEITHER source drops anyone (nothing to reconcile; the caller keeps and
-/// re-pushes its blob).
+/// the loser: drops any member the `remote` no longer lists, a removal that branched
+/// below our shallow root so that its delete op could not merge, AND any member the
+/// folded control plane rejects but the data plane still lists, a recipient the
+/// authority never granted. The clamp also re-aligns roles and pinned identities with
+/// the folded control plane. The rotation generation starts from ours, which winner
+/// selection already makes the higher one, and advances by the total number dropped, so
+/// that credentials those members held are re-flagged exposed, matching the count a
+/// lossless merge would accumulate. When the loser also re-seals from our original blob,
+/// both advances merge, and the generation may exceed the removals by the members only
+/// the loser's branch removed, which errs toward rotating credentials. It also
+/// carries in the site-secret emissions and incidents only the loser holds, which are
+/// additive and immutable (ADR 0023). Returns `None` only when the clamped member list
+/// equals ours entry for entry and the loser holds no such record: nothing to
+/// reconcile, so the caller keeps and re-pushes its blob.
 ///
-/// The fold clamp is counted alongside the data-plane retain, and the `None` check
-/// runs AFTER it: a divergence whose only difference is a fold-rejected member must
-/// still produce a clamped, generation-advanced blob rather than re-pushing a local
-/// winner that still lists (and encrypts for) that member.
+/// The fold clamp runs before the `None` check: a divergence whose only difference is
+/// a fold-rejected member, or a role or identity the fold sets, must still produce a
+/// clamped blob rather than re-pushing a local winner that still encrypts for that
+/// member or grants it the role its own list says.
 ///
 /// Erring toward removal is deliberate: a member absent from the remote could also
-/// be one WE added concurrently — re-adding such a member is cheap, whereas
+/// be one WE added concurrently. Re-adding such a member is cheap, whereas
 /// re-admitting a removed one is a revocation breach.
-fn build_remove_wins_blob(
+fn build_winner_blob(
     local: &envelope::DecryptedTeam,
     remote: &envelope::DecryptedTeam,
 ) -> crate::domain::teams::error::Result<Option<(String, u64)>> {
@@ -958,16 +1538,22 @@ fn build_remove_wins_blob(
 
     let authority = seal_union_authority(local, remote)?;
 
-    // The recipient clamp (same as [`build_merged_blob`]) can drop further members the
-    // fold rejects but both data planes still list — count them so the generation bump
-    // reflects EVERY member whose access is revoked here, and so a divergence that
-    // differs ONLY by a fold-rejected member is not mistaken for "nothing to do".
+    // The recipient clamp, the same as in [`build_merged_blob`], can drop further
+    // members the fold rejects but both data planes still list, and re-align roles and
+    // pinned identities. The drops are counted so that the generation bump reflects
+    // EVERY member whose access is revoked here, and the clamped list is compared so
+    // that a divergence differing ONLY by a fold-rejected member, a role or an identity
+    // is not mistaken for nothing to do.
     let after_retain = payload.members.len();
     align_members_with_fold(&mut payload.members, &authority.state);
     let align_dropped = after_retain - payload.members.len();
 
     let dropped = (retain_dropped + align_dropped) as u64;
-    if dropped == 0 {
+    let carried = crate::domain::servers::deployment::secrets::carry_immutable_records(
+        &mut payload,
+        &remote.payload,
+    );
+    if !carried && payload.members == local.payload.members {
         return Ok(None);
     }
     payload.rotation_generation = local.payload.rotation_generation + dropped;
@@ -975,6 +1561,47 @@ fn build_remove_wins_blob(
     Ok(Some(seal_blob(
         &mut payload,
         &local.snapshot,
+        &authority,
+        local,
+        remote,
+    )?))
+}
+
+/// Builds the LOSING side's blob when it holds site-secret emissions, incidents or retired
+/// integrations the byte winner lacks, or when clamping the winner's member list to the unioned
+/// authority changes it: a member only our branch removed, or a role or pinned
+/// identity only our branch set. Adopting the winner verbatim would drop them. An
+/// incident dropped here lets a compromised site publish again, and a removal dropped
+/// here survives only if the winner fetches our former blob, which a later
+/// announcement of ours can keep it from doing. Instead the winner's payload receives
+/// them and is sealed onto the WINNER's snapshot, so the result descends from the
+/// winner and merges losslessly with it and with its own reconciliation. The
+/// generation starts from the winner's, which winner selection already makes the higher
+/// one, and advances by each member the clamp drops, as in [`build_winner_blob`]:
+/// otherwise a winner adopting this descendant would count two removals as one. When
+/// the winner also reconciles our original blob, both advances merge, and the
+/// generation may exceed the removals by the members only our branch removed, which
+/// errs toward rotating credentials. Returns `None` when the winner
+/// already reflects all of them, and the caller adopts it.
+fn build_loser_blob(
+    local: &envelope::DecryptedTeam,
+    remote: &envelope::DecryptedTeam,
+) -> crate::domain::teams::error::Result<Option<(String, u64)>> {
+    let mut payload = remote.payload.clone();
+    let carried = crate::domain::servers::deployment::secrets::carry_immutable_records(
+        &mut payload,
+        &local.payload,
+    );
+    let authority = seal_union_authority(local, remote)?;
+    align_members_with_fold(&mut payload.members, &authority.state);
+    if !carried && payload.members == remote.payload.members {
+        return Ok(None);
+    }
+    let dropped = (remote.payload.members.len() - payload.members.len()) as u64;
+    payload.rotation_generation = remote.payload.rotation_generation + dropped;
+    Ok(Some(seal_blob(
+        &mut payload,
+        &remote.snapshot,
         &authority,
         local,
         remote,
@@ -1004,22 +1631,17 @@ pub(crate) fn eviction_purge_cutoff() -> String {
 /// still lists us — we never adopted the tombstone) and the subscription, and only mark
 /// the team evicted; recovery clears the mark ([`persist_and_emit`]), and a genuine
 /// eviction that never recovers is hard-purged once the grace window elapses.
-async fn handle_eviction(ctx: &HandlerCtx<'_>) {
+async fn handle_eviction(ctx: &HandlerCtx<'_>) -> crate::domain::teams::error::Result<()> {
     let now = crate::infra::now_rfc3339();
-    if let Err(e) = ctx.team_repo.mark_evicted(ctx.team_id, &now).await {
-        log::error!(
-            "[Sync] Failed to mark team {} soft-evicted: {}",
-            ctx.team_id,
-            e
-        );
-    } else {
-        log::info!(
-            "[Sync] Soft-evicted from team {} — retaining blob + subscription for the \
-             {}-day recovery window",
-            ctx.team_id,
-            EVICTION_GRACE_DAYS
-        );
-    }
+    // An eviction that cannot be recorded fails the reconciliation, which fetches the
+    // tombstone again.
+    ctx.team_repo.mark_evicted(ctx.team_id, &now).await?;
+    log::info!(
+        "[Sync] Soft-evicted from team {} — retaining blob + subscription for the \
+         {}-day recovery window",
+        ctx.team_id,
+        EVICTION_GRACE_DAYS
+    );
 
     ctx.emitter.emit_serialized(
         events::TEAM_EVICTED,
@@ -1030,6 +1652,7 @@ async fn handle_eviction(ctx: &HandlerCtx<'_>) {
 
     // Opportunistically hard-purge teams whose grace window has already elapsed.
     purge_expired_evictions(ctx).await;
+    Ok(())
 }
 
 /// Hard-deletes teams soft-evicted longer than [`EVICTION_GRACE_DAYS`]: the recovery
@@ -1059,68 +1682,130 @@ async fn purge_expired_evictions(ctx: &HandlerCtx<'_>) {
     }
 }
 
-/// Re-broadcasts the current local blob so that stale peers converge.
-async fn push_current_blob(
-    team_repo: &TeamRepository,
-    team_id: &str,
-    blob_versions: &BlobVersions,
-    sender: &GossipSender,
-) {
-    let version = blob_versions
-        .read()
-        .await
-        .get(team_id)
-        .copied()
-        .unwrap_or(0);
-    if version == 0 {
-        return;
-    }
-
-    let blob = match team_repo.get_blob(team_id).await {
+/// Re-announces the current local blob so that stale peers converge, under the version
+/// that very blob signs, since peers discard a blob announced under another version. The
+/// version recorded for its digest serves when there is one. Otherwise the version is read
+/// from the blob once it authenticates, so that a blob no announcement recorded, such as
+/// one persisted while its announcement failed or before sync started, still reaches peers.
+async fn push_current_blob(ctx: &HandlerCtx<'_>) {
+    let blob = match ctx.team_repo.get_blob(ctx.team_id).await {
         Ok(Some(b)) => b,
         _ => return,
     };
-
-    // Jitter to avoid thundering herd on simultaneous peer reconnects
-    super::sleep_jitter().await;
-
-    // Re-check version after jitter — skip if a newer write happened in the meantime
-    let current_version = blob_versions
+    let blob_hash = crypto::sha256_hex(blob.as_bytes());
+    let recorded = ctx
+        .blob_versions
         .read()
         .await
-        .get(team_id)
-        .copied()
-        .unwrap_or(0);
-    if current_version != version {
-        log::debug!(
-            "[Sync] Skipping re-push for team {}: version changed {} -> {}",
-            team_id,
-            version,
-            current_version
-        );
-        return;
-    }
-
-    let msg = SyncMessage::new(blob, version);
-
-    let Ok(payload) = serde_json::to_vec(&msg) else {
-        log::warn!(
-            "[Sync] Failed to serialize re-push message for team {}",
-            team_id
-        );
-        return;
+        .get(ctx.team_id)
+        .and_then(|versions| versions.of(&blob_hash));
+    let version = match recorded {
+        Some(version) => version,
+        None => match signed_version(ctx, &blob).await {
+            Ok(version) => {
+                ctx.blob_versions
+                    .write()
+                    .await
+                    .entry(ctx.team_id.to_string())
+                    .or_default()
+                    .record(blob_hash, version);
+                version
+            }
+            Err(e) => {
+                log::warn!(
+                    "[Sync] Skipping re-push for team {}: cannot read the version of its stored blob: {e}",
+                    ctx.team_id
+                );
+                return;
+            }
+        },
     };
 
-    let payload_len = payload.len();
-    if let Err(e) = sender.broadcast(Bytes::from(payload)).await {
-        log::warn!("[Sync] Re-push failed for team {}: {}", team_id, e);
-    } else {
-        log::info!(
-            "[Sync] Re-pushed blob v{} for team {} ({} bytes)",
+    // Jitter to avoid thundering herd on simultaneous peer reconnects. `publish` skips a
+    // blob replaced meanwhile.
+    super::sleep_jitter().await;
+
+    match ctx.announcer().publish(&blob, version).await {
+        Ok(false) => log::debug!(
+            "[Sync] Skipped re-announcing a blob of team {} replaced meanwhile",
+            ctx.team_id
+        ),
+        Ok(true) => log::info!(
+            "[Sync] Re-announced blob v{} for team {} ({} bytes)",
             version,
-            team_id,
-            payload_len
-        );
+            ctx.team_id,
+            blob.len()
+        ),
+        Err(e) => log::warn!("[Sync] Re-push failed for team {}: {}", ctx.team_id, e),
+    }
+}
+
+/// The version the stored blob `blob` of the team signs, read from that blob once it
+/// authenticates against the genesis anchor of the team.
+async fn signed_version(
+    ctx: &HandlerCtx<'_>,
+    blob: &str,
+) -> crate::domain::teams::error::Result<u64> {
+    let genesis = ctx
+        .team_repo
+        .get_trusted_genesis_hash(ctx.team_id)
+        .await?
+        .ok_or_else(|| TeamError::SignatureInvalid("the team has no genesis anchor".into()))?;
+    Ok(envelope::decrypt_team_blob(blob, ctx.secret_key, &genesis)?.version)
+}
+
+/// Least time between the end of a round announcing the tombstones of a team and the start of
+/// the next one.
+const ROUND_SPACING: Duration = Duration::from_secs(1);
+
+/// What the task announcing the removal tombstones of one team again owns. A neighbor that
+/// connects, or a lag, asks it for a round, since the neighbor may be a device of a member
+/// one of them removes.
+struct TombstoneRounds {
+    team_id: String,
+    sender: GossipSender,
+    published: PublishedBlobs,
+    provider: EndpointId,
+    signer: SigningKey,
+    sequence: Arc<AnnouncementSequence>,
+    versions: BlobVersions,
+}
+
+impl TombstoneRounds {
+    /// Runs a round each time `requests` asks for one, one round at a time and at least
+    /// [`ROUND_SPACING`] after the previous one, until `stop` fires. Requests made meanwhile
+    /// leave a single pending one, so that neighbor churn starts rounds that far apart only.
+    async fn run(self, requests: Arc<Notify>, stop: CancellationToken) {
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = requests.notified() => {}
+            }
+            let announcer = Announcer {
+                team_id: &self.team_id,
+                sender: &self.sender,
+                published: &self.published,
+                provider: self.provider,
+                signer: &self.signer,
+                sequence: &self.sequence,
+                versions: &self.versions,
+            };
+            tokio::select! {
+                () = stop.cancelled() => return,
+                announced = announcer.announce_tombstones() => {
+                    if let Err(e) = announced {
+                        log::warn!(
+                            "[Sync] Tombstone re-announce failed for team {}: {e}",
+                            self.team_id
+                        );
+                    }
+                }
+            }
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = tokio::time::sleep(ROUND_SPACING) => {}
+            }
+        }
     }
 }
 
@@ -1150,6 +1835,9 @@ mod tests {
         DecryptedTeam {
             payload: TeamPayload {
                 deployment_sites: vec![],
+                site_secret_emissions: vec![],
+                site_secret_incidents: vec![],
+                retired_integrations: vec![],
                 name: "T".to_string(),
                 description: None,
                 topic_id: None,
@@ -1203,15 +1891,14 @@ mod tests {
         ));
     }
 
-    /// SECURITY: the signed version is authoritative. A wire version that
-    /// disagrees with the signed one signals replay/tampering → ignore, so an
-    /// inflated wire version cannot wedge sync.
+    /// The signed version is authoritative: a frame announced under a version its blob
+    /// does not sign is not reconciled, and keeps the version its blob signs.
     #[test]
     fn wire_version_mismatch_is_ignored() {
         let authentic = Ok(decrypted(5, &[SELF_PK, OTHER_PK]));
         assert!(matches!(
             classify_remote_frame(1000, authentic),
-            RemoteFrame::Ignore
+            RemoteFrame::Misversioned(5)
         ));
     }
 
@@ -1356,6 +2043,9 @@ mod tests {
 
         let payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -1437,6 +2127,7 @@ mod tests {
             status: ServerStatus::Created,
             provider_server_id: None,
             integration_id: None,
+            provisioning_integration_id: None,
             provider_ssh_key_id: None,
             username: Some("root".to_string()),
             port: Some(22),
@@ -1492,6 +2183,9 @@ mod tests {
 
         let base_payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -1610,6 +2304,9 @@ mod tests {
 
         let base_payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -1722,6 +2419,9 @@ mod tests {
         // Concurrent-but-mergeable Loro snapshots off a shared base.
         let base_payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -1901,6 +2601,9 @@ mod tests {
 
         let payload_v1 = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "Team".to_string(),
             description: None,
             topic_id: None,
@@ -2137,7 +2840,7 @@ mod tests {
 
     /// Headline of the adversarial review: when an unmergeable shallow gap divergence
     /// has the loser carrying a member REMOVAL the winner lacks, the winner must NOT
-    /// adopt verbatim (that would re-admit the removed member). `build_remove_wins_blob`
+    /// adopt verbatim (that would re-admit the removed member). `build_winner_blob`
     /// preserves the removal (remove-wins) and accumulates the generation, and is a
     /// no-op when there is no extra removal to apply.
     #[test]
@@ -2162,14 +2865,28 @@ mod tests {
         let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
 
         // One shared single-genesis control log over the superset of members, so every
-        // branch's blob folds cleanly and `build_remove_wins_blob`'s `union` collapses
+        // branch's blob folds cleanly and `build_winner_blob`'s `union` collapses
         // to it (the divergence under test is data-plane membership, not the log).
         let superset = vec![admin.clone(), member(&kept_pk), member(&removed_pk)];
         let control_log = control::test_support::control_log(&superset, &vk_b64);
         let anchor = control::test_support::genesis_hash(&control_log);
+        // Each member list pins the founder's identity as the control log does, as the
+        // list of a written blob always does.
+        let admin = TeamMember {
+            signing_identity: control::fold::resolve(&control_log)
+                .state
+                .member(&admin.public_key)
+                .unwrap()
+                .signing_identity
+                .clone(),
+            ..admin
+        };
         let decrypted_team = |members: Vec<TeamMember>, generation: u64| {
             let payload = TeamPayload {
                 deployment_sites: vec![],
+                site_secret_emissions: vec![],
+                site_secret_incidents: vec![],
+                retired_integrations: vec![],
                 name: "T".to_string(),
                 description: None,
                 topic_id: None,
@@ -2196,7 +2913,7 @@ mod tests {
         );
         let remote = decrypted_team(vec![admin.clone(), member(&kept_pk)], 1);
 
-        let (blob, version) = build_remove_wins_blob(&local, &remote)
+        let (blob, version) = build_winner_blob(&local, &remote)
             .unwrap()
             .expect("the remote removed a member the winner still lists");
         assert_eq!(version, 2, "max(1, 1) + 1");
@@ -2218,10 +2935,227 @@ mod tests {
         // No extra removal to apply → None (the caller keeps and re-pushes its blob).
         let symmetric = decrypted_team(vec![admin, member(&kept_pk), member(&removed_pk)], 1);
         assert!(
-            build_remove_wins_blob(&local, &symmetric)
-                .unwrap()
-                .is_none(),
+            build_winner_blob(&local, &symmetric).unwrap().is_none(),
             "no member missing from the remote → nothing to reconcile"
+        );
+    }
+
+    /// Emissions and incidents are additive, immutable records (ADR 0023). When an
+    /// unmergeable shallow gap separates two devices, neither may lose the other's: a
+    /// dropped incident would let a compromised site publish again. The winner carries
+    /// the loser's records into its re-signed blob, and a loser holding records the
+    /// winner lacks re-signs them onto the winner's snapshot, as a descendant the
+    /// winner merges without meeting the gap again.
+    #[test]
+    fn unmergeable_reconciliation_carries_site_secret_records_both_ways() {
+        use crate::domain::servers::deployment::secrets::{
+            IncidentCoverage, IncidentKind, SecretEmission, SecretIncident,
+        };
+        use crate::domain::teams::crdt;
+
+        let admin_secret = crypto::test_helpers::generate_secret_key();
+        let admin = TeamMember {
+            public_key: crypto::test_helpers::get_public_key(&admin_secret),
+            name: "admin".to_string(),
+            role: TeamRole::Admin,
+            added_at: "2025-01-01T00:00:00Z".to_string(),
+            signing_identity: String::new(),
+        };
+        let (signing_key, verifying_key) = crypto::generate_signing_keypair().unwrap();
+        let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
+        let control_log = control::test_support::control_log(std::slice::from_ref(&admin), &vk_b64);
+        let anchor = control::test_support::genesis_hash(&control_log);
+
+        let site = "11111111-1111-4111-8111-111111111111";
+        let emission: SecretEmission = serde_json::from_value(serde_json::json!({
+            "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "siteId": site,
+            "value": "a".repeat(64),
+            "teamGeneration": 0,
+            "incidentIds": [],
+            "parents": [],
+        }))
+        .unwrap();
+        let incident = SecretIncident {
+            id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string(),
+            coverage: IncidentCoverage::Site(site.to_string()),
+            kind: IncidentKind::Disclosure,
+        };
+        let decrypted_team =
+            |name: &str, emissions: Vec<SecretEmission>, incidents: Vec<SecretIncident>| {
+                let payload = TeamPayload {
+                    deployment_sites: vec![],
+                    site_secret_emissions: emissions,
+                    site_secret_incidents: incidents,
+                    retired_integrations: Vec::new(),
+                    name: name.to_string(),
+                    description: None,
+                    topic_id: None,
+                    integrations: vec![],
+                    servers: vec![],
+                    members: vec![admin.clone()],
+                    rotation_generation: 0,
+                };
+                let snap = crdt::snapshot_from_payload(&payload).unwrap();
+                let blob = envelope::create_team_blob(
+                    &payload.members,
+                    &snap,
+                    &auth(&signing_key, &control_log, 1),
+                )
+                .unwrap();
+                envelope::decrypt_team_blob(&blob, &admin_secret, &anchor).unwrap()
+            };
+        let winner = decrypted_team("winner", vec![], vec![]);
+        let loser = decrypted_team("loser", vec![emission.clone()], vec![incident.clone()]);
+
+        let (blob, _) = build_winner_blob(&winner, &loser)
+            .unwrap()
+            .expect("the loser holds site-secret records the winner lacks");
+        let reconciled = envelope::decrypt_team_blob(&blob, &admin_secret, &anchor).unwrap();
+        assert_eq!(reconciled.payload.name, "winner");
+        assert_eq!(
+            reconciled.payload.site_secret_emissions,
+            vec![emission.clone()]
+        );
+        assert_eq!(
+            reconciled.payload.site_secret_incidents,
+            vec![incident.clone()]
+        );
+        assert_eq!(
+            reconciled.payload.rotation_generation, 0,
+            "carrying immutable records revokes no member"
+        );
+
+        let (blob, _) = build_loser_blob(&loser, &winner)
+            .unwrap()
+            .expect("the loser keeps its site-secret records instead of adopting the winner");
+        let carried = envelope::decrypt_team_blob(&blob, &admin_secret, &anchor).unwrap();
+        assert_eq!(carried.payload.name, "winner");
+        assert_eq!(carried.payload.site_secret_emissions, vec![emission]);
+        assert_eq!(carried.payload.site_secret_incidents, vec![incident]);
+        assert!(
+            matches!(
+                crdt::compare(&winner.snapshot, &carried.snapshot).unwrap(),
+                crdt::Causality::RemoteNewer
+            ),
+            "the carried blob descends from the winner"
+        );
+        assert!(
+            build_loser_blob(&winner, &reconciled).unwrap().is_none(),
+            "a loser holding nothing new adopts the winner verbatim"
+        );
+    }
+
+    /// Two shallow branches each removed a different member at the same generation,
+    /// and the loser also holds an incident the winner lacks. The loser's re-signed
+    /// blob revokes both members, so it must also advance the generation for the
+    /// removal only it carries, as the winner's own reconciliation does.
+    #[test]
+    fn loser_blob_advances_the_generation_for_a_removal_only_it_carries() {
+        use crate::domain::servers::deployment::secrets::{
+            IncidentCoverage, IncidentKind, SecretIncident,
+        };
+        use crate::domain::teams::crdt;
+
+        let admin_secret = crypto::test_helpers::generate_secret_key();
+        let admin = TeamMember {
+            public_key: crypto::test_helpers::get_public_key(&admin_secret),
+            name: "admin".to_string(),
+            role: TeamRole::Admin,
+            added_at: "2025-01-01T00:00:00Z".to_string(),
+            signing_identity: String::new(),
+        };
+        let first_pk =
+            crypto::test_helpers::get_public_key(&crypto::test_helpers::generate_secret_key());
+        let second_pk =
+            crypto::test_helpers::get_public_key(&crypto::test_helpers::generate_secret_key());
+        let (founder_sk, founder_vk) = crypto::generate_signing_keypair().unwrap();
+        let (signing_key, verifying_key) = crypto::generate_signing_keypair().unwrap();
+
+        // One shared history, then each branch removes a different member.
+        let mut base = vec![op(
+            ControlOpKind::AddMember {
+                public_key: admin.public_key.clone(),
+                signing_identity: crypto::verifying_key_to_base64(&founder_vk),
+                role: TeamRole::Admin,
+            },
+            vec![],
+            &founder_sk,
+        )];
+        for pk in [&first_pk, &second_pk] {
+            let parents = vec![base.last().unwrap().id()];
+            base.push(add_op(
+                pk,
+                &format!("id-{pk}"),
+                TeamRole::Member,
+                parents,
+                &founder_sk,
+            ));
+        }
+        let parents = vec![base.last().unwrap().id()];
+        base.push(op(
+            ControlOpKind::RotateDataKey {
+                new_team_vk: crypto::verifying_key_to_base64(&verifying_key),
+            },
+            parents,
+            &founder_sk,
+        ));
+        let anchor = control::test_support::genesis_hash(&base);
+        let removing = |public_key: &str| {
+            let mut log = base.clone();
+            let parents = vec![log.last().unwrap().id()];
+            log.push(op(
+                ControlOpKind::RemoveMember {
+                    public_key: public_key.to_string(),
+                },
+                parents,
+                &founder_sk,
+            ));
+            log
+        };
+        let branch = |log: &[ControlOp], kept: &str, incidents: Vec<SecretIncident>| {
+            let payload = TeamPayload {
+                deployment_sites: vec![],
+                site_secret_emissions: vec![],
+                site_secret_incidents: incidents,
+                retired_integrations: Vec::new(),
+                name: "T".to_string(),
+                description: None,
+                topic_id: None,
+                integrations: vec![],
+                servers: vec![],
+                members: vec![admin.clone(), member(kept)],
+                rotation_generation: 1,
+            };
+            let snap = crdt::snapshot_from_payload(&payload).unwrap();
+            let blob =
+                envelope::create_team_blob(&payload.members, &snap, &auth(&signing_key, log, 1))
+                    .unwrap();
+            envelope::decrypt_team_blob(&blob, &admin_secret, &anchor).unwrap()
+        };
+        let incident = SecretIncident {
+            id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string(),
+            coverage: IncidentCoverage::Site("11111111-1111-4111-8111-111111111111".to_string()),
+            kind: IncidentKind::Disclosure,
+        };
+        let winner = branch(&removing(&first_pk), &second_pk, vec![]);
+        let loser = branch(&removing(&second_pk), &first_pk, vec![incident]);
+
+        let (blob, _) = build_loser_blob(&loser, &winner)
+            .unwrap()
+            .expect("the loser holds an incident the winner lacks");
+        let carried = envelope::decrypt_team_blob(&blob, &admin_secret, &anchor).unwrap();
+        assert!(
+            carried
+                .payload
+                .members
+                .iter()
+                .all(|m| m.public_key != first_pk && m.public_key != second_pk),
+            "each branch's removal revokes its member"
+        );
+        assert_eq!(
+            carried.payload.rotation_generation, 2,
+            "the removal only the loser carried advances the generation"
         );
     }
 
@@ -2229,11 +3163,11 @@ mod tests {
     /// control plane REJECTS but BOTH data planes still list (a CRDT-resurrected entry)
     /// must be clamped out of the sealed blob's age recipients — even though the retain
     /// step drops no one (both sides agree on the member list). Before the fix the
-    /// `dropped == 0` early-return ran BEFORE the fold clamp, so `build_remove_wins_blob`
+    /// `dropped == 0` early-return ran BEFORE the fold clamp, so `build_winner_blob`
     /// returned `None` and the caller re-pushed a local blob that still encrypted for the
     /// rejected member.
     #[test]
-    fn build_remove_wins_blob_clamps_a_fold_rejected_recipient() {
+    fn build_winner_blob_clamps_a_fold_rejected_recipient() {
         let admin_secret = crypto::test_helpers::generate_secret_key();
         let admin_pk = crypto::test_helpers::get_public_key(&admin_secret);
         let ghost_secret = crypto::test_helpers::generate_secret_key();
@@ -2285,6 +3219,9 @@ mod tests {
         let members = vec![admin_m, member(&ghost_pk)];
         let payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -2313,7 +3250,7 @@ mod tests {
 
         // Retain drops no one (both list the same members), but the fold clamp drops
         // GHOST → a blob IS produced (not None), with the generation advanced.
-        let (blob, _version) = build_remove_wins_blob(&local, &remote)
+        let (blob, _version) = build_winner_blob(&local, &remote)
             .unwrap()
             .expect("the fold-rejected member must force a clamped blob, not a None re-push");
 
@@ -2387,6 +3324,9 @@ mod tests {
         DecryptedTeam {
             payload: TeamPayload {
                 deployment_sites: vec![],
+                site_secret_emissions: vec![],
+                site_secret_incidents: vec![],
+                retired_integrations: vec![],
                 name: "T".to_string(),
                 description: None,
                 topic_id: None,
@@ -2483,6 +3423,9 @@ mod tests {
         // Data plane: remote is a strict descendant of local → RemoteNewer.
         let base_payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -2668,6 +3611,9 @@ mod tests {
         // Two concurrent data-plane edits off a shared base (mergeable).
         let base_payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -2717,5 +3663,204 @@ mod tests {
             decide_reconcile("t", &view_lr, &view_lr).unwrap(),
             ReconcileAction::KeepQuiet
         );
+    }
+
+    /// A history founded by an admin with two plain members under one data key, which the
+    /// unmergeable reconciliation tests extend on each branch and seal as that admin.
+    struct Divergence {
+        admin_secret: String,
+        admin: TeamMember,
+        first_pk: String,
+        second_pk: String,
+        founder_sk: ed25519_dalek::SigningKey,
+        signing_key: ed25519_dalek::SigningKey,
+        base: Vec<ControlOp>,
+        anchor: String,
+    }
+
+    impl Divergence {
+        fn new() -> Self {
+            let admin_secret = crypto::test_helpers::generate_secret_key();
+            let (founder_sk, founder_vk) = crypto::generate_signing_keypair().unwrap();
+            let admin = TeamMember {
+                public_key: crypto::test_helpers::get_public_key(&admin_secret),
+                name: "admin".to_string(),
+                role: TeamRole::Admin,
+                added_at: "2025-01-01T00:00:00Z".to_string(),
+                signing_identity: crypto::verifying_key_to_base64(&founder_vk),
+            };
+            let first_pk =
+                crypto::test_helpers::get_public_key(&crypto::test_helpers::generate_secret_key());
+            let second_pk =
+                crypto::test_helpers::get_public_key(&crypto::test_helpers::generate_secret_key());
+            let (signing_key, verifying_key) = crypto::generate_signing_keypair().unwrap();
+            let mut base = vec![add_op(
+                &admin.public_key,
+                &admin.signing_identity,
+                TeamRole::Admin,
+                vec![],
+                &founder_sk,
+            )];
+            for pk in [&first_pk, &second_pk] {
+                let parents = vec![base.last().unwrap().id()];
+                base.push(add_op(
+                    pk,
+                    &format!("id-{pk}"),
+                    TeamRole::Member,
+                    parents,
+                    &founder_sk,
+                ));
+            }
+            let parents = vec![base.last().unwrap().id()];
+            base.push(op(
+                ControlOpKind::RotateDataKey {
+                    new_team_vk: crypto::verifying_key_to_base64(&verifying_key),
+                },
+                parents,
+                &founder_sk,
+            ));
+            let anchor = control::test_support::genesis_hash(&base);
+            Self {
+                admin_secret,
+                admin,
+                first_pk,
+                second_pk,
+                founder_sk,
+                signing_key,
+                base,
+                anchor,
+            }
+        }
+
+        /// The shared history followed by `kind`, as one branch writes it.
+        fn log(&self, kind: ControlOpKind) -> Vec<ControlOp> {
+            let mut log = self.base.clone();
+            let parents = vec![log.last().unwrap().id()];
+            log.push(op(kind, parents, &self.founder_sk));
+            log
+        }
+
+        /// A branch sealed under `log` that lists the admin and the plain members of
+        /// `member_pks` at `generation`, with `incidents`, as the admin decrypts it.
+        fn branch(
+            &self,
+            log: &[ControlOp],
+            member_pks: &[&str],
+            generation: u64,
+            incidents: Vec<crate::domain::servers::deployment::secrets::SecretIncident>,
+        ) -> DecryptedTeam {
+            let mut members = vec![self.admin.clone()];
+            members.extend(member_pks.iter().map(|pk| member(pk)));
+            let payload = TeamPayload {
+                deployment_sites: vec![],
+                site_secret_emissions: vec![],
+                site_secret_incidents: incidents,
+                retired_integrations: Vec::new(),
+                name: "T".to_string(),
+                description: None,
+                topic_id: None,
+                integrations: vec![],
+                servers: vec![],
+                members,
+                rotation_generation: generation,
+            };
+            let snapshot = crdt::snapshot_from_payload(&payload).unwrap();
+            let blob = envelope::create_team_blob(
+                &payload.members,
+                &snapshot,
+                &auth(&self.signing_key, log, 1),
+            )
+            .unwrap();
+            self.decrypt(&blob)
+        }
+
+        fn decrypt(&self, blob: &str) -> DecryptedTeam {
+            envelope::decrypt_team_blob(blob, &self.admin_secret, &self.anchor).unwrap()
+        }
+
+        fn promotion(&self) -> ControlOpKind {
+            ControlOpKind::ChangeRole {
+                public_key: self.first_pk.clone(),
+                role: TeamRole::Admin,
+            }
+        }
+
+        fn role_of_first(&self, team: &DecryptedTeam) -> TeamRole {
+            team.payload
+                .members
+                .iter()
+                .find(|m| m.public_key == self.first_pk)
+                .unwrap()
+                .role
+        }
+    }
+
+    /// A loser holding a removal the winner lacks, and no site-secret record, still
+    /// re-signs the winner's snapshot: adopting the winner verbatim would drop the
+    /// removal, which the winner then recovers only if it fetches the loser's own blob.
+    #[test]
+    fn loser_blob_carries_a_removal_the_winner_lacks_without_any_record() {
+        let fx = Divergence::new();
+        let removal = |public_key: &str| ControlOpKind::RemoveMember {
+            public_key: public_key.to_string(),
+        };
+        let winner = fx.branch(&fx.log(removal(&fx.first_pk)), &[&fx.second_pk], 1, vec![]);
+        let loser = fx.branch(&fx.log(removal(&fx.second_pk)), &[&fx.first_pk], 1, vec![]);
+
+        let (blob, _) = build_loser_blob(&loser, &winner)
+            .unwrap()
+            .expect("the loser holds a removal the winner lacks");
+        let carried = fx.decrypt(&blob);
+        assert!(
+            carried
+                .payload
+                .members
+                .iter()
+                .all(|m| m.public_key != fx.first_pk && m.public_key != fx.second_pk),
+            "each branch's removal revokes its member"
+        );
+        assert_eq!(
+            carried.payload.rotation_generation, 2,
+            "the removal only the loser carried advances the generation"
+        );
+        assert!(
+            build_loser_blob(&winner, &carried).unwrap().is_none(),
+            "a loser whose removals the winner reflects adopts it verbatim"
+        );
+    }
+
+    /// A loser whose log promotes a member the winner still lists as a plain member
+    /// re-signs the winner's snapshot with that role, and revokes no one.
+    #[test]
+    fn loser_blob_carries_a_role_the_winner_lacks() {
+        let fx = Divergence::new();
+        let members = [fx.first_pk.as_str(), fx.second_pk.as_str()];
+        let winner = fx.branch(&fx.base, &members, 0, vec![]);
+        let loser = fx.branch(&fx.log(fx.promotion()), &members, 0, vec![]);
+
+        let (blob, _) = build_loser_blob(&loser, &winner)
+            .unwrap()
+            .expect("the loser's log sets a role the winner lacks");
+        let carried = fx.decrypt(&blob);
+        assert_eq!(fx.role_of_first(&carried), TeamRole::Admin);
+        assert_eq!(carried.payload.rotation_generation, 0);
+    }
+
+    /// A winner whose member list contradicts a role the loser's log sets re-signs its
+    /// own snapshot with that role, instead of keeping and re-pushing a blob that the
+    /// unioned control plane contradicts.
+    #[test]
+    fn winner_blob_carries_a_role_only_the_loser_holds() {
+        let fx = Divergence::new();
+        let members = [fx.first_pk.as_str(), fx.second_pk.as_str()];
+        let winner = fx.branch(&fx.base, &members, 0, vec![]);
+        let loser = fx.branch(&fx.log(fx.promotion()), &members, 0, vec![]);
+
+        let (blob, _) = build_winner_blob(&winner, &loser)
+            .unwrap()
+            .expect("the loser's log sets a role the winner lacks");
+        let reconciled = fx.decrypt(&blob);
+        assert_eq!(fx.role_of_first(&reconciled), TeamRole::Admin);
+        assert_eq!(reconciled.payload.rotation_generation, 0);
     }
 }

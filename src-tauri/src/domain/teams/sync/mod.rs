@@ -1,5 +1,9 @@
 //! P2P team synchronization via iroh + iroh-gossip.
 
+pub mod announcement_sequence;
+pub mod blob_transfer;
+pub mod fetch_gate;
+mod fetch_queue;
 mod listener;
 pub mod peers;
 pub mod personal;
@@ -19,9 +23,9 @@ use tokio_util::sync::CancellationToken;
 use crate::shared::event_emitter::EventEmitter;
 use crate::shared::events as typed_events;
 
+use self::blob_transfer::{BlobServer, PublishedBlobs};
 use self::listener::ListenerContext;
 use self::peers::{PeerRepository, PersonalPeerRepository};
-use self::protocol::SyncMessage;
 use self::state::{PersonalTopicHandle, SyncState, TeamTopicHandle};
 use crate::domain::teams::error::{Result, TeamError};
 use crate::domain::teams::repository::TeamRepository;
@@ -43,16 +47,26 @@ pub fn generate_topic_id() -> Result<String> {
     Ok(hex::encode(bytes))
 }
 
-/// Initializes the P2P sync layer.
-pub async fn start_sync(emitter: EventEmitter) -> Result<SyncState> {
+/// Initializes the P2P sync layer. `pool` holds the team blobs this device serves.
+pub async fn start_sync(emitter: EventEmitter, pool: SqlitePool) -> Result<SyncState> {
     let secret_key = transport::get_or_create_secret_key().await?;
+    let published = PublishedBlobs::default();
+    if let Err(e) = published.load_tombstones(&pool).await {
+        log::warn!("[Sync] Failed to load the removal tombstones this device serves: {e}");
+    }
+    let announcement_sequence =
+        Arc::new(announcement_sequence::AnnouncementSequence::load(pool.clone()).await?);
+    let blob_server = BlobServer::new(published.clone(), pool);
     let (endpoint, gossip, router, invite_handler) =
-        transport::spawn_transport(secret_key, emitter).await?;
+        transport::spawn_transport(secret_key, emitter, blob_server).await?;
 
     Ok(SyncState {
         endpoint,
         gossip,
         router,
+        published,
+        fetch_gate: Arc::default(),
+        announcement_sequence,
         topics: Arc::new(RwLock::new(HashMap::new())),
         blob_versions: Arc::new(RwLock::new(HashMap::new())),
         invite: invite_handler,
@@ -70,7 +84,7 @@ pub async fn initialize_sync(
     pool: SqlitePool,
     sync_slot: Arc<RwLock<Option<SyncState>>>,
 ) {
-    let sync = match start_sync(emitter.clone()).await {
+    let sync = match start_sync(emitter.clone(), pool.clone()).await {
         Ok(s) => s,
         Err(e) => {
             log::error!("[Sync] Failed to start sync: {}", e);
@@ -92,7 +106,7 @@ pub async fn initialize_sync(
         Ok(Some(k)) => k,
         Ok(None) => {
             log::info!("[Sync] No identity key yet, skipping team subscriptions");
-            *sync_slot.write().await = Some(sync);
+            store_sync(&sync_slot, sync, &pool, None).await;
             emitter.emit_serialized(events::SYNC_READY, &typed_events::SyncReady);
             return;
         }
@@ -113,8 +127,124 @@ pub async fn initialize_sync(
         log::error!("[Sync] Failed to subscribe personal topic: {}", e);
     }
 
-    *sync_slot.write().await = Some(sync);
+    store_sync(&sync_slot, sync, &pool, Some(&secret_key)).await;
     emitter.emit_serialized(events::SYNC_READY, &typed_events::SyncReady);
+}
+
+/// Makes `sync` available in `sync_slot`. A removal made while sync started recorded its
+/// tombstone but found no sync to publish it through, so the tombstones are loaded again
+/// under the write lock, which a command publishing one waits for, and those the load adds
+/// are announced to the neighbors connected already when `secret_key` signs for this
+/// device. A load that fails is tried again in the background until it succeeds or sync
+/// stops, since nothing else loads the recorded tombstones before a restart.
+async fn store_sync(
+    sync_slot: &Arc<RwLock<Option<SyncState>>>,
+    sync: SyncState,
+    pool: &SqlitePool,
+    secret_key: Option<&str>,
+) {
+    let published = sync.published.clone();
+    let cancel = sync.cancel.child_token();
+    let mut slot = sync_slot.write().await;
+    let loaded = published.load_tombstones(pool).await;
+    *slot = Some(sync);
+    let slot = slot.downgrade();
+    match loaded {
+        Ok(added) => announce_tombstones_of(slot.as_ref(), &added, secret_key).await,
+        Err(e) => {
+            log::warn!("[Sync] Failed to load the removal tombstones this device serves: {e}");
+            drop(slot);
+            tokio::spawn(keep_loading_tombstones(
+                published,
+                pool.clone(),
+                Arc::clone(sync_slot),
+                secret_key.map(str::to_string),
+                cancel,
+            ));
+        }
+    }
+}
+
+/// Loads the removal tombstones this device recorded into `published` as [`until_loaded`]
+/// schedules it, until a load succeeds or `cancel` fires, and announces those of the teams
+/// the load adds. A load runs without the sync lock, which commands wait for, since one
+/// that fails may have waited on a busy database; it restores the order of removals by
+/// itself.
+async fn keep_loading_tombstones(
+    published: PublishedBlobs,
+    pool: SqlitePool,
+    sync_slot: Arc<RwLock<Option<SyncState>>>,
+    secret_key: Option<String>,
+    cancel: CancellationToken,
+) {
+    until_loaded(&cancel, || {
+        let (published, pool, sync_slot, secret_key) = (
+            published.clone(),
+            pool.clone(),
+            Arc::clone(&sync_slot),
+            secret_key.clone(),
+        );
+        async move {
+            match published.load_tombstones(&pool).await {
+                Ok(added) => {
+                    let slot = sync_slot.read().await;
+                    announce_tombstones_of(slot.as_ref(), &added, secret_key.as_deref()).await;
+                    true
+                }
+                Err(e) => {
+                    log::warn!(
+                        "[Sync] Failed to load the removal tombstones this device serves: {e}"
+                    );
+                    false
+                }
+            }
+        }
+    })
+    .await;
+}
+
+/// Announces the removal tombstones of the teams in `added` to the neighbors connected
+/// already, when `sync` runs and `secret_key` signs for this device.
+async fn announce_tombstones_of(
+    sync: Option<&SyncState>,
+    added: &[String],
+    secret_key: Option<&str>,
+) {
+    let (Some(sync), Some(secret_key)) = (sync, secret_key) else {
+        return;
+    };
+    for team_id in added {
+        if let Err(e) = sync.announce_tombstones(team_id, secret_key).await {
+            log::warn!("[Sync] Failed to announce the removal tombstones of team {team_id}: {e}");
+        }
+    }
+}
+
+/// First delay before loading the recorded tombstones again after a failed load, doubled
+/// after each failure up to [`TOMBSTONE_RELOAD_MAX_DELAY`].
+const TOMBSTONE_RELOAD_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Longest delay between two loads of the recorded tombstones.
+const TOMBSTONE_RELOAD_MAX_DELAY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// Runs `load` after [`TOMBSTONE_RELOAD_DELAY`], then again after a delay doubling up to
+/// [`TOMBSTONE_RELOAD_MAX_DELAY`] while it fails, until it succeeds or `cancel` fires.
+async fn until_loaded<F, Fut>(cancel: &CancellationToken, mut load: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let mut delay = TOMBSTONE_RELOAD_DELAY;
+    loop {
+        tokio::select! {
+            () = cancel.cancelled() => return,
+            () = tokio::time::sleep(delay) => {}
+        }
+        if load().await {
+            return;
+        }
+        delay = (delay * 2).min(TOMBSTONE_RELOAD_MAX_DELAY);
+    }
 }
 
 /// Watches the endpoint's home-relay connection status and emits a
@@ -236,6 +366,10 @@ pub(super) async fn subscribe_team_gossip(
     let team_repo = crate::domain::teams::repository::TeamRepository::new(pool.clone());
     listener::spawn_team_listener(ListenerContext {
         emitter: emitter.clone(),
+        endpoint: res.endpoint.clone(),
+        published: res.published.clone(),
+        fetch_gate: res.fetch_gate.clone(),
+        announcement_sequence: res.announcement_sequence.clone(),
         team_repo,
         peer_repo,
         team_id: team_id.to_string(),
@@ -262,6 +396,10 @@ impl SyncState {
     fn gossip_resources(&self) -> personal::GossipResources {
         personal::GossipResources {
             gossip: self.gossip.clone(),
+            endpoint: self.endpoint.clone(),
+            published: self.published.clone(),
+            fetch_gate: self.fetch_gate.clone(),
+            announcement_sequence: self.announcement_sequence.clone(),
             topics: self.topics.clone(),
             blob_versions: self.blob_versions.clone(),
             parent_cancel: self.cancel.clone(),
@@ -306,22 +444,17 @@ impl SyncState {
         let teams = service.get_all_with_topic().await?;
 
         for info in &teams {
+            self.record_signed_version(&info.team_id, &info.encrypted_blob, info.version)
+                .await;
             if let Err(e) = self
-                .subscribe_new_team(
-                    emitter,
-                    pool,
-                    &info.team_id,
-                    &info.topic_id,
-                    info.version,
-                    secret_key,
-                )
+                .subscribe_team(emitter, pool, &info.team_id, &info.topic_id, secret_key)
                 .await
             {
                 log::warn!("[Sync] Failed to subscribe team {}: {}", info.team_id, e);
             }
         }
 
-        self.announce_current_blobs(&teams).await;
+        self.announce_current_blobs(&teams, secret_key).await;
         log::info!("[Sync] Subscribed to {} team(s)", teams.len());
         Ok(())
     }
@@ -346,59 +479,120 @@ impl SyncState {
         .await
     }
 
-    /// Broadcasts a blob update to all peers in a team's gossip topic.
+    /// Publishes a blob update to the peers of a team, and returns whether it did: this
+    /// device serves the blob and the team's gossip topic announces it, signed by the
+    /// member whose age key is `secret_key`, unless the team stores another blob by then.
     pub async fn broadcast_blob(
         &self,
         team_id: &str,
         blob_content: &str,
         version: u64,
-    ) -> Result<()> {
-        let sender = {
-            let topics = self.topics.read().await;
-            let handle = topics
-                .get(team_id)
-                .ok_or_else(|| TeamError::Sync(format!("Team {} not subscribed", team_id)))?;
-            handle.sender.clone()
-        };
+        secret_key: &str,
+    ) -> Result<bool> {
+        let sender = self.team_sender(team_id).await?;
 
-        let msg = SyncMessage::new(blob_content.to_string(), version);
-
-        let payload = serde_json::to_vec(&msg)
-            .map_err(|e| TeamError::Sync(format!("Failed to serialize: {}", e)))?;
-
-        sender
-            .broadcast(Bytes::from(payload))
-            .await
-            .map_err(|e| TeamError::Sync(format!("Broadcast failed: {}", e)))?;
-
-        self.blob_versions
-            .write()
-            .await
-            .insert(team_id.to_string(), version);
+        let signer =
+            crate::domain::teams::service::TeamService::signing_keypair_from_secret(secret_key)?;
+        let announced = self
+            .announcer(team_id, &sender, &signer)
+            .publish(blob_content, version)
+            .await?;
+        if !announced {
+            log::debug!("[Sync] Skipped announcing a blob of team {team_id} replaced meanwhile");
+            return Ok(false);
+        }
 
         log::info!(
-            "[Sync] Broadcast blob v{} for team {} ({} bytes)",
+            "[Sync] Announced blob v{} for team {} ({} bytes)",
             version,
             team_id,
             blob_content.len()
         );
 
-        Ok(())
+        Ok(true)
     }
 
-    /// Announces current blobs to peers for all subscribed teams.
+    /// Publishes the tombstone of a member removal to that member alone, whose signing
+    /// identity is `recipient_signing_identity`. This device serves it to every device of
+    /// that member until its retention ends, and announces it again, naming that member,
+    /// whenever a neighbor connects. Its announcements are signed by the member whose age
+    /// key is `secret_key`.
+    pub async fn publish_tombstone(
+        &self,
+        team_id: &str,
+        tombstone: &str,
+        version: u64,
+        recipient_signing_identity: &str,
+        secret_key: &str,
+    ) -> Result<()> {
+        let sender = self.team_sender(team_id).await?;
+        let signer =
+            crate::domain::teams::service::TeamService::signing_keypair_from_secret(secret_key)?;
+        self.announcer(team_id, &sender, &signer)
+            .publish_tombstone(tombstone, version, recipient_signing_identity)
+            .await
+    }
+
+    /// Announces again the removal tombstones of `team_id` within their retention, for the
+    /// neighbors connected already, signed by the member whose age key is `secret_key`.
+    pub async fn announce_tombstones(&self, team_id: &str, secret_key: &str) -> Result<()> {
+        let sender = self.team_sender(team_id).await?;
+        let signer =
+            crate::domain::teams::service::TeamService::signing_keypair_from_secret(secret_key)?;
+        self.announcer(team_id, &sender, &signer)
+            .announce_tombstones()
+            .await
+    }
+
+    /// Announces blobs on the topic of `team_id`, through its gossip `sender`, as this
+    /// device of the member signing with `signer`.
+    fn announcer<'a>(
+        &'a self,
+        team_id: &'a str,
+        sender: &'a iroh_gossip::api::GossipSender,
+        signer: &'a ed25519_dalek::SigningKey,
+    ) -> blob_transfer::Announcer<'a> {
+        blob_transfer::Announcer {
+            team_id,
+            sender,
+            published: &self.published,
+            provider: self.endpoint.id(),
+            signer,
+            sequence: &self.announcement_sequence,
+            versions: &self.blob_versions,
+        }
+    }
+
+    /// The gossip sender of a subscribed team.
+    async fn team_sender(&self, team_id: &str) -> Result<iroh_gossip::api::GossipSender> {
+        let topics = self.topics.read().await;
+        let handle = topics
+            .get(team_id)
+            .ok_or_else(|| TeamError::Sync(format!("Team {} not subscribed", team_id)))?;
+        Ok(handle.sender.clone())
+    }
+
+    /// Announces current blobs to peers for all subscribed teams, signed by the member
+    /// whose age key is `secret_key`.
     /// Called once at startup after all gossip subscriptions are established.
     pub async fn announce_current_blobs(
         &self,
         teams: &[crate::domain::teams::service::TeamSyncInfo],
+        secret_key: &str,
     ) {
         let mut count = 0;
         for team in teams {
             match self
-                .broadcast_blob(&team.team_id, &team.encrypted_blob, team.version)
+                .broadcast_blob(
+                    &team.team_id,
+                    &team.encrypted_blob,
+                    team.version,
+                    secret_key,
+                )
                 .await
             {
-                Ok(()) => count += 1,
+                Ok(true) => count += 1,
+                Ok(false) => {}
                 Err(e) => log::warn!(
                     "[Sync] Startup announce failed for team {}: {}",
                     team.team_id,
@@ -414,26 +608,22 @@ impl SyncState {
         }
     }
 
-    /// Registers a new team in the sync layer: sets the initial blob version and subscribes to gossip.
-    pub async fn subscribe_new_team(
-        &self,
-        emitter: &EventEmitter,
-        pool: &SqlitePool,
-        team_id: &str,
-        topic_id: &str,
-        version: u64,
-        secret_key: &str,
-    ) -> Result<()> {
+    /// Records that `blob`, the stored blob of `team_id`, signs `version`, which the
+    /// re-announcements of that blob carry.
+    async fn record_signed_version(&self, team_id: &str, blob: &str, version: u64) {
         self.blob_versions
             .write()
             .await
-            .insert(team_id.to_string(), version);
-        self.subscribe_team(emitter, pool, team_id, topic_id, secret_key)
-            .await
+            .entry(team_id.to_string())
+            .or_default()
+            .record(
+                crate::domain::teams::crypto::sha256_hex(blob.as_bytes()),
+                version,
+            );
     }
 
     /// Subscribes to a new team's gossip topic and broadcasts the personal blob.
-    /// Called after creating or joining a team.
+    /// Called after creating or joining a team, whose stored blob signs `version`.
     pub async fn on_team_joined(
         &self,
         emitter: &EventEmitter,
@@ -443,7 +633,12 @@ impl SyncState {
         version: u64,
         secret_key: &str,
     ) -> Result<()> {
-        self.subscribe_new_team(emitter, pool, team_id, topic_id, version, secret_key)
+        let blob = TeamRepository::new(pool.clone())
+            .get_blob(team_id)
+            .await?
+            .ok_or_else(|| TeamError::NotFound(team_id.to_string()))?;
+        self.record_signed_version(team_id, &blob, version).await;
+        self.subscribe_team(emitter, pool, team_id, topic_id, secret_key)
             .await?;
         if let Err(e) = self.broadcast_personal_blob(pool, secret_key).await {
             log::warn!(
@@ -650,6 +845,7 @@ impl SyncState {
 
         let wire = serde_json::to_vec(&encrypted)
             .map_err(|e| TeamError::Sync(format!("Serialize personal blob failed: {e}")))?;
+        protocol::ensure_fits_one_frame(&wire)?;
 
         handle
             .sender
@@ -690,5 +886,102 @@ impl SyncState {
     }
 }
 
+/// A loopback endpoint whose peers resolve through the returned in-memory lookup.
+#[cfg(test)]
+pub(super) async fn loopback_endpoint() -> (Endpoint, iroh::address_lookup::memory::MemoryLookup) {
+    let lookup = iroh::address_lookup::memory::MemoryLookup::new();
+    let endpoint = Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .address_lookup(lookup.clone())
+        .bind_addr("127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap())
+        .unwrap()
+        .bind()
+        .await
+        .unwrap();
+    (endpoint, lookup)
+}
+
 #[cfg(test)]
 mod integration_tests;
+
+#[cfg(test)]
+mod tombstone_reload_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_load_is_tried_again_after_a_growing_delay_until_it_succeeds() {
+        let attempts = AtomicUsize::new(0);
+        let started = tokio::time::Instant::now();
+        until_loaded(&CancellationToken::new(), || {
+            let attempt = attempts.fetch_add(1, Ordering::Relaxed);
+            async move { attempt == 2 }
+        })
+        .await;
+        assert_eq!(attempts.load(Ordering::Relaxed), 3);
+        // One, then two, then four seconds.
+        assert_eq!(started.elapsed(), Duration::from_secs(7));
+    }
+
+    #[tokio::test]
+    async fn the_recorded_tombstones_load_once_the_database_answers_again() {
+        use crate::domain::teams::{crypto, model::TeamRole, service::TeamService};
+        let (db, secret, team, _) = crate::domain::servers::deployment::shared_tests::setup().await;
+        let teams = TeamService::with_key(db.clone(), secret);
+        let member_secret = crypto::test_helpers::generate_secret_key();
+        let member_key = crypto::test_helpers::get_public_key(&member_secret);
+        let identity = crypto::verifying_key_to_base64(
+            &TeamService::signing_keypair_from_secret(&member_secret)
+                .unwrap()
+                .verifying_key(),
+        );
+        teams
+            .add_member(&team, &member_key, &identity, "Member", TeamRole::Member)
+            .await
+            .unwrap();
+        teams.remove_member(&team, &member_key).await.unwrap();
+        // The table the tombstone is recorded in cannot be read when the loads start...
+        sqlx::query("ALTER TABLE team_tombstones RENAME TO team_tombstones_unavailable")
+            .execute(&db)
+            .await
+            .unwrap();
+        let published = PublishedBlobs::default();
+        let loads = tokio::spawn(keep_loading_tombstones(
+            published.clone(),
+            db.clone(),
+            Arc::new(RwLock::new(None)),
+            None,
+            CancellationToken::new(),
+        ));
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        sqlx::query("ALTER TABLE team_tombstones_unavailable RENAME TO team_tombstones")
+            .execute(&db)
+            .await
+            .unwrap();
+        // ...and a later load holds it once the table is back, so the next one adds nothing.
+        tokio::time::timeout(Duration::from_secs(10), loads)
+            .await
+            .expect("the tombstones load once the database answers")
+            .unwrap();
+        assert!(published.load_tombstones(&db).await.unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_sync_ends_the_loads() {
+        let cancel = CancellationToken::new();
+        let attempts = AtomicUsize::new(0);
+        let loads = until_loaded(&cancel, || {
+            attempts.fetch_add(1, Ordering::Relaxed);
+            async { false }
+        });
+        tokio::pin!(loads);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(10), &mut loads)
+                .await
+                .is_err()
+        );
+        cancel.cancel();
+        loads.await;
+        assert_eq!(attempts.load(Ordering::Relaxed), 3);
+    }
+}

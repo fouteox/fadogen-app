@@ -72,7 +72,7 @@ pub async fn update_team(
     if blob_update.is_some() {
         log::info!("[Teams] Team {} update broadcast to peers via P2P", id);
     }
-    maybe_broadcast(&state, &id, blob_update).await;
+    maybe_broadcast(&state, &id, blob_update).await?;
     Ok(team)
 }
 
@@ -86,7 +86,7 @@ pub async fn acknowledge_credential_rotation(
 ) -> Result<()> {
     let service = service_with_key(&state)?;
     let blob_update = service.acknowledge_credential_rotation(&team_id).await?;
-    maybe_broadcast(&state, &team_id, Some(blob_update)).await;
+    maybe_broadcast(&state, &team_id, Some(blob_update)).await?;
     Ok(())
 }
 
@@ -111,14 +111,14 @@ pub async fn select_team(id: String, state: State<'_, AppState>) -> Result<()> {
 #[specta::specta]
 pub async fn delete_team(id: String, state: State<'_, AppState>) -> Result<()> {
     let secret_key = crate::domain::identity::service::require_private_key()?;
+    // The team leaves its topic only once deleted, since the topic announces the tombstones
+    // this device owes until then.
+    TeamService::new(state.db.clone()).delete_team(&id).await?;
     if let Some(sync) = state.sync.read().await.as_ref()
         && let Err(e) = sync.on_team_left(&state.db, &id, &secret_key).await
     {
         log::warn!("[Sync] Failed to sync team removal {}: {}", id, e);
     }
-
-    let service = TeamService::new(state.db.clone());
-    service.delete_team(&id).await?;
 
     Ok(())
 }

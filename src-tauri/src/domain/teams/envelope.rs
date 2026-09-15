@@ -22,8 +22,11 @@ pub struct TeamBlobInner {
     /// Ed25519 signature (Base64) over [`signed_message`], made by the current team
     /// data key — the key the control log's latest `RotateDataKey` establishes.
     pub signature: String,
-    /// Monotonic version counter (starts at 1). A pre-decrypt anti-replay hint only;
-    /// authority is the control-plane fold.
+    /// Version counter, starting at 1. A write raises it, while adopting another branch may
+    /// lower it, so it orders neither announcements, which the sequence of their provider
+    /// orders, nor CRDT merges, which version vectors decide. Authority is the control-plane
+    /// fold, and an unmergeable divergence reads the version only to break a tie between
+    /// rotation generations.
     pub version: u64,
     /// Author-signed control-plane operation log (the membership/rotation op-DAG,
     /// see [`super::control`]). Bound by the team signature ([`signed_message`]) so
@@ -63,6 +66,10 @@ pub struct TeamPayload {
     pub integrations: Vec<Integration>,
     pub servers: Vec<Server>,
     pub deployment_sites: Vec<crate::domain::servers::deployment::shared::DeploymentSite>,
+    pub site_secret_emissions: Vec<crate::domain::servers::deployment::secrets::SecretEmission>,
+    pub site_secret_incidents: Vec<crate::domain::servers::deployment::secrets::SecretIncident>,
+    /// VPS provider integrations this team deleted, recorded append-only like incidents.
+    pub retired_integrations: Vec<crate::domain::teams::model::RetiredIntegration>,
     pub members: Vec<TeamMember>,
     /// Monotonic rotation generation, incremented on **every** member removal. A
     /// removed member's access to the real provider tokens / SSH keys outlives the
@@ -242,6 +249,9 @@ pub fn create_tombstone_blob(
 ) -> Result<String> {
     let payload = TeamPayload {
         deployment_sites: vec![],
+        site_secret_emissions: vec![],
+        site_secret_incidents: vec![],
+        retired_integrations: vec![],
         name: team_name.to_string(),
         description: None,
         topic_id: None,
@@ -441,6 +451,9 @@ mod tests {
 
         let payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "Test Team".to_string(),
             description: Some("A test team".to_string()),
             topic_id: None,
@@ -567,6 +580,9 @@ mod tests {
         let members = vec![make_member(&admin_pubkey, "Admin", TeamRole::Admin)];
         let payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "Signed Team".to_string(),
             description: None,
             topic_id: None,
@@ -673,6 +689,9 @@ mod tests {
         ];
         let payload_v1 = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "Team".to_string(),
             description: None,
             topic_id: None,
@@ -706,6 +725,9 @@ mod tests {
         ];
         let payload_v2 = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
+            retired_integrations: vec![],
             members: members_v2.clone(),
             ..payload_v1
         };
@@ -909,6 +931,9 @@ mod tests {
         let members = vec![make_member(&admin_pk, "Admin", TeamRole::Admin)];
         let payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -954,6 +979,9 @@ mod tests {
         let members = vec![make_member(&admin_pk, "Admin", TeamRole::Admin)];
         let payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -1035,6 +1063,9 @@ mod tests {
         ];
         let payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -1082,6 +1113,9 @@ mod tests {
         ];
         let payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
+            retired_integrations: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,

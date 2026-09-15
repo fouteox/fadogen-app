@@ -81,7 +81,7 @@ fn ci_config(fixture: &Fixture, fingerprint: &str) -> SshConfig {
 }
 
 #[tokio::test]
-#[ignore = "requires the opt-in disposable OrbStack SSH/ACME fixture"]
+#[ignore = "requires the opt-in disposable VM SSH/ACME fixture"]
 async fn deployment_over_real_ssh_and_acme() {
     assert_eq!(
         std::env::var("FADOGEN_DISPOSABLE_DEPLOYMENT_TESTS").as_deref(),

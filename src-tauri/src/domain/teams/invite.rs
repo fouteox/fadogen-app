@@ -28,6 +28,11 @@ use super::error::{Result, TeamError};
 
 pub const INVITE_ALPN: &[u8] = b"fadogen/invite/1";
 const MAX_STREAM_SIZE: usize = 65_536;
+/// The admin's response carries the team blob its invitation has just added a member to,
+/// which the growth budget bounds. That blob is JSON around one base64 string, which
+/// escaping grows by a few bytes only, so the rest covers the framing, and a longer
+/// response is refused before it is read in full.
+const MAX_JOIN_RESPONSE_BYTES: usize = super::sync::protocol::TEAM_BLOB_GROWTH_BUDGET_BYTES + 4_096;
 pub const INVITE_TIMEOUT_SECS: u32 = 300;
 pub const INVITE_TIMEOUT: Duration = Duration::from_secs(INVITE_TIMEOUT_SECS as u64);
 
@@ -387,10 +392,11 @@ pub async fn request_join(
     );
     on_sas_ready(&sas);
 
-    let response_bytes = tokio::time::timeout(INVITE_TIMEOUT, recv.read_to_end(MAX_STREAM_SIZE))
-        .await
-        .map_err(|_| TeamError::Invitation("Timed out waiting for admin response".into()))?
-        .map_err(|e| TeamError::Invitation(format!("Read response failed: {}", e)))?;
+    let response_bytes =
+        tokio::time::timeout(INVITE_TIMEOUT, recv.read_to_end(MAX_JOIN_RESPONSE_BYTES))
+            .await
+            .map_err(|_| TeamError::Invitation("Timed out waiting for admin response".into()))?
+            .map_err(|e| TeamError::Invitation(format!("Read response failed: {}", e)))?;
 
     let _ = send.finish();
 
@@ -453,6 +459,85 @@ mod tests {
     fn test_parse_invalid_code() {
         assert!(parse_invite_code("!!!invalid!!!").is_err());
         assert!(parse_invite_code("AAAA").is_err()); // Too short
+    }
+
+    /// An endpoint answering any join request with `answer`, as a hostile inviter can.
+    #[derive(Debug, Clone)]
+    struct Answering(Arc<Vec<u8>>);
+
+    impl ProtocolHandler for Answering {
+        async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
+            let answered = async {
+                let (mut send, mut recv) = connection.accept_bi().await?;
+                let mut len = [0u8; 4];
+                recv.read_exact(&mut len).await?;
+                let mut request = vec![0u8; u32::from_be_bytes(len) as usize];
+                recv.read_exact(&mut request).await?;
+                send.write_all(&self.0).await?;
+                send.finish()?;
+                let _ = tokio::time::timeout(Duration::from_secs(10), recv.read_to_end(0)).await;
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+            };
+            answered.await.map_err(AcceptError::from_boxed)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_longer_than_an_accepted_team_blob_is_refused_before_it_is_parsed() {
+        let (admin, _) = crate::domain::teams::sync::loopback_endpoint().await;
+        let (joiner, lookup) = crate::domain::teams::sync::loopback_endpoint().await;
+        lookup.add_endpoint_info(admin.addr());
+        let admin_id = admin.id();
+        // An accepted blob is within the growth budget and escapes by a few bytes only, so an
+        // answer past that and its framing is never read in full.
+        let oversized =
+            vec![b' '; super::super::sync::protocol::TEAM_BLOB_GROWTH_BUDGET_BYTES + 4_097];
+        let router = iroh::protocol::Router::builder(admin)
+            .accept(INVITE_ALPN, Answering(Arc::new(oversized)))
+            .spawn();
+        let request = JoinRequest {
+            age_public_key: "age1joiner".into(),
+            signing_identity: String::new(),
+            invite_id: "deadbeef".into(),
+            display_name: "Joiner".into(),
+        };
+        let Err(error) = request_join(&joiner, admin_id, &request, |_| {}).await else {
+            panic!("the oversized answer was read");
+        };
+        assert!(
+            error.to_string().contains("Read response failed"),
+            "{error}"
+        );
+        router.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_accepted_answer_escapes_its_team_blob_by_a_few_bytes_only() {
+        let (db, _, team, _) = crate::domain::servers::deployment::shared_tests::setup().await;
+        let blob = super::super::repository::TeamRepository::new(db)
+            .get_blob(&team)
+            .await
+            .unwrap()
+            .unwrap();
+        // The blob is JSON around one base64 string, so the characters its escaping grows do
+        // not multiply with its size...
+        let escaped = blob
+            .chars()
+            .filter(|c| matches!(c, '"' | '\\') || c.is_control())
+            .count();
+        assert!(escaped <= 16, "{escaped} characters to escape");
+        // ...and the framing budget covers them with the answer's other fields.
+        let answer = JoinResponse::Accepted {
+            team_id: team,
+            blob: blob.clone(),
+            topic_id: "a".repeat(64),
+        };
+        let framing = serde_json::to_vec(&answer).unwrap().len() - blob.len();
+        assert!(
+            framing
+                <= MAX_JOIN_RESPONSE_BYTES
+                    - super::super::sync::protocol::TEAM_BLOB_GROWTH_BUDGET_BYTES
+        );
     }
 
     #[test]

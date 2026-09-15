@@ -234,6 +234,19 @@ impl AppState {
     }
 }
 
+/// A run holding a server's provisioning slot.
+pub struct ProvisioningRun {
+    /// Shared with the runner, so that `cancel_provisioning` stops it.
+    pub cancel: CancellationToken,
+    /// Whether this run is a key rotation, which a later rotation never waits behind.
+    pub rotation: bool,
+    /// A rotation refused while this run held the slot, started once the run releases it.
+    pub deferred: Option<Box<dyn FnOnce() + Send>>,
+}
+
+/// In-flight provisioning runs, keyed by server id.
+pub type ProvisioningRuns = Arc<parking_lot::Mutex<HashMap<String, ProvisioningRun>>>;
+
 pub struct AppState {
     pub db: SqlitePool,
     pub emitter: EventEmitter,
@@ -249,13 +262,13 @@ pub struct AppState {
     pub typesense: SingletonServiceState<RunningSingleton, ServiceMetadata>,
     pub datastore: DatastoreState,
     pub tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
-    /// Cancellation tokens for in-flight provisioning runs, keyed by server id.
+    /// In-flight provisioning runs, keyed by server id.
     ///
     /// Guarded by a `parking_lot::Mutex`: it is only ever locked for the brief,
     /// synchronous check-insert-remove of a run registration (never across an
     /// `.await`), so a sync lock is the right tool and lets the RAII run guard
     /// free the slot on drop without spawning a task.
-    pub provisioning: Arc<parking_lot::Mutex<HashMap<String, CancellationToken>>>,
+    pub provisioning: ProvisioningRuns,
     pub sync: Arc<RwLock<Option<SyncState>>>,
     pub initial_minimize_pending: AtomicBool,
     pub generating_project: AtomicBool,

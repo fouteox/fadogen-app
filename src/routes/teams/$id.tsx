@@ -14,6 +14,7 @@ import { MemberDialog } from "@/components/teams/member-dialog";
 import { InviteDialog } from "@/components/teams/invite-dialog";
 import { RemoveMemberDialog } from "@/components/teams/remove-member-dialog";
 import { CredentialRotationNotice } from "@/components/teams/credential-rotation-notice";
+import { SiteSecretsBlockedNotice } from "@/components/teams/site-secrets-blocked-notice";
 import { TeamAvatar } from "@/components/teams/team-avatar";
 import { useTeamDetail, useUpdateMemberRole } from "@/hooks/queries/use-teams";
 import { usePublicKey } from "@/hooks/queries/use-identity";
@@ -128,6 +129,7 @@ function TeamDetailPage() {
           </div>
 
           {isAdmin && <CredentialRotationNotice team={team} providers={providers} />}
+          {isAdmin && <SiteSecretsBlockedNotice team={team} />}
 
           <div className="flex flex-col gap-4">
             <Section

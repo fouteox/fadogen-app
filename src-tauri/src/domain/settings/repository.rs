@@ -105,6 +105,28 @@ pub async fn set_personal_blob_version(pool: &SqlitePool, version: u64) -> Resul
     Ok(())
 }
 
+/// Gets the last sequence this device signed into a team blob announcement.
+pub async fn get_announcement_sequence(pool: &SqlitePool) -> Result<u64> {
+    let sequence: i64 =
+        sqlx::query_scalar("SELECT announcement_sequence FROM settings WHERE id = 1")
+            .fetch_one(pool)
+            .await?;
+    Ok(sequence as u64)
+}
+
+/// Records the last sequence this device signed into a team blob announcement, never below
+/// the one recorded already: a draw stopped during its write may still land after a later
+/// draw, and must not bring back a sequence that draw handed out.
+pub async fn set_announcement_sequence(pool: &SqlitePool, sequence: u64) -> Result<()> {
+    sqlx::query(
+        "UPDATE settings SET announcement_sequence = MAX(announcement_sequence, ?) WHERE id = 1",
+    )
+    .bind(sequence as i64)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Gets the app version that last extracted bundled binaries.
 pub async fn get_extracted_app_version(pool: &SqlitePool) -> Result<String> {
     Ok(
@@ -142,6 +164,15 @@ mod tests {
             .expect("connect temp sqlite");
         sqlx::migrate!().run(&pool).await.expect("run migrations");
         (dir, pool)
+    }
+
+    #[tokio::test]
+    async fn a_recorded_announcement_sequence_never_goes_back() {
+        let pool = crate::domain::servers::deployment::shared_tests::pool().await;
+        set_announcement_sequence(&pool, 10).await.unwrap();
+        // A draw whose write lands after a later draw's leaves the later sequence recorded.
+        set_announcement_sequence(&pool, 7).await.unwrap();
+        assert_eq!(get_announcement_sequence(&pool).await.unwrap(), 10);
     }
 
     #[tokio::test]
