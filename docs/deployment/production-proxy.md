@@ -55,7 +55,7 @@ and data directories without starting a server. The image workflow checks both D
 architectures. The existing prototype's live TLS/socket-activation evidence is
 recorded in ADR 0021; it is not a live qualification of this implementation.
 
-The [local OrbStack integration scenario](../testing/deployment-orbstack.md)
+The [local Tart integration scenario](../testing/deployment-tart.md)
 exercises the actual preparation service, custom image, SSH executor, HTTP-01
 issuance against a local Pebble CA, HTTPS traffic, client IP preservation and
 CA-offline reboot. Public ACME and cloud-provider VPS qualification remain

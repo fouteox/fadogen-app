@@ -2,37 +2,54 @@
 
 Run the current deployment implementation through real SSH, rootless Podman,
 Quadlet, the repository's custom Caddy image, HTTP-01 and HTTPS in a disposable
-OrbStack Debian 13 VM. This is an opt-in local test; it dispatches no hosted CI.
+Tart Debian 13 VM. This is an opt-in local test; it dispatches no hosted CI.
 
 ## Reproduce
 
-Prerequisites: macOS with OrbStack running, `orb`/`orbctl`, Python 3, OpenSSH,
-`curl`, and the repository's normal Rust test dependencies and resource setup.
-The VM downloads Debian packages, container images, Go modules and the pinned
-Ansible dependencies. Allow roughly ten minutes and 6 GiB of VM memory.
+Prerequisites: macOS with Tart, Python 3, OpenSSH, `curl`, and the repository's
+normal Rust test dependencies and resource setup. The runner was qualified with
+Tart 2.37.0. The first run pulls `ghcr.io/cirruslabs/debian:trixie`, about 0.6 GiB
+compressed and 2 GiB in Tart's cache. The VM downloads Debian packages, container
+images, Go modules and the pinned Ansible dependencies. Allow roughly twenty
+minutes and 6 GiB of VM memory.
+
+Run it from a terminal with macOS local network access. Terminal.app has it by
+default, while a shell started by an app denied that permission reaches no VM and
+fails with `No route to host`.
 
 From the repository root, choose a new log directory:
 
 ```sh
-python3 scripts/testing/qualify-deployment-orbstack.py \
+python3 scripts/testing/qualify-deployment-tart.py \
   --output /tmp/fadogen-deployment-qualification
 ```
 
-`CARGO_TARGET_DIR` can point to an existing test cache. The runner creates a new
-randomly named VM with no host mounts or forwarded SSH agent and isolated
-networking. It never selects an existing VM. Its `finally` block deletes that VM
-and temporary SSH credentials on success or failure; logs remain in `--output`.
-A forced kill or host crash can bypass cleanup: the printed VM name identifies
-exactly which disposable resource to remove. It starts no app development server
-and performs no Tauri or frontend build. The container build is only the proxy
-under test and a deliberately unready fixture application.
+`CARGO_TARGET_DIR` can point to an existing test cache. The runner clones a new
+randomly named VM from that image, with no host mounts or forwarded SSH agent. It
+never selects an existing VM. Its `finally` block deletes that VM and temporary SSH
+credentials on success, failure or SIGTERM; logs remain in `--output`. A forced
+kill or host crash can bypass cleanup: the printed VM name identifies exactly which
+disposable resource to remove with `tart delete`. It starts no app development
+server and performs no Tauri or frontend build. The container build is only the
+proxy under test and a deliberately unready fixture application.
+
+The VM uses Tart's default shared network, so it can reach the Mac and the local
+network. Tart's Softnet isolation would need a set-user-ID or password-less sudo
+`softnet` binary, which the runner does not require.
+
+The bootstrap adapts the Cirrus Labs image to a fresh server. It disables the
+image's well-known `admin` password, stops the unattended-upgrade timers that would
+take the APT lock mid-run, and replaces systemd-resolved with the Mac's own default
+DNS servers, because vmnet's DNS forwarder answers SERVFAIL to A queries for names
+without IPv6 records, such as `ghcr.io`.
 
 The Linux fixture script refuses to run outside the `deploy` account in a VM
 marked by the runner and requires `FADOGEN_DISPOSABLE_DEPLOYMENT_TESTS=1` plus a
 fresh Fadogen configuration. The Rust SSH test is ignored by default and separately
 requires that opt-in and `FADOGEN_DEPLOYMENT_FIXTURE`. Host keys are obtained through
-OrbStack's control channel before SSH and pinned in both OpenSSH and the real
-application SSH client; no SSH or HTTPS verification is disabled.
+Tart's guest agent before SSH and pinned in both OpenSSH and the real application
+SSH client; no SSH or HTTPS verification is disabled. The guest agent runs as the
+image's `admin` account, whose password-less sudo reaches `root` and `deploy`.
 
 ## Scenarios
 
@@ -62,9 +79,9 @@ application SSH client; no SSH or HTTPS verification is disabled.
   authenticated CI session, and prevents a stale app from recreating that UUID.
   The other site continues serving. A deliberately wrong SSH pin is rejected.
 - With Pebble and its DNS fixture stopped, restarting Caddy must reuse the stored
-  certificate. Then the controller restarts the whole VM, checks that the kernel
-  boot identity changed, and verifies HTTPS and active proxy Units while the CA
-  and DNS containers remain stopped.
+  certificate. Then the controller powers the VM off from inside the guest, boots
+  it again, checks that the kernel boot identity changed, and verifies HTTPS and
+  active proxy Units while the CA and DNS containers remain stopped.
 
 - The separate [APP_SECRET publication scenario](site-secrets.md) uses real
   Podman objects and disposable non-root consumers to check file mounts,
@@ -73,7 +90,7 @@ application SSH client; no SSH or HTTPS verification is disabled.
 
 ## Limits
 
-This verifies a native-architecture OrbStack VM with a local ACME authority.
+This verifies a native-architecture Tart VM with a local ACME authority.
 It does not qualify public Let's Encrypt issuance, external DNS, cloud-provider
 firewalls, NAT traversal, iroh relays, an interactive Tauri UI, another image
 architecture, or interruption at every deployment step. Deterministic Python
@@ -103,7 +120,22 @@ manager continues to define what “online” means.
 References: [Quadlet's implicit network dependencies](https://docs.podman.io/en/v5.4.2/markdown/podman-systemd.unit.5.html#implicit-network-dependencies),
 [systemd network synchronization](https://systemd.io/NETWORK_ONLINE/).
 
-## Results — 2026-09-12
+## Results on Tart, 2026-09-15
+
+The controller passed on commit `2dff399` with Tart 2.37.0 on macOS 27.0, in a
+Debian 13 arm64 VM with Podman 5.4.2 and systemd 257.13, and the actual Caddy
+2.11.4 image built from this tree. The SSH/ACME scenario completed in 668.60
+seconds and served **44,780 HTTPS requests with zero failures**. The site secrets
+scenario passed in 25.95 seconds and the real QUIC gossip scenario passed. After a
+guest poweroff and a new boot, HTTPS recovered with the ACME and DNS containers
+stopped and both proxy Units active. The controller deleted its VM, and Tart
+listed no local VM afterwards.
+
+The first attempt failed at its first `ghcr.io` pull, because vmnet's DNS
+forwarder answered SERVFAIL to the A query. The bootstrap now points the VM at the
+Mac's default resolvers.
+
+## Results on OrbStack, 2026-09-12
 
 The full controller passed on Debian 13 arm64, Podman 5.4.2 and systemd 257.13,
 with the actual Caddy 2.11.4 image built from this tree. The corrected SSH/ACME

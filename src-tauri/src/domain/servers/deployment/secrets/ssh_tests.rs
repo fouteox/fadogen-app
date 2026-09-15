@@ -60,7 +60,7 @@ async fn verify_mount(ssh: &SshClient, container: &str, publication: &SecretPubl
 }
 
 #[tokio::test]
-#[ignore = "requires the opt-in disposable OrbStack SSH/ACME fixture"]
+#[ignore = "requires the opt-in disposable VM SSH/ACME fixture"]
 async fn site_secrets_over_real_ssh() {
     assert_eq!(
         std::env::var("FADOGEN_DISPOSABLE_DEPLOYMENT_TESTS").as_deref(),
