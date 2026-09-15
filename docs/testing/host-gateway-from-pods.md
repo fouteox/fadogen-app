@@ -17,13 +17,13 @@ Banc du 2026-09-15 pour l'ADR 0025. Question : un service natif lié au seul `12
 
 ### Résultats
 
-| Client | Cible | Résultat |
-|---|---|---|
-| Conteneur simple, réseau `podman` | `host.containers.internal` 8025, 1025, 3306, 8080 | les quatre répondent |
-| Membre d'un pod sur un réseau nommé `fadogen-exp` | `host.containers.internal` 8025, 1025 | répondent, résolution présente dans le pod |
-| Membre d'un pod dont un autre membre écoute sur 3306 | `host.containers.internal:3306` puis `127.0.0.1:3306` | l'hôte répond `native-mariadb`, le pod répond `db-inside-pod` |
-| Hôte | `127.0.0.1:20002`, port publié du pod vers le membre 8080 | répond `web-pod` |
-| VM (`podman machine ssh`) | `192.168.127.254` 8025, 3306 | répondent |
+| Client                                               | Cible                                                     | Résultat                                                      |
+| ---------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------- |
+| Conteneur simple, réseau `podman`                    | `host.containers.internal` 8025, 1025, 3306, 8080         | les quatre répondent                                          |
+| Membre d'un pod sur un réseau nommé `fadogen-exp`    | `host.containers.internal` 8025, 1025                     | répondent, résolution présente dans le pod                    |
+| Membre d'un pod dont un autre membre écoute sur 3306 | `host.containers.internal:3306` puis `127.0.0.1:3306`     | l'hôte répond `native-mariadb`, le pod répond `db-inside-pod` |
+| Hôte                                                 | `127.0.0.1:20002`, port publié du pod vers le membre 8080 | répond `web-pod`                                              |
+| VM (`podman machine ssh`)                            | `192.168.127.254` 8025, 3306                              | répondent                                                     |
 
 Sur la Machine applehv, mêmes gestes, mêmes résultats : même entrée `/etc/hosts`, les quatre ports depuis un conteneur simple, 8025 et 1025 depuis un pod sur réseau nommé, 3306 depuis la VM.
 
@@ -51,13 +51,13 @@ Le journal côté hôte montre chaque connexion venant de `('127.0.0.1', <port �
 
 ### Résultats
 
-| Client | Cible | Résultat |
-|---|---|---|
-| Conteneur rootless, réseau pasta par défaut | `host.containers.internal`, résolu en `169.254.1.2` | `Connection refused` sur les trois ports |
-| Conteneur rootless | adresse de passerelle copiée de l'hôte | timeout, `--no-map-gw` est le défaut Podman |
-| Membre d'un pod sur un réseau bridge nommé | `169.254.1.2`, `10.89.0.1`, passerelle | refusé ou timeout partout |
-| Membre d'un pod créé avec `--network pasta:--map-host-loopback,169.254.1.3` | `169.254.1.3` 8025, 1025, 3306 | les trois répondent, pair vu en `127.0.0.1` par l'hôte |
-| Même pod | `127.0.0.1:8080` entre membres, `127.0.0.1:20001` publié vers l'hôte | répondent |
+| Client                                                                      | Cible                                                                | Résultat                                               |
+| --------------------------------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------ |
+| Conteneur rootless, réseau pasta par défaut                                 | `host.containers.internal`, résolu en `169.254.1.2`                  | `Connection refused` sur les trois ports               |
+| Conteneur rootless                                                          | adresse de passerelle copiée de l'hôte                               | timeout, `--no-map-gw` est le défaut Podman            |
+| Membre d'un pod sur un réseau bridge nommé                                  | `169.254.1.2`, `10.89.0.1`, passerelle                               | refusé ou timeout partout                              |
+| Membre d'un pod créé avec `--network pasta:--map-host-loopback,169.254.1.3` | `169.254.1.3` 8025, 1025, 3306                                       | les trois répondent, pair vu en `127.0.0.1` par l'hôte |
+| Même pod                                                                    | `127.0.0.1:8080` entre membres, `127.0.0.1:20001` publié vers l'hôte | répondent                                              |
 
 `containers.conf(5)` le dit en toutes lettres : Podman passe `--no-map-gw` à pasta « to avoid direct access from container to host using the gateway address », et `--map-guest-addr 169.254.1.2` donne à `host.containers.internal` l'adresse de l'hôte vue de l'extérieur, qui ne porte pas ses services loopback.
 
