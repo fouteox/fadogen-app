@@ -50,14 +50,10 @@ function RootLayout() {
       <OnboardingModal />
       <NoTeamsGuard />
       <SidebarProvider>
-        <div className="flex h-full py-2 pl-2">
-          <AppSidebar />
-        </div>
-        <div className="flex min-h-0 flex-1 flex-col pb-2">
-          <SidebarInset>
-            <Outlet />
-          </SidebarInset>
-        </div>
+        <AppSidebar />
+        <SidebarInset>
+          <Outlet />
+        </SidebarInset>
       </SidebarProvider>
     </>
   );
@@ -69,9 +65,10 @@ function AppSidebar() {
 
   return (
     <Sidebar>
-      <div data-tauri-drag-region className={`${macOS ? "h-8" : "h-2"} w-full shrink-0`} />
+      {/* Clearance for the traffic lights, which overlay the sidebar on macOS. */}
+      {macOS && <div data-tauri-drag-region className="h-8 w-full shrink-0" />}
 
-      <SidebarHeader className="px-2">
+      <SidebarHeader>
         <TeamSelector />
       </SidebarHeader>
 
