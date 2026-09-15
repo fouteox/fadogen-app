@@ -41,8 +41,6 @@ pub struct Settings {
     pub php_default_version: String,
     /// UI theme.
     pub theme: Theme,
-    /// Whether the sidebar is expanded.
-    pub sidebar_expanded: bool,
     /// User's display name (set during onboarding).
     pub user_name: Option<String>,
     /// UI language: "en" or "fr".
@@ -73,7 +71,6 @@ impl Default for Settings {
             onboarding_completed: false,
             php_default_version: String::new(),
             theme: Theme::System,
-            sidebar_expanded: true,
             user_name: None,
             language: None,
             dev_mode: DevMode::Native,
@@ -93,7 +90,6 @@ impl Settings {
             onboarding_completed: u.onboarding_completed.unwrap_or(self.onboarding_completed),
             php_default_version: self.php_default_version,
             theme: u.theme.unwrap_or(self.theme),
-            sidebar_expanded: u.sidebar_expanded.unwrap_or(self.sidebar_expanded),
             user_name: u.user_name.or(self.user_name),
             language: u.language.or(self.language),
             dev_mode: self.dev_mode,
@@ -117,8 +113,6 @@ pub struct SettingsUpdate {
     pub onboarding_completed: Option<bool>,
     #[specta(optional)]
     pub theme: Option<Theme>,
-    #[specta(optional)]
-    pub sidebar_expanded: Option<bool>,
     #[specta(optional)]
     pub user_name: Option<String>,
     #[specta(optional)]

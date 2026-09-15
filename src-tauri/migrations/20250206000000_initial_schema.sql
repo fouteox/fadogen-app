@@ -37,7 +37,6 @@ CREATE TABLE IF NOT EXISTS settings (
     php_default_version   TEXT    NOT NULL DEFAULT '',
     theme                 TEXT    NOT NULL DEFAULT 'system',
     dev_mode              TEXT    NOT NULL DEFAULT 'native',
-    sidebar_expanded      INTEGER NOT NULL DEFAULT 1,
     user_name             TEXT,
     language              TEXT,
     preferred_ide         TEXT,
