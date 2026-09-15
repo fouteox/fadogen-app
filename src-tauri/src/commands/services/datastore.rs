@@ -125,7 +125,7 @@ pub async fn install_service(
         .await?)
 }
 
-/// Updates a service to the latest patch version.
+/// Updates a service to the latest published version and archive.
 #[tauri::command]
 #[specta::specta]
 pub async fn update_service(id: String, state: State<'_, AppState>) -> Result<ServiceVersionInfo> {

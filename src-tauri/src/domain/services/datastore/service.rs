@@ -1,6 +1,7 @@
 //! Datastore service layer — business logic and orchestration.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -10,7 +11,7 @@ use tokio::sync::RwLock;
 
 use super::model::{
     AvailableServiceVersion, RunningService, ServiceStatus, ServiceType, ServiceVersion,
-    ServiceVersionInfo, ServicesMetadata,
+    ServiceVersionInfo, ServiceVersionMeta, ServicesMetadata,
 };
 use super::{download, init, manager, ports, repository};
 use crate::domain::services::error::{Result, ServiceError};
@@ -132,13 +133,16 @@ impl DatastoreService {
                 ServiceStatus::Stopped
             };
 
-            let latest = metadata.and_then(|m| {
+            let version_meta = metadata.and_then(|m| {
                 m.get(service.service_type.as_str())
                     .and_then(|versions| versions.get(&service.major))
-                    .map(|meta| meta.latest.clone())
             });
 
-            result.push(ServiceVersionInfo::from_version(service, status).with_latest(latest));
+            result.push(ServiceVersionInfo::from_version(
+                service,
+                status,
+                version_meta,
+            ));
         }
 
         Ok(result)
@@ -218,7 +222,13 @@ impl DatastoreService {
         emit_install_phase(emitter, &id, InstallPhase::Initializing);
         init::initialize_data_directory(service_type, major).await?;
 
-        let mut service = ServiceVersion::new(service_type, major, &version_meta.latest, port);
+        let mut service = ServiceVersion::new(
+            service_type,
+            major,
+            &version_meta.latest,
+            &version_meta.sha256,
+            port,
+        );
         service.auto_start = auto_start;
         repository::register_service(&self.pool, &service).await?;
 
@@ -250,14 +260,32 @@ impl DatastoreService {
         // auto-start happen here, after it returns.
         emit_install_complete(emitter, &id);
 
-        Ok(ServiceVersionInfo::from_version(service, status))
+        Ok(ServiceVersionInfo::from_version(service, status, None))
     }
 
-    /// Updates a service to the latest patch version.
+    /// Updates a service to the latest published version and archive.
     pub async fn update_service(
         &self,
         emitter: &EventEmitter,
         id: &str,
+    ) -> Result<ServiceVersionInfo> {
+        self.update_service_with(
+            emitter,
+            id,
+            self.refresh_metadata(),
+            async |service_type, major, metadata| {
+                download::download_and_extract(emitter, service_type, major, metadata).await
+            },
+        )
+        .await
+    }
+
+    async fn update_service_with(
+        &self,
+        emitter: &EventEmitter,
+        id: &str,
+        metadata: impl Future<Output = Result<ServicesMetadata>>,
+        install: impl AsyncFnOnce(ServiceType, &str, &ServiceVersionMeta) -> Result<()>,
     ) -> Result<ServiceVersionInfo> {
         info!("[{}] Updating...", id);
 
@@ -265,20 +293,7 @@ impl DatastoreService {
 
         let service = self.get_service(id).await?;
 
-        let was_running = manager::is_service_running(id, self.running.clone()).await;
-        let original_status = if was_running {
-            ServiceStatus::Running
-        } else {
-            ServiceStatus::Stopped
-        };
-
-        emit_install_phase(emitter, id, InstallPhase::Requested);
-
-        if was_running {
-            manager::stop_service(id, self.running.clone()).await?;
-        }
-
-        let metadata = self.refresh_metadata().await?;
+        let metadata = metadata.await?;
         let version_meta = metadata
             .get(service.service_type.as_str())
             .and_then(|versions| versions.get(&service.major))
@@ -290,17 +305,38 @@ impl DatastoreService {
                 ))
             })?;
 
-        if version_meta.latest == service.minor {
+        let was_running = manager::is_service_running(id, self.running.clone()).await;
+        let original_status = if was_running {
+            ServiceStatus::Running
+        } else {
+            ServiceStatus::Stopped
+        };
+
+        if !service.has_update(version_meta) {
             info!("[{}] Already up to date", id);
             emit_status(emitter, id, original_status);
-            return Ok(ServiceVersionInfo::from_version(service, original_status)
-                .with_latest(Some(version_meta.latest.clone())));
+            return Ok(ServiceVersionInfo::from_version(
+                service,
+                original_status,
+                Some(version_meta),
+            ));
         }
 
-        download::download_and_extract(emitter, service.service_type, &service.major, version_meta)
-            .await?;
+        emit_install_phase(emitter, id, InstallPhase::Requested);
 
-        repository::update_service_minor(&self.pool, id, &version_meta.latest).await?;
+        if was_running {
+            manager::stop_service(id, self.running.clone()).await?;
+        }
+
+        install(service.service_type, &service.major, version_meta).await?;
+
+        repository::update_service_package(
+            &self.pool,
+            id,
+            &version_meta.latest,
+            &version_meta.sha256,
+        )
+        .await?;
 
         let updated = self.get_service(id).await?;
 
@@ -318,8 +354,11 @@ impl DatastoreService {
         emit_update_complete(emitter, id);
         info!("[{}] Updated to {}", id, version_meta.latest);
 
-        Ok(ServiceVersionInfo::from_version(updated, original_status)
-            .with_latest(Some(version_meta.latest.clone())))
+        Ok(ServiceVersionInfo::from_version(
+            updated,
+            original_status,
+            Some(version_meta),
+        ))
     }
 
     /// Removes a service: stop, remove binaries/data, unregister.
@@ -466,6 +505,272 @@ fn sort_available_services(services: &mut [AvailableServiceVersion]) {
 mod tests {
     use super::super::model::{AvailableServiceVersion, ServiceType};
     use super::*;
+
+    const INSTALLED_SHA256: &str =
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const REPACKAGED_SHA256: &str =
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    async fn installed_service() -> (DatastoreService, ServiceVersion, EventEmitter) {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+
+        let major = format!("package-test-{}", uuid::Uuid::new_v4());
+        let installed =
+            ServiceVersion::new(ServiceType::Redis, major, "8.0.3", INSTALLED_SHA256, 0);
+        repository::register_service(&pool, &installed)
+            .await
+            .unwrap();
+        let service = DatastoreService::new(pool, Arc::default(), Arc::default());
+        let emitter: EventEmitter = Arc::new(|_: &str, _: serde_json::Value| {});
+        (service, installed, emitter)
+    }
+
+    fn metadata(installed: &ServiceVersion, latest: &str, sha256: &str) -> ServicesMetadata {
+        HashMap::from([(
+            installed.service_type.as_str().into(),
+            HashMap::from([(
+                installed.major.clone(),
+                ServiceVersionMeta {
+                    latest: latest.into(),
+                    sha256: sha256.into(),
+                    filename: "redis-test.tar.gz".into(),
+                },
+            )]),
+        )])
+    }
+
+    #[tokio::test]
+    async fn listing_detects_a_repackaged_installed_version() {
+        let (service, installed, _) = installed_service().await;
+        let metadata = metadata(&installed, &installed.minor, REPACKAGED_SHA256);
+
+        let listed = service.list_services(Some(&metadata)).await.unwrap();
+
+        assert!(listed[0].update_available);
+        assert_eq!(listed[0].latest_minor.as_deref(), Some("8.0.3"));
+    }
+
+    #[tokio::test]
+    async fn listing_does_not_offer_the_installed_archive_again() {
+        let (service, installed, _) = installed_service().await;
+        let metadata = metadata(&installed, &installed.minor, INSTALLED_SHA256);
+
+        let listed = service.list_services(Some(&metadata)).await.unwrap();
+
+        assert!(!listed[0].update_available);
+        assert_eq!(listed[0].latest_minor.as_deref(), Some("8.0.3"));
+    }
+
+    #[tokio::test]
+    async fn listing_detects_a_newer_version() {
+        let (service, installed, _) = installed_service().await;
+        let metadata = metadata(&installed, "8.0.4", INSTALLED_SHA256);
+
+        let listed = service.list_services(Some(&metadata)).await.unwrap();
+
+        assert!(listed[0].update_available);
+        assert_eq!(listed[0].latest_minor.as_deref(), Some("8.0.4"));
+    }
+
+    #[tokio::test]
+    async fn listing_without_matching_metadata_has_no_update() {
+        let (service, _, _) = installed_service().await;
+        let empty = HashMap::new();
+
+        for metadata in [None, Some(&empty)] {
+            let listed = service.list_services(metadata).await.unwrap();
+            assert!(!listed[0].update_available);
+            assert_eq!(listed[0].latest_minor, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn registration_persists_the_archive_digest_for_every_service_reader() {
+        let (service, installed, _) = installed_service().await;
+        let single = repository::get_service(&service.pool, &installed.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let all = repository::get_all_services(&service.pool).await.unwrap();
+        let auto_start = repository::get_auto_start_services(&service.pool)
+            .await
+            .unwrap();
+
+        for read in [single, all[0].clone(), auto_start[0].clone()] {
+            assert_eq!(
+                serde_json::to_value(read).unwrap(),
+                serde_json::to_value(&installed).unwrap()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn update_installs_a_repackaged_version_and_persists_its_digest() {
+        let (service, installed, emitter) = installed_service().await;
+        let metadata = metadata(&installed, &installed.minor, REPACKAGED_SHA256);
+        let mut downloaded = false;
+
+        let updated = service
+            .update_service_with(
+                &emitter,
+                &installed.id,
+                async { Ok(metadata) },
+                async |_, _, metadata| {
+                    assert_eq!(metadata.sha256, REPACKAGED_SHA256);
+                    let before = service.get_service(&installed.id).await.unwrap();
+                    assert_eq!(before.archive_sha256, INSTALLED_SHA256);
+                    downloaded = true;
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+
+        assert!(downloaded);
+        assert_eq!(updated.minor, installed.minor);
+        assert!(!updated.update_available);
+        let persisted = service.get_service(&installed.id).await.unwrap();
+        let mut expected = installed;
+        expected.archive_sha256 = REPACKAGED_SHA256.into();
+        assert_eq!(
+            serde_json::to_value(persisted).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn update_persists_the_newer_version_and_its_digest() {
+        let (service, installed, emitter) = installed_service().await;
+        let metadata = metadata(&installed, "8.0.4", REPACKAGED_SHA256);
+
+        let updated = service
+            .update_service_with(
+                &emitter,
+                &installed.id,
+                async { Ok(metadata) },
+                async |_, _, _| Ok(()),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(updated.minor, "8.0.4");
+        assert!(!updated.update_available);
+        let persisted = service.get_service(&installed.id).await.unwrap();
+        assert_eq!(persisted.minor, "8.0.4");
+        assert_eq!(persisted.archive_sha256, REPACKAGED_SHA256);
+    }
+
+    #[tokio::test]
+    async fn failed_installation_preserves_the_recorded_version_and_digest() {
+        let (service, installed, emitter) = installed_service().await;
+        let metadata = metadata(&installed, "8.0.4", REPACKAGED_SHA256);
+
+        let result = service
+            .update_service_with(
+                &emitter,
+                &installed.id,
+                async { Ok(metadata) },
+                async |_, _, _| Err(ServiceError::InitFailed("extraction failed".into())),
+            )
+            .await;
+
+        assert!(matches!(result, Err(ServiceError::InitFailed(_))));
+        let persisted = service.get_service(&installed.id).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(persisted).unwrap(),
+            serde_json::to_value(installed).unwrap()
+        );
+    }
+
+    #[cfg(unix)]
+    async fn track_test_process(service: &DatastoreService, installed: &ServiceVersion) -> u32 {
+        let child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        service.running.write().await.insert(
+            installed.id.clone(),
+            RunningService {
+                child,
+                pid,
+                service_type: installed.service_type,
+                major: installed.major.clone(),
+                port: installed.port,
+            },
+        );
+        pid
+    }
+
+    #[cfg(unix)]
+    async fn reap_test_process(service: &DatastoreService, id: &str, pid: u32) -> bool {
+        let Some(mut running) = service.running.write().await.remove(id) else {
+            return false;
+        };
+        let still_running = running.pid == pid && running.child.try_wait().unwrap().is_none();
+        let _ = running.child.kill();
+        running.child.wait().unwrap();
+        still_running
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn identical_archive_does_not_stop_the_running_service() {
+        let (service, installed, emitter) = installed_service().await;
+        let metadata = metadata(&installed, &installed.minor, INSTALLED_SHA256);
+        let pid = track_test_process(&service, &installed).await;
+
+        let result = service
+            .update_service_with(
+                &emitter,
+                &installed.id,
+                async { Ok(metadata) },
+                async |_, _, _| panic!("the installed archive must not be downloaded"),
+            )
+            .await;
+        let still_running = reap_test_process(&service, &installed.id, pid).await;
+
+        assert!(
+            still_running,
+            "the same child must remain alive and tracked"
+        );
+        let updated = result.unwrap();
+        assert_eq!(updated.status, ServiceStatus::Running);
+        assert!(!updated.update_available);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn metadata_failure_does_not_stop_the_running_service() {
+        let (service, installed, emitter) = installed_service().await;
+
+        for metadata in [
+            Err(ServiceError::MetadataUnavailable("Services".into())),
+            Ok(HashMap::new()),
+        ] {
+            let pid = track_test_process(&service, &installed).await;
+            let result = service
+                .update_service_with(
+                    &emitter,
+                    &installed.id,
+                    async { metadata },
+                    async |_, _, _| panic!("missing metadata must not start an installation"),
+                )
+                .await;
+            let still_running = reap_test_process(&service, &installed.id, pid).await;
+
+            assert!(result.is_err());
+            assert!(
+                still_running,
+                "the same child must remain alive and tracked"
+            );
+        }
+    }
 
     fn make_available(service_type: ServiceType, major: &str) -> AvailableServiceVersion {
         AvailableServiceVersion {
