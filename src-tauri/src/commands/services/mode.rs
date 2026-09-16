@@ -408,9 +408,9 @@ pub async fn set_project_container_state(
 /// the next launch reconciles whatever is left — the reconciliation there
 /// compares the same rendering.
 pub(crate) async fn propagate_shared_service_port(state: &AppState, service: ServiceId) {
-    if !projects::port_change_reaches_pods(service) {
+    let Some(follows) = projects::pods_following(service) else {
         return;
-    }
+    };
     // Nothing is deposited to reconcile outside the Container mode, and the
     // gesture below would refuse every project one by one anyway.
     if crate::domain::services::mode::get_current_mode(&state.db).await != DevMode::Container {
@@ -440,9 +440,7 @@ pub(crate) async fn propagate_shared_service_port(state: &AppState, service: Ser
             return;
         }
     };
-    // Reverb is the only service a pod follows, so the pods that pin it are
-    // exactly the ones this move reaches.
-    for pod in pods.iter().filter(|pod| pod.reverb.is_some()) {
+    for pod in pods.iter().filter(|pod| follows(pod)) {
         if let Err(e) = switch_project_container_state(state, &pod.project_id, None).await {
             log::error!(
                 "[Mode] Project {} not redeposited after {service:?} moved its port: {e}",

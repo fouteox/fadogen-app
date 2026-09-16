@@ -12,7 +12,9 @@ use std::collections::HashMap;
 
 use crate::domain::services::caddy;
 use crate::domain::services::reverb::model::REVERB_PROXY_SUBDOMAIN;
-use crate::domain::units::catalog::{DatabaseEngine, ProjectDatabase, SharedEndpoint};
+use crate::domain::units::catalog::{
+    DatabaseEngine, ProjectDatabase, SharedEndpoint, SharedReverb,
+};
 
 /// The stateful services a project's `.env` asks for. The cache engine is
 /// not decided here: the `.env` only ever says `redis`, and the resolution
@@ -53,8 +55,9 @@ pub enum DerivedReverb {
     /// the resolution knows.
     ProxyHost,
     /// `REVERB_HOST` is already on the host loopback: the project addresses
-    /// the native server directly, and only the host moves.
-    Loopback { port: u16, scheme: String },
+    /// the native server directly, so the address is settled here and only
+    /// the host moves.
+    Loopback(SharedReverb),
 }
 
 /// The cache as the `.env` describes it, engine left to the resolution.
@@ -244,10 +247,10 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
                 // Laravel's own config/broadcasting.php defaults for the
                 // client side, so the pinned member reads what the app
                 // would have read.
-                Some(DerivedReverb::Loopback {
+                Some(DerivedReverb::Loopback(SharedReverb {
                     port: port_or(get("REVERB_PORT"), 443),
                     scheme: get("REVERB_SCHEME").unwrap_or("https").to_string(),
-                })
+                }))
             } else {
                 None
             }
@@ -1475,10 +1478,10 @@ REVERB_SCHEME=https
         let env = "REVERB_HOST=127.0.0.1\nREVERB_PORT=8080\nREVERB_SCHEME=http\n";
         assert_eq!(
             derive_services(env, Dialect::Laravel).shared.reverb,
-            Some(DerivedReverb::Loopback {
+            Some(DerivedReverb::Loopback(SharedReverb {
                 port: 8080,
                 scheme: "http".into(),
-            })
+            }))
         );
         // Laravel's own config/broadcasting.php defaults when the keys are
         // omitted, so the pinned member matches what the app would read.
@@ -1486,10 +1489,10 @@ REVERB_SCHEME=https
             derive_services("REVERB_HOST=localhost\n", Dialect::Laravel)
                 .shared
                 .reverb,
-            Some(DerivedReverb::Loopback {
+            Some(DerivedReverb::Loopback(SharedReverb {
                 port: 443,
                 scheme: "https".into(),
-            })
+            }))
         );
     }
 

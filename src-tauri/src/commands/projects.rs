@@ -519,17 +519,15 @@ async fn create_laravel_project_inner(
     // would say so (issue #138). With none selected nothing is gathered —
     // the snapshot refreshes the service metadata over the network.
     let container_creation = creation_mode == DevMode::Container;
-    let plan = if container_creation {
-        let requirements = request.service_requirements().in_container_mode();
-        if requirements.singletons.is_empty() {
-            PrePipelinePlan::empty()
-        } else {
-            let snapshot = gather_service_status(state).await;
-            build_pre_pipeline_plan(&requirements, &snapshot)
-        }
+    let requirements = if container_creation {
+        request.service_requirements().in_container_mode()
     } else {
-        let snapshot = gather_service_status(state).await;
-        build_pre_pipeline_plan(&request.service_requirements(), &snapshot)
+        request.service_requirements()
+    };
+    let plan = if container_creation && requirements.singletons.is_empty() {
+        PrePipelinePlan::empty()
+    } else {
+        build_pre_pipeline_plan(&requirements, &gather_service_status(state).await)
     };
 
     let pre_pipeline_steps = plan.step_count();
