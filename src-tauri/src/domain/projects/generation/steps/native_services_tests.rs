@@ -11,7 +11,7 @@
 //! installation is read or touched: not its binaries, not its data
 //! directories, not its configuration, not its ports.
 
-use super::packages::{bucket_name, env_value, s3_env_values, scout_env_values};
+use super::packages::{bucket_name, env_value, reverb_env_values, s3_env_values, scout_env_values};
 use crate::domain::services::garage::model::{GARAGE_KEY_NAME, GarageConfig};
 use crate::domain::services::garage::{buckets, config, initializer};
 use crate::domain::services::singleton::ServiceMetadata;
@@ -30,31 +30,21 @@ use std::time::Duration;
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Puts a service's binary on disk without anyone installing anything: the
-/// metadata endpoint, the archive and the checksum are the app's own, so the
-/// qualification runs the build a user would get.
+/// Puts a published build on disk without anyone installing anything: the
+/// archive and the checksum are the app's own, so the qualification runs the
+/// build a user would get. `expected_entry` is a file the archive must carry
+/// at its root, and doubles as the cache hit.
 ///
 /// The result is cached under `src-tauri/.fixtures`, keyed by version, so a
 /// second run and a CI with a warm cache pay no download. Extraction stages
 /// under a process-specific name and is renamed into place, so two tests
 /// fetching at once cannot publish half a directory.
-async fn service_binary(service: &str, binary_name: &str) -> PathBuf {
-    let metadata_url = format!(
-        "{BINARIES_BASE_URL}/metadata-{service}-{}-{}.json",
-        paths::platform_name(),
-        paths::arch_name()
-    );
-    let metadata: ServiceMetadata = fetch_json(&metadata_url, DOWNLOAD_TIMEOUT)
-        .await
-        .unwrap_or_else(|e| {
-            panic!("the {service} metadata must be reachable at {metadata_url}: {e}")
-        });
-
+async fn cached_archive(service: &str, metadata: ServiceMetadata, expected_entry: &str) -> PathBuf {
     let cache = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".fixtures");
     let install = cache.join(format!("{service}-{}", metadata.latest));
-    let binary = install.join(binary_name);
-    if binary.exists() {
-        return binary;
+    let entry = install.join(expected_entry);
+    if entry.exists() {
+        return install;
     }
 
     std::fs::create_dir_all(&cache).expect("the fixture cache directory");
@@ -86,11 +76,40 @@ async fn service_binary(service: &str, binary_name: &str) -> PathBuf {
         let _ = std::fs::remove_dir_all(cache.join(&staging));
     }
     assert!(
-        binary.exists(),
-        "the {service} archive must carry {binary_name} at its root"
+        entry.exists(),
+        "the {service} archive must carry {expected_entry} at its root"
     );
+    install
+}
+
+/// The binary of a service published per platform, ready to run.
+async fn service_binary(service: &str, binary_name: &str) -> PathBuf {
+    let metadata_url = format!(
+        "{BINARIES_BASE_URL}/metadata-{service}-{}-{}.json",
+        paths::platform_name(),
+        paths::arch_name()
+    );
+    let metadata: ServiceMetadata = fetch_json(&metadata_url, DOWNLOAD_TIMEOUT)
+        .await
+        .unwrap_or_else(|e| {
+            panic!("the {service} metadata must be reachable at {metadata_url}: {e}")
+        });
+
+    let binary = cached_archive(service, metadata, binary_name)
+        .await
+        .join(binary_name);
     set_executable(&binary).expect("the binary must be executable");
     binary
+}
+
+/// The published Reverb application. It is a Laravel project rather than a
+/// binary, so its archive is one build for every platform and its metadata
+/// comes from the service's own fetch, `v` prefix stripped like the app does.
+async fn published_reverb_application() -> PathBuf {
+    let metadata = crate::domain::services::reverb::download::fetch_metadata()
+        .await
+        .expect("the Reverb metadata must be reachable");
+    cached_archive("reverb", metadata, ".env").await
 }
 
 /// Fills the fixture cache without starting anything, and reports a published
@@ -110,6 +129,50 @@ async fn published_service_binaries_land_in_the_fixture_cache() {
     for (service, binary_name) in [("typesense", "typesense-server"), ("garage", "garage")] {
         let binary = service_binary(service, binary_name).await;
         assert!(binary.exists(), "{service} must be cached at {binary:?}");
+    }
+
+    let reverb = published_reverb_application().await;
+    assert!(reverb.exists(), "Reverb must be cached at {reverb:?}");
+}
+
+/// Reads one key out of a published `.env`, quotes stripped.
+fn published_env_value(content: &str, key: &str) -> String {
+    content
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("{key}=")))
+        .unwrap_or_else(|| panic!("the published .env must declare {key}"))
+        .trim_matches(['"', '\''])
+        .to_string()
+}
+
+/// The credentials a generated project announces have to be the ones the shared
+/// Reverb serves, and nothing in this repository starts that server with them:
+/// they travel with the published archive, in the `.env` its own Laravel
+/// application reads. Typesense and Garage need no equivalent — the app passes
+/// their key on the command line, so the repository is already the authority.
+///
+/// This reads that file out of the published build and holds the constants to
+/// it, so an archive that changes its application makes a test red rather than
+/// a generated project silently unable to connect.
+#[tokio::test]
+#[ignore = "downloads the published Reverb application"]
+async fn reverb_env_matches_the_published_application() {
+    assert_eq!(
+        std::env::var("FADOGEN_SERVICE_FIXTURES").as_deref(),
+        Ok("1")
+    );
+
+    let application = published_reverb_application().await;
+    let published = std::fs::read_to_string(application.join(".env"))
+        .expect("the published Reverb must carry the .env it is started with");
+    let generated = reverb_env_values();
+
+    for key in ["REVERB_APP_ID", "REVERB_APP_KEY", "REVERB_APP_SECRET"] {
+        assert_eq!(
+            env_value(&generated, key),
+            published_env_value(&published, key),
+            "the generated {key} must be the one the published Reverb serves"
+        );
     }
 }
 
