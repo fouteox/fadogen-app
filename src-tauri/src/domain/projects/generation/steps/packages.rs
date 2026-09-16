@@ -6,11 +6,14 @@ use crate::domain::projects::generation::process::{
     artisan_command, composer_command, js_command, run_command,
 };
 use crate::domain::projects::generation::steps::env_config;
+use crate::domain::services::caddy::shared_service_host;
 use crate::domain::services::garage::buckets;
 use crate::domain::services::garage::model::{
     GARAGE_ACCESS_KEY_ID, GARAGE_DEFAULT_S3_PORT, GARAGE_REGION, GARAGE_SECRET_ACCESS_KEY,
 };
-use crate::domain::services::reverb::model::{REVERB_APP_ID, REVERB_APP_KEY, REVERB_APP_SECRET};
+use crate::domain::services::reverb::model::{
+    REVERB_APP_ID, REVERB_APP_KEY, REVERB_APP_SECRET, REVERB_PROXY_SUBDOMAIN,
+};
 use crate::domain::services::typesense::model::{TYPESENSE_API_KEY, TYPESENSE_DEFAULT_PORT};
 use crate::shared::event_emitter::EventEmitter;
 use std::path::Path;
@@ -179,14 +182,16 @@ pub(super) fn s3_env_values(s3_port: u16, bucket: &str) -> Vec<(&'static str, St
 /// The address is the Proxy local's, unlike the Garage and Typesense blocks
 /// which reach loopback directly: the client here is the browser, which opens
 /// the WebSocket from a page served over HTTPS, and only this name carries a
-/// certificate from the local CA. Vite runs on the host and reads this `.env`,
-/// so `VITE_REVERB_*` follow it by interpolation (ADR 0018).
+/// certificate from the local CA. It is composed by the same function the
+/// Caddyfile mounts its block with, so the two cannot name different hosts.
+/// Vite runs on the host and reads this `.env`, so `VITE_REVERB_*` follow it
+/// by interpolation (ADR 0018).
 pub(super) fn reverb_env_values() -> Vec<(&'static str, String)> {
     vec![
         ("REVERB_APP_ID", REVERB_APP_ID.into()),
         ("REVERB_APP_KEY", REVERB_APP_KEY.into()),
         ("REVERB_APP_SECRET", REVERB_APP_SECRET.into()),
-        ("REVERB_HOST", "reverb.dev.localhost".into()),
+        ("REVERB_HOST", shared_service_host(REVERB_PROXY_SUBDOMAIN)),
         ("REVERB_PORT", "443".into()),
         ("REVERB_SCHEME", "https".into()),
     ]

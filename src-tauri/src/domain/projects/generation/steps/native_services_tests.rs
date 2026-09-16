@@ -14,6 +14,7 @@
 use super::packages::{bucket_name, env_value, reverb_env_values, s3_env_values, scout_env_values};
 use crate::domain::services::garage::model::{GARAGE_KEY_NAME, GarageConfig};
 use crate::domain::services::garage::{buckets, config, initializer};
+use crate::domain::services::mode::env_services::{Dialect, lookup};
 use crate::domain::services::singleton::ServiceMetadata;
 use crate::domain::services::typesense::model::TYPESENSE_API_KEY;
 use crate::infra::http::reqwest;
@@ -113,14 +114,14 @@ async fn published_reverb_application() -> PathBuf {
 }
 
 /// Fills the fixture cache without starting anything, and reports a published
-/// binary whose archive no longer matches the checksum its metadata carries.
+/// build whose archive no longer matches the checksum its metadata carries.
 ///
 /// A warm cache short-circuits the download, so this is a fetch on a cold one
 /// and a no-op afterwards. `make fixtures` runs it, and CI relies on the same
 /// cache being restored before the benches below.
 #[tokio::test]
-#[ignore = "downloads the published service binaries"]
-async fn published_service_binaries_land_in_the_fixture_cache() {
+#[ignore = "downloads the published service builds"]
+async fn published_service_builds_land_in_the_fixture_cache() {
     assert_eq!(
         std::env::var("FADOGEN_SERVICE_FIXTURES").as_deref(),
         Ok("1")
@@ -133,16 +134,6 @@ async fn published_service_binaries_land_in_the_fixture_cache() {
 
     let reverb = published_reverb_application().await;
     assert!(reverb.exists(), "Reverb must be cached at {reverb:?}");
-}
-
-/// Reads one key out of a published `.env`, quotes stripped.
-fn published_env_value(content: &str, key: &str) -> String {
-    content
-        .lines()
-        .find_map(|line| line.strip_prefix(&format!("{key}=")))
-        .unwrap_or_else(|| panic!("the published .env must declare {key}"))
-        .trim_matches(['"', '\''])
-        .to_string()
 }
 
 /// The credentials a generated project announces have to be the ones the shared
@@ -168,9 +159,14 @@ async fn reverb_env_matches_the_published_application() {
     let generated = reverb_env_values();
 
     for key in ["REVERB_APP_ID", "REVERB_APP_KEY", "REVERB_APP_SECRET"] {
+        // Read through the app's own dotenv parser, which follows phpdotenv:
+        // the published file is one Laravel loads, so it is read here the way
+        // the server that starts on it reads it.
+        let served = lookup(&published, key, Dialect::Laravel)
+            .unwrap_or_else(|| panic!("the published .env must declare {key}"));
         assert_eq!(
             env_value(&generated, key),
-            published_env_value(&published, key),
+            served,
             "the generated {key} must be the one the published Reverb serves"
         );
     }

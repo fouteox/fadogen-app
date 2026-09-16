@@ -21,6 +21,12 @@ pub const REVERB_APP_ID: &str = "1001";
 pub const REVERB_APP_KEY: &str = "laravel-fadogen";
 pub const REVERB_APP_SECRET: &str = "secret";
 
+/// The subdomain the Proxy local mounts Reverb on. A generated project
+/// addresses the same name, through
+/// [`crate::domain::services::caddy::shared_service_host`], so the block and
+/// the `.env` cannot name different hosts.
+pub const REVERB_PROXY_SUBDOMAIN: &str = "reverb";
+
 pub type ReverbConfig = StandardSingletonConfig;
 pub type ReverbStatusResponse = ServiceStatusResponse<ReverbConfig>;
 
