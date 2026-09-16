@@ -319,14 +319,18 @@ jobs:
       # one, and a green rerun downloads nothing. This job runs on
       # ubuntu-24.04, hence the fixed platform pair; were that to change, the
       # key would simply stop matching and the binaries would be fetched
-      # again, which costs seconds.
+      # again, which costs seconds. Reverb is a Laravel application rather
+      # than a binary, so it publishes one build for every platform.
       - name: Resolve published service versions
         if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
         id: service-fixtures
         run: |
-          key=$(for service in typesense garage; do
-            curl -fsSL "https://binaries.fadogen.app/metadata-$service-linux-x86_64.json"
-          done | sha256sum | cut -d' ' -f1)
+          key=$({
+            for service in typesense garage; do
+              curl -fsSL "https://binaries.fadogen.app/metadata-$service-linux-x86_64.json"
+            done
+            curl -fsSL "https://binaries.fadogen.app/metadata-reverb.json"
+          } | sha256sum | cut -d' ' -f1)
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
       - name: Cache service binaries
@@ -337,10 +341,11 @@ jobs:
           key: service-fixtures-${{ runner.os }}-${{ runner.arch }}-${{ steps.service-fixtures.outputs.key }}
 
       # What a generated project writes has to match what the native services
-      # run on. These benches fetch each service's own binary, start a
+      # run on. These benches fetch each service's own build, start a
       # throwaway instance on free loopback ports under a temporary directory
       # and reach it with the values the generation writes, so the runner needs
-      # nothing installed and keeps nothing behind.
+      # nothing installed and keeps nothing behind. The Reverb one starts
+      # nothing: it reads the credentials out of the published archive.
       - name: Qualify the generated .env against the native services
         if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
         timeout-minutes: 10

@@ -1,33 +1,37 @@
 # Generated `.env` against the native services
 
 What a generated project writes has to match what the native service runs on:
-Typesense refuses an API key it was not started with, and Garage refuses a
-request signed with credentials it never imported. Unit tests compare the
+Typesense refuses an API key it was not started with, Garage refuses a request
+signed with credentials it never imported, and the shared Reverb refuses a
+client announcing an application it does not serve. Unit tests compare the
 written block to the constants, which proves the two sides agree on paper.
-These two qualifications prove it against the running services.
+These three qualifications prove it against what the services actually carry.
 
-Both are opt-in, `#[ignore]` by default, and live in
+All three are opt-in, `#[ignore]` by default, and live in
 `src-tauri/src/domain/projects/generation/steps/native_services_tests.rs`.
 
 ## What they need, and what they touch
 
-Nothing installed. Each test fetches the service's own binary from the metadata
+Nothing installed. Each test fetches the service's own build from the metadata
 endpoint the app uses, checks the published SHA-256 and caches the result under
 `src-tauri/.fixtures`, keyed by version, so only the first run downloads
-anything: about 36 MiB for Typesense and 15 MiB for Garage. The binaries exist
-for macOS and Linux, on both architectures, which is what lets a hosted runner
-execute these.
+anything: about 36 MiB for Typesense, 15 MiB for Garage and 5 MiB for Reverb.
+The Typesense and Garage binaries exist for macOS and Linux, on both
+architectures, which is what lets a hosted runner execute these; Reverb is a
+Laravel application rather than a binary, so it publishes one build for every
+platform and its metadata carries no platform pair.
 
-Each test then starts its own instance, on ports taken free at that moment,
-under a temporary directory erased when the test ends. An existing installation
-is never read or contacted: not its binaries, not its data directories, not its
-configuration, not its ports. The instance is killed on the way out, including
-when an assertion fails.
+The Typesense and Garage tests then start their own instance, on ports taken
+free at that moment, under a temporary directory erased when the test ends. The
+Reverb one starts nothing at all: it reads the `.env` out of the published
+archive. An existing installation is never read or contacted: not its binaries,
+not its data directories, not its configuration, not its ports. Each instance is
+killed on the way out, including when an assertion fails.
 
 ## Reproduce
 
-Both run from `make test`, which is the normal way in. On a warm cache the pair
-takes about three and a half seconds.
+All three run from `make test`, which is the normal way in. On a warm cache they
+take about six seconds.
 
 To fill the cache without starting anything, which is also what makes a later
 `make test` work offline:
@@ -38,7 +42,7 @@ make fixtures
 
 That target fails if a published archive stops matching the checksum its
 metadata carries, so it doubles as a check on the distribution itself. On a
-cold cache it takes about seven seconds.
+cold cache it takes about five seconds.
 
 ```bash
 make test-services
@@ -54,18 +58,23 @@ FADOGEN_DISPOSABLE_TYPESENSE_TESTS=1 cargo test --lib scout_env_indexes_and_find
 FADOGEN_DISPOSABLE_GARAGE_TESTS=1 cargo test --lib s3_env_writes_and_reads_a_file_in_the_native_garage -- --ignored --nocapture
 ```
 
+```bash
+FADOGEN_SERVICE_FIXTURES=1 cargo test --lib reverb_env_matches_the_published_application -- --ignored --nocapture
+```
+
 Without its environment variable a test fails on its first assertion rather
 than running, which is what keeps a bare `cargo test -- --ignored` from
-downloading binaries and starting servers nobody asked for. CI sets both in the
-`rust` job, right after `cargo test`, and caches `src-tauri/.fixtures` under a
-key made of the digest of the metadata files: a newly published version misses
-the cache rather than being served a stale binary, and a rerun downloads
+downloading builds and starting servers nobody asked for. The Reverb one, which
+starts nothing, is gated on `FADOGEN_SERVICE_FIXTURES` alone. CI sets all three
+in the `rust` job, right after `cargo test`, and caches `src-tauri/.fixtures`
+under a key made of the digest of the metadata files: a newly published version
+misses the cache rather than being served a stale build, and a rerun downloads
 nothing.
 
 ## One at a time
 
-`make test-services` passes `--test-threads=1`. Each test starts a server and
-takes ports, and the first parallel run showed the cost: a Garage starting
+`make test-services` passes `--test-threads=1`. Two of the tests start a server
+and take ports, and the first parallel run showed the cost: a Garage starting
 beside a Typesense exceeded the ten seconds `wait_for_ready` allows and failed
 the initialization, intermittently. Serialising removes that class of failure
 rather than papering over it with a longer wait, and costs about a second.
@@ -95,9 +104,27 @@ credentials and bucket of the block `s3_env_values` writes, signing with AWS
 Signature V4. A request signed with a secret the cluster never imported must
 come back `403`.
 
+Reverb is the one service whose credentials this repository does not choose. It
+is a shared Laravel application serving a single app, and the `app_id`, key and
+secret of that app come from the `.env` its published archive carries; the
+manager starts it with `reverb:start` and passes none of them. The constants in
+`reverb::model` are therefore a copy, and the test reads the published `.env`
+and holds `reverb_env_values` to it, key by key. An archive that changes its
+application makes this red instead of leaving generated projects unable to
+connect.
+
 ## What they do not establish
 
-That Laravel reads these variables. Both tests address the services directly,
-so they prove the values are the right ones, not that the framework picks them
-up. A generated project remains the only way to see `Storage::disk('s3')` and
-Scout use them, and that qualification stays manual.
+That Laravel reads these variables. The tests address the services directly, so
+they prove the values are the right ones, not that the framework picks them up.
+A generated project remains the only way to see `Storage::disk('s3')` and Scout
+use them, and that qualification stays manual.
+
+For Reverb, neither that a client connects nor that the Proxy local passes the
+WebSocket through. The test compares credentials on disk; it speaks no Pusher
+protocol and starts no server, which would cost a PHP runtime and a WebSocket
+client for a second copy of the same fact. That a generated project broadcasts
+an event its browser receives stays a manual qualification. The host side has
+its own guard: `the_reverb_block_serves_the_host_a_generated_project_addresses`,
+in `caddy::caddyfile`, holds the name the generation writes to the block the
+Proxy local mounts.
