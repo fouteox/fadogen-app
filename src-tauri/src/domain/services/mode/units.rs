@@ -531,7 +531,9 @@ pub async fn remove_units(
 }
 
 /// Removes the Units a past release deposited and this one no longer
-/// delivers ([`catalog::RETIRED_UNITS`]), in the same order.
+/// delivers ([`catalog::RETIRED_UNITS`]), in the same order. Answers
+/// whether any was there: their containers held host ports, and a caller
+/// that was refused those ports before this ran can retry now.
 ///
 /// Only the ones whose reference copy still stands are touched: the copy
 /// only ever advances after a confirmed remote write, so its absence means
@@ -541,11 +543,14 @@ pub async fn remove_units(
 /// without the file: the stop tolerates a service systemd does not know and
 /// `rm -f` tolerates the missing file, which leaves exactly the intended
 /// state.
-pub async fn remove_retired_units(podman: &impl PodmanPort, reference_dir: &Path) -> Result<()> {
+pub async fn remove_retired_units(podman: &impl PodmanPort, reference_dir: &Path) -> Result<bool> {
     let deposited: Vec<&catalog::RetiredUnit> = catalog::RETIRED_UNITS
         .iter()
         .filter(|unit| reference_dir.join(unit.file_name).is_file())
         .collect();
+    if deposited.is_empty() {
+        return Ok(false);
+    }
     let services: Vec<String> = deposited
         .iter()
         .rev()
@@ -555,7 +560,8 @@ pub async fn remove_retired_units(podman: &impl PodmanPort, reference_dir: &Path
         .iter()
         .map(|unit| unit.file_name.to_string())
         .collect();
-    remove_deposited(podman, &services, &files, reference_dir).await
+    remove_deposited(podman, &services, &files, reference_dir).await?;
+    Ok(true)
 }
 
 /// The removal sequence itself: `services` in stop order, `files` as their
@@ -936,7 +942,6 @@ fn require_success(command: &str, result: podman::Result<CommandOutput>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::units::catalog::fadogen_units;
     use crate::domain::units::model::{ContainerUnit, NetworkUnit, PinnedImage, PodUnit};
     use crate::infra::podman::CommandOutput;
     use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
@@ -1233,7 +1238,9 @@ mod tests {
             .ssh_output(ok_output("")) // rm the deposited file
             .ssh_output(ok_output("")); // daemon-reload
 
-        remove_retired_units(&podman, &reference_dir).await.unwrap();
+        // The answer says the ports a retired container held are free now:
+        // the launch restarts the native services that were refused them.
+        assert!(remove_retired_units(&podman, &reference_dir).await.unwrap());
 
         assert_eq!(
             podman.calls(),
@@ -1247,7 +1254,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn remove_retired_units_touches_a_machine_that_never_held_them() {
+    async fn remove_retired_units_drives_nothing_on_a_machine_that_never_held_them() {
         // No reference copy, so nothing was ever deposited here: the
         // scripted double panics on any unscripted call, which is the
         // assertion — a Machine that never ran Mailpit gets no gesture,
@@ -1257,14 +1264,15 @@ mod tests {
         std::fs::create_dir_all(&reference_dir).unwrap();
         let podman = ScriptedPodman::new();
 
-        remove_retired_units(&podman, &reference_dir).await.unwrap();
+        assert!(!remove_retired_units(&podman, &reference_dir).await.unwrap());
 
         assert!(podman.calls().is_empty());
     }
 
     #[test]
     fn delivered_units_carry_the_static_catalog() {
-        assert_eq!(delivered_units(), fadogen_units());
+        let names: Vec<String> = delivered_units().iter().map(Quadlet::file_name).collect();
+        assert_eq!(names, ["fadogen.network"]);
     }
 
     #[tokio::test]
