@@ -508,26 +508,25 @@ async fn create_laravel_project_inner(
             &request.project_name,
             &request.php_version,
         )?;
-        // Reverb, Typesense and Garage run natively in either mode, but
-        // nothing yet joins them to a pod: the empty Container plan below
-        // would silently drop their only provisioning, so the selection is
-        // refused up front. ADR 0025 has already decided the refusal goes
-        // once the pods reach them on the host gateway (issue #138).
-        if let Some(singleton) = required_singletons(request).first() {
-            return Err(crate::domain::services::singleton::container_mode_refusal(
-                singleton.service_id(),
-            )
-            .into());
-        }
     }
 
     // Gather current service status and build the pre-pipeline plan. A
-    // Container-mode creation owes nothing to the natives: the pod members
-    // provide every dependency, so no native prerequisite is installed or
-    // started for it — the plan is empty (review of PR #63).
+    // Container-mode creation owes the natives no datastore: the pod
+    // members provide those (review of PR #63). It owes them its shared
+    // services, which are native in either mode and reached on the host
+    // gateway (ADR 0025): without this the project's `.env` would name a
+    // Reverb, a Typesense or a Garage the machine does not run, and nothing
+    // would say so (issue #138). With none selected nothing is gathered —
+    // the snapshot refreshes the service metadata over the network.
     let container_creation = creation_mode == DevMode::Container;
     let plan = if container_creation {
-        PrePipelinePlan::empty()
+        let requirements = request.service_requirements().in_container_mode();
+        if requirements.singletons.is_empty() {
+            PrePipelinePlan::empty()
+        } else {
+            let snapshot = gather_service_status(state).await;
+            build_pre_pipeline_plan(&requirements, &snapshot)
+        }
     } else {
         let snapshot = gather_service_status(state).await;
         build_pre_pipeline_plan(&request.service_requirements(), &snapshot)

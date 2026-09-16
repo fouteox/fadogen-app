@@ -124,19 +124,6 @@ pub async fn remove<S: SingletonOps>(
     Ok(())
 }
 
-/// The refusal the Container-mode creation validation raises: these shared
-/// services run natively in either mode, but nothing yet joins them to a
-/// pod, so a project in containers cannot select them. ADR 0025 has already
-/// decided the refusal goes once the pods reach them on the host gateway
-/// (issue #138).
-pub fn container_mode_refusal(service: crate::domain::services::core::ServiceId) -> ServiceError {
-    ServiceError::InitFailed(format!(
-        "{} is not available in Container mode; {} in containers comes with the per-project Units.",
-        service.display_name(),
-        service.display_name().to_lowercase()
-    ))
-}
-
 /// Starts a shared service with pre-checks + post-start hook.
 pub async fn start<S: SingletonRepository + SingletonHooks>(
     ops: &S,
