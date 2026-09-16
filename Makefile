@@ -13,10 +13,11 @@ VM_LOGS ?= /tmp/fadogen-deployment-qualification
 .DEFAULT_GOAL := help
 
 .PHONY: help verify check check-rust check-front test test-rust test-services test-front \
-	test-containers test-vm reset
+	fixtures test-containers test-vm reset
 
 help:
 	@echo "make test              Every test that runs unattended on any machine"
+	@echo "make fixtures          Download the service binaries the benches need"
 	@echo "make check             Formatting, lints and type checks"
 	@echo "make verify            check + test, what CI runs"
 	@echo ""
@@ -33,12 +34,20 @@ test-rust:
 
 # Fetches each service's own binary on first run, caching it under
 # src-tauri/.fixtures; every instance these start is temporary and loopback-only.
+# One at a time: each test starts a server and takes ports, and a Garage racing
+# a Typesense startup can exceed the ten seconds its own readiness wait allows.
 test-services:
-	cd src-tauri && FADOGEN_DISPOSABLE_TYPESENSE_TESTS=1 FADOGEN_DISPOSABLE_GARAGE_TESTS=1 \
-		cargo test --locked --lib native_services_tests -- --ignored
+	cd src-tauri && FADOGEN_SERVICE_FIXTURES=1 FADOGEN_DISPOSABLE_TYPESENSE_TESTS=1 FADOGEN_DISPOSABLE_GARAGE_TESTS=1 \
+		cargo test --locked --lib native_services_tests -- --ignored --test-threads=1
 
 test-front:
 	vp exec bun test
+
+# Pre-fills src-tauri/.fixtures so `make test` runs offline afterwards, and
+# fails if a published archive stops matching the checksum of its metadata.
+fixtures:
+	cd src-tauri && FADOGEN_SERVICE_FIXTURES=1 \
+		cargo test --locked --lib published_service_binaries_land_in_the_fixture_cache -- --ignored --nocapture
 
 check: check-rust check-front
 

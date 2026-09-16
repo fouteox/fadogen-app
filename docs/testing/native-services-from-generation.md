@@ -29,6 +29,17 @@ when an assertion fails.
 Both run from `make test`, which is the normal way in. On a warm cache the pair
 takes about three and a half seconds.
 
+To fill the cache without starting anything, which is also what makes a later
+`make test` work offline:
+
+```bash
+make fixtures
+```
+
+That target fails if a published archive stops matching the checksum its
+metadata carries, so it doubles as a check on the distribution itself. On a
+cold cache it takes about seven seconds.
+
 ```bash
 make test-services
 ```
@@ -46,7 +57,22 @@ FADOGEN_DISPOSABLE_GARAGE_TESTS=1 cargo test --lib s3_env_writes_and_reads_a_fil
 Without its environment variable a test fails on its first assertion rather
 than running, which is what keeps a bare `cargo test -- --ignored` from
 downloading binaries and starting servers nobody asked for. CI sets both in the
-`rust` job, right after `cargo test`.
+`rust` job, right after `cargo test`, and caches `src-tauri/.fixtures` under a
+key made of the digest of the metadata files: a newly published version misses
+the cache rather than being served a stale binary, and a rerun downloads
+nothing.
+
+## One at a time
+
+`make test-services` passes `--test-threads=1`. Each test starts a server and
+takes ports, and the first parallel run showed the cost: a Garage starting
+beside a Typesense exceeded the ten seconds `wait_for_ready` allows and failed
+the initialization, intermittently. Serialising removes that class of failure
+rather than papering over it with a longer wait, and costs about a second.
+
+A machine loaded by something else can still cross that threshold. The bound
+belongs to the app's own startup path, not to the test, so the benches live
+with it instead of tuning production for their own comfort.
 
 ## What each one establishes
 

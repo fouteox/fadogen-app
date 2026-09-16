@@ -93,6 +93,26 @@ async fn service_binary(service: &str, binary_name: &str) -> PathBuf {
     binary
 }
 
+/// Fills the fixture cache without starting anything, and reports a published
+/// binary whose archive no longer matches the checksum its metadata carries.
+///
+/// A warm cache short-circuits the download, so this is a fetch on a cold one
+/// and a no-op afterwards. `make fixtures` runs it, and CI relies on the same
+/// cache being restored before the benches below.
+#[tokio::test]
+#[ignore = "downloads the published service binaries"]
+async fn published_service_binaries_land_in_the_fixture_cache() {
+    assert_eq!(
+        std::env::var("FADOGEN_SERVICE_FIXTURES").as_deref(),
+        Ok("1")
+    );
+
+    for (service, binary_name) in [("typesense", "typesense-server"), ("garage", "garage")] {
+        let binary = service_binary(service, binary_name).await;
+        assert!(binary.exists(), "{service} must be cached at {binary:?}");
+    }
+}
+
 /// A loopback port free at the moment of the call. The listener closes before
 /// the service binds it, so this is a hint rather than a reservation, which
 /// is enough for a test that owns the only instance asking for it.

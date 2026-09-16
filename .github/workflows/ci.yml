@@ -313,6 +313,29 @@ jobs:
         working-directory: src-tauri
         run: cargo test --workspace --locked
 
+      # The qualification below fetches each service's published binary. The
+      # cache key is the digest of the metadata files themselves, so a newly
+      # published version misses the cache instead of being served a stale
+      # one, and a green rerun downloads nothing. This job runs on
+      # ubuntu-24.04, hence the fixed platform pair; were that to change, the
+      # key would simply stop matching and the binaries would be fetched
+      # again, which costs seconds.
+      - name: Resolve published service versions
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        id: service-fixtures
+        run: |
+          key=$(for service in typesense garage; do
+            curl -fsSL "https://binaries.fadogen.app/metadata-$service-linux-x86_64.json"
+          done | sha256sum | cut -d' ' -f1)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Cache service binaries
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: src-tauri/.fixtures
+          key: service-fixtures-${{ runner.os }}-${{ runner.arch }}-${{ steps.service-fixtures.outputs.key }}
+
       # What a generated project writes has to match what the native services
       # run on. These benches fetch each service's own binary, start a
       # throwaway instance on free loopback ports under a temporary directory
@@ -323,9 +346,13 @@ jobs:
         timeout-minutes: 10
         working-directory: src-tauri
         env:
+          FADOGEN_SERVICE_FIXTURES: "1"
           FADOGEN_DISPOSABLE_TYPESENSE_TESTS: "1"
           FADOGEN_DISPOSABLE_GARAGE_TESTS: "1"
-        run: cargo test --locked --lib native_services_tests -- --ignored --nocapture
+        # One at a time: each test starts a server and takes ports, and a
+        # Garage racing a Typesense startup can exceed the ten seconds its own
+        # readiness wait allows.
+        run: cargo test --locked --lib native_services_tests -- --ignored --nocapture --test-threads=1
 
       # Only the disposable hosted runner executes real database images. No
       # ports are published and the test removes its containers and volumes.
