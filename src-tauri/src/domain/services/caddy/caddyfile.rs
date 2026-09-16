@@ -8,16 +8,26 @@ use crate::domain::projects::model::{RESERVED_HOSTNAMES, VERSION_DEFAULT};
 use crate::domain::services::core::fallback::get_fallback_html_for_caddy;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mailpit::MAILPIT_UI_PORT;
+use crate::domain::services::reverb::model::REVERB_PROXY_SUBDOMAIN;
 use crate::domain::settings::DevMode;
 use crate::infra::paths;
 use std::path::Path;
 
+/// The host the Proxy local serves a shared native service on. The blocks
+/// below are mounted here, and a generated project's `.env` addresses the
+/// service by the same name: both sides compose it here, so neither can drift
+/// onto a name the other does not know.
+pub fn shared_service_host(subdomain: &str) -> String {
+    format!("{subdomain}.dev.localhost")
+}
+
 /// Generates a reverse proxy block for a service with HTTPS + TLS internal + HTTP redirect.
-fn generate_reverse_proxy_block(comment: &str, hostname: &str, port: u16) -> String {
+fn generate_reverse_proxy_block(comment: &str, subdomain: &str, port: u16) -> String {
+    let host = shared_service_host(subdomain);
     format!(
         r#"
 # {comment}
-https://{hostname}.dev.localhost {{
+https://{host} {{
     tls {{
         issuer internal {{
             ca local
@@ -26,11 +36,34 @@ https://{hostname}.dev.localhost {{
     reverse_proxy 127.0.0.1:{port}
 }}
 
-http://{hostname}.dev.localhost {{
+http://{host} {{
     redir https://{{host}}{{uri}} permanent
 }}
 "#
     )
+}
+
+/// The blocks the Proxy local serves for the shared native services: Mailpit
+/// always, the three optional singletons once they are installed and their
+/// port is known. Pure (no IO) so the hostnames a generated project's `.env`
+/// addresses are testable against what is actually mounted.
+fn shared_service_blocks(
+    reverb_port: Option<u16>,
+    garage_s3_port: Option<u16>,
+    typesense_port: Option<u16>,
+) -> String {
+    let mailpit_block =
+        generate_reverse_proxy_block("Mailpit email testing UI", "mail", MAILPIT_UI_PORT);
+    let reverb_block = reverb_port
+        .map(|p| generate_reverse_proxy_block("Reverb WebSocket server", REVERB_PROXY_SUBDOMAIN, p))
+        .unwrap_or_default();
+    let garage_block = garage_s3_port
+        .map(|p| generate_reverse_proxy_block("Garage S3-compatible storage", "s3", p))
+        .unwrap_or_default();
+    let typesense_block = typesense_port
+        .map(|p| generate_reverse_proxy_block("Typesense search server", "typesense", p))
+        .unwrap_or_default();
+    format!("{mailpit_block}{reverb_block}{garage_block}{typesense_block}")
 }
 
 /// What the Proxy local serves for the native stack, on top of the shared
@@ -57,18 +90,7 @@ pub fn generate_main_caddyfile(
     let cert_path = paths::ca_cert_path()?;
     let key_path = paths::ca_key_path()?;
 
-    let mailpit_block =
-        generate_reverse_proxy_block("Mailpit email testing UI", "mail", MAILPIT_UI_PORT);
-    let reverb_block = reverb_port
-        .map(|p| generate_reverse_proxy_block("Reverb WebSocket server", "reverb", p))
-        .unwrap_or_default();
-    let garage_block = garage_s3_port
-        .map(|p| generate_reverse_proxy_block("Garage S3-compatible storage", "s3", p))
-        .unwrap_or_default();
-    let typesense_block = typesense_port
-        .map(|p| generate_reverse_proxy_block("Typesense search server", "typesense", p))
-        .unwrap_or_default();
-    let proxy_blocks = format!("{mailpit_block}{reverb_block}{garage_block}{typesense_block}");
+    let proxy_blocks = shared_service_blocks(reverb_port, garage_s3_port, typesense_port);
 
     // Owned (phpinfo_dir, php_address) for the native stack, `None` in
     // Container mode, so the renderer is called exactly once below.
@@ -525,6 +547,41 @@ mod tests {
 
     fn mailpit_block() -> String {
         generate_reverse_proxy_block("Mailpit email testing UI", "mail", 8025)
+    }
+
+    /// The body of the HTTPS block serving `host`, or `None` when none does.
+    /// Bounded to that one block: the shared services are rendered together,
+    /// so an unscoped search would accept a directive belonging to Mailpit.
+    fn https_block_for<'a>(blocks: &'a str, host: &str) -> Option<&'a str> {
+        blocks
+            .split_once(&format!("https://{host} {{"))?
+            .1
+            .split_once("\n}")
+            .map(|(body, _)| body)
+    }
+
+    #[test]
+    fn the_reverb_block_serves_the_host_a_generated_project_addresses() {
+        // A project generated with Reverb gets `REVERB_HOST=reverb.dev.localhost`
+        // in its `.env`, and its browser opens the WebSocket on that name. Serve
+        // anything else and the `*.dev.localhost` catch-all answers the 404 page
+        // instead of the WebSocket server.
+        let host = shared_service_host(REVERB_PROXY_SUBDOMAIN);
+        let blocks = shared_service_blocks(Some(8080), None, None);
+
+        let reverb = https_block_for(&blocks, &host)
+            .unwrap_or_else(|| panic!("no block serves {host}: {blocks}"));
+        assert!(
+            reverb.contains("reverse_proxy 127.0.0.1:8080"),
+            "the block must reach the running Reverb: {reverb}"
+        );
+
+        // Nothing is mounted for a Reverb that is not installed.
+        let without = shared_service_blocks(None, None, None);
+        assert!(
+            https_block_for(&without, &host).is_none(),
+            "an absent Reverb must leave the name unserved: {without}"
+        );
     }
 
     #[test]

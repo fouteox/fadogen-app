@@ -4,6 +4,11 @@ use std::path::Path;
 type Result<T> = crate::domain::projects::error::Result<T>;
 
 /// Secrets and machine-specific values excluded from the shared template.
+///
+/// The Reverb and Typesense credentials are neither: they are fixed, public
+/// and shared by every project on the machine. They are blanked all the same,
+/// so the template carries no credential at all and a developer cloning the
+/// project takes every one of them from the service's own page.
 const SECRET_ENV_KEYS: &[&str] = &[
     "APP_KEY",
     "REVERB_APP_ID",

@@ -6,14 +6,17 @@ use crate::domain::projects::generation::process::{
     artisan_command, composer_command, js_command, run_command,
 };
 use crate::domain::projects::generation::steps::env_config;
+use crate::domain::services::caddy::shared_service_host;
 use crate::domain::services::garage::buckets;
 use crate::domain::services::garage::model::{
     GARAGE_ACCESS_KEY_ID, GARAGE_DEFAULT_S3_PORT, GARAGE_REGION, GARAGE_SECRET_ACCESS_KEY,
 };
+use crate::domain::services::reverb::model::{
+    REVERB_APP_ID, REVERB_APP_KEY, REVERB_APP_SECRET, REVERB_PROXY_SUBDOMAIN,
+};
 use crate::domain::services::typesense::model::{TYPESENSE_API_KEY, TYPESENSE_DEFAULT_PORT};
 use crate::shared::event_emitter::EventEmitter;
 use std::path::Path;
-use uuid::Uuid;
 
 type Result<T> = crate::domain::projects::error::Result<T>;
 
@@ -100,21 +103,7 @@ async fn install_reverb(
     )?;
     run_command(cmd, "packages:reverb", Some(emitter)).await?;
 
-    // Configure .env
-    let app_id = Uuid::new_v4().to_string();
-    let app_key = Uuid::new_v4().to_string();
-    let app_secret = Uuid::new_v4().to_string();
-
-    let env_values: Vec<(&'static str, String)> = vec![
-        ("REVERB_APP_ID", app_id),
-        ("REVERB_APP_KEY", app_key),
-        ("REVERB_APP_SECRET", app_secret),
-        ("REVERB_HOST", "reverb.localhost".into()),
-        ("REVERB_PORT", "443".into()),
-        ("REVERB_SCHEME", "https".into()),
-    ];
-
-    update_project_env(project_path, &env_values, "packages:reverb-env").await?;
+    update_project_env(project_path, &reverb_env_values(), "packages:reverb-env").await?;
 
     // Install JS echo packages if starter kit present
     if request.has_starter_kit() {
@@ -181,6 +170,30 @@ pub(super) fn s3_env_values(s3_port: u16, bucket: &str) -> Vec<(&'static str, St
         ("AWS_BUCKET", bucket.into()),
         ("AWS_ENDPOINT", format!("http://127.0.0.1:{s3_port}")),
         ("AWS_USE_PATH_STYLE_ENDPOINT", "true".into()),
+    ]
+}
+
+/// The Reverb block written to the project's `.env`.
+///
+/// The shared native Reverb serves a single application: the credentials are
+/// the ones it was published with, not credentials of the project's own, which
+/// would name an application the server does not have.
+///
+/// The address is the Proxy local's, unlike the Garage and Typesense blocks
+/// which reach loopback directly: the client here is the browser, which opens
+/// the WebSocket from a page served over HTTPS, and only this name carries a
+/// certificate from the local CA. It is composed by the same function the
+/// Caddyfile mounts its block with, so the two cannot name different hosts.
+/// Vite runs on the host and reads this `.env`, so `VITE_REVERB_*` follow it
+/// by interpolation (ADR 0018).
+pub(super) fn reverb_env_values() -> Vec<(&'static str, String)> {
+    vec![
+        ("REVERB_APP_ID", REVERB_APP_ID.into()),
+        ("REVERB_APP_KEY", REVERB_APP_KEY.into()),
+        ("REVERB_APP_SECRET", REVERB_APP_SECRET.into()),
+        ("REVERB_HOST", shared_service_host(REVERB_PROXY_SUBDOMAIN)),
+        ("REVERB_PORT", "443".into()),
+        ("REVERB_SCHEME", "https".into()),
     ]
 }
 
@@ -327,6 +340,23 @@ mod tests {
         assert_eq!(env_value(&values, "AWS_BUCKET"), "myapp");
         assert_eq!(env_value(&values, "AWS_USE_PATH_STYLE_ENDPOINT"), "true");
         assert_eq!(env_value(&values, "FILESYSTEM_DISK"), "s3");
+    }
+
+    #[test]
+    fn reverb_env_carries_the_shared_server_credentials_and_its_proxy_host() {
+        let values = reverb_env_values();
+
+        // The native Reverb serves exactly one application, the one its own
+        // `.env` declares: a project announcing anything else is refused.
+        assert_eq!(env_value(&values, "REVERB_APP_ID"), REVERB_APP_ID);
+        assert_eq!(env_value(&values, "REVERB_APP_KEY"), REVERB_APP_KEY);
+        assert_eq!(env_value(&values, "REVERB_APP_SECRET"), REVERB_APP_SECRET);
+
+        // The name the Proxy local serves Reverb on, and the only one its
+        // internal CA issues a certificate for.
+        assert_eq!(env_value(&values, "REVERB_HOST"), "reverb.dev.localhost");
+        assert_eq!(env_value(&values, "REVERB_PORT"), "443");
+        assert_eq!(env_value(&values, "REVERB_SCHEME"), "https");
     }
 
     #[test]

@@ -17,7 +17,7 @@ VM_LOGS ?= /tmp/fadogen-deployment-qualification
 
 help:
 	@echo "make test              Every test that runs unattended on any machine"
-	@echo "make fixtures          Download the service binaries the benches need"
+	@echo "make fixtures          Download the service builds the benches need"
 	@echo "make check             Formatting, lints and type checks"
 	@echo "make verify            check + test, what CI runs"
 	@echo ""
@@ -32,7 +32,7 @@ test: test-rust test-services test-front
 test-rust:
 	cd src-tauri && cargo test --workspace --locked
 
-# Fetches each service's own binary on first run, caching it under
+# Fetches each service's own build on first run, caching it under
 # src-tauri/.fixtures; every instance these start is temporary and loopback-only.
 # One at a time: each test starts a server and takes ports, and a Garage racing
 # a Typesense startup can exceed the ten seconds its own readiness wait allows.
@@ -47,7 +47,7 @@ test-front:
 # fails if a published archive stops matching the checksum of its metadata.
 fixtures:
 	cd src-tauri && FADOGEN_SERVICE_FIXTURES=1 \
-		cargo test --locked --lib published_service_binaries_land_in_the_fixture_cache -- --ignored --nocapture
+		cargo test --locked --lib published_service_builds_land_in_the_fixture_cache -- --ignored --nocapture
 
 check: check-rust check-front
 
