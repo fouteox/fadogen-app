@@ -1,6 +1,6 @@
 //! Garage TOML configuration generation.
 
-use super::model::GarageConfig;
+use super::model::{GARAGE_REGION, GarageConfig};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::paths;
 use log::info;
@@ -35,7 +35,7 @@ rpc_bind_addr = "127.0.0.1:{rpc_port}"
 rpc_public_addr = "127.0.0.1:{rpc_port}"
 
 [s3_api]
-s3_region = "garage"
+s3_region = "{s3_region}"
 api_bind_addr = "127.0.0.1:{s3_port}"
 
 [admin]
@@ -43,6 +43,7 @@ api_bind_addr = "127.0.0.1:{admin_port}"
 "#,
         data_dir = data_dir.display(),
         rpc_secret = rpc_secret,
+        s3_region = GARAGE_REGION,
         rpc_port = rpc_port,
         s3_port = s3_port,
         admin_port = admin_port,
