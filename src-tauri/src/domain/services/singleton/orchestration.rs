@@ -1,14 +1,12 @@
 //! Orchestration functions for singleton service lifecycle.
 
 use super::config::SingletonConfig;
-use super::ops::{SingletonIdentity, SingletonOps};
+use super::ops::{SingletonHooks, SingletonIdentity, SingletonOps, SingletonRepository};
 use super::types::{ServiceRunStatus, ServiceStatusResponse, StandardServiceState};
 use crate::domain::services::caddy;
 use crate::domain::services::core::installable;
 use crate::domain::services::core::process::stop_service;
 use crate::domain::services::error::{Result, ServiceError};
-use crate::domain::settings::DevMode;
-use crate::domain::settings::repository::get_dev_mode;
 use crate::shared::event_emitter::EventEmitter;
 use crate::shared::events::{
     InstallPhase, emit_install_complete, emit_install_phase, emit_update_complete,
@@ -126,9 +124,11 @@ pub async fn remove<S: SingletonOps>(
     Ok(())
 }
 
-/// The refusal shared by the singleton start guard and the Container-mode
-/// creation validation: these services have no per-project container Unit
-/// yet, so a Container-mode selection cannot be honored.
+/// The refusal the Container-mode creation validation raises: these shared
+/// services run natively in either mode, but nothing yet joins them to a
+/// pod, so a project in containers cannot select them. ADR 0025 has already
+/// decided the refusal goes once the pods reach them on the host gateway
+/// (issue #138).
 pub fn container_mode_refusal(service: crate::domain::services::core::ServiceId) -> ServiceError {
     ServiceError::InitFailed(format!(
         "{} is not available in Container mode; {} in containers comes with the per-project Units.",
@@ -137,19 +137,14 @@ pub fn container_mode_refusal(service: crate::domain::services::core::ServiceId)
     ))
 }
 
-/// Starts a singleton service with pre-checks + post-start hook.
-pub async fn start<S: SingletonOps>(
+/// Starts a shared service with pre-checks + post-start hook.
+pub async fn start<S: SingletonRepository + SingletonHooks>(
     ops: &S,
     emitter: EventEmitter,
     pool: &SqlitePool,
     state: &StandardServiceState,
 ) -> Result<()> {
     let service = SingletonIdentity::service_id(ops);
-
-    let mode = get_dev_mode(pool).await?;
-    if mode == DevMode::Container {
-        return Err(container_mode_refusal(service));
-    }
 
     if !ops.is_installed(pool).await? {
         return Err(ServiceError::NotFound(format!(
@@ -302,4 +297,174 @@ pub async fn update_service<S: SingletonOps>(
     emit_update_complete(emitter, service.as_str());
 
     get_status(ops, pool, state).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::super::config::StandardSingletonConfig;
+    use super::super::ops::SingletonProcess;
+    use super::super::types::RunningSingleton;
+    use super::*;
+    use crate::domain::services::core::ServiceId;
+    use crate::domain::settings::DevMode;
+    use crate::domain::settings::repository::update_dev_mode;
+
+    /// A shared service whose only observable behaviors are whether it
+    /// reports itself installed and whether its process was started.
+    struct FakeSharedService {
+        installed: bool,
+        started: Arc<AtomicBool>,
+    }
+
+    impl FakeSharedService {
+        fn new(installed: bool) -> Self {
+            Self {
+                installed,
+                started: Arc::new(AtomicBool::new(false)),
+            }
+        }
+
+        fn config(auto_start: bool) -> StandardSingletonConfig {
+            StandardSingletonConfig {
+                version: "1.0.0".into(),
+                port: 8080,
+                auto_start,
+                installed_at: "2026-09-16T00:00:00Z".into(),
+            }
+        }
+    }
+
+    impl SingletonIdentity for FakeSharedService {
+        type Config = StandardSingletonConfig;
+
+        fn service_id(&self) -> ServiceId {
+            ServiceId::Reverb
+        }
+
+        fn default_port(&self) -> u16 {
+            8080
+        }
+
+        fn build_config(
+            &self,
+            version: String,
+            port: u16,
+            auto_start: bool,
+        ) -> Result<StandardSingletonConfig> {
+            Ok(StandardSingletonConfig {
+                version,
+                port,
+                auto_start,
+                installed_at: "2026-09-16T00:00:00Z".into(),
+            })
+        }
+    }
+
+    impl SingletonRepository for FakeSharedService {
+        async fn is_installed(&self, _pool: &SqlitePool) -> Result<bool> {
+            Ok(self.installed)
+        }
+
+        async fn get_config(&self, _pool: &SqlitePool) -> Result<Option<StandardSingletonConfig>> {
+            Ok(Some(Self::config(true)))
+        }
+
+        async fn register(
+            &self,
+            _pool: &SqlitePool,
+            _config: &StandardSingletonConfig,
+        ) -> Result<()> {
+            unimplemented!("the fake owns no row")
+        }
+
+        async fn unregister(&self, _pool: &SqlitePool) -> Result<()> {
+            unimplemented!("the fake owns no row")
+        }
+
+        async fn update_config_db(
+            &self,
+            _pool: &SqlitePool,
+            _port: u16,
+            _auto_start: bool,
+        ) -> Result<()> {
+            unimplemented!("the fake owns no row")
+        }
+
+        async fn update_version_db(&self, _pool: &SqlitePool, _version: &str) -> Result<()> {
+            unimplemented!("the fake owns no row")
+        }
+    }
+
+    impl SingletonProcess for FakeSharedService {
+        async fn start_process(
+            &self,
+            _emitter: EventEmitter,
+            _pool: &SqlitePool,
+            _running: Arc<RwLock<Option<RunningSingleton>>>,
+            _logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
+        ) -> Result<()> {
+            self.started.store(true, Ordering::Relaxed);
+            Ok(())
+        }
+
+        async fn stop_process(&self, _running: Arc<RwLock<Option<RunningSingleton>>>) {}
+    }
+
+    impl SingletonHooks for FakeSharedService {}
+
+    async fn container_pool() -> SqlitePool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        update_dev_mode(&pool, DevMode::Container).await.unwrap();
+        pool
+    }
+
+    fn silent_emitter() -> EventEmitter {
+        Arc::new(|_: &str, _: serde_json::Value| {})
+    }
+
+    #[tokio::test]
+    async fn a_start_reaches_its_install_check_in_container_mode() {
+        let pool = container_pool().await;
+        let ops = FakeSharedService::new(false);
+        let state = StandardServiceState::default();
+
+        let failure = start(&ops, silent_emitter(), &pool, &state).await;
+
+        // The gesture runs its own checks instead of the mode's: a shared
+        // service is pilotable in either mode (ADR 0025).
+        assert!(
+            matches!(failure, Err(ServiceError::NotFound(_))),
+            "the start must reach the install check, not a mode refusal: {failure:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_installed_service_auto_starts_in_container_mode() {
+        let pool = container_pool().await;
+        let ops = FakeSharedService::new(true);
+        let state = StandardServiceState::default();
+
+        ops.handle_auto_start(
+            &silent_emitter(),
+            &pool,
+            &FakeSharedService::config(true),
+            &state,
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            ops.started.load(Ordering::Relaxed),
+            "an installed shared service with auto_start runs in either mode"
+        );
+    }
 }
