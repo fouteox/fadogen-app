@@ -572,15 +572,14 @@ mutation; the rollout proceeds"
                             // rollout never ran. The failure takes the error
                             // slot and the next pass retries.
                             error!("[Startup] Projects unreadable after the pre-pull: {e}");
-                            let message = format!("the projects are unreadable: {e}");
-                            let app_error: crate::error::AppError =
-                                ServiceError::InitFailed(message.clone()).into();
-                            state.record_startup_reconciliation_error(&app_error).await;
+                            let failure =
+                                publish_failure(state, format!("the projects are unreadable: {e}"))
+                                    .await;
                             state.emitter.emit_serialized(
                                 crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                                 &crate::shared::events::ImagePullComplete { batch: 0 },
                             );
-                            return Some(ServiceError::InitFailed(message));
+                            return Some(failure);
                         }
                     }
                     // The pre-pull snapshot can be stale by now: a completed
@@ -674,14 +673,12 @@ mutation; the rollout proceeds"
                                     let message = "the project configuration changed while the \
                                          images were being pulled; reconcile the containers from \
                                          the dashboard";
-                                    let app_error: crate::error::AppError =
-                                        ServiceError::InitFailed(message.into()).into();
-                                    state.record_startup_reconciliation_error(&app_error).await;
+                                    let failure = publish_failure(state, message.into()).await;
                                     state.emitter.emit_serialized(
                                         crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                                         &crate::shared::events::ImagePullComplete { batch: 0 },
                                     );
-                                    return Some(ServiceError::InitFailed(message.into()));
+                                    return Some(failure);
                                 }
                                 record_refusals(state, &fresh.refused).await;
                                 units = mode::units::delivered_units();
@@ -699,14 +696,12 @@ mutation; the rollout proceeds"
                                 // slot says so instead of a silently clean
                                 // reconciliation.
                                 error!("[Startup] Superseded snapshot not re-resolved: {e}");
-                                let message = e.to_string();
-                                let app_error: crate::error::AppError = e.into();
-                                state.record_startup_reconciliation_error(&app_error).await;
+                                let failure = publish_failure(state, e.to_string()).await;
                                 state.emitter.emit_serialized(
                                     crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                                     &crate::shared::events::ImagePullComplete { batch: 0 },
                                 );
-                                return Some(ServiceError::InitFailed(message));
+                                return Some(failure);
                             }
                         }
                     }
@@ -834,10 +829,8 @@ launch; reconcile the containers from the dashboard"
                                         &unit_paths.reference_dir,
                                     )
                                 {
-                                    let message = error.to_string();
-                                    let failure: AppError = error.into();
-                                    state.record_startup_reconciliation_error(&failure).await;
-                                    return Some(ServiceError::InitFailed(message));
+                                    let failure = publish_failure(state, error.to_string()).await;
+                                    return Some(failure);
                                 }
                                 let mut pending: std::collections::HashMap<String, BootGesture> =
                                     std::collections::HashMap::new();
@@ -952,14 +945,12 @@ launch; reconcile the containers from the dashboard"
                                         let message = format!(
                                             "the inventory-unread token could not be written: {e}"
                                         );
-                                        let app_error: crate::error::AppError =
-                                            ServiceError::InitFailed(message.clone()).into();
-                                        state.record_startup_reconciliation_error(&app_error).await;
+                                        let failure = publish_failure(state, message).await;
                                         state.emitter.emit_serialized(
                                             crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                                             &crate::shared::events::ImagePullComplete { batch: 0 },
                                         );
-                                        return Some(ServiceError::InitFailed(message));
+                                        return Some(failure);
                                     }
                                     std::collections::HashMap::new()
                                 }
@@ -1767,9 +1758,7 @@ invalidated: {e}",
                         )));
                     }
                     if let Some(failure) = rollout_failure {
-                        let message = failure.to_string();
-                        let app_error: crate::error::AppError = failure.into();
-                        state.record_startup_reconciliation_error(&app_error).await;
+                        let failure = publish_failure(state, failure.to_string()).await;
                         // Stored after the last completion event already
                         // refreshed the frontend cache: re-published so the
                         // banner does not wait for the next status poll.
@@ -1777,7 +1766,7 @@ invalidated: {e}",
                             crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                             &crate::shared::events::ImagePullComplete { batch: 0 },
                         );
-                        return Some(ServiceError::InitFailed(message));
+                        return Some(failure);
                     }
                     // The rollout settled cleanly AFTER the pre-pull's own
                     // completion event: a first deposit may have just
@@ -1814,6 +1803,15 @@ from the dashboard"
             }
         }
     }
+}
+
+/// Publishes a reconciliation failure where the dashboard reads it, and hands
+/// the same failure back to the caller: the gesture that drove the pass
+/// reports it where the user clicked, and the launch simply returns it.
+async fn publish_failure(state: &AppState, message: String) -> ServiceError {
+    let app_error: crate::error::AppError = ServiceError::InitFailed(message.clone()).into();
+    state.record_startup_reconciliation_error(&app_error).await;
+    ServiceError::InitFailed(message)
 }
 
 /// Records under each project the refusal its own spec raised during a bulk

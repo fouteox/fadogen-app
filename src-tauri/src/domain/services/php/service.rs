@@ -118,8 +118,6 @@ impl PhpService {
 
     /// Removes a PHP version with full orchestration + PHP-specific post-removal
     /// (FPM for new default, Caddy reconciliation).
-    /// `native` comes from the caller, read under the mode switch lock,
-    /// like [`Self::switch_default`].
     pub async fn remove_version(
         &self,
         version: &str,
@@ -178,11 +176,8 @@ impl PhpService {
     }
 
     /// Switches the default PHP version: updates DB/marker, starts FPM,
-    /// reconciles Caddy configs.
-    /// `native` comes from the caller, read under the mode switch lock: in
-    /// Container mode the natives are stopped, and starting PHP-FPM here
-    /// would run a native service alongside the container stack (review of
-    /// PR #63).
+    /// reconciles Caddy configs. None of it is gated on a mode: the default
+    /// version's FPM runs whatever the projects run in (ADR 0025).
     pub async fn switch_default(&self, version: &str, caddy_running: &CaddyRunning) -> Result<()> {
         self.set_default_version(version).await?;
 

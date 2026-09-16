@@ -160,6 +160,22 @@ pub enum ProjectTarget {
     ContainerRecorded,
 }
 
+impl ProjectTarget {
+    /// Whether this target leaves the project in the Container mode: what
+    /// decides that the Engine and the Machine are made ready, and that the
+    /// project's tunnel goes down.
+    fn is_container(self) -> bool {
+        self != Self::Native
+    }
+
+    /// Whether this target IS the developer's decision, as opposed to the
+    /// internal redeposit of a reconciliation: only an explicit one records
+    /// a durable birth intent and commits a mode.
+    fn is_explicit(self) -> bool {
+        self != Self::ContainerRecorded
+    }
+}
+
 /// Outcome of a per-project switch gesture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectSwitch {
@@ -227,7 +243,7 @@ async fn arbitrate_unlocked_failure(
     // Only the internal reconciliation yields to a completed Native
     // gesture: an explicit Container target IS the mode decision, and the
     // revision check above already caught a newer explicit gesture.
-    if target == ProjectTarget::ContainerRecorded {
+    if !target.is_explicit() {
         match project_mode(pool, project_id).await {
             Ok(DevMode::Native) => return Ok(ProjectSwitch::NotInContainerMode),
             Ok(DevMode::Container) => {}
@@ -251,12 +267,13 @@ async fn arbitrate_unlocked_failure(
 ///   (its Caddyfile is built for PHP-FPM only), and the pod is redeposited
 ///   with or without `[Install]` and started or stopped.
 /// - To Native: the pod is switched off — redeposited without `[Install]`,
-///   then stopped, its file and its volumes kept — the mode is persisted,
-///   the PHP-FPM of the project's version is started if it is not running,
-///   and the Proxy local renders the project to it. The Machine is never
-///   created nor booted for this direction: a stop that cannot land marks
-///   the project's stop-pending token, and the next container reconciliation
-///   finishes it.
+///   then stopped, its file and its volumes kept — and only THEN is the mode
+///   persisted, the PHP-FPM of the project's version started if it is not
+///   running, and the Proxy local pointed at it. The Machine is never created
+///   nor booted for this direction: a stop that cannot land leaves the
+///   project a container project, reverted to its recorded ON state, which is
+///   what the launch reconciliation still reaches — a native row with a
+///   running pod would be reachable by nothing.
 ///
 /// Nothing stops for another project: the two modes run side by side, and a
 /// refused gesture refuses that project alone (ADR 0025).
@@ -327,9 +344,7 @@ pub async fn switch_project(
         // is caught by the birth revision below. A reconciliation of a
         // project that went Native meanwhile has no pod to redeposit — and
         // must not undo the stop that native gesture just ran.
-        if target == ProjectTarget::ContainerRecorded
-            && project_mode(pool, project_id).await? == DevMode::Native
-        {
+        if !target.is_explicit() && project_mode(pool, project_id).await? == DevMode::Native {
             return Ok(ProjectSwitch::NotInContainerMode);
         }
         let enabled = match target {
@@ -362,7 +377,7 @@ pub async fn switch_project(
         // copy-less project exactly as the user asked, never from a stale
         // creation-time snapshot; a failure here refuses the gesture
         // before anything moved (review of PR #63).
-        if target != ProjectTarget::ContainerRecorded {
+        if target.is_explicit() {
             match &birth_write {
                 None => {
                     birth_write =
@@ -386,18 +401,9 @@ pub async fn switch_project(
         // leaves the project running exactly as it did. The Native
         // direction never gets here — it must not create, nor boot, a
         // Machine to switch a project away from it.
-        if target != ProjectTarget::Native && !runtime_ready {
+        if target.is_container() && !runtime_ready {
             steps.ensure_container_runtime().await?;
             runtime_ready = true;
-        }
-        // The Native direction commits its mode here, before the pod is
-        // switched off: the project renders to its PHP-FPM from now on, and
-        // a stop that cannot land leaves a stop-pending token the next
-        // container reconciliation finishes. A Container target commits
-        // after the pre-pull and the probe instead, so a refused switch
-        // leaves the project native (ADR 0025).
-        if target == ProjectTarget::Native {
-            set_project_mode(pool, project_id, DevMode::Native).await?;
         }
         // A spec that cannot resolve — a missing tree, an unreadable .env,
         // a PHP version without image — must never pin a running pod ON:
@@ -475,14 +481,18 @@ pub async fn switch_project(
                         first_failure.get_or_insert(failure);
                     }
                 }
-                // The mode is already persisted: the project renders to
-                // its PHP-FPM from here, so the FPM must be up before the
-                // proxy points at it.
-                if target == ProjectTarget::Native
-                    && let Err(failure) = ensure_native_fpm(pool, project_id, steps).await
-                {
-                    log::warn!("[Mode] The project's FPM did not start: {failure}");
-                    first_failure.get_or_insert(failure);
+                // The project becomes native only once its pod is
+                // verifiably off — here, only when the degraded switch-off
+                // reported nothing wrong. It then renders to its PHP-FPM,
+                // which must be up before the proxy points at it.
+                if target == ProjectTarget::Native && first_failure.is_none() {
+                    if let Err(failure) = set_project_mode(pool, project_id, DevMode::Native).await
+                    {
+                        first_failure.get_or_insert(failure);
+                    } else if let Err(failure) = ensure_native_fpm(pool, project_id, steps).await {
+                        log::warn!("[Mode] The project's FPM did not start: {failure}");
+                        first_failure.get_or_insert(failure);
+                    }
                 }
                 if let Err(failure) = steps.apply_project_proxy().await {
                     log::warn!(
@@ -555,7 +565,7 @@ pub async fn switch_project(
     // the write probe all passed — so the project becomes a container
     // project now, before the deposit that renders it (ADR 0025). A failure
     // past this point completes the gesture and then surfaces.
-    if let ProjectTarget::Container(_) = target {
+    if target.is_container() && target.is_explicit() {
         set_project_mode(pool, project_id, DevMode::Container).await?;
         // A tunnel Caddyfile is built for PHP-FPM only: it cannot serve a
         // project that runs in a pod, so the project's tunnel goes down with
@@ -664,6 +674,9 @@ pub async fn switch_project(
             &pod.slug,
         ))
     });
+    // Whether this gesture verifiably left the pod stopped: only then may a
+    // Native target commit its mode (ADR 0025).
+    let mut pod_switched_off = false;
     let gesture = if deposit_skipped {
         // Nothing was deposited: the prior recorded rendering and the
         // Machine agree, there is nothing to repair and nothing safe to
@@ -715,100 +728,70 @@ pub async fn switch_project(
                         pod.slug
                     )));
                 }
+                pod_switched_off = off_failure.is_none();
                 off_failure.map_or(Ok(()), Err)
             }
             Err(stop_failure) => {
-                // A Native target never reverts to ON: the project is
-                // native from here, its proxy renders to PHP-FPM and its
-                // pod must not come back at the next Machine boot. The
-                // durable token is the only memory of the missing stop —
-                // the next container reconciliation resolves this native
-                // project's residue switched OFF and finishes it
-                // (ADR 0025).
-                if target == ProjectTarget::Native {
-                    // The gesture still finishes below — the proxy must
-                    // follow the mode that is already written — and the
-                    // failure then surfaces.
-                    match projects::mark_stop_pending(&unit_paths.reference_dir, &pod.slug) {
-                        Ok(()) => Err(stop_failure),
-                        // Nothing durable remembers the missing stop any
-                        // more: chained, so the caller knows the retry does
-                        // not survive a relaunch (review of PR #63).
-                        Err(e) => {
+                // The OFF rendering landed but the pod kept running: a
+                // relaunch would read it as a manually started stale
+                // disabled pod, recycle it onto the OFF rendering and mark
+                // it applied — running forever against the recorded state.
+                // The desired state is reverted to ON so the running pod,
+                // the copy and the UI agree; the stop failure surfaces and
+                // the user retries (review of PR #63).
+                let mut on_spec = pod.spec();
+                on_spec.enabled = true;
+                let on_rendering = crate::domain::units::catalog::project_pod(&on_spec).render();
+                let pod_file = crate::domain::units::catalog::project_pod_file_name(&pod.slug);
+                if let Err(revert) = units::redeposit_raw_file(
+                    podman,
+                    &pod_file,
+                    &on_rendering,
+                    &unit_paths.reference_dir,
+                )
+                .await
+                {
+                    log::warn!(
+                        "[Mode] Reverting {} to its ON state failed: {revert}",
+                        pod.slug
+                    );
+                    // A lost Machine connection fails the stop AND the
+                    // remote reversion together: at least the HOST copy is
+                    // restored to ON — the local write needs no Machine —
+                    // so the next launch re-resolves the project as ON and
+                    // reconciles, instead of try-restarting a "disabled"
+                    // active pod forever (review of PR #63).
+                    if let Err(e) = units::write_reference_copy(
+                        &unit_paths.reference_dir,
+                        &pod_file,
+                        &on_rendering,
+                    ) {
+                        // BOTH reversions failed: copy and flag agree on
+                        // OFF while the pod runs, and nothing else would
+                        // remember the missing stop — the durable token
+                        // routes the next bulk reconciliation through the
+                        // replayed-OFF stop (review of PR #63).
+                        log::warn!("[Mode] ON copy of {} not restored: {e}", pod.slug);
+                        if let Err(e) =
+                            projects::mark_stop_pending(&unit_paths.reference_dir, &pod.slug)
+                        {
+                            // Nothing durable remembers the missing stop
+                            // any more: chained, so the caller knows the
+                            // retry does not survive a relaunch (review of
+                            // PR #63).
                             log::warn!(
                                 "[Mode] Stop-pending token of {} not written: {e}",
                                 pod.slug
                             );
-                            Err(ServiceError::InitFailed(format!(
+                            return Err(ServiceError::InitFailed(format!(
                                 "{stop_failure}; the stop-pending token of {} could not be \
 written: {e}",
                                 pod.slug
-                            )))
+                            )));
                         }
                     }
-                } else {
-                    // The OFF rendering landed but the pod kept running: a
-                    // relaunch would read it as a manually started stale
-                    // disabled pod, recycle it onto the OFF rendering and mark
-                    // it applied — running forever against the recorded state.
-                    // The desired state is reverted to ON so the running pod,
-                    // the copy and the UI agree; the stop failure surfaces and
-                    // the user retries (review of PR #63).
-                    let mut on_spec = pod.spec();
-                    on_spec.enabled = true;
-                    let on_rendering =
-                        crate::domain::units::catalog::project_pod(&on_spec).render();
-                    let pod_file = crate::domain::units::catalog::project_pod_file_name(&pod.slug);
-                    if let Err(revert) = units::redeposit_raw_file(
-                        podman,
-                        &pod_file,
-                        &on_rendering,
-                        &unit_paths.reference_dir,
-                    )
-                    .await
-                    {
-                        log::warn!(
-                            "[Mode] Reverting {} to its ON state failed: {revert}",
-                            pod.slug
-                        );
-                        // A lost Machine connection fails the stop AND the
-                        // remote reversion together: at least the HOST copy is
-                        // restored to ON — the local write needs no Machine —
-                        // so the next launch re-resolves the project as ON and
-                        // reconciles, instead of try-restarting a "disabled"
-                        // active pod forever (review of PR #63).
-                        if let Err(e) = units::write_reference_copy(
-                            &unit_paths.reference_dir,
-                            &pod_file,
-                            &on_rendering,
-                        ) {
-                            // BOTH reversions failed: copy and flag agree on
-                            // OFF while the pod runs, and nothing else would
-                            // remember the missing stop — the durable token
-                            // routes the next bulk reconciliation through the
-                            // replayed-OFF stop (review of PR #63).
-                            log::warn!("[Mode] ON copy of {} not restored: {e}", pod.slug);
-                            if let Err(e) =
-                                projects::mark_stop_pending(&unit_paths.reference_dir, &pod.slug)
-                            {
-                                // Nothing durable remembers the missing stop
-                                // any more: chained, so the caller knows the
-                                // retry does not survive a relaunch (review of
-                                // PR #63).
-                                log::warn!(
-                                    "[Mode] Stop-pending token of {} not written: {e}",
-                                    pod.slug
-                                );
-                                return Err(ServiceError::InitFailed(format!(
-                                    "{stop_failure}; the stop-pending token of {} could not be \
-written: {e}",
-                                    pod.slug
-                                )));
-                            }
-                        }
-                    }
-                    Err(stop_failure)
                 }
+                Err(stop_failure)
             }
         }
     } else {
@@ -878,14 +861,23 @@ written: {e}",
         });
     }
 
-    // The project renders to its PHP-FPM from here: the FPM must be up
-    // before the proxy points at it. Nothing stops — no FPM ever stops for a
-    // mode (ADR 0025), so this only ever adds the version this project needs.
-    if target == ProjectTarget::Native
-        && let Err(failure) = ensure_native_fpm(pool, project_id, steps).await
-    {
-        log::warn!("[Mode] The project's FPM did not start: {failure}");
-        first_failure.get_or_insert(failure);
+    // The project becomes native only once its pod is verifiably off: its
+    // deposited file and its volumes are kept, and a stop that could not land
+    // leaves it a CONTAINER project — where the launch reconciliation still
+    // reaches it, and where its reverted ON state, its running pod and the
+    // Proxy local still agree (ADR 0025). The mode is therefore the last
+    // thing this gesture writes, and it renders to its PHP-FPM from here, so
+    // the FPM must be up before the proxy points at it. Nothing stops — no
+    // FPM ever stops for a mode, so this only ever adds the version this
+    // project needs.
+    if target == ProjectTarget::Native && pod_switched_off {
+        if let Err(failure) = set_project_mode(pool, project_id, DevMode::Native).await {
+            log::warn!("[Mode] The project's mode was not persisted: {failure}");
+            first_failure.get_or_insert(failure);
+        } else if let Err(failure) = ensure_native_fpm(pool, project_id, steps).await {
+            log::warn!("[Mode] The project's FPM did not start: {failure}");
+            first_failure.get_or_insert(failure);
+        }
     }
 
     // The Caddyfile follows the project's mode and its deposited desired
@@ -1983,6 +1975,79 @@ mod tests {
         assert_eq!(
             repo.get_by_id(&alpha.id).await.unwrap().mode,
             DevMode::Native
+        );
+    }
+
+    #[tokio::test]
+    async fn a_native_gesture_whose_stop_fails_leaves_the_project_in_container_mode() {
+        // The mode is the LAST thing the gesture writes. A stop that cannot
+        // land leaves the project a container project, reverted to its
+        // recorded ON state: the running pod, the copy and the Proxy local
+        // agree, and the launch reconciliation still reaches it. A native
+        // row with a running pod would be reachable by nothing — no
+        // reconciliation resolves a native project (ADR 0025).
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let alpha = create_project(&pool, "stuck", "8.4").await;
+        claim_port(&pool, &alpha.id, 20777).await;
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        std::fs::write(
+            unit_paths.reference_dir.join("fadogen-stuck.pod"),
+            format!(
+                "# FadogenProject={}\n[Pod]\nPodName=fadogen-stuck\n\n[Install]\nWantedBy=default.target\n",
+                projects::volume_key(&alpha.id).unwrap()
+            ),
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // batched deposit of the OFF rendering
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(1),
+                stderr: "job canceled".into(),
+                ..Default::default()
+            }) // stop fadogen-stuck-pod.service fails
+            .ssh_output(ok_ssh()) // revert: redeposit the ON rendering
+            .ssh_output(ok_ssh()); // revert: daemon-reload
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+
+        switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
+            &alpha.id,
+            ProjectTarget::Native,
+            &mut steps,
+        )
+        .await
+        .expect_err("the failed stop surfaces");
+
+        let repo = crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone());
+        assert_eq!(
+            repo.get_by_id(&alpha.id).await.unwrap().mode,
+            DevMode::Container,
+            "the project stays where the reconciliation can still reach it"
+        );
+        assert!(
+            repo.has_container_projects().await.unwrap(),
+            "the launch still reconciles the Machine for it"
+        );
+        // The copy went back to ON, so the running pod and the record agree.
+        let reference =
+            std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-stuck.pod")).unwrap();
+        assert!(reference.contains("[Install]"));
+        // No FPM was started for a project that never became native.
+        assert!(
+            !steps
+                .steps
+                .iter()
+                .any(|step| matches!(step, PStep::EnsureFpm(_)))
         );
     }
 

@@ -76,6 +76,15 @@ impl ProjectService {
         self.project_repo.has_container_projects().await
     }
 
+    /// Whether any container project resolves its pod image from the default
+    /// PHP version: what makes a default change subject to the FrankenPHP
+    /// image guard (ADR 0025).
+    pub async fn has_container_projects_on_default_php(&self) -> Result<bool> {
+        self.project_repo
+            .has_container_projects_on_default_php()
+            .await
+    }
+
     /// Creates a new project with a unique hostname.
     pub async fn create_project(&self, request: CreateProjectRequest) -> Result<Project> {
         if self

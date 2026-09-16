@@ -37,12 +37,10 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
     )
     .await?;
     // Application-layer state the domain observer knows nothing about: the
-    // deferred startup records its pre-pull failure here, the polled status
-    // carries it to the dashboard — in EVERY mode: a Native switch whose
-    // container stop keeps failing is a pending NATIVE reconciliation, and
-    // hiding it would leave both stacks running with no signal (review of
-    // PR #63). A successful Native switch clears the slot, so no stale
-    // Container error bleeds over.
+    // deferred startup records its pre-pull failure here, and the polled
+    // status carries it to the dashboard. The "Reconcile the containers"
+    // action is what clears it, by replaying the reconciliation that failed
+    // (ADR 0025).
     status.startup_reconciliation_error = state
         .startup_reconciliation_error
         .read()
@@ -306,7 +304,7 @@ pub(crate) async fn switch_project_target(
 /// come back at every Machine boot. Serialized with the project gestures.
 /// On a Machine that is not running nothing happens here: it holds no port,
 /// and the next container reconciliation removes the orphans anyway.
-pub(crate) async fn remove_orphan_units_if_container(state: &AppState) -> Result<()> {
+pub(crate) async fn remove_orphan_units_if_machine_running(state: &AppState) -> Result<()> {
     remove_orphans_recording(
         &state.podman,
         &state.db,

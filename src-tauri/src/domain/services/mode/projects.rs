@@ -138,19 +138,15 @@ pub struct ResolvedPods {
 /// renders. Allocates and persists a published port for projects that never
 /// had one (ADR 0014).
 ///
-/// Two kinds of project are covered (ADR 0025). A Container-mode project
-/// whose desired state some gesture already recorded: the state comes from
-/// the host reference copy of the pod file when one exists (its `[Install]`
-/// section is the source of truth, ADR 0017), arbitrated against the
-/// durable birth flag. And a Native-mode project whose deposited pod is
-/// still recorded ON, or whose stop-pending token stands: the residue of a
-/// native transition that failed past its mode write, resolved switched OFF
-/// so this pass finishes the stop — nothing else would.
+/// Only the Container-mode projects are covered (ADR 0025): the desired
+/// state comes from the host reference copy of the pod file when one exists
+/// (its `[Install]` section is the source of truth, ADR 0017), arbitrated
+/// against the durable birth flag.
 ///
-/// A Container-mode project that never deposited anything is skipped unless
-/// its row carries a birth intent or a stop-pending token: the desired state
-/// of a never-deposited pod comes from a user gesture, not from launching
-/// the app (ADR 0017).
+/// A project that never deposited anything is skipped unless its row carries
+/// a birth intent or a stop-pending token: the desired state of a
+/// never-deposited pod comes from a user gesture, not from launching the app
+/// (ADR 0017).
 pub async fn resolve_project_pods(
     pool: &SqlitePool,
     reference_dir: &Path,
@@ -223,31 +219,11 @@ async fn resolve_listed_project(
         ServiceError::InitFailed(format!("unreadable stop-pending token of {slug}: {e}"))
     })?;
 
-    // A native project owes the Machine one thing: that its pod be off. Its
-    // recorded ON copy, or a standing stop-pending token, is the residue of
-    // a native transition whose stop failed — this pass is what finishes it
-    // (ADR 0025). With the copy already OFF and no token, nothing is owed.
+    // Only a container project is owed anything here (ADR 0025): a project
+    // becomes native only once its pod is verifiably off, so a native row can
+    // never name a pod this pass would have to drive.
     if project.mode == DevMode::Native {
-        if desired != Some(true) && !stop_pending {
-            return Ok(None);
-        }
-        return Ok(Some(
-            resolve_pod(
-                pool,
-                repo,
-                &project,
-                php_settings_root,
-                reference_dir,
-                PodIdentity {
-                    slug,
-                    volume_key: key,
-                    enabled: false,
-                    replayed_off: true,
-                },
-                shared,
-            )
-            .await?,
-        ));
+        return Ok(None);
     }
 
     // A copy-less project with a recorded born-on intent IS a pending first

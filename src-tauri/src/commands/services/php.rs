@@ -48,10 +48,11 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
         // An unreadable listing must not pass for "no container project":
         // that would skip the image guard, persist an unsupported default
         // and report success (review of PR #63).
-        let container_default =
-            crate::domain::projects::repository::SqliteProjectRepository::new(state.db.clone())
-                .has_container_projects_on_default_php()
-                .await?;
+        let container_default = state
+            .projects
+            .service
+            .has_container_projects_on_default_php()
+            .await?;
         if container_default {
             crate::domain::services::mode::images::require_frankenphp_image_for_default(&version)?;
         }
@@ -332,10 +333,11 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
     let mut mutation_unrepaired = false;
     let (result, container_default) = {
         let _mode_guard = state.mode_switch_lock.lock().await;
-        let container_default =
-            crate::domain::projects::repository::SqliteProjectRepository::new(state.db.clone())
-                .has_container_projects_on_default_php()
-                .await?;
+        let container_default = state
+            .projects
+            .service
+            .has_container_projects_on_default_php()
+            .await?;
         let was_default =
             crate::domain::services::php::repository::get_default_php_version(&state.db).await?
                 == version;
