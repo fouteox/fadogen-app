@@ -26,7 +26,7 @@ pub enum ServiceError {
     #[error("The Podman Machine is unavailable: {0}")]
     MachineUnavailable(String),
     #[error(
-        "The default Podman Machine does not exist; switch to Native mode and back to Container mode to create it"
+        "The default Podman Machine does not exist; switch a project back to Container mode to create it"
     )]
     MachineAbsent,
     #[error("Unit {name} failed: {detail}")]
@@ -46,7 +46,7 @@ pub enum ServiceError {
     #[error("A container could not write through the shared mount at {path}: {detail}")]
     WriteProbeFailed { path: String, detail: String },
     #[error(
-        "Local tunnels are unavailable in Container mode; they will come with the projects in containers"
+        "A project in Container mode cannot open a local tunnel; tunnels will come with the projects in containers"
     )]
     TunnelUnavailableInContainerMode,
     #[error("Tunnel already active for project {0}")]

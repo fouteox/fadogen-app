@@ -3,13 +3,13 @@
 //! Generates Caddyfile configurations for PHP projects.
 
 use super::pki::CA_NAME;
+use crate::domain::projects::DevMode;
 use crate::domain::projects::Project;
 use crate::domain::projects::model::{RESERVED_HOSTNAMES, VERSION_DEFAULT};
 use crate::domain::services::core::fallback::get_fallback_html_for_caddy;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mailpit::MAILPIT_UI_PORT;
 use crate::domain::services::reverb::model::REVERB_PROXY_SUBDOMAIN;
-use crate::domain::settings::DevMode;
 use crate::infra::paths;
 use std::path::Path;
 
@@ -68,19 +68,22 @@ fn shared_service_blocks(
 
 /// What the Proxy local serves for the native stack, on top of the shared
 /// services and the fallback page: the projects directory import and the
-/// phpinfo page, both of which target PHP-FPM. Absent in Container mode.
+/// phpinfo page, both of which target the default PHP-FPM.
 pub struct NativeTargets<'a> {
     pub phpinfo_dir: &'a str,
     pub php_address: &'a str,
 }
 
-/// Generates the main Caddyfile for `mode`: PKI configuration, shared service
-/// reverse proxies (Mailpit always, Reverb/Garage/Typesense when a port is
-/// given) and the fallback catch-all. In Native mode it also imports the
-/// project Caddyfiles and serves phpinfo through the default PHP-FPM; in
-/// Container mode nothing targets PHP-FPM.
+/// Generates the main Caddyfile: PKI configuration, shared service reverse
+/// proxies (Mailpit always, Reverb/Garage/Typesense when a port is given),
+/// the project Caddyfiles import, the phpinfo page served through the
+/// default PHP-FPM, and the fallback catch-all.
+///
+/// The phpinfo block is always rendered: the default PHP-FPM runs whatever
+/// the projects' modes are (ADR 0025), and the projects directory is
+/// imported in every case — each project's own file decides whether it is a
+/// `php_fastcgi` or a `reverse_proxy`.
 pub fn generate_main_caddyfile(
-    mode: DevMode,
     default_php_version: &str,
     reverb_port: Option<u16>,
     garage_s3_port: Option<u16>,
@@ -92,33 +95,22 @@ pub fn generate_main_caddyfile(
 
     let proxy_blocks = shared_service_blocks(reverb_port, garage_s3_port, typesense_port);
 
-    // Owned (phpinfo_dir, php_address) for the native stack, `None` in
-    // Container mode, so the renderer is called exactly once below.
-    let native_paths = match mode {
-        DevMode::Native => {
-            let phpinfo_dir = paths::phpinfo_dir()?;
-            std::fs::create_dir_all(&phpinfo_dir)?;
-            let phpinfo_file = phpinfo_dir.join("index.php");
-            if !phpinfo_file.exists() {
-                std::fs::write(&phpinfo_file, "<?php phpinfo();")?;
-            }
-            let php_address =
-                crate::domain::services::php::service::fpm_address(default_php_version)?;
-            Some((phpinfo_dir.to_string_lossy().into_owned(), php_address))
-        }
-        DevMode::Container => None,
+    let phpinfo_dir = paths::phpinfo_dir()?;
+    std::fs::create_dir_all(&phpinfo_dir)?;
+    let phpinfo_file = phpinfo_dir.join("index.php");
+    if !phpinfo_file.exists() {
+        std::fs::write(&phpinfo_file, "<?php phpinfo();")?;
+    }
+    let php_address = crate::domain::services::php::service::fpm_address(default_php_version)?;
+    let native = NativeTargets {
+        phpinfo_dir: &phpinfo_dir.to_string_lossy(),
+        php_address: &php_address,
     };
-    let native = native_paths
-        .as_ref()
-        .map(|(phpinfo_dir, php_address)| NativeTargets {
-            phpinfo_dir,
-            php_address,
-        });
 
     let content = build_main_caddyfile_content(
         &cert_path.to_string_lossy(),
         &key_path.to_string_lossy(),
-        native.as_ref(),
+        &native,
         &proxy_blocks,
     );
 
@@ -130,9 +122,8 @@ pub fn generate_main_caddyfile(
 
 /// Builds the main Caddyfile content. Pure (no IO) so it is unit-testable.
 ///
-/// `native` carries the blocks that target PHP-FPM (project import, phpinfo);
-/// `None` renders the Container mode Caddyfile, where the Proxy local only
-/// serves the CA, the shared services and the fallback page.
+/// `native` carries the blocks that target the default PHP-FPM (project
+/// import, phpinfo); both are always rendered (ADR 0025).
 ///
 /// Filesystem paths (`cert`/`key`/`phpinfo_dir`) are emitted as backtick-quoted
 /// tokens after `escape_caddy_value`, so Windows backslashes survive verbatim —
@@ -140,10 +131,10 @@ pub fn generate_main_caddyfile(
 fn build_main_caddyfile_content(
     cert: &str,
     key: &str,
-    native: Option<&NativeTargets<'_>>,
+    native: &NativeTargets<'_>,
     proxy_blocks: &str,
 ) -> String {
-    let native_blocks = native.map(build_native_blocks).unwrap_or_default();
+    let native_blocks = build_native_blocks(native);
     format!(
         r#"# Fadogen main Caddyfile
 # Auto-generated - do not edit
@@ -354,34 +345,34 @@ https://{hostname}.dev.localhost {{
     )
 }
 
-/// What a project's Caddyfile proxies to, one variant per mode.
-pub enum ProjectProxyTarget {
-    /// Native mode: PHP-FPM serves the project directly.
-    Fpm { default_php_version: String },
-    /// Container mode: the project's pod serves it on its published loopback
-    /// port (ADR 0014). The desired state is read from the pod's host
-    /// reference copy under `reference_dir`: a switched-off pod is stopped,
-    /// and proxying to it would trade the 404 fallback for a 502.
-    Pod { reference_dir: std::path::PathBuf },
+/// Everything one reconciliation pass needs to render EVERY project,
+/// whatever its mode (ADR 0025): the default PHP version a native project's
+/// `php_fastcgi` resolves, and the reference directory a container project's
+/// desired state is read from. The form is chosen per project, so one pass
+/// writes a `php_fastcgi` block for one project and a `reverse_proxy` for
+/// the next.
+pub struct ProjectProxyTargets {
+    pub default_php_version: String,
+    /// Host copies of the deposited pod files (ADR 0017): a switched-off pod
+    /// is stopped, and proxying to it would trade the 404 fallback for a 502.
+    pub reference_dir: std::path::PathBuf,
 }
 
-/// The Caddyfile content a project should carry for `target`, `None` when the
-/// project should have no Caddyfile at all: in Container mode a project
-/// without a published port has no pod, and a switched-off pod is stopped —
-/// in both cases the hostname falls back to the 404 page instead of proxying
-/// into the void.
+/// The Caddyfile content a project should carry, `None` when the project
+/// should have no Caddyfile at all: a container project without a published
+/// port has no pod, and a switched-off pod is stopped — in both cases the
+/// hostname falls back to the 404 page instead of proxying into the void.
 pub fn project_caddyfile_content(
     project: &Project,
-    target: &ProjectProxyTarget,
+    targets: &ProjectProxyTargets,
 ) -> Result<Option<String>> {
-    match target {
-        ProjectProxyTarget::Fpm {
-            default_php_version,
-        } => Ok(Some(generate_project_caddyfile_content(
+    match project.mode {
+        DevMode::Native => Ok(Some(generate_project_caddyfile_content(
             project,
-            default_php_version,
+            &targets.default_php_version,
         )?)),
-        ProjectProxyTarget::Pod { reference_dir } => {
+        DevMode::Container => {
+            let reference_dir = &targets.reference_dir;
             // The desired state is arbitrated by the project identity: a
             // ghost copy left by a deleted homonym reads as off for THIS
             // project (review of PR #63).
@@ -405,13 +396,13 @@ pub fn project_caddyfile_content(
     }
 }
 
-/// Writes (or removes, when `target` yields no content) a project's
+/// Writes (or removes, when the project yields no content) a project's
 /// Caddyfile. Returns true if something changed on disk.
-pub fn write_project_caddyfile(project: &Project, target: &ProjectProxyTarget) -> Result<bool> {
+pub fn write_project_caddyfile(project: &Project, targets: &ProjectProxyTargets) -> Result<bool> {
     let hostname = project_hostname_slug(project);
     let projects_dir = paths::caddy_projects_dir()?;
     let caddyfile_path = projects_dir.join(format!("{}.caddy", hostname));
-    match project_caddyfile_content(project, target)? {
+    match project_caddyfile_content(project, targets)? {
         Some(content) => write_if_changed(&caddyfile_path, &content),
         None => {
             if caddyfile_path.exists() {
@@ -596,7 +587,7 @@ mod tests {
             phpinfo_dir: phpinfo,
             php_address: "127.0.0.1:9000",
         };
-        let content = build_main_caddyfile_content(cert, key, Some(&native), "");
+        let content = build_main_caddyfile_content(cert, key, &native, "");
 
         assert!(content.contains(&format!("cert `{cert}`")));
         assert!(content.contains(&format!("key `{key}`")));
@@ -606,9 +597,10 @@ mod tests {
     }
 
     #[test]
-    fn native_caddyfile_imports_projects_and_serves_phpinfo_through_fpm() {
-        let content =
-            build_main_caddyfile_content(CERT, KEY, Some(&native_targets()), &mailpit_block());
+    fn the_main_caddyfile_imports_projects_and_serves_phpinfo_through_fpm() {
+        // The phpinfo block is always rendered: the default PHP-FPM runs
+        // whatever the projects' modes are (ADR 0025).
+        let content = build_main_caddyfile_content(CERT, KEY, &native_targets(), &mailpit_block());
 
         assert!(content.contains("import projects/*"));
         assert!(content.contains("https://phpinfo.dev.localhost {"));
@@ -620,96 +612,77 @@ mod tests {
     }
 
     #[test]
-    fn project_content_targets_fpm_in_native_mode_and_the_pod_in_container_mode() {
-        let project = project("myapp", "/Users/dev/projects/myapp");
+    fn one_pass_renders_a_native_project_to_fpm_and_a_container_one_to_its_pod() {
+        // The two modes run side by side (ADR 0025): the same reconciliation
+        // pass writes a `php_fastcgi` block for a native project and a
+        // `reverse_proxy` one for a container project.
+        let native = project("myapp", "/Users/dev/projects/myapp", DevMode::Native);
+        let mut containerized = project("other", "/Users/dev/projects/other", DevMode::Container);
+        containerized.id = "p2".into();
 
-        let native = project_caddyfile_content(
-            &project,
-            &ProjectProxyTarget::Fpm {
-                default_php_version: "8.4".into(),
-            },
-        )
-        .unwrap()
-        .expect("native content");
-        assert!(native.contains("php_fastcgi"));
-        assert!(!native.contains("reverse_proxy"));
+        let (_ref_dir, targets) = targets_with_state(&[("other", "p2", true)]);
 
-        let (_ref_dir, pod_target) = pod_target_with_state("myapp", true);
-        let container = project_caddyfile_content(&project, &pod_target)
+        let native_content = project_caddyfile_content(&native, &targets)
+            .unwrap()
+            .expect("native content");
+        assert!(native_content.contains("php_fastcgi"));
+        assert!(!native_content.contains("reverse_proxy"));
+
+        let container_content = project_caddyfile_content(&containerized, &targets)
             .unwrap()
             .expect("container content");
-        assert_eq!(
-            container,
-            generate_container_project_caddyfile_content(&project, 20001)
-        );
+        assert!(container_content.contains("reverse_proxy 127.0.0.1:20001"));
+        assert!(!container_content.contains("php_fastcgi"));
     }
 
-    /// A Pod proxy target over a temp reference dir holding (or not) a pod
-    /// file with an [Install] section for `slug`, recorded under the test
-    /// project's identity (`# FadogenProject=p1`, its id being `p1`).
-    fn pod_target_with_state(slug: &str, enabled: bool) -> (tempfile::TempDir, ProjectProxyTarget) {
+    /// Proxy targets over a temp reference dir holding a pod file per
+    /// `(slug, project id, enabled)`, each recorded under its project's
+    /// identity (`# FadogenProject=<id>`).
+    fn targets_with_state(pods: &[(&str, &str, bool)]) -> (tempfile::TempDir, ProjectProxyTargets) {
         let dir = tempfile::tempdir().unwrap();
-        let install = if enabled {
-            "\n[Install]\nWantedBy=default.target\n"
-        } else {
-            ""
-        };
-        std::fs::write(
-            dir.path().join(format!("fadogen-{slug}.pod")),
-            format!("# FadogenProject=p1\n[Pod]\nPodName=fadogen-{slug}\n{install}"),
-        )
-        .unwrap();
-        let target = ProjectProxyTarget::Pod {
+        for (slug, project_id, enabled) in pods {
+            let install = if *enabled {
+                "\n[Install]\nWantedBy=default.target\n"
+            } else {
+                ""
+            };
+            std::fs::write(
+                dir.path().join(format!("fadogen-{slug}.pod")),
+                format!("# FadogenProject={project_id}\n[Pod]\nPodName=fadogen-{slug}\n{install}"),
+            )
+            .unwrap();
+        }
+        let targets = ProjectProxyTargets {
+            default_php_version: "8.4".into(),
             reference_dir: dir.path().to_path_buf(),
         };
-        (dir, target)
+        (dir, targets)
     }
 
     #[test]
-    fn project_content_is_absent_in_container_mode_for_a_switched_off_pod() {
+    fn a_container_project_gets_no_file_while_its_pod_is_switched_off() {
         // A switched-off pod is stopped: proxying to its port would trade
         // the 404 fallback for a 502.
-        let project = project("myapp", "/Users/dev/projects/myapp");
-        let (_ref_dir, pod_target) = pod_target_with_state("myapp", false);
-        let content = project_caddyfile_content(&project, &pod_target).unwrap();
+        let project = project("myapp", "/Users/dev/projects/myapp", DevMode::Container);
+        let (_ref_dir, targets) = targets_with_state(&[("myapp", "p1", false)]);
+        let content = project_caddyfile_content(&project, &targets).unwrap();
         assert_eq!(content, None);
     }
 
     #[test]
-    fn project_content_is_absent_in_container_mode_without_a_published_port() {
+    fn a_container_project_gets_no_file_without_a_published_port() {
         // A project that never went through a switch has no pod and no port:
         // no Caddyfile at all, so its hostname falls back to the 404 page
         // instead of proxying into the void.
-        let mut project = project("myapp", "/Users/dev/projects/myapp");
+        let mut project = project("myapp", "/Users/dev/projects/myapp", DevMode::Container);
         project.container_port = None;
 
-        let (_ref_dir, pod_target) = pod_target_with_state("myapp", true);
-        let content = project_caddyfile_content(&project, &pod_target).unwrap();
+        let (_ref_dir, targets) = targets_with_state(&[("myapp", "p1", true)]);
+        let content = project_caddyfile_content(&project, &targets).unwrap();
         assert_eq!(content, None);
     }
 
-    #[test]
-    fn container_mode_caddyfile_keeps_ca_shared_services_and_fallback_without_php() {
-        // In Container mode the Proxy local serves the CA, the shared services
-        // (Mailpit on its published port), the project reverse proxies
-        // (imported like in Native mode, their files carry the container
-        // blocks) and the fallback page, and nothing targets the native
-        // PHP-FPM: no phpinfo page.
-        let content = build_main_caddyfile_content(CERT, KEY, None, &mailpit_block());
-
-        assert!(content.contains("import projects/*"));
-        assert!(!content.contains("php_fastcgi"));
-        assert!(!content.contains("phpinfo"));
-        assert!(content.contains(&format!("cert `{CERT}`")));
-        assert!(content.contains(&format!("name \"{CA_NAME}\"")));
-        assert!(content.contains("https://mail.dev.localhost {"));
-        assert!(content.contains(MAILPIT_BLOCK));
-        assert!(content.contains("https://*.dev.localhost {"));
-        assert!(content.contains("HTML 404"));
-        assert!(content.contains("http://*.dev.localhost {"));
-    }
-
-    fn project(name: &str, path: &str) -> Project {
+    fn project(name: &str, path: &str, mode: DevMode) -> Project {
         Project {
             id: "p1".into(),
             path: path.into(),
@@ -717,6 +690,8 @@ mod tests {
             local_url: format!("https://{}.dev.localhost", sanitize_hostname(name)),
             php_version: VERSION_DEFAULT.into(),
             watched_directory_id: None,
+            mode,
+            mode_notice_acknowledged: false,
             container_born_on: false,
             octane: false,
             sharing_password: None,
@@ -733,7 +708,7 @@ mod tests {
         // reverse proxies HTTP to the pod's published loopback port. No
         // php_fastcgi, no file_server, no root, and no Vite/HMR handling:
         // HMR never traverses the domain (ADR 0018).
-        let project = project("My App", "/Users/dev/My Projects/myapp");
+        let project = project("My App", "/Users/dev/My Projects/myapp", DevMode::Container);
         let content = generate_container_project_caddyfile_content(&project, 20001);
         let expected = "\
 # Project: My App
@@ -752,15 +727,19 @@ https://my-app.dev.localhost {
     }
 
     #[test]
-    fn container_mode_caddyfile_is_the_native_one_minus_the_php_targets() {
-        // The two renderings share everything but the native blocks (phpinfo
-        // through PHP-FPM), so the project import, the fallback page and the
-        // shared services behave identically in both modes.
-        let native =
-            build_main_caddyfile_content(CERT, KEY, Some(&native_targets()), &mailpit_block());
-        let container = build_main_caddyfile_content(CERT, KEY, None, &mailpit_block());
-        let expected = native.replace(&build_native_blocks(&native_targets()), "");
-        assert_eq!(container, expected);
-        assert!(container.contains("import projects/*"));
+    fn the_main_caddyfile_keeps_the_ca_the_shared_services_and_the_fallback() {
+        // Whatever the projects run in, the Proxy local serves the CA, the
+        // shared services (Mailpit on its published port), the project
+        // imports and the fallback page (ADR 0002, ADR 0025).
+        let content = build_main_caddyfile_content(CERT, KEY, &native_targets(), &mailpit_block());
+
+        assert!(content.contains("import projects/*"));
+        assert!(content.contains(&format!("cert `{CERT}`")));
+        assert!(content.contains(&format!("name \"{CA_NAME}\"")));
+        assert!(content.contains("https://mail.dev.localhost {"));
+        assert!(content.contains(MAILPIT_BLOCK));
+        assert!(content.contains("https://*.dev.localhost {"));
+        assert!(content.contains("HTML 404"));
+        assert!(content.contains("http://*.dev.localhost {"));
     }
 }
