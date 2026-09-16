@@ -2,14 +2,15 @@
 
 use sqlx::SqlitePool;
 
+use crate::domain::projects::model::DevMode;
 use crate::infra::error::Result;
 
-use super::model::{DevMode, Settings, SettingsUpdate};
+use super::model::{Settings, SettingsUpdate};
 
 /// Gets all settings from the database.
 pub async fn get_settings(pool: &SqlitePool) -> Result<Settings> {
     Ok(sqlx::query_as(
-        "SELECT onboarding_completed, php_default_version, theme, dev_mode,
+        "SELECT onboarding_completed, php_default_version, theme, last_project_mode,
                 user_name, language, preferred_ide,
                 minimize_on_startup, autostart, pki_completed, acme_email,
                 mode_data_notice_acknowledged
@@ -21,13 +22,13 @@ pub async fn get_settings(pool: &SqlitePool) -> Result<Settings> {
 
 /// Updates settings with partial data and returns the updated settings.
 ///
-/// `dev_mode` and `php_default_version` are deliberately absent from both
-/// [`SettingsUpdate`] and this statement: they are owned by their
-/// orchestrators (`switch_dev_mode`, and the PHP default command through
-/// `services::php::repository`), which sequence service stops, pending tokens,
-/// the shell marker and the project pins around the write. Writing them back
-/// here would also clobber a concurrent orchestrated change with the value
-/// read at the top of this function.
+/// `last_project_mode` and `php_default_version` are deliberately absent
+/// from both [`SettingsUpdate`] and this statement: they are owned by their
+/// orchestrators (the creation command, and the PHP default command through
+/// `services::php::repository`), which sequence the shell marker and the
+/// project pins around the write. Writing them back here would also clobber
+/// a concurrent orchestrated change with the value read at the top of this
+/// function.
 pub async fn update_settings(pool: &SqlitePool, updates: SettingsUpdate) -> Result<Settings> {
     let merged = get_settings(pool).await?.merge(updates);
     sqlx::query(
@@ -62,18 +63,9 @@ pub async fn get_acme_email(pool: &SqlitePool) -> Result<Option<String>> {
     )
 }
 
-/// Gets the current dev mode from settings.
-pub async fn get_dev_mode(pool: &SqlitePool) -> Result<DevMode> {
-    Ok(
-        sqlx::query_scalar("SELECT dev_mode FROM settings WHERE id = 1")
-            .fetch_one(pool)
-            .await?,
-    )
-}
-
-/// Updates only the dev mode setting.
-pub async fn update_dev_mode(pool: &SqlitePool, mode: DevMode) -> Result<()> {
-    sqlx::query("UPDATE settings SET dev_mode = ? WHERE id = 1")
+/// Records the mode a creation chose, so the next form opens on it.
+pub async fn set_last_project_mode(pool: &SqlitePool, mode: DevMode) -> Result<()> {
+    sqlx::query("UPDATE settings SET last_project_mode = ? WHERE id = 1")
         .bind(mode)
         .execute(pool)
         .await?;
@@ -177,9 +169,9 @@ mod tests {
 
     #[tokio::test]
     async fn mode_data_notice_acknowledgement_is_persisted() {
-        // The first-switch data notice (ADR 0016) shows once: the UI reads
-        // the flag before switching to Container mode and sets it when the
-        // developer acknowledges that each mode owns its data.
+        // The data notice (ADR 0025) opens once per project; this flag is
+        // the "never show it again" the dialog offers, which silences it
+        // for every project at once.
         let (_dir, pool) = test_pool().await;
         assert!(
             !get_settings(&pool)
@@ -204,6 +196,24 @@ mod tests {
                 .await
                 .unwrap()
                 .mode_data_notice_acknowledged
+        );
+    }
+
+    #[tokio::test]
+    async fn the_last_creation_mode_is_persisted_for_the_next_form() {
+        // The creation form preselects the mode the last creation chose
+        // (ADR 0025); nothing else reads this setting.
+        let (_dir, pool) = test_pool().await;
+        assert_eq!(
+            get_settings(&pool).await.unwrap().last_project_mode,
+            DevMode::Native
+        );
+        set_last_project_mode(&pool, DevMode::Container)
+            .await
+            .unwrap();
+        assert_eq!(
+            get_settings(&pool).await.unwrap().last_project_mode,
+            DevMode::Container
         );
     }
 }

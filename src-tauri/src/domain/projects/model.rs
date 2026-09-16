@@ -72,6 +72,25 @@ pub fn validate_custom_starter_kit_repo(spec: &str) -> Result<()> {
     Ok(())
 }
 
+/// The local mode ONE project runs in (ADR 0025). Both modes run side by
+/// side on the same machine, so this is a property of the project, never a
+/// setting of the app.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, specta::Type, sqlx::Type,
+)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(rename_all = "lowercase")]
+pub enum DevMode {
+    /// Native: the Proxy local renders the project to the PHP-FPM of its
+    /// version, and its services are the native ones.
+    #[default]
+    Native,
+    /// Container: the project runs in a Podman pod and the Proxy local
+    /// renders it to the pod's published port. The Proxy local itself is
+    /// the one native service both modes share (ADR 0002).
+    Container,
+}
+
 /// Sentinel value for project PHP version meaning "use the global default".
 pub const VERSION_DEFAULT: &str = "default";
 
@@ -93,6 +112,12 @@ pub struct Project {
     pub php_version: String,
     /// ID of the watched directory that contains this project (if any).
     pub watched_directory_id: Option<String>,
+    /// The mode this project runs in (ADR 0025).
+    pub mode: DevMode,
+    /// Whether the developer acknowledged the data notice for THIS project:
+    /// each mode owns its services' data, the switch copies it and the two
+    /// storages diverge afterwards (ADR 0025).
+    pub mode_notice_acknowledged: bool,
     /// Plaintext sharing password for tunnel basicauth (shown to user).
     pub sharing_password: Option<String>,
     /// Bcrypt hash of sharing password (used in Caddyfile basicauth).
@@ -101,11 +126,11 @@ pub struct Project {
     /// (ADR 0014). Allocated on the project's first switch to container mode,
     /// then reused for life; `None` until then.
     pub container_port: Option<u16>,
-    /// Whether the project was created through Fadogen while Container mode
-    /// was active: born switched on (ADR 0017). The intent lives in the
-    /// row — a birth gesture failing before any reference copy lands must
-    /// never silently degrade the project to the watched-directory OFF
-    /// birth state (review of PR #63).
+    /// Whether the project was created through Fadogen in Container mode:
+    /// born switched on (ADR 0017). The intent lives in the row — a birth
+    /// gesture failing before any reference copy lands must never silently
+    /// degrade the project to the watched-directory OFF birth state
+    /// (review of PR #63).
     pub container_born_on: bool,
     /// Whether the project opted into Laravel Octane (ADR 0014): its
     /// Container-mode PHP member then runs `octane:start` and the native
@@ -140,8 +165,11 @@ pub struct CreateProjectRequest {
     pub path: String,
     /// ID of the watched directory (if auto-discovered).
     pub watched_directory_id: Option<String>,
-    /// Whether the project is born switched on in Container mode: true
-    /// only for a creation through Fadogen while that mode was active.
+    /// The mode the project is created in: chosen on the creation form, and
+    /// always Native for a watcher-discovered project (ADR 0025).
+    pub mode: DevMode,
+    /// Whether the project is born switched on: true only for a creation
+    /// through Fadogen in Container mode.
     pub container_born_on: bool,
     /// Whether the project is born with the Octane opt-in: true only for a
     /// creation through Fadogen that installed Laravel Octane.
@@ -149,26 +177,13 @@ pub struct CreateProjectRequest {
 }
 
 /// Scope of a per-project pending failure: which reconciliation clears it
-/// and where it surfaces (review of PR #63). Serialized with the
-/// creation-debt persistence on the project row.
+/// (review of PR #63).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ProjectErrorScope {
     /// A pod gesture or reconciliation failure: cleared by the project's
-    /// own applied gesture, a startup rollout reconciling its pod, or a
-    /// completed Container switch. Surfaced in Container mode, where the
-    /// retry lives.
+    /// own applied gesture, or by a startup rollout reconciling its pod.
     PodReconciliation,
-    /// A Container-mode creation that finished in Native: the missing
-    /// backend is the pod's — once deposited and applied it is provided,
-    /// so this clears like pod reconciliation. Surfaced in EVERY mode,
-    /// since its repair starts from Native (review of PR #63).
-    ContainerCreationDebt,
-    /// A Native-mode creation that finished in Container: its singletons
-    /// have no container Unit, and no pod gesture can provide them —
-    /// cleared only by a completed Native switch or the project's
-    /// deletion. Surfaced in every mode (review of PR #63).
-    NativeCreationDebt,
     /// A watcher-driven project deletion that could not complete: the row
     /// survives while its directory is gone, and only the deletion
     /// actually finishing (the row pruned, or the startup catch-up

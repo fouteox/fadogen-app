@@ -2,7 +2,7 @@
 
 use super::error::ProjectError;
 use super::model::VERSION_DEFAULT;
-use super::model::{CreateProjectRequest, Project, WatchedDirectory};
+use super::model::{CreateProjectRequest, DevMode, Project, WatchedDirectory};
 
 type Result<T> = super::error::Result<T>;
 use sqlx::SqlitePool;
@@ -83,8 +83,8 @@ impl SqliteProjectRepository {
 
         sqlx::query(
             r#"INSERT INTO projects
-               (id, path, name, local_url, php_version, watched_directory_id, container_born_on, octane, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
+               (id, path, name, local_url, php_version, watched_directory_id, mode, container_born_on, octane, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
         )
         .bind(&id)
         .bind(&request.path)
@@ -92,6 +92,7 @@ impl SqliteProjectRepository {
         .bind(local_url)
         .bind(php_version)
         .bind(&request.watched_directory_id)
+        .bind(request.mode)
         .bind(request.container_born_on)
         .bind(request.octane)
         .bind(&now)
@@ -106,6 +107,8 @@ impl SqliteProjectRepository {
             local_url: local_url.to_string(),
             php_version: php_version.to_string(),
             watched_directory_id: request.watched_directory_id,
+            mode: request.mode,
+            mode_notice_acknowledged: false,
             container_born_on: request.container_born_on,
             octane: request.octane,
             sharing_password: None,
@@ -144,32 +147,6 @@ impl SqliteProjectRepository {
         Ok(revision)
     }
 
-    /// Restores the birth flag AND revision to their pre-gesture values,
-    /// only if the row still carries `expected_revision` — the gesture's
-    /// own write. A plain setter would bump the revision, turning a
-    /// rejected gesture on a revision-zero standalone into a fake explicit
-    /// OFF; the compare-and-set loses against any newer gesture instead
-    /// (review of PR #63). Returns whether the restore applied.
-    pub async fn restore_birth_state(
-        &self,
-        id: &str,
-        flag: bool,
-        revision: i64,
-        expected_revision: i64,
-    ) -> Result<bool> {
-        let result = sqlx::query(
-            "UPDATE projects SET container_born_on = ?, container_birth_revision = ?,              updated_at = ? WHERE id = ? AND container_birth_revision = ?",
-        )
-        .bind(flag)
-        .bind(revision)
-        .bind(crate::infra::now_rfc3339())
-        .bind(id)
-        .bind(expected_revision)
-        .execute(&self.pool)
-        .await?;
-        Ok(result.rows_affected() > 0)
-    }
-
     /// The birth flag and its revision, read together: the revision tells
     /// an explicit gesture whether ITS write is still the latest (review
     /// of PR #63).
@@ -182,26 +159,51 @@ impl SqliteProjectRepository {
         .await?)
     }
 
-    /// Persists (or clears) the serialized creation debt on the project
-    /// row: a relaunch reconstructs the pending mode-race warning from it
-    /// (review of PR #63).
-    pub async fn set_creation_debt(&self, id: &str, debt: Option<&str>) -> Result<()> {
-        sqlx::query("UPDATE projects SET creation_debt = ? WHERE id = ?")
-            .bind(debt)
+    /// Persists the project's mode (ADR 0025): the write a switch gesture
+    /// commits under the mode switch lock, before it drives anything.
+    pub async fn set_mode(&self, id: &str, mode: DevMode) -> Result<()> {
+        sqlx::query("UPDATE projects SET mode = ?, updated_at = ? WHERE id = ?")
+            .bind(mode)
+            .bind(crate::infra::now_rfc3339())
             .bind(id)
             .execute(&self.pool)
             .await?;
         Ok(())
     }
 
-    /// The persisted creation debts, keyed by project id.
-    pub async fn creation_debts(&self) -> Result<Vec<(String, String)>> {
+    /// Records that the data notice was acknowledged for this project: the
+    /// dialog announces the copy and the divergence of the two storages,
+    /// and opens once per project (ADR 0025).
+    pub async fn acknowledge_mode_notice(&self, id: &str) -> Result<()> {
+        sqlx::query(
+            "UPDATE projects SET mode_notice_acknowledged = 1, updated_at = ? WHERE id = ?",
+        )
+        .bind(crate::infra::now_rfc3339())
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Whether any CONTAINER project resolves its pod image from the
+    /// default PHP version: what makes the default change (or a removal
+    /// migrating it) subject to the FrankenPHP image guard (ADR 0025).
+    pub async fn has_container_projects_on_default_php(&self) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE mode = 'container' AND php_version = 'default')",
+        )
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Whether any project runs in Container mode: what decides that the
+    /// launch ensures the Machine at all, and that the dashboard shows the
+    /// Units section (ADR 0025).
+    pub async fn has_container_projects(&self) -> Result<bool> {
         Ok(
-            sqlx::query_as(
-                "SELECT id, creation_debt FROM projects WHERE creation_debt IS NOT NULL",
-            )
-            .fetch_all(&self.pool)
-            .await?,
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE mode = 'container')")
+                .fetch_one(&self.pool)
+                .await?,
         )
     }
 
@@ -218,11 +220,14 @@ impl SqliteProjectRepository {
         Ok(())
     }
 
-    /// Gets distinct PHP versions used by projects.
-    pub async fn get_distinct_php_versions(&self) -> Result<Vec<String>> {
-        let versions: Vec<String> = sqlx::query_scalar("SELECT DISTINCT php_version FROM projects")
-            .fetch_all(&self.pool)
-            .await?;
+    /// Gets distinct PHP versions used by the NATIVE projects: a container
+    /// project runs PHP in its pod and owes the native FPM nothing
+    /// (ADR 0025).
+    pub async fn get_distinct_native_php_versions(&self) -> Result<Vec<String>> {
+        let versions: Vec<String> =
+            sqlx::query_scalar("SELECT DISTINCT php_version FROM projects WHERE mode = 'native'")
+                .fetch_all(&self.pool)
+                .await?;
         Ok(versions)
     }
 
@@ -347,6 +352,7 @@ mod tests {
                 name: name.to_string(),
                 path: format!("/projects/{name}"),
                 watched_directory_id: None,
+                mode: DevMode::Native,
                 container_born_on: false,
                 octane: false,
             },
@@ -392,6 +398,7 @@ mod tests {
                     name: "octaneapp".to_string(),
                     path: "/projects/octaneapp".to_string(),
                     watched_directory_id: None,
+                    mode: DevMode::Native,
                     container_born_on: false,
                     octane: true,
                 },

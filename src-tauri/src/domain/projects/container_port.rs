@@ -67,6 +67,7 @@ async fn ensure_container_port_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::projects::DevMode;
     use crate::domain::projects::model::{CreateProjectRequest, Project, VERSION_DEFAULT};
     use sqlx::sqlite::SqlitePoolOptions;
     use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
@@ -93,6 +94,7 @@ mod tests {
                 name: name.to_string(),
                 path: format!("/projects/{name}"),
                 watched_directory_id: None,
+                mode: DevMode::Native,
                 container_born_on: false,
                 octane: false,
             },
