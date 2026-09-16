@@ -4,14 +4,15 @@ use tauri::State;
 
 use crate::AppState;
 use crate::domain::services::caddy;
+use crate::domain::services::cloudflared;
 use crate::domain::services::error::Result as ServiceResult;
 use crate::domain::services::mode::Platform;
 use crate::domain::services::mode::manager::{
-    ProjectSwitch, get_mode_status as get_status, observable_units,
-    stop_native_services_except_proxy, switch_project, switch_to_container, switch_to_native,
+    ProjectSwitch, get_mode_status as get_status, observable_units, switch_project,
+    switch_to_container, switch_to_native,
 };
 use crate::domain::services::mode::model::{
-    ModeStatus, ModeSwitchSteps, NativeStopHandles, ProjectSwitchSteps, UnitPaths,
+    ModeStatus, ModeSwitchSteps, ProjectSwitchSteps, UnitPaths,
 };
 use crate::domain::services::mode::projects::ProjectPod;
 use crate::domain::services::mode::{probe, projects, units};
@@ -823,17 +824,11 @@ impl ModeSwitchSteps for AppModeSwitchSteps<'_> {
             .await;
     }
 
-    async fn stop_native_services(&mut self) {
-        let state = self.state;
-        let native = NativeStopHandles {
-            php_fpm: state.php.running_fpm.clone(),
-            datastore: state.datastore.running_services.clone(),
-            reverb: state.reverb.running.clone(),
-            garage: state.garage.running.clone(),
-            typesense: state.typesense.running.clone(),
-            tunnels: state.tunnels.clone(),
-        };
-        stop_native_services_except_proxy(&native).await;
+    async fn stop_local_tunnels(&mut self) {
+        // Their Caddyfiles go with them: the shared `projects/*` import
+        // would keep serving a php_fastcgi block for a project the switch
+        // moves into a pod.
+        cloudflared::stop_all_tunnels_internal(self.state.tunnels.clone()).await;
     }
 
     async fn images_ready(&mut self) {

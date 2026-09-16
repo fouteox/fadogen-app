@@ -320,9 +320,9 @@ pub async fn stop_all_tunnels_internal(
     crate::domain::services::caddy::remove_all_tunnel_caddyfiles();
 }
 
-/// Local tunnels serve their projects through PHP-FPM, which the Container
-/// mode stops: opening one there is refused with a typed error until the
-/// tunnels learn to target the project pods.
+/// A tunnel Caddyfile is built for PHP-FPM only, so it cannot serve a
+/// project that runs in a pod: opening a tunnel in Container mode is
+/// refused with a typed error until the tunnels learn to target the pods.
 pub fn require_tunnels_available(mode: DevMode) -> Result<()> {
     match mode {
         DevMode::Native => Ok(()),
