@@ -302,6 +302,7 @@
   "Green host port": "Port hôte green",
   "Here is what this machine needs before it serves this project natively; nothing is installed or written until you confirm.": "Voici ce qu'il manque à cette machine pour servir ce projet en natif ; rien n'est installé ni écrit avant votre confirmation.",
   "Hide logs": "Masquer les logs",
+  "Hold to play the jingle": "Maintenir pour jouer le jingle",
   "Hostname collision: too many projects named {{name}}": "Collision de nom d'hôte : trop de projets nommés {{name}}",
   "How to create this token": "Comment créer ce token",
   "I have written down my recovery phrase": "J'ai noté ma phrase de récupération",

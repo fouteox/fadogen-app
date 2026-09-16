@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "icons:generate": "vp exec bun scripts/generate-icons.ts",
     "setup:binaries": "vp exec bun scripts/setup-binaries.ts",
     "dev": "vp dev",
     "build": "tsc && vp build && vp exec bun scripts/stage-frontend-license.ts",
@@ -59,6 +60,7 @@
     "@testing-library/react": "^16.3.3",
     "@types/bun": "^1.4.5",
     "@types/node": "^26.6.11",
+    "@types/pngjs": "^6.0.5",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
@@ -71,6 +73,7 @@
     "@wdio/types": "^10.2.0",
     "adm-zip": "^0.6.1",
     "i18next-cli": "^1.96.1",
+    "pngjs": "7.0.0",
     "typescript": "^7.0.2",
     "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0",
     "vite-plus": "1.9.0",
