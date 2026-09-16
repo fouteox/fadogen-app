@@ -15,6 +15,10 @@ Le reste à faire et le scope différé vivent dans les GitHub Issues du dépôt
 
 ## Commandes
 
+`make test` lance tout ce qui tourne sans intervention : les tests Rust, les bancs des services
+natifs et les tests front. `make check` fait les gardes, formatage, lints et types, et `make verify`
+les deux. `make help` liste le reste, dont les bancs qui demandent Podman ou une VM Tart.
+
 Rust, depuis `src-tauri/` : `cargo check`, `cargo test`, `cargo clippy`, `cargo fmt --check`.
 
 Frontend : `vp exec tsc --noEmit`, `vp run lint` et `vp run lint:fix`, `vp run format` et `vp run format:check`.

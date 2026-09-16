@@ -88,7 +88,8 @@ fn compute_active_steps(request: &CreateLaravelProjectRequest) -> Vec<&'static s
 }
 
 /// Resolved ports for installed services, read from DB before pipeline starts.
-/// Named `EnvServicePorts` to distinguish from `core::ports::ServicePorts` (used for Caddyfile).
+/// Named `EnvServicePorts` to distinguish from `core::ports::ServicePorts`,
+/// which carries the singleton ports alone for the Caddyfile.
 #[derive(Debug, Clone)]
 pub struct EnvServicePorts {
     pub db_port: Option<u16>,
@@ -97,6 +98,14 @@ pub struct EnvServicePorts {
     /// from it; the Laravel split keys carry no version and ignore it.
     pub db_server_version: Option<String>,
     pub redis_port: Option<u16>,
+    /// Port of the installed Typesense. `None` when it is not installed, and
+    /// also when its configuration could not be read — `fetch_service_ports`
+    /// logs that failure rather than raising it, so the `.env` falls back to
+    /// the service's default port.
+    pub typesense_port: Option<u16>,
+    /// S3 port of the installed Garage, `None` under the same two conditions
+    /// as `typesense_port`.
+    pub garage_s3_port: Option<u16>,
 }
 
 /// Selects the installed database service the pre-pipeline plan targets:
@@ -125,7 +134,8 @@ fn select_database_service<'a>(
     chosen.or_else(|| of_type().max_by_key(|s| s.major.parse::<u32>().unwrap_or(0)))
 }
 
-/// Resolves DB and Redis ports from installed datastore services.
+/// Resolves the DB and Redis ports from the installed datastore services, and
+/// the shared singletons' ports from their own repositories.
 /// `database` is the service type backing the requested database, `None` for
 /// SQLite; `outdated_choices` carries the user's decisions on outdated
 /// services so the resolution follows the service the plan actually targets.
@@ -134,10 +144,12 @@ pub async fn resolve_env_service_ports(
     database: Option<crate::domain::services::datastore::model::ServiceType>,
     outdated_choices: &super::model::OutdatedDatastoreChoices,
 ) -> EnvServicePorts {
+    use crate::domain::services::core::ports::fetch_service_ports;
     use crate::domain::services::datastore::model::ServiceType;
     use crate::domain::services::datastore::repository as datastore_repo;
 
     let services = datastore_repo::get_all_services(db).await.ok();
+    let singletons = fetch_service_ports(db).await;
     let db_service = database.and_then(|st| {
         select_database_service(services.as_ref()?, st, outdated_choices)
             .map(|s| (s.port, s.minor.clone()))
@@ -151,6 +163,8 @@ pub async fn resolve_env_service_ports(
         db_port: db_service.as_ref().map(|(port, _)| *port),
         db_server_version: db_service.map(|(_, minor)| minor),
         redis_port,
+        typesense_port: singletons.typesense,
+        garage_s3_port: singletons.garage_s3,
     }
 }
 
@@ -340,7 +354,14 @@ impl LaravelPipeline {
                 testing::configure_testing(&self.request, project_path, &self.emitter).await
             }
             Step::InstallingPackages => {
-                packages::install_packages(&self.request, project_path, &self.emitter).await
+                packages::install_packages(
+                    &self.request,
+                    &self.service_ports,
+                    project_path,
+                    &self.app_url,
+                    &self.emitter,
+                )
+                .await
             }
             Step::ConfiguringProxies => proxies::configure_trusted_proxies(project_path).await,
             Step::SyncingEnv => env_sync::sync_env_example(project_path).await,

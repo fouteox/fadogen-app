@@ -1,9 +1,16 @@
 use crate::domain::projects::error::ProjectError;
 use crate::domain::projects::generation::env_editor::update_env_file;
 use crate::domain::projects::generation::model::{CreateLaravelProjectRequest, QueueService};
+use crate::domain::projects::generation::pipeline::EnvServicePorts;
 use crate::domain::projects::generation::process::{
     artisan_command, composer_command, js_command, run_command,
 };
+use crate::domain::projects::generation::steps::env_config;
+use crate::domain::services::garage::buckets;
+use crate::domain::services::garage::model::{
+    GARAGE_ACCESS_KEY_ID, GARAGE_DEFAULT_S3_PORT, GARAGE_REGION, GARAGE_SECRET_ACCESS_KEY,
+};
+use crate::domain::services::typesense::model::{TYPESENSE_API_KEY, TYPESENSE_DEFAULT_PORT};
 use crate::shared::event_emitter::EventEmitter;
 use std::path::Path;
 use uuid::Uuid;
@@ -13,10 +20,11 @@ type Result<T> = crate::domain::projects::error::Result<T>;
 /// Updates the project .env file, wrapping IO errors into GenerationFailed.
 async fn update_project_env(
     project_path: &Path,
-    values: &[(&str, &str)],
+    values: &[(&'static str, String)],
     step: &str,
 ) -> Result<()> {
-    update_env_file(&project_path.join(".env"), values)
+    let refs: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    update_env_file(&project_path.join(".env"), &refs)
         .await
         .map_err(|e| ProjectError::GenerationFailed {
             step: step.into(),
@@ -26,7 +34,9 @@ async fn update_project_env(
 
 pub async fn install_packages(
     request: &CreateLaravelProjectRequest,
+    ports: &EnvServicePorts,
     project_path: &Path,
+    app_url: &str,
     emitter: &EventEmitter,
 ) -> Result<()> {
     if request.queue_service == QueueService::Horizon {
@@ -42,11 +52,11 @@ pub async fn install_packages(
     }
 
     if request.scout {
-        install_scout(request, project_path, emitter).await?;
+        install_scout(request, ports, project_path, emitter).await?;
     }
 
     if request.s3_storage {
-        install_s3_storage(&request.php_version, project_path, emitter).await?;
+        install_s3_storage(&request.php_version, ports, project_path, app_url, emitter).await?;
     }
 
     Ok(())
@@ -95,13 +105,13 @@ async fn install_reverb(
     let app_key = Uuid::new_v4().to_string();
     let app_secret = Uuid::new_v4().to_string();
 
-    let env_values: Vec<(&str, &str)> = vec![
-        ("REVERB_APP_ID", &app_id),
-        ("REVERB_APP_KEY", &app_key),
-        ("REVERB_APP_SECRET", &app_secret),
-        ("REVERB_HOST", "reverb.localhost"),
-        ("REVERB_PORT", "443"),
-        ("REVERB_SCHEME", "https"),
+    let env_values: Vec<(&'static str, String)> = vec![
+        ("REVERB_APP_ID", app_id),
+        ("REVERB_APP_KEY", app_key),
+        ("REVERB_APP_SECRET", app_secret),
+        ("REVERB_HOST", "reverb.localhost".into()),
+        ("REVERB_PORT", "443".into()),
+        ("REVERB_SCHEME", "https".into()),
     ];
 
     update_project_env(project_path, &env_values, "packages:reverb-env").await?;
@@ -140,8 +150,62 @@ async fn install_octane(
     Ok(())
 }
 
+/// The project's Garage bucket, derived from the same slug as its database.
+///
+/// S3 bucket names are 3 to 63 characters and end on an alphanumeric, which
+/// the slug alone does not guarantee: a one- or two-character project name is
+/// suffixed, and a long one truncated.
+pub(super) fn bucket_name(app_url: &str) -> String {
+    let slug = env_config::project_slug(app_url);
+    if slug.len() < 3 {
+        return format!("{slug}-app");
+    }
+    if slug.len() > 63 {
+        return slug[..63].trim_end_matches('-').to_string();
+    }
+    slug
+}
+
+/// The S3 block written to the project's `.env`.
+///
+/// The endpoint is the native Garage on loopback rather than its
+/// `s3.dev.localhost` proxy: the address holds without the Proxy local and
+/// without its internal CA. Garage declares no `root_domain`, so buckets are
+/// only addressable path-style.
+pub(super) fn s3_env_values(s3_port: u16, bucket: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("FILESYSTEM_DISK", "s3".into()),
+        ("AWS_ACCESS_KEY_ID", GARAGE_ACCESS_KEY_ID.into()),
+        ("AWS_SECRET_ACCESS_KEY", GARAGE_SECRET_ACCESS_KEY.into()),
+        ("AWS_DEFAULT_REGION", GARAGE_REGION.into()),
+        ("AWS_BUCKET", bucket.into()),
+        ("AWS_ENDPOINT", format!("http://127.0.0.1:{s3_port}")),
+        ("AWS_USE_PATH_STYLE_ENDPOINT", "true".into()),
+    ]
+}
+
+/// The Scout block written to the project's `.env`.
+///
+/// The API key is the one the native Typesense process is started with, and
+/// the port is the installed service's, so the generated project addresses
+/// the server that actually listens.
+pub(super) fn scout_env_values(
+    queue_enabled: bool,
+    typesense_port: u16,
+) -> Vec<(&'static str, String)> {
+    vec![
+        ("SCOUT_DRIVER", "typesense".into()),
+        ("SCOUT_QUEUE", queue_enabled.to_string()),
+        ("TYPESENSE_API_KEY", TYPESENSE_API_KEY.into()),
+        ("TYPESENSE_HOST", "127.0.0.1".into()),
+        ("TYPESENSE_PORT", typesense_port.to_string()),
+        ("TYPESENSE_PROTOCOL", "http".into()),
+    ]
+}
+
 async fn install_scout(
     request: &CreateLaravelProjectRequest,
+    ports: &EnvServicePorts,
     project_path: &Path,
     emitter: &EventEmitter,
 ) -> Result<()> {
@@ -164,28 +228,20 @@ async fn install_scout(
     )?;
     run_command(cmd, "packages:scout-publish", Some(emitter)).await?;
 
-    let queue_str = if request.queue_service != QueueService::None {
-        "true"
-    } else {
-        "false"
-    };
-    let env_values: Vec<(&str, &str)> = vec![
-        ("SCOUT_DRIVER", "typesense"),
-        ("SCOUT_QUEUE", queue_str),
-        ("TYPESENSE_API_KEY", ""),
-        ("TYPESENSE_HOST", "127.0.0.1"),
-        ("TYPESENSE_PORT", "8108"),
-        ("TYPESENSE_PROTOCOL", "http"),
-    ];
-
-    update_project_env(project_path, &env_values, "packages:scout-env").await?;
+    let values = scout_env_values(
+        request.queue_service != QueueService::None,
+        ports.typesense_port.unwrap_or(TYPESENSE_DEFAULT_PORT),
+    );
+    update_project_env(project_path, &values, "packages:scout-env").await?;
 
     Ok(())
 }
 
 async fn install_s3_storage(
     php_version: &str,
+    ports: &EnvServicePorts,
     project_path: &Path,
+    app_url: &str,
     emitter: &EventEmitter,
 ) -> Result<()> {
     let cmd = composer_command(
@@ -201,14 +257,84 @@ async fn install_s3_storage(
     )?;
     run_command(cmd, "packages:s3", Some(emitter)).await?;
 
-    let env_values: Vec<(&str, &str)> = vec![
-        ("AWS_ACCESS_KEY_ID", ""),
-        ("AWS_SECRET_ACCESS_KEY", ""),
-        ("AWS_DEFAULT_REGION", "us-east-1"),
-        ("AWS_BUCKET", ""),
-    ];
+    // The project's storage exists before its .env points at it. The native
+    // Garage is installed and started by the pre-pipeline plan, and the key
+    // it imports is allowed to create buckets.
+    let bucket = bucket_name(app_url);
+    buckets::ensure_project_bucket(&bucket)
+        .await
+        .map_err(|e| ProjectError::GenerationFailed {
+            step: "packages:s3-bucket".into(),
+            detail: e.to_string(),
+        })?;
 
-    update_project_env(project_path, &env_values, "packages:s3-env").await?;
+    let values = s3_env_values(
+        ports.garage_s3_port.unwrap_or(GARAGE_DEFAULT_S3_PORT),
+        &bucket,
+    );
+    update_project_env(project_path, &values, "packages:s3-env").await?;
 
     Ok(())
+}
+
+/// Reads one key back out of a generated block. Test-only: production writes
+/// the whole block and never reads a single key from it.
+#[cfg(test)]
+pub(super) fn env_value<'a>(values: &'a [(&'static str, String)], key: &str) -> &'a str {
+    values
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| v.as_str())
+        .unwrap_or_else(|| panic!("missing key {key}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bucket_name_follows_the_project_hostname() {
+        assert_eq!(bucket_name("https://myapp.dev.localhost"), "myapp");
+        assert_eq!(bucket_name("https://my-app-2.dev.localhost"), "my-app-2");
+    }
+
+    #[test]
+    fn bucket_name_stays_within_the_s3_length_bounds() {
+        // S3 bucket names are 3 to 63 characters, and end on an alphanumeric.
+        assert_eq!(bucket_name("https://a.dev.localhost"), "a-app");
+
+        let long = format!("https://{}.dev.localhost", "z".repeat(80));
+        let truncated = bucket_name(&long);
+        assert_eq!(truncated.len(), 63);
+        assert!(truncated.chars().all(|c| c == 'z'));
+    }
+
+    #[test]
+    fn s3_env_points_at_the_native_garage_on_loopback() {
+        // The port is the installed service's, not the 3900 default.
+        let values = s3_env_values(3910, "myapp");
+
+        assert_eq!(env_value(&values, "AWS_ENDPOINT"), "http://127.0.0.1:3910");
+        assert_eq!(env_value(&values, "AWS_DEFAULT_REGION"), GARAGE_REGION);
+        assert_eq!(
+            env_value(&values, "AWS_ACCESS_KEY_ID"),
+            GARAGE_ACCESS_KEY_ID
+        );
+        assert_eq!(
+            env_value(&values, "AWS_SECRET_ACCESS_KEY"),
+            GARAGE_SECRET_ACCESS_KEY
+        );
+        assert_eq!(env_value(&values, "AWS_BUCKET"), "myapp");
+        assert_eq!(env_value(&values, "AWS_USE_PATH_STYLE_ENDPOINT"), "true");
+        assert_eq!(env_value(&values, "FILESYSTEM_DISK"), "s3");
+    }
+
+    #[test]
+    fn scout_env_carries_the_native_typesense_key_and_port() {
+        // The port is the installed service's, not the 8108 default.
+        let values = scout_env_values(false, 8109);
+
+        assert_eq!(env_value(&values, "TYPESENSE_API_KEY"), TYPESENSE_API_KEY);
+        assert_eq!(env_value(&values, "TYPESENSE_PORT"), "8109");
+    }
 }

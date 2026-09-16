@@ -7,7 +7,74 @@ else
   DEV_DIR := $(HOME)/.local/share/$(DEV_ID)
 endif
 
-.PHONY: reset
+# Where the disposable VM qualification writes its logs.
+VM_LOGS ?= /tmp/fadogen-deployment-qualification
+
+.DEFAULT_GOAL := help
+
+.PHONY: help verify check check-rust check-front test test-rust test-services test-front \
+	fixtures test-containers test-vm reset
+
+help:
+	@echo "make test              Every test that runs unattended on any machine"
+	@echo "make fixtures          Download the service binaries the benches need"
+	@echo "make check             Formatting, lints and type checks"
+	@echo "make verify            check + test, what CI runs"
+	@echo ""
+	@echo "make test-containers   Pinned database images, creates containers on this host"
+	@echo "make test-vm           Deployment through a disposable Tart VM, ~20 minutes"
+	@echo ""
+	@echo "make reset             Delete the dev application data"
+
+# Nothing here needs a service installed, a container engine or a VM.
+test: test-rust test-services test-front
+
+test-rust:
+	cd src-tauri && cargo test --workspace --locked
+
+# Fetches each service's own binary on first run, caching it under
+# src-tauri/.fixtures; every instance these start is temporary and loopback-only.
+# One at a time: each test starts a server and takes ports, and a Garage racing
+# a Typesense startup can exceed the ten seconds its own readiness wait allows.
+test-services:
+	cd src-tauri && FADOGEN_SERVICE_FIXTURES=1 FADOGEN_DISPOSABLE_TYPESENSE_TESTS=1 FADOGEN_DISPOSABLE_GARAGE_TESTS=1 \
+		cargo test --locked --lib native_services_tests -- --ignored --test-threads=1
+
+test-front:
+	vp exec bun test
+
+# Pre-fills src-tauri/.fixtures so `make test` runs offline afterwards, and
+# fails if a published archive stops matching the checksum of its metadata.
+fixtures:
+	cd src-tauri && FADOGEN_SERVICE_FIXTURES=1 \
+		cargo test --locked --lib published_service_binaries_land_in_the_fixture_cache -- --ignored --nocapture
+
+check: check-rust check-front
+
+check-rust:
+	cd src-tauri && cargo fmt --check
+	cd src-tauri && cargo clippy --workspace --all-targets --locked -- -D warnings
+
+check-front:
+	vp exec tsc --noEmit
+	vp run typecheck:tests
+	vp run typecheck:scripts
+	vp exec tsc -p tsconfig.node.json --noEmit
+	vp run lint
+	vp run format:check
+
+verify: check test
+
+# Real database images on the host's Podman: meant for a disposable runner,
+# which is why `make test` leaves it out. See docs/testing/container-database-reconciliation.md.
+test-containers:
+	cd src-tauri && FADOGEN_DISPOSABLE_DATABASE_TESTS=1 \
+		cargo test --locked --lib pinned_images_reconcile_credentials_without_losing_data -- --ignored --nocapture
+
+# Clones a disposable Debian VM and runs the deployment path through it. Needs
+# Tart and macOS local network access. See docs/testing/deployment-tart.md.
+test-vm:
+	python3 scripts/testing/qualify-deployment-tart.py --output $(VM_LOGS)
 
 reset:
 	rm -rf "$(DEV_DIR)/"
