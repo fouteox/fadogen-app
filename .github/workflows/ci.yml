@@ -313,6 +313,20 @@ jobs:
         working-directory: src-tauri
         run: cargo test --workspace --locked
 
+      # What a generated project writes has to match what the native services
+      # run on. These benches fetch each service's own binary, start a
+      # throwaway instance on free loopback ports under a temporary directory
+      # and reach it with the values the generation writes, so the runner needs
+      # nothing installed and keeps nothing behind.
+      - name: Qualify the generated .env against the native services
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        timeout-minutes: 10
+        working-directory: src-tauri
+        env:
+          FADOGEN_DISPOSABLE_TYPESENSE_TESTS: "1"
+          FADOGEN_DISPOSABLE_GARAGE_TESTS: "1"
+        run: cargo test --locked --lib native_services_tests -- --ignored --nocapture
+
       # Only the disposable hosted runner executes real database images. No
       # ports are published and the test removes its containers and volumes.
       - name: Qualify pinned database images

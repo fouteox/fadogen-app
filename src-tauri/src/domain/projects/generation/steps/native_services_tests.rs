@@ -1,20 +1,27 @@
 //! Opt-in qualification of the generated `.env` against the native services
 //! it addresses.
 //!
-//! Each test starts a throwaway instance on free loopback ports under a
-//! temporary directory, with the arguments the service's own manager passes
-//! to the installed one, then reaches it using nothing but the values the
-//! generation writes. A key or a port that disagreed with the running
-//! service fails here instead of in a user's project. Only the installed
-//! binary is shared: the user's data directories, configuration and ports
-//! are never touched.
+//! Each test fetches the service's own binary the way the app does, starts a
+//! throwaway instance on free loopback ports under a temporary directory with
+//! the arguments the service's manager passes, then reaches it using nothing
+//! but the values the generation writes. A key or a port that disagreed with
+//! the running service fails here instead of in a user's project.
+//!
+//! Nothing has to be installed for this to run, and nothing of an existing
+//! installation is read or touched: not its binaries, not its data
+//! directories, not its configuration, not its ports.
 
 use super::packages::{bucket_name, env_value, s3_env_values, scout_env_values};
 use crate::domain::services::garage::model::{GARAGE_KEY_NAME, GarageConfig};
 use crate::domain::services::garage::{buckets, config, initializer};
+use crate::domain::services::singleton::ServiceMetadata;
 use crate::domain::services::typesense::model::TYPESENSE_API_KEY;
 use crate::infra::http::reqwest;
 use crate::infra::paths;
+use crate::infra::{
+    BINARIES_BASE_URL, DOWNLOAD_TIMEOUT, binary_download_url, create_download_client,
+    extract_archive, fetch_json, set_executable,
+};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -22,6 +29,69 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 type HmacSha256 = Hmac<Sha256>;
+
+/// Puts a service's binary on disk without anyone installing anything: the
+/// metadata endpoint, the archive and the checksum are the app's own, so the
+/// qualification runs the build a user would get.
+///
+/// The result is cached under `src-tauri/.fixtures`, keyed by version, so a
+/// second run and a CI with a warm cache pay no download. Extraction stages
+/// under a process-specific name and is renamed into place, so two tests
+/// fetching at once cannot publish half a directory.
+async fn service_binary(service: &str, binary_name: &str) -> PathBuf {
+    let metadata_url = format!(
+        "{BINARIES_BASE_URL}/metadata-{service}-{}-{}.json",
+        paths::platform_name(),
+        paths::arch_name()
+    );
+    let metadata: ServiceMetadata = fetch_json(&metadata_url, DOWNLOAD_TIMEOUT)
+        .await
+        .unwrap_or_else(|e| {
+            panic!("the {service} metadata must be reachable at {metadata_url}: {e}")
+        });
+
+    let cache = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".fixtures");
+    let install = cache.join(format!("{service}-{}", metadata.latest));
+    let binary = install.join(binary_name);
+    if binary.exists() {
+        return binary;
+    }
+
+    std::fs::create_dir_all(&cache).expect("the fixture cache directory");
+    let archive_url = binary_download_url(&metadata.filename);
+    let client = create_download_client(DOWNLOAD_TIMEOUT).expect("a download client");
+    let bytes = client
+        .get(&archive_url)
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("{archive_url} must be reachable: {e}"))
+        .error_for_status()
+        .unwrap_or_else(|e| panic!("{archive_url} must be served: {e}"))
+        .bytes()
+        .await
+        .expect("the archive body");
+    assert_eq!(
+        hex::encode(Sha256::digest(&bytes)),
+        metadata.sha256,
+        "the {service} archive must match the checksum its metadata publishes"
+    );
+
+    let staging = format!("{service}-{}-{}", metadata.latest, std::process::id());
+    let archive = cache.join(format!("{staging}.tar.gz"));
+    std::fs::write(&archive, &bytes).expect("the downloaded archive");
+    extract_archive(&archive, &cache, &staging, false).expect("the archive must extract");
+    let _ = std::fs::remove_file(&archive);
+    if std::fs::rename(cache.join(&staging), &install).is_err() {
+        // Another process published the same version first.
+        let _ = std::fs::remove_dir_all(cache.join(&staging));
+    }
+    assert!(
+        binary.exists(),
+        "the {service} archive must carry {binary_name} at its root"
+    );
+    set_executable(&binary).expect("the binary must be executable");
+    binary
+}
 
 /// A loopback port free at the moment of the call. The listener closes before
 /// the service binds it, so this is a hint rather than a reservation, which
@@ -58,16 +128,11 @@ impl Drop for DisposableTypesense {
 }
 
 impl DisposableTypesense {
-    /// Starts the installed binary the way [`crate::domain::services::typesense::manager`]
-    /// starts the real one, fixed API key included, and returns once its
+    /// Starts the fixture binary the way [`crate::domain::services::typesense::manager`]
+    /// starts the installed one, fixed API key included, and returns once its
     /// health endpoint answers.
     async fn start() -> Self {
-        let binary = paths::typesense_binary_path().expect("a Typesense binary path");
-        assert!(
-            binary.exists(),
-            "Install Typesense from the app before running this qualification: {} is missing",
-            binary.display()
-        );
+        let binary = service_binary("typesense", "typesense-server").await;
 
         let dir = tempfile::tempdir().expect("a temporary directory");
         let data_dir = dir.path().join("data");
@@ -236,16 +301,11 @@ impl Drop for DisposableGarage {
 }
 
 impl DisposableGarage {
-    /// Renders a `garage.toml` under a temporary directory, starts the
-    /// installed binary on it and runs the app's own cluster initialization,
+    /// Renders a `garage.toml` under a temporary directory, starts the fixture
+    /// binary on it and runs the app's own cluster initialization,
     /// which imports the fixed key and allows it to create buckets.
     async fn start() -> Self {
-        let binary = paths::garage_binary_path().expect("a Garage binary path");
-        assert!(
-            binary.exists(),
-            "Install Garage from the app before running this qualification: {} is missing",
-            binary.display()
-        );
+        let binary = service_binary("garage", "garage").await;
 
         let dir = tempfile::tempdir().expect("a temporary directory");
         let config_path = dir.path().join("garage.toml");

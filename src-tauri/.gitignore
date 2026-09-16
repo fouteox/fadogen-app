@@ -8,3 +8,6 @@
 
 # Downloaded binaries (setup by scripts/setup-binaries.mjs)
 /binaries/
+
+# Service binaries the qualification benches fetch for themselves
+/.fixtures/
