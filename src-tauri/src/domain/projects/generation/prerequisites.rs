@@ -54,6 +54,19 @@ pub struct ServiceRequirements {
     pub outdated_choices: OutdatedDatastoreChoices,
 }
 
+impl ServiceRequirements {
+    /// The same request as a Container-mode creation provisions it: the pod
+    /// carries every datastore itself (ADR 0016), while the shared services
+    /// stay native in either mode and a pod reaches them on the host
+    /// gateway (ADR 0025) — so those are installed and started exactly like
+    /// a native creation does, or the project's `.env` would name a server
+    /// the machine does not run (issue #138).
+    pub fn in_container_mode(mut self) -> Self {
+        self.datastores.clear();
+        self
+    }
+}
+
 impl CreateLaravelProjectRequest {
     pub fn service_requirements(&self) -> ServiceRequirements {
         ServiceRequirements {
@@ -481,6 +494,41 @@ mod tests {
         assert!(plan.singleton_installs.is_empty());
         assert!(plan.singleton_starts.is_empty());
         assert_eq!(plan.step_count(), 0);
+    }
+
+    #[test]
+    fn a_container_creation_plans_the_shared_singletons_and_no_datastore() {
+        // The pod carries the database and the cache, so no native
+        // datastore is ever provisioned for a Container-mode project
+        // (ADR 0016). The shared services are native in either mode and the
+        // pod reaches them on the host gateway (ADR 0025), so they are
+        // provisioned exactly like a native creation would.
+        let mut req = base_request();
+        req.database = Database::Mysql;
+        req.queue_service = QueueService::Horizon;
+        req.queue_backend = QueueBackend::Redis;
+        req.reverb = true;
+        req.scout = true;
+        let mut status = empty_status();
+        status.available_datastores = vec![AvailableServiceVersion {
+            service_type: ServiceType::MySQL,
+            category: crate::domain::services::datastore::model::ServiceCategory::Database,
+            display_name: "MySQL".into(),
+            major: "9".into(),
+            latest: "9.1.0".into(),
+            is_installed: false,
+        }];
+        status.singleton_statuses = vec![
+            (ProjectSingleton::Reverb, ServiceRunStatus::NotInstalled),
+            (ProjectSingleton::Typesense, ServiceRunStatus::Stopped),
+        ];
+
+        let plan =
+            build_pre_pipeline_plan(&req.service_requirements().in_container_mode(), &status);
+        assert!(plan.datastore_installs.is_empty());
+        assert!(plan.datastore_starts.is_empty());
+        assert_eq!(plan.singleton_installs, vec![ProjectSingleton::Reverb]);
+        assert_eq!(plan.singleton_starts, vec![ProjectSingleton::Typesense]);
     }
 
     #[test]
