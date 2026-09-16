@@ -5,19 +5,33 @@ use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::paths;
 use log::info;
 
-/// Generates the Garage configuration file (garage.toml).
+/// Generates the Garage configuration file (garage.toml) at the installation's
+/// own paths.
 ///
 /// # Arguments
 /// * `s3_port` - The port for the S3 API
 /// * `rpc_secret` - The RPC secret for cluster communication
 pub fn generate_config(s3_port: u16, rpc_secret: &str) -> Result<()> {
     let config_dir = paths::garage_config_dir()?;
-    let config_path = paths::garage_config_path()?;
-    let data_dir = paths::garage_data_dir()?;
-
-    // Ensure directories exist
     std::fs::create_dir_all(&config_dir)?;
-    std::fs::create_dir_all(&data_dir)?;
+    generate_config_at(
+        &paths::garage_config_path()?,
+        &paths::garage_data_dir()?,
+        s3_port,
+        rpc_secret,
+    )
+}
+
+/// Renders a `garage.toml` for the given config and data paths. The
+/// installation resolves them from [`paths`]; a throwaway cluster passes its
+/// own, which is what keeps the qualification off the user's data.
+pub fn generate_config_at(
+    config_path: &std::path::Path,
+    data_dir: &std::path::Path,
+    s3_port: u16,
+    rpc_secret: &str,
+) -> Result<()> {
+    std::fs::create_dir_all(data_dir)?;
 
     let (rpc_port, admin_port) = GarageConfig::derived_ports(s3_port)?;
 
@@ -49,7 +63,7 @@ api_bind_addr = "127.0.0.1:{admin_port}"
         admin_port = admin_port,
     );
 
-    std::fs::write(&config_path, content)
+    std::fs::write(config_path, content)
         .map_err(|e| ServiceError::ConfigGeneration(format!("garage.toml: {}", e)))?;
 
     info!(
