@@ -3,21 +3,19 @@
 use tauri::State;
 
 use crate::AppState;
+use crate::domain::projects::DevMode;
 use crate::domain::services::caddy;
-use crate::domain::services::cloudflared;
 use crate::domain::services::core::ServiceId;
 use crate::domain::services::error::Result as ServiceResult;
 use crate::domain::services::mode::Platform;
 use crate::domain::services::mode::manager::{
-    ProjectSwitch, get_mode_status as get_status, observable_units, switch_project,
-    switch_to_container, switch_to_native,
+    ModeHandles, ProjectSwitch, ProjectTarget, get_mode_status as get_status, observable_units,
+    switch_project,
 };
-use crate::domain::services::mode::model::{
-    ModeStatus, ModeSwitchSteps, ProjectSwitchSteps, UnitPaths,
-};
+use crate::domain::services::mode::model::{ModeStatus, ProjectSwitchSteps, UnitPaths};
 use crate::domain::services::mode::projects::ProjectPod;
 use crate::domain::services::mode::{probe, projects, units};
-use crate::domain::settings::DevMode;
+use crate::domain::services::php;
 use crate::error::Result;
 use crate::infra::paths;
 
@@ -59,19 +57,13 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
     }
     // No global failure pending: a per-project failure still deserves the
     // banner — the smallest project id, deterministically, until its own
-    // repair clears it (review of PR #63). Pod gesture failures surface in
-    // Container mode, where their retry lives; the mode-race creation
-    // debts surface in EVERY mode — a Container creation finished in
-    // Native must warn from Native, where its repair starts (review of
-    // PR #63).
+    // repair clears it (review of PR #63). Nothing is filtered by mode any
+    // more: every pending failure belongs to ONE project, whose own page
+    // carries the retry (ADR 0025).
     if status.startup_reconciliation_error.is_none() {
-        let in_container = status.current_mode == DevMode::Container;
         let projects = state.project_reconciliation_errors.read().await;
         status.startup_reconciliation_error = projects
             .iter()
-            .filter(|(_, e)| {
-                in_container || e.scope != crate::state::ProjectErrorScope::PodReconciliation
-            })
             .min_by(|a, b| a.0.cmp(b.0))
             .map(|(_, e)| e.value.clone());
     }
@@ -86,227 +78,26 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
     Ok(status)
 }
 
-/// Switches the development mode.
+/// Replays the launch reconciliation of the container workloads: the
+/// Machine, the deposited Units and the pods of every Container-mode
+/// project. It consumes the two durable Machine tokens when it settles
+/// without a failure — it replaces the global switch, which was the only
+/// gesture that cleared `inventory_unread` (ADR 0025).
 #[tauri::command]
 #[specta::specta]
-pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Result<()> {
-    // Serialized with the deferred Container-mode startup: its pod
-    // reconciliation must never interleave with a switch.
-    let _mode_guard = state.mode_switch_lock.lock().await;
-    let mut steps = AppModeSwitchSteps { state: &state };
-    match mode {
-        DevMode::Native => {
-            // Resolved BEFORE the watchers are touched: its failure leaves
-            // the Container mode fully in place, watchers included (review
-            // of PR #64).
-            let unit_paths = app_unit_paths()?;
-            // The Octane watchers stop BEFORE the pods do: the switch
-            // persists Native early, and a save landing mid-switch must not
-            // exec into a pod being stopped — fail closed; a failed switch
-            // reconciles them back from the persisted mode below.
-            state.projects.octane_watchers.write().await.clear();
-            match switch_to_native(
-                &state.podman,
-                &unit_paths,
-                &state.db,
-                &state.emitter,
-                &mut steps,
-            )
-            .await
-            {
-                Ok(()) => {
-                    // A completed Native switch resolves any pending
-                    // reconciliation — its own stop ran, and a leftover
-                    // Container error would now bleed into the Native
-                    // banner the status exposes in every mode (review of
-                    // PR #63). The PHP mutation debt lives in its own
-                    // slot and is untouched by this purge (review of
-                    // PR #63).
-                    *state.startup_reconciliation_error.write().await = None;
-                    // A completed Native switch is exactly what a
-                    // Native-creation debt was waiting for: the native
-                    // singletons can run again — resolved, in memory AND
-                    // on the row, or a relaunch would resurrect the debt
-                    // (review of PR #63). Pod gesture failures,
-                    // Container-creation debts and deletion replays stay:
-                    // this switch drove no pod and deleted nothing.
-                    let resolved: Vec<String> = state
-                        .project_reconciliation_errors
-                        .read()
-                        .await
-                        .iter()
-                        .filter(|(_, e)| {
-                            e.scope == crate::state::ProjectErrorScope::NativeCreationDebt
-                        })
-                        .map(|(id, _)| id.clone())
-                        .collect();
-                    for id in resolved {
-                        // The in-memory entry only goes once the DURABLE
-                        // copy is cleared: removed first, a failed clear
-                        // would resurrect a repaid debt at the next launch
-                        // with nothing left to retry it (review of
-                        // PR #63). A failed clear keeps the entry, its
-                        // message now naming the stale persisted copy.
-                        match state.projects.service.set_creation_debt(&id, None).await {
-                            Ok(()) => {
-                                state
-                                    .project_reconciliation_errors
-                                    .write()
-                                    .await
-                                    .remove(&id);
-                            }
-                            Err(e) => {
-                                log::warn!("[Mode] Creation debt of {id} not cleared: {e}");
-                                let chained: crate::error::AppError =
-                                    crate::domain::services::error::ServiceError::InitFailed(
-                                        format!(
-                                            "the creation debt is repaid but its persisted copy \
-                                             could not be cleared and will reappear at the next \
-                                             launch: {e}"
-                                        ),
-                                    )
-                                    .into();
-                                if let Ok(value) = serde_json::to_value(&chained) {
-                                    state.project_reconciliation_errors.write().await.insert(
-                                        id.clone(),
-                                        crate::state::ProjectReconciliationError {
-                                            scope:
-                                                crate::state::ProjectErrorScope::NativeCreationDebt,
-                                            value,
-                                        },
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-                // The mode is already persisted and the natives started: a
-                // remount loses the mutation error, and the durable token
-                // only helps at the next relaunch — the slot keeps the
-                // same-mode retry visible NOW (review of PR #63).
-                Err(failure) => {
-                    let app_error: crate::error::AppError = failure.into();
-                    state.record_startup_reconciliation_error(&app_error).await;
-                    // A pre-commit failure left the Container mode fully in
-                    // place: the watchers cleared above come back from the
-                    // persisted mode (review of PR #64).
-                    reconcile_octane_watchers_after_failed_switch(&state).await;
-                    return Err(app_error);
-                }
-            }
-        }
-        DevMode::Container => {
-            match switch_to_container(
-                &state.podman,
-                Platform::current(),
-                &app_unit_paths()?,
-                &state.db,
-                &state.emitter,
-                &mut steps,
-            )
-            .await
-            {
-                Ok(()) => {
-                    // The switch's explicit start gestures repaired any pod
-                    // a lost Machine boot left down: the inventory-unread
-                    // token, which kept that possibility persisted at every
-                    // launch, is consumed by this user gesture (review of
-                    // PR #63). A token that cannot be removed fails the
-                    // switch: reporting success would leave every later
-                    // launch re-publishing an error the advertised retry
-                    // can never clear (review of PR #63). The per-project
-                    // gesture failures are resolved the same way — every
-                    // switched-on pod was redeposited and started by this
-                    // switch.
-                    if let Err(e) = crate::domain::services::mode::projects::clear_inventory_unread(
-                        &app_unit_paths()?.reference_dir,
-                    ) {
-                        let failure: crate::error::AppError =
-                            crate::domain::services::error::ServiceError::InitFailed(format!(
-                                "the inventory-unread token could not be cleared: {e}"
-                            ))
-                            .into();
-                        state.record_startup_reconciliation_error(&failure).await;
-                        // The switch itself completed and its pods run:
-                        // their watchers follow the persisted Container
-                        // mode even though the token failure surfaces
-                        // (review of PR #64).
-                        reconcile_octane_watchers_after_failed_switch(&state).await;
-                        return Err(failure);
-                    }
-                    // The machine-boot token is consumed the same way: the
-                    // switch's explicit start gestures repaired any pod a
-                    // lost boot left down. Unlike the inventory-unread
-                    // token, a survivor publishes no error — it only
-                    // re-schedules idempotent boot gestures at the next
-                    // Container launch — so a clear failure is logged, not
-                    // surfaced (issue #67).
-                    if let Err(e) =
-                        crate::domain::services::mode::projects::clear_machine_boot_pending(
-                            &app_unit_paths()?.reference_dir,
-                        )
-                    {
-                        log::warn!("[Mode] Machine-boot token not cleared: {e}");
-                    }
-                    // Only the projects the switch actually reconciled are
-                    // cleared: a row whose tree was missing was SKIPPED by
-                    // the resolution — its pod was neither redeposited nor
-                    // started, and its recovery entry must survive this
-                    // success (review of PR #63). An unreadable listing
-                    // clears nothing, conservatively. Only pod gesture
-                    // failures are repaired by this bulk switch: a
-                    // Container-creation debt names a project born OFF —
-                    // the switch deposits it OFF and runs nothing for it,
-                    // its skipped migrations staying missing — a
-                    // Native-creation debt names singletons no pod
-                    // carries, and a deletion replay is only resolved by
-                    // the deletion finishing (review of PR #63).
-                    match state.projects.service.list_projects().await {
-                        Ok(projects) => {
-                            let unrepaired: std::collections::HashSet<&str> = projects
-                                .iter()
-                                .filter(|p| !std::path::Path::new(&p.path).exists())
-                                .map(|p| p.id.as_str())
-                                .collect();
-                            state
-                                .project_reconciliation_errors
-                                .write()
-                                .await
-                                .retain(|id, e| {
-                                    unrepaired.contains(id.as_str())
-                                        || e.scope
-                                            != crate::state::ProjectErrorScope::PodReconciliation
-                                });
-                        }
-                        Err(e) => {
-                            log::warn!("[Mode] Project errors not pruned after the switch: {e}");
-                        }
-                    }
-                    // Every switched-on Octane project gets its native
-                    // watcher, under the lock this command still holds
-                    // (ADR 0018).
-                    reconcile_all_octane_watchers_for_mode(&state, DevMode::Container).await;
-                }
-                // images_ready may already have cleared a pending
-                // reconciliation error before the probes and the rollout: a
-                // switch failing past that point re-persists its failure,
-                // or the banner would be gone the moment the mutation state
-                // resets while the reconciliation never completed (review
-                // of PR #63).
-                Err(failure) => {
-                    let app_error: crate::error::AppError = failure.into();
-                    state.record_startup_reconciliation_error(&app_error).await;
-                    // The switch can have committed Container and started
-                    // pods before failing (a broken proxy reload): the
-                    // watchers follow the PERSISTED mode, not the outcome
-                    // (review of PR #64).
-                    reconcile_octane_watchers_after_failed_switch(&state).await;
-                    return Err(app_error);
-                }
-            }
-        }
+pub async fn reconcile_containers(state: State<'_, AppState>) -> Result<()> {
+    match crate::commands::lifecycle::reconcile_container_workloads(
+        &state,
+        crate::commands::lifecycle::ReconcileDriver::Gesture,
+    )
+    .await
+    {
+        // The pass records its own failure in the reconciliation slot for
+        // the banner; the caller gets it too, so the action can report it
+        // where the user clicked.
+        Some(failure) => Err(failure.into()),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Journal of one Fadogen Unit service (e.g. `fadogen-network.service`, or a project
@@ -348,10 +139,30 @@ pub async fn get_project_container_state(
     Ok(projects::recorded_state(&state.db, &project_id, &paths::units_reference_dir()?).await?)
 }
 
-/// Switches one project on or off in Container mode (the interrupteur of
-/// ADR 0017): redeposit with or without the `[Install]` section, then start
-/// or stop the pod's service. Serialized with the mode switches; the pull of
-/// a missing image runs before the lock, with progress events.
+/// Switches one project between the three states of ADR 0025: Native,
+/// Container switched off, Container switched on. Moving a project INTO the
+/// Container mode switches its pod on — that is what the developer asked
+/// for — and the interrupteur below is what turns it off again without
+/// leaving the mode.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_project_mode(
+    state: State<'_, AppState>,
+    project_id: String,
+    mode: DevMode,
+) -> Result<()> {
+    let target = match mode {
+        DevMode::Native => ProjectTarget::Native,
+        DevMode::Container => ProjectTarget::Container(true),
+    };
+    apply_project_target(&state, &project_id, target).await
+}
+
+/// Switches one project's pod on or off without leaving the Container mode
+/// (the interrupteur of ADR 0017): redeposit with or without the
+/// `[Install]` section, then start or stop the pod's service. Serialized
+/// with the other gestures; the pull of a missing image runs before the
+/// lock, with progress events.
 #[tauri::command]
 #[specta::specta]
 pub async fn set_project_container_state(
@@ -359,23 +170,31 @@ pub async fn set_project_container_state(
     project_id: String,
     enabled: bool,
 ) -> Result<()> {
+    apply_project_target(&state, &project_id, ProjectTarget::Container(enabled)).await
+}
+
+/// The bookkeeping every user-driven target shares: a success resolves the
+/// project's pending failure, a failure records it under that project alone.
+async fn apply_project_target(
+    state: &AppState,
+    project_id: &str,
+    target: ProjectTarget,
+) -> Result<()> {
     use crate::domain::services::error::ServiceError;
-    match switch_project_container_state(&state, &project_id, Some(enabled)).await {
-        // NotDeposited only exists for `desired: None` gestures; an
-        // explicit gesture always deposits.
-        Ok(ProjectSwitch::Applied | ProjectSwitch::NotDeposited) => {
+    match switch_project_target(state, project_id, target).await {
+        // NotDeposited and NotInContainerMode only exist for the internal
+        // reconciliation; an explicit target always decides the mode.
+        Ok(
+            ProjectSwitch::Applied
+            | ProjectSwitch::NotDeposited
+            | ProjectSwitch::NotInContainerMode,
+        ) => {
             // A successful gesture resolves THIS project's pending failure
             // and no other's: each project keeps its own recovery signal
             // (review of PR #63).
-            state.clear_project_reconciliation_error(&project_id).await;
+            state.clear_project_reconciliation_error(project_id).await;
             Ok(())
         }
-        // The user's own gesture raced a completed switch to Native: say
-        // so, instead of silently doing nothing.
-        Ok(ProjectSwitch::NotInContainerMode) => Err(ServiceError::InvalidInput(
-            "switching a project on or off is a Container mode gesture".into(),
-        )
-        .into()),
         // Superseded: a NEWER gesture completed while this one had the
         // lock released — nothing is pending, the freshest state stands,
         // and recording it would strand a banner the newer gesture's own
@@ -391,7 +210,7 @@ pub async fn set_project_container_state(
             // independently per project, and only a confirmed NotFound
             // (the deletion race) suppresses it (review of PR #63).
             state
-                .record_project_reconciliation_error(&project_id, &failure)
+                .record_project_reconciliation_error(project_id, &failure)
                 .await;
             Err(failure)
         }
@@ -411,11 +230,6 @@ pub(crate) async fn propagate_shared_service_port(state: &AppState, service: Ser
     let Some(follows) = projects::pods_following(service) else {
         return;
     };
-    // Nothing is deposited to reconcile outside the Container mode, and the
-    // gesture below would refuse every project one by one anyway.
-    if crate::domain::services::mode::get_current_mode(&state.db).await != DevMode::Container {
-        return;
-    }
     let unit_paths = match app_unit_paths() {
         Ok(paths) => paths,
         Err(e) => {
@@ -430,7 +244,6 @@ pub(crate) async fn propagate_shared_service_port(state: &AppState, service: Ser
         &state.db,
         &unit_paths.reference_dir,
         &unit_paths.php_settings_root,
-        projects::ResolveScope::AlreadyDeposited,
     )
     .await
     {
@@ -440,8 +253,10 @@ pub(crate) async fn propagate_shared_service_port(state: &AppState, service: Ser
             return;
         }
     };
-    for pod in pods.iter().filter(|pod| follows(pod)) {
-        if let Err(e) = switch_project_container_state(state, &pod.project_id, None).await {
+    for pod in pods.pods.iter().filter(|pod| follows(pod)) {
+        if let Err(e) =
+            switch_project_target(state, &pod.project_id, ProjectTarget::ContainerRecorded).await
+        {
             log::error!(
                 "[Mode] Project {} not redeposited after {service:?} moved its port: {e}",
                 pod.slug
@@ -450,17 +265,17 @@ pub(crate) async fn propagate_shared_service_port(state: &AppState, service: Ser
     }
 }
 
-/// [`set_project_container_state`] on a plain state reference, shared with
-/// the creation flow: a project created through Fadogen in Container mode is
+/// The per-project switch on a plain state reference, shared with the
+/// creation flow: a project created through Fadogen in Container mode is
 /// born switched on and deposits its Units at creation (ADR 0017).
-pub(crate) async fn switch_project_container_state(
+pub(crate) async fn switch_project_target(
     state: &AppState,
     project_id: &str,
-    desired: Option<bool>,
+    target: ProjectTarget,
 ) -> Result<ProjectSwitch> {
     let mut steps = AppProjectSwitchSteps { state, project_id };
     let switched = switch_project(
-        &crate::domain::services::mode::manager::ModeHandles {
+        &ModeHandles {
             podman: &state.podman,
             unit_paths: &app_unit_paths()?,
             pool: &state.db,
@@ -468,7 +283,7 @@ pub(crate) async fn switch_project_container_state(
             mode_switch_lock: &state.mode_switch_lock,
         },
         project_id,
-        desired,
+        target,
         &mut steps,
     )
     .await;
@@ -486,12 +301,11 @@ pub(crate) async fn switch_project_container_state(
 }
 
 /// Removes the deposited Units of every project no longer in the database,
-/// when the Container mode is active: driven by the deletion flows — a
-/// deleted project's pod would otherwise keep running, hold its published
-/// port and come back at every Machine boot. Serialized with the mode
-/// switches, the mode re-read under the lock. In Native mode nothing
-/// happens here: the Machine may be down, and the next switch to Container
-/// removes the orphans anyway.
+/// when the Machine is running: driven by the deletion flows — a deleted
+/// project's pod would otherwise keep running, hold its published port and
+/// come back at every Machine boot. Serialized with the project gestures.
+/// On a Machine that is not running nothing happens here: it holds no port,
+/// and the next container reconciliation removes the orphans anyway.
 pub(crate) async fn remove_orphan_units_if_container(state: &AppState) -> Result<()> {
     remove_orphans_recording(
         &state.podman,
@@ -567,24 +381,26 @@ async fn remove_orphans_recording(
 }
 
 /// Core of the deletion cleanup, on plain handles so the filesystem watcher
-/// can run it too. The lock comes BEFORE any mode decision: a switch to
-/// Container in flight has resolved its pods but not yet persisted the
-/// mode, and an unlocked Native early-return would skip the cleanup while
-/// that stale snapshot then deposits the deleted project (review of
-/// PR #63). Waiting behind a running switch is the point: the deletion then
-/// runs after the transition and removes anything it deposited. No startup
-/// generation is bumped here: the deferred startup re-resolves its snapshot
-/// unconditionally under this same lock, so it sees the removal — and a
-/// per-project mutation must never discard the GLOBAL pull-failure signal
-/// (review of PR #63).
+/// can run it too. The lock comes BEFORE the Machine is observed: a gesture
+/// moving a project into the Container mode has resolved its pod but not
+/// yet deposited it, and an unlocked early return would skip the cleanup
+/// while that gesture then deposits the deleted project (review of PR #63).
+/// Waiting behind a running gesture is the point: the deletion then runs
+/// after it and removes anything it deposited.
+///
+/// The Machine state is what decides, not a mode: there is no global mode
+/// left (ADR 0025), and a Machine that is not running holds no port and
+/// hosts no pod — the next container reconciliation sweeps whatever
+/// survives. An unobservable Machine is swept anyway: the removal is
+/// idempotent, and skipping it would leave a deleted project's pod running.
 async fn remove_orphans_serialized(
     podman: &crate::infra::podman::PodmanCli,
     pool: &sqlx::SqlitePool,
     mode_switch_lock: &tokio::sync::Mutex<()>,
 ) -> Result<()> {
-    use crate::domain::settings::repository::get_dev_mode;
+    use crate::domain::services::mode::machine::{self, MachineState};
     let _mode_guard = mode_switch_lock.lock().await;
-    if get_dev_mode(pool).await? != DevMode::Container {
+    if matches!(machine::observe(podman).await, Ok(state) if state != MachineState::Running) {
         return Ok(());
     }
     crate::domain::services::mode::projects::remove_orphan_project_units(
@@ -653,34 +469,17 @@ pub(crate) fn deleted_project_cleanup(
 const OCTANE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Reconciles one project's native Octane watcher onto the settled state:
-/// running only while the Container mode is active, the project has Octane
-/// enabled and its recorded desired state is ON (ADR 0018). The mode is
-/// read under the mode switch lock, and every step is local and fast, so
-/// the lock is held across the whole reconciliation. `Err` means the
-/// watcher SHOULD run but could not start: the caller surfaces it — the UI
-/// must not promise save-triggered reloads with no watcher running (review
-/// of PR #64).
+/// running only while the PROJECT is in Container mode, has Octane enabled
+/// and its recorded desired state is ON (ADR 0018, ADR 0025). Every step is
+/// local and fast, so the mode switch lock is held across the whole
+/// reconciliation. `Err` means the watcher SHOULD run but could not start:
+/// the caller surfaces it — the UI must not promise save-triggered reloads
+/// with no watcher running (review of PR #64).
 pub(crate) async fn reconcile_octane_watcher(
     state: &AppState,
     project_id: &str,
 ) -> ServiceResult<()> {
     let _guard = state.mode_switch_lock.lock().await;
-    let mode = match crate::domain::settings::repository::get_dev_mode(&state.db).await {
-        Ok(mode) => mode,
-        Err(e) => {
-            // Fail closed: no watcher activity on an indeterminate mode.
-            // The unreadable read surfaces through the gesture's own error
-            // paths; the stopped watcher is the safe state, not a failure.
-            log::warn!("[Octane] Mode unreadable, watcher of {project_id} stopped: {e}");
-            state
-                .projects
-                .octane_watchers
-                .write()
-                .await
-                .remove(project_id);
-            return Ok(());
-        }
-    };
     let reference_dir = match paths::units_reference_dir() {
         Ok(dir) => dir,
         Err(e) => {
@@ -694,27 +493,22 @@ pub(crate) async fn reconcile_octane_watcher(
             return Ok(());
         }
     };
-    reconcile_octane_watcher_at(state, project_id, mode, &reference_dir).await
+    reconcile_octane_watcher_at(state, project_id, &reference_dir).await
 }
 
-/// [`reconcile_octane_watcher`] with the mode already decided and the
-/// reference directory resolved: for callers holding the mode switch lock
-/// (the mode switch, the startup rollout) and for tests. Fallible reads
-/// fail closed — an indeterminate state stops the watcher: a spurious
-/// reload against a stopped pod is worse than a missed one, which the next
-/// save simply retries after the state settles. `Err` is reserved for a
-/// watcher that SHOULD run but could not start (review of PR #64).
+/// [`reconcile_octane_watcher`] with the reference directory resolved: for
+/// callers holding the mode switch lock (the project gestures, the startup
+/// rollout) and for tests. Fallible reads fail closed — an indeterminate
+/// state stops the watcher: a spurious reload against a stopped pod is
+/// worse than a missed one, which the next save simply retries after the
+/// state settles. `Err` is reserved for a watcher that SHOULD run but could
+/// not start (review of PR #64).
 pub(crate) async fn reconcile_octane_watcher_at(
     state: &AppState,
     project_id: &str,
-    mode: DevMode,
     reference_dir: &std::path::Path,
 ) -> ServiceResult<()> {
     let watchers = &state.projects.octane_watchers;
-    if mode != DevMode::Container {
-        watchers.write().await.remove(project_id);
-        return Ok(());
-    }
     let project = match state.projects.service.get_project(project_id).await {
         Ok(project) => project,
         Err(e) => {
@@ -723,6 +517,11 @@ pub(crate) async fn reconcile_octane_watcher_at(
             return Ok(());
         }
     };
+    // A native project execs nothing into a pod (ADR 0025).
+    if project.mode != DevMode::Container {
+        watchers.write().await.remove(project_id);
+        return Ok(());
+    }
     if !project.octane {
         watchers.write().await.remove(project_id);
         return Ok(());
@@ -789,31 +588,13 @@ pub(crate) async fn reconcile_octane_watcher_at(
     Ok(())
 }
 
-/// The watcher epilogue of a FAILED mode switch: the switch may have
-/// committed the mode — and driven pods — before failing (a broken proxy
-/// reload after a completed Container rollout, a Native stop half done),
-/// so the watchers follow the PERSISTED mode, re-read under the lock the
-/// caller still holds; an unreadable mode fails closed (review of PR #64).
-pub(crate) async fn reconcile_octane_watchers_after_failed_switch(state: &AppState) {
-    match crate::domain::settings::repository::get_dev_mode(&state.db).await {
-        Ok(mode) => reconcile_all_octane_watchers_for_mode(state, mode).await,
-        Err(e) => {
-            log::warn!("[Octane] Mode unreadable after a failed switch, watchers stopped: {e}");
-            state.projects.octane_watchers.write().await.clear();
-        }
-    }
-}
-
-/// Reconciles EVERY project's Octane watcher for `mode`: the bulk epilogue
-/// of the mode switch and the startup rollout, run under the mode switch
-/// lock the caller holds. Any mode but Container clears the map wholesale;
-/// an unreadable project listing changes nothing — the running watchers
-/// were legitimately started, and the next gesture reconciles again.
-pub(crate) async fn reconcile_all_octane_watchers_for_mode(state: &AppState, mode: DevMode) {
-    if mode != DevMode::Container {
-        state.projects.octane_watchers.write().await.clear();
-        return;
-    }
+/// Reconciles EVERY project's Octane watcher, each on its own mode
+/// (ADR 0025): the bulk epilogue of the startup rollout and of the
+/// container reconciliation, run under the mode switch lock the caller
+/// holds. An unreadable project listing changes nothing — the running
+/// watchers were legitimately started, and the next gesture reconciles
+/// again.
+pub(crate) async fn reconcile_all_octane_watchers(state: &AppState) {
     let reference_dir = match paths::units_reference_dir() {
         Ok(dir) => dir,
         Err(e) => {
@@ -840,8 +621,7 @@ pub(crate) async fn reconcile_all_octane_watchers_for_mode(state: &AppState, mod
         // A bulk pass has no caller to surface a refused watch to: the
         // failure is recorded under ITS project, retryable from the
         // dashboard like any pod gesture failure (review of PR #64).
-        if let Err(e) = reconcile_octane_watcher_at(state, &project.id, mode, &reference_dir).await
-        {
+        if let Err(e) = reconcile_octane_watcher_at(state, &project.id, &reference_dir).await {
             let failure: crate::error::AppError = e.into();
             state
                 .record_project_reconciliation_error(&project.id, &failure)
@@ -858,68 +638,6 @@ pub fn app_unit_paths() -> Result<UnitPaths> {
     })
 }
 
-/// The mode switch steps driven on the live application state.
-struct AppModeSwitchSteps<'a> {
-    state: &'a AppState,
-}
-
-impl ModeSwitchSteps for AppModeSwitchSteps<'_> {
-    async fn database_reconciliation_failed(
-        &mut self,
-        project_id: &str,
-        failure: &crate::domain::services::error::ServiceError,
-    ) {
-        let error = crate::error::AppError::from(
-            crate::domain::services::error::ServiceError::InitFailed(failure.to_string()),
-        );
-        self.state
-            .record_project_reconciliation_error(project_id, &error)
-            .await;
-    }
-
-    async fn stop_local_tunnels(&mut self) {
-        // Their Caddyfiles go with them: the shared `projects/*` import
-        // would keep serving a php_fastcgi block for a project the switch
-        // moves into a pod.
-        cloudflared::stop_all_tunnels_internal(self.state.tunnels.clone()).await;
-    }
-
-    async fn images_ready(&mut self) {
-        // Every pinned image the switch runs is present: a startup pre-pull
-        // failure still displayed would be stale — even when the switch
-        // later surfaces a post-pull failure as an `Err`. The generation
-        // bump also invalidates any startup pull still in flight: its
-        // eventual failure is superseded by this success. Bumped and
-        // cleared under the error lock as one operation: the startup task
-        // rechecks the generation under the same lock before publishing,
-        // so its obsolete failure can never slip in between. The PHP
-        // mutation debt lives in its own slot, untouched here (review of
-        // PR #63).
-        let mut error = self.state.startup_reconciliation_error.write().await;
-        self.state
-            .image_pull_generation
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        *error = None;
-    }
-
-    async fn probe_project_writes(&mut self, pods: &[&ProjectPod]) -> ServiceResult<()> {
-        let targets: Vec<(&std::path::Path, &crate::domain::units::model::PinnedImage)> = pods
-            .iter()
-            .map(|pod| (pod.path.as_path(), &pod.image))
-            .collect();
-        probe::probe_project_writes(&self.state.podman, &targets).await
-    }
-
-    async fn apply_local_proxy(&mut self, mode: DevMode) -> ServiceResult<()> {
-        let state = self.state;
-        caddy::ensure_local_proxy(mode, state.emitter.clone(), &state.db, &state.caddy).await
-    }
-
-    async fn start_native_services(&mut self) {
-        crate::commands::lifecycle::start_native_services(self.state).await;
-    }
-}
-
 /// The project switch steps driven on the live application state.
 struct AppProjectSwitchSteps<'a> {
     state: &'a AppState,
@@ -927,8 +645,53 @@ struct AppProjectSwitchSteps<'a> {
 }
 
 impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
+    async fn ensure_container_runtime(&mut self) -> ServiceResult<()> {
+        let state = self.state;
+        // The Engine first: an unavailable one refuses the gesture before
+        // anything is created.
+        crate::domain::services::mode::engine::detect(&state.podman, Platform::current())
+            .await
+            .require_available()?;
+        // Then the default Machine — created when absent, started when
+        // stopped, reused otherwise — with the boot token written before
+        // any boot is driven (issue #67).
+        let unit_paths = paths::units_reference_dir().map_err(|e| {
+            crate::domain::services::error::ServiceError::InitFailed(format!(
+                "the app unit directories are unavailable: {e}"
+            ))
+        })?;
+        crate::domain::services::mode::machine::reconcile_for_switch(
+            &state.podman,
+            &state.emitter,
+            Some(&unit_paths),
+        )
+        .await
+    }
+
     async fn probe_project_write(&mut self, pod: &ProjectPod) -> ServiceResult<()> {
         probe::probe_project_write(&self.state.podman, &pod.path, &pod.image).await
+    }
+
+    async fn stop_project_tunnel(&mut self) {
+        // Its Caddyfile goes with it: the shared `projects/*` import would
+        // keep serving a php_fastcgi block for a project now running in a
+        // pod. Best effort — a tunnel that will not die surfaces nowhere
+        // useful, and the project's own file is rewritten right after.
+        let state = self.state;
+        match state.projects.service.get_project(self.project_id).await {
+            Ok(project) => {
+                crate::commands::services::cloudflared::teardown_project_tunnel(state, &project)
+                    .await;
+            }
+            Err(e) => log::warn!(
+                "[Mode] Project {} unreadable, its tunnel is left alone: {e}",
+                self.project_id
+            ),
+        }
+    }
+
+    async fn ensure_project_fpm(&mut self, php_version: &str) -> ServiceResult<()> {
+        php::start_fpm_internal(php_version, self.state.php.running_fpm.clone()).await
     }
 
     async fn apply_project_proxy(&mut self) -> ServiceResult<()> {
@@ -1011,10 +774,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn octane_watcher_follows_mode_flag_and_recorded_state() {
-        // The watcher runs ONLY with all three conditions met — Container
-        // mode, Octane enabled, project switched on — and is stopped by
-        // losing any one of them (ADR 0018, issue #51 criteria).
+    async fn octane_watcher_follows_the_project_mode_flag_and_recorded_state() {
+        // The watcher runs ONLY with all three conditions met — the PROJECT
+        // in Container mode, Octane enabled, project switched on — and is
+        // stopped by losing any one of them (ADR 0018, ADR 0025).
         let (_dir, state) = test_state().await;
         let tree = tempfile::tempdir().expect("project tree");
         let repo = SqliteProjectRepository::new(state.db.clone());
@@ -1024,6 +787,7 @@ mod tests {
                     name: "alpha".into(),
                     path: tree.path().display().to_string(),
                     watched_directory_id: None,
+                    mode: DevMode::Container,
                     container_born_on: false,
                     octane: true,
                 },
@@ -1037,7 +801,7 @@ mod tests {
 
         // Recorded ON + Octane + Container: the watcher runs.
         write_pod_copy(reference.path(), tree.path(), &volume_key, true);
-        reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
+        reconcile_octane_watcher_at(&state, &project.id, reference.path())
             .await
             .expect("reconcile");
         assert!(
@@ -1050,15 +814,21 @@ mod tests {
             "watcher must run for an ON container octane project"
         );
 
-        // A switch to Native stops it.
-        reconcile_octane_watcher_at(&state, &project.id, DevMode::Native, reference.path())
+        // The project switched to Native stops it.
+        repo.set_mode(&project.id, DevMode::Native)
+            .await
+            .expect("set mode");
+        reconcile_octane_watcher_at(&state, &project.id, reference.path())
             .await
             .expect("reconcile");
         assert!(state.projects.octane_watchers.read().await.is_empty());
+        repo.set_mode(&project.id, DevMode::Container)
+            .await
+            .expect("set mode");
 
-        // Recorded OFF: no watcher, even in Container mode.
+        // Recorded OFF: no watcher, even for a container project.
         write_pod_copy(reference.path(), tree.path(), &volume_key, false);
-        reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
+        reconcile_octane_watcher_at(&state, &project.id, reference.path())
             .await
             .expect("reconcile");
         assert!(state.projects.octane_watchers.read().await.is_empty());
@@ -1068,7 +838,7 @@ mod tests {
         repo.set_octane(&project.id, false)
             .await
             .expect("set octane");
-        reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
+        reconcile_octane_watcher_at(&state, &project.id, reference.path())
             .await
             .expect("reconcile");
         assert!(state.projects.octane_watchers.read().await.is_empty());
@@ -1088,6 +858,7 @@ mod tests {
                     name: "alpha".into(),
                     path: tree.path().display().to_string(),
                     watched_directory_id: None,
+                    mode: DevMode::Container,
                     container_born_on: false,
                     octane: true,
                 },
@@ -1100,7 +871,7 @@ mod tests {
         let reference = tempfile::tempdir().expect("reference dir");
         write_pod_copy(reference.path(), tree.path(), &volume_key, true);
 
-        reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
+        reconcile_octane_watcher_at(&state, &project.id, reference.path())
             .await
             .expect("reconcile");
         {
@@ -1118,7 +889,7 @@ mod tests {
             "<?php return ['watch' => ['app', 'modules']];\n",
         )
         .expect("write octane config");
-        reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
+        reconcile_octane_watcher_at(&state, &project.id, reference.path())
             .await
             .expect("reconcile");
         let watchers = state.projects.octane_watchers.read().await;
@@ -1142,6 +913,7 @@ mod tests {
                     name: "alpha".into(),
                     path: tree.path().join("gone").display().to_string(),
                     watched_directory_id: None,
+                    mode: DevMode::Container,
                     container_born_on: false,
                     octane: true,
                 },
@@ -1154,15 +926,13 @@ mod tests {
         let reference = tempfile::tempdir().expect("reference dir");
         write_pod_copy(reference.path(), tree.path(), &volume_key, true);
 
-        let outcome =
-            reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
-                .await;
+        let outcome = reconcile_octane_watcher_at(&state, &project.id, reference.path()).await;
         assert!(outcome.is_err(), "a refused watch must surface");
         assert!(state.projects.octane_watchers.read().await.is_empty());
     }
 
     #[tokio::test]
-    async fn bulk_reconciliation_clears_everything_outside_container_mode() {
+    async fn bulk_reconciliation_stops_the_watcher_of_a_project_gone_native() {
         let (_dir, state) = test_state().await;
         let tree = tempfile::tempdir().expect("project tree");
         let repo = SqliteProjectRepository::new(state.db.clone());
@@ -1172,6 +942,7 @@ mod tests {
                     name: "alpha".into(),
                     path: tree.path().display().to_string(),
                     watched_directory_id: None,
+                    mode: DevMode::Container,
                     container_born_on: false,
                     octane: true,
                 },
@@ -1183,12 +954,15 @@ mod tests {
         let volume_key = projects::volume_key(&project.id).expect("usable id");
         let reference = tempfile::tempdir().expect("reference dir");
         write_pod_copy(reference.path(), tree.path(), &volume_key, true);
-        reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
+        reconcile_octane_watcher_at(&state, &project.id, reference.path())
             .await
             .expect("reconcile");
         assert!(!state.projects.octane_watchers.read().await.is_empty());
 
-        reconcile_all_octane_watchers_for_mode(&state, DevMode::Native).await;
+        repo.set_mode(&project.id, DevMode::Native)
+            .await
+            .expect("set mode");
+        reconcile_all_octane_watchers(&state).await;
         assert!(state.projects.octane_watchers.read().await.is_empty());
     }
 }

@@ -32,32 +32,33 @@ fn require_installed(version: &str) -> Result<()> {
 #[tauri::command]
 #[specta::specta]
 pub async fn set_default_php_version(version: String, state: State<'_, AppState>) -> Result<()> {
-    use crate::domain::settings::DevMode;
-    use crate::domain::settings::repository::get_dev_mode;
     require_installed(&version)?;
     // Validation and persistence run under the mode switch lock, exactly
     // like a project's own version change: every default-version project
-    // resolves its pod image from this setting, and in Container mode a
-    // default without a FrankenPHP image would refuse every later bulk
-    // resolution — refused before anything is persisted (review of PR #63).
+    // resolves its pod image from this setting, and a container project on
+    // the default without a FrankenPHP image would refuse its resolution —
+    // refused before anything is persisted (review of PR #63).
     let mut deferred_failure: Option<crate::error::AppError> = None;
     // Raised only when the RECOVERY itself failed (the marker rewrite
     // below): a repaired mutation whose original error was transient must
     // not be tagged as unrepaired debt (review of PR #63).
     let mut mutation_unrepaired = false;
-    let mode = {
+    let container_default = {
         let _mode_guard = state.mode_switch_lock.lock().await;
-        // An unreadable mode must not default to Native: that would skip
-        // the Container guard, persist an unsupported default and report
-        // success (review of PR #63).
-        let mode = get_dev_mode(&state.db).await?;
-        if mode == DevMode::Container {
+        // An unreadable listing must not pass for "no container project":
+        // that would skip the image guard, persist an unsupported default
+        // and report success (review of PR #63).
+        let container_default =
+            crate::domain::projects::repository::SqliteProjectRepository::new(state.db.clone())
+                .has_container_projects_on_default_php()
+                .await?;
+        if container_default {
             crate::domain::services::mode::images::require_frankenphp_image_for_default(&version)?;
         }
         if let Err(failure) = state
             .php
             .service
-            .switch_default(&version, &state.caddy.running, mode == DevMode::Native)
+            .switch_default(&version, &state.caddy.running)
             .await
         {
             // The database half can have committed before the marker (or
@@ -67,7 +68,7 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
             // retry. Detected by re-reading the persisted default; the
             // pods are reconciled below anyway, then the original failure
             // surfaces (review of PR #63).
-            let committed = mode == DevMode::Container
+            let committed = container_default
                 && crate::domain::services::php::repository::get_default_php_version(&state.db)
                     .await
                     .is_ok_and(|current| current == version);
@@ -105,7 +106,7 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
             &state.reverb,
         )
         .await?;
-        mode
+        container_default
     };
 
     // A deposited default-version pod keeps serving the old image until it
@@ -114,9 +115,7 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
     // The default IS persisted; a reconciliation failure surfaces so the
     // UI cannot confirm a runtime change that was not applied, and a retry
     // of the same gesture is safe (review of PR #63).
-    if mode == DevMode::Container
-        && let Err(e) = reconcile_default_version_projects(&state).await
-    {
+    if container_default && let Err(e) = reconcile_default_version_projects(&state).await {
         // Combined with the deferred recovery failure: an early return
         // would hide the marker problem behind the pod one, and the
         // advertised same-mode retry only reconciles pods (review of
@@ -211,10 +210,10 @@ async fn reconcile_default_version_projects(state: &State<'_, AppState>) -> Resu
         if project.php_version != crate::domain::projects::model::VERSION_DEFAULT {
             continue;
         }
-        match crate::commands::services::mode::switch_project_container_state(
+        match crate::commands::services::mode::switch_project_target(
             state,
             &project.id,
-            None,
+            crate::domain::services::mode::manager::ProjectTarget::ContainerRecorded,
         )
         .await
         {
@@ -320,26 +319,27 @@ pub async fn get_php_fpm_status(version: String, state: State<'_, AppState>) -> 
 #[tauri::command]
 #[specta::specta]
 pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> Result<()> {
-    use crate::domain::settings::DevMode;
-    use crate::domain::settings::repository::get_dev_mode;
     // Validation and removal run under the mode switch lock, like the
     // default change: removing the current default migrates it to the
-    // greatest remaining installed version, and in Container mode that
-    // successor must carry a FrankenPHP image — validated BEFORE the
-    // destructive removal, or every default-version project would refuse
-    // the bulk resolution for good (review of PR #63).
+    // greatest remaining installed version, and a container project on the
+    // default needs that successor to carry a FrankenPHP image — validated
+    // BEFORE the destructive removal, or that project would refuse its
+    // resolution for good (review of PR #63).
     let mut deferred_failure: Option<crate::error::AppError> = None;
     // Raised only when the recovery of a half-committed removal (marker
     // rewrite, pinned-row reset) itself failed: a fully repaired removal
     // must not be tagged as unrepaired debt (review of PR #63).
     let mut mutation_unrepaired = false;
-    let (result, mode) = {
+    let (result, container_default) = {
         let _mode_guard = state.mode_switch_lock.lock().await;
-        let mode = get_dev_mode(&state.db).await?;
+        let container_default =
+            crate::domain::projects::repository::SqliteProjectRepository::new(state.db.clone())
+                .has_container_projects_on_default_php()
+                .await?;
         let was_default =
             crate::domain::services::php::repository::get_default_php_version(&state.db).await?
                 == version;
-        if mode == DevMode::Container
+        if container_default
             && was_default
             && let Some(successor) = state.php.service.removal_successor(&version).await?
         {
@@ -350,7 +350,7 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
         let result = match state
             .php
             .service
-            .remove_version(&version, &state.caddy.running, mode == DevMode::Native)
+            .remove_version(&version, &state.caddy.running)
             .await
         {
             Ok(result) => Some(result),
@@ -362,7 +362,7 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
                 // the original failure surfaces; retrying the removal
                 // could not repair them, the version being already
                 // unregistered (review of PR #63).
-                let committed = mode == DevMode::Container
+                let committed = container_default
                     && was_default
                     && crate::domain::services::php::repository::get_default_php_version(&state.db)
                         .await
@@ -494,10 +494,10 @@ be reset: {e}"
                 None
             }
         };
-        (result, mode)
+        (result, container_default)
     };
 
-    let reconcile = mode == DevMode::Container
+    let reconcile = container_default
         && (deferred_failure.is_some()
             || result
                 .as_ref()
