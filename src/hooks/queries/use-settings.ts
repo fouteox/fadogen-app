@@ -14,7 +14,7 @@ const defaultSettings: Settings = {
   theme: THEME.SYSTEM,
   userName: null,
   language: null,
-  devMode: DEV_MODE.NATIVE,
+  lastProjectMode: DEV_MODE.NATIVE,
   preferredIde: null,
   minimizeOnStartup: false,
   autostart: false,

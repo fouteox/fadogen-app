@@ -83,7 +83,9 @@ export const getCaddyLogs = () => commands.getCaddyLogs();
 
 // Mode
 export const getModeStatus = () => commands.getModeStatus().then(unwrap);
-export const switchDevMode = (mode: DevMode) => commands.switchDevMode(mode).then(unwrap);
+export const setProjectMode = (projectId: string, mode: DevMode) =>
+  commands.setProjectMode(projectId, mode).then(unwrap);
+export const reconcileContainers = () => commands.reconcileContainers().then(unwrap);
 export const getUnitLogs = (service: string) => commands.getUnitLogs(service).then(unwrap);
 export const getProjectContainerState = (projectId: string) =>
   commands.getProjectContainerState(projectId).then(unwrap);
@@ -185,6 +187,8 @@ export const updateProject = (id: string, phpVersion?: string) =>
   commands.updateProject(id, phpVersion ?? null).then(unwrap);
 export const setProjectOctane = (id: string, octane: boolean) =>
   commands.setProjectOctane(id, octane).then(unwrap);
+export const acknowledgeProjectModeNotice = (id: string) =>
+  commands.acknowledgeProjectModeNotice(id).then(unwrap);
 export const checkProjectNameAvailable = (watchedDirectoryId: string, projectName: string) =>
   commands.checkProjectNameAvailable(watchedDirectoryId, projectName).then(unwrap);
 
