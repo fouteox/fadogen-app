@@ -24,6 +24,7 @@ import { useCreateLaravelProject, useCreateSymfonyProject } from "@/hooks/querie
 import { usePhpVersions } from "@/hooks/queries/use-php";
 import { useVpNodeVersions } from "@/hooks/queries/use-vp";
 import { useWatchedDirectories } from "@/hooks/queries/use-watched-directories";
+import { useSettings } from "@/hooks/queries/use-settings";
 import { phpQueries } from "@/lib/queries/php";
 import { vpQueries } from "@/lib/queries/vp";
 import { watchedDirectoryQueries } from "@/lib/queries/watched-directories";
@@ -105,6 +106,7 @@ function toCreateLaravelRequest(
     directory: values.directory,
     projectName: values.projectName,
     phpVersion: values.phpVersion,
+    mode: values.mode,
     database: values.database,
     starterKit: values.starterKit,
     customStarterKitRepo: values.customStarterKitRepo,
@@ -131,6 +133,7 @@ function toCreateSymfonyRequest(
     directory: values.directory,
     projectName: values.projectName,
     phpVersion: values.phpVersion,
+    mode: values.mode,
     database: values.database,
     projectType: values.symfonyProjectType,
     outdatedDatastoreChoices: toOutdatedDatastoreChoices(outdatedChoices),
@@ -158,6 +161,8 @@ function NewProjectPage() {
 
   const { data: phpVersions = [] } = usePhpVersions();
   const { data: vpVersions = [] } = useVpNodeVersions();
+  // The form opens on the mode the last creation chose (ADR 0025).
+  const { data: settings } = useSettings();
   const { data: directories = [] } = useWatchedDirectories();
   const { databases, caches } = useServiceQueries();
   const { data: availableServices = [] } = useQuery(datastoreQueries.available());
@@ -274,6 +279,7 @@ function NewProjectPage() {
     defaultValues: {
       ...projectFormOpts.defaultValues,
       phpVersion: defaultPhpVersion,
+      mode: settings?.lastProjectMode ?? projectFormOpts.defaultValues.mode,
       jsPackageManager: defaultJsPackageManager,
     },
     validators: {

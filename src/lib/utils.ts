@@ -75,7 +75,7 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       });
     case "machineAbsent":
       return i18n.t(
-        "The default Podman Machine does not exist; switch to Native mode and back to Container mode to create it",
+        "The default Podman Machine does not exist; switch a project back to Container mode to create it",
       );
     case "unitFailed":
       return i18n.t("Unit {{name}} failed: {{detail}}", {
@@ -112,7 +112,7 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       );
     case "tunnelUnavailableInContainerMode":
       return i18n.t(
-        "Local tunnels are unavailable in Container mode; they will come with the projects in containers",
+        "A project in Container mode cannot open a local tunnel; tunnels will come with the projects in containers",
       );
     case "tunnelAlreadyActive":
       return i18n.t("Tunnel already active for project {{id}}", { id: interp(args.id) });

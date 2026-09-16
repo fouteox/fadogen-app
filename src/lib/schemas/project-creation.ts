@@ -14,6 +14,7 @@ const jsPackageManagerEnum = z.enum(["bun", "npm", "pnpm", "yarn"]);
 const queueServiceEnum = z.enum(["none", "horizon", "native"]);
 const queueBackendEnum = z.enum(["valkey", "redis", "database"]);
 const symfonyProjectTypeEnum = z.enum(["webapp", "api", "microservice"]);
+const modeEnum = z.enum(["native", "container"]);
 
 // Enum value accessors (each is both a value and a type)
 export const Framework = frameworkEnum.enum;
@@ -39,6 +40,8 @@ const JsPackageManager = jsPackageManagerEnum.enum;
 
 const SymfonyProjectType = symfonyProjectTypeEnum.enum;
 
+export const Mode = modeEnum.enum;
+
 // --- Schema ---
 
 const projectCreationSchema = z.object({
@@ -46,6 +49,9 @@ const projectCreationSchema = z.object({
   directory: z.string().min(1, "required"),
   projectName: z.string().min(1, "required"),
   phpVersion: z.string().min(1, "required"),
+  // The project's own mode (ADR 0025): it decides nothing for the other
+  // projects, and the form opens on the last one chosen here.
+  mode: modeEnum,
   database: databaseTypeEnum,
   // Laravel
   starterKit: laravelStarterKitEnum,
@@ -92,6 +98,7 @@ const defaultProjectCreationValues: ProjectCreationFormValues = {
   directory: "",
   projectName: "",
   phpVersion: "",
+  mode: Mode.native,
   database: Database.sqlite,
   starterKit: StarterKit.none,
   customStarterKitRepo: "",
@@ -167,6 +174,21 @@ export function frameworkOptions(): OptionCardOption[] {
       value: Framework.symfony,
       label: "Symfony",
       docUrl: "https://symfony.com/doc",
+    },
+  ];
+}
+
+export function modeOptions(t: TFunction): OptionCardOption[] {
+  return [
+    {
+      value: Mode.native,
+      label: t("Native"),
+      description: t("Runs on the PHP-FPM of its version"),
+    },
+    {
+      value: Mode.container,
+      label: t("Container"),
+      description: t("Runs in its own Podman pod"),
     },
   ];
 }
