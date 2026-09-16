@@ -249,6 +249,7 @@ export default interface Resources {
     "GitHub connected successfully": "GitHub connected successfully",
     "Green host port": "Green host port",
     "Hide logs": "Hide logs",
+    "Hold to play the jingle": "Hold to play the jingle",
     "Hostname collision: too many projects named {{name}}": "Hostname collision: too many projects named {{name}}",
     "How to create this token": "How to create this token",
     "I have written down my recovery phrase": "I have written down my recovery phrase",

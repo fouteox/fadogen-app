@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1254" height="1254" viewBox="0 0 1254 1254" fill="none">
+  <title>Fadogen</title>
+  <defs>
+    <linearGradient id="fadogen-case" x1="-330" y1="-280" x2="260" y2="260" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0a4358"/><stop offset="1" stop-color="#063649"/>
+    </linearGradient>
+    <linearGradient id="fadogen-side" x1="-420" y1="-250" x2="-230" y2="280" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#397b90"/><stop offset="1" stop-color="#20566c"/>
+    </linearGradient>
+    <linearGradient id="fadogen-wheel" x1="-150" y1="-200" x2="190" y2="220" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ff542c"/><stop offset="1" stop-color="#f74024"/>
+    </linearGradient>
+    <linearGradient id="fadogen-grip" x1="80" y1="-32" x2="55" y2="75" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff2d4"/><stop offset="0.65" stop-color="#f4e5c6"/><stop offset="1" stop-color="#deceb0"/>
+    </linearGradient>
+    <linearGradient id="fadogen-cap" x1="98" y1="0" x2="151" y2="80" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0b475d"/><stop offset="1" stop-color="#063649"/>
+    </linearGradient>
+    <path id="fadogen-shell" d="M-460 270-410-82Q-407-122-375-134L-235-169Q-211-175-204-198L-182-264Q-176-287-149-287H61Q91-287 106-263L125-249Q260-216 275-45L307 232Q312 255 274 270L284 291Q289 303 270 303H172Q157 303 145 291L128 270H-325L-339 291Q-346 303-362 303H-421Q-438 303-446 287Z"/>
+  </defs>
+  <g data-logo-body="" transform="matrix(0.906308 -0.058817 0 0.990268 685 658)">
+    <path d="M-536 245-486-107Q-483-147-451-159L-311-194Q-287-200-280-223L-258-289Q-252-312-225-312H-15Q15-312 30-288L61-287Q91-287 106-263L125-249Q260-216 275-45L307 232Q312 255 274 270L284 291Q289 303 270 303H172Q157 303 145 291L128 270H-325L-339 291Q-346 303-362 303H-421Q-438 303-446 287L-522 262Z" fill="url(#fadogen-side)"/>
+    <use href="#fadogen-shell" fill="url(#fadogen-case)"/>
+    <circle r="248" fill="url(#fadogen-wheel)"/>
+    <g stroke="#083d50" stroke-width="47" stroke-linecap="round">
+      <path d="M-159.748 -58.143A170 170 0 0 1-52.533-161.68"/>
+      <path d="M159.748 58.143A170 170 0 0 1 52.533 161.68"/>
+    </g>
+    <circle r="85" fill="#073b50"/>
+    <path d="M-365 95H-287M-375 168H-272" stroke="#f7eace" stroke-width="33" stroke-linecap="round"/>
+    <path d="M0 0 23.315383 7.753074" stroke="#ddceac" stroke-width="87" stroke-linecap="round"/>
+  </g>
+  <g data-logo-arm="" transform="matrix(0.906308 -0.058817 0 0.990268 706.130913 664.306683)">
+    <path d="M0 0 83.875919-26.923134A50 50 0 0 0 116.428181-59.972593L139.5-135.78Q144.46-152.52 159.34-156.86L173.6-161.82" stroke="#dfd0b2" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M0 0 83.875919-26.923134A50 50 0 0 0 116.428181-59.972593L139.5-135.78Q144.46-152.52 159.34-156.86L173.6-161.82" stroke="#f7eace" stroke-width="42" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g data-logo-hub="" transform="matrix(0.906308 -0.058817 0 0.990268 706.130913 664.306683)">
+    <circle r="42" fill="#f7eace"/>
+    <path d="M-35-4A36 36 0 0 1 8-35" stroke="#fff2d7" stroke-width="6" stroke-linecap="round"/>
+  </g>
+  <g data-logo-grip="" transform="matrix(0.906308 -0.058817 0 0.990268 863.465945 493.850857)">
+    <circle r="48" fill="#0b475d"/>
+    <path d="M15 4.986 126 41.884" stroke="url(#fadogen-grip)" stroke-width="88" stroke-linecap="round"/>
+    <circle cx="126" cy="41.884" r="44" fill="url(#fadogen-cap)"/>
+  </g>
+</svg>

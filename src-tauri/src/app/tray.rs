@@ -1,16 +1,23 @@
 use super::{lifecycle::initiate_quit, window::show_main_window};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
+#[cfg(target_os = "macos")]
+const MACOS_TRAY_ICON: tauri::image::Image<'_> = tauri::include_image!("icons/tray-icon.png");
+
 pub fn build_tray_icon(
     app: &mut tauri::App,
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    let icon = MACOS_TRAY_ICON;
+    #[cfg(not(target_os = "macos"))]
+    let icon = app
+        .default_window_icon()
+        .expect("Default window icon must be set in tauri.conf.json")
+        .clone();
+
     TrayIconBuilder::with_id("main")
-        .icon(
-            app.default_window_icon()
-                .expect("Default window icon must be set in tauri.conf.json")
-                .clone(),
-        )
-        .icon_as_template(true)
+        .icon(icon)
+        .icon_as_template(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_main_window(app),
             "quit" => initiate_quit(app),
@@ -31,4 +38,58 @@ pub fn build_tray_icon(
         tray.set_visible(false)?;
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::MACOS_TRAY_ICON;
+
+    #[test]
+    fn macos_tray_has_retina_resolution_and_template_pixels() {
+        let icon = MACOS_TRAY_ICON;
+        assert_eq!((icon.width(), icon.height()), (36, 36));
+        let pixels = icon.rgba().as_chunks::<4>().0;
+        assert!(pixels.iter().any(|pixel| pixel[3] == 0));
+        assert!(pixels.iter().any(|pixel| pixel[3] == 255));
+        assert!(
+            pixels
+                .iter()
+                .all(|pixel| pixel[3] == 0 || pixel[..3] == [0, 0, 0])
+        );
+    }
+
+    #[test]
+    fn macos_tray_circle_preserves_edge_coverage() {
+        let icon = MACOS_TRAY_ICON;
+        // Sample the unobstructed edge of the 14-point wheel at Retina scale.
+        // Low-resolution masking must not erode the antialiased circle boundary.
+        for (x, y) in [
+            (3, 13),
+            (4, 11),
+            (6, 9),
+            (8, 8),
+            (2, 18),
+            (3, 26),
+            (4, 28),
+            (8, 31),
+        ] {
+            let mut covered = 0;
+            for sx in 0..32 {
+                for sy in 0..32 {
+                    let dx = f64::from(x) + (f64::from(sx) + 0.5) / 32.0 - 16.0;
+                    let dy = f64::from(y) + (f64::from(sy) + 0.5) / 32.0 - 20.0;
+                    if dx * dx + dy * dy <= 14.0 * 14.0 {
+                        covered += 1;
+                    }
+                }
+            }
+            let expected = f64::from(covered) / 1024.0;
+            let index = ((y * icon.width() + x) * 4 + 3) as usize;
+            let actual = f64::from(icon.rgba()[index]) / 255.0;
+            assert!(
+                (actual - expected).abs() < 0.08,
+                "Incorrect circle coverage at ({x}, {y}): {actual}, expected {expected}",
+            );
+        }
+    }
 }

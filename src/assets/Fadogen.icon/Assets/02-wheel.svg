@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <mask id="wheel-cutouts" maskUnits="userSpaceOnUse" x="-249" y="-249" width="498" height="498">
+      <circle r="248" fill="white"/>
+      <circle r="85" fill="black"/>
+      <g stroke="black" stroke-width="47" stroke-linecap="round">
+        <path d="M-159.748 -58.143A170 170 0 0 1-52.533-161.68"/>
+        <path d="M159.748 58.143A170 170 0 0 1 52.533 161.68"/>
+      </g>
+    </mask>
+  </defs>
+  <g transform="translate(-97 -152)">
+    <g transform="matrix(0.906308 -0.058817 0 0.990268 685 658)">
+      <rect x="-249" y="-249" width="498" height="498" fill="#fc5029" mask="url(#wheel-cutouts)"/>
+    </g>
+  </g>
+</svg>

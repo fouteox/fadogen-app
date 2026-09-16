@@ -34,6 +34,7 @@ export default defineConfig({
       "src/routeTree.gen.ts",
       "src/i18n/i18next.d.ts",
       "src/i18n/resources.d.ts",
+      "src/assets/*.icon/icon.json",
     ],
   },
   plugins: [tanstackRouter({ target: "react", autoCodeSplitting: true }), react(), tailwindcss()],

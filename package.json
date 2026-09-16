@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "icons:generate": "vp exec bun scripts/generate-icons.ts",
     "setup:binaries": "vp exec bun scripts/setup-binaries.ts",
     "dev": "vp dev",
     "build": "tsc && vp build",
@@ -54,11 +55,13 @@
     "@tauri-apps/cli": "^2.11.4",
     "@types/bun": "^1.4.2",
     "@types/node": "^26.5.1",
+    "@types/pngjs": "^6.0.5",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.1",
     "adm-zip": "^0.6.1",
     "i18next-cli": "^1.73.2",
+    "pngjs": "7.0.0",
     "typescript": "^7.0.2",
     "vite": "npm:@voidzero-dev/vite-plus-core@0.3.2",
     "vite-plus": "0.3.2"
