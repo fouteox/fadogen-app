@@ -7,6 +7,14 @@ use serde::{Deserialize, Serialize};
 /// Default Garage S3 port.
 pub const GARAGE_DEFAULT_S3_PORT: u16 = 3900;
 
+/// S3 region Garage serves, written both into `garage.toml` and into the
+/// `.env` of a project that stores on it.
+pub const GARAGE_REGION: &str = "garage";
+
+/// Name the fixed credentials are imported under, and the key the buckets
+/// of generated projects are granted to.
+pub const GARAGE_KEY_NAME: &str = "fadogen-garage-key";
+
 /// Fixed credentials for Garage (same for all installations).
 /// These are used for local development only.
 pub const GARAGE_ACCESS_KEY_ID: &str = "GK6661646f67656e3067617261";

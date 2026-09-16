@@ -7,7 +7,7 @@
 //! 4. Import the API key with `garage key import`
 //! 5. Allow bucket creation with `garage key allow`
 
-use super::model::{GARAGE_ACCESS_KEY_ID, GARAGE_SECRET_ACCESS_KEY};
+use super::model::{GARAGE_ACCESS_KEY_ID, GARAGE_KEY_NAME, GARAGE_SECRET_ACCESS_KEY};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::error::InfraError;
 use crate::infra::{command::silent_async_cmd, paths};
@@ -47,7 +47,7 @@ pub async fn initialize_cluster() -> Result<()> {
 /// Executes a Garage CLI command and returns the output.
 ///
 /// Async so the (potentially slow) subprocess never blocks a tokio worker.
-async fn run_garage_command(
+pub(super) async fn run_garage_command(
     binary_path: &Path,
     config_path: &Path,
     args: &[&str],
@@ -146,7 +146,7 @@ async fn import_api_key(binary_path: &Path, config_path: &Path) -> Result<()> {
             "import",
             "--yes",
             "-n",
-            "fadogen-garage-key",
+            GARAGE_KEY_NAME,
             GARAGE_ACCESS_KEY_ID,
             GARAGE_SECRET_ACCESS_KEY,
         ],
@@ -174,7 +174,7 @@ async fn allow_bucket_creation(binary_path: &Path, config_path: &Path) -> Result
     let output = run_garage_command(
         binary_path,
         config_path,
-        &["key", "allow", "--create-bucket", "fadogen-garage-key"],
+        &["key", "allow", "--create-bucket", GARAGE_KEY_NAME],
     )
     .await?;
 

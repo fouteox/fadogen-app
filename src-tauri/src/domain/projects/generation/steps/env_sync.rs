@@ -11,6 +11,7 @@ const SECRET_ENV_KEYS: &[&str] = &[
     "REVERB_APP_SECRET",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
+    "TYPESENSE_API_KEY",
     "VITE_DEV_SERVER_KEY",
     "VITE_DEV_SERVER_CERT",
 ];
@@ -50,6 +51,7 @@ mod tests {
         let env = "APP_KEY=base64:abc\n\
                    REVERB_APP_SECRET=supersecret\n\
                    AWS_SECRET_ACCESS_KEY=zzzkey\n\
+                   TYPESENSE_API_KEY=fadogen-typesense-key\n\
                    DB_HOST=127.0.0.1\n";
         let out = strip_secret_values(env);
 
@@ -58,6 +60,10 @@ mod tests {
         assert!(out.contains("REVERB_APP_SECRET="));
         assert!(!out.contains("supersecret"), "Reverb secret leaked: {out}");
         assert!(!out.contains("zzzkey"), "AWS secret leaked: {out}");
+        assert!(
+            !out.contains("fadogen-typesense-key"),
+            "Typesense key leaked: {out}"
+        );
         // ...while non-secret values are preserved.
         assert!(out.contains("DB_HOST=127.0.0.1"));
     }
