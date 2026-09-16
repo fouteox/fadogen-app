@@ -4,10 +4,12 @@
 
 Réécriture Tauri/Rust de l'application Swift Fadogen. Le projet s'appelle **Fadogen**, il est indépendant et sera publié en open source sous licence MIT. « Spin de serversideup » ne désigne qu'un produit tiers cité en comparaison dans les ADR.
 
-Deux modes d'exécution, interchangeables en un clic :
+Chaque projet porte son mode, et les deux tournent côte à côte sur la même machine (ADR 0025) :
 
-- **Natif** : services locaux directs (Caddy, PHP-FPM/CGI, bases, caches).
-- **Conteneur** : tout tourne dans des conteneurs Podman, à la seule exception du Proxy local (le Caddy natif, commun aux deux modes) ; services natifs arrêtés.
+- **Natif** : le projet est servi par le PHP-FPM de sa version, et ses données vivent dans les instances natives partagées.
+- **Conteneur** : le projet tourne dans son propre pod Podman, servi par le port qu'il publie. Aucun service natif ne s'arrête pour un mode.
+
+Le Proxy local, l'unique Caddy natif, rend chaque projet selon son mode. Les services partagés (Mailpit, Reverb, Typesense, Garage) restent natifs et sont joints depuis un pod par la passerelle hôte.
 
 Périmètre fonctionnel : services locaux multi-versions (PHP, Node, Bun, Composer, Caddy, MariaDB, MySQL, PostgreSQL, Redis, Valkey, Mailpit, Reverb, Typesense, Garage, queues), création et détection de projets (Laravel, Symfony, SPA React/Vue/Svelte/Next/Nuxt/SvelteKit) avec domaines HTTPS locaux, tunnels Cloudflared, provisioning VPS via SSH/Ansible (DigitalOcean, Hetzner, Vultr, Linode), déploiement GitHub Actions, intégration shell bash/zsh/fish.
 
