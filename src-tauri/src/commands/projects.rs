@@ -508,11 +508,11 @@ async fn create_laravel_project_inner(
             &request.project_name,
             &request.php_version,
         )?;
-        // Reverb, Typesense and Garage have no per-project container Unit
-        // yet: the empty Container plan below would silently drop their
-        // only provisioning, so the selection is refused up front — with
-        // the same message the singleton start guard gives (review of
-        // PR #63).
+        // Reverb, Typesense and Garage run natively in either mode, but
+        // nothing yet joins them to a pod: the empty Container plan below
+        // would silently drop their only provisioning, so the selection is
+        // refused up front. ADR 0025 has already decided the refusal goes
+        // once the pods reach them on the host gateway (issue #138).
         if let Some(singleton) = required_singletons(request).first() {
             return Err(crate::domain::services::singleton::container_mode_refusal(
                 singleton.service_id(),
@@ -521,11 +521,10 @@ async fn create_laravel_project_inner(
         }
     }
 
-    // Gather current service status and build the pre-pipeline plan. In
-    // Container mode the natives MUST stay stopped: the plan would install
-    // or start native datastores (and its install guard would refuse
-    // outright), while the pod members provide every dependency — no
-    // native prerequisite runs (review of PR #63).
+    // Gather current service status and build the pre-pipeline plan. A
+    // Container-mode creation owes nothing to the natives: the pod members
+    // provide every dependency, so no native prerequisite is installed or
+    // started for it — the plan is empty (review of PR #63).
     let container_creation = creation_mode == DevMode::Container;
     let plan = if container_creation {
         PrePipelinePlan::empty()

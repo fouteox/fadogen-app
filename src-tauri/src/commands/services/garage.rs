@@ -9,8 +9,6 @@ use crate::domain::services::garage::{config, download, initializer, manager, re
 use crate::domain::services::singleton::{
     self, SingletonConfig, SingletonProcess, StandardServiceState,
 };
-use crate::domain::settings::DevMode;
-use crate::domain::settings::repository::get_dev_mode;
 use crate::error::Result;
 use crate::shared::events::{InstallPhase, emit_install_phase};
 use tauri::State;
@@ -42,11 +40,6 @@ crate::singleton_ops_impl!(
             state: &StandardServiceState,
         ) -> crate::domain::services::error::Result<()> {
             if !config.auto_start() {
-                return Ok(());
-            }
-
-            let mode = get_dev_mode(pool).await?;
-            if mode == DevMode::Container {
                 return Ok(());
             }
 
