@@ -161,6 +161,10 @@ async fn handle_fs_event(wiring: &WatcherWiring, watched_dir_id: &str, event: Ev
                         name: name.clone(),
                         path: path_str,
                         watched_directory_id: Some(watched_dir_id.to_string()),
+                        // A project the watcher discovers is born native:
+                        // the Container mode is always a deliberate gesture
+                        // (ADR 0025).
+                        mode: crate::domain::projects::DevMode::Native,
                         container_born_on: false,
                         octane: false,
                     };
@@ -284,6 +288,10 @@ async fn handle_fs_event(wiring: &WatcherWiring, watched_dir_id: &str, event: Ev
                                 name: name.clone(),
                                 path: path_str,
                                 watched_directory_id: Some(watched_dir_id.to_string()),
+                                // A project the watcher discovers is born
+                                // native: the Container mode is always a
+                                // deliberate gesture (ADR 0025).
+                                mode: crate::domain::projects::DevMode::Native,
                                 container_born_on: false,
                                 octane: false,
                             };

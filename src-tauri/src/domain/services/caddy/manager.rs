@@ -2,16 +2,14 @@
 //!
 //! Handles starting, stopping, and reloading the Caddy web server.
 
-use super::caddyfile::{ProjectProxyTarget, generate_main_caddyfile, write_project_caddyfile};
+use super::caddyfile::{ProjectProxyTargets, generate_main_caddyfile, write_project_caddyfile};
 use super::model::{CaddyServiceState, RunningCaddy};
 use crate::domain::projects::repository::SqliteProjectRepository;
 use crate::domain::services::core::port_check;
 use crate::domain::services::core::process::{PrimaryStream, spawn_singleton, stop_service};
 use crate::domain::services::error::{Result, ServiceError};
-use crate::domain::services::mode::get_current_mode;
 use crate::domain::services::php::repository as php_repo;
 use crate::domain::services::{ServiceId, php};
-use crate::domain::settings::DevMode;
 use crate::infra::error::InfraError;
 use crate::infra::{command::silent_cmd, paths};
 use crate::shared::event_emitter::EventEmitter;
@@ -188,40 +186,26 @@ pub async fn reload_if_running(running_caddy: &RwLock<Option<RunningCaddy>>) -> 
     Ok(())
 }
 
-/// The project proxy target `mode` wants: PHP-FPM in Native mode, the
-/// project pods in Container mode (where the default PHP version is not
-/// needed and not read).
-async fn project_proxy_target_for(pool: &SqlitePool, mode: DevMode) -> Result<ProjectProxyTarget> {
-    match mode {
-        DevMode::Native => Ok(ProjectProxyTarget::Fpm {
-            default_php_version: php_repo::get_default_php_version(pool).await?,
-        }),
-        DevMode::Container => Ok(ProjectProxyTarget::Pod {
-            reference_dir: paths::units_reference_dir()?,
-        }),
-    }
-}
-
-/// [`project_proxy_target_for`] the persisted mode. The read is strict: a
-/// transient settings failure must not silently render the projects for the
-/// wrong mode.
-async fn project_proxy_target(pool: &SqlitePool) -> Result<ProjectProxyTarget> {
-    let mode = crate::domain::settings::repository::get_dev_mode(pool)
-        .await
-        .map_err(|e| ServiceError::InitFailed(format!("unreadable dev mode: {e}")))?;
-    project_proxy_target_for(pool, mode).await
+/// What one reconciliation pass needs to render every project in its own
+/// mode (ADR 0025): resolved once, then each project picks the form its row
+/// asks for.
+async fn project_proxy_targets(pool: &SqlitePool) -> Result<ProjectProxyTargets> {
+    Ok(ProjectProxyTargets {
+        default_php_version: php_repo::get_default_php_version(pool).await?,
+        reference_dir: paths::units_reference_dir()?,
+    })
 }
 
 /// Reconciles a single project: writes or removes its Caddyfile based on path validity.
 /// Returns true if a change was made (file written, updated, or removed).
 fn reconcile_single_project(
     project: &crate::domain::projects::Project,
-    target: &ProjectProxyTarget,
+    targets: &ProjectProxyTargets,
 ) -> Result<bool> {
     let path = std::path::Path::new(&project.path);
 
     if path.exists() {
-        write_project_caddyfile(project, target)
+        write_project_caddyfile(project, targets)
     } else {
         let hostname = super::caddyfile::project_hostname_slug(project);
         let projects_dir = paths::caddy_projects_dir()?;
@@ -242,8 +226,8 @@ pub async fn reconcile_project_internal(pool: &SqlitePool, project_id: &str) -> 
         .get_by_id(project_id)
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-    let target = project_proxy_target(pool).await?;
-    reconcile_single_project(&project, &target)
+    let targets = project_proxy_targets(pool).await?;
+    reconcile_single_project(&project, &targets)
 }
 
 /// Reconciles all projects and removes orphaned Caddyfiles. Returns true if reload needed.
@@ -260,20 +244,13 @@ fn is_orphan_caddyfile(filename: &str, expected_files: &std::collections::HashSe
 }
 
 pub async fn reconcile_all_projects_internal(pool: &SqlitePool) -> Result<bool> {
-    let target = project_proxy_target(pool).await?;
-    reconcile_all_projects_with(pool, &target).await
-}
-
-/// [`reconcile_all_projects_internal`] for an explicit mode: the switch path
-/// passes the mode it is applying, never a re-read of the settings.
-pub async fn reconcile_all_projects_for(pool: &SqlitePool, mode: DevMode) -> Result<bool> {
-    let target = project_proxy_target_for(pool, mode).await?;
-    reconcile_all_projects_with(pool, &target).await
+    let targets = project_proxy_targets(pool).await?;
+    reconcile_all_projects_with(pool, &targets).await
 }
 
 async fn reconcile_all_projects_with(
     pool: &SqlitePool,
-    target: &ProjectProxyTarget,
+    targets: &ProjectProxyTargets,
 ) -> Result<bool> {
     let projects = SqliteProjectRepository::new(pool.clone())
         .get_all()
@@ -288,7 +265,7 @@ async fn reconcile_all_projects_with(
         let hostname = super::caddyfile::project_hostname_slug(project);
         expected_files.insert(format!("{}.caddy", hostname));
 
-        if reconcile_single_project(project, target)? {
+        if reconcile_single_project(project, targets)? {
             has_changes = true;
         }
     }
@@ -329,45 +306,29 @@ pub async fn regenerate_and_reload(
     reload_if_running(running).await
 }
 
-/// Regenerates the main Caddyfile for the current mode, fetching all service
-/// ports from their repositories. Call this from any service after
-/// install/remove/config changes. Returns the mode it was generated for.
-pub async fn regenerate_main_caddyfile(pool: &SqlitePool) -> Result<DevMode> {
-    let mode = get_current_mode(pool).await;
-    regenerate_main_caddyfile_for(pool, mode).await?;
-    Ok(mode)
-}
-
-/// Regenerates the main Caddyfile for `mode`, fetching all service ports from
-/// their repositories.
-pub async fn regenerate_main_caddyfile_for(pool: &SqlitePool, mode: DevMode) -> Result<()> {
+/// Regenerates the main Caddyfile, fetching all service ports from their
+/// repositories. Call this from any service after install/remove/config
+/// changes.
+pub async fn regenerate_main_caddyfile(pool: &SqlitePool) -> Result<()> {
     let default_php = php_repo::get_default_php_version(pool).await?;
     let ports = fetch_service_ports(pool).await;
-    generate_main_caddyfile(
-        mode,
-        &default_php,
-        ports.reverb,
-        ports.garage_s3,
-        ports.typesense,
-    )
+    generate_main_caddyfile(&default_php, ports.reverb, ports.garage_s3, ports.typesense)
 }
 
-/// Makes the Proxy local serve `mode`: regenerates the main Caddyfile and
-/// reloads Caddy when it is running, starts it otherwise (the start path
-/// generates the Caddyfile for the persisted mode, which the switch wrote
-/// before calling this).
+/// Makes the Proxy local serve every project in its own mode: regenerates the
+/// main Caddyfile and the project files and reloads Caddy when it is running,
+/// starts it otherwise (the start path generates both anyway).
 pub async fn ensure_local_proxy(
-    mode: DevMode,
     emitter: EventEmitter,
     pool: &SqlitePool,
     caddy: &CaddyServiceState,
 ) -> Result<()> {
     if caddy.running.read().await.is_some() {
-        regenerate_main_caddyfile_for(pool, mode).await?;
-        // The project Caddyfiles must follow the mode too: their blocks
-        // target PHP-FPM in Native mode, the project pods in Container mode.
-        // The requested mode drives them, never a re-read of the settings.
-        reconcile_all_projects_for(pool, mode).await?;
+        regenerate_main_caddyfile(pool).await?;
+        // Each project file follows its own row: `php_fastcgi` for a native
+        // project, `reverse_proxy` for a switched-on container one, and no
+        // file at all for a switched-off one (ADR 0025).
+        reconcile_all_projects_internal(pool).await?;
         return reload_caddy_internal().await;
     }
     start_caddy_internal(emitter, pool, caddy).await

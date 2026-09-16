@@ -3,9 +3,9 @@
 //! Handles starting/stopping cloudflared Quick Tunnels (trycloudflare.com).
 
 use super::model::{RunningTunnel, TunnelState};
+use crate::domain::projects::DevMode;
 use crate::domain::projects::Project;
 use crate::domain::services::error::{Result, ServiceError};
-use crate::domain::settings::DevMode;
 use crate::infra::{command::silent_cmd, paths, pid};
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
@@ -321,10 +321,11 @@ pub async fn stop_all_tunnels_internal(
 }
 
 /// A tunnel Caddyfile is built for PHP-FPM only, so it cannot serve a
-/// project that runs in a pod: opening a tunnel in Container mode is
-/// refused with a typed error until the tunnels learn to target the pods.
-pub fn require_tunnels_available(mode: DevMode) -> Result<()> {
-    match mode {
+/// project that runs in a pod: opening a tunnel for a CONTAINER project is
+/// refused with a typed error until the tunnels learn to target the pods
+/// (ADR 0025). A native project is unaffected by what its neighbours run.
+pub fn require_tunnels_available(project: &Project) -> Result<()> {
+    match project.mode {
         DevMode::Native => Ok(()),
         DevMode::Container => Err(ServiceError::TunnelUnavailableInContainerMode),
     }
@@ -498,10 +499,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tunnels_are_refused_in_container_mode_with_a_typed_error() {
-        assert!(require_tunnels_available(DevMode::Native).is_ok());
+    fn a_container_project_is_refused_a_tunnel_with_a_typed_error() {
+        // The refusal follows the PROJECT, not a global mode: a native
+        // project keeps its tunnel while its neighbour runs in a pod
+        // (ADR 0025).
+        let project = |mode| Project {
+            id: "p1".into(),
+            path: "/Users/dev/projects/myapp".into(),
+            name: "myapp".into(),
+            local_url: "https://myapp.dev.localhost".into(),
+            php_version: "default".into(),
+            watched_directory_id: None,
+            mode,
+            mode_notice_acknowledged: false,
+            container_born_on: false,
+            octane: false,
+            sharing_password: None,
+            sharing_password_hash: None,
+            container_port: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        assert!(require_tunnels_available(&project(DevMode::Native)).is_ok());
         assert!(matches!(
-            require_tunnels_available(DevMode::Container),
+            require_tunnels_available(&project(DevMode::Container)),
             Err(ServiceError::TunnelUnavailableInContainerMode)
         ));
     }
