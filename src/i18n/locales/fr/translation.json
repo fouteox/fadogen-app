@@ -6,7 +6,6 @@
   "{{domain}} will stop being served and its deployment key will be revoked.": "{{domain}} ne sera plus servi et sa clé de déploiement sera révoquée.",
   "{{name}} has been added as a member.": "{{name}} a été ajouté comme membre.",
   "{{name}} is already installed": "{{name}} est déjà installé",
-  "{{name}} is not available in Container mode. It will come with the projects in containers.": "{{name}} n'est pas disponible en Mode conteneur. Il arrivera avec les projets en conteneurs.",
   "{{name}} is not installed": "{{name}} n'est pas installé",
   "{{name}} Settings": "Paramètres de {{name}}",
   "{{name}} wants to join. Ask for their verification code.": "{{name}} souhaite rejoindre l'équipe. Demandez-lui son code de vérification.",

@@ -15,7 +15,6 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useDatastore } from "@/hooks/queries/use-datastore";
-import { useIsContainerMode } from "@/hooks/queries/use-mode";
 import {
   getServiceStatusLabel,
   getServiceStatusBadgeClasses,
@@ -44,8 +43,6 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
     clearServiceError,
     isServiceOperating,
   } = useDatastore();
-
-  const isContainerMode = useIsContainerMode();
 
   const service = getServiceById(id);
   const isOperating = isServiceOperating(id);
@@ -138,19 +135,11 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
       </GlassIconButton>
 
       {service.status === SERVICE_STATUS.RUNNING ? (
-        <GlassIconButton
-          onClick={() => stop(id)}
-          disabled={isOperating || isContainerMode}
-          title={t("Stop")}
-        >
+        <GlassIconButton onClick={() => stop(id)} disabled={isOperating} title={t("Stop")}>
           <Square className="size-4" />
         </GlassIconButton>
       ) : (
-        <GlassIconButton
-          onClick={() => start(id)}
-          disabled={isOperating || isContainerMode}
-          title={t("Start")}
-        >
+        <GlassIconButton onClick={() => start(id)} disabled={isOperating} title={t("Start")}>
           <Play className="size-4" />
         </GlassIconButton>
       )}

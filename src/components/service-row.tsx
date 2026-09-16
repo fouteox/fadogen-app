@@ -4,7 +4,6 @@ import { GlassIconButton } from "@/components/glass-icon-button";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { useServiceOpsStore } from "@/stores/service-operations";
-import { useIsContainerMode } from "@/hooks/queries/use-mode";
 import { cn } from "@/lib/utils";
 import {
   getServiceStatusLabel,
@@ -23,7 +22,6 @@ interface ServiceRowProps {
 export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
   const downloadProgress = useServiceOpsStore((s) => s.downloadProgress[service.id] ?? null);
   const isOperating = useServiceOpsStore((s) => s.operatingServices.has(service.id));
-  const isContainerMode = useIsContainerMode();
   const { t } = useTranslation();
   const isInstalling = isTransientStatus(service.status);
   const isDownloading = downloadProgress !== null;
@@ -80,7 +78,7 @@ export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
             {service.updateAvailable && (
               <GlassIconButton
                 onClick={onUpdate}
-                disabled={isOperating || isContainerMode}
+                disabled={isOperating}
                 title={t("Update")}
                 className="pointer-events-auto"
               >

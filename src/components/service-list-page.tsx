@@ -14,7 +14,6 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { useDatastore } from "@/hooks/queries/use-datastore";
-import { useIsContainerMode } from "@/hooks/queries/use-mode";
 import { cn } from "@/lib/utils";
 import { SERVICE_CATEGORY, type AvailableServiceVersion, type ServiceCategory } from "@/types";
 
@@ -48,8 +47,6 @@ export function ServiceListPage({
     caches,
   } = useDatastore();
 
-  const isContainerMode = useIsContainerMode();
-
   const services = category === SERVICE_CATEGORY.DATABASE ? databases : caches;
   const [showAddDialog, setShowAddDialog] = useState(false);
 
@@ -77,7 +74,7 @@ export function ServiceListPage({
             </GlassIconButton>
             <GlassIconButton
               onClick={() => setShowAddDialog(true)}
-              disabled={isAnyOperating || isContainerMode}
+              disabled={isAnyOperating}
               title={t("Add")}
             >
               <Plus className="size-4" />
