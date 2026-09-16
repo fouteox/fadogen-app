@@ -5,7 +5,6 @@ use crate::domain::projects::Project;
 use crate::domain::projects::repository::SqliteProjectRepository;
 use crate::domain::services::cloudflared::manager;
 use crate::domain::services::cloudflared::model::{TunnelState, TunnelStatusResponse};
-use crate::domain::services::mode;
 use crate::domain::services::php::repository as php_repo;
 use crate::error::Result;
 use crate::shared::constants::events;
@@ -29,17 +28,17 @@ pub(crate) async fn teardown_project_tunnel(state: &AppState, project: &Project)
     manager::remove_tunnel_config(project).await;
 }
 
-/// Starts a Quick Tunnel for a project. Refused in Container mode, where the
-/// Proxy local does not serve the project Caddyfiles a tunnel routes through.
-/// Returns the public tunnel URL.
+/// Starts a Quick Tunnel for a project. Refused for a container project,
+/// whose Caddyfile is a `reverse_proxy` into its pod while a tunnel
+/// Caddyfile is built for PHP-FPM only (ADR 0025). Returns the public tunnel
+/// URL.
 #[tauri::command]
 #[specta::specta]
 pub async fn start_quick_tunnel(project_id: String, state: State<'_, AppState>) -> Result<String> {
-    manager::require_tunnels_available(mode::get_current_mode(&state.db).await)?;
-
     let project = SqliteProjectRepository::new(state.db.clone())
         .get_by_id(&project_id)
         .await?;
+    manager::require_tunnels_available(&project)?;
 
     let emitter = &state.emitter;
     let (url, tunnel_pid, exit_rx) = manager::start_tunnel_internal(
@@ -155,6 +154,10 @@ pub async fn set_sharing_password(
     state: State<'_, AppState>,
 ) -> Result<()> {
     let repo = SqliteProjectRepository::new(state.db.clone());
+    // The same refusal as the tunnel start: a container project has no
+    // PHP-FPM behind its hostname, and `apply_tunnel_config` below would
+    // write a tunnel Caddyfile that proxies into nothing (ADR 0025).
+    manager::require_tunnels_available(&repo.get_by_id(&project_id).await?)?;
     let default_php = php_repo::get_default_php_version(&state.db).await?;
 
     // Compute the new password state without persisting it yet.

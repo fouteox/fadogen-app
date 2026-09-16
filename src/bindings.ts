@@ -53,10 +53,24 @@ export const commands = {
 	setupPki: () => typedError<null, AppError>(__TAURI_INVOKE("setup_pki")),
 	/**  Gets the current mode status. */
 	getModeStatus: () => typedError<ModeStatus, AppError>(__TAURI_INVOKE("get_mode_status")),
-	/**  Switches the development mode. */
-	switchDevMode: (mode: DevMode) => typedError<null, AppError>(__TAURI_INVOKE("switch_dev_mode", { mode })),
 	/**
-	 *  Journal of one Fadogen Unit service (e.g. `mailpit.service`, or a project
+	 *  Switches one project between the three states of ADR 0025: Native,
+	 *  Container switched off, Container switched on. Moving a project INTO the
+	 *  Container mode switches its pod on — that is what the developer asked
+	 *  for — and the interrupteur below is what turns it off again without
+	 *  leaving the mode.
+	 */
+	setProjectMode: (projectId: string, mode: DevMode) => typedError<null, AppError>(__TAURI_INVOKE("set_project_mode", { projectId, mode })),
+	/**
+	 *  Replays the launch reconciliation of the container workloads: the
+	 *  Machine, the deposited Units and the pods of every Container-mode
+	 *  project. It consumes the two durable Machine tokens when it settles
+	 *  without a failure — it replaces the global switch, which was the only
+	 *  gesture that cleared `inventory_unread` (ADR 0025).
+	 */
+	reconcileContainers: () => typedError<null, AppError>(__TAURI_INVOKE("reconcile_containers")),
+	/**
+	 *  Journal of one Fadogen Unit service (e.g. `fadogen-network.service`, or a project
 	 *  pod's `fadogen-<slug>-pod.service`), most recent lines. The name is
 	 *  validated in the domain against the observable Units — the static
 	 *  catalog plus the deposited project pods —: it ends up on a remote shell
@@ -74,10 +88,11 @@ export const commands = {
 	 */
 	getProjectContainerState: (projectId: string) => typedError<boolean | null, AppError>(__TAURI_INVOKE("get_project_container_state", { projectId })),
 	/**
-	 *  Switches one project on or off in Container mode (the interrupteur of
-	 *  ADR 0017): redeposit with or without the `[Install]` section, then start
-	 *  or stop the pod's service. Serialized with the mode switches; the pull of
-	 *  a missing image runs before the lock, with progress events.
+	 *  Switches one project's pod on or off without leaving the Container mode
+	 *  (the interrupteur of ADR 0017): redeposit with or without the
+	 *  `[Install]` section, then start or stop the pod's service. Serialized
+	 *  with the other gestures; the pull of a missing image runs before the
+	 *  lock, with progress events.
 	 */
 	setProjectContainerState: (projectId: string, enabled: boolean) => typedError<null, AppError>(__TAURI_INVOKE("set_project_container_state", { projectId, enabled })),
 	/**  Gets the current Mailpit status including any startup error. */
@@ -194,9 +209,10 @@ export const commands = {
 	/**  Returns default credentials for a service. */
 	getServiceCredentials: (id: string) => typedError<ServiceCredentials, AppError>(__TAURI_INVOKE("get_service_credentials", { id })),
 	/**
-	 *  Starts a Quick Tunnel for a project. Refused in Container mode, where the
-	 *  Proxy local does not serve the project Caddyfiles a tunnel routes through.
-	 *  Returns the public tunnel URL.
+	 *  Starts a Quick Tunnel for a project. Refused for a container project,
+	 *  whose Caddyfile is a `reverse_proxy` into its pod while a tunnel
+	 *  Caddyfile is built for PHP-FPM only (ADR 0025). Returns the public tunnel
+	 *  URL.
 	 */
 	startQuickTunnel: (projectId: string) => typedError<string, AppError>(__TAURI_INVOKE("start_quick_tunnel", { projectId })),
 	/**  Stops a Quick Tunnel for a project. */
@@ -228,6 +244,14 @@ export const commands = {
 	 *  next deposit.
 	 */
 	setProjectOctane: (id: string, octane: boolean) => typedError<Project, AppError>(__TAURI_INVOKE("set_project_octane", { id, octane })),
+	/**
+	 *  Records that the developer acknowledged the data notice for this
+	 *  project. The dialog opens once per project, before its first passage
+	 *  into the Container mode: it announces the copy the switch performs and
+	 *  the divergence of the two storages afterwards (ADR 0025). Silencing it
+	 *  for every project is a separate settings flag the same dialog offers.
+	 */
+	acknowledgeProjectModeNotice: (id: string) => typedError<Project, AppError>(__TAURI_INVOKE("acknowledge_project_mode_notice", { id })),
 	/**  Deletes a project. */
 	deleteProject: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_project", { id })),
 	/**  Checks if a project name is available in the given watched directory. */
@@ -454,7 +478,6 @@ export const events = {
 	inviteJoinRequestReceived: makeEvent<InviteJoinRequest>("invite:join-request-received"),
 	inviteVerificationCode: makeEvent<InviteVerificationCode>("invite:verification-code"),
 	metadataLoaded: makeEvent<MetadataLoaded>("metadata:loaded"),
-	modeChanged: makeEvent<ModeChanged>("mode:changed"),
 	modeImagePullComplete: makeEvent<ImagePullComplete>("mode:image-pull-complete"),
 	modeImagePullProgress: makeEvent<ImagePullProgress>("mode:image-pull-progress"),
 	modeMachineStateChanged: makeEvent<MachineStateChanged>("mode:machine-state-changed"),
@@ -597,6 +620,8 @@ export type CreateLaravelProjectRequest = {
 	directory: string,
 	projectName: string,
 	phpVersion: string,
+	/**  The mode the project is created in, chosen on the form (ADR 0025). */
+	mode: DevMode,
 	database: Database,
 	starterKit: StarterKit,
 	customStarterKitRepo: string,
@@ -618,6 +643,8 @@ export type CreateSymfonyProjectRequest = {
 	directory: string,
 	projectName: string,
 	phpVersion: string,
+	/**  The mode the project is created in, chosen on the form (ADR 0025). */
+	mode: DevMode,
 	database: Database,
 	projectType: SymfonyProjectType,
 	outdatedDatastoreChoices?: OutdatedDatastoreChoices,
@@ -660,14 +687,21 @@ export type DeploymentSite = {
 	createdAt: string,
 };
 
-/**  Development mode for local services. */
+/**
+ *  The local mode ONE project runs in (ADR 0025). Both modes run side by
+ *  side on the same machine, so this is a property of the project, never a
+ *  setting of the app.
+ */
 export type DevMode = 
-/**  Native services: Caddy + PHP-FPM + local databases/caches. */
+/**
+ *  Native: the Proxy local renders the project to the PHP-FPM of its
+ *  version, and its services are the native ones.
+ */
 "native" | 
 /**
- *  Container mode: chosen deliberately by the developer, everything runs
- *  in Podman containers, with the sole exception of the Proxy local (the
- *  native Caddy, common to both modes).
+ *  Container: the project runs in a Podman pod and the Proxy local
+ *  renders it to the pod's published port. The Proxy local itself is
+ *  the one native service both modes share (ADR 0002).
  */
 "container";
 
@@ -882,12 +916,14 @@ export type MailpitStatusResponse = {
 
 export type MetadataLoaded = null;
 
-export type ModeChanged = null;
-
 /**  Complete status information for the frontend. */
 export type ModeStatus = {
-	/**  Current development mode. */
-	currentMode: DevMode,
+	/**
+	 *  Whether at least one project runs in Container mode (ADR 0025).
+	 *  There is no global mode any more: this is what decides that the
+	 *  Machine is worth driving and that the Units section exists at all.
+	 */
+	hasContainerProjects: boolean,
 	/**  State of the Engine and whether it makes the Container mode available. */
 	podman: PodmanStatus,
 	/**
@@ -896,8 +932,8 @@ export type ModeStatus = {
 	 */
 	machine: MachineState | null,
 	/**
-	 *  State of Fadogen's Units, observed only in Container mode on a running
-	 *  Machine, `None` otherwise.
+	 *  State of Fadogen's Units, observed only with a container project on a
+	 *  running Machine, `None` otherwise.
 	 */
 	units: UnitStatus[] | null,
 	/**  Whether the Proxy local is running. */
@@ -1009,6 +1045,14 @@ export type Project = {
 	php_version: string,
 	/**  ID of the watched directory that contains this project (if any). */
 	watched_directory_id: string | null,
+	/**  The mode this project runs in (ADR 0025). */
+	mode: DevMode,
+	/**
+	 *  Whether the developer acknowledged the data notice for THIS project:
+	 *  each mode owns its services' data, the switch copies it and the two
+	 *  storages diverge afterwards (ADR 0025).
+	 */
+	mode_notice_acknowledged: boolean,
 	/**  Plaintext sharing password for tunnel basicauth (shown to user). */
 	sharing_password: string | null,
 	/**  Bcrypt hash of sharing password (used in Caddyfile basicauth). */
@@ -1020,11 +1064,11 @@ export type Project = {
 	 */
 	container_port: number | null,
 	/**
-	 *  Whether the project was created through Fadogen while Container mode
-	 *  was active: born switched on (ADR 0017). The intent lives in the
-	 *  row — a birth gesture failing before any reference copy lands must
-	 *  never silently degrade the project to the watched-directory OFF
-	 *  birth state (review of PR #63).
+	 *  Whether the project was created through Fadogen in Container mode:
+	 *  born switched on (ADR 0017). The intent lives in the row — a birth
+	 *  gesture failing before any reference copy lands must never silently
+	 *  degrade the project to the watched-directory OFF birth state
+	 *  (review of PR #63).
 	 */
 	container_born_on: boolean,
 	/**
@@ -1457,8 +1501,12 @@ export type Settings = {
 	userName: string | null,
 	/**  UI language: "en" or "fr". */
 	language: string | null,
-	/**  Development mode: native or container. */
-	devMode: DevMode,
+	/**
+	 *  The mode the project creation form preselects: the last one chosen
+	 *  there (ADR 0025). Every project carries its own mode, so this
+	 *  decides nothing but the default of the next form.
+	 */
+	lastProjectMode: DevMode,
 	/**  Preferred IDE for "Open in Editor". */
 	preferredIde: string | null,
 	/**  Whether to start the app minimized to the system tray. */
@@ -1476,9 +1524,10 @@ export type Settings = {
 	 */
 	acmeEmail: string | null,
 	/**
-	 *  Whether the developer acknowledged the first-switch data notice:
-	 *  each local mode owns its services' data, the switch only promises
-	 *  the runtime (ADR 0016).
+	 *  Whether the developer silenced the data notice for good. The notice
+	 *  itself opens once per project (`Project::mode_notice_acknowledged`);
+	 *  this is the "never show it again" the dialog offers, and it hides it
+	 *  for every project, acknowledged or not (ADR 0025).
 	 */
 	modeDataNoticeAcknowledged: boolean,
 };
@@ -1693,7 +1742,10 @@ export type TunnelStatusResponse = {
 
 /**  One Fadogen Unit as shown on the dashboard. */
 export type UnitStatus = {
-	/**  The systemd service generated by Quadlet, e.g. `mailpit.service`. */
+	/**
+	 *  The systemd service generated by Quadlet, e.g.
+	 *  `fadogen-network.service`.
+	 */
 	name: string,
 	active: boolean,
 	/**
