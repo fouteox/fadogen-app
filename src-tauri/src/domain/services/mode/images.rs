@@ -151,13 +151,12 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::domain::units::catalog;
     use crate::domain::units::model::{ContainerUnit, NetworkUnit};
     use crate::infra::podman::CommandOutput;
     use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
 
-    fn mailpit_image() -> PinnedImage {
-        catalog::mailpit_image()
+    fn mariadb_image() -> PinnedImage {
+        PinnedImage::new("docker.io/library/mariadb", "11.8.3")
     }
 
     fn php_image() -> PinnedImage {
@@ -195,25 +194,25 @@ mod tests {
         // one pull serves both. Networks, pods and volumes carry no image.
         let units: Vec<Unit> = vec![
             NetworkUnit::new("fadogen").into(),
-            ContainerUnit::new("mailpit", mailpit_image()).into(),
+            ContainerUnit::new("fadogen-alpha-db", mariadb_image()).into(),
             ContainerUnit::new("fadogen-alpha-php", php_image()).into(),
             ContainerUnit::new("fadogen-beta-php", php_image()).into(),
         ];
-        assert_eq!(pinned_images(&units), vec![mailpit_image(), php_image()]);
+        assert_eq!(pinned_images(&units), vec![mariadb_image(), php_image()]);
     }
 
     #[tokio::test]
     async fn missing_images_are_pulled_with_progress() {
-        // Mailpit is already in the Machine, the PHP image is not: only the
+        // MariaDB is already in the Machine, the PHP image is not: only the
         // missing one is pulled, announced by a progress event, and the
         // batch closes with a complete event.
         let podman = ScriptedPodman::new()
-            .ssh_output(ok_ssh()) // image exists mailpit: present
+            .ssh_output(ok_ssh()) // image exists mariadb: present
             .ssh_output(absent_ssh()) // image exists php: missing
             .ssh_output(ok_ssh()); // pull php
         let (emitter, events) = recording_emitter();
 
-        ensure_images_present(&podman, &[mailpit_image(), php_image()], &emitter)
+        ensure_images_present(&podman, &[mariadb_image(), php_image()], &emitter)
             .await
             .expect("pre-pull succeeds");
 
@@ -224,7 +223,7 @@ mod tests {
                     "podman",
                     "image",
                     "exists",
-                    mailpit_image().reference().as_str()
+                    mariadb_image().reference().as_str()
                 ]),
                 PodmanCall::ssh(&[
                     "podman",
@@ -265,7 +264,7 @@ mod tests {
             .ssh_output(ok_ssh());
         let (emitter, events) = recording_emitter();
 
-        ensure_images_present(&podman, &[mailpit_image(), php_image()], &emitter)
+        ensure_images_present(&podman, &[mariadb_image(), php_image()], &emitter)
             .await
             .expect("nothing to pull");
 
@@ -321,19 +320,19 @@ mod tests {
     #[tokio::test]
     async fn a_batch_of_several_missing_images_counts_its_progress() {
         let podman = ScriptedPodman::new()
-            .ssh_output(absent_ssh()) // image exists mailpit: missing
+            .ssh_output(absent_ssh()) // image exists mariadb: missing
             .ssh_output(absent_ssh()) // image exists php: missing
-            .ssh_output(ok_ssh()) // pull mailpit
+            .ssh_output(ok_ssh()) // pull mariadb
             .ssh_output(ok_ssh()); // pull php
         let (emitter, events) = recording_emitter();
 
-        ensure_images_present(&podman, &[mailpit_image(), php_image()], &emitter)
+        ensure_images_present(&podman, &[mariadb_image(), php_image()], &emitter)
             .await
             .expect("pre-pull succeeds");
 
         let events = events.lock().unwrap();
         let batch = events[0].1["batch"].as_u64().expect("a batch identity");
-        assert_eq!(events[0].1["reference"], mailpit_image().reference());
+        assert_eq!(events[0].1["reference"], mariadb_image().reference());
         assert_eq!(events[0].1["index"], 1);
         assert_eq!(events[0].1["total"], 2);
         assert_eq!(

@@ -4,7 +4,7 @@ import { LogsViewer } from "@/components/logs-viewer";
 import { modeQueries } from "@/lib/queries/mode";
 import { getErrorMessage } from "@/lib/utils";
 
-/** `mailpit.service` → `mailpit`, the name shown to the developer. */
+/** `fadogen-network.service` → `fadogen-network`, the name shown to the developer. */
 export function unitDisplayName(service: string): string {
   return service.replace(/\.service$/, "");
 }

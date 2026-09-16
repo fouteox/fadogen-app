@@ -38,7 +38,25 @@ impl Platform {
     pub fn supports_container_mode(self) -> bool {
         self == Self::MACOS_ARM64
     }
+
+    /// The address a pod reaches the host loopback on, `None` on a platform
+    /// that runs no pod at all.
+    ///
+    /// The shared services stay native and the pods join them through this
+    /// gateway (ADR 0025). In the macOS Machine, `host.containers.internal`
+    /// resolves to gvproxy's host address under libkrun and applehv alike,
+    /// and the host sees every connection arrive from `127.0.0.1`: a
+    /// service bound to loopback only needs no change. Linux and Windows
+    /// open the Container mode and their own gateway together, each with
+    /// its own milestone and its own bench.
+    pub fn host_gateway(self) -> Option<&'static str> {
+        self.supports_container_mode().then_some(MACOS_HOST_GATEWAY)
+    }
 }
+
+/// The gateway address inside the macOS Machine, measured at the bench
+/// under both providers (ADR 0025).
+const MACOS_HOST_GATEWAY: &str = "host.containers.internal";
 
 /// Why the Container mode cannot be entered, most fundamental blocker first:
 /// an unsupported platform masks everything else, a missing CLI masks its
@@ -306,5 +324,19 @@ mod tests {
             Some(ContainerModeBlocker::PlatformUnsupported)
         );
         assert!(status.probe_error.is_some());
+    }
+
+    #[test]
+    fn only_macos_arm64_has_a_measured_host_gateway() {
+        // ADR 0025: the gateway is a per-OS constant the app injects, and
+        // only macOS is measured — the same address under libkrun and
+        // applehv. Linux and Windows add theirs with their own milestones.
+        assert_eq!(
+            Platform::MACOS_ARM64.host_gateway(),
+            Some("host.containers.internal")
+        );
+        for platform in [LINUX_X64, WINDOWS_X64, MACOS_X64] {
+            assert_eq!(platform.host_gateway(), None, "{platform:?}");
+        }
     }
 }

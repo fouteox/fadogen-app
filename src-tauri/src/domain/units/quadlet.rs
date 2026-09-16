@@ -440,7 +440,7 @@ mod tests {
         unit.environment = vec![EnvVar::new("A", "1"), EnvVar::new("B", "2")];
         unit.networks = vec!["fadogen".into(), "other".into()];
         unit.ports = vec![
-            PublishedPort::loopback(6379),
+            PublishedPort::loopback_to(6379, 6379),
             PublishedPort {
                 host_ip: None,
                 host_port: 16379,
@@ -527,12 +527,12 @@ WantedBy=default.target
     fn host_path_with_spaces_is_emitted_raw_because_quadlet_does_not_split_volume() {
         let mut unit = ContainerUnit::new("mail", image());
         unit.volumes = vec![VolumeMount::host_path(
-            "/Users/dev/Library/Application Support/fadogen/mailpit",
+            "/Users/dev/Library/Application Support/fadogen/data",
             "/data",
         )];
         assert!(
             unit.render()
-                .contains("Volume=/Users/dev/Library/Application Support/fadogen/mailpit:/data\n")
+                .contains("Volume=/Users/dev/Library/Application Support/fadogen/data:/data\n")
         );
     }
 
@@ -551,7 +551,7 @@ WantedBy=default.target
         // C unescape), so anything beyond a bare word must be protected.
         let mut unit = ContainerUnit::new("app", image());
         unit.environment = vec![
-            EnvVar::new("PLAIN", "/data/mailpit.db"),
+            EnvVar::new("PLAIN", "/data/app.db"),
             EnvVar::new("SPACED", "hello world"),
             EnvVar::new("QUOTED", r#"say "hi""#),
             EnvVar::new("SLASHED", r"C:\path"),
@@ -559,7 +559,7 @@ WantedBy=default.target
             EnvVar::new("EMPTY", ""),
         ];
         let rendered = unit.render();
-        assert!(rendered.contains("Environment=PLAIN=/data/mailpit.db\n"));
+        assert!(rendered.contains("Environment=PLAIN=/data/app.db\n"));
         assert!(rendered.contains("Environment=\"SPACED=hello world\"\n"));
         assert!(rendered.contains("Environment=\"QUOTED=say \\\"hi\\\"\"\n"));
         assert!(rendered.contains("Environment=\"SLASHED=C:\\\\path\"\n"));
@@ -680,7 +680,7 @@ WantedBy=default.target
     fn pod_member_publishing_a_port_is_rejected_in_debug() {
         let mut member = ContainerUnit::new("web-php", image());
         member.pod = Some("web".into());
-        member.ports = vec![PublishedPort::loopback(8080)];
+        member.ports = vec![PublishedPort::loopback_to(8080, 8080)];
         member.render();
     }
 
