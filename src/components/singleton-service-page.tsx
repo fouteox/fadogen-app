@@ -27,14 +27,12 @@ import {
   Trash2,
 } from "lucide-react";
 import { ErrorBanner } from "@/components/error-banner";
-import { ContainerModeWarning } from "@/components/container-mode-warning";
 import { InstallProgress } from "@/components/install-progress";
 import type { LucideIcon } from "lucide-react";
 import {
   useSingletonService,
   type SingletonServiceConfig,
 } from "@/hooks/queries/use-singleton-service";
-import { useIsContainerMode } from "@/hooks/queries/use-mode";
 import { useQueryLiveLogs } from "@/hooks/use-query-live-logs";
 
 interface BaseSingletonStatus {
@@ -79,7 +77,6 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
   config: SingletonServicePageConfig<TStatus>;
 }) {
   const { t } = useTranslation();
-  const isContainerMode = useIsContainerMode();
   const service = useSingletonService(config);
   const isInstalled = service.status?.status !== "not_installed";
   const { logs, clearLogs } = useQueryLiveLogs({
@@ -96,7 +93,6 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
 
   const isWindows = config.windowsUnsupported === true && platform() === "windows";
   const isRunning = service.status?.status === "running";
-  const isDisabled = isWindows || isContainerMode;
 
   const handleInstall = (port: number, autoStart: boolean) => {
     setSettingsDialogMode(null);
@@ -119,7 +115,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
     <div className="flex items-center gap-1">
       <GlassIconButton
         onClick={() => service.checkUpdate()}
-        disabled={service.isOperating || isDisabled}
+        disabled={service.isOperating || isWindows}
         title={t("Check for updates")}
       >
         <RefreshCw className="size-4" />
@@ -127,7 +123,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
       {service.status?.updateAvailable && (
         <GlassIconButton
           onClick={() => service.update()}
-          disabled={service.isOperating || isDisabled}
+          disabled={service.isOperating || isWindows}
           title={t("Update")}
         >
           <ArrowDownCircle className="size-4 text-warning" />
@@ -153,7 +149,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
       {isRunning ? (
         <GlassIconButton
           onClick={() => service.stop()}
-          disabled={service.isOperating || isDisabled}
+          disabled={service.isOperating || isWindows}
           title={t("Stop")}
         >
           <Square className="size-4" />
@@ -161,7 +157,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
       ) : (
         <GlassIconButton
           onClick={() => service.start()}
-          disabled={service.isOperating || isDisabled}
+          disabled={service.isOperating || isWindows}
           title={t("Start")}
         >
           <Play className="size-4" />
@@ -171,7 +167,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
   ) : (
     <GlassIconButton
       onClick={() => setSettingsDialogMode("install")}
-      disabled={service.isOperating || isDisabled}
+      disabled={service.isOperating || isWindows}
       title={t("Install")}
     >
       <Download className="size-4" />
@@ -194,8 +190,6 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
             <span>{config.windowsMessage}</span>
           </div>
         )}
-
-        {isContainerMode && !isWindows && <ContainerModeWarning name={config.serviceName} />}
 
         <InstallProgress
           downloadProgress={service.downloadProgress}

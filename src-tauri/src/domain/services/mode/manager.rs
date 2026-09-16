@@ -5,10 +5,7 @@ use sqlx::SqlitePool;
 use tokio::sync::RwLock;
 
 use crate::domain::services::caddy::RunningCaddy;
-use crate::domain::services::cloudflared;
-use crate::domain::services::core::process::stop_service;
 use crate::domain::services::error::{Result, ServiceError};
-use crate::domain::services::{datastore, garage, php, reverb, typesense};
 use crate::domain::settings::DevMode;
 use crate::domain::settings::repository::{get_dev_mode, update_dev_mode};
 use crate::domain::units::quadlet::Quadlet;
@@ -20,7 +17,7 @@ use crate::shared::events as typed_events;
 use super::engine::{self, Platform};
 use super::images;
 use super::machine::{self, MachineState};
-use super::model::{ModeStatus, ModeSwitchSteps, NativeStopHandles, ProjectSwitchSteps, UnitPaths};
+use super::model::{ModeStatus, ModeSwitchSteps, ProjectSwitchSteps, UnitPaths};
 use super::projects;
 use super::units;
 
@@ -417,11 +414,11 @@ pub async fn switch_to_container(
 
     update_dev_mode(pool, DevMode::Container).await?;
 
-    info!("[Mode] Stopping native services (the Proxy local stays)...");
-    steps.stop_native_services().await;
+    info!("[Mode] Stopping the local tunnels (the native services stay)...");
+    steps.stop_local_tunnels().await;
 
     // No failure past this point may leave the switch half done (mode
-    // persisted, natives stopped, proxy still native): the switch completes
+    // persisted, tunnels down, proxy still native): the switch completes
     // — proxy applied, mode change emitted — and the first failure, a
     // broken Unit or an unreachable Machine alike, then surfaces to the
     // caller so the UI can name it instead of reporting a clean switch.
@@ -1959,18 +1956,6 @@ async fn observe_active_disabled(
     }
 }
 
-/// Stops every native service except the Proxy local and Mailpit: both run
-/// in either mode. Mailpit is the shared mail history of every project
-/// whatever its mode, and the pods reach it on the host gateway (ADR 0025).
-pub async fn stop_native_services_except_proxy(native: &NativeStopHandles) {
-    cloudflared::stop_all_tunnels_internal(native.tunnels.clone()).await;
-    php::stop_all_fpm_internal(native.php_fpm.clone()).await;
-    datastore::stop_all_services(native.datastore.clone()).await;
-    stop_service(native.reverb.clone(), reverb::SERVICE).await;
-    stop_service(native.garage.clone(), garage::SERVICE).await;
-    stop_service(native.typesense.clone(), typesense::SERVICE).await;
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -1992,7 +1977,7 @@ mod tests {
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum Step {
         ImagesReady,
-        StopNatives,
+        StopTunnels,
         Probe(String),
         ApplyProxy(DevMode),
         StartNatives,
@@ -2008,8 +1993,8 @@ mod tests {
     }
 
     impl ModeSwitchSteps for RecordingSteps {
-        async fn stop_native_services(&mut self) {
-            self.steps.push(Step::StopNatives);
+        async fn stop_local_tunnels(&mut self) {
+            self.steps.push(Step::StopTunnels);
         }
 
         async fn images_ready(&mut self) {
@@ -2185,7 +2170,7 @@ mod tests {
             steps.steps,
             vec![
                 Step::ImagesReady,
-                Step::StopNatives,
+                Step::StopTunnels,
                 Step::ApplyProxy(DevMode::Container),
             ]
         );
@@ -2244,7 +2229,7 @@ mod tests {
             vec![
                 Step::ImagesReady,
                 Step::Probe("alpha".into()),
-                Step::StopNatives,
+                Step::StopTunnels,
                 Step::ApplyProxy(DevMode::Container),
             ]
         );
@@ -2294,7 +2279,7 @@ mod tests {
             steps.steps,
             vec![
                 Step::ImagesReady,
-                Step::StopNatives,
+                Step::StopTunnels,
                 Step::ApplyProxy(DevMode::Container),
             ]
         );
@@ -2435,7 +2420,7 @@ mod tests {
             steps.steps,
             vec![
                 Step::ImagesReady,
-                Step::StopNatives,
+                Step::StopTunnels,
                 Step::ApplyProxy(DevMode::Container),
             ]
         );
@@ -2573,7 +2558,7 @@ mod tests {
             vec![
                 Step::ImagesReady,
                 Step::Probe("alpha".into()),
-                Step::StopNatives,
+                Step::StopTunnels,
                 Step::ApplyProxy(DevMode::Container),
             ]
         );
@@ -2950,7 +2935,7 @@ mod tests {
             vec![
                 Step::ImagesReady,
                 Step::Probe("beta".into()),
-                Step::StopNatives,
+                Step::StopTunnels,
                 Step::ApplyProxy(DevMode::Container),
             ]
         );
@@ -3995,7 +3980,7 @@ mod tests {
             steps.steps,
             vec![
                 Step::ImagesReady,
-                Step::StopNatives,
+                Step::StopTunnels,
                 Step::ApplyProxy(DevMode::Container),
                 Step::ApplyProxy(DevMode::Native),
                 Step::StartNatives,

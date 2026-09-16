@@ -15,8 +15,6 @@ use super::model::{
 };
 use super::{download, init, manager, ports, repository};
 use crate::domain::services::error::{Result, ServiceError};
-use crate::domain::settings::DevMode;
-use crate::domain::settings::repository::get_dev_mode;
 use crate::infra::cache;
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
@@ -80,17 +78,6 @@ impl DatastoreService {
         )
         .await
         .ok_or_else(|| ServiceError::MetadataUnavailable("Services".into()))
-    }
-
-    /// Validates that the Container mode is not active.
-    pub async fn require_native_mode(&self) -> Result<()> {
-        let mode = get_dev_mode(&self.pool).await?;
-        if mode == DevMode::Container {
-            return Err(ServiceError::InitFailed(
-                "Databases and caches are not available in Container mode; they come with the per-project Units.".to_string(),
-            ));
-        }
-        Ok(())
     }
 
     /// Fetches a service by ID, returning an error if not found.
@@ -193,8 +180,6 @@ impl DatastoreService {
 
         emit_install_phase(emitter, &id, InstallPhase::Requested);
 
-        self.require_native_mode().await?;
-
         if repository::is_service_installed(&self.pool, service_type, major).await? {
             return Err(ServiceError::InvalidInput(format!(
                 "{} {} is already installed",
@@ -288,8 +273,6 @@ impl DatastoreService {
         install: impl AsyncFnOnce(ServiceType, &str, &ServiceVersionMeta) -> Result<()>,
     ) -> Result<ServiceVersionInfo> {
         info!("[{}] Updating...", id);
-
-        self.require_native_mode().await?;
 
         let service = self.get_service(id).await?;
 
@@ -422,10 +405,8 @@ impl DatastoreService {
         Ok(())
     }
 
-    /// Starts a service after mode validation.
+    /// Starts a service.
     pub async fn start_service(&self, emitter: &EventEmitter, id: &str) -> Result<()> {
-        self.require_native_mode().await?;
-
         let svc = self.get_service(id).await?;
 
         manager::start_service(
@@ -445,8 +426,6 @@ impl DatastoreService {
 
     /// Restarts a service (stop if running, then start).
     pub async fn restart_service(&self, emitter: &EventEmitter, id: &str) -> Result<()> {
-        self.require_native_mode().await?;
-
         if manager::is_service_running(id, self.running.clone()).await {
             manager::stop_service(id, self.running.clone()).await?;
         }
@@ -505,6 +484,8 @@ fn sort_available_services(services: &mut [AvailableServiceVersion]) {
 mod tests {
     use super::super::model::{AvailableServiceVersion, ServiceType};
     use super::*;
+    use crate::domain::settings::DevMode;
+    use crate::domain::settings::repository::update_dev_mode;
 
     const INSTALLED_SHA256: &str =
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -822,6 +803,44 @@ mod tests {
                 ("redis", "6"),
                 ("redis", "7"),
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_container_mode_refuses_no_datastore_gesture() {
+        let (service, installed, emitter) = installed_service().await;
+        update_dev_mode(&service.pool, DevMode::Container)
+            .await
+            .unwrap();
+
+        // Every gesture runs its own checks instead of the mode's: a
+        // database and a cache are pilotable in either mode (ADR 0025).
+        for (gesture, failure) in [
+            ("start", service.start_service(&emitter, "absent").await),
+            ("restart", service.restart_service(&emitter, "absent").await),
+            (
+                "update",
+                service.update_service(&emitter, "absent").await.map(|_| ()),
+            ),
+        ] {
+            assert!(
+                matches!(failure, Err(ServiceError::NotFound(_))),
+                "{gesture} must reach the missing row, not a mode refusal: {failure:?}"
+            );
+        }
+
+        let duplicate = service
+            .install_service(
+                &emitter,
+                installed.service_type,
+                &installed.major,
+                6379,
+                false,
+            )
+            .await;
+        assert!(
+            matches!(duplicate, Err(ServiceError::InvalidInput(_))),
+            "install must reach the duplicate check, not a mode refusal: {duplicate:?}"
         );
     }
 }

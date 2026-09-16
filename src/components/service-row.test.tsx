@@ -3,12 +3,36 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createInstance } from "i18next";
 import { I18nextProvider } from "react-i18next";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { ServiceVersionInfo } from "@/types";
+import { DEV_MODE, type DevMode, type ModeStatus, type ServiceVersionInfo } from "@/types";
+import { modeKeys } from "@/lib/query-keys";
 import en from "@/i18n/locales/en/translation.json";
 import fr from "@/i18n/locales/fr/translation.json";
 import { ServiceRow } from "./service-row";
 
-async function renderService(overrides: Partial<ServiceVersionInfo> = {}, language = "en") {
+function modeStatus(currentMode: DevMode): ModeStatus {
+  return {
+    currentMode,
+    podman: {
+      installed: true,
+      version: "6.0.2",
+      minimumVersion: "6.0",
+      platformSupported: true,
+      probeError: null,
+      unavailableReason: null,
+    },
+    machine: null,
+    units: null,
+    caddyRunning: true,
+    startupReconciliationError: null,
+    imagePullProgress: null,
+  };
+}
+
+async function renderService(
+  overrides: Partial<ServiceVersionInfo> = {},
+  language = "en",
+  currentMode: DevMode = DEV_MODE.NATIVE,
+) {
   const i18n = createInstance();
   await i18n.init({
     lng: language,
@@ -18,6 +42,7 @@ async function renderService(overrides: Partial<ServiceVersionInfo> = {}, langua
     resources: { en: { translation: en }, fr: { translation: fr } },
   });
   const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } });
+  client.setQueryData(modeKeys.status(), modeStatus(currentMode));
   const service: ServiceVersionInfo = {
     id: "mariadb-11",
     serviceType: "mariadb",
@@ -68,5 +93,12 @@ describe("datastore package updates", () => {
     const html = await renderService({ updateAvailable: false });
     expect(html).not.toContain("Package update available");
     expect(html).not.toContain('title="Update"');
+  });
+
+  test("keeps the update offered in Container mode", async () => {
+    const html = await renderService({}, "en", DEV_MODE.CONTAINER);
+    // A database is pilotable in either mode (ADR 0025): `disabled` sits
+    // between the title and the class when the button is grayed out.
+    expect(html).toContain('title="Update" class=');
   });
 });

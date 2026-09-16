@@ -1,21 +1,14 @@
 //! Mode models.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use serde::Serialize;
-use tokio::sync::RwLock;
 
-use crate::domain::services::cloudflared::RunningTunnel;
-use crate::domain::services::datastore::RunningService;
 use crate::domain::services::error::Result;
 use crate::domain::services::mode::engine::PodmanStatus;
 use crate::domain::services::mode::machine::MachineState;
 use crate::domain::services::mode::projects::ProjectPod;
 use crate::domain::services::mode::units::UnitStatus;
-use crate::domain::services::php::RunningFpm;
-use crate::domain::services::singleton::RunningSingleton;
 use crate::domain::settings::DevMode;
 
 /// Complete status information for the frontend.
@@ -61,21 +54,6 @@ pub struct UnitPaths {
     pub php_settings_root: PathBuf,
 }
 
-/// Runtime handles of every native service the Container mode stops. The
-/// Proxy local and Mailpit are deliberately absent: they keep running in
-/// both modes (ADR 0025).
-pub struct NativeStopHandles {
-    pub php_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
-    pub datastore: Arc<RwLock<HashMap<String, RunningService>>>,
-    pub reverb: Arc<RwLock<Option<RunningSingleton>>>,
-    pub garage: Arc<RwLock<Option<RunningSingleton>>>,
-    pub typesense: Arc<RwLock<Option<RunningSingleton>>>,
-    /// Local tunnels serve their projects through PHP-FPM, which the
-    /// Container mode stops, so they are torn down with the natives (their
-    /// Caddyfiles are removed with them).
-    pub tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
-}
-
 /// The side effects a mode switch drives on the local stack, behind a seam so
 /// the switch sequence can be tested against the scripted Podman without
 /// real processes. The application layer implements it on its state.
@@ -89,9 +67,10 @@ pub trait ModeSwitchSteps {
     ) {
     }
 
-    /// Stops every native service except the Proxy local and Mailpit,
-    /// which run in either mode.
-    async fn stop_native_services(&mut self);
+    /// Stops the local tunnels. No native service stops for a mode
+    /// (ADR 0025), but a tunnel Caddyfile is built for PHP-FPM only, so it
+    /// cannot serve a project the switch moves into a pod.
+    async fn stop_local_tunnels(&mut self);
 
     /// Records that every pinned image the switch is about to run is
     /// present in the Machine: the pre-pull succeeded, or had nothing to
@@ -111,8 +90,9 @@ pub trait ModeSwitchSteps {
     /// local: reloaded when running, started otherwise.
     async fn apply_local_proxy(&mut self, mode: DevMode) -> Result<()>;
 
-    /// Starts the native services back (the Proxy local included when it is
-    /// not running).
+    /// Starts the native services that are not running (the Proxy local
+    /// included): they never stopped for the mode, so this repairs a
+    /// service that died rather than undoing the switch.
     async fn start_native_services(&mut self);
 }
 
