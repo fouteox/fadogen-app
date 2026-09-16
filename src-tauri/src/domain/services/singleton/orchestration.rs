@@ -169,6 +169,10 @@ pub async fn start<S: SingletonRepository + SingletonHooks>(
 
 /// Updates a singleton service's config (port + auto_start), regenerates Caddy,
 /// and restarts if the port changed while running.
+///
+/// Returns whether the port moved: a Container-mode pod can carry that port
+/// in a pinned environment variable, which only the container's recreation
+/// propagates (issue #138).
 pub async fn update_config<S: SingletonOps>(
     ops: &S,
     pool: &SqlitePool,
@@ -177,7 +181,7 @@ pub async fn update_config<S: SingletonOps>(
     port: u16,
     auto_start: bool,
     emitter: EventEmitter,
-) -> Result<()> {
+) -> Result<bool> {
     let service = SingletonIdentity::service_id(ops);
 
     if !ops.is_installed(pool).await? {
@@ -213,7 +217,7 @@ pub async fn update_config<S: SingletonOps>(
         start(ops, emitter, pool, state).await?;
     }
 
-    Ok(())
+    Ok(port_changed)
 }
 
 /// Checks for updates to a singleton service binary.

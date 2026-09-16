@@ -10,7 +10,9 @@
 
 use std::collections::HashMap;
 
-use crate::domain::units::catalog::{DatabaseEngine, ProjectDatabase};
+use crate::domain::services::caddy;
+use crate::domain::services::reverb::model::REVERB_PROXY_SUBDOMAIN;
+use crate::domain::units::catalog::{DatabaseEngine, ProjectDatabase, SharedEndpoint};
 
 /// The stateful services a project's `.env` asks for. The cache engine is
 /// not decided here: the `.env` only ever says `redis`, and the resolution
@@ -21,6 +23,38 @@ pub struct DerivedServices {
     /// The redis-protocol cache the `.env` points at, when any of the
     /// cache-bearing keys says `redis`.
     pub cache: Option<DerivedCache>,
+    /// The shared native services the `.env` addresses on the host loopback.
+    pub shared: DerivedShared,
+}
+
+/// The shared services a project's `.env` points at. Unlike the database and
+/// the cache these never become pod members: they stay native in both modes
+/// and a pod reaches them on the host gateway (ADR 0025), so what the
+/// derivation reports here is which host addresses have to move.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DerivedShared {
+    /// Scout drives Typesense and `TYPESENSE_HOST` names the host loopback.
+    /// Only that host moves: `TYPESENSE_PORT` already carries the native
+    /// port the generation wrote.
+    pub typesense: bool,
+    /// `AWS_ENDPOINT` on the host loopback, which is the native Garage (or
+    /// whatever S3 server the user runs there). Its port and path stand.
+    pub s3_endpoint: Option<SharedEndpoint>,
+    /// What `REVERB_HOST` says about the shared native Reverb.
+    pub reverb: Option<DerivedReverb>,
+}
+
+/// How a project's `.env` addresses the shared native Reverb.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DerivedReverb {
+    /// `REVERB_HOST` names the host the Proxy local serves Reverb on. That
+    /// name resolves to nothing inside a pod, which trusts no local CA
+    /// either: the member joins Reverb directly instead, on an address only
+    /// the resolution knows.
+    ProxyHost,
+    /// `REVERB_HOST` is already on the host loopback: the project addresses
+    /// the native server directly, and only the host moves.
+    Loopback { port: u16, scheme: String },
 }
 
 /// The cache as the `.env` describes it, engine left to the resolution.
@@ -190,7 +224,94 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
         }
     });
 
-    DerivedServices { database, cache }
+    let shared = DerivedShared {
+        // Scout only talks to Typesense when it is the driver, and only a
+        // loopback host is the machine's own server: a project indexing on
+        // a remote Typesense is reached from the pod as it is.
+        typesense: get("SCOUT_DRIVER") == Some("typesense")
+            && get("TYPESENSE_HOST").is_some_and(is_loopback_host),
+        // An endpoint is the only thing that tells a local S3 from a remote
+        // one: a project storing on a real S3 carries one too, and the pod
+        // reaches that one exactly as the .env writes it.
+        s3_endpoint: get("AWS_ENDPOINT").and_then(loopback_endpoint),
+        // The name is composed the way the Caddyfile mounts its block and
+        // the generation writes the `.env`, never spelled out here: the
+        // three sides drifting apart is what issue #157 was.
+        reverb: get("REVERB_HOST").and_then(|host| {
+            if host == caddy::shared_service_host(REVERB_PROXY_SUBDOMAIN) {
+                Some(DerivedReverb::ProxyHost)
+            } else if is_loopback_host(host) {
+                // Laravel's own config/broadcasting.php defaults for the
+                // client side, so the pinned member reads what the app
+                // would have read.
+                Some(DerivedReverb::Loopback {
+                    port: port_or(get("REVERB_PORT"), 443),
+                    scheme: get("REVERB_SCHEME").unwrap_or("https").to_string(),
+                })
+            } else {
+                None
+            }
+        }),
+    };
+
+    DerivedServices {
+        database,
+        cache,
+        shared,
+    }
+}
+
+/// A URL the `.env` points at the host loopback, split for the pod to
+/// re-address on the gateway. `None` for anything else: another host is
+/// reached from the pod as it is, and a malformed URL is left alone rather
+/// than pinned to a guess.
+fn loopback_endpoint(raw: &str) -> Option<SharedEndpoint> {
+    let (scheme, rest) = raw.trim().split_once("://")?;
+    let (authority, path) = match rest.find('/') {
+        Some(start) => (&rest[..start], &rest[start..]),
+        None => (rest, ""),
+    };
+    let (host, port) = split_host_port(authority)?;
+    is_loopback_host(host).then(|| SharedEndpoint {
+        scheme: scheme.to_ascii_lowercase(),
+        port,
+        path: path.to_string(),
+    })
+}
+
+/// The host and port of a URL authority, the bracketed IPv6 form included.
+/// `None` when a port is present but unreadable: dropping it would silently
+/// re-address the pod to the scheme's default port.
+fn split_host_port(authority: &str) -> Option<(&str, Option<u16>)> {
+    if authority.starts_with('[')
+        && let Some(close) = authority.find(']')
+    {
+        let (host, rest) = authority.split_at(close + 1);
+        return match rest.strip_prefix(':') {
+            Some(port) => Some((host, Some(port.parse().ok()?))),
+            None => Some((host, None)),
+        };
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port)) => Some((host, Some(port.parse().ok()?))),
+        None => Some((authority, None)),
+    }
+}
+
+/// Whether a host names the machine's own loopback, the addresses the host
+/// gateway takes over inside a pod (ADR 0025): a pod's own loopback is the
+/// pod, never the host.
+fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim();
+    // An IPv6 literal travels bracketed in a URL authority.
+    let host = host
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(host);
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// The raw value of one key in a dotenv text, through the same parser as
@@ -1271,5 +1392,129 @@ DB_DATABASE=myapp # the main schema
             .expect("database derived");
         assert_eq!(database.engine, DatabaseEngine::MariaDb);
         assert_eq!(database.database, "myapp");
+    }
+
+    #[test]
+    fn a_fadogen_generated_scout_env_derives_the_native_typesense() {
+        // The exact keys `scout_env_values` writes for a Scout project.
+        let env = "\
+SCOUT_DRIVER=typesense
+SCOUT_QUEUE=false
+TYPESENSE_API_KEY=fadogen-local-key
+TYPESENSE_HOST=127.0.0.1
+TYPESENSE_PORT=8108
+TYPESENSE_PROTOCOL=http
+";
+        assert!(derive_services(env, Dialect::Laravel).shared.typesense);
+    }
+
+    #[test]
+    fn a_fadogen_generated_s3_env_derives_the_native_garage() {
+        // The exact keys `s3_env_values` writes: the endpoint is the native
+        // Garage on loopback, addressed path-style since Garage declares no
+        // root_domain.
+        let env = "\
+FILESYSTEM_DISK=s3
+AWS_ACCESS_KEY_ID=GKfadogen
+AWS_SECRET_ACCESS_KEY=fadogensecret
+AWS_DEFAULT_REGION=garage
+AWS_BUCKET=myapp
+AWS_ENDPOINT=http://127.0.0.1:3900
+AWS_USE_PATH_STYLE_ENDPOINT=true
+";
+        assert_eq!(
+            derive_services(env, Dialect::Laravel).shared.s3_endpoint,
+            Some(SharedEndpoint {
+                scheme: "http".into(),
+                port: Some(3900),
+                path: String::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_remote_or_unused_typesense_is_left_to_the_env() {
+        // Scout only talks to Typesense when it is the driver, and a
+        // project indexing on a remote one is reached from the pod as it is.
+        for env in [
+            "SCOUT_DRIVER=typesense\nTYPESENSE_HOST=search.example.com\n",
+            "SCOUT_DRIVER=database\nTYPESENSE_HOST=127.0.0.1\n",
+            "TYPESENSE_HOST=127.0.0.1\n",
+        ] {
+            assert!(
+                !derive_services(env, Dialect::Laravel).shared.typesense,
+                "{env}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fadogen_generated_reverb_env_derives_the_proxied_native_reverb() {
+        // The exact keys `reverb_env_values` writes: the address is the
+        // Proxy local's, the one name a browser can open a TLS WebSocket
+        // on. From inside a pod it resolves to nothing.
+        let env = "\
+BROADCAST_CONNECTION=reverb
+REVERB_APP_ID=1001
+REVERB_APP_KEY=laravel-fadogen
+REVERB_APP_SECRET=secret
+REVERB_HOST=reverb.dev.localhost
+REVERB_PORT=443
+REVERB_SCHEME=https
+";
+        assert_eq!(
+            derive_services(env, Dialect::Laravel).shared.reverb,
+            Some(DerivedReverb::ProxyHost)
+        );
+    }
+
+    #[test]
+    fn a_reverb_host_on_the_loopback_keeps_the_env_port_and_scheme() {
+        // A project Fadogen did not generate can address the native Reverb
+        // straight on its port: only the host moves.
+        let env = "REVERB_HOST=127.0.0.1\nREVERB_PORT=8080\nREVERB_SCHEME=http\n";
+        assert_eq!(
+            derive_services(env, Dialect::Laravel).shared.reverb,
+            Some(DerivedReverb::Loopback {
+                port: 8080,
+                scheme: "http".into(),
+            })
+        );
+        // Laravel's own config/broadcasting.php defaults when the keys are
+        // omitted, so the pinned member matches what the app would read.
+        assert_eq!(
+            derive_services("REVERB_HOST=localhost\n", Dialect::Laravel)
+                .shared
+                .reverb,
+            Some(DerivedReverb::Loopback {
+                port: 443,
+                scheme: "https".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_reverb_host_elsewhere_is_left_to_the_env() {
+        // A project broadcasting through a Reverb of its own, or through
+        // Pusher, is reached from the pod as the .env writes it.
+        let env = "REVERB_HOST=ws.example.com\nREVERB_PORT=443\n";
+        assert_eq!(derive_services(env, Dialect::Laravel).shared.reverb, None);
+        assert_eq!(
+            derive_services("BROADCAST_CONNECTION=log\n", Dialect::Laravel)
+                .shared
+                .reverb,
+            None
+        );
+    }
+
+    #[test]
+    fn an_s3_endpoint_off_the_loopback_is_left_to_the_env() {
+        // A project storing on a real S3 carries an endpoint too: the pod
+        // reaches it exactly as the .env writes it.
+        let env = "AWS_ENDPOINT=https://s3.eu-west-3.amazonaws.com\n";
+        assert_eq!(
+            derive_services(env, Dialect::Laravel).shared.s3_endpoint,
+            None
+        );
     }
 }
