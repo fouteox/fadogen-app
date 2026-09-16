@@ -109,17 +109,34 @@ pub async fn auto_start_services(state: &AppState) {
             // running Machine: the durable token makes this launch retry
             // it, the in-memory error having died with the process (review
             // of PR #63).
-            if let Ok(unit_paths) = crate::commands::services::mode::app_unit_paths()
-                && let Some(failure) =
+            if let Ok(unit_paths) = crate::commands::services::mode::app_unit_paths() {
+                if let Some(failure) =
                     mode::manager::retry_pending_native_stop(&state.podman, &unit_paths, &state.db)
                         .await
-            {
-                // The Native status now carries the reconciliation slot:
-                // without this, the workload would keep running beside the
-                // natives with no signal until another restart (review of
-                // PR #63).
-                let app_error: crate::error::AppError = failure.into();
-                state.record_startup_reconciliation_error(&app_error).await;
+                {
+                    // The Native status now carries the reconciliation
+                    // slot: without this, the workload would keep running
+                    // beside the natives with no signal until another
+                    // restart (review of PR #63).
+                    let app_error: crate::error::AppError = failure.into();
+                    state.record_startup_reconciliation_error(&app_error).await;
+                }
+                // The Native launch meets a surviving mailpit.container too:
+                // its `[Install]` section had the Machine cold-boot it, and
+                // its container would hold 1025 and 8025 against the native
+                // Mailpit started just below (ADR 0025). A reference copy
+                // that is not there — every launch once this ran, and every
+                // launch of an install that never entered the Container
+                // mode — drives nothing at all, Machine or no Machine.
+                if let Err(e) =
+                    mode::units::remove_retired_units(&state.podman, &unit_paths.reference_dir)
+                        .await
+                {
+                    // Never a refusal: an unreachable or stopped Machine
+                    // publishes no port, and the Container reconciliation
+                    // retries the removal whole.
+                    log::warn!("[Startup] Retired Units not removed: {e}");
+                }
             }
             start_native_services(state).await;
         }
@@ -968,17 +985,36 @@ retry the Container mode from the dashboard"
                         &resolved,
                         &unit_paths.reference_dir,
                     );
-                    // A past release's Units that this one no longer
-                    // delivers go first: Mailpit's container republishes
-                    // the ports of the native binary that now serves both
-                    // modes (ADR 0025), and nothing else would ever take
-                    // its deposited file away.
-                    if let Err(e) =
-                        mode::units::remove_retired_units(&state.podman, &unit_paths.reference_dir)
-                            .await
+                    // What a past release deposited and this one no longer
+                    // delivers goes first (see
+                    // `mode::units::remove_retired_units`): Mailpit's
+                    // container republishes the ports of the native binary
+                    // that now serves both modes.
+                    match mode::units::remove_retired_units(
+                        &state.podman,
+                        &unit_paths.reference_dir,
+                    )
+                    .await
                     {
-                        error!("[Startup] Retired Units not removed: {e}");
-                        rollout_failure.get_or_insert(e);
+                        // Its container held 1025 and 8025 until now, and
+                        // the native Mailpit — started far above, before
+                        // the Engine gate, so it cannot wait for this — was
+                        // refused them. The ports are free: the start is
+                        // driven again, a no-op when it already succeeded.
+                        Ok(true) => {
+                            start_mailpit_service(
+                                state.emitter.clone(),
+                                state.mailpit.running.clone(),
+                                state.mailpit.startup_error.clone(),
+                                state.mailpit.logs.clone(),
+                            )
+                            .await;
+                        }
+                        Ok(false) => {}
+                        Err(e) => {
+                            error!("[Startup] Retired Units not removed: {e}");
+                            rollout_failure.get_or_insert(e);
+                        }
                     }
                     // A project deleted while the app was closed (or whose
                     // removal failed) left its Units deposited: the orphan

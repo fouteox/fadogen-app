@@ -427,11 +427,11 @@ pub async fn switch_to_container(
     // caller so the UI can name it instead of reporting a clean switch.
     let mut first_unit_failure: Option<ServiceError> = None;
 
-    // A past release's Units that this one no longer delivers go first:
-    // Mailpit's container republishes the ports of the native binary that
-    // now serves both modes (ADR 0025), and nothing else would ever take
-    // its deposited file away. Best-effort like the rest of the rollout —
-    // the switch completes, the failure surfaces.
+    // What a past release deposited and this one no longer delivers goes
+    // first (see [`units::remove_retired_units`]): Mailpit's container
+    // republishes the ports of the native binary that now serves both
+    // modes. Best-effort like the rest of the rollout — the switch
+    // completes, the failure surfaces.
     if let Err(failure) = units::remove_retired_units(podman, &unit_paths.reference_dir).await {
         log::warn!("[Mode] Removing the retired Units failed, the switch continues: {failure}");
         first_unit_failure.get_or_insert(failure);
@@ -1044,7 +1044,7 @@ pub async fn switch_to_native(
     // no port.
     let retired_failure = match units::remove_retired_units(podman, &unit_paths.reference_dir).await
     {
-        Ok(()) => None,
+        Ok(_) => None,
         Err(e) => match machine::observe(podman).await {
             Ok(state) if state != MachineState::Running => {
                 log::info!(
