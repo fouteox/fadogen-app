@@ -128,6 +128,15 @@ pub struct SharedEndpoint {
     pub path: String,
 }
 
+impl SharedEndpoint {
+    /// The same URL with `host` in place of the loopback it was read from.
+    pub fn on_host(&self, host: &str) -> String {
+        let Self { scheme, port, path } = self;
+        let port = port.map(|port| format!(":{port}")).unwrap_or_default();
+        format!("{scheme}://{host}{port}{path}")
+    }
+}
+
 /// The address a pod member joins the shared native Reverb on, resolved
 /// from the project's `.env` and the installed service's port.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,15 +145,6 @@ pub struct SharedReverb {
     /// `http` whenever the `.env` went through the Proxy local: the member
     /// joins the server directly, and a pod trusts no local CA.
     pub scheme: String,
-}
-
-impl SharedEndpoint {
-    /// The same URL with `host` in place of the loopback it was read from.
-    pub fn on(&self, host: &str) -> String {
-        let Self { scheme, port, path } = self;
-        let port = port.map(|port| format!(":{port}")).unwrap_or_default();
-        format!("{scheme}://{host}{port}{path}")
-    }
 }
 
 /// One project as the dynamic catalog needs it, all fields plain data so the
@@ -411,13 +411,20 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         // environment variable outranks the `.env`, and only the host it
         // names has to move — every port the `.env` carries is already the
         // native one the host listens on.
+        //
+        // The image leaves `$_ENV` empty (`variables_order=GPCS`), which
+        // costs these nothing: Laravel's `Env` builds its repository from
+        // phpdotenv's default adapters, `$_SERVER` and `getenv()`, and the
+        // published config files read every key below through `env()` —
+        // `config/broadcasting.php` and `config/filesystems.php` of the
+        // Reverb archive say so verbatim.
         if spec.typesense {
             unit.environment
                 .push(EnvVar::new("TYPESENSE_HOST", gateway));
         }
         if let Some(endpoint) = spec.s3_endpoint {
             unit.environment
-                .push(EnvVar::new("AWS_ENDPOINT", endpoint.on(gateway)));
+                .push(EnvVar::new("AWS_ENDPOINT", endpoint.on_host(gateway)));
         }
         // Reverb is the one whose `.env` address is not the native server's:
         // the generation writes the Proxy local's name, which a pod neither

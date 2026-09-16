@@ -418,9 +418,7 @@ async fn resolve_pod(
                 })
         }
         // Already the native address: only its host moves.
-        Some(env_services::DerivedReverb::Loopback { port, scheme }) => {
-            Some(SharedReverb { port, scheme })
-        }
+        Some(env_services::DerivedReverb::Loopback(reverb)) => Some(reverb),
         None => None,
     };
     let cache = match derived.cache {
@@ -699,18 +697,27 @@ async fn shared_service_ports<'a>(
     pool: &SqlitePool,
     cached: &'a mut Option<ServicePorts>,
 ) -> &'a ServicePorts {
-    cached.get_or_insert(core_ports::fetch_service_ports(pool).await)
+    if cached.is_none() {
+        *cached = Some(core_ports::fetch_service_ports(pool).await);
+    }
+    cached.as_ref().expect("just read")
 }
 
-/// Whether moving this shared native service's port changes what a
-/// deposited pod runs with. Only Reverb's does: a project's `.env`
-/// addresses it through the Proxy local, so the member's address is
-/// resolved from the installed service, where Typesense and Garage keep the
-/// loopback port their own `.env` carries. Only recreating a container
-/// propagates a pinned variable, so this is what decides whether a port
-/// change has to redeposit the pods (issue #138).
-pub fn port_change_reaches_pods(service: ServiceId) -> bool {
-    matches!(service, ServiceId::Reverb)
+/// Which pods a move of this shared native service's port reaches, as a
+/// predicate over the resolved pods — `None` when no pod can follow the
+/// service at all, so the caller skips resolving them.
+///
+/// Only Reverb is followed: a project's `.env` addresses it through the
+/// Proxy local, so the member's address is resolved from the installed
+/// service, where Typesense and Garage keep the loopback port their own
+/// `.env` carries. Only recreating a container propagates a pinned
+/// variable, so this is what decides which pods a port change has to
+/// redeposit (issue #138).
+pub fn pods_following(service: ServiceId) -> Option<fn(&ProjectPod) -> bool> {
+    match service {
+        ServiceId::Reverb => Some(|pod| pod.reverb.is_some()),
+        _ => None,
+    }
 }
 
 /// The concrete PHP version of `project`: its own unless it carries the
@@ -3183,11 +3190,12 @@ mod tests {
         let after = resolve().await;
 
         assert_ne!(before[0].reverb, after[0].reverb);
-        assert!(port_change_reaches_pods(ServiceId::Reverb));
+        let follows = pods_following(ServiceId::Reverb).expect("pods follow Reverb");
+        assert!(follows(&after[0]));
         // Typesense and Garage keep the port their project's `.env`
         // carries, so nothing a pod runs with follows their service row.
-        assert!(!port_change_reaches_pods(ServiceId::Typesense));
-        assert!(!port_change_reaches_pods(ServiceId::Garage));
+        assert!(pods_following(ServiceId::Typesense).is_none());
+        assert!(pods_following(ServiceId::Garage).is_none());
     }
 
     #[tokio::test]
