@@ -9,41 +9,49 @@ These two qualifications prove it against the running services.
 Both are opt-in, `#[ignore]` by default, and live in
 `src-tauri/src/domain/projects/generation/steps/native_services_tests.rs`.
 
-## What they touch
+## What they need, and what they touch
 
-Each test starts its own instance of the service, on ports taken free at that
-moment, under a temporary directory erased when the test ends. It uses the
-installed binary and nothing else of the installation: not its data directory,
-not its configuration, not its ports. The user's own Typesense and Garage are
-never contacted, started or stopped, and the test kills its instance on the way
-out, including when an assertion fails.
+Nothing installed. Each test fetches the service's own binary from the metadata
+endpoint the app uses, checks the published SHA-256 and caches the result under
+`src-tauri/.fixtures`, keyed by version, so only the first run downloads
+anything: about 36 MiB for Typesense and 15 MiB for Garage. The binaries exist
+for macOS and Linux, on both architectures, which is what lets a hosted runner
+execute these.
+
+Each test then starts its own instance, on ports taken free at that moment,
+under a temporary directory erased when the test ends. An existing installation
+is never read or contacted: not its binaries, not its data directories, not its
+configuration, not its ports. The instance is killed on the way out, including
+when an assertion fails.
 
 ## Reproduce
 
-Prerequisites: the service installed from the app, so its binary exists under
-the shared binary directory, plus the repository's normal Rust test setup. Both
-tests run in about a second.
-
-Typesense:
+Both run from `make test`, which is the normal way in. On a warm cache the pair
+takes about three and a half seconds.
 
 ```bash
-cd src-tauri && FADOGEN_DISPOSABLE_TYPESENSE_TESTS=1 cargo test --lib scout_env_indexes_and_finds_a_document_in_the_native_typesense -- --ignored --nocapture
+make test-services
 ```
 
-Garage:
+One at a time, from `src-tauri`:
 
 ```bash
-cd src-tauri && FADOGEN_DISPOSABLE_GARAGE_TESTS=1 cargo test --lib s3_env_writes_and_reads_a_file_in_the_native_garage -- --ignored --nocapture
+FADOGEN_DISPOSABLE_TYPESENSE_TESTS=1 cargo test --lib scout_env_indexes_and_finds_a_document_in_the_native_typesense -- --ignored --nocapture
 ```
 
-Without the environment variable the test fails on its first assertion rather
-than running, which is what keeps `cargo test -- --ignored` from starting
-servers nobody asked for.
+```bash
+FADOGEN_DISPOSABLE_GARAGE_TESTS=1 cargo test --lib s3_env_writes_and_reads_a_file_in_the_native_garage -- --ignored --nocapture
+```
+
+Without its environment variable a test fails on its first assertion rather
+than running, which is what keeps a bare `cargo test -- --ignored` from
+downloading binaries and starting servers nobody asked for. CI sets both in the
+`rust` job, right after `cargo test`.
 
 ## What each one establishes
 
 Typesense starts with the fixed `TYPESENSE_API_KEY` the manager passes, the way
-the installed one starts. The test then reads the address and the key back out
+the installed one is started. The test then reads the address and the key back out
 of the block `scout_env_values` writes, creates a collection, indexes a
 document and searches for it. A key or a port that disagreed with the running
 service fails here. A last request with a key the server does not know must
