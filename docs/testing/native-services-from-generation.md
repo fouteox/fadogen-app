@@ -31,7 +31,7 @@ killed on the way out, including when an assertion fails.
 ## Reproduce
 
 All three run from `make test`, which is the normal way in. On a warm cache they
-take about six seconds.
+take about six seconds, measured on 2026-09-16.
 
 To fill the cache without starting anything, which is also what makes a later
 `make test` work offline:
@@ -42,7 +42,8 @@ make fixtures
 
 That target fails if a published archive stops matching the checksum its
 metadata carries, so it doubles as a check on the distribution itself. On a
-cold cache it takes about five seconds.
+cold cache it takes about five seconds, the three archives measured together on
+2026-09-16.
 
 ```bash
 make test-services
@@ -126,5 +127,7 @@ protocol and starts no server, which would cost a PHP runtime and a WebSocket
 client for a second copy of the same fact. That a generated project broadcasts
 an event its browser receives stays a manual qualification. The host side has
 its own guard: `the_reverb_block_serves_the_host_a_generated_project_addresses`,
-in `caddy::caddyfile`, holds the name the generation writes to the block the
-Proxy local mounts.
+in `caddy::caddyfile`, checks that a block is mounted on that name and reaches
+the port Reverb runs on. The two sides cannot name different hosts in the first
+place: both compose it through `shared_service_host` from the subdomain
+constant.

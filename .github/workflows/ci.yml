@@ -313,7 +313,7 @@ jobs:
         working-directory: src-tauri
         run: cargo test --workspace --locked
 
-      # The qualification below fetches each service's published binary. The
+      # The qualification below fetches each service's published build. The
       # cache key is the digest of the metadata files themselves, so a newly
       # published version misses the cache instead of being served a stale
       # one, and a green rerun downloads nothing. This job runs on
@@ -333,7 +333,7 @@ jobs:
           } | sha256sum | cut -d' ' -f1)
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
-      - name: Cache service binaries
+      - name: Cache service builds
         if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
