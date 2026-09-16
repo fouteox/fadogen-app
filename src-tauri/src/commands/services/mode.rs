@@ -5,6 +5,7 @@ use tauri::State;
 use crate::AppState;
 use crate::domain::services::caddy;
 use crate::domain::services::cloudflared;
+use crate::domain::services::core::ServiceId;
 use crate::domain::services::error::Result as ServiceResult;
 use crate::domain::services::mode::Platform;
 use crate::domain::services::mode::manager::{
@@ -393,6 +394,58 @@ pub async fn set_project_container_state(
                 .record_project_reconciliation_error(&project_id, &failure)
                 .await;
             Err(failure)
+        }
+    }
+}
+
+/// Propagates a shared native service's port move to the Container-mode
+/// projects: the pods whose PHP member pins an address resolved from that
+/// service are redeposited and restarted, the only gesture that recreates a
+/// container and so the only one that propagates a pinned variable
+/// (issue #138). A service no pod follows costs nothing.
+///
+/// Best effort: a project whose gesture fails records its own banner, and
+/// the next launch reconciles whatever is left — the reconciliation there
+/// compares the same rendering.
+pub(crate) async fn propagate_shared_service_port(state: &AppState, service: ServiceId) {
+    let Some(follows) = projects::pods_following(service) else {
+        return;
+    };
+    // Nothing is deposited to reconcile outside the Container mode, and the
+    // gesture below would refuse every project one by one anyway.
+    if crate::domain::services::mode::get_current_mode(&state.db).await != DevMode::Container {
+        return;
+    }
+    let unit_paths = match app_unit_paths() {
+        Ok(paths) => paths,
+        Err(e) => {
+            log::error!("[Mode] Unit paths unavailable, pods not redeposited: {e}");
+            return;
+        }
+    };
+    // Only the already-deposited projects: a never-deposited one has no
+    // desired state to reconcile, and a launch never births one either
+    // (ADR 0017).
+    let pods = match projects::resolve_project_pods(
+        &state.db,
+        &unit_paths.reference_dir,
+        &unit_paths.php_settings_root,
+        projects::ResolveScope::AlreadyDeposited,
+    )
+    .await
+    {
+        Ok(pods) => pods,
+        Err(e) => {
+            log::error!("[Mode] Pods not resolved after {service:?} moved its port: {e}");
+            return;
+        }
+    };
+    for pod in pods.iter().filter(|pod| follows(pod)) {
+        if let Err(e) = switch_project_container_state(state, &pod.project_id, None).await {
+            log::error!(
+                "[Mode] Project {} not redeposited after {service:?} moved its port: {e}",
+                pod.slug
+            );
         }
     }
 }
@@ -946,6 +999,9 @@ mod tests {
             host_gateway: Some("host.containers.internal"),
             database: None,
             cache: None,
+            typesense: false,
+            s3_endpoint: None,
+            reverb: None,
         };
         std::fs::write(
             reference_dir.join(catalog::project_pod_file_name("alpha")),

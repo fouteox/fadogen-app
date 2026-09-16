@@ -57,7 +57,7 @@ macro_rules! singleton_commands {
                 port: u16,
                 auto_start: bool,
             ) -> Result<()> {
-                Ok(singleton::update_config(
+                let port_changed = singleton::update_config(
                     &$Ops,
                     &state.db,
                     &state.$state_field,
@@ -66,7 +66,18 @@ macro_rules! singleton_commands {
                     auto_start,
                     state.emitter.clone(),
                 )
-                .await?)
+                .await?;
+                if port_changed {
+                    // A pod can carry this port in a pinned environment
+                    // variable, and only recreating the container
+                    // propagates it (issue #138).
+                    $crate::commands::services::mode::propagate_shared_service_port(
+                        &state,
+                        singleton::SingletonIdentity::service_id(&$Ops),
+                    )
+                    .await;
+                }
+                Ok(())
             }
 
             #[tauri::command]

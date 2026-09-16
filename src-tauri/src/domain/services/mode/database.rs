@@ -432,6 +432,9 @@ mod tests {
                 url_scheme: None,
             }),
             cache: None,
+            typesense: false,
+            s3_endpoint: None,
+            reverb: None,
         }
     }
 
@@ -825,6 +828,9 @@ mod image_tests {
                 host_gateway: Some("host.containers.internal"),
                 database: Some(&db),
                 cache: None,
+                typesense: false,
+                s3_endpoint: None,
+                reverb: None,
             };
             let (_, unit) = catalog::project_database(&spec).unwrap();
             let container = DisposableDatabase {

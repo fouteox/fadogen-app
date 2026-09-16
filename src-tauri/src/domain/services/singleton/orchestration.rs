@@ -124,19 +124,6 @@ pub async fn remove<S: SingletonOps>(
     Ok(())
 }
 
-/// The refusal the Container-mode creation validation raises: these shared
-/// services run natively in either mode, but nothing yet joins them to a
-/// pod, so a project in containers cannot select them. ADR 0025 has already
-/// decided the refusal goes once the pods reach them on the host gateway
-/// (issue #138).
-pub fn container_mode_refusal(service: crate::domain::services::core::ServiceId) -> ServiceError {
-    ServiceError::InitFailed(format!(
-        "{} is not available in Container mode; {} in containers comes with the per-project Units.",
-        service.display_name(),
-        service.display_name().to_lowercase()
-    ))
-}
-
 /// Starts a shared service with pre-checks + post-start hook.
 pub async fn start<S: SingletonRepository + SingletonHooks>(
     ops: &S,
@@ -169,6 +156,10 @@ pub async fn start<S: SingletonRepository + SingletonHooks>(
 
 /// Updates a singleton service's config (port + auto_start), regenerates Caddy,
 /// and restarts if the port changed while running.
+///
+/// Returns whether the port moved: a Container-mode pod can carry that port
+/// in a pinned environment variable, which only the container's recreation
+/// propagates (issue #138).
 pub async fn update_config<S: SingletonOps>(
     ops: &S,
     pool: &SqlitePool,
@@ -177,7 +168,7 @@ pub async fn update_config<S: SingletonOps>(
     port: u16,
     auto_start: bool,
     emitter: EventEmitter,
-) -> Result<()> {
+) -> Result<bool> {
     let service = SingletonIdentity::service_id(ops);
 
     if !ops.is_installed(pool).await? {
@@ -213,7 +204,7 @@ pub async fn update_config<S: SingletonOps>(
         start(ops, emitter, pool, state).await?;
     }
 
-    Ok(())
+    Ok(port_changed)
 }
 
 /// Checks for updates to a singleton service binary.
