@@ -307,7 +307,7 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
     Ok(())
 }
 
-/// Journal of one Fadogen Unit service (e.g. `mailpit.service`, or a project
+/// Journal of one Fadogen Unit service (e.g. `fadogen-network.service`, or a project
 /// pod's `fadogen-<slug>-pod.service`), most recent lines. The name is
 /// validated in the domain against the observable Units — the static
 /// catalog plus the deposited project pods —: it ends up on a remote shell
@@ -317,13 +317,14 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
 pub async fn get_unit_logs(state: State<'_, AppState>, service: String) -> Result<Vec<String>> {
     let unit_paths = app_unit_paths()?;
     // Unreadable reference copies degrade to the static catalog, exactly
-    // like the status observation: the Mailpit journal does not depend on
-    // the project references, only a project pod's does (review of PR #63).
+    // like the status observation: the static catalog's journal does not
+    // depend on the project references, only a project pod's does (review
+    // of PR #63).
     let observable = match observable_units(&unit_paths) {
         Ok(observable) => observable.into_iter().map(|o| o.unit).collect(),
         Err(e) => {
             log::warn!("[Mode] Deposited pods unreadable, static log allowlist only: {e}");
-            units::delivered_units(&unit_paths)
+            units::delivered_units()
         }
     };
     Ok(units::unit_logs(&state.podman, &observable, &service).await?)
@@ -798,7 +799,6 @@ pub(crate) async fn reconcile_all_octane_watchers_for_mode(state: &AppState, mod
 /// The host-side Unit directories, resolved from the app paths.
 pub fn app_unit_paths() -> Result<UnitPaths> {
     Ok(UnitPaths {
-        mailpit_data_dir: paths::mailpit_data_dir()?,
         reference_dir: paths::units_reference_dir()?,
         php_settings_root: paths::php_settings_root()?,
     })
@@ -828,7 +828,6 @@ impl ModeSwitchSteps for AppModeSwitchSteps<'_> {
         let native = NativeStopHandles {
             php_fpm: state.php.running_fpm.clone(),
             datastore: state.datastore.running_services.clone(),
-            mailpit: state.mailpit.running.clone(),
             reverb: state.reverb.running.clone(),
             garage: state.garage.running.clone(),
             typesense: state.typesense.running.clone(),
@@ -949,6 +948,7 @@ mod tests {
             enabled,
             octane: true,
             volume_key,
+            host_gateway: Some("host.containers.internal"),
             database: None,
             cache: None,
         };

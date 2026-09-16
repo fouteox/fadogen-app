@@ -10,7 +10,6 @@ use tokio::sync::RwLock;
 use crate::domain::services::cloudflared::RunningTunnel;
 use crate::domain::services::datastore::RunningService;
 use crate::domain::services::error::Result;
-use crate::domain::services::mailpit::RunningMailpit;
 use crate::domain::services::mode::engine::PodmanStatus;
 use crate::domain::services::mode::machine::MachineState;
 use crate::domain::services::mode::projects::ProjectPod;
@@ -51,11 +50,10 @@ pub struct ModeStatus {
     pub image_pull_progress: Option<serde_json::Value>,
 }
 
-/// Host-side directories the Unit deposit needs: where the Mailpit data
-/// lives (mounted into the container so both modes share one mail history)
-/// and where the reference copies of the deposited Units are kept.
+/// Host-side directories the Unit deposit needs: where the reference copies
+/// of the deposited Units are kept, and the per-version native PHP settings
+/// the pod resolution reads.
 pub struct UnitPaths {
-    pub mailpit_data_dir: PathBuf,
     pub reference_dir: PathBuf,
     /// Root of the per-version native PHP settings (`infra::paths::
     /// php_settings_root`): the pod resolution derives the containers'
@@ -64,11 +62,11 @@ pub struct UnitPaths {
 }
 
 /// Runtime handles of every native service the Container mode stops. The
-/// Proxy local is deliberately absent: it keeps running in both modes.
+/// Proxy local and Mailpit are deliberately absent: they keep running in
+/// both modes (ADR 0025).
 pub struct NativeStopHandles {
     pub php_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
     pub datastore: Arc<RwLock<HashMap<String, RunningService>>>,
-    pub mailpit: Arc<RwLock<Option<RunningMailpit>>>,
     pub reverb: Arc<RwLock<Option<RunningSingleton>>>,
     pub garage: Arc<RwLock<Option<RunningSingleton>>>,
     pub typesense: Arc<RwLock<Option<RunningSingleton>>>,
@@ -91,8 +89,8 @@ pub trait ModeSwitchSteps {
     ) {
     }
 
-    /// Stops every native service except the Proxy local and waits for the
-    /// Mailpit ports to be released.
+    /// Stops every native service except the Proxy local and Mailpit,
+    /// which run in either mode.
     async fn stop_native_services(&mut self);
 
     /// Records that every pinned image the switch is about to run is
