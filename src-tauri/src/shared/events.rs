@@ -210,9 +210,6 @@ pub struct ImagePullComplete {
 pub struct PersonalBlobUpdated;
 
 #[derive(Clone, Serialize, specta::Type)]
-pub struct ModeChanged;
-
-#[derive(Clone, Serialize, specta::Type)]
 pub struct ServicesReady;
 
 #[derive(Clone, Serialize, specta::Type)]

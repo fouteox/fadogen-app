@@ -12,10 +12,10 @@ use std::path::{Path, PathBuf};
 
 use sqlx::SqlitePool;
 
-use crate::domain::projects::Project;
 use crate::domain::projects::container_port::ensure_container_port;
 use crate::domain::projects::model::VERSION_DEFAULT;
 use crate::domain::projects::repository::SqliteProjectRepository;
+use crate::domain::projects::{DevMode, Project};
 use crate::domain::services::core::ServiceId;
 use crate::domain::services::core::ports::{self as core_ports, ServicePorts};
 use crate::domain::services::datastore::model::ServiceType;
@@ -124,41 +124,38 @@ impl ProjectPod {
     }
 }
 
-/// Resolves every project in the database into the pod spec the Container
-/// mode deposits. Allocates and persists a published port for projects that
-/// never had one (ADR 0014), and refuses the whole resolution when a
-/// project's PHP version has no FrankenPHP image: a silent empty deposit
-/// would masquerade as a working switch.
-///
-/// The desired state comes from the host reference copy of the pod file when
-/// one exists (its `[Install]` section is the source of truth, ADR 0017). On
-/// a project's first deposit the state derives from the Project model:
-/// a project living under a watched directory is born switched off, exactly
-/// the watcher rule of ADR 0017 that bounds the cost of a watched directory.
-/// The model does not record whether a project was created through Fadogen or
-/// detected by the watcher — both carry a `watched_directory_id` — so a
-/// Fadogen-created project caught in a mass switch deposit is born off too,
-/// which keeps the ADR's cost bound; a project created through Fadogen in
-/// Container mode deposits its own Units at creation, born on, and the
-/// reference copy preserves that state here ever after.
-/// Which projects a resolution covers.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ResolveScope {
-    /// Every project: the switch gesture, which may first-deposit.
-    All,
-    /// Only projects whose pod was already deposited (a host reference copy
-    /// exists): the app-startup redeposit, which never first-deposits — the
-    /// desired state of a never-deposited project comes from a user gesture,
-    /// not from launching the app (ADR 0017).
-    AlreadyDeposited,
+/// The outcome of a bulk resolution: the pods that resolved, and the
+/// projects whose own spec refused. A refusal is kept under its project id
+/// instead of failing the whole loop (ADR 0025): a project whose PHP
+/// version has no FrankenPHP image is refused alone, and every other pod
+/// still runs.
+pub struct ResolvedPods {
+    pub pods: Vec<ProjectPod>,
+    pub refused: Vec<(String, ServiceError)>,
 }
 
+/// Resolves the pods the local stack owes into the specs the deposit
+/// renders. Allocates and persists a published port for projects that never
+/// had one (ADR 0014).
+///
+/// Two kinds of project are covered (ADR 0025). A Container-mode project
+/// whose desired state some gesture already recorded: the state comes from
+/// the host reference copy of the pod file when one exists (its `[Install]`
+/// section is the source of truth, ADR 0017), arbitrated against the
+/// durable birth flag. And a Native-mode project whose deposited pod is
+/// still recorded ON, or whose stop-pending token stands: the residue of a
+/// native transition that failed past its mode write, resolved switched OFF
+/// so this pass finishes the stop — nothing else would.
+///
+/// A Container-mode project that never deposited anything is skipped unless
+/// its row carries a birth intent or a stop-pending token: the desired state
+/// of a never-deposited pod comes from a user gesture, not from launching
+/// the app (ADR 0017).
 pub async fn resolve_project_pods(
     pool: &SqlitePool,
     reference_dir: &Path,
     php_settings_root: &Path,
-    scope: ResolveScope,
-) -> Result<Vec<ProjectPod>> {
+) -> Result<ResolvedPods> {
     let repo = SqliteProjectRepository::new(pool.clone());
     let projects = repo
         .get_all()
@@ -167,10 +164,11 @@ pub async fn resolve_project_pods(
 
     let mut shared = SharedResolution::default();
     let mut pods = Vec::with_capacity(projects.len());
+    let mut refused = Vec::new();
     for project in projects {
-        // A missing tree is a stale row, not a switch blocker: the probe
-        // would otherwise recreate the directory through the bind mount or
-        // refuse the whole switch. Caddy applies the same tolerance.
+        // A missing tree is a stale row, not a blocker: the probe would
+        // otherwise recreate the directory through the bind mount. Caddy
+        // applies the same tolerance.
         if !Path::new(&project.path).exists() {
             log::warn!(
                 "[Mode] Project {} has no tree at {}, its pod is skipped",
@@ -179,121 +177,143 @@ pub async fn resolve_project_pods(
             );
             continue;
         }
-        let slug = slug_from_local_url(&project)?;
-        let key = volume_key(&project.id).ok_or_else(|| {
-            ServiceError::InvalidInput(format!(
-                "project {} has an unusable id: {}",
-                project.name, project.id
-            ))
-        })?;
-        let desired = desired_state(reference_dir, &slug, &key)?;
-        // A copy-less project with a recorded born-on intent IS a pending
-        // first deposit: its birth gesture failed before any copy landed
-        // and the in-memory error died with the process — the startup
-        // rollout must deposit it, not skip it (review of PR #63). A
-        // copy-less project with a stop-pending token is a degraded OFF
-        // whose blind removal failed: its remote pod can still be running
-        // and enabled, and the rollout must finish that stop instead of
-        // skipping the project (review of PR #63). An unreadable token
-        // refuses the skip, conservatively.
-        if scope == ResolveScope::AlreadyDeposited
-            && desired.is_none()
-            && !project.container_born_on
-            && !stop_pending(reference_dir, &slug).map_err(|e| {
-                ServiceError::InitFailed(format!("unreadable stop-pending token of {slug}: {e}"))
-            })?
+        let id = project.id.clone();
+        let name = project.name.clone();
+        match resolve_listed_project(
+            pool,
+            &repo,
+            project,
+            php_settings_root,
+            reference_dir,
+            &mut shared,
+        )
+        .await
         {
-            continue;
+            Ok(Some(pod)) => pods.push(pod),
+            Ok(None) => {}
+            // Refused alone: the failure is recorded under ITS project and
+            // every other pod is still resolved and driven (ADR 0025).
+            Err(failure) => {
+                log::warn!("[Mode] Project {name} is refused alone: {failure}");
+                refused.push((id, failure));
+            }
         }
-        // First deposit: a project created through Fadogen while Container
-        // mode was active is born switched on — the intent lives in the row
-        // and survives any failed birth gesture (review of PR #63); a
-        // watcher-discovered project is born switched off. A copy DIVERGING
-        // from the flag after at least one explicit gesture means the
-        // latest gesture failed past its durable intent (the flag is
-        // written first, the copy only advances on success): the intent is
-        // honored over the surviving opposite-valued copy, or a full retry
-        // would silently resurrect the pre-gesture state (review of
-        // PR #63). With no gesture ever recorded (revision 0), the copy
-        // stays authoritative — a bulk birth writes copies without touching
-        // the flag.
-        let (enabled, replayed_off) = match desired {
-            Some(recorded) if recorded != project.container_born_on => {
-                // An indeterminate revision read must not pass for "no
-                // gesture ever": redepositing the old recorded state on a
-                // transient failure would silently drop the latest toggle
-                // intent while the retry reports clean (review of PR #63).
-                let (_, revision) = repo
-                    .birth_state(&project.id)
-                    .await
-                    .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-                let enabled = arbitrate_desired(recorded, project.container_born_on, revision);
-                // The flag won an OFF over an ON copy: the original OFF
-                // gesture failed before its stop, and the bulk gesture must
-                // finish it (review of PR #63).
-                (enabled, recorded && !enabled)
-            }
-            Some(recorded) => {
-                // Copy and flag agree — but a stop-pending token remembers
-                // an OFF whose stop (and both reversions) failed: the bulk
-                // gesture must still finish that stop, and an indeterminate
-                // token read refuses the resolution instead of demoting the
-                // stop (review of PR #63).
-                let replayed = !recorded
-                    && stop_pending(reference_dir, &slug).map_err(|e| {
-                        ServiceError::InitFailed(format!(
-                            "unreadable stop-pending token of {slug}: {e}"
-                        ))
-                    })?;
-                (recorded, replayed)
-            }
-            None => {
-                // Copy-less: after ANY explicit gesture the durable flag is
-                // the latest intent — a standalone project explicitly
-                // switched OFF must not be rebirthed ON by the standalone
-                // default (review of PR #63). The standalone ON birth is
-                // reserved for revision zero: no gesture ever ran.
-                let (_, revision) = repo
-                    .birth_state(&project.id)
-                    .await
-                    .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-                let enabled = if revision > 0 {
-                    project.container_born_on
-                } else {
-                    project.watched_directory_id.is_none()
-                };
-                // A copy-less OFF with a stop-pending token: the degraded
-                // OFF gesture's blind removal failed, and its possibly
-                // still-running remote pod needs a STOP, not the
-                // try-restart a plain OFF deposit gets (review of PR #63).
-                let replayed = !enabled
-                    && stop_pending(reference_dir, &slug).map_err(|e| {
-                        ServiceError::InitFailed(format!(
-                            "unreadable stop-pending token of {slug}: {e}"
-                        ))
-                    })?;
-                (enabled, replayed)
-            }
-        };
-        pods.push(
+    }
+    Ok(ResolvedPods { pods, refused })
+}
+
+/// One project of the bulk resolution: `None` when nothing is owed for it.
+async fn resolve_listed_project(
+    pool: &SqlitePool,
+    repo: &SqliteProjectRepository,
+    project: Project,
+    php_settings_root: &Path,
+    reference_dir: &Path,
+    shared: &mut SharedResolution,
+) -> Result<Option<ProjectPod>> {
+    let slug = slug_from_local_url(&project)?;
+    let key = volume_key(&project.id).ok_or_else(|| {
+        ServiceError::InvalidInput(format!(
+            "project {} has an unusable id: {}",
+            project.name, project.id
+        ))
+    })?;
+    let desired = desired_state(reference_dir, &slug, &key)?;
+    let stop_pending = stop_pending(reference_dir, &slug).map_err(|e| {
+        ServiceError::InitFailed(format!("unreadable stop-pending token of {slug}: {e}"))
+    })?;
+
+    // A native project owes the Machine one thing: that its pod be off. Its
+    // recorded ON copy, or a standing stop-pending token, is the residue of
+    // a native transition whose stop failed — this pass is what finishes it
+    // (ADR 0025). With the copy already OFF and no token, nothing is owed.
+    if project.mode == DevMode::Native {
+        if desired != Some(true) && !stop_pending {
+            return Ok(None);
+        }
+        return Ok(Some(
             resolve_pod(
                 pool,
-                &repo,
+                repo,
                 &project,
                 php_settings_root,
                 reference_dir,
                 PodIdentity {
                     slug,
                     volume_key: key,
-                    enabled,
-                    replayed_off,
+                    enabled: false,
+                    replayed_off: true,
                 },
-                &mut shared,
+                shared,
             )
             .await?,
-        );
+        ));
     }
-    Ok(pods)
+
+    // A copy-less project with a recorded born-on intent IS a pending first
+    // deposit: its birth gesture failed before any copy landed and the
+    // in-memory error died with the process — the rollout must deposit it,
+    // not skip it (review of PR #63). A copy-less project with a
+    // stop-pending token is a degraded OFF whose blind removal failed: its
+    // remote pod can still be running and enabled, and the rollout must
+    // finish that stop instead of skipping the project (review of PR #63).
+    if desired.is_none() && !project.container_born_on && !stop_pending {
+        return Ok(None);
+    }
+    // First deposit: a project created through Fadogen in Container mode is
+    // born switched on — the intent lives in the row and survives any failed
+    // birth gesture (review of PR #63). A copy DIVERGING from the flag after
+    // at least one explicit gesture means the latest gesture failed past its
+    // durable intent (the flag is written first, the copy only advances on
+    // success): the intent is honored over the surviving opposite-valued
+    // copy, or a full retry would silently resurrect the pre-gesture state
+    // (review of PR #63). With no gesture ever recorded (revision 0), the
+    // copy stays authoritative.
+    let (enabled, replayed_off) = match desired {
+        Some(recorded) if recorded != project.container_born_on => {
+            // An indeterminate revision read must not pass for "no gesture
+            // ever": redepositing the old recorded state on a transient
+            // failure would silently drop the latest toggle intent while the
+            // retry reports clean (review of PR #63).
+            let (_, revision) = repo
+                .birth_state(&project.id)
+                .await
+                .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+            let enabled = arbitrate_desired(recorded, project.container_born_on, revision);
+            // The flag won an OFF over an ON copy: the original OFF gesture
+            // failed before its stop, and this pass must finish it (review
+            // of PR #63).
+            (enabled, recorded && !enabled)
+        }
+        // Copy and flag agree — but a stop-pending token remembers an OFF
+        // whose stop (and both reversions) failed: this pass must still
+        // finish that stop (review of PR #63).
+        Some(recorded) => (recorded, !recorded && stop_pending),
+        // Copy-less: the durable flag is the latest intent, and a copy-less
+        // OFF with a stop-pending token needs a STOP, not the try-restart a
+        // plain OFF deposit gets (review of PR #63).
+        None => (
+            project.container_born_on,
+            !project.container_born_on && stop_pending,
+        ),
+    };
+    Ok(Some(
+        resolve_pod(
+            pool,
+            repo,
+            &project,
+            php_settings_root,
+            reference_dir,
+            PodIdentity {
+                slug,
+                volume_key: key,
+                enabled,
+                replayed_off,
+            },
+            shared,
+        )
+        .await?,
+    ))
 }
 
 /// Resolves one project into its pod spec, the desired state forced to
@@ -823,13 +843,6 @@ pub fn arbitrate_desired(recorded: bool, flag: bool, revision: i64) -> bool {
 /// project resolving exactly as the user asked, never from a stale
 /// creation-time snapshot (review of PR #63).
 pub struct BirthWrite {
-    /// The flag's value before this write, for a conditional rollback.
-    pub previous: bool,
-    /// The revision before this write: a rollback restores BOTH — a plain
-    /// setter would bump the revision and turn a rejected gesture on a
-    /// revision-zero standalone into a fake explicit OFF (review of
-    /// PR #63).
-    pub previous_revision: i64,
     /// The revision THIS write produced: a later read showing another
     /// revision proves a newer explicit gesture wrote in between — a
     /// boolean alone cannot tell two same-valued gestures apart (review
@@ -842,40 +855,11 @@ pub async fn record_birth_state(
     project_id: &str,
     enabled: bool,
 ) -> Result<BirthWrite> {
-    let repo = SqliteProjectRepository::new(pool.clone());
-    let (previous, previous_revision) = repo
-        .birth_state(project_id)
-        .await
-        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-    let revision = repo
+    let revision = SqliteProjectRepository::new(pool.clone())
         .set_container_born_on(project_id, enabled)
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-    Ok(BirthWrite {
-        previous,
-        previous_revision,
-        revision,
-    })
-}
-
-/// Rolls a rejected gesture's birth write back to its pre-gesture flag AND
-/// revision, atomically conditional on the gesture's own revision: a newer
-/// gesture's write wins the compare-and-set and nothing is touched (review
-/// of PR #63).
-pub async fn rollback_birth_state(
-    pool: &SqlitePool,
-    project_id: &str,
-    write: &BirthWrite,
-) -> Result<bool> {
-    SqliteProjectRepository::new(pool.clone())
-        .restore_birth_state(
-            project_id,
-            write.previous,
-            write.previous_revision,
-            write.revision,
-        )
-        .await
-        .map_err(|e| ServiceError::InvalidInput(e.to_string()))
+    Ok(BirthWrite { revision })
 }
 
 /// The project's slug alone, for the gestures that must act even when its
@@ -1047,34 +1031,38 @@ pub fn clear_stop_pending(reference_dir: &Path, slug: &str) -> std::io::Result<(
     }
 }
 
-/// Host-side token recording that a Native switch could not stop the
-/// container Units on a RUNNING Machine: the mode is already persisted and
-/// the in-memory error dies with a remount or relaunch, while the Native
-/// status never exposes reconciliation errors — without this token the
-/// container workload would keep running beside the natives with no
-/// recovery. Consumed by the retried stop at the next Native launch, or by
-/// the switch's own successful stop (review of PR #63).
-const NATIVE_STOP_PENDING: &str = "native-stop.pending";
-
-pub fn mark_native_stop_pending(reference_dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(reference_dir)?;
-    std::fs::write(reference_dir.join(NATIVE_STOP_PENDING), "#")
-}
-
-pub fn native_stop_pending(reference_dir: &Path) -> std::io::Result<bool> {
-    match std::fs::metadata(reference_dir.join(NATIVE_STOP_PENDING)) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
+/// Settles the durable Machine tokens after a container reconciliation
+/// pass (ADR 0025).
+///
+/// A pass that ended with a failure keeps BOTH: a stale token only
+/// re-schedules idempotent gestures at the next launch, where a consumed
+/// one would strand a pod the failure left down (issue #67). A pass that
+/// settled cleanly consumes the machine-boot token — every owed boot
+/// gesture ran, was legitimately skipped or left its pod visibly pending —
+/// and, when it was the user's own "Reconcile the containers" gesture, the
+/// inventory-unread token too: that gesture is exactly what the token asks
+/// for, where a launch can only publish it.
+///
+/// A machine-boot token that cannot be removed is benign and only logged: a
+/// survivor re-schedules idempotent gestures and publishes no error. A
+/// surviving inventory-unread token is not, and surfaces: left standing, it
+/// would make every later launch publish an error the advertised retry can
+/// never clear (review of PR #63).
+pub fn settle_machine_tokens(
+    reference_dir: &Path,
+    settled: bool,
+    gesture: bool,
+) -> std::io::Result<()> {
+    if !settled {
+        return Ok(());
     }
-}
-
-pub fn clear_native_stop_pending(reference_dir: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(reference_dir.join(NATIVE_STOP_PENDING)) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
+    if let Err(e) = clear_machine_boot_pending(reference_dir) {
+        log::warn!("[Mode] Machine-boot token not cleared: {e}");
     }
+    if gesture {
+        clear_inventory_unread(reference_dir)?;
+    }
+    Ok(())
 }
 
 /// Host-side token recording that the app booted the Machine (or waited on
@@ -1823,43 +1811,6 @@ pub async fn remove_orphan_project_units(
 /// resolution — so a broken row can never leave a pod running: every
 /// deposited `.pod` yields its pod Unit, and stopping a pod's service stops
 /// its members (the generator's BindsTo).
-/// The pod Units of every living project, derived from the database alone:
-/// a first ON deposit can leave an enabled REMOTE-ONLY pod — its copy never
-/// landed and its repair failed with the Machine — invisible to the
-/// reference-derived stop list. The Native switch stops these identities
-/// too, tolerantly; a row whose slug cannot be derived is skipped with a
-/// warning, a stop being harmless to data (review of PR #63).
-pub async fn database_pod_units(pool: &SqlitePool) -> Result<Vec<Unit>> {
-    let repo = SqliteProjectRepository::new(pool.clone());
-    let projects = repo
-        .get_all()
-        .await
-        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-    let mut units = Vec::new();
-    for project in &projects {
-        match slug_from_local_url(project) {
-            Ok(slug) => units
-                .push(crate::domain::units::model::PodUnit::new(format!("fadogen-{slug}")).into()),
-            Err(e) => log::warn!("[Mode] Project {} has no usable slug: {e}", project.name),
-        }
-    }
-    Ok(units)
-}
-
-/// The pod Units named by every pending deletion tombstone: a project
-/// deleted after a remote-only first deposit has neither a reference copy
-/// nor a database row left — the tombstone is its only trace, and the
-/// Native switch must still stop that possibly running pod (review of
-/// PR #63).
-pub fn tombstoned_pod_units(reference_dir: &Path) -> Result<Vec<Unit>> {
-    Ok(deletion_tombstones(reference_dir)?
-        .into_iter()
-        .map(|(slug, _)| {
-            crate::domain::units::model::PodUnit::new(format!("fadogen-{slug}")).into()
-        })
-        .collect())
-}
-
 pub fn deposited_pod_units(reference_dir: &Path) -> Result<Vec<Unit>> {
     let mut units = Vec::new();
     let entries = match std::fs::read_dir(reference_dir) {
@@ -1935,19 +1886,24 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         dir.to_string_lossy().into_owned()
     }
+    /// A Container-mode project. Standalone ones are born switched on, like
+    /// a creation through Fadogen in that mode; a project under a watched
+    /// directory is born off, and so never first-deposits (ADR 0017).
     async fn create_project(
         pool: &SqlitePool,
         name: &str,
         php_version: &str,
         watched_directory_id: Option<String>,
     ) -> Project {
+        let born_on = watched_directory_id.is_none();
         SqliteProjectRepository::new(pool.clone())
             .create(
                 CreateProjectRequest {
                     name: name.to_string(),
                     path: existing_project_path(name),
                     watched_directory_id,
-                    container_born_on: false,
+                    mode: DevMode::Container,
+                    container_born_on: born_on,
                     octane: false,
                 },
                 &format!("https://{name}.dev.localhost"),
@@ -1974,14 +1930,10 @@ mod tests {
             .unwrap();
         let created = create_project(&pool, "myapp", VERSION_DEFAULT, None).await;
 
-        let pods = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
 
         assert_eq!(pods.len(), 1);
         let pod = &pods[0];
@@ -2017,6 +1969,7 @@ mod tests {
                     name: "root-app".into(),
                     path: tree.to_string_lossy().into_owned(),
                     watched_directory_id: None,
+                    mode: DevMode::Container,
                     container_born_on: false,
                     octane: false,
                 },
@@ -2025,20 +1978,22 @@ mod tests {
             )
             .await
             .unwrap();
+        // The bulk resolution only births a pod a gesture asked for
+        // (ADR 0017).
+        SqliteProjectRepository::new(pool.clone())
+            .set_container_born_on(&project.id, true)
+            .await
+            .unwrap();
 
         // A file named public is not a document-root directory.
         for public_file in [false, true] {
             if public_file {
                 std::fs::write(tree.join("public"), "not a directory").unwrap();
             }
-            let pods = resolve_project_pods(
-                &pool,
-                &reference_dir,
-                &php_root(&reference_dir),
-                ResolveScope::All,
-            )
-            .await
-            .unwrap();
+            let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+                .await
+                .unwrap()
+                .pods;
             let php = catalog::project_php(&pods[0].spec()).unwrap();
             let root = php
                 .environment
@@ -2096,9 +2051,10 @@ mod tests {
         )
         .unwrap();
 
-        let pods = resolve_project_pods(&pool, &reference_dir, &root, ResolveScope::All)
+        let pods = resolve_project_pods(&pool, &reference_dir, &root)
             .await
-            .unwrap();
+            .unwrap()
+            .pods;
         assert_eq!(pods[0].php_config.memory_limit, 512);
         assert_eq!(pods[0].php_config.upload_max_filesize, 128);
         let rendered = pods[0]
@@ -2140,14 +2096,10 @@ mod tests {
         )
         .unwrap();
 
-        let pods = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
 
         let by_slug = |slug: &str| pods.iter().find(|p| p.slug == slug).unwrap();
         assert!(by_slug("kept-on").enabled);
@@ -2167,7 +2119,7 @@ mod tests {
             .await
             .unwrap();
         let watched = create_watched_directory(&pool).await;
-        create_project(&pool, "reborn", "8.4", Some(watched)).await;
+        let reborn = create_project(&pool, "reborn", "8.4", Some(watched)).await;
         // The ghost was switched ON under another identity.
         std::fs::write(
             reference_dir.join("fadogen-reborn.pod"),
@@ -2175,28 +2127,34 @@ mod tests {
         )
         .unwrap();
 
-        let pods = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .unwrap();
-
-        // Watched directory: born off, the ghost's ON never inherited.
-        assert!(!pods.iter().find(|p| p.slug == "reborn").unwrap().enabled);
-
-        // The startup scope reads the ghost as never-deposited too.
-        let pods = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::AlreadyDeposited,
-        )
-        .await
-        .unwrap();
+        // The ghost's copy is not THIS project's: it records no desired
+        // state for it, so nothing is owed and no pod is resolved.
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
         assert!(pods.is_empty());
+        assert!(
+            !project_is_switched_on(
+                &reference_dir,
+                "reborn",
+                &volume_key(&reborn.id).expect("usable id"),
+            )
+            .unwrap(),
+            "the ghost's [Install] belongs to the ghost"
+        );
+
+        // Its own birth gesture is what births it — on, and from its own
+        // intent alone.
+        SqliteProjectRepository::new(pool.clone())
+            .set_container_born_on(&reborn.id, true)
+            .await
+            .unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
+        assert!(pods.iter().find(|p| p.slug == "reborn").unwrap().enabled);
     }
 
     #[tokio::test]
@@ -2418,28 +2376,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn first_deposit_derives_birth_state_from_the_watched_directory() {
-        // No reference copy: first deposit. A project under a watched
-        // directory is born switched off (the watcher rule of ADR 0017 that
-        // bounds the cost of a watched directory); a project registered
-        // outside any watched directory was a deliberate gesture, born on —
-        // and so is a Fadogen-created project, whose `container_born_on` row
-        // flag carries the intent even when its birth gesture never
-        // deposited a copy (review of PR #63).
+    async fn a_first_deposit_follows_the_durable_birth_flag_alone() {
+        // No reference copy: first deposit. The durable flag IS the intent
+        // a gesture recorded — a project the gesture switched OFF is
+        // resolved off, one it switched ON is resolved on — and a project
+        // no gesture ever touched is not resolved at all: the app never
+        // births a pod by itself (ADR 0017, ADR 0025).
         let (_dir, pool, reference_dir) = setup().await;
         php_repo::set_default_php_version(&pool, "8.4")
             .await
             .unwrap();
         let watched = create_watched_directory(&pool).await;
         create_project(&pool, "detected", "8.4", Some(watched.clone())).await;
-        create_project(&pool, "standalone", "8.4", None).await;
+        let standalone = create_project(&pool, "standalone", "8.4", None).await;
         let repo = SqliteProjectRepository::new(pool.clone());
+        repo.set_container_born_on(&standalone.id, true)
+            .await
+            .expect("record the birth gesture");
         let fadogenborn = repo
             .create(
                 CreateProjectRequest {
                     name: "fadogenborn".to_string(),
                     path: existing_project_path("fadogenborn"),
                     watched_directory_id: Some(watched),
+                    mode: DevMode::Container,
                     container_born_on: false,
                     octane: false,
                 },
@@ -2455,17 +2415,15 @@ mod tests {
             .await
             .expect("record the birth gesture");
 
-        let pods = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
 
+        // "detected" carries no gesture and no copy: nothing is owed for
+        // it, and no port is allocated behind the user's back.
+        assert!(pods.iter().all(|pod| pod.slug != "detected"));
         let by_slug = |slug: &str| pods.iter().find(|p| p.slug == slug).unwrap();
-        assert!(!by_slug("detected").enabled);
         assert!(by_slug("standalone").enabled);
         assert!(by_slug("fadogenborn").enabled);
     }
@@ -2548,34 +2506,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_php_version_without_frankenphp_image_refuses_the_resolution() {
+    async fn a_php_version_without_frankenphp_image_is_refused_alone() {
         // 8.2 is installable natively but serversideup publishes no
-        // FrankenPHP variant for it: the switch must refuse with a clear
-        // error, never deposit silently nothing (review of PR #55).
+        // FrankenPHP variant for it: that project alone is refused, with a
+        // clear error under its id, and every other pod still resolves and
+        // runs (ADR 0025).
         let (_dir, pool, reference_dir) = setup().await;
         php_repo::set_default_php_version(&pool, "8.4")
             .await
             .unwrap();
-        create_project(&pool, "legacy", "8.2", None).await;
+        let legacy = create_project(&pool, "legacy", "8.2", None).await;
+        create_project(&pool, "modern", "8.4", None).await;
 
-        let err = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .expect_err("missing image refuses the resolution");
+        let resolved = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .expect("the loop survives one project's refusal");
 
+        assert_eq!(
+            resolved
+                .pods
+                .iter()
+                .map(|pod| pod.slug.as_str())
+                .collect::<Vec<_>>(),
+            ["modern"],
+            "every other pod still resolves"
+        );
+        let (refused_id, failure) = resolved
+            .refused
+            .first()
+            .expect("the refusal is recorded under its project");
+        assert_eq!(refused_id, &legacy.id);
         assert!(matches!(
-            err,
+            failure,
             ServiceError::NoFrankenphpImage { name, version }
                 if name == "legacy" && version == "8.2"
         ));
     }
 
     #[tokio::test]
-    async fn an_unreadable_reference_copy_refuses_the_resolution() {
+    async fn an_unreadable_reference_copy_refuses_its_project_alone() {
         // The reference copy is the source of truth for the desired state:
         // treating a read failure as never-deposited would re-derive the
         // state and silently rewrite the copy. Only NotFound means that.
@@ -2588,15 +2557,12 @@ mod tests {
         // a file — any error but NotFound must surface.
         std::fs::create_dir(reference_dir.join("fadogen-myapp.pod")).unwrap();
 
-        let err = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .expect_err("unreadable reference copy surfaces");
-        assert!(matches!(err, ServiceError::InitFailed(d) if d.contains("fadogen-myapp.pod")));
+        let resolved = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .expect("the loop survives one project's refusal");
+        assert!(resolved.pods.is_empty());
+        let (_, failure) = resolved.refused.first().expect("refusal recorded");
+        assert!(matches!(failure, ServiceError::InitFailed(d) if d.contains("fadogen-myapp.pod")));
     }
 
     #[tokio::test]
@@ -2612,29 +2578,66 @@ mod tests {
         let ghost = create_project(&pool, "ghost", "8.4", None).await;
         std::fs::remove_dir_all(&ghost.path).unwrap();
 
-        let pods = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
         assert_eq!(pods.len(), 1);
         assert_eq!(pods[0].slug, "alive");
     }
 
+    #[test]
+    fn the_reconciliation_gesture_consumes_both_tokens_only_after_a_success() {
+        // The "Reconcile the containers" action replaces the global switch,
+        // the only gesture that ever cleared the inventory-unread token: it
+        // consumes both durable Machine tokens when the pass settles
+        // without a failure, and keeps both after one — a stale token only
+        // re-schedules idempotent gestures, where a consumed one would
+        // strand a pod the failure left down (issue #67, ADR 0025).
+        let dir = tempfile::tempdir().expect("temp dir");
+        let reference_dir = dir.path();
+        let mark_both = || {
+            mark_inventory_unread(reference_dir).unwrap();
+            mark_machine_boot_pending(reference_dir).unwrap();
+        };
+
+        // A failed pass keeps both.
+        mark_both();
+        settle_machine_tokens(reference_dir, false, true).unwrap();
+        assert!(inventory_unread(reference_dir).unwrap());
+        assert!(machine_boot_pending(reference_dir).unwrap());
+
+        // A launch that settled cleanly consumes the boot token alone: the
+        // inventory-unread token asks for the user's own gesture.
+        settle_machine_tokens(reference_dir, true, false).unwrap();
+        assert!(inventory_unread(reference_dir).unwrap());
+        assert!(!machine_boot_pending(reference_dir).unwrap());
+
+        // The gesture that settled cleanly consumes both.
+        mark_both();
+        settle_machine_tokens(reference_dir, true, true).unwrap();
+        assert!(!inventory_unread(reference_dir).unwrap());
+        assert!(!machine_boot_pending(reference_dir).unwrap());
+    }
+
     #[tokio::test]
-    async fn startup_scope_covers_only_already_deposited_projects() {
-        // The app-startup redeposit never first-deposits: the desired state
-        // of a never-deposited project comes from a user gesture (ADR 0017),
-        // and no port is allocated behind the user's back.
+    async fn a_never_deposited_project_without_a_gesture_is_not_resolved() {
+        // The bulk resolution never first-deposits a pod no gesture asked
+        // for: the desired state of a never-deposited project comes from a
+        // user gesture (ADR 0017), and no port is allocated behind the
+        // user's back.
         let (_dir, pool, reference_dir) = setup().await;
         php_repo::set_default_php_version(&pool, "8.4")
             .await
             .unwrap();
         let deposited = create_project(&pool, "deposited", "8.4", None).await;
         let fresh = create_project(&pool, "fresh", "8.4", None).await;
+        // An explicit OFF gesture on a copy-less project: the durable flag
+        // is the latest intent, and nothing is owed for it.
+        SqliteProjectRepository::new(pool.clone())
+            .set_container_born_on(&fresh.id, false)
+            .await
+            .unwrap();
         std::fs::write(
             reference_dir.join("fadogen-deposited.pod"),
             format!(
@@ -2644,14 +2647,10 @@ mod tests {
         )
         .unwrap();
 
-        let pods = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::AlreadyDeposited,
-        )
-        .await
-        .unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
         assert_eq!(pods.len(), 1);
         assert_eq!(pods[0].slug, "deposited");
         assert!(pods[0].enabled);
@@ -2677,6 +2676,7 @@ mod tests {
                     name: "weird".into(),
                     path: existing_project_path("weird"),
                     watched_directory_id: None,
+                    mode: DevMode::Container,
                     container_born_on: false,
                     octane: false,
                 },
@@ -2686,16 +2686,12 @@ mod tests {
             .await
             .unwrap();
 
-        let err = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .expect_err("unusable local URL surfaces");
-
-        assert!(matches!(err, ServiceError::InvalidInput(d) if d.contains("local URL")));
+        let resolved = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .expect("the loop survives one project's refusal");
+        assert!(resolved.pods.is_empty());
+        let (_, failure) = resolved.refused.first().expect("refusal recorded");
+        assert!(matches!(failure, ServiceError::InvalidInput(d) if d.contains("local URL")));
     }
 
     #[tokio::test]
@@ -2978,14 +2974,10 @@ mod tests {
             "DB_CONNECTION=mariadb\nDB_PORT=3307\nDB_DATABASE=envful\nDB_USERNAME=root\nDB_PASSWORD=\nCACHE_STORE=redis\nREDIS_PORT=6379\n",
         );
 
-        let pods = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
 
         let pod = &pods[0];
         let database = pod.database.as_ref().expect("database derived");
@@ -3031,21 +3023,17 @@ mod tests {
         // test left a .env behind.
         let _ = std::fs::remove_file(&env);
 
-        let pods = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
 
         assert_eq!(pods[0].database, None);
         assert_eq!(pods[0].cache, None);
     }
 
     #[tokio::test]
-    async fn an_unreadable_env_refuses_the_resolution() {
+    async fn an_unreadable_env_refuses_its_project_alone() {
         // Silently dropping the database member because the .env cannot be
         // read would deposit a pod whose app has no database: only NotFound
         // means "no services".
@@ -3060,17 +3048,14 @@ mod tests {
         // A directory under the .env name: readable as a path, not a file.
         std::fs::create_dir(&env).unwrap();
 
-        let err = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .expect_err("unreadable .env surfaces");
+        let resolved = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .expect("the loop survives one project's refusal");
         std::fs::remove_dir_all(&env).unwrap();
 
-        assert!(matches!(err, ServiceError::InitFailed(d) if d.contains(".env")));
+        assert!(resolved.pods.is_empty());
+        let (_, failure) = resolved.refused.first().expect("refusal recorded");
+        assert!(matches!(failure, ServiceError::InitFailed(d) if d.contains(".env")));
     }
 
     /// Registers an installed native Reverb, so the proxied `.env` address
@@ -3106,14 +3091,10 @@ mod tests {
         );
         register_reverb(&pool, 8081).await;
 
-        let pods = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
         assert_eq!(
             pods[0].reverb,
             Some(SharedReverb {
@@ -3139,14 +3120,10 @@ mod tests {
              AWS_ENDPOINT=http://127.0.0.1:3900\n",
         );
 
-        let pods = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
         assert!(pods[0].typesense);
         assert_eq!(
             pods[0].s3_endpoint,
@@ -3174,14 +3151,10 @@ mod tests {
         register_reverb(&pool, 8080).await;
 
         let resolve = async || {
-            resolve_project_pods(
-                &pool,
-                &reference_dir,
-                &php_root(&reference_dir),
-                ResolveScope::All,
-            )
-            .await
-            .unwrap()
+            resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+                .await
+                .unwrap()
+                .pods
         };
         let before = resolve().await;
         crate::domain::services::reverb::repository::update_config(&pool, 8081, true)
@@ -3209,14 +3182,10 @@ mod tests {
         create_project(&pool, "silent", "8.4", None).await;
         write_env("silent", "REVERB_HOST=reverb.dev.localhost\n");
 
-        let pods = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
         assert_eq!(pods[0].reverb, None);
     }
 
@@ -3233,14 +3202,10 @@ mod tests {
         write_env("cachey", "SESSION_DRIVER=redis\n");
         register_cache(&pool, ServiceType::Valkey, 6379).await;
 
-        let pods = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
         assert_eq!(
             pods[0].cache.as_ref().expect("cache derived").engine,
             CacheEngine::Valkey
@@ -3248,14 +3213,10 @@ mod tests {
 
         // Redis installed alongside: the literal reading wins.
         register_cache(&pool, ServiceType::Redis, 6380).await;
-        let pods = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
         assert_eq!(
             pods[0].cache.as_ref().expect("cache derived").engine,
             CacheEngine::Redis
@@ -3488,14 +3449,10 @@ mod tests {
         )
         .unwrap();
 
-        let pods = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
         std::fs::remove_file(root.join(".env.local")).unwrap();
         std::fs::remove_file(root.join(".env.dev")).unwrap();
 
@@ -3532,14 +3489,10 @@ mod tests {
         )
         .unwrap();
 
-        let pods = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
 
         let database = pods[0].database.as_ref().expect("database derived");
         assert_eq!(database.engine, DatabaseEngine::PostgreSql);
@@ -3560,14 +3513,10 @@ mod tests {
         std::fs::write(root.join(".env"), "DB_CONNECTION=mariadb\nDB_PORT=3306\n").unwrap();
         std::fs::write(root.join(".env.local"), "DB_PORT=9999\n").unwrap();
 
-        let pods = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
         std::fs::remove_file(root.join(".env.local")).unwrap();
 
         assert_eq!(pods[0].database.as_ref().expect("database").port, 3306);
@@ -3585,14 +3534,10 @@ mod tests {
             "DB_CONNECTION=mariadb\nDB_USERNAME=app\nDB_PASSWORD=\n",
         );
 
-        let pods = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
         let database = pods[0].database.as_ref().unwrap();
         assert_eq!(database.username, "app");
         assert!(database.password.is_empty());
@@ -3607,14 +3552,10 @@ mod tests {
             .unwrap();
         create_project(&pool, "legacy", "8.3", None).await;
 
-        let pods = resolve_project_pods(
-            &pool,
-            &reference_dir,
-            &php_root(&reference_dir),
-            ResolveScope::All,
-        )
-        .await
-        .unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
 
         assert_eq!(pods[0].php_version, "8.3");
         assert_eq!(pods[0].image.tag, "8.3.32-frankenphp-v4.5.1");
