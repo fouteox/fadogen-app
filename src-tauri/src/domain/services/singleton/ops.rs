@@ -5,8 +5,6 @@ use super::types::{RunningSingleton, ServiceMetadata, StandardServiceState};
 use crate::domain::services::core::ServiceId;
 use crate::domain::services::core::installable::Installable;
 use crate::domain::services::error::Result;
-use crate::domain::settings::DevMode;
-use crate::domain::settings::repository::get_dev_mode;
 use crate::shared::event_emitter::EventEmitter;
 use sqlx::SqlitePool;
 use std::collections::VecDeque;
@@ -66,11 +64,6 @@ pub trait SingletonHooks: SingletonProcess {
         state: &StandardServiceState,
     ) -> Result<()> {
         if !config.auto_start() {
-            return Ok(());
-        }
-
-        let mode = get_dev_mode(pool).await.unwrap_or(DevMode::Container);
-        if mode == DevMode::Container {
             return Ok(());
         }
 
