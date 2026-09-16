@@ -9,17 +9,22 @@ use std::path::Path;
 
 type Result<T> = crate::domain::projects::error::Result<T>;
 
-/// Derives the project's database name from its resolved `APP_URL`.
-///
-/// The URL's first hostname label is the sanitized + deduplicated project slug
-/// (see `generate_unique_hostname`); hyphens become underscores so the result
-/// stays a bare identifier on MariaDB, MySQL and PostgreSQL. The container pod
-/// bootstraps its database from `DB_DATABASE` in the `.env`, so this single
-/// derivation covers both modes.
-pub fn database_name(app_url: &str) -> String {
+/// The project's slug: the first hostname label of its resolved `APP_URL`,
+/// which `generate_unique_hostname` has already sanitized and deduplicated.
+pub fn project_slug(app_url: &str) -> String {
     let host = app_url.split("://").nth(1).unwrap_or(app_url);
     let label = host.split(['.', ':', '/']).next().unwrap_or(host);
-    caddy::sanitize_hostname(label).replace('-', "_")
+    caddy::sanitize_hostname(label)
+}
+
+/// Derives the project's database name from its resolved `APP_URL`.
+///
+/// Hyphens become underscores so the result stays a bare identifier on
+/// MariaDB, MySQL and PostgreSQL. The container pod bootstraps its database
+/// from `DB_DATABASE` in the `.env`, so this single derivation covers both
+/// modes.
+pub fn database_name(app_url: &str) -> String {
+    project_slug(app_url).replace('-', "_")
 }
 
 /// Builds the env values for the project based on the request and resolved service ports.
@@ -201,6 +206,8 @@ mod tests {
             db_port: None,
             db_server_version: None,
             redis_port: None,
+            typesense_port: None,
+            garage_s3_port: None,
         }
     }
 
@@ -235,8 +242,7 @@ mod tests {
         request.database = Database::Mysql;
         let ports = EnvServicePorts {
             db_port: Some(3307),
-            db_server_version: None,
-            redis_port: None,
+            ..default_ports()
         };
         let values = build_env_values(&request, &ports, TEST_APP_URL);
         assert!(values.iter().any(|(k, v)| *k == "DB_PORT" && v == "3307"));
@@ -261,9 +267,8 @@ mod tests {
         request.queue_service = QueueService::Horizon;
         request.queue_backend = QueueBackend::Redis;
         let ports = EnvServicePorts {
-            db_port: None,
-            db_server_version: None,
             redis_port: Some(6380),
+            ..default_ports()
         };
         let values = build_env_values(&request, &ports, TEST_APP_URL);
         assert!(
@@ -367,7 +372,7 @@ mod tests {
         let ports = EnvServicePorts {
             db_port: Some(3307),
             db_server_version: Some("8.0.40".into()),
-            redis_port: None,
+            ..default_ports()
         };
         let url = symfony_database_url_for(Database::Mysql, &ports, TEST_APP_URL);
         assert_eq!(
@@ -384,7 +389,7 @@ mod tests {
         let ports = EnvServicePorts {
             db_port: Some(3310),
             db_server_version: Some("11.4.2".into()),
-            redis_port: None,
+            ..default_ports()
         };
         let url = symfony_database_url_for(Database::Mariadb, &ports, TEST_APP_URL);
         assert_eq!(
@@ -398,7 +403,7 @@ mod tests {
         let ports = EnvServicePorts {
             db_port: Some(5433),
             db_server_version: Some("17.2".into()),
-            redis_port: None,
+            ..default_ports()
         };
         let url = symfony_database_url_for(Database::Postgresql, &ports, TEST_APP_URL);
         assert_eq!(
