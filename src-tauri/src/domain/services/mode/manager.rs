@@ -6,11 +6,9 @@ use tokio::sync::RwLock;
 
 use crate::domain::services::caddy::RunningCaddy;
 use crate::domain::services::cloudflared;
-use crate::domain::services::core::port_check;
 use crate::domain::services::core::process::stop_service;
 use crate::domain::services::error::{Result, ServiceError};
-use crate::domain::services::mailpit::{MAILPIT_SMTP_PORT, MAILPIT_UI_PORT};
-use crate::domain::services::{datastore, garage, mailpit, php, reverb, typesense};
+use crate::domain::services::{datastore, garage, php, reverb, typesense};
 use crate::domain::settings::DevMode;
 use crate::domain::settings::repository::{get_dev_mode, update_dev_mode};
 use crate::domain::units::quadlet::Quadlet;
@@ -25,11 +23,6 @@ use super::machine::{self, MachineState};
 use super::model::{ModeStatus, ModeSwitchSteps, NativeStopHandles, ProjectSwitchSteps, UnitPaths};
 use super::projects;
 use super::units;
-
-/// How long a switch waits for the OS to release the Mailpit ports after the
-/// previous owner stopped: the native Mailpit before the Container mode
-/// publishes them, the Mailpit Unit before the native Mailpit rebinds them.
-const MAILPIT_PORT_RELEASE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Gets the current mode from settings.
 ///
@@ -83,7 +76,7 @@ pub async fn get_mode_status(
         {
             let observed = observable_units(paths).unwrap_or_else(|e| {
                 log::warn!("[Mode] Deposited pods unreadable, observing the catalog alone: {e}");
-                units::delivered_units(paths)
+                units::delivered_units()
                     .into_iter()
                     .map(|unit| units::ObservableUnit {
                         unit,
@@ -122,7 +115,7 @@ pub async fn get_mode_status(
 /// the deposited file for a pod — so the dashboard can paint a deliberately
 /// switched-off pod as normal instead of failed (review of PR #63).
 pub fn observable_units(unit_paths: &UnitPaths) -> Result<Vec<units::ObservableUnit>> {
-    let mut observable: Vec<units::ObservableUnit> = units::delivered_units(unit_paths)
+    let mut observable: Vec<units::ObservableUnit> = units::delivered_units()
         .into_iter()
         .map(|unit| units::ObservableUnit {
             unit,
@@ -171,7 +164,7 @@ async fn stop_cold_booted_units(
     pool: &SqlitePool,
     pods: &[projects::ProjectPod],
 ) -> Result<()> {
-    let mut booted = units::delivered_units(unit_paths);
+    let mut booted = units::delivered_units();
     booted.extend(pods.iter().flat_map(projects::ProjectPod::units));
     // Reference-only pods (a deleted or skipped project) boot too: derive
     // them from the copies, exactly like the Native switch does; unreadable
@@ -316,7 +309,7 @@ pub async fn switch_to_container(
     // megabytes implicitly, in silence, after the natives stopped
     // (ADR 0015). A stopped switched-off pod runs nothing; `Pull=missing`
     // stays the safety net if it is ever switched on.
-    let mut running_units = units::delivered_units(unit_paths);
+    let mut running_units = units::delivered_units();
     running_units.extend(
         pods.iter()
             .filter(|pod| pod.enabled || prepull_active_disabled.contains(&pod.slug))
@@ -352,7 +345,7 @@ pub async fn switch_to_container(
             projects::ResolveScope::All,
         )
         .await?;
-        let mut fresh_units = units::delivered_units(unit_paths);
+        let mut fresh_units = units::delivered_units();
         // Only pods the switch will actually RUN pull here: enabled ones,
         // and the stale disabled pods observed active before the pull —
         // whose try-restart must never fall back on the implicit
@@ -434,6 +427,16 @@ pub async fn switch_to_container(
     // caller so the UI can name it instead of reporting a clean switch.
     let mut first_unit_failure: Option<ServiceError> = None;
 
+    // What a past release deposited and this one no longer delivers goes
+    // first (see [`units::remove_retired_units`]): Mailpit's container
+    // republishes the ports of the native binary that now serves both
+    // modes. Best-effort like the rest of the rollout — the switch
+    // completes, the failure surfaces.
+    if let Err(failure) = units::remove_retired_units(podman, &unit_paths.reference_dir).await {
+        log::warn!("[Mode] Removing the retired Units failed, the switch continues: {failure}");
+        first_unit_failure.get_or_insert(failure);
+    }
+
     // A project deleted while its Units were deposited left a pod that
     // would keep running and come back at every Machine boot: the orphan
     // files go before the redeposit (review of PR #59). Best-effort like
@@ -494,7 +497,7 @@ pub async fn switch_to_container(
     }
 
     info!("[Mode] Depositing and starting the Units...");
-    let mut all_units = units::delivered_units(unit_paths);
+    let mut all_units = units::delivered_units();
     for pod in &pods {
         if ghost_blocked.contains(&pod.slug) {
             log::warn!(
@@ -922,7 +925,7 @@ async fn native_stop_list(
     unit_paths: &UnitPaths,
     pool: &SqlitePool,
 ) -> Result<Vec<crate::domain::units::model::Unit>> {
-    let mut stop_list = units::delivered_units(unit_paths);
+    let mut stop_list = units::delivered_units();
     stop_list.extend(projects::deposited_pod_units(&unit_paths.reference_dir)?);
     let mut seen: std::collections::HashSet<String> =
         stop_list.iter().map(Quadlet::file_name).collect();
@@ -1014,10 +1017,9 @@ pub async fn retry_pending_native_stop(
 ///    in the `[Install]` sections, so coming back finds the exact state
 ///    (ADR 0017). Best-effort: an unreachable Machine means nothing is
 ///    holding the ports anyway
-/// 3. Wait for the Mailpit ports the Unit published to be released
-/// 4. Regenerate the native Caddyfile and apply it to the Proxy local
-/// 5. Start the native services back
-/// 6. Emit mode:changed
+/// 3. Regenerate the native Caddyfile and apply it to the Proxy local
+/// 4. Start the native services back
+/// 5. Emit mode:changed
 pub async fn switch_to_native(
     podman: &impl PodmanPort,
     unit_paths: &UnitPaths,
@@ -1034,9 +1036,32 @@ pub async fn switch_to_native(
 
     update_dev_mode(pool, DevMode::Native).await?;
 
+    // The Container reconciliation is not the only path that meets a
+    // surviving mailpit.container — a launch whose pre-pull failed never
+    // reached it — and the native Mailpit this switch starts back would
+    // find its ports taken (ADR 0025). It goes before the stop, and its
+    // failure is arbitrated like one: a Machine that is not running holds
+    // no port.
+    let retired_failure = match units::remove_retired_units(podman, &unit_paths.reference_dir).await
+    {
+        Ok(_) => None,
+        Err(e) => match machine::observe(podman).await {
+            Ok(state) if state != MachineState::Running => {
+                log::info!(
+                    "[Mode] Machine not running ({state:?}), the retired Units hold nothing: {e}"
+                );
+                None
+            }
+            _ => {
+                log::warn!("[Mode] Removing the retired Units failed, the switch continues: {e}");
+                Some(e)
+            }
+        },
+    };
+
     info!("[Mode] Stopping the Units (the Machine stays untouched)...");
     // Best-effort: an unreachable Machine holds no ports, and a genuinely
-    // stuck Unit surfaces as PortInUse when the native Mailpit starts.
+    // stuck Unit surfaces as PortInUse when a native service rebinds.
     // Stopping never disables: nothing here touches the deposited files or
     // the desired state kept in systemd (ADR 0017). The deposited project
     // pods are stopped too, or they would keep their published ports.
@@ -1099,15 +1124,14 @@ pub async fn switch_to_native(
             }
         }
     };
-    for port in [MAILPIT_SMTP_PORT, MAILPIT_UI_PORT] {
-        port_check::wait_for_port_release(port, MAILPIT_PORT_RELEASE_TIMEOUT).await;
-    }
-
     info!("[Mode] Applying the native Caddyfile to the Proxy local...");
     // Past the point of no return: a failing proxy application must not keep
     // the native services down — the switch completes and the failure then
     // surfaces to the caller.
     let mut first_failure: Option<ServiceError> = None;
+    if let Some(failure) = retired_failure {
+        first_failure.get_or_insert(failure);
+    }
     if let Some(failure) = stop_failure {
         first_failure.get_or_insert(failure);
     }
@@ -1935,20 +1959,16 @@ async fn observe_active_disabled(
     }
 }
 
-/// Stops every native service except the Proxy local, then waits for the
-/// Mailpit ports to be released so the Container mode can publish them.
+/// Stops every native service except the Proxy local and Mailpit: both run
+/// in either mode. Mailpit is the shared mail history of every project
+/// whatever its mode, and the pods reach it on the host gateway (ADR 0025).
 pub async fn stop_native_services_except_proxy(native: &NativeStopHandles) {
     cloudflared::stop_all_tunnels_internal(native.tunnels.clone()).await;
     php::stop_all_fpm_internal(native.php_fpm.clone()).await;
     datastore::stop_all_services(native.datastore.clone()).await;
-    stop_service(native.mailpit.clone(), mailpit::SERVICE).await;
     stop_service(native.reverb.clone(), reverb::SERVICE).await;
     stop_service(native.garage.clone(), garage::SERVICE).await;
     stop_service(native.typesense.clone(), typesense::SERVICE).await;
-
-    for port in [MAILPIT_SMTP_PORT, MAILPIT_UI_PORT] {
-        port_check::wait_for_port_release(port, MAILPIT_PORT_RELEASE_TIMEOUT).await;
-    }
 }
 
 #[cfg(test)]
@@ -2037,7 +2057,6 @@ mod tests {
     fn test_unit_paths() -> (tempfile::TempDir, UnitPaths) {
         let dir = tempfile::tempdir().expect("temp dir");
         let paths = UnitPaths {
-            mailpit_data_dir: dir.path().join("mailpit"),
             reference_dir: dir.path().join("units"),
             php_settings_root: dir.path().join("php-settings"),
         };
@@ -2074,14 +2093,12 @@ mod tests {
         }
     }
 
-    /// Scripts the five ssh answers a successful no-project switch
-    /// consumes: the cold-booted stop, the Mailpit image presence check
-    /// (present, nothing to pull), the batched deposit, the daemon-reload
-    /// and the Mailpit start.
+    /// Scripts the three ssh answers a successful no-project switch
+    /// consumes: the cold-booted stop, the batched deposit and the
+    /// daemon-reload. The static catalog is the network alone — no image to
+    /// check, and no standalone container for the deposit to start.
     fn with_unit_rollout_ssh(podman: ScriptedPodman) -> ScriptedPodman {
         podman
-            .ssh_output(ok_ssh())
-            .ssh_output(ok_ssh())
             .ssh_output(ok_ssh())
             .ssh_output(ok_ssh())
             .ssh_output(ok_ssh())
@@ -2148,43 +2165,22 @@ mod tests {
         // never alongside the natives for the duration of a download.
         assert_eq!(
             calls[2],
-            PodmanCall::ssh(&[
-                "systemctl",
-                "--user",
-                "stop",
-                "mailpit.service",
-                "fadogen-network.service",
-            ])
+            PodmanCall::ssh(&["systemctl", "--user", "stop", "fadogen-network.service",])
         );
-        // The pre-pull checks the Mailpit image next (present here).
+        // The static catalog carries no image any more: the pre-pull has
+        // nothing to check, and the deposit follows the stop directly. One
+        // batched deposit (the heredoc script on stdin), detailed in the
+        // units tests.
+        assert!(matches!(&calls[3], PodmanCall::Ssh { stdin: Some(_), .. }));
         assert_eq!(
-            calls[3],
-            PodmanCall::ssh(&[
-                "podman",
-                "image",
-                "exists",
-                crate::domain::units::catalog::mailpit_image()
-                    .reference()
-                    .as_str(),
-            ])
-        );
-        // One batched deposit (the heredoc script on stdin), detailed in
-        // the units tests.
-        assert!(matches!(&calls[4], PodmanCall::Ssh { stdin: Some(_), .. }));
-        assert_eq!(
-            calls[5],
+            calls[4],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
-        // First deposit, no reference copy yet: the reconciliation gesture
-        // is a restart (identical to a start on a stopped service).
-        assert_eq!(
-            calls[6],
-            PodmanCall::ssh(&["systemctl", "--user", "restart", "mailpit.service"])
-        );
-        assert_eq!(calls.len(), 7);
-        // The reference copies landed in Fadogen's data directory.
+        // The deposit starts standalone containers only, and the static
+        // catalog has none left: the daemon-reload ends the rollout.
+        assert_eq!(calls.len(), 5);
+        // The reference copy landed in Fadogen's data directory.
         assert!(unit_paths.reference_dir.join("fadogen.network").is_file());
-        assert!(unit_paths.reference_dir.join("mailpit.container").is_file());
         assert_eq!(
             steps.steps,
             vec![
@@ -2204,18 +2200,22 @@ mod tests {
     async fn switch_to_container_completes_then_surfaces_a_failing_unit() {
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
+        // The static catalog starts nothing on deposit any more, so the
+        // failing Unit is a project pod: the switch drives its start and
+        // the Machine refuses it.
+        create_project(&pool, "alpha", "8.4").await;
         let podman = ScriptedPodman::new()
             .version(Some("6.0.2"))
             .machines(running_default_machine())
             .ssh_output(ok_ssh()) // stop the cold-booted units
-            .ssh_output(ok_ssh()) // image exists mailpit: present
+            .ssh_output(ok_ssh()) // image exists php: present
             .ssh_output(ok_ssh()) // batched deposit
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(1),
                 stderr: "mount point busy".into(),
                 ..Default::default()
-            });
+            }); // restart fadogen-alpha-pod.service
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
@@ -2237,12 +2237,13 @@ mod tests {
         // may clear a stale startup pre-pull error even on this `Err`.
         assert!(matches!(
             err,
-            ServiceError::UnitFailed { name, .. } if name == "mailpit.service"
+            ServiceError::UnitFailed { name, .. } if name == "fadogen-alpha-pod.service"
         ));
         assert_eq!(
             steps.steps,
             vec![
                 Step::ImagesReady,
+                Step::Probe("alpha".into()),
                 Step::StopNatives,
                 Step::ApplyProxy(DevMode::Container),
             ]
@@ -2541,11 +2542,9 @@ mod tests {
                 stdout: "inactive\n".into(),
                 ..Default::default()
             }) // is-active fadogen-beta-pod.service: the stale disabled pod is down
-            .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(ok_ssh()) // image exists php (alpha; beta is off): present
             .ssh_output(ok_ssh()) // batched deposit of the six files
             .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()) // restart mailpit.service (no copy yet)
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(3),
                 stdout: "inactive\n".into(),
@@ -2579,7 +2578,7 @@ mod tests {
             ]
         );
         let calls = podman.calls();
-        assert_eq!(calls.len(), 11);
+        assert_eq!(calls.len(), 9);
         // The cold-booted units are stopped first, then beta — switched off
         // and stale — is checked for a manual start (it stays down).
         assert_eq!(
@@ -2592,34 +2591,26 @@ mod tests {
             ])
         );
         // The pre-pull only checks the images the switch is about to run:
-        // the static catalog plus alpha's PHP image (beta is switched off,
-        // and its identical image is deduplicated anyway).
-        for call in &calls[4..6] {
-            assert!(
-                matches!(call, PodmanCall::Ssh { command, .. } if command[..3] == ["podman", "image", "exists"].map(String::from))
-            );
-        }
-        // ONE batched deposit for the six files — the static catalog then
+        // alpha's PHP image alone — the static catalog carries none, beta
+        // is switched off, and its identical image is deduplicated anyway.
+        assert!(
+            matches!(&calls[4], PodmanCall::Ssh { command, .. } if command[..3] == ["podman", "image", "exists"].map(String::from))
+        );
+        // ONE batched deposit for the five files — the static network then
         // each project's pod and member (issue #58).
-        assert!(matches!(&calls[6], PodmanCall::Ssh { stdin: Some(_), .. }));
+        assert!(matches!(&calls[5], PodmanCall::Ssh { stdin: Some(_), .. }));
         assert_eq!(
-            calls[7],
+            calls[6],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
-        // A daemon-reload never starts anything: after the standalone
-        // containers, the switch explicitly brings up the pods whose
-        // desired state is on — and only those (beta stays down). Alpha has
-        // no applied marker yet, so it is restarted rather than started
-        // (identical on a stopped pod, and a cold-booted one gets recycled
-        // onto the fresh files).
+        // A daemon-reload never starts anything: the switch explicitly
+        // brings up the pods whose desired state is on — and only those
+        // (beta stays down). Alpha has no applied marker yet, so it is
+        // restarted rather than started (identical on a stopped pod, and a
+        // cold-booted one gets recycled onto the fresh files). The fresh
+        // observation of the stale disabled pod comes first.
         assert_eq!(
-            calls[8],
-            PodmanCall::ssh(&["systemctl", "--user", "restart", "mailpit.service"])
-        );
-        // The fresh observation of the stale disabled pod, then the
-        // switched-on pod's reconciliation restart.
-        assert_eq!(
-            calls[9],
+            calls[7],
             PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
@@ -2628,7 +2619,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calls[10],
+            calls[8],
             PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
@@ -2686,11 +2677,9 @@ mod tests {
             .version(Some("6.0.2"))
             .machines(running_default_machine())
             .ssh_output(ok_ssh()) // stop the cold-booted units
-            .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(ok_ssh()) // image exists php: present
             .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()) // start mailpit.service
             .ssh_output(ok_ssh()); // restart fadogen-alpha-pod.service
         let (emitter, _events) = recording_emitter();
         let mut steps = RecordingSteps::default();
@@ -2707,9 +2696,9 @@ mod tests {
         .expect("switch succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 9);
+        assert_eq!(calls.len(), 7);
         assert_eq!(
-            calls[8],
+            calls[6],
             PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
@@ -2752,12 +2741,10 @@ mod tests {
             .version(Some("6.0.2"))
             .machines(running_default_machine())
             .ssh_output(ok_ssh()) // stop the cold-booted units
-            .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(absent_ssh()) // image exists php: the new tag is missing
             .ssh_output(ok_ssh()) // pull the new php tag
             .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()) // start mailpit.service
             .ssh_output(ok_ssh()); // restart fadogen-alpha-pod.service
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps::default();
@@ -2774,7 +2761,7 @@ mod tests {
         .expect("switch succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 10);
+        assert_eq!(calls.len(), 8);
         // The pre-pull runs right after the cold-booted stop, before the
         // probe: everything still runs natively while the images download.
         assert_eq!(
@@ -2783,22 +2770,11 @@ mod tests {
                 "podman",
                 "image",
                 "exists",
-                crate::domain::units::catalog::mailpit_image()
-                    .reference()
-                    .as_str(),
-            ])
-        );
-        assert_eq!(
-            calls[4],
-            PodmanCall::ssh(&[
-                "podman",
-                "image",
-                "exists",
                 "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
             ])
         );
         assert_eq!(
-            calls[5],
+            calls[4],
             PodmanCall::ssh(&[
                 "podman",
                 "pull",
@@ -2808,7 +2784,7 @@ mod tests {
         // The stale marker triggers the reconciliation restart, never a
         // plain start.
         assert_eq!(
-            calls[9],
+            calls[7],
             PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
@@ -2861,10 +2837,8 @@ mod tests {
                 stdout: "inactive\n".into(),
                 ..Default::default()
             }) // first is-active: down, its images stay out of the first batch
-            .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()) // restart mailpit.service (no copy yet)
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(0),
                 stdout: "active\n".into(),
@@ -2891,9 +2865,9 @@ mod tests {
         // No fresh-image pull either: a pod started DURING the pull is
         // deferred, and pulling for a workload nothing starts could refuse
         // the whole switch on an unavailable registry (review of PR #63).
-        assert_eq!(calls.len(), 9);
+        assert_eq!(calls.len(), 7);
         assert_eq!(
-            calls[8],
+            calls[6],
             PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
@@ -2943,12 +2917,10 @@ mod tests {
                 stdout: "active\n".into(),
                 ..Default::default()
             }) // first is-active: manually started, images join the batch
-            .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(absent_ssh()) // image exists php: missing
             .ssh_output(ok_ssh()) // pull php — the restart must not pull implicitly
             .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()) // restart mailpit.service (no copy yet)
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(0),
                 stdout: "active\n".into(),
@@ -2983,7 +2955,7 @@ mod tests {
             ]
         );
         let calls = podman.calls();
-        assert_eq!(calls.len(), 12);
+        assert_eq!(calls.len(), 10);
         assert_eq!(
             calls[3],
             PodmanCall::ssh(&[
@@ -2994,7 +2966,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calls[6],
+            calls[5],
             PodmanCall::ssh(&[
                 "podman",
                 "pull",
@@ -3006,7 +2978,7 @@ mod tests {
         // meantime must not be revived against its desired state — systemd
         // itself checks activity at the moment of the gesture.
         assert_eq!(
-            calls[10],
+            calls[8],
             PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
@@ -3015,7 +2987,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calls[11],
+            calls[9],
             PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
@@ -3062,12 +3034,10 @@ mod tests {
             .machines(running_default_machine())
             .ssh_output(ok_ssh()) // stop the cold-booted units
             .ssh_result(Err(command_failed("machine ssh", "broken pipe"))) // first is-active fails
-            .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(absent_ssh()) // image exists php: missing, pulled conservatively
             .ssh_output(ok_ssh()) // pull php
             .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()) // restart mailpit.service (no copy yet)
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(0),
                 stdout: "active\n".into(),
@@ -3089,9 +3059,9 @@ mod tests {
         .expect("switch succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 12);
+        assert_eq!(calls.len(), 10);
         assert_eq!(
-            calls[6],
+            calls[5],
             PodmanCall::ssh(&[
                 "podman",
                 "pull",
@@ -3099,7 +3069,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calls[11],
+            calls[9],
             PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
@@ -3139,11 +3109,9 @@ mod tests {
             .machines(running_default_machine())
             .ssh_output(ok_ssh()) // stop the cold-booted units
             .ssh_result(Err(command_failed("machine ssh", "broken pipe"))) // first is-active fails
-            .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(ok_ssh()) // image exists php: pulled conservatively, present
             .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()) // restart mailpit.service (no copy yet)
             .ssh_result(Err(command_failed("machine ssh", "broken pipe"))); // fresh is-active fails too
         let (emitter, _events) = recording_emitter();
         let mut steps = RecordingSteps::default();
@@ -3160,14 +3128,11 @@ mod tests {
         .expect_err("the unobservable pod is a pending reconciliation");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 10);
+        assert_eq!(calls.len(), 8);
         // No gesture on the pod: both observations failed, the marker waits.
+        // The fresh observation is the last call the switch makes.
         assert_eq!(
-            calls[8],
-            PodmanCall::ssh(&["systemctl", "--user", "restart", "mailpit.service"])
-        );
-        assert_eq!(
-            calls[9],
+            calls[7],
             PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
@@ -3225,15 +3190,16 @@ mod tests {
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         update_dev_mode(&pool, DevMode::Container).await.unwrap();
+        create_project(&pool, "alpha", "8.4").await;
         let podman = ScriptedPodman::new()
             .version(Some("6.0.2"))
             .machines(running_default_machine())
-            .ssh_output(absent_ssh()) // image exists mailpit: missing
+            .ssh_output(absent_ssh()) // image exists php: missing
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(125),
                 stderr: "pinging container registry: connection refused".into(),
                 ..Default::default()
-            }); // pull mailpit fails — and NO stop follows
+            }); // pull php fails — and NO stop follows
         let (emitter, _events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
@@ -3307,16 +3273,17 @@ mod tests {
         // Native, and the cold-booted Units are stopped best-effort.
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
+        create_project(&pool, "alpha", "8.4").await;
         let podman = ScriptedPodman::new()
             .version(Some("6.0.2"))
             .machines(running_default_machine())
             .ssh_output(ok_ssh()) // stop the cold-booted units, up front
-            .ssh_output(absent_ssh()) // image exists mailpit: missing
+            .ssh_output(absent_ssh()) // image exists php: missing
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(125),
                 stderr: "pinging container registry: connection refused".into(),
                 ..Default::default()
-            }); // pull mailpit fails — and the refusal stops nothing more
+            }); // pull php fails — and the refusal stops nothing more
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
@@ -3334,7 +3301,7 @@ mod tests {
         assert!(matches!(
             err,
             ServiceError::ImagePullFailed { reference, .. }
-                if reference == crate::domain::units::catalog::mailpit_image().reference()
+                if reference == "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1"
         ));
         assert_eq!(steps.steps, vec![]);
         assert_eq!(get_dev_mode(&pool).await.unwrap(), DevMode::Native);
@@ -3349,7 +3316,8 @@ mod tests {
                 "systemctl",
                 "--user",
                 "stop",
-                "mailpit.service",
+                "fadogen-alpha-php.service",
+                "fadogen-alpha-pod.service",
                 "fadogen-network.service",
             ])
         );
@@ -3375,7 +3343,6 @@ mod tests {
             .version(Some("6.0.2"))
             .machines(running_default_machine())
             .ssh_output(ok_ssh()) // stop the cold-booted units
-            .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(ok_ssh()) // image exists php: present
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(1),
@@ -3442,7 +3409,6 @@ mod tests {
             .version(Some("6.0.2"))
             .machines(running_default_machine())
             .ssh_output(ok_ssh()) // stop the cold-booted units
-            .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(ok_ssh()) // image exists php: present
             .ssh_output(ok_ssh()) // rollback: stop the pod's services
             .ssh_output(ok_ssh()) // rollback: rm the remote files
@@ -3473,9 +3439,9 @@ mod tests {
         // No deposit, no start: the refused batch wrote nothing remotely,
         // and the defensive rollback is the only Machine mutation.
         let calls = podman.calls();
-        assert_eq!(calls.len(), 8);
+        assert_eq!(calls.len(), 7);
         assert_eq!(
-            calls[5],
+            calls[4],
             PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
@@ -3485,7 +3451,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calls[6],
+            calls[5],
             PodmanCall::ssh(&[
                 "rm",
                 "-f",
@@ -3494,7 +3460,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calls[7],
+            calls[6],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
         assert!(
@@ -3503,6 +3469,115 @@ mod tests {
                 .join("fadogen-alpha.applied")
                 .exists()
         );
+    }
+
+    #[tokio::test]
+    async fn switch_to_native_removes_the_retired_mailpit_unit_too() {
+        // The Container reconciliation is not the only path that meets a
+        // surviving mailpit.container: a launch whose pre-pull failed
+        // leaves the Machine running it, and the native Mailpit this switch
+        // starts back would find 1025 and 8025 taken. The transition takes
+        // it away before the natives come up.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        update_dev_mode(&pool, DevMode::Container).await.unwrap();
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        std::fs::write(
+            unit_paths.reference_dir.join("mailpit.container"),
+            "[Container]\n",
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // stop mailpit.service
+            .ssh_output(ok_ssh()) // rm the retired file
+            .ssh_output(ok_ssh()) // daemon-reload after the removal
+            .ssh_output(ok_ssh()); // stop of the delivered Units
+        let (emitter, _events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        switch_to_native(&podman, &unit_paths, &pool, &emitter, &mut steps)
+            .await
+            .expect("switch succeeds");
+
+        assert_eq!(
+            podman.calls(),
+            vec![
+                PodmanCall::ssh(&["systemctl", "--user", "stop", "mailpit.service"]),
+                PodmanCall::ssh(&[
+                    "rm",
+                    "-f",
+                    &format!("{}/'mailpit.container'", units::QUADLET_DIR)
+                ]),
+                PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"]),
+                PodmanCall::ssh(&["systemctl", "--user", "stop", "fadogen-network.service"]),
+            ]
+        );
+        assert!(!unit_paths.reference_dir.join("mailpit.container").exists());
+        assert_eq!(
+            steps.steps,
+            vec![Step::ApplyProxy(DevMode::Native), Step::StartNatives,]
+        );
+    }
+
+    #[tokio::test]
+    async fn switch_to_container_removes_the_retired_mailpit_unit() {
+        // A Machine that ran a past release still holds mailpit.container,
+        // whose container republishes 1025 and 8025 against the native
+        // Mailpit that now serves both modes (ADR 0025). Nothing delivers
+        // it any more, so the switch is what takes it away — stop, rm,
+        // daemon-reload (ADR 0013).
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        std::fs::write(
+            unit_paths.reference_dir.join("mailpit.container"),
+            "[Container]\nImage=docker.io/axllent/mailpit:v1.27.11\n",
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine())
+            .ssh_output(ok_ssh()) // stop the cold-booted units
+            .ssh_output(ok_ssh()) // stop mailpit.service
+            .ssh_output(ok_ssh()) // rm the retired file
+            .ssh_output(ok_ssh()) // daemon-reload after the removal
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()); // daemon-reload
+        let (emitter, _events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect("switch succeeds");
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 8);
+        assert_eq!(
+            calls[3],
+            PodmanCall::ssh(&["systemctl", "--user", "stop", "mailpit.service"])
+        );
+        assert_eq!(
+            calls[4],
+            PodmanCall::ssh(&[
+                "rm",
+                "-f",
+                &format!("{}/'mailpit.container'", units::QUADLET_DIR)
+            ])
+        );
+        assert_eq!(
+            calls[5],
+            PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
+        );
+        // The reference copy goes with it: the next switch has nothing left
+        // to remove and drives no gesture at all.
+        assert!(!unit_paths.reference_dir.join("mailpit.container").exists());
     }
 
     #[tokio::test]
@@ -3538,14 +3613,12 @@ mod tests {
             .version(Some("6.0.2"))
             .machines(running_default_machine())
             .ssh_output(ok_ssh()) // stop the cold-booted units
-            .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(ok_ssh()) // image exists php: present
             .ssh_output(ok_ssh()) // stop the stale members
             .ssh_output(ok_ssh()) // rm their deposited files
             .ssh_output(ok_ssh()) // daemon-reload after the removal
             .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()) // restart mailpit.service (no copy yet)
             .ssh_output(ok_ssh()); // restart fadogen-alpha-pod.service
         let (emitter, _events) = recording_emitter();
         let mut steps = RecordingSteps::default();
@@ -3562,9 +3635,9 @@ mod tests {
         .expect("switch succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 12);
+        assert_eq!(calls.len(), 10);
         assert_eq!(
-            calls[5],
+            calls[4],
             PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
@@ -3574,7 +3647,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calls[6],
+            calls[5],
             PodmanCall::ssh(&[
                 "rm",
                 "-f",
@@ -3583,7 +3656,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calls[7],
+            calls[6],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
         // The stale reference copies are gone and nothing redeposited them.
@@ -3623,14 +3696,12 @@ mod tests {
             .version(Some("6.0.2"))
             .machines(running_default_machine())
             .ssh_output(ok_ssh()) // stop the cold-booted units (ghost included)
-            .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(ok_ssh()) // image exists php: present
             .ssh_output(ok_ssh()) // stop the orphan units
             .ssh_output(ok_ssh()) // rm the orphan files
             .ssh_output(ok_ssh()) // daemon-reload after the orphan removal
             .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()) // restart mailpit.service (no copy yet)
             .ssh_output(ok_ssh()); // restart fadogen-alpha-pod.service
         let (emitter, _events) = recording_emitter();
         let mut steps = RecordingSteps::default();
@@ -3647,9 +3718,9 @@ mod tests {
         .expect("switch succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 12);
+        assert_eq!(calls.len(), 10);
         assert_eq!(
-            calls[5],
+            calls[4],
             PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
@@ -3659,7 +3730,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calls[6],
+            calls[5],
             PodmanCall::ssh(&[
                 "rm",
                 "-f",
@@ -3668,7 +3739,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calls[7],
+            calls[6],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
         for name in [
@@ -3706,7 +3777,6 @@ mod tests {
             .version(Some("6.0.2"))
             .machines(running_default_machine())
             .ssh_output(ok_ssh()) // stop the cold-booted units, up front
-            .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(ok_ssh()); // image exists php: present
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps {
@@ -3738,7 +3808,7 @@ mod tests {
             vec![Step::ImagesReady, Step::Probe("alpha".into())]
         );
         let calls = podman.calls();
-        assert_eq!(calls.len(), 5);
+        assert_eq!(calls.len(), 4);
         assert_eq!(calls[0], PodmanCall::ClientVersion);
         assert_eq!(calls[1], PodmanCall::ListMachines);
         // The cold-booted stop came right after the reconcile — the ghost
@@ -3753,7 +3823,6 @@ mod tests {
                 "fadogen-ghost-pod.service",
                 "fadogen-alpha-php.service",
                 "fadogen-alpha-pod.service",
-                "mailpit.service",
                 "fadogen-network.service",
             ])
         );
@@ -3832,7 +3901,6 @@ mod tests {
                 "--user",
                 "stop",
                 "fadogen-alpha-pod.service",
-                "mailpit.service",
                 "fadogen-network.service",
             ])]
         );
@@ -3860,7 +3928,6 @@ mod tests {
                 "systemctl",
                 "--user",
                 "stop",
-                "mailpit.service",
                 "fadogen-network.service",
             ])]
         );
@@ -3939,7 +4006,7 @@ mod tests {
         // Going back to Native only stopped the Units over ssh: no Machine
         // mutation of any kind (the boundary has no stop operation at all).
         let calls = podman.calls();
-        assert_eq!(calls.len(), 8);
+        assert_eq!(calls.len(), 6);
         assert!(
             calls[2..]
                 .iter()
@@ -3951,7 +4018,6 @@ mod tests {
                 "systemctl",
                 "--user",
                 "stop",
-                "mailpit.service",
                 "fadogen-network.service",
             ]))
         );
@@ -5584,8 +5650,8 @@ mod tests {
             .version(Some("6.0.2"))
             .machines(running_default_machine())
             .ssh_output(crate::infra::podman::CommandOutput {
-                code: Some(3),
-                stdout: "active\nfailed\n".into(),
+                code: Some(0),
+                stdout: "active\n".into(),
                 ..Default::default()
             });
 
@@ -5602,18 +5668,11 @@ mod tests {
         assert_eq!(status.machine, Some(MachineState::Running));
         assert_eq!(
             status.units,
-            Some(vec![
-                units::UnitStatus {
-                    name: "fadogen-network.service".into(),
-                    active: true,
-                    desired_active: true,
-                },
-                units::UnitStatus {
-                    name: "mailpit.service".into(),
-                    active: false,
-                    desired_active: true,
-                },
-            ])
+            Some(vec![units::UnitStatus {
+                name: "fadogen-network.service".into(),
+                active: true,
+                desired_active: true,
+            }])
         );
     }
 
@@ -5644,7 +5703,7 @@ mod tests {
             .machines(running_default_machine())
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(3),
-                stdout: "active\nactive\nfailed\n".into(),
+                stdout: "active\nfailed\n".into(),
                 ..Default::default()
             });
 
@@ -5665,7 +5724,6 @@ mod tests {
                 "--user",
                 "is-active",
                 "fadogen-network.service",
-                "mailpit.service",
                 "fadogen-alpha-pod.service",
             ])
         );
@@ -5674,11 +5732,6 @@ mod tests {
             Some(vec![
                 units::UnitStatus {
                     name: "fadogen-network.service".into(),
-                    active: true,
-                    desired_active: true,
-                },
-                units::UnitStatus {
-                    name: "mailpit.service".into(),
                     active: true,
                     desired_active: true,
                 },
@@ -5714,11 +5767,7 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            [
-                "fadogen-network.service",
-                "mailpit.service",
-                "fadogen-alpha-pod.service",
-            ]
+            ["fadogen-network.service", "fadogen-alpha-pod.service",]
         );
     }
 

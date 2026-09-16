@@ -15,7 +15,7 @@ use std::path::PathBuf;
 /// Unit depend on what the registry serves the day it is pulled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinnedImage {
-    /// Fully qualified repository, e.g. `docker.io/axllent/mailpit`.
+    /// Fully qualified repository, e.g. `docker.io/serversideup/php`.
     pub repository: String,
     /// Tag, e.g. `v1.2.3`.
     pub tag: String,
@@ -45,11 +45,6 @@ pub struct PublishedPort {
 }
 
 impl PublishedPort {
-    /// Publishes `port` on the same port number on the host loopback only.
-    pub fn loopback(port: u16) -> Self {
-        Self::loopback_to(port, port)
-    }
-
     /// Publishes on the host loopback only, host port first, mirroring
     /// Podman's `host:container` publish syntax.
     pub fn loopback_to(host_port: u16, container_port: u16) -> Self {

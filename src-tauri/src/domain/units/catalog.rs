@@ -1,4 +1,4 @@
-//! The Units Fadogen delivers: the static catalog (`fadogen` network, Mailpit) and
+//! The Units Fadogen delivers: the static catalog (the `fadogen` network) and
 //! the dynamic per-project catalog (one pod, its FrankenPHP container, and
 //! the stateful members — database and cache — with their named volumes).
 //!
@@ -9,30 +9,12 @@ use super::model::{
     RestartPolicy, Unit, VolumeMount, VolumeUnit,
 };
 use super::quadlet::Quadlet;
-use crate::domain::services::mailpit::{MAILPIT_SMTP_PORT, MAILPIT_UI_PORT};
+use crate::domain::services::mailpit::MAILPIT_SMTP_PORT;
 use crate::domain::services::php::model::PhpConfig;
 use std::path::Path;
 
 /// Name of the network Unit every Fadogen container joins.
 pub const FADOGEN_NETWORK_UNIT: &str = "fadogen";
-
-/// Name of the Mailpit container Unit.
-pub const MAILPIT_UNIT: &str = "mailpit";
-
-/// Official Mailpit image, pinned to the same release as the bundled binary:
-/// the tag comes from `bundled-versions.json` through `build.rs`, so both
-/// modes run the Mailpit that `scripts/setup-binaries.ts` downloads.
-pub const MAILPIT_IMAGE_REPOSITORY: &str = "docker.io/axllent/mailpit";
-pub const MAILPIT_IMAGE_TAG: &str = env!("BUNDLED_MAILPIT_VERSION");
-
-/// The pinned Mailpit image, shared by the Unit and by the tests that expect
-/// its reference.
-pub fn mailpit_image() -> PinnedImage {
-    PinnedImage::new(MAILPIT_IMAGE_REPOSITORY, MAILPIT_IMAGE_TAG)
-}
-
-/// Mount point of the Mailpit data directory inside the container.
-const MAILPIT_DATA_MOUNT: &str = "/data";
 
 /// serversideup/php, the base image of every project's application container
 /// (ADR 0014, FrankenPHP variant in classic mode).
@@ -166,6 +148,11 @@ pub struct ProjectPodSpec<'a> {
     /// project's volumes, and a later project reusing the slug must never
     /// mount them. Lowercase alphanumeric only; asserted like the slug.
     pub volume_key: &'a str,
+    /// Address the pod reaches the host loopback on
+    /// ([`Platform::host_gateway`](crate::domain::services::mode::engine::Platform::host_gateway)),
+    /// `None` on a platform with no measured gateway: the shared services
+    /// are native and the pod joins them there (ADR 0025).
+    pub host_gateway: Option<&'static str>,
     /// Database member of the pod, derived from the project's `.env`
     /// (`DB_CONNECTION`); `None` for SQLite or no database at all.
     pub database: Option<&'a ProjectDatabase>,
@@ -364,13 +351,21 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
             "CADDY_SERVER_ROOT",
             format!("\"{}\"", spec.webroot.display()),
         ),
-        // Mailpit runs outside the pod on fadogen.network: from a pod member,
-        // 127.0.0.1 is the pod itself, so the shared SMTP is reached by its
-        // container's DNS name (verified from the network, port 1025). A
-        // real environment variable overrides the project's .env value.
-        EnvVar::new("MAIL_HOST", format!("fadogen-{MAILPIT_UNIT}")),
-        EnvVar::new("MAILER_DSN", format!("smtp://fadogen-{MAILPIT_UNIT}:1025")),
     ];
+    // Mailpit is native only (ADR 0025): from a pod member, 127.0.0.1 is
+    // the pod itself, so the shared SMTP is reached on the host gateway,
+    // where gvproxy presents the connection to the native binary as coming
+    // from the host loopback. A real environment variable overrides the
+    // project's .env value.
+    if let Some(gateway) = spec.host_gateway {
+        unit.environment.extend([
+            EnvVar::new("MAIL_HOST", gateway),
+            EnvVar::new(
+                "MAILER_DSN",
+                format!("smtp://{gateway}:{MAILPIT_SMTP_PORT}"),
+            ),
+        ]);
+    }
     unit.environment
         .extend(php_ini_environment(&spec.php_config));
     // The .env may point at a Unix socket (DB_HOST=localhost with the mysql
@@ -770,35 +765,31 @@ pub fn fadogen_network() -> NetworkUnit {
     unit
 }
 
-/// Mailpit as a container Unit.
-///
-/// `data_dir` is Fadogen's Mailpit data directory on the host: the container
-/// stores `mailpit.db` there, so native and container modes share one mail
-/// history. Ports are published on the host loopback only, like the native
-/// binary binds them; inside the Machine the host IP is honoured by gvproxy on
-/// the host and stripped in the VM.
-pub fn mailpit(data_dir: &Path) -> ContainerUnit {
-    let mut unit = ContainerUnit::new(MAILPIT_UNIT, mailpit_image());
-    unit.description = Some("Fadogen Mailpit".into());
-    unit.container_name = Some(format!("fadogen-{MAILPIT_UNIT}"));
-    unit.environment = vec![EnvVar::new(
-        "MP_DATABASE",
-        format!("{MAILPIT_DATA_MOUNT}/mailpit.db"),
-    )];
-    unit.networks = vec![FADOGEN_NETWORK_UNIT.into()];
-    unit.ports = vec![
-        PublishedPort::loopback(MAILPIT_SMTP_PORT),
-        PublishedPort::loopback(MAILPIT_UI_PORT),
-    ];
-    unit.volumes = vec![VolumeMount::host_path(data_dir, MAILPIT_DATA_MOUNT)];
-    unit.restart = Some(RestartPolicy::Always);
-    unit.install = Some(InstallTarget::Default);
-    unit
+/// One Unit a past release deposited that Fadogen no longer delivers. Only
+/// the two names a removal needs are kept — the file to delete and the
+/// service to stop first (ADR 0013) — frozen exactly as they were written
+/// into the Machine: nothing derives them again, and no image, volume or
+/// port of a definition Fadogen has stopped honouring survives here.
+pub struct RetiredUnit {
+    pub file_name: &'static str,
+    pub service_name: &'static str,
 }
 
-/// Every Unit Fadogen deposits, in dependency order (network first).
-pub fn fadogen_units(mailpit_data_dir: &Path) -> Vec<Unit> {
-    vec![fadogen_network().into(), mailpit(mailpit_data_dir).into()]
+/// The Units the reconciliation removes from a Machine that still holds
+/// them. Mailpit left the catalog with ADR 0025: its container published
+/// the same 1025 and 8025 as the native binary, which now serves both
+/// modes, so a surviving deposit would fight it for the ports.
+pub const RETIRED_UNITS: &[RetiredUnit] = &[RetiredUnit {
+    file_name: "mailpit.container",
+    service_name: "mailpit.service",
+}];
+
+/// Every Unit Fadogen deposits. Mailpit left the catalog with ADR 0025 —
+/// the shared services are native and the pods join them on the host
+/// gateway — so the network, which isolates the pods from the user's other
+/// containers, is the whole static catalog.
+pub fn fadogen_units() -> Vec<Unit> {
+    vec![fadogen_network().into()]
 }
 
 /// Every Unit of one project: pod first so its members can reference it,
@@ -824,52 +815,40 @@ mod tests {
     use crate::domain::units::quadlet::Quadlet;
     use std::collections::HashMap;
 
-    const DATA_DIR: &str = "/Users/dev/Library/Application Support/app.fadogen.dev/data/mailpit";
-
     #[test]
-    fn mailpit_unit_renders_as_expected() {
-        let unit = mailpit(Path::new(DATA_DIR));
-        assert_eq!(unit.file_name(), "mailpit.container");
-        let image = mailpit_image().reference();
-        let expected = format!(
-            "\
-[Unit]
-Description=Fadogen Mailpit
-
-[Container]
-Image={image}
-ContainerName=fadogen-mailpit
-Environment=MP_DATABASE=/data/mailpit.db
-Network=fadogen.network
-PublishPort=127.0.0.1:1025:1025
-PublishPort=127.0.0.1:8025:8025
-Volume=/Users/dev/Library/Application Support/app.fadogen.dev/data/mailpit:/data
-
-[Service]
-Restart=always
-
-[Install]
-WantedBy=default.target
-"
-        );
-        assert_eq!(unit.render(), expected);
+    fn the_retired_catalog_names_the_mailpit_unit_and_its_service() {
+        // What a past release deposited and this one no longer delivers.
+        // The names are frozen as they were written into the Machine: the
+        // removal reads them, nothing derives them again.
+        let retired: Vec<(&str, &str)> = RETIRED_UNITS
+            .iter()
+            .map(|unit| (unit.file_name, unit.service_name))
+            .collect();
+        assert_eq!(retired, [("mailpit.container", "mailpit.service")]);
     }
 
     #[test]
-    fn mailpit_image_tag_is_a_full_release_pin() {
-        // The tag is fed from `bundled-versions.json` by build.rs; only a
-        // `vX.Y.Z` value pins the image (ADR 0015).
-        let version = MAILPIT_IMAGE_TAG
-            .strip_prefix('v')
-            .expect("Mailpit release tags are v-prefixed");
-        let parts: Vec<&str> = version.split('.').collect();
-        assert_eq!(parts.len(), 3, "{MAILPIT_IMAGE_TAG} is not a vX.Y.Z pin");
-        assert!(
-            parts
-                .iter()
-                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())),
-            "{MAILPIT_IMAGE_TAG} is not a vX.Y.Z pin"
-        );
+    fn no_retired_unit_is_still_delivered() {
+        // A name in both lists would have the reconciliation remove what it
+        // just deposited, once per launch.
+        let delivered: Vec<String> = fadogen_units().iter().map(Quadlet::file_name).collect();
+        for retired in RETIRED_UNITS {
+            assert!(
+                !delivered.contains(&retired.file_name.to_string()),
+                "{} is retired and delivered at once",
+                retired.file_name
+            );
+        }
+    }
+
+    #[test]
+    fn the_static_catalog_delivers_the_network_alone() {
+        // Mailpit left the catalog with ADR 0025: it is native only, and
+        // the pods reach it on the host gateway. Nothing else is shared
+        // between projects, so the network — which isolates the pods from
+        // the user's other containers — is all that is left.
+        let names: Vec<String> = fadogen_units().iter().map(Quadlet::file_name).collect();
+        assert_eq!(names, ["fadogen.network"]);
     }
 
     #[test]
@@ -942,6 +921,7 @@ WantedBy=default.target
             enabled: true,
             octane: false,
             volume_key: "a1b2c3d4",
+            host_gateway: Some("host.containers.internal"),
             database: None,
             cache: None,
         }
@@ -1737,14 +1717,40 @@ Restart=always
     }
 
     #[test]
-    fn php_member_routes_symfony_mail_to_shared_mailpit() {
+    fn php_member_routes_mail_to_the_native_mailpit_through_the_host_gateway() {
+        // Mailpit is native only (ADR 0025): the member reaches it on the
+        // host loopback through the gateway, Laravel by MAIL_HOST and
+        // Symfony by MAILER_DSN.
         for octane in [false, true] {
             let spec = ProjectPodSpec { octane, ..spec() };
             let unit = project_php(&spec).unwrap();
+            assert!(
+                unit.environment
+                    .iter()
+                    .any(|env| env.key == "MAIL_HOST" && env.value == "host.containers.internal")
+            );
             assert!(unit.environment.iter().any(|env| {
-                env.key == "MAILER_DSN" && env.value == "smtp://fadogen-mailpit:1025"
+                env.key == "MAILER_DSN" && env.value == "smtp://host.containers.internal:1025"
             }));
         }
+    }
+
+    #[test]
+    fn php_member_leaves_mail_to_the_env_without_a_measured_gateway() {
+        // No bench, no address: the member gets no mail variable at all
+        // rather than one pointing nowhere, and the project's own .env
+        // decides (the Container mode does not run there anyway).
+        let spec = ProjectPodSpec {
+            host_gateway: None,
+            ..spec()
+        };
+        let unit = project_php(&spec).unwrap();
+        assert!(
+            !unit
+                .environment
+                .iter()
+                .any(|env| env.key == "MAIL_HOST" || env.key == "MAILER_DSN")
+        );
     }
 
     #[test]
@@ -1767,8 +1773,8 @@ ContainerName=fadogen-myapp-php
 Pod=fadogen-myapp.pod
 Environment=\"APP_BASE_DIR=/Users/dev/My Projects/myapp\"
 Environment=\"CADDY_SERVER_ROOT=\\\"/Users/dev/My Projects/myapp/public\\\"\"
-Environment=MAIL_HOST=fadogen-mailpit
-Environment=MAILER_DSN=smtp://fadogen-mailpit:1025
+Environment=MAIL_HOST=host.containers.internal
+Environment=MAILER_DSN=smtp://host.containers.internal:1025
 Environment=PHP_DISPLAY_ERRORS=On
 Environment=PHP_ERROR_REPORTING=32767
 Environment=PHP_UPLOAD_MAX_FILE_SIZE=64M
@@ -1839,7 +1845,8 @@ Restart=always
         assert_eq!(unit.file_name(), "fadogen-myapp.pod");
         assert_eq!(unit.service_name(), "fadogen-myapp-pod.service");
         // The pod owns the network-facing directives of the whole project: it
-        // joins `fadogen.network` (Mailpit reachable by DNS) and publishes the
+        // joins `fadogen.network` (which isolates the pods from the user's
+        // other containers) and publishes the
         // project's allocated port to FrankenPHP's HTTP port on the host
         // loopback only, HTTP across the boundary, never FastCGI (ADR 0014).
         // The spec is switched on, so the pod carries the [Install] section
@@ -1885,15 +1892,6 @@ WantedBy=default.target
             unit.render(),
             "[Unit]\nDescription=Fadogen network\n\n[Network]\nNetworkName=fadogen\n"
         );
-    }
-
-    #[test]
-    fn fadogen_units_lists_the_network_before_its_containers() {
-        let names: Vec<String> = fadogen_units(Path::new(DATA_DIR))
-            .iter()
-            .map(Quadlet::file_name)
-            .collect();
-        assert_eq!(names, ["fadogen.network", "mailpit.container"]);
     }
 
     /// Directives documented in `podman-systemd.unit(5)` of Podman 5.4.0
@@ -2108,7 +2106,7 @@ WantedBy=default.target
         let mut spec = spec();
         spec.database = Some(&database);
         spec.cache = Some(&cache);
-        let mut units = fadogen_units(Path::new(DATA_DIR));
+        let mut units = fadogen_units();
         units.extend(project_units(&spec).expect("PHP 8.4 has a FrankenPHP image"));
         for unit in units {
             let rendered = unit.render();
@@ -2124,7 +2122,7 @@ WantedBy=default.target
 
     #[test]
     fn delivered_units_only_use_podman_5_4_directives() {
-        for unit in fadogen_units(Path::new(DATA_DIR)) {
+        for unit in fadogen_units() {
             assert_podman_5_4_vocabulary(&unit);
         }
     }

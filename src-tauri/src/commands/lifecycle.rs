@@ -109,17 +109,34 @@ pub async fn auto_start_services(state: &AppState) {
             // running Machine: the durable token makes this launch retry
             // it, the in-memory error having died with the process (review
             // of PR #63).
-            if let Ok(unit_paths) = crate::commands::services::mode::app_unit_paths()
-                && let Some(failure) =
+            if let Ok(unit_paths) = crate::commands::services::mode::app_unit_paths() {
+                if let Some(failure) =
                     mode::manager::retry_pending_native_stop(&state.podman, &unit_paths, &state.db)
                         .await
-            {
-                // The Native status now carries the reconciliation slot:
-                // without this, the workload would keep running beside the
-                // natives with no signal until another restart (review of
-                // PR #63).
-                let app_error: crate::error::AppError = failure.into();
-                state.record_startup_reconciliation_error(&app_error).await;
+                {
+                    // The Native status now carries the reconciliation
+                    // slot: without this, the workload would keep running
+                    // beside the natives with no signal until another
+                    // restart (review of PR #63).
+                    let app_error: crate::error::AppError = failure.into();
+                    state.record_startup_reconciliation_error(&app_error).await;
+                }
+                // The Native launch meets a surviving mailpit.container too:
+                // its `[Install]` section had the Machine cold-boot it, and
+                // its container would hold 1025 and 8025 against the native
+                // Mailpit started just below (ADR 0025). A reference copy
+                // that is not there — every launch once this ran, and every
+                // launch of an install that never entered the Container
+                // mode — drives nothing at all, Machine or no Machine.
+                if let Err(e) =
+                    mode::units::remove_retired_units(&state.podman, &unit_paths.reference_dir)
+                        .await
+                {
+                    // Never a refusal: an unreachable or stopped Machine
+                    // publishes no port, and the Container reconciliation
+                    // retries the removal whole.
+                    log::warn!("[Startup] Retired Units not removed: {e}");
+                }
             }
             start_native_services(state).await;
         }
@@ -267,6 +284,19 @@ async fn start_container_mode_services(state: &AppState) {
         }
     }
 
+    // Mailpit is native in either mode (ADR 0025): the pods reach it on the
+    // host gateway, so it starts here exactly as it does in Native mode —
+    // before the Engine gate below, which returns early on a machine with
+    // no usable Podman and would otherwise leave the shared mail history
+    // down for every Container-mode project.
+    start_mailpit_service(
+        state.emitter.clone(),
+        state.mailpit.running.clone(),
+        state.mailpit.startup_error.clone(),
+        state.mailpit.logs.clone(),
+    )
+    .await;
+
     // A stopped Machine is started, an absent one is NOT created (creation
     // only happens on an explicit switch): the error is logged here and the
     // dashboard shows it through the machine state of the mode status. On a
@@ -353,7 +383,7 @@ async fn start_container_mode_services(state: &AppState) {
                 let generation = state
                     .image_pull_generation
                     .load(std::sync::atomic::Ordering::Relaxed);
-                let mut units = mode::units::delivered_units(&unit_paths);
+                let mut units = mode::units::delivered_units();
                 let mut resolved: Vec<mode::projects::ProjectPod> = Vec::new();
                 match mode::projects::resolve_project_pods(
                     &state.db,
@@ -415,7 +445,7 @@ async fn start_container_mode_services(state: &AppState) {
                 // before the deposit: neither the standalone starts nor the
                 // reconciliation restart below may pull hundreds of
                 // megabytes implicitly, in silence (ADR 0015).
-                let mut running_units = mode::units::delivered_units(&unit_paths);
+                let mut running_units = mode::units::delivered_units();
                 running_units.extend(
                     resolved
                         .iter()
@@ -467,7 +497,7 @@ async fn start_container_mode_services(state: &AppState) {
                         .await
                         {
                             Ok(fresh) => {
-                                let mut needed = mode::units::delivered_units(&unit_paths);
+                                let mut needed = mode::units::delivered_units();
                                 // Only workloads this launch can actually
                                 // restart gate the images: enabled pods and
                                 // the disabled ones observed active before
@@ -609,7 +639,7 @@ mutation; the rollout proceeds"
                                 use crate::domain::units::model::PinnedImage;
                                 let ensured: std::collections::HashSet<String> =
                                     images.iter().map(PinnedImage::reference).collect();
-                                let mut needed = mode::units::delivered_units(&unit_paths);
+                                let mut needed = mode::units::delivered_units();
                                 // The active-but-disabled pods selected for
                                 // the batch are restarted below too, and a
                                 // disabled pod can become stale only in the
@@ -682,7 +712,7 @@ mutation; the rollout proceeds"
                                     );
                                     return;
                                 }
-                                units = mode::units::delivered_units(&unit_paths);
+                                units = mode::units::delivered_units();
                                 units.extend(
                                     fresh.iter().flat_map(mode::projects::ProjectPod::units),
                                 );
@@ -802,7 +832,7 @@ retry the Container mode from the dashboard"
                                 // would override the manual stop (review of
                                 // PR #63).
                                 let static_names: std::collections::HashSet<String> =
-                                    mode::units::delivered_units(&unit_paths)
+                                    mode::units::delivered_units()
                                         .iter()
                                         .map(Quadlet::file_name)
                                         .collect();
@@ -955,6 +985,37 @@ retry the Container mode from the dashboard"
                         &resolved,
                         &unit_paths.reference_dir,
                     );
+                    // What a past release deposited and this one no longer
+                    // delivers goes first (see
+                    // `mode::units::remove_retired_units`): Mailpit's
+                    // container republishes the ports of the native binary
+                    // that now serves both modes.
+                    match mode::units::remove_retired_units(
+                        &state.podman,
+                        &unit_paths.reference_dir,
+                    )
+                    .await
+                    {
+                        // Its container held 1025 and 8025 until now, and
+                        // the native Mailpit — started far above, before
+                        // the Engine gate, so it cannot wait for this — was
+                        // refused them. The ports are free: the start is
+                        // driven again, a no-op when it already succeeded.
+                        Ok(true) => {
+                            start_mailpit_service(
+                                state.emitter.clone(),
+                                state.mailpit.running.clone(),
+                                state.mailpit.startup_error.clone(),
+                                state.mailpit.logs.clone(),
+                            )
+                            .await;
+                        }
+                        Ok(false) => {}
+                        Err(e) => {
+                            error!("[Startup] Retired Units not removed: {e}");
+                            rollout_failure.get_or_insert(e);
+                        }
+                    }
                     // A project deleted while the app was closed (or whose
                     // removal failed) left its Units deposited: the orphan
                     // files are removed before the redeposit, or the pod
@@ -1856,12 +1917,23 @@ pub async fn start_php_fpm(
 }
 
 /// Starts Mailpit and stores any error for frontend display.
+///
+/// A no-op when it already runs: Mailpit never stops for a mode gesture
+/// (ADR 0025), so a switch back to the Native mode starts the natives with
+/// it already up, and its ports would refuse a second process. The manual
+/// command of the Mail page keeps answering `AlreadyRunning` — that is a
+/// true answer to a user gesture, while this is the automatic path.
 async fn start_mailpit_service(
     emitter: EventEmitter,
     running_mailpit: Arc<RwLock<Option<mailpit::RunningMailpit>>>,
     mailpit_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
     mailpit_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
 ) {
+    if running_mailpit.read().await.is_some() {
+        info!("[Startup] Mailpit already running, nothing to start");
+        return;
+    }
+
     *mailpit_startup_error.write().await = None;
 
     if let Err(e) = mailpit::start_mailpit_internal(emitter, running_mailpit, mailpit_logs).await {
