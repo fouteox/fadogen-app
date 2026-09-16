@@ -822,6 +822,7 @@ mod image_tests {
                 enabled: true,
                 octane: false,
                 volume_key: "test",
+                host_gateway: Some("host.containers.internal"),
                 database: Some(&db),
                 cache: None,
             };

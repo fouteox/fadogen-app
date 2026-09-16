@@ -19,6 +19,7 @@ use crate::domain::projects::repository::SqliteProjectRepository;
 use crate::domain::services::datastore::model::ServiceType;
 use crate::domain::services::datastore::repository as datastore_repo;
 use crate::domain::services::error::{Result, ServiceError};
+use crate::domain::services::mode::engine::Platform;
 use crate::domain::services::mode::env_services;
 use crate::domain::services::php::config as php_config;
 use crate::domain::services::php::model::PhpConfig;
@@ -88,6 +89,7 @@ impl ProjectPod {
             enabled: self.enabled,
             octane: self.octane,
             volume_key: &self.volume_key,
+            host_gateway: Platform::current().host_gateway(),
             database: self.database.as_ref(),
             cache: self.cache.as_ref(),
         }
