@@ -16,6 +16,8 @@ use crate::domain::projects::Project;
 use crate::domain::projects::container_port::ensure_container_port;
 use crate::domain::projects::model::VERSION_DEFAULT;
 use crate::domain::projects::repository::SqliteProjectRepository;
+use crate::domain::services::core::ServiceId;
+use crate::domain::services::core::ports::{self as core_ports, ServicePorts};
 use crate::domain::services::datastore::model::ServiceType;
 use crate::domain::services::datastore::repository as datastore_repo;
 use crate::domain::services::error::{Result, ServiceError};
@@ -25,7 +27,7 @@ use crate::domain::services::php::config as php_config;
 use crate::domain::services::php::model::PhpConfig;
 use crate::domain::services::php::repository as php_repo;
 use crate::domain::units::catalog::{
-    self, CacheEngine, ProjectCache, ProjectDatabase, ProjectPodSpec,
+    self, CacheEngine, ProjectCache, ProjectDatabase, ProjectPodSpec, SharedEndpoint, SharedReverb,
 };
 use crate::domain::units::model::{PinnedImage, Unit};
 use crate::domain::units::quadlet::Quadlet;
@@ -74,6 +76,12 @@ pub struct ProjectPod {
     /// Cache member, derived from the project's `.env`; the Redis/Valkey
     /// flavour follows the installed native cache.
     pub cache: Option<ProjectCache>,
+    /// Whether the project indexes on the native Typesense (issue #138).
+    pub typesense: bool,
+    /// The S3 endpoint the project's `.env` puts on the host loopback.
+    pub s3_endpoint: Option<SharedEndpoint>,
+    /// The address the member joins the shared native Reverb on.
+    pub reverb: Option<SharedReverb>,
 }
 
 impl ProjectPod {
@@ -92,6 +100,9 @@ impl ProjectPod {
             host_gateway: Platform::current().host_gateway(),
             database: self.database.as_ref(),
             cache: self.cache.as_ref(),
+            typesense: self.typesense,
+            s3_endpoint: self.s3_endpoint.as_ref(),
+            reverb: self.reverb.as_ref(),
         }
     }
 
@@ -339,6 +350,7 @@ pub async fn resolve_project_pod(
 struct SharedResolution {
     default_php: Option<String>,
     cache_engine: Option<CacheEngine>,
+    shared_ports: Option<ServicePorts>,
 }
 
 /// The per-project half of the resolution, shared by the bulk and single
@@ -392,6 +404,25 @@ async fn resolve_pod(
         )?;
         super::database::validate(database)?;
     }
+    let reverb = match derived.shared.reverb {
+        // The `.env` addresses the Proxy local, which the pod cannot use:
+        // the member joins the native server itself, so its own port is
+        // read here and the TLS the Proxy adds falls away with it.
+        Some(env_services::DerivedReverb::ProxyHost) => {
+            shared_service_ports(pool, &mut shared.shared_ports)
+                .await
+                .reverb
+                .map(|port| SharedReverb {
+                    port,
+                    scheme: "http".to_string(),
+                })
+        }
+        // Already the native address: only its host moves.
+        Some(env_services::DerivedReverb::Loopback { port, scheme }) => {
+            Some(SharedReverb { port, scheme })
+        }
+        None => None,
+    };
     let cache = match derived.cache {
         Some(cache) => Some(ProjectCache {
             engine: resolve_cache_engine(pool, &mut shared.cache_engine).await?,
@@ -418,6 +449,9 @@ async fn resolve_pod(
         volume_key,
         database: derived.database,
         cache,
+        typesense: derived.shared.typesense,
+        s3_endpoint: derived.shared.s3_endpoint,
+        reverb,
     })
 }
 
@@ -656,6 +690,27 @@ async fn resolve_cache_engine(
     };
     *cached = Some(engine);
     Ok(engine)
+}
+
+/// The ports of the shared native services, read once per resolution and
+/// only when a project addresses one of them through the Proxy local: with
+/// none, an unreadable service row cannot affect the resolution.
+async fn shared_service_ports<'a>(
+    pool: &SqlitePool,
+    cached: &'a mut Option<ServicePorts>,
+) -> &'a ServicePorts {
+    cached.get_or_insert(core_ports::fetch_service_ports(pool).await)
+}
+
+/// Whether moving this shared native service's port changes what a
+/// deposited pod runs with. Only Reverb's does: a project's `.env`
+/// addresses it through the Proxy local, so the member's address is
+/// resolved from the installed service, where Typesense and Garage keep the
+/// loopback port their own `.env` carries. Only recreating a container
+/// propagates a pinned variable, so this is what decides whether a port
+/// change has to redeposit the pods (issue #138).
+pub fn port_change_reaches_pods(service: ServiceId) -> bool {
+    matches!(service, ServiceId::Reverb)
 }
 
 /// The concrete PHP version of `project`: its own unless it carries the
@@ -3011,6 +3066,152 @@ mod tests {
         assert!(matches!(err, ServiceError::InitFailed(d) if d.contains(".env")));
     }
 
+    /// Registers an installed native Reverb, so the proxied `.env` address
+    /// has a native port to resolve to.
+    async fn register_reverb(pool: &SqlitePool, port: u16) {
+        crate::domain::services::reverb::repository::register(
+            pool,
+            &crate::domain::services::reverb::model::ReverbConfig {
+                version: "1.10.2".into(),
+                port,
+                auto_start: true,
+                installed_at: crate::infra::now_rfc3339(),
+            },
+        )
+        .await
+        .expect("register native Reverb");
+    }
+
+    #[tokio::test]
+    async fn the_proxied_reverb_resolves_to_the_native_port_in_plain_http() {
+        // The generation writes the Proxy local's name, which a pod neither
+        // resolves nor trusts a certificate from: the member joins the
+        // native server itself, so the resolution reads the port that
+        // server actually listens on.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        create_project(&pool, "broadcaster", "8.4", None).await;
+        write_env(
+            "broadcaster",
+            "REVERB_HOST=reverb.dev.localhost\nREVERB_PORT=443\nREVERB_SCHEME=https\n",
+        );
+        register_reverb(&pool, 8081).await;
+
+        let pods = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            pods[0].reverb,
+            Some(SharedReverb {
+                port: 8081,
+                scheme: "http".into(),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn the_shared_native_services_of_an_env_travel_into_the_pod() {
+        // Typesense and Garage keep the port their `.env` carries — the
+        // generation wrote the native one — so the resolution only has to
+        // carry what the derivation found.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        create_project(&pool, "shared", "8.4", None).await;
+        write_env(
+            "shared",
+            "SCOUT_DRIVER=typesense\nTYPESENSE_HOST=127.0.0.1\nTYPESENSE_PORT=8108\n\
+             AWS_ENDPOINT=http://127.0.0.1:3900\n",
+        );
+
+        let pods = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .unwrap();
+        assert!(pods[0].typesense);
+        assert_eq!(
+            pods[0].s3_endpoint,
+            Some(SharedEndpoint {
+                scheme: "http".into(),
+                port: Some(3900),
+                path: String::new(),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn moving_the_native_reverb_port_changes_what_the_pod_runs_with() {
+        // Only recreating a container propagates a pinned variable, so the
+        // question a port move raises is whether the pods still run the
+        // current rendering. Reverb's port is read from the installed
+        // service, so moving it does change it — which is what
+        // [`port_change_reaches_pods`] answers for the gesture.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        create_project(&pool, "mover", "8.4", None).await;
+        write_env("mover", "REVERB_HOST=reverb.dev.localhost\n");
+        register_reverb(&pool, 8080).await;
+
+        let resolve = async || {
+            resolve_project_pods(
+                &pool,
+                &reference_dir,
+                &php_root(&reference_dir),
+                ResolveScope::All,
+            )
+            .await
+            .unwrap()
+        };
+        let before = resolve().await;
+        crate::domain::services::reverb::repository::update_config(&pool, 8081, true)
+            .await
+            .unwrap();
+        let after = resolve().await;
+
+        assert_ne!(before[0].reverb, after[0].reverb);
+        assert!(port_change_reaches_pods(ServiceId::Reverb));
+        // Typesense and Garage keep the port their project's `.env`
+        // carries, so nothing a pod runs with follows their service row.
+        assert!(!port_change_reaches_pods(ServiceId::Typesense));
+        assert!(!port_change_reaches_pods(ServiceId::Garage));
+    }
+
+    #[tokio::test]
+    async fn a_proxied_reverb_without_an_installed_server_pins_nothing() {
+        // No installed Reverb, no port to join it on: the `.env` is left
+        // alone rather than pinned to a guess.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        create_project(&pool, "silent", "8.4", None).await;
+        write_env("silent", "REVERB_HOST=reverb.dev.localhost\n");
+
+        let pods = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .unwrap();
+        assert_eq!(pods[0].reverb, None);
+    }
+
     #[tokio::test]
     async fn valkey_is_picked_only_when_it_is_the_sole_installed_native_flavour() {
         // The .env only ever says `redis`. A developer who installed the
@@ -3071,6 +3272,9 @@ mod tests {
             volume_key: "aaaa1111".into(),
             database: None,
             cache: None,
+            typesense: false,
+            s3_endpoint: None,
+            reverb: None,
         }
     }
 
@@ -3211,6 +3415,9 @@ mod tests {
                 url_scheme: None,
             }),
             cache: None,
+            typesense: false,
+            s3_endpoint: None,
+            reverb: None,
         };
         // Deposited before: a stale MySQL volume and a stale cache container,
         // a still-current member, and a file of another project.

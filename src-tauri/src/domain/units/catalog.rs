@@ -115,6 +115,38 @@ pub struct ProjectCache {
     pub options: Vec<(String, String)>,
 }
 
+/// A URL a project's `.env` points at the host loopback, split so the pod
+/// can re-address it on the host gateway: everything but the host travels
+/// over verbatim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedEndpoint {
+    pub scheme: String,
+    /// Absent when the URL relies on the scheme's default port.
+    pub port: Option<u16>,
+    /// Everything after the authority, leading slash included; empty when
+    /// the URL is an origin, which is what Fadogen writes.
+    pub path: String,
+}
+
+/// The address a pod member joins the shared native Reverb on, resolved
+/// from the project's `.env` and the installed service's port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedReverb {
+    pub port: u16,
+    /// `http` whenever the `.env` went through the Proxy local: the member
+    /// joins the server directly, and a pod trusts no local CA.
+    pub scheme: String,
+}
+
+impl SharedEndpoint {
+    /// The same URL with `host` in place of the loopback it was read from.
+    pub fn on(&self, host: &str) -> String {
+        let Self { scheme, port, path } = self;
+        let port = port.map(|port| format!(":{port}")).unwrap_or_default();
+        format!("{scheme}://{host}{port}{path}")
+    }
+}
+
 /// One project as the dynamic catalog needs it, all fields plain data so the
 /// caller resolves database state (default PHP version, allocated port) first.
 pub struct ProjectPodSpec<'a> {
@@ -159,6 +191,15 @@ pub struct ProjectPodSpec<'a> {
     /// Cache member of the pod, derived from the project's `.env`
     /// (`CACHE_STORE`, `QUEUE_CONNECTION`, `SESSION_DRIVER`).
     pub cache: Option<&'a ProjectCache>,
+    /// Whether the project's `.env` indexes on the native Typesense: the
+    /// member reaches it on the host gateway, on the `.env`'s own port.
+    pub typesense: bool,
+    /// The S3 endpoint the project's `.env` puts on the host loopback — the
+    /// native Garage: re-addressed on the gateway, port and path kept.
+    pub s3_endpoint: Option<&'a SharedEndpoint>,
+    /// The shared native Reverb the project's `.env` addresses, already
+    /// resolved to the address the member joins the server on.
+    pub reverb: Option<&'a SharedReverb>,
 }
 
 /// Asserts that a project slug is shell-safe: lowercase alphanumeric plus
@@ -365,6 +406,32 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
                 format!("smtp://{gateway}:{MAILPIT_SMTP_PORT}"),
             ),
         ]);
+        // Typesense, Garage and Reverb are shared native services too
+        // (ADR 0025), reached the same way and by the same rule: a real
+        // environment variable outranks the `.env`, and only the host it
+        // names has to move — every port the `.env` carries is already the
+        // native one the host listens on.
+        if spec.typesense {
+            unit.environment
+                .push(EnvVar::new("TYPESENSE_HOST", gateway));
+        }
+        if let Some(endpoint) = spec.s3_endpoint {
+            unit.environment
+                .push(EnvVar::new("AWS_ENDPOINT", endpoint.on(gateway)));
+        }
+        // Reverb is the one whose `.env` address is not the native server's:
+        // the generation writes the Proxy local's name, which a pod neither
+        // resolves nor trusts a certificate from. The member joins the
+        // server itself instead, on the address the resolution decided. The
+        // app credentials are constants of the single published application
+        // and hold on both sides, so only this address moves.
+        if let Some(reverb) = spec.reverb {
+            unit.environment.extend([
+                EnvVar::new("REVERB_HOST", gateway),
+                EnvVar::new("REVERB_PORT", reverb.port.to_string()),
+                EnvVar::new("REVERB_SCHEME", &reverb.scheme),
+            ]);
+        }
     }
     unit.environment
         .extend(php_ini_environment(&spec.php_config));
@@ -924,6 +991,9 @@ mod tests {
             host_gateway: Some("host.containers.internal"),
             database: None,
             cache: None,
+            typesense: false,
+            s3_endpoint: None,
+            reverb: None,
         }
     }
 
@@ -1736,21 +1806,136 @@ Restart=always
     }
 
     #[test]
-    fn php_member_leaves_mail_to_the_env_without_a_measured_gateway() {
-        // No bench, no address: the member gets no mail variable at all
-        // rather than one pointing nowhere, and the project's own .env
-        // decides (the Container mode does not run there anyway).
-        let spec = ProjectPodSpec {
-            host_gateway: None,
+    fn php_member_reaches_the_native_typesense_through_the_host_gateway() {
+        // Typesense stays native in either mode (ADR 0025), so only its
+        // host moves: the .env's TYPESENSE_PORT already names the port the
+        // native service listens on.
+        let indexing = ProjectPodSpec {
+            typesense: true,
             ..spec()
         };
-        let unit = project_php(&spec).unwrap();
+        let unit = project_php(&indexing).unwrap();
+        assert!(
+            unit.environment
+                .iter()
+                .any(|env| env.key == "TYPESENSE_HOST" && env.value == "host.containers.internal")
+        );
         assert!(
             !unit
                 .environment
                 .iter()
-                .any(|env| env.key == "MAIL_HOST" || env.key == "MAILER_DSN")
+                .any(|env| env.key == "TYPESENSE_PORT")
         );
+        // A project that indexes elsewhere keeps its own host.
+        let unit = project_php(&spec()).unwrap();
+        assert!(
+            !unit
+                .environment
+                .iter()
+                .any(|env| env.key == "TYPESENSE_HOST")
+        );
+    }
+
+    #[test]
+    fn php_member_reaches_the_native_garage_through_the_host_gateway() {
+        // The `.env` points AWS_ENDPOINT at the host loopback, which from
+        // inside the pod is the pod itself: the endpoint is rebuilt on the
+        // gateway, its port and path untouched.
+        let endpoint = SharedEndpoint {
+            scheme: "http".into(),
+            port: Some(3900),
+            path: String::new(),
+        };
+        let storing = ProjectPodSpec {
+            s3_endpoint: Some(&endpoint),
+            ..spec()
+        };
+        let unit = project_php(&storing).unwrap();
+        assert!(unit.environment.iter().any(|env| {
+            env.key == "AWS_ENDPOINT" && env.value == "http://host.containers.internal:3900"
+        }));
+        assert!(
+            !project_php(&spec())
+                .unwrap()
+                .environment
+                .iter()
+                .any(|env| env.key == "AWS_ENDPOINT")
+        );
+    }
+
+    #[test]
+    fn php_member_joins_the_native_reverb_directly_on_the_host_gateway() {
+        // From a pod the Proxy local's name resolves to nothing, and no
+        // local CA is trusted: the member broadcasts to the native server
+        // itself, in plain HTTP on its own port. The browser keeps reading
+        // the proxied address from the `.env`, Vite running on the host
+        // (ADR 0018).
+        let reverb = SharedReverb {
+            port: 8080,
+            scheme: "http".into(),
+        };
+        let broadcasting = ProjectPodSpec {
+            reverb: Some(&reverb),
+            ..spec()
+        };
+        let unit = project_php(&broadcasting).unwrap();
+        for (key, value) in [
+            ("REVERB_HOST", "host.containers.internal"),
+            ("REVERB_PORT", "8080"),
+            ("REVERB_SCHEME", "http"),
+        ] {
+            assert!(
+                unit.environment
+                    .iter()
+                    .any(|env| env.key == key && env.value == value),
+                "{key}"
+            );
+        }
+        // The three credentials are constants of the single published
+        // application and hold from the pod as from the host (issue #157):
+        // only the address has to move.
+        assert!(
+            !unit
+                .environment
+                .iter()
+                .any(|env| env.key.starts_with("REVERB_APP_"))
+        );
+    }
+
+    #[test]
+    fn php_member_leaves_the_shared_services_to_the_env_without_a_measured_gateway() {
+        // No bench, no address: the member gets no shared-service variable
+        // at all rather than one pointing nowhere, and the project's own
+        // .env decides (the Container mode does not run there anyway).
+        let endpoint = SharedEndpoint {
+            scheme: "http".into(),
+            port: Some(3900),
+            path: String::new(),
+        };
+        let reverb = SharedReverb {
+            port: 8080,
+            scheme: "http".into(),
+        };
+        let gatewayless = ProjectPodSpec {
+            host_gateway: None,
+            typesense: true,
+            s3_endpoint: Some(&endpoint),
+            reverb: Some(&reverb),
+            ..spec()
+        };
+        let unit = project_php(&gatewayless).unwrap();
+        assert!(!unit.environment.iter().any(|env| {
+            matches!(
+                env.key.as_str(),
+                "MAIL_HOST"
+                    | "MAILER_DSN"
+                    | "TYPESENSE_HOST"
+                    | "AWS_ENDPOINT"
+                    | "REVERB_HOST"
+                    | "REVERB_PORT"
+                    | "REVERB_SCHEME"
+            )
+        }));
     }
 
     #[test]
