@@ -1,9 +1,9 @@
 //! Service auto-start orchestration.
 //!
-//! Starts services based on the current development mode when the app launches.
-//! - Native mode: the Proxy local, PHP-FPM, Mailpit, the singletons and the
-//!   datastore services
-//! - Container mode: the Proxy local only
+//! Starts the local services when the app launches. The native services —
+//! the Proxy local, PHP-FPM, Mailpit, the singletons and the datastore
+//! services — run in either mode (ADR 0025); the Container mode adds the
+//! reconciliation of the project pods in the Machine.
 
 use crate::AppState;
 use crate::domain::services::error::ServiceError;
@@ -102,48 +102,73 @@ pub async fn auto_start_services(state: &AppState) {
         error!("[Startup] Failed to update php.ini SSL config: {}", e);
     }
 
-    match current_mode {
-        DevMode::Native => {
-            info!("[Startup] Starting native services...");
-            // A past Native switch may have failed its container stop on a
-            // running Machine: the durable token makes this launch retry
-            // it, the in-memory error having died with the process (review
-            // of PR #63).
-            if let Ok(unit_paths) = crate::commands::services::mode::app_unit_paths() {
-                if let Some(failure) =
-                    mode::manager::retry_pending_native_stop(&state.podman, &unit_paths, &state.db)
-                        .await
-                {
-                    // The Native status now carries the reconciliation
-                    // slot: without this, the workload would keep running
-                    // beside the natives with no signal until another
-                    // restart (review of PR #63).
-                    let app_error: crate::error::AppError = failure.into();
-                    state.record_startup_reconciliation_error(&app_error).await;
-                }
-                // The Native launch meets a surviving mailpit.container too:
-                // its `[Install]` section had the Machine cold-boot it, and
-                // its container would hold 1025 and 8025 against the native
-                // Mailpit started just below (ADR 0025). A reference copy
-                // that is not there — every launch once this ran, and every
-                // launch of an install that never entered the Container
-                // mode — drives nothing at all, Machine or no Machine.
-                if let Err(e) =
-                    mode::units::remove_retired_units(&state.podman, &unit_paths.reference_dir)
-                        .await
-                {
-                    // Never a refusal: an unreachable or stopped Machine
-                    // publishes no port, and the Container reconciliation
-                    // retries the removal whole.
-                    log::warn!("[Startup] Retired Units not removed: {e}");
-                }
+    if current_mode == DevMode::Native {
+        // A past Native switch may have failed its container stop on a
+        // running Machine: the durable token makes this launch retry
+        // it, the in-memory error having died with the process (review
+        // of PR #63).
+        if let Ok(unit_paths) = crate::commands::services::mode::app_unit_paths() {
+            if let Some(failure) =
+                mode::manager::retry_pending_native_stop(&state.podman, &unit_paths, &state.db)
+                    .await
+            {
+                // The Native status now carries the reconciliation
+                // slot: without this, the workload would keep running
+                // beside the natives with no signal until another
+                // restart (review of PR #63).
+                let app_error: crate::error::AppError = failure.into();
+                state.record_startup_reconciliation_error(&app_error).await;
             }
-            start_native_services(state).await;
+            // The Native launch meets a surviving mailpit.container too:
+            // its `[Install]` section had the Machine cold-boot it, and
+            // its container would hold 1025 and 8025 against the native
+            // Mailpit started just below (ADR 0025). A reference copy
+            // that is not there — every launch once this ran, and every
+            // launch of an install that never entered the Container
+            // mode — drives nothing at all, Machine or no Machine.
+            if let Err(e) =
+                mode::units::remove_retired_units(&state.podman, &unit_paths.reference_dir).await
+            {
+                // Never a refusal: an unreachable or stopped Machine
+                // publishes no port, and the Container reconciliation
+                // retries the removal whole.
+                log::warn!("[Startup] Retired Units not removed: {e}");
+            }
         }
-        DevMode::Container => {
-            info!("[Startup] Starting Container mode services...");
-            start_container_mode_services(state).await;
+    }
+
+    info!("[Startup] Starting native services...");
+    {
+        // The Proxy local is the only native whose configuration depends on
+        // the mode, so it alone starts under the lock, on a mode re-read: a
+        // switch racing this launch must not leave it on the losing mode's
+        // configuration. The other natives read no mode at all and start
+        // outside, where a slow datastore readiness cannot queue the user's
+        // mode switch behind it.
+        let _mode_guard = state.mode_switch_lock.lock().await;
+        // A tunnel Caddyfile can survive a kill of the app in Native mode.
+        // In Container mode the shared projects/* import would serve its
+        // php_fastcgi block for a project that runs in a pod, so it is
+        // swept before Caddy loads. The sweep is NOT safe on an uncertain
+        // mode: tunnels are exactly what the Native mode may be running.
+        match get_dev_mode(&state.db).await {
+            Ok(DevMode::Container) => caddy::remove_all_tunnel_caddyfiles(),
+            Ok(DevMode::Native) => {}
+            Err(e) => log::warn!(
+                "[Startup] Mode unreadable before the proxy, the tunnel Caddyfiles stay: {e}"
+            ),
         }
+        start_caddy_services(state.emitter.clone(), &state.db, &state.caddy).await;
+    }
+    // Every native runs in either mode (ADR 0025): none of them stops for a
+    // mode any more, so the launch starts the same local stack whatever the
+    // mode says. The proxy above is already up; its start here is the
+    // guarded no-op of a running Caddy.
+    start_native_services(state).await;
+
+    if current_mode == DevMode::Container {
+        info!("[Startup] Reconciling the container workloads...");
+        reconcile_container_workloads(state).await;
     }
 
     info!("[Startup] Auto-start complete");
@@ -243,60 +268,13 @@ pub async fn start_native_services(state: &AppState) {
     }
 }
 
-/// Starts the Container mode services: the Proxy local, which serves the CA,
-/// the shared services and the fallback page in both modes. An unavailable
-/// Engine is logged and shown by the mode status; it does not keep the Proxy
-/// local down.
-async fn start_container_mode_services(state: &AppState) {
-    // The Proxy local is common to both modes (CA, shared services,
-    // fallback page) and depends on neither the Machine nor the images: it
-    // starts first, before the Machine boot and the awaited image pre-pull
-    // — a slow or offline registry must not keep every local HTTPS domain
-    // down for minutes. Tunnels do not exist in Container mode, but a
-    // tunnel Caddyfile can survive a kill of the app in Native mode; the
-    // shared projects/* import would serve its php_fastcgi block, so it is
-    // swept before Caddy loads. Serialized with the user's mode switches
-    // and the mode re-read under the lock: a switch to Native racing this
-    // deferred startup must not start a second proxy or leave it on the
-    // losing mode's configuration. The lock is released before the (long)
-    // Machine boot; the deposit below re-acquires it.
-    {
-        let _mode_guard = state.mode_switch_lock.lock().await;
-        match get_dev_mode(&state.db).await {
-            Ok(DevMode::Container) => {
-                crate::domain::services::caddy::remove_all_tunnel_caddyfiles();
-                start_caddy_services(state.emitter.clone(), &state.db, &state.caddy).await;
-            }
-            Ok(_) => {
-                info!("[Startup] Mode changed before the proxy start, the switch owns the proxy");
-            }
-            Err(e) => {
-                // A transient read failure is not a mode change: the launch
-                // path already read Container once, and starting the shared
-                // proxy is safe either way — a racing Native switch holds
-                // this lock and applies its own configuration after us. The
-                // tunnel-Caddyfile sweep is NOT safe on an uncertain mode:
-                // tunnels are exactly what Native mode may be running, so
-                // only the mode-neutral proxy starts here.
-                log::warn!("[Startup] Mode unreadable before the proxy start, starting it: {e}");
-                start_caddy_services(state.emitter.clone(), &state.db, &state.caddy).await;
-            }
-        }
-    }
-
-    // Mailpit is native in either mode (ADR 0025): the pods reach it on the
-    // host gateway, so it starts here exactly as it does in Native mode —
-    // before the Engine gate below, which returns early on a machine with
-    // no usable Podman and would otherwise leave the shared mail history
-    // down for every Container-mode project.
-    start_mailpit_service(
-        state.emitter.clone(),
-        state.mailpit.running.clone(),
-        state.mailpit.startup_error.clone(),
-        state.mailpit.logs.clone(),
-    )
-    .await;
-
+/// Reconciles the container workloads of a Container-mode launch: the
+/// Machine, the deposited Units and the project pods. It runs after the
+/// natives, which serve the CA, the shared services and the fallback page
+/// in either mode: a slow or offline registry must not keep every local
+/// HTTPS domain down for minutes. An unavailable Engine is logged and shown
+/// by the mode status.
+async fn reconcile_container_workloads(state: &AppState) {
     // A stopped Machine is started, an absent one is NOT created (creation
     // only happens on an explicit switch): the error is logged here and the
     // dashboard shows it through the machine state of the mode status. On a
@@ -1941,41 +1919,14 @@ async fn start_mailpit_service(
     }
 }
 
-/// Checks if a singleton service should auto-start: auto_start=true + Native mode.
-async fn should_auto_start_singleton(
-    pool: &sqlx::SqlitePool,
-    service_name: &str,
-    check_fn: impl std::future::Future<Output = crate::domain::services::error::Result<bool>>,
-) -> bool {
-    match check_fn.await {
-        Ok(true) => {}
-        Ok(false) => {
-            info!(
-                "[Startup] {} installed but auto_start=false, skipping",
-                service_name
-            );
-            return false;
-        }
-        Err(_) => return false,
-    }
-    if get_dev_mode(pool).await.unwrap_or_default() != DevMode::Native {
-        info!(
-            "[Startup] Mode is not Native, skipping {} start",
-            service_name
-        );
-        return false;
-    }
-    true
-}
-
-/// Starts a singleton service if auto_start is enabled and mode is Native.
+/// Starts a shared service if auto_start is enabled.
 ///
 /// If `post_start` is provided, it runs after a successful start (or if the service was
 /// already running). Use `|| async {}` when no post-start action is needed.
 async fn start_singleton_with_auto_check<F, Fut, P, PFut>(
-    pool: &sqlx::SqlitePool,
     service_name: &str,
     should_auto_start: impl std::future::Future<Output = crate::domain::services::error::Result<bool>>,
+    running: Arc<RwLock<Option<crate::domain::services::singleton::RunningSingleton>>>,
     startup_error: Arc<RwLock<Option<serde_json::Value>>>,
     start_fn: F,
     post_start: P,
@@ -1987,16 +1938,42 @@ async fn start_singleton_with_auto_check<F, Fut, P, PFut>(
 {
     *startup_error.write().await = None;
 
-    if !should_auto_start_singleton(pool, service_name, should_auto_start).await {
-        return;
+    // The `auto_start` flag alone decides, in either mode: a shared service
+    // never stops for a mode, and a Container-mode project reaches it on
+    // the host gateway (ADR 0025).
+    match should_auto_start.await {
+        Ok(true) => {}
+        Ok(false) => {
+            info!(
+                "[Startup] {} installed but auto_start=false, skipping",
+                service_name
+            );
+            return;
+        }
+        Err(_) => return,
     }
 
-    let service_running = match start_fn().await {
-        Ok(()) => true,
-        Err(e) => {
-            let is_already_running = e.is_already_running();
-            handle_startup_error(service_name, e, &startup_error).await;
-            is_already_running
+    // A shared service never stops for a mode (ADR 0025), so a switch back
+    // to the Native mode starts the natives with it already up. Its own
+    // start only checks the port, which itself holds, and would report
+    // `PortInUse` — not `AlreadyRunning` — and park an error on its page.
+    // The manual command of the service page still answers that a running
+    // port is taken: that is a true answer to a user gesture, while this is
+    // the automatic path.
+    let service_running = if running.read().await.is_some() {
+        info!(
+            "[Startup] {} already running, nothing to start",
+            service_name
+        );
+        true
+    } else {
+        match start_fn().await {
+            Ok(()) => true,
+            Err(e) => {
+                let is_already_running = e.is_already_running();
+                handle_startup_error(service_name, e, &startup_error).await;
+                is_already_running
+            }
         }
     };
 
@@ -2012,9 +1989,9 @@ async fn start_reverb_service(
     state: &crate::domain::services::singleton::StandardServiceState,
 ) {
     start_singleton_with_auto_check(
-        pool,
         "Reverb",
         reverb::repository::should_auto_start(pool),
+        state.running.clone(),
         state.startup_error.clone(),
         || reverb::start_reverb_internal(emitter, pool, state.running.clone(), state.logs.clone()),
         || async {},
@@ -2030,9 +2007,9 @@ async fn start_garage_service(
 ) {
     let startup_error = state.startup_error.clone();
     start_singleton_with_auto_check(
-        pool,
         "Garage",
         garage::repository::should_auto_start(pool),
+        state.running.clone(),
         state.startup_error.clone(),
         || garage::start_garage_internal(emitter, pool, state.running.clone(), state.logs.clone()),
         || async move {
@@ -2063,9 +2040,9 @@ async fn start_typesense_service(
     state: &crate::domain::services::singleton::StandardServiceState,
 ) {
     start_singleton_with_auto_check(
-        pool,
         "Typesense",
         typesense::repository::should_auto_start(pool),
+        state.running.clone(),
         state.startup_error.clone(),
         || {
             typesense::start_typesense_internal(
