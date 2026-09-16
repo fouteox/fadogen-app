@@ -155,7 +155,7 @@ async fn install_octane(
 /// S3 bucket names are 3 to 63 characters and end on an alphanumeric, which
 /// the slug alone does not guarantee: a one- or two-character project name is
 /// suffixed, and a long one truncated.
-fn bucket_name(app_url: &str) -> String {
+pub(super) fn bucket_name(app_url: &str) -> String {
     let slug = env_config::project_slug(app_url);
     if slug.len() < 3 {
         return format!("{slug}-app");
@@ -172,7 +172,7 @@ fn bucket_name(app_url: &str) -> String {
 /// `s3.dev.localhost` proxy: the address holds without the Proxy local and
 /// without its internal CA. Garage declares no `root_domain`, so buckets are
 /// only addressable path-style.
-fn s3_env_values(s3_port: u16, bucket: &str) -> Vec<(&'static str, String)> {
+pub(super) fn s3_env_values(s3_port: u16, bucket: &str) -> Vec<(&'static str, String)> {
     vec![
         ("FILESYSTEM_DISK", "s3".into()),
         ("AWS_ACCESS_KEY_ID", GARAGE_ACCESS_KEY_ID.into()),
@@ -189,7 +189,10 @@ fn s3_env_values(s3_port: u16, bucket: &str) -> Vec<(&'static str, String)> {
 /// The API key is the one the native Typesense process is started with, and
 /// the port is the installed service's, so the generated project addresses
 /// the server that actually listens.
-fn scout_env_values(queue_enabled: bool, typesense_port: u16) -> Vec<(&'static str, String)> {
+pub(super) fn scout_env_values(
+    queue_enabled: bool,
+    typesense_port: u16,
+) -> Vec<(&'static str, String)> {
     vec![
         ("SCOUT_DRIVER", "typesense".into()),
         ("SCOUT_QUEUE", queue_enabled.to_string()),
@@ -274,17 +277,20 @@ async fn install_s3_storage(
     Ok(())
 }
 
+/// Reads one key back out of a generated block. Test-only: production writes
+/// the whole block and never reads a single key from it.
+#[cfg(test)]
+pub(super) fn env_value<'a>(values: &'a [(&'static str, String)], key: &str) -> &'a str {
+    values
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| v.as_str())
+        .unwrap_or_else(|| panic!("missing key {key}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn value_of<'a>(values: &'a [(&'static str, String)], key: &str) -> &'a str {
-        values
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| v.as_str())
-            .unwrap_or_else(|| panic!("missing key {key}"))
-    }
 
     #[test]
     fn bucket_name_follows_the_project_hostname() {
@@ -308,16 +314,19 @@ mod tests {
         // The port is the installed service's, not the 3900 default.
         let values = s3_env_values(3910, "myapp");
 
-        assert_eq!(value_of(&values, "AWS_ENDPOINT"), "http://127.0.0.1:3910");
-        assert_eq!(value_of(&values, "AWS_DEFAULT_REGION"), GARAGE_REGION);
-        assert_eq!(value_of(&values, "AWS_ACCESS_KEY_ID"), GARAGE_ACCESS_KEY_ID);
+        assert_eq!(env_value(&values, "AWS_ENDPOINT"), "http://127.0.0.1:3910");
+        assert_eq!(env_value(&values, "AWS_DEFAULT_REGION"), GARAGE_REGION);
         assert_eq!(
-            value_of(&values, "AWS_SECRET_ACCESS_KEY"),
+            env_value(&values, "AWS_ACCESS_KEY_ID"),
+            GARAGE_ACCESS_KEY_ID
+        );
+        assert_eq!(
+            env_value(&values, "AWS_SECRET_ACCESS_KEY"),
             GARAGE_SECRET_ACCESS_KEY
         );
-        assert_eq!(value_of(&values, "AWS_BUCKET"), "myapp");
-        assert_eq!(value_of(&values, "AWS_USE_PATH_STYLE_ENDPOINT"), "true");
-        assert_eq!(value_of(&values, "FILESYSTEM_DISK"), "s3");
+        assert_eq!(env_value(&values, "AWS_BUCKET"), "myapp");
+        assert_eq!(env_value(&values, "AWS_USE_PATH_STYLE_ENDPOINT"), "true");
+        assert_eq!(env_value(&values, "FILESYSTEM_DISK"), "s3");
     }
 
     #[test]
@@ -325,7 +334,7 @@ mod tests {
         // The port is the installed service's, not the 8108 default.
         let values = scout_env_values(false, 8109);
 
-        assert_eq!(value_of(&values, "TYPESENSE_API_KEY"), TYPESENSE_API_KEY);
-        assert_eq!(value_of(&values, "TYPESENSE_PORT"), "8109");
+        assert_eq!(env_value(&values, "TYPESENSE_API_KEY"), TYPESENSE_API_KEY);
+        assert_eq!(env_value(&values, "TYPESENSE_PORT"), "8109");
     }
 }

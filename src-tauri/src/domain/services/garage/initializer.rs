@@ -23,22 +23,28 @@ pub async fn ensure_initialized(pool: &sqlx::SqlitePool) -> Result<()> {
     super::repository::mark_initialized(pool).await
 }
 
-/// Initializes the Garage cluster after first start.
+/// Initializes the Garage cluster after first start, at the installation's
+/// own paths.
 pub async fn initialize_cluster() -> Result<()> {
-    let config_path = paths::garage_config_path()?;
-    let binary_path = paths::garage_binary_path()?;
+    initialize_cluster_at(&paths::garage_binary_path()?, &paths::garage_config_path()?).await
+}
 
-    wait_for_ready(&binary_path, &config_path).await?;
+/// Runs the initialization sequence against the node the given config
+/// describes. The installation passes its own paths; a throwaway cluster
+/// passes a temporary pair, which is what keeps the qualification off the
+/// user's data.
+pub async fn initialize_cluster_at(binary_path: &Path, config_path: &Path) -> Result<()> {
+    wait_for_ready(binary_path, config_path).await?;
 
     info!("[Garage] Service is ready, initializing cluster...");
 
-    let node_id = get_node_id(&binary_path, &config_path).await?;
+    let node_id = get_node_id(binary_path, config_path).await?;
     info!("[Garage] Node ID: {}", node_id);
 
-    assign_layout(&binary_path, &config_path, &node_id).await?;
-    apply_layout(&binary_path, &config_path).await?;
-    import_api_key(&binary_path, &config_path).await?;
-    allow_bucket_creation(&binary_path, &config_path).await?;
+    assign_layout(binary_path, config_path, &node_id).await?;
+    apply_layout(binary_path, config_path).await?;
+    import_api_key(binary_path, config_path).await?;
+    allow_bucket_creation(binary_path, config_path).await?;
 
     info!("[Garage] Cluster initialization complete");
     Ok(())

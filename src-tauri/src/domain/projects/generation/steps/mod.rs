@@ -4,6 +4,8 @@ pub mod env_sync;
 pub mod git_init;
 pub mod js_deps;
 pub mod migrations;
+#[cfg(test)]
+mod native_services_tests;
 pub mod packages;
 pub mod post_install;
 pub mod proxies;

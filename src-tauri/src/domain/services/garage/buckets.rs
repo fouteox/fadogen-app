@@ -15,14 +15,27 @@ use std::process::Output;
 /// exists fails like any other error. Asking for the bucket's info tells the
 /// two apart without matching the CLI's error text.
 pub async fn ensure_project_bucket(bucket: &str) -> Result<()> {
-    let binary_path = paths::garage_binary_path()?;
-    let config_path = paths::garage_config_path()?;
+    ensure_bucket_at(
+        &paths::garage_binary_path()?,
+        &paths::garage_config_path()?,
+        bucket,
+    )
+    .await
+}
 
+/// The same provisioning against the node the given config describes. The
+/// installation passes its own paths; a throwaway cluster passes a temporary
+/// pair, which is what keeps the qualification off the user's data.
+pub async fn ensure_bucket_at(
+    binary_path: &std::path::Path,
+    config_path: &std::path::Path,
+    bucket: &str,
+) -> Result<()> {
     let created =
-        run_garage_command(&binary_path, &config_path, &["bucket", "create", bucket]).await?;
+        run_garage_command(binary_path, config_path, &["bucket", "create", bucket]).await?;
     if !created.status.success() {
         let existing =
-            run_garage_command(&binary_path, &config_path, &["bucket", "info", bucket]).await?;
+            run_garage_command(binary_path, config_path, &["bucket", "info", bucket]).await?;
         if !existing.status.success() {
             return Err(command_failed("create", &created));
         }
@@ -30,8 +43,8 @@ pub async fn ensure_project_bucket(bucket: &str) -> Result<()> {
     }
 
     let allowed = run_garage_command(
-        &binary_path,
-        &config_path,
+        binary_path,
+        config_path,
         &[
             "bucket",
             "allow",
