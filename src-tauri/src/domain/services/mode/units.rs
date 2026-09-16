@@ -226,10 +226,10 @@ pub async fn deposit_and_start(
     // remote write succeeded AND the daemon-reload made the generator read
     // it — a copy written earlier would classify a transiently failed
     // rollout as applied and skip the reconciliation restart on the next
-    // launch. The copies are also the Native switch's stop inventory, so a
-    // failed host write is best-effort collected into the outcome (the
-    // caller must not start a pod the inventory misses) instead of
-    // abandoning the remaining copies.
+    // launch. The copies are also the stop inventory of every gesture that
+    // switches a pod off, so a failed host write is best-effort collected
+    // into the outcome (the caller must not start a pod the inventory
+    // misses) instead of abandoning the remaining copies.
     for (file_name, content) in deposited {
         if let Err(e) = write_atomically(&reference_dir.join(&file_name), &content) {
             log::error!("[Units] Reference copy {file_name} not written: {e}");
@@ -634,10 +634,10 @@ async fn stop_service_names(
         Ok(output) if tolerance == StopTolerance::AcceptNotLoaded && output.code == Some(5) => {
             Ok(())
         }
-        // A reachable Machine refusing the stop is NOT unavailability: the
-        // Native switch treats a transport failure as benign (no Machine,
-        // no ports) but must surface a genuine refusal — a pod that failed
-        // to stop keeps running beside the natives (review of PR #63).
+        // A reachable Machine refusing the stop is NOT unavailability: a
+        // transport failure is benign (no Machine, no ports) but a genuine
+        // refusal must surface — a pod that failed to stop keeps running,
+        // and the gesture that asked for it must say so (review of PR #63).
         Ok(output) => Err(ServiceError::UnitFailed {
             name: services.join(", "),
             detail: format!("`systemctl --user stop` failed: {}", output.stderr.trim()),
@@ -1093,8 +1093,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_reference_write_marks_the_unit_failed_and_records_the_rest() {
-        // The reference copies are the Native switch's stop inventory: a
-        // host write failing (disk full) after the remote rollout succeeded
+        // The reference copies are the stop inventory: a host write
+        // failing (disk full) after the remote rollout succeeded
         // must not abort the remaining copies, and the failed file must
         // surface in the outcome so the caller never starts a pod missing
         // from the inventory.
@@ -2037,9 +2037,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_stop_at_mode_switch_stays_strict_about_not_loaded() {
-        // Only removal tolerates "not loaded": at a mode switch every
-        // delivered service is expected to exist, so exit 5 surfaces.
+    async fn a_stop_for_a_mode_gesture_stays_strict_about_not_loaded() {
+        // Only removal tolerates "not loaded": when a gesture stops a pod,
+        // every delivered service is expected to exist, so exit 5 surfaces.
         let podman = ScriptedPodman::new().ssh_output(CommandOutput {
             code: Some(5),
             stdout: String::new(),

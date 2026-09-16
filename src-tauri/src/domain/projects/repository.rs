@@ -346,6 +346,33 @@ mod tests {
         (dir, pool)
     }
 
+    #[tokio::test]
+    async fn only_a_container_project_makes_the_launch_reconcile_the_machine() {
+        // The gate of the whole container reconciliation (ADR 0025): an app
+        // whose projects are all native never boots a VM, and one container
+        // project is enough to make the Machine worth driving.
+        let (_dir, pool) = setup().await;
+        let repo = SqliteProjectRepository::new(pool.clone());
+        assert!(
+            !repo.has_container_projects().await.unwrap(),
+            "an empty database owes the Machine nothing"
+        );
+
+        let alpha = create_project(&repo, "alpha").await;
+        create_project(&repo, "beta").await;
+        assert!(
+            !repo.has_container_projects().await.unwrap(),
+            "native projects alone never boot a Machine"
+        );
+
+        repo.set_mode(&alpha.id, DevMode::Container).await.unwrap();
+        assert!(repo.has_container_projects().await.unwrap());
+
+        // And back: the last container project leaving takes the gate with it.
+        repo.set_mode(&alpha.id, DevMode::Native).await.unwrap();
+        assert!(!repo.has_container_projects().await.unwrap());
+    }
+
     async fn create_project(repo: &SqliteProjectRepository, name: &str) -> Project {
         repo.create(
             CreateProjectRequest {

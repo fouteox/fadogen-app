@@ -141,7 +141,7 @@ pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) ->
 
     // In Container mode the deleted projects' Units go now, or their pods
     // would keep running against nothing (see delete_project).
-    crate::commands::services::mode::remove_orphan_units_if_container(&state).await?;
+    crate::commands::services::mode::remove_orphan_units_if_machine_running(&state).await?;
 
     Ok(())
 }
@@ -431,7 +431,7 @@ pub async fn delete_project(id: String, state: State<'_, AppState>) -> Result<()
     // PR #63). A failure surfaces — the deletion itself is done, but the
     // user must know the pod is still up (the next switch or launch
     // retries the removal).
-    crate::commands::services::mode::remove_orphan_units_if_container(&state).await?;
+    crate::commands::services::mode::remove_orphan_units_if_machine_running(&state).await?;
     Ok(())
 }
 
@@ -738,7 +738,7 @@ async fn create_symfony_project_inner(
         warn!("[Projects] Last creation mode not persisted: {e}");
     }
 
-    // In Container mode the natives MUST stay stopped: the pod members
+    // A Container creation owes the natives no datastore: the pod members
     // provide the database (review of PR #63).
     let container_creation = creation_mode == DevMode::Container;
     let plan = if container_creation {
@@ -763,7 +763,7 @@ async fn create_symfony_project_inner(
     .await;
     if container_creation {
         // The pod member adopts the .env's port, so a native port is kept —
-        // but it runs the pinned image, not the (stopped) native service:
+        // but it runs the pinned image, not whatever the native service is:
         // a native serverVersion would make Doctrine target the wrong
         // platform. Cleared, so the URL falls back to the image version.
         service_ports.db_server_version = None;
@@ -857,7 +857,7 @@ async fn rollback_failed_generation(state: &State<'_, AppState>, project: &Proje
     match state.projects.service.delete_project(&project.id).await {
         Ok(()) => {
             if let Err(cleanup) =
-                crate::commands::services::mode::remove_orphan_units_if_container(state).await
+                crate::commands::services::mode::remove_orphan_units_if_machine_running(state).await
             {
                 warn!("[Projects] Rolled-back project's Units not removed: {cleanup}");
             }
