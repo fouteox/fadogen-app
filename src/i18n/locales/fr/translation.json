@@ -361,6 +361,7 @@
   "No FrankenPHP image exists for PHP {{version}}: it cannot be the default version in Container mode": "Aucune image FrankenPHP n’existe pour PHP {{version}} : elle ne peut pas être la version par défaut en mode Conteneur",
   "No FrankenPHP image exists for PHP {{version}}: project {{name}} cannot run in Container mode": "Aucune image FrankenPHP n'existe pour PHP {{version}} : le projet {{name}} ne peut pas tourner en mode conteneur",
   "No free container port in range {{start}}-{{end}}": "Aucun port de conteneur libre dans la plage {{start}}-{{end}}",
+  "No image is pinned for {{service}} {{version}}: project {{name}} cannot run in Container mode": "Aucune image n'est épinglée pour {{service}} {{version}} : le projet {{name}} ne peut pas tourner en mode conteneur",
   "No integrations in this team.": "Aucune intégration dans cette équipe.",
   "No keys found in your SSH agent. Add one with `ssh-add`, or use a password.": "Aucune clé trouvée dans votre agent SSH. Ajoutez-en une avec `ssh-add`, ou utilisez un mot de passe.",
   "No logs available": "Aucun log disponible",

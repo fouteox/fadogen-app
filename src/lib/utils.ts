@@ -97,6 +97,15 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       );
     case "gestureSuperseded":
       return i18n.t("The gesture was superseded by a newer one; the latest state stands");
+    case "noDatastoreImage":
+      return i18n.t(
+        "No image is pinned for {{service}} {{version}}: project {{name}} cannot run in Container mode",
+        {
+          service: interp(args.service),
+          version: interp(args.version),
+          name: interp(args.name),
+        },
+      );
     case "noFrankenphpImageForDefault":
       return i18n.t(
         "No FrankenPHP image exists for PHP {{version}}: it cannot be the default version in Container mode",

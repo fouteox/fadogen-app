@@ -18,7 +18,7 @@ use crate::domain::projects::repository::SqliteProjectRepository;
 use crate::domain::projects::{DevMode, Project};
 use crate::domain::services::core::ServiceId;
 use crate::domain::services::core::ports::{self as core_ports, ServicePorts};
-use crate::domain::services::datastore::model::ServiceType;
+use crate::domain::services::datastore::model::{ServiceType, ServiceVersion};
 use crate::domain::services::datastore::repository as datastore_repo;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mode::engine::Platform;
@@ -27,7 +27,8 @@ use crate::domain::services::php::config as php_config;
 use crate::domain::services::php::model::PhpConfig;
 use crate::domain::services::php::repository as php_repo;
 use crate::domain::units::catalog::{
-    self, CacheEngine, ProjectCache, ProjectDatabase, ProjectPodSpec, SharedEndpoint, SharedReverb,
+    self, CacheEngine, DatabaseEngine, ProjectCache, ProjectDatabase, ProjectPodSpec,
+    SharedEndpoint, SharedReverb,
 };
 use crate::domain::units::model::{PinnedImage, Unit};
 use crate::domain::units::quadlet::Quadlet;
@@ -285,6 +286,9 @@ async fn resolve_listed_project(
                 volume_key: key,
                 enabled,
                 replayed_off,
+                // A bulk resolution is never a birth: the deposited copy of
+                // a born project already records its engine.
+                born_cache: None,
             },
             shared,
         )
@@ -303,6 +307,7 @@ pub async fn resolve_project_pod(
     reference_dir: &Path,
     project_id: &str,
     enabled: bool,
+    born_cache: Option<CacheEngine>,
 ) -> Result<ProjectPod> {
     let repo = SqliteProjectRepository::new(pool.clone());
     let project = repo
@@ -334,6 +339,7 @@ pub async fn resolve_project_pod(
             volume_key: key,
             enabled,
             replayed_off: false,
+            born_cache,
         },
         &mut shared,
     )
@@ -341,12 +347,111 @@ pub async fn resolve_project_pod(
 }
 
 /// Database state read at most once per resolution, whichever project first
-/// needs it: the default PHP version and the redis-protocol cache flavour.
+/// needs it: the default PHP version and the installed native services.
 #[derive(Default)]
 struct SharedResolution {
     default_php: Option<String>,
-    cache_engine: Option<CacheEngine>,
+    installed_services: Option<Vec<ServiceVersion>>,
     shared_ports: Option<ServicePorts>,
+}
+
+/// The installed native services, read once per resolution and only when a
+/// project actually has a stateful member: with none, an unreadable service
+/// row cannot affect the resolution.
+async fn installed_services<'a>(
+    pool: &SqlitePool,
+    cached: &'a mut Option<Vec<ServiceVersion>>,
+) -> Result<&'a [ServiceVersion]> {
+    if cached.is_none() {
+        *cached = Some(
+            datastore_repo::get_all_services(pool)
+                .await
+                .map_err(|e| ServiceError::InvalidInput(e.to_string()))?,
+        );
+    }
+    Ok(cached.as_deref().expect("just read"))
+}
+
+/// The installed service type a database engine runs as natively.
+fn database_service_type(engine: DatabaseEngine) -> ServiceType {
+    match engine {
+        DatabaseEngine::MariaDb => ServiceType::MariaDB,
+        DatabaseEngine::MySql => ServiceType::MySQL,
+        DatabaseEngine::PostgreSql => ServiceType::PostgreSQL,
+    }
+}
+
+/// The installed service type a cache engine runs as natively.
+fn cache_service_type(engine: CacheEngine) -> ServiceType {
+    match engine {
+        CacheEngine::Redis => ServiceType::Redis,
+        CacheEngine::Valkey => ServiceType::Valkey,
+    }
+}
+
+/// The project's native instance among `services`: the installed service of
+/// one of `types` that listens on `port` (ADR 0025). The `.env` is the only
+/// source — it names an engine and a port, never a version — and the
+/// installed services hold one row per engine and major.
+fn native_instance<'a>(
+    services: &'a [ServiceVersion],
+    types: &[ServiceType],
+    port: u16,
+) -> Option<&'a ServiceVersion> {
+    services
+        .iter()
+        .find(|service| types.contains(&service.service_type) && service.port == port)
+}
+
+/// The redis-protocol flavour of a project's cache member and the major it
+/// carries, in the order ADR 0025 fixes.
+///
+/// `born` is the developer's own choice at a container creation, which has
+/// neither a native instance nor a deposit yet: it travels to the first
+/// deposit and settles the engine there, so it outranks the rest for that
+/// one gesture. Then the project's native instance, whose flavour the `.env`
+/// cannot name — it only ever says `redis`. Then `deposited`, the engine
+/// read back from the member already deposited, the reference copy being
+/// the state itself (ADR 0017). Redis otherwise.
+///
+/// The major follows the same instance, or the highest the catalog pins for
+/// the engine that won.
+fn resolve_cache(
+    services: &[ServiceVersion],
+    port: u16,
+    deposited: Option<CacheEngine>,
+    born: Option<CacheEngine>,
+) -> (CacheEngine, String) {
+    let native = native_instance(services, &[ServiceType::Redis, ServiceType::Valkey], port);
+    if let Some(engine) = born {
+        // The birth choice names the engine; its major still comes from an
+        // instance of THAT engine when the machine already runs one.
+        let major = native
+            .filter(|service| service.service_type == cache_service_type(engine))
+            .map(|service| service.major.clone())
+            .unwrap_or_else(|| catalog::highest_cache_major(engine).to_string());
+        return (engine, major);
+    }
+    if let Some(service) = native {
+        let engine = match service.service_type {
+            ServiceType::Valkey => CacheEngine::Valkey,
+            _ => CacheEngine::Redis,
+        };
+        return (engine, service.major.clone());
+    }
+    let engine = deposited.unwrap_or(CacheEngine::Redis);
+    (engine, catalog::highest_cache_major(engine).to_string())
+}
+
+/// The major a project's database member carries: that of its native
+/// instance, or the highest major the catalog pins when the project has
+/// none — a `.env` naming an engine no instance runs, or a port no
+/// installed service listens on, falls back the same way. The native side
+/// is never assumed installed (ADR 0025).
+fn database_major(services: &[ServiceVersion], engine: DatabaseEngine, port: u16) -> String {
+    native_instance(services, &[database_service_type(engine)], port)
+        .map(|service| service.major.clone())
+        .unwrap_or_else(|| catalog::highest_database_major(engine).to_string())
 }
 
 /// The per-project half of the resolution, shared by the bulk and single
@@ -360,6 +465,10 @@ struct PodIdentity {
     volume_key: String,
     enabled: bool,
     replayed_off: bool,
+    /// The cache engine the developer chose at a container creation, carried
+    /// only by that birth gesture: it settles the engine of the first
+    /// deposit, which every later resolution reads back (ADR 0025).
+    born_cache: Option<CacheEngine>,
 }
 
 async fn resolve_pod(
@@ -376,6 +485,7 @@ async fn resolve_pod(
         volume_key,
         enabled,
         replayed_off,
+        born_cache,
     } = identity;
     let php_version = resolve_php_version(pool, project, &mut shared.default_php).await?;
     // The user's native PHP settings travel into the container's PHP_*
@@ -390,16 +500,22 @@ async fn resolve_pod(
         });
     };
     let container_port = ensure_container_port(repo, &project.id).await?;
-    let mut derived = derive_services_from_env(Path::new(&project.path), &project.name)?;
-    if let Some(database) = &mut derived.database {
-        database.administrator_password = super::database::administrator_password(
-            reference_dir,
-            &slug,
-            &volume_key,
-            database.engine,
-        )?;
-        super::database::validate(database)?;
-    }
+    let derived = derive_services_from_env(Path::new(&project.path), &project.name)?;
+    let database = match derived.database {
+        Some(derived_database) => Some(
+            resolve_database(
+                pool,
+                shared,
+                reference_dir,
+                &slug,
+                &volume_key,
+                &project.name,
+                derived_database,
+            )
+            .await?,
+        ),
+        None => None,
+    };
     let reverb = match derived.shared.reverb {
         // The `.env` addresses the Proxy local, which the pod cannot use:
         // the member joins the native server itself, so its own port is
@@ -418,14 +534,18 @@ async fn resolve_pod(
         None => None,
     };
     let cache = match derived.cache {
-        Some(cache) => Some(ProjectCache {
-            engine: resolve_cache_engine(pool, &mut shared.cache_engine).await?,
-            port: cache.port,
-            username: cache.username,
-            password: cache.password,
-            redis_database: cache.redis_database,
-            options: cache.options,
-        }),
+        Some(derived_cache) => Some(
+            resolve_cache_member(
+                pool,
+                shared,
+                reference_dir,
+                &slug,
+                &project.name,
+                derived_cache,
+                born_cache,
+            )
+            .await?,
+        ),
         None => None,
     };
     Ok(ProjectPod {
@@ -441,12 +561,103 @@ async fn resolve_pod(
         enabled,
         octane: project.octane,
         volume_key,
-        database: derived.database,
+        database,
         cache,
         typesense: derived.shared.typesense,
         s3_endpoint: derived.shared.s3_endpoint,
         reverb,
     })
+}
+
+/// The project's database member: the major of its native instance settles
+/// the image, the volume name and the data mount (ADR 0025), and a major
+/// the catalog pins no image for refuses this project alone.
+async fn resolve_database(
+    pool: &SqlitePool,
+    shared: &mut SharedResolution,
+    reference_dir: &Path,
+    slug: &str,
+    volume_key: &str,
+    project_name: &str,
+    derived: env_services::DerivedDatabase,
+) -> Result<ProjectDatabase> {
+    let services = installed_services(pool, &mut shared.installed_services).await?;
+    let major = database_major(services, derived.engine, derived.port);
+    let Some(image) = catalog::database_image(derived.engine, &major) else {
+        return Err(ServiceError::NoDatastoreImage {
+            name: project_name.to_string(),
+            service: database_service_type(derived.engine)
+                .display_name()
+                .to_string(),
+            version: major,
+        });
+    };
+    let database = ProjectDatabase {
+        administrator_password: super::database::administrator_password(
+            reference_dir,
+            slug,
+            volume_key,
+            derived.engine,
+            &major,
+        )?,
+        engine: derived.engine,
+        image,
+        port: derived.port,
+        database: derived.database,
+        username: derived.username,
+        password: derived.password,
+        options: derived.options,
+        url_scheme: derived.url_scheme,
+    };
+    super::database::validate(&database)?;
+    Ok(database)
+}
+
+/// The project's cache member, its engine settled by [`resolve_cache`].
+async fn resolve_cache_member(
+    pool: &SqlitePool,
+    shared: &mut SharedResolution,
+    reference_dir: &Path,
+    slug: &str,
+    project_name: &str,
+    derived: env_services::DerivedCache,
+    born: Option<CacheEngine>,
+) -> Result<ProjectCache> {
+    let deposited = deposited_cache_engine(reference_dir, slug)?;
+    let services = installed_services(pool, &mut shared.installed_services).await?;
+    let (engine, major) = resolve_cache(services, derived.port, deposited, born);
+    let Some(image) = catalog::cache_image(engine, &major) else {
+        return Err(ServiceError::NoDatastoreImage {
+            name: project_name.to_string(),
+            service: cache_service_type(engine).display_name().to_string(),
+            version: major,
+        });
+    };
+    Ok(ProjectCache {
+        engine,
+        image,
+        port: derived.port,
+        username: derived.username,
+        password: derived.password,
+        redis_database: derived.redis_database,
+        options: derived.options,
+    })
+}
+
+/// The cache engine the project's already deposited member records. An
+/// unreadable copy is an error, never "not deposited": reading it as absent
+/// would silently move a living member to the other engine, and its volume
+/// with it.
+fn deposited_cache_engine(reference_dir: &Path, slug: &str) -> Result<Option<CacheEngine>> {
+    let path = reference_dir.join(catalog::project_cache_file_name(slug));
+    match std::fs::read_to_string(&path) {
+        Ok(content) => Ok(catalog::cache_engine_of_deposit(&content)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(ServiceError::InitFailed(format!(
+            "unreadable cache member copy {}: {e}",
+            path.display()
+        ))),
+    }
 }
 
 /// The image's classic-mode root follows the host layout at each gesture.
@@ -660,30 +871,6 @@ fn is_symfony_project(path: &Path) -> bool {
                     || deps.contains_key("symfony/runtime")
             })
     })
-}
-
-/// The redis-protocol flavour of every pod cache: Valkey when it is the sole
-/// installed native cache, Redis otherwise — the `.env` only ever says
-/// `redis`, so the literal reading wins whenever it is unambiguous. Read
-/// once per resolution, and only when some project wants a cache.
-async fn resolve_cache_engine(
-    pool: &SqlitePool,
-    cached: &mut Option<CacheEngine>,
-) -> Result<CacheEngine> {
-    if let Some(engine) = cached {
-        return Ok(*engine);
-    }
-    let services = datastore_repo::get_all_services(pool)
-        .await
-        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-    let installed = |t: ServiceType| services.iter().any(|s| s.service_type == t);
-    let engine = if installed(ServiceType::Valkey) && !installed(ServiceType::Redis) {
-        CacheEngine::Valkey
-    } else {
-        CacheEngine::Redis
-    };
-    *cached = Some(engine);
-    Ok(engine)
 }
 
 /// The ports of the shared native services, read once per resolution and
@@ -1355,7 +1542,7 @@ pub fn orphan_project_units(
         units.extend(slug_files.containers.into_iter().map(|stem| {
             crate::domain::units::model::ContainerUnit::new(
                 stem,
-                PinnedImage::new(catalog::MARIADB_IMAGE.0, catalog::MARIADB_IMAGE.1),
+                catalog::removal_placeholder_image(),
             )
             .into()
         }));
@@ -1831,6 +2018,82 @@ mod tests {
     use crate::domain::units::catalog::{CacheEngine, DatabaseEngine};
     use sqlx::sqlite::SqlitePoolOptions;
 
+    fn service(service_type: ServiceType, major: &str, port: u16) -> ServiceVersion {
+        ServiceVersion::new(service_type, major, "0.0.0", "sha", port)
+    }
+
+    #[test]
+    fn a_project_without_a_native_instance_takes_the_highest_pinned_major() {
+        // The native side is never assumed installed: a user who only ever
+        // creates container projects installs no engine at all (ADR 0025).
+        // A port no installed service listens on falls back the same way.
+        let services = [service(ServiceType::MariaDB, "10", 3306)];
+        assert_eq!(database_major(&[], DatabaseEngine::PostgreSql, 5432), "18");
+        assert_eq!(
+            database_major(&services, DatabaseEngine::MariaDb, 3399),
+            "12"
+        );
+        assert_eq!(database_major(&services, DatabaseEngine::MySql, 3306), "9");
+    }
+
+    #[test]
+    fn the_cache_engine_follows_the_native_instance_then_the_deposit_then_redis() {
+        // Order of ADR 0025: the native instance's own flavour, else the
+        // engine read back from the deposited member, else Redis.
+        let valkey = [service(ServiceType::Valkey, "9", 6379)];
+        assert_eq!(
+            resolve_cache(&valkey, 6379, Some(CacheEngine::Redis), None),
+            (CacheEngine::Valkey, "9".to_string())
+        );
+        assert_eq!(
+            resolve_cache(&[], 6379, Some(CacheEngine::Valkey), None),
+            (CacheEngine::Valkey, "9".to_string())
+        );
+        assert_eq!(
+            resolve_cache(&[], 6379, None, None),
+            (CacheEngine::Redis, "8".to_string())
+        );
+    }
+
+    #[test]
+    fn the_birth_choice_settles_the_cache_engine_of_a_first_deposit() {
+        // A container creation that chose Valkey has no native instance and
+        // no deposited copy: the choice travels to the first deposit, which
+        // fixes it — every later resolution reads it back off that copy.
+        assert_eq!(
+            resolve_cache(&[], 6379, None, Some(CacheEngine::Valkey)),
+            (CacheEngine::Valkey, "9".to_string())
+        );
+        assert_eq!(
+            resolve_cache(
+                &[],
+                6379,
+                Some(CacheEngine::Redis),
+                Some(CacheEngine::Valkey)
+            ),
+            (CacheEngine::Valkey, "9".to_string())
+        );
+    }
+
+    #[test]
+    fn the_native_instance_is_the_installed_service_of_the_engine_on_that_port() {
+        // The project's native instance is the installed service of the
+        // engine its `.env` names that listens on its DB_PORT (ADR 0025).
+        let services = [
+            service(ServiceType::MariaDB, "10", 3306),
+            service(ServiceType::MariaDB, "12", 3307),
+            service(ServiceType::PostgreSQL, "16", 3307),
+        ];
+        assert_eq!(
+            database_major(&services, DatabaseEngine::MariaDb, 3307),
+            "12"
+        );
+        assert_eq!(
+            database_major(&services, DatabaseEngine::MariaDb, 3306),
+            "10"
+        );
+    }
+
     /// A migrated SQLite database in a temp dir, plus a reference directory.
     async fn setup() -> (tempfile::TempDir, SqlitePool, PathBuf) {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -1991,6 +2254,7 @@ mod tests {
             &reference_dir,
             &project.id,
             true,
+            None,
         )
         .await
         .unwrap();
@@ -2155,13 +2419,13 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            reference_dir.join("fadogen-reborn-deadbeef-mariadb-data.volume"),
+            reference_dir.join("fadogen-reborn-deadbeef-mariadb11-data.volume"),
             "[Volume]\n",
         )
         .unwrap();
         std::fs::write(reference_dir.join("fadogen-reborn.applied"), "#").unwrap();
         // A volume already keyed by the living identity survives.
-        let living_volume = format!("fadogen-reborn-{living_key}-mariadb-data.volume");
+        let living_volume = format!("fadogen-reborn-{living_key}-mariadb11-data.volume");
         std::fs::write(reference_dir.join(&living_volume), "[Volume]\n").unwrap();
         let podman = crate::infra::podman::fake::ScriptedPodman::new()
             .ssh_output(crate::infra::podman::CommandOutput {
@@ -2185,7 +2449,7 @@ mod tests {
         for name in [
             "fadogen-reborn.pod",
             "fadogen-reborn-php.container",
-            "fadogen-reborn-deadbeef-mariadb-data.volume",
+            "fadogen-reborn-deadbeef-mariadb11-data.volume",
             "fadogen-reborn.applied",
         ] {
             assert!(!reference_dir.join(name).exists(), "{name} must be gone");
@@ -2249,7 +2513,7 @@ mod tests {
                 assert!(
                     command
                         .iter()
-                        .any(|arg| arg.contains("fadogen-goneblind-deadbeef-mariadb-data.volume"))
+                        .any(|arg| arg.contains("fadogen-goneblind-deadbeef-mariadb11-data.volume"))
                 );
             }
             other => panic!("expected an ssh rm, got {other:?}"),
@@ -2316,7 +2580,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            reference_dir.join("fadogen-gonemember-deadbeef-mariadb-data.volume"),
+            reference_dir.join("fadogen-gonemember-deadbeef-mariadb11-data.volume"),
             "[Volume]\n",
         )
         .unwrap();
@@ -2346,7 +2610,7 @@ mod tests {
         );
         assert!(
             !reference_dir
-                .join("fadogen-gonemember-deadbeef-mariadb-data.volume")
+                .join("fadogen-gonemember-deadbeef-mariadb11-data.volume")
                 .exists()
         );
     }
@@ -2427,6 +2691,7 @@ mod tests {
             &reference_dir,
             &created.id,
             false,
+            None,
         )
         .await
         .unwrap();
@@ -2450,6 +2715,7 @@ mod tests {
             &reference_dir,
             &created.id,
             true,
+            None,
         )
         .await
         .unwrap();
@@ -2475,6 +2741,7 @@ mod tests {
             &reference_dir,
             &ghost.id,
             true,
+            None,
         )
         .await
         .expect_err("a missing tree refuses the single resolution");
@@ -2729,7 +2996,7 @@ mod tests {
         for name in [
             "fadogen-app.pod",
             "fadogen-app-php.container",
-            "fadogen-app-aaaa1111-mariadb-data.volume",
+            "fadogen-app-aaaa1111-mariadb11-data.volume",
             "fadogen-app.applied",
             "fadogen-app-db-php.container",
             "fadogen-app-db.applied",
@@ -2755,7 +3022,7 @@ mod tests {
             names,
             [
                 "fadogen-app.pod",
-                "fadogen-app-aaaa1111-mariadb-data.volume",
+                "fadogen-app-aaaa1111-mariadb11-data.volume",
                 "fadogen-app-php.container",
             ]
         );
@@ -2817,7 +3084,7 @@ mod tests {
         for (name, content) in [
             ("fadogen-ghost.pod", "[Pod]\n"),
             ("fadogen-ghost-php.container", "[Container]\n"),
-            ("fadogen-ghost-aaaa1111-mariadb-data.volume", "[Volume]\n"),
+            ("fadogen-ghost-aaaa1111-mariadb11-data.volume", "[Volume]\n"),
             ("fadogen-ghost.applied", "# config"),
         ] {
             std::fs::write(reference_dir.join(name), content).unwrap();
@@ -2853,7 +3120,7 @@ mod tests {
                     "--user",
                     "stop",
                     "fadogen-ghost-php.service",
-                    "fadogen-ghost-aaaa1111-mariadb-data-volume.service",
+                    "fadogen-ghost-aaaa1111-mariadb11-data-volume.service",
                     "fadogen-ghost-pod.service",
                 ]),
                 PodmanCall::ssh(&[
@@ -2861,7 +3128,7 @@ mod tests {
                     "-f",
                     &format!("{}/'fadogen-ghost.pod'", super::super::units::QUADLET_DIR),
                     &format!(
-                        "{}/'fadogen-ghost-aaaa1111-mariadb-data.volume'",
+                        "{}/'fadogen-ghost-aaaa1111-mariadb11-data.volume'",
                         super::super::units::QUADLET_DIR
                     ),
                     &format!(
@@ -2875,7 +3142,7 @@ mod tests {
         for name in [
             "fadogen-ghost.pod",
             "fadogen-ghost-php.container",
-            "fadogen-ghost-aaaa1111-mariadb-data.volume",
+            "fadogen-ghost-aaaa1111-mariadb11-data.volume",
             "fadogen-ghost.applied",
         ] {
             assert!(!reference_dir.join(name).exists(), "{name} must be gone");
@@ -2920,13 +3187,13 @@ mod tests {
 
     /// Registers an installed native cache, so the Redis/Valkey pick has a
     /// flavour to read.
-    async fn register_cache(pool: &SqlitePool, service_type: ServiceType, port: u16) {
+    async fn register_cache(pool: &SqlitePool, service_type: ServiceType, major: &str, port: u16) {
         crate::domain::services::datastore::repository::register_service(
             pool,
             &crate::domain::services::datastore::model::ServiceVersion::new(
                 service_type,
-                "9",
-                "9.1",
+                major,
+                "0.0.0",
                 "test-archive",
                 port,
             ),
@@ -2966,7 +3233,9 @@ mod tests {
         assert_eq!(cache.port, 6379);
         // The stateful members and their named volumes reach the Units, the
         // volumes keyed by the project's persistent identity (its database
-        // id, so a later project reusing the slug never mounts them).
+        // id, so a later project reusing the slug never mounts them) and by
+        // the major: with no native instance installed, the project takes
+        // the highest major the catalog pins (ADR 0025).
         let key: String = created
             .id
             .chars()
@@ -2979,9 +3248,9 @@ mod tests {
             [
                 "fadogen-envful.pod".to_string(),
                 "fadogen-envful-php.container".to_string(),
-                format!("fadogen-envful-{key}-mariadb-data.volume"),
+                format!("fadogen-envful-{key}-mariadb12-data.volume"),
                 "fadogen-envful-db.container".to_string(),
-                format!("fadogen-envful-{key}-redis-data.volume"),
+                format!("fadogen-envful-{key}-redis8-data.volume"),
                 "fadogen-envful-cache.container".to_string(),
             ]
         );
@@ -3166,18 +3435,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn valkey_is_picked_only_when_it_is_the_sole_installed_native_flavour() {
-        // The .env only ever says `redis`. A developer who installed the
-        // native Valkey (and no Redis) gets the same flavour in the pod;
-        // anything else — both, neither — reads `redis` literally.
+    async fn the_cache_member_follows_the_native_instance_that_listens_on_its_own_port() {
+        // The .env only ever says `redis` and a port. The project's native
+        // instance is the installed cache that listens on THAT port, and its
+        // flavour and its major become the member's (ADR 0025) — another
+        // instance on another port belongs to another project.
         let (_dir, pool, reference_dir) = setup().await;
         php_repo::set_default_php_version(&pool, "8.4")
             .await
             .unwrap();
         create_project(&pool, "cachey", "8.4", None).await;
         write_env("cachey", "SESSION_DRIVER=redis\n");
-        register_cache(&pool, ServiceType::Valkey, 6379).await;
+        register_cache(&pool, ServiceType::Valkey, "9", 6379).await;
 
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
+        let cache = pods[0].cache.as_ref().expect("cache derived");
+        assert_eq!(cache.engine, CacheEngine::Valkey);
+        assert_eq!(cache.image.repository, "docker.io/valkey/valkey");
+
+        // Redis installed alongside, on another port: it is not this
+        // project's instance, and the member stays Valkey.
+        register_cache(&pool, ServiceType::Redis, "8", 6380).await;
         let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
             .await
             .unwrap()
@@ -3186,16 +3467,123 @@ mod tests {
             pods[0].cache.as_ref().expect("cache derived").engine,
             CacheEngine::Valkey
         );
+    }
 
-        // Redis installed alongside: the literal reading wins.
-        register_cache(&pool, ServiceType::Redis, 6380).await;
+    #[tokio::test]
+    async fn a_deposited_cache_member_keeps_its_engine_when_no_instance_runs() {
+        // Second rank of the order: with no native instance, the engine is
+        // the one read back from the member already deposited — the
+        // reference copy IS the state (ADR 0017).
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        let project = create_project(&pool, "borncachey", "8.4", None).await;
+        write_env("borncachey", "SESSION_DRIVER=redis\n");
+        let slug = slug_from_local_url(&project).expect("slug");
+
+        // Born with Valkey: the birth gesture settles the engine.
+        let pod = resolve_project_pod(
+            &pool,
+            &php_root(&reference_dir),
+            &reference_dir,
+            &project.id,
+            true,
+            Some(CacheEngine::Valkey),
+        )
+        .await
+        .unwrap();
+        let (_, member) = catalog::project_cache(&pod.spec()).expect("cache member");
+        std::fs::write(
+            reference_dir.join(catalog::project_cache_file_name(&slug)),
+            member.render(),
+        )
+        .unwrap();
+
+        // Every later resolution reads it back off that copy, with no birth
+        // choice and no native instance left to say so.
+        let pod = resolve_project_pod(
+            &pool,
+            &php_root(&reference_dir),
+            &reference_dir,
+            &project.id,
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            pod.cache.as_ref().expect("cache derived").engine,
+            CacheEngine::Valkey
+        );
+    }
+
+    #[tokio::test]
+    async fn a_major_the_catalog_pins_no_image_for_refuses_its_project_alone() {
+        // A native major Fadogen serves but pins no image for cannot run in
+        // Container mode. The refusal is per project, exactly like a PHP
+        // version without FrankenPHP image (ADR 0025): every other pod still
+        // resolves.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        let refused = create_project(&pool, "unpinned", "8.4", None).await;
+        write_env("unpinned", "DB_CONNECTION=pgsql\nDB_PORT=5499\n");
+        register_cache(&pool, ServiceType::PostgreSQL, "13", 5499).await;
+        create_project(&pool, "fine", "8.4", None).await;
+        write_env("fine", "DB_CONNECTION=pgsql\nDB_DATABASE=fine\n");
+
+        let resolved = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap();
+        assert_eq!(resolved.pods.len(), 1);
+        assert_eq!(resolved.pods[0].slug, "fine");
+        assert_eq!(resolved.refused.len(), 1);
+        assert_eq!(resolved.refused[0].0, refused.id);
+        assert!(matches!(
+            resolved.refused[0].1,
+            ServiceError::NoDatastoreImage { ref service, ref version, .. }
+                if service == "PostgreSQL" && version == "13"
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_database_member_carries_the_major_of_its_native_instance() {
+        // End to end: the `.env` names an engine and a port, the installed
+        // services name the major, and the member's image, volume and data
+        // mount all follow it (ADR 0025).
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        create_project(&pool, "majorful", "8.4", None).await;
+        write_env(
+            "majorful",
+            "DB_CONNECTION=pgsql\nDB_PORT=5433\nDB_DATABASE=majorful\n",
+        );
+        register_cache(&pool, ServiceType::PostgreSQL, "18", 5433).await;
+
         let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
             .await
             .unwrap()
             .pods;
+        let database = pods[0].database.as_ref().expect("database derived");
+        assert_eq!(database.image.tag, "18.6");
+        let (volume, container) =
+            catalog::project_database(&pods[0].spec()).expect("database member");
         assert_eq!(
-            pods[0].cache.as_ref().expect("cache derived").engine,
-            CacheEngine::Redis
+            volume.file_name(),
+            format!(
+                "fadogen-majorful-{}-postgresql18-data.volume",
+                pods[0].volume_key
+            )
+        );
+        // The 18 image moved its volume up from /var/lib/postgresql/data.
+        assert!(
+            container.render().contains(":/var/lib/postgresql\n"),
+            "{}",
+            container.render()
         );
     }
 
@@ -3296,6 +3684,7 @@ mod tests {
         let mut grown = plain_pod("recon");
         grown.cache = Some(ProjectCache {
             engine: CacheEngine::Redis,
+            image: catalog::cache_image(CacheEngine::Redis, "8").unwrap(),
             port: 6379,
             username: String::new(),
             password: String::new(),
@@ -3352,6 +3741,7 @@ mod tests {
             database: Some(ProjectDatabase {
                 administrator_password: String::new(),
                 engine: DatabaseEngine::MariaDb,
+                image: catalog::database_image(DatabaseEngine::MariaDb, "11").unwrap(),
                 port: 3306,
                 database: "stale1".into(),
                 username: "root".into(),
@@ -3367,9 +3757,9 @@ mod tests {
         // Deposited before: a stale MySQL volume and a stale cache container,
         // a still-current member, and a file of another project.
         for name in [
-            "fadogen-stale1-aaaa1111-mysql-data.volume",
+            "fadogen-stale1-aaaa1111-mysql8-data.volume",
             "fadogen-stale1-cache.container",
-            "fadogen-stale1-aaaa1111-mariadb-data.volume",
+            "fadogen-stale1-aaaa1111-mariadb11-data.volume",
             "fadogen-other-db.container",
         ] {
             std::fs::write(reference_dir.join(name), "").unwrap();
@@ -3381,7 +3771,7 @@ mod tests {
         assert_eq!(
             names,
             [
-                "fadogen-stale1-aaaa1111-mysql-data.volume",
+                "fadogen-stale1-aaaa1111-mysql8-data.volume",
                 "fadogen-stale1-cache.container"
             ]
         );
