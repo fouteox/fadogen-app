@@ -15,7 +15,7 @@ use crate::domain::services::mode::manager::{
 use crate::domain::services::mode::model::{ModeStatus, ProjectSwitchSteps, UnitPaths};
 use crate::domain::services::mode::native_plan::{self, NativeSwitchPlan};
 use crate::domain::services::mode::projects::ProjectPod;
-use crate::domain::services::mode::{probe, projects, units};
+use crate::domain::services::mode::{data_copy, probe, projects, units};
 use crate::domain::services::php;
 use crate::error::Result;
 use crate::infra::paths;
@@ -194,6 +194,7 @@ async fn native_switch_plan(
     let plan = native_plan::build_plan(&native_plan::NativePlanInputs {
         derived: &inputs.derived,
         installed: &inputs.installed,
+        deposited_database: inputs.deposited_database.clone(),
         deposited_cache: inputs.deposited_cache.clone(),
         metadata: &metadata,
         typesense_available,
@@ -231,7 +232,22 @@ async fn apply_native_plan(state: &AppState, project_id: &str, accepted: bool) -
     // Last, and only once every install landed: a `.env` pointing at a port
     // nothing listens on is worse than one still pointing at the old one.
     native_plan::apply_env_writes(&inputs.project_path, &plan.env_writes).await?;
-    Ok(())
+    copy_data_back(state, project_id).await
+}
+
+/// The project's data follows it out of its pod (ADR 0025). Last of the
+/// plan, so a copy that fails refuses the switch while the project still
+/// runs in its pod, its target reloaded from the backup and its pod as the
+/// copy found it.
+async fn copy_data_back(state: &AppState, project_id: &str) -> Result<()> {
+    Ok(data_copy::copy_back_to_native(
+        &state.podman,
+        &state.db,
+        &app_unit_paths()?,
+        project_id,
+        &state.emitter,
+    )
+    .await?)
 }
 
 /// Switches one project between the three states of ADR 0025: Native,
@@ -741,6 +757,7 @@ pub(crate) async fn reconcile_all_octane_watchers(state: &AppState) {
 pub fn app_unit_paths() -> Result<UnitPaths> {
     Ok(UnitPaths {
         reference_dir: paths::units_reference_dir()?,
+        data_backup_dir: paths::data_backup_dir()?,
         php_settings_root: paths::php_settings_root()?,
     })
 }

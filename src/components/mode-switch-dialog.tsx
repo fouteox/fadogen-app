@@ -34,6 +34,11 @@ function warningText(warning: NativePlanWarning, t: TFunction): string {
           nativeMajor: warning.nativeMajor,
         },
       );
+    case "databaseNotCopiedYet":
+      return t(
+        "Fadogen does not copy {{service}} data yet: the project comes back, its rows stay in the pod.",
+        { service: serviceLabel(warning.service) },
+      );
     case "memberMajorUnavailable":
       return warning.fallback === null
         ? t(
@@ -119,7 +124,7 @@ export function ModeSwitchDialog({
       : t("This project can come back right away. Here is what it leaves behind on this system.")
     : showDataNotice
       ? t(
-          "Native and Container modes each keep their own databases and caches: switching moves the runtime, not the data. Your domains and .env files stay the same, and each project's database is created empty on its first start in Container mode, so run your migrations and seeders there.",
+          "Native and Container modes each keep their own databases and caches. Switching copies your project's database into the mode it moves to, then the two storages go their own way: what you write on one side never reaches the other, and switching back copies it again. The copy needs a native instance of your project's engine on the port its .env names; without one the member starts empty, and you run your migrations there.",
         )
       : t("Switching is fine. Here is what coming back to the Native mode will take.");
 

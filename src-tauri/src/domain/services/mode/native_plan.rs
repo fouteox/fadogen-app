@@ -19,9 +19,10 @@ use crate::domain::projects::generation::env_editor::update_existing_env_values;
 use crate::domain::services::datastore::model::{ServiceType, ServiceVersion, ServicesMetadata};
 use crate::domain::services::datastore::ports::next_free_port;
 use crate::domain::services::error::{Result, ServiceError};
+use crate::domain::services::mode::data_copy;
 use crate::domain::services::mode::env_services::{DerivedServices, PortKey};
 use crate::domain::services::mode::native_link;
-use crate::domain::units::catalog::CacheEngine;
+use crate::domain::units::catalog::{CacheEngine, DatabaseEngine};
 
 /// Everything the plan is computed from, read once by the command layer:
 /// the project's `.env` derivation, the installed native services, the
@@ -32,6 +33,11 @@ pub struct NativePlanInputs<'a> {
     pub derived: &'a DerivedServices,
     /// Every installed native service, one row per engine and major.
     pub installed: &'a [ServiceVersion],
+    /// The engine and major the project's deposited database member records
+    /// (ADR 0017). That member holds the data, so it — not an instance that
+    /// happens to listen on the `.env` port — is the major the project comes
+    /// back on: the copy only crosses between the same version (ADR 0025).
+    pub deposited_database: Option<(DatabaseEngine, String)>,
     /// The engine and major the project's deposited cache member records
     /// (ADR 0017), which settles the flavour its `.env` cannot name.
     pub deposited_cache: Option<(CacheEngine, String)>,
@@ -111,6 +117,10 @@ pub enum NativePlanWarning {
         major: String,
         fallback: Option<String>,
     },
+    /// The database member runs an engine the data copy does not drive yet
+    /// (#143 and #145 add the rest): the project comes back native, and its
+    /// rows stay in the pod's volume until then.
+    DatabaseNotCopiedYet { service: ServiceType },
     /// A shared service the project uses has no binary on this platform: it
     /// runs as a member of the pod there, and does not come back native.
     /// This warns without blocking — the project itself still switches.
@@ -331,16 +341,38 @@ pub fn build_plan(inputs: &NativePlanInputs<'_>) -> NativeSwitchPlan {
     let mut plan = NativeSwitchPlan::default();
     if let Some(database) = &inputs.derived.database {
         let service_type = native_link::database_service_type(database.engine);
+        // The member is what holds the rows, so it decides: a project with
+        // no member yet has nothing to leave behind.
+        if inputs
+            .deposited_database
+            .as_ref()
+            .is_some_and(|(engine, _)| !data_copy::copies_yet(*engine))
+        {
+            plan.warnings.push(NativePlanWarning::DatabaseNotCopiedYet {
+                service: service_type,
+            });
+        }
         plan_stateful_member(
             inputs.installed,
             inputs.metadata,
             MemberRequest {
                 service_type,
-                major: native_link::database_major(
-                    inputs.installed,
-                    database.engine,
-                    database.port,
-                ),
+                // The deposited member is the data: its own major is what
+                // the project must come back on, and only a project with
+                // no member yet falls back to the rule the resolution
+                // applies (ADR 0025).
+                major: inputs
+                    .deposited_database
+                    .as_ref()
+                    .filter(|(engine, _)| *engine == database.engine)
+                    .map(|(_, major)| major.clone())
+                    .unwrap_or_else(|| {
+                        native_link::database_major(
+                            inputs.installed,
+                            database.engine,
+                            database.port,
+                        )
+                    }),
                 env_port: database.port,
                 port_key: database.port_key,
                 url: &|port| database.connection_url(port),
@@ -471,6 +503,7 @@ mod tests {
         let plan = build_plan(&NativePlanInputs {
             derived: &derived,
             installed: &[],
+            deposited_database: None,
             deposited_cache: None,
             metadata: &macos_metadata(),
             typesense_available: true,
@@ -496,6 +529,7 @@ mod tests {
         let plan = build_plan(&NativePlanInputs {
             derived: &derived,
             installed: &installed,
+            deposited_database: None,
             deposited_cache: None,
             metadata: &macos_metadata(),
             typesense_available: true,
@@ -513,6 +547,7 @@ mod tests {
         let plan = build_plan(&NativePlanInputs {
             derived: &derived,
             installed: &installed,
+            deposited_database: None,
             deposited_cache: None,
             metadata: &macos_metadata(),
             typesense_available: true,
@@ -538,6 +573,7 @@ mod tests {
         let plan = build_plan(&NativePlanInputs {
             derived: &derived,
             installed: &installed,
+            deposited_database: None,
             deposited_cache: None,
             metadata: &macos_metadata(),
             typesense_available: true,
@@ -562,6 +598,101 @@ mod tests {
     }
 
     #[test]
+    fn the_database_member_comes_back_on_the_major_its_deposit_records() {
+        // The deposited member is what actually holds the data, and the
+        // copy only crosses between the same version (ADR 0025): a project
+        // whose member runs MariaDB 10 comes back on MariaDB 10, even where
+        // a MariaDB 12 already listens on its `.env` port.
+        let derived = laravel("DB_CONNECTION=mariadb\nDB_PORT=3306\n");
+        let installed = [service(ServiceType::MariaDB, "12", 3306)];
+        let plan = build_plan(&NativePlanInputs {
+            derived: &derived,
+            installed: &installed,
+            deposited_database: Some((DatabaseEngine::MariaDb, "10".to_string())),
+            deposited_cache: None,
+            metadata: &macos_metadata(),
+            typesense_available: true,
+            garage_available: true,
+        });
+        assert_eq!(
+            plan.installs,
+            vec![NativeInstall {
+                service_type: ServiceType::MariaDB,
+                major: "10".to_string(),
+                port: 3307,
+            }]
+        );
+        assert_eq!(
+            plan.env_writes,
+            vec![EnvWrite {
+                key: "DB_PORT".to_string(),
+                value: "3307".to_string(),
+                port: 3307,
+            }]
+        );
+        assert_eq!(plan.warnings, vec![]);
+    }
+
+    #[test]
+    fn a_database_on_an_engine_fadogen_cannot_copy_yet_says_so() {
+        // The frame is shared but only MariaDB is wired on it (#142): a
+        // project whose member runs another engine comes back native with
+        // its rows left in the pod, and the plan is where it reads that.
+        let derived = laravel("DB_CONNECTION=pgsql\nDB_PORT=5432\n");
+        let installed = [service(ServiceType::PostgreSQL, "17", 5432)];
+        let plan = build_plan(&NativePlanInputs {
+            derived: &derived,
+            installed: &installed,
+            deposited_database: Some((DatabaseEngine::PostgreSql, "17".into())),
+            deposited_cache: None,
+            metadata: &macos_metadata(),
+            typesense_available: true,
+            garage_available: true,
+        });
+        assert_eq!(
+            plan.warnings,
+            vec![NativePlanWarning::DatabaseNotCopiedYet {
+                service: ServiceType::PostgreSQL,
+            }]
+        );
+        assert_eq!(plan.installs, vec![]);
+    }
+
+    #[test]
+    fn a_database_member_on_a_major_the_platform_dropped_leaves_its_data_behind() {
+        // The platform serves no binary for the major the member runs: the
+        // project comes back on the highest one served, the rule of same
+        // version no longer holds, and the plan says the data stays in the
+        // pod — the same sentence a cache gets.
+        let derived = laravel("DB_CONNECTION=mariadb\nDB_PORT=3306\n");
+        let plan = build_plan(&NativePlanInputs {
+            derived: &derived,
+            installed: &[],
+            deposited_database: Some((DatabaseEngine::MariaDb, "9".to_string())),
+            deposited_cache: None,
+            metadata: &macos_metadata(),
+            typesense_available: true,
+            garage_available: true,
+        });
+        assert_eq!(
+            plan.warnings,
+            vec![NativePlanWarning::MemberMajorUnavailable {
+                service: ServiceType::MariaDB,
+                major: "9".to_string(),
+                fallback: Some("12".to_string()),
+            }]
+        );
+        assert_eq!(
+            plan.installs,
+            vec![NativeInstall {
+                service_type: ServiceType::MariaDB,
+                major: "12".to_string(),
+                port: 3306,
+            }]
+        );
+    }
+
+    #[test]
     fn the_cache_member_comes_back_on_the_engine_and_major_its_deposit_records() {
         // The `.env` only ever says `redis`: the deposited member is what
         // names Valkey, and the major it carries is the one to install.
@@ -569,6 +700,7 @@ mod tests {
         let plan = build_plan(&NativePlanInputs {
             derived: &derived,
             installed: &[],
+            deposited_database: None,
             deposited_cache: Some((CacheEngine::Valkey, "9".to_string())),
             metadata: &macos_metadata(),
             typesense_available: true,
@@ -592,6 +724,7 @@ mod tests {
         let plan = build_plan(&NativePlanInputs {
             derived: &derived,
             installed: &installed,
+            deposited_database: None,
             deposited_cache: None,
             metadata: &macos_metadata(),
             typesense_available: true,
@@ -628,6 +761,7 @@ mod tests {
         let plan = build_plan(&NativePlanInputs {
             derived: &derived,
             installed: &[],
+            deposited_database: None,
             deposited_cache: Some((CacheEngine::Valkey, "9".to_string())),
             metadata: &windows_metadata(),
             typesense_available: false,
@@ -663,6 +797,7 @@ mod tests {
         let plan = build_plan(&NativePlanInputs {
             derived: &derived,
             installed: &[],
+            deposited_database: None,
             deposited_cache: None,
             metadata: &metadata(&[("mariadb", &["10", "11"])]),
             typesense_available: true,
@@ -693,6 +828,7 @@ mod tests {
         let plan = build_plan(&NativePlanInputs {
             derived: &derived,
             installed: &[],
+            deposited_database: None,
             deposited_cache: None,
             metadata: &metadata(&[("mariadb", &["12"])]),
             typesense_available: true,
@@ -721,6 +857,7 @@ mod tests {
         let plan = build_plan(&NativePlanInputs {
             derived: &derived,
             installed: &[],
+            deposited_database: None,
             deposited_cache: None,
             metadata: &windows_metadata(),
             typesense_available: false,
@@ -746,6 +883,7 @@ mod tests {
         let plan = build_plan(&NativePlanInputs {
             derived: &derived,
             installed: &[],
+            deposited_database: None,
             deposited_cache: None,
             metadata: &macos_metadata(),
             typesense_available: true,
@@ -767,6 +905,7 @@ mod tests {
         let plan = build_plan(&NativePlanInputs {
             derived: &derived,
             installed: &installed,
+            deposited_database: None,
             deposited_cache: None,
             metadata: &macos_metadata(),
             typesense_available: true,
@@ -799,6 +938,7 @@ mod tests {
         let plan = build_plan(&NativePlanInputs {
             derived: &derived,
             installed: &installed,
+            deposited_database: None,
             deposited_cache: None,
             metadata: &macos_metadata(),
             typesense_available: true,
@@ -816,6 +956,7 @@ mod tests {
         let plan = build_plan(&NativePlanInputs {
             derived: &derived,
             installed: &[],
+            deposited_database: None,
             deposited_cache: None,
             metadata: &macos_metadata(),
             typesense_available: true,
@@ -837,6 +978,7 @@ mod tests {
         let plan = build_plan(&NativePlanInputs {
             derived: &derived,
             installed: &[],
+            deposited_database: None,
             deposited_cache: None,
             metadata: &windows_metadata(),
             typesense_available: false,
@@ -920,6 +1062,7 @@ mod tests {
         let plan = build_plan(&NativePlanInputs {
             derived: &derived,
             installed: &installed,
+            deposited_database: None,
             deposited_cache: Some((CacheEngine::Valkey, "9".to_string())),
             metadata: &macos_metadata(),
             typesense_available: true,
@@ -945,6 +1088,7 @@ mod tests {
         let plan = build_plan(&NativePlanInputs {
             derived: &derived,
             installed: &installed,
+            deposited_database: None,
             deposited_cache: Some((CacheEngine::Valkey, "9".to_string())),
             metadata: &macos_metadata(),
             typesense_available: true,
@@ -963,6 +1107,7 @@ mod tests {
         let plan = build_plan(&NativePlanInputs {
             derived: &derived,
             installed: &installed,
+            deposited_database: None,
             deposited_cache: None,
             metadata: &metadata(&[("mariadb", &["11"])]),
             typesense_available: true,
@@ -999,6 +1144,7 @@ mod tests {
         let plan = build_plan(&NativePlanInputs {
             derived: &derived,
             installed: &installed,
+            deposited_database: None,
             deposited_cache: None,
             metadata: &macos_metadata(),
             typesense_available: true,

@@ -155,6 +155,17 @@ pub fn project_cache_file_name(slug: &str) -> String {
     format!("{}-cache.container", project_pod_unit_name(slug))
 }
 
+/// File name of the reference copy of a project's database member.
+pub fn project_database_file_name(slug: &str) -> String {
+    format!("{}.container", project_database_container_name(slug))
+}
+
+/// Name of a project's database member container, which is also the unit
+/// the Quadlet generator derives from its file.
+pub fn project_database_container_name(slug: &str) -> String {
+    format!("{}-db", project_pod_unit_name(slug))
+}
+
 /// The cache engine AND major a deposited member's rendering records, read
 /// off its `Image=` line: the reference copy IS the state, exactly as its
 /// `[Install]` section is the desired state (ADR 0017). The major travels
@@ -163,14 +174,40 @@ pub fn project_cache_file_name(slug: &str) -> String {
 /// directory the day a second major is pinned for its engine. `None` when
 /// the rendering names no image this catalog pins.
 pub fn cache_member_of_deposit(content: &str) -> Option<(CacheEngine, String)> {
+    member_image_of_deposit(content).and_then(|(repository, tag)| {
+        cache_engine_of_repository(repository).map(|engine| (engine, image_major(tag).to_string()))
+    })
+}
+
+/// The database engine AND major a deposited member's rendering records,
+/// exactly as [`cache_member_of_deposit`] reads the cache's. What the member
+/// actually runs is what decides whether the project's data can cross at a
+/// switch: the copy only travels between the same version (ADR 0025).
+pub fn database_member_of_deposit(content: &str) -> Option<(DatabaseEngine, String)> {
+    member_image_of_deposit(content).and_then(|(repository, tag)| {
+        database_engine_of_repository(repository)
+            .map(|engine| (engine, image_major(tag).to_string()))
+    })
+}
+
+/// The `Image=` reference a deposited member's rendering names, split into
+/// its repository and its tag.
+fn member_image_of_deposit(content: &str) -> Option<(&str, &str)> {
     content
         .lines()
         .find_map(|line| line.trim().strip_prefix("Image="))
         .and_then(|reference| reference.trim().rsplit_once(':'))
-        .and_then(|(repository, tag)| {
-            cache_engine_of_repository(repository)
-                .map(|engine| (engine, image_major(tag).to_string()))
-        })
+}
+
+/// The database engine an image repository belongs to, `None` for a
+/// repository the catalog does not pin.
+fn database_engine_of_repository(repository: &str) -> Option<DatabaseEngine> {
+    match repository {
+        MARIADB_IMAGE_REPOSITORY => Some(DatabaseEngine::MariaDb),
+        MYSQL_IMAGE_REPOSITORY => Some(DatabaseEngine::MySql),
+        POSTGRESQL_IMAGE_REPOSITORY => Some(DatabaseEngine::PostgreSql),
+        _ => None,
+    }
 }
 
 /// The cache engine an image repository belongs to, `None` for a repository
@@ -1293,6 +1330,27 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_deposited_database_member_reads_its_engine_and_major_back() {
+        // The reference copy IS the state (ADR 0017), and what the member
+        // actually runs is what decides whether a copy can cross at the
+        // switch: the rule is the same version on both sides (ADR 0025).
+        let mut spec = spec();
+        let database = mariadb();
+        spec.database = Some(&database);
+        let (_, unit) = project_database(&spec).expect("database requested");
+        assert_eq!(
+            database_member_of_deposit(&unit.render()),
+            Some((DatabaseEngine::MariaDb, "11".to_string()))
+        );
+        // A rendering naming no image this catalog pins says nothing.
+        assert_eq!(
+            database_member_of_deposit("[Container]\nImage=docker.io/library/cockroach:25\n"),
+            None
+        );
+        assert_eq!(database_member_of_deposit(""), None);
     }
 
     #[test]

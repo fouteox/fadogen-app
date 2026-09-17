@@ -1,4 +1,6 @@
 import { useEffect } from "react";
+import i18n from "i18next";
+import { toast } from "sonner";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { QueryKey } from "@tanstack/react-query";
 import { events } from "@/bindings";
@@ -23,6 +25,7 @@ import { cleanupListeners } from "@/lib/tauri-utils";
 import { useServiceOpsStore } from "@/stores/service-operations";
 import { useProvisioningStore } from "@/stores/provisioning";
 import { useImagePullStore } from "@/stores/image-pull";
+import { useDataCopyStore } from "@/stores/data-copy";
 import type { ServiceVersionInfo, TunnelState } from "@/types";
 
 /**
@@ -82,6 +85,27 @@ export function useTauriQueryBridge() {
     unlisteners.push(
       events.modeImagePullProgress.listen(({ payload }) => {
         useImagePullStore.getState().setProgress(payload);
+      }),
+    );
+    // The data a project carries across its switch (ADR 0025): the phase
+    // shows on that project's page, and the closing event fires whatever
+    // the outcome, so a failed copy leaves no phase behind.
+    unlisteners.push(
+      events.modeDataCopyProgress.listen(({ payload }) => {
+        useDataCopyStore.getState().setPhase(payload.projectId, payload.phase);
+      }),
+    );
+    unlisteners.push(
+      events.modeDataCopyComplete.listen(({ payload }) => {
+        useDataCopyStore.getState().clearProject(payload.projectId);
+        // A switch that carried nothing is not a failure, and nothing else
+        // would say it: the rows stayed on the side the project just left.
+        // A copy that failed says so through the gesture's own error.
+        if (payload.outcome === "skipped") {
+          toast.info(
+            i18n.t("This switch carried no data: the project's rows stayed where they were."),
+          );
+        }
       }),
     );
     unlisteners.push(
