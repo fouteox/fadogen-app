@@ -47,7 +47,8 @@ import {
 } from "@/hooks/queries/use-mode";
 import { useSettings, useUpdateSettings } from "@/hooks/queries/use-settings";
 import { ModeSwitchDialog } from "@/components/mode-switch-dialog";
-import { isNativePlanEmpty } from "@/lib/native-plan";
+import { dataCopyPhaseLabel, isNativePlanEmpty } from "@/lib/native-plan";
+import { useDataCopyStore } from "@/stores/data-copy";
 import type { NativeSwitchPlan } from "@/bindings";
 import { containerModeUnavailableReason } from "@/lib/podman";
 import { DEV_MODE, type DevMode, type Project } from "@/types";
@@ -249,6 +250,10 @@ function ModeSection({ project }: { project: Project }) {
   const [computing, setComputing] = useState(false);
 
   const unavailable = status ? containerModeUnavailableReason(t, status.podman) : null;
+  // What the project's data is doing right now, if it is travelling: a
+  // logical dump has no size to report, so the backend names its phase
+  // (ADR 0025).
+  const copyPhase = useDataCopyStore((state) => state.phases[project.id]);
   // The data notice is owed once per project, unless the developer silenced
   // it for every project (ADR 0025).
   const showsDataNotice =
@@ -356,6 +361,11 @@ function ModeSection({ project }: { project: Project }) {
             </Select>
           </div>
         </div>
+        {copyPhase !== undefined && (
+          <div className="py-3.5">
+            <p className="text-xs text-muted-foreground">{dataCopyPhaseLabel(t, copyPhase)}</p>
+          </div>
+        )}
         {unavailable !== null && project.mode === DEV_MODE.NATIVE && (
           <div className="py-3.5">
             <p className="text-xs text-muted-foreground">{unavailable}</p>

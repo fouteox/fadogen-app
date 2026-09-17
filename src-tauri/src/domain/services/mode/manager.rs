@@ -11,11 +11,12 @@ use crate::domain::units::quadlet::Quadlet;
 use crate::infra::podman::PodmanPort;
 use crate::shared::event_emitter::EventEmitter;
 
+use super::data_copy;
 use super::engine::{self, Platform};
 use super::images;
 use super::machine::{self, MachineState};
 use super::model::{ModeStatus, ProjectSwitchSteps, UnitPaths};
-use super::projects;
+use super::projects::{self, ProjectPod};
 use super::units;
 
 /// Gets the complete mode status for the frontend.
@@ -584,13 +585,23 @@ pub async fn switch_project(
     // the write probe all passed — so the project becomes a container
     // project now, before the deposit that renders it (ADR 0025). A failure
     // past this point completes the gesture and then surfaces.
-    if target.is_container() && target.is_explicit() {
+    //
+    // Whether THIS gesture is what brings the project into the Container
+    // mode is read here, before that write: only a project that was Native
+    // carries its data across (ADR 0025). A redeposit, or a switch-on of a
+    // project already in that mode, must never overwrite the member's
+    // volume with what the native instance holds.
+    let entering_container = if target.is_container() && target.is_explicit() {
+        let entering = project_mode(pool, project_id).await? == DevMode::Native;
         set_project_mode(pool, project_id, DevMode::Container).await?;
         // A tunnel Caddyfile is built for PHP-FPM only: it cannot serve a
         // project that runs in a pod, so the project's tunnel goes down with
         // the move.
         steps.stop_project_tunnel().await;
-    }
+        entering
+    } else {
+        false
+    };
 
     // A reference copy pinned to another project's identity under this
     // slug is the ghost of a failed orphan cleanup: depositing over it
@@ -830,19 +841,30 @@ written: {e}",
             // SURFACES: reporting Applied would clear the pending error
             // while every later launch keeps restarting the healthy pod
             // against the same silent failure (review of PR #63).
-            if fully_deposited
-                && !stale_removal_failed
-                && let Err(e) =
-                    super::database::finish(podman, &unit_paths.reference_dir, &pod).await
-            {
-                log::warn!(
-                    "[Mode] Reconciliation of {} did not complete: {e}",
-                    pod.slug
-                );
-                first_failure.get_or_insert(ServiceError::InitFailed(format!(
-                    "the reconciliation of {} did not complete: {e}",
-                    pod.slug
-                )));
+            if fully_deposited && !stale_removal_failed {
+                match super::database::finish(podman, &unit_paths.reference_dir, &pod).await {
+                    // The member is active and its identity reconciled:
+                    // the project's data can now follow it (ADR 0025).
+                    Ok(()) => {
+                        if entering_container
+                            && let Err(e) =
+                                copy_database_into_member(handles, &pod, unit_paths).await
+                        {
+                            log::warn!("[Mode] The data of {} was not copied: {e}", pod.slug);
+                            first_failure.get_or_insert(e);
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!(
+                            "[Mode] Reconciliation of {} did not complete: {e}",
+                            pod.slug
+                        );
+                        first_failure.get_or_insert(ServiceError::InitFailed(format!(
+                            "the reconciliation of {} did not complete: {e}",
+                            pod.slug
+                        )));
+                    }
+                }
             }
         }
         Err(failure) => {
@@ -909,6 +931,34 @@ written: {e}",
     }
 
     first_failure.map_or(Ok(ProjectSwitch::Applied), Err)
+}
+
+/// Copies a project's data into its member as it enters the Container mode
+/// (ADR 0025). A project with no database, or none the copy can cross to —
+/// no native instance of the member's major on the shared port — switches
+/// without one, which the log records: the member then starts empty, as it
+/// always did.
+async fn copy_database_into_member(
+    handles: &ModeHandles<'_, impl PodmanPort>,
+    pod: &ProjectPod,
+    unit_paths: &UnitPaths,
+) -> Result<()> {
+    let installed = crate::domain::services::datastore::repository::get_all_services(handles.pool)
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+    let Some(copy) = data_copy::DataCopy::of_pod(
+        pod,
+        &installed,
+        data_copy::CopyDirection::ToContainer,
+        &unit_paths.data_backup_dir,
+    ) else {
+        log::info!(
+            "[Mode] Project {} entered the Container mode without a data copy",
+            pod.slug
+        );
+        return Ok(());
+    };
+    data_copy::copy_database(handles.podman, &copy, handles.emitter).await
 }
 
 /// Repairs the Unit files of a pod whose rendering did not verifiably land
@@ -1107,6 +1157,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let paths = UnitPaths {
             reference_dir: dir.path().join("units"),
+            data_backup_dir: dir.path().join("data-backups"),
             php_settings_root: dir.path().join("php-settings"),
         };
         (dir, paths)
@@ -2137,6 +2188,242 @@ mod tests {
                 .any(|call| format!("{call:?}").contains("podman machine stop")),
             "the Machine is never stopped for a mode: {calls:?}"
         );
+    }
+
+    /// A project whose `.env` points at a MariaDB on `port`, with a native
+    /// instance of `major` installed there: the pair ADR 0025 calls the
+    /// project's native instance.
+    ///
+    /// Its tree is its own, unlike [`existing_project_path`]: that one is
+    /// shared by name and outlives the run, so an `.env` left in it would
+    /// give every other test of that name a database member.
+    async fn project_with_a_native_mariadb(
+        pool: &SqlitePool,
+        name: &str,
+        major: &str,
+        port: u16,
+    ) -> crate::domain::projects::Project {
+        let path = std::env::temp_dir()
+            .join("fadogen-mode-tests")
+            .join(format!("{name}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(
+            path.join(".env"),
+            format!(
+                "DB_CONNECTION=mariadb\nDB_HOST=127.0.0.1\nDB_PORT={port}\nDB_DATABASE={name}\n\
+                 DB_USERNAME={name}\nDB_PASSWORD=secret\n"
+            ),
+        )
+        .unwrap();
+        let project =
+            crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone())
+                .create(
+                    crate::domain::projects::model::CreateProjectRequest {
+                        name: name.to_string(),
+                        path: path.to_string_lossy().into_owned(),
+                        watched_directory_id: None,
+                        mode: DevMode::Native,
+                        container_born_on: false,
+                        octane: false,
+                    },
+                    &format!("https://{name}.dev.localhost"),
+                    "8.4",
+                )
+                .await
+                .expect("create project");
+        crate::domain::services::datastore::repository::register_service(
+            pool,
+            &crate::domain::services::datastore::model::ServiceVersion::new(
+                crate::domain::services::datastore::model::ServiceType::MariaDB,
+                major,
+                "0.0.0",
+                "sha",
+                port,
+            ),
+        )
+        .await
+        .unwrap();
+        project
+    }
+
+    #[tokio::test]
+    async fn entering_the_container_mode_copies_the_project_data_into_its_member() {
+        // The data follows the project (ADR 0025): once the member is
+        // active and its identity reconciled, the native instance is dumped
+        // into it — the member saved first, the native side only read.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let alpha = project_with_a_native_mariadb(&pool, "copied", "12", 3306).await;
+        claim_port(&pool, &alpha.id, 20777).await;
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php
+            .ssh_output(ok_ssh()) // image exists mariadb
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // restart the pod service
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                stdout: "active\n".into(),
+                stderr: String::new(),
+            }) // is-active for the identity reconciliation
+            .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                stdout: "H4sIAAAAAAAAA+3BMQ==\n".into(),
+                stderr: String::new(),
+            }) // the member is saved
+            .ssh_output(ok_ssh()); // the native data is loaded into it
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+
+        switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
+            &alpha.id,
+            ProjectTarget::Container(true),
+            &mut steps,
+        )
+        .await
+        .expect("the gesture succeeds");
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 9, "{calls:?}");
+        let scripts: Vec<String> = calls[7..]
+            .iter()
+            .map(|call| match call {
+                PodmanCall::Ssh {
+                    command,
+                    stdin: Some(stdin),
+                } => {
+                    assert_eq!(
+                        command[..4],
+                        ["podman", "exec", "-i", "'fadogen-copied-db'"]
+                    );
+                    String::from_utf8(stdin.clone()).unwrap()
+                }
+                other => panic!("expected a copy script, got {other:?}"),
+            })
+            .collect();
+        assert!(scripts[0].contains("mariadb-dump"));
+        assert!(scripts[1].contains("DROP DATABASE IF EXISTS `copied`"));
+        assert!(scripts[1].contains("-h 'host.containers.internal'"));
+    }
+
+    #[tokio::test]
+    async fn a_project_already_in_the_container_mode_never_copies_over_its_member() {
+        // The data crosses at the switch, not at every gesture (ADR 0025):
+        // switching a container project back on, or redepositing it, must
+        // not overwrite the volume it has been writing to with whatever the
+        // native instance still holds.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_with_a_native_mariadb(&pool, "settled", "12", 3306).await;
+        claim_port(&pool, &project.id, 20777).await;
+        crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone())
+            .set_mode(&project.id, DevMode::Container)
+            .await
+            .unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php
+            .ssh_output(ok_ssh()) // image exists mariadb
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // restart the pod service
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                stdout: "active\n".into(),
+                stderr: String::new(),
+            }) // is-active for the identity reconciliation
+            .ssh_output(ok_ssh()); // the identity SQL
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+
+        switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
+            &project.id,
+            ProjectTarget::Container(true),
+            &mut steps,
+        )
+        .await
+        .expect("the gesture succeeds");
+
+        // An unscripted call would panic; the count says no copy ran.
+        assert_eq!(podman.calls().len(), 7);
+    }
+
+    #[tokio::test]
+    async fn a_copy_that_fails_keeps_the_project_in_the_container_mode_and_surfaces() {
+        // Every refusal is behind the mode write by the time a member
+        // exists to copy into (review of PR #63): the failed copy reloads
+        // the member from its backup and surfaces, the project stays where
+        // the gesture put it, and the proxy still follows what the
+        // reference copies say.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_with_a_native_mariadb(&pool, "broken", "12", 3306).await;
+        claim_port(&pool, &project.id, 20777).await;
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php
+            .ssh_output(ok_ssh()) // image exists mariadb
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // restart the pod service
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                stdout: "active\n".into(),
+                stderr: String::new(),
+            }) // is-active for the identity reconciliation
+            .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                stdout: "H4sIAAAAAAAAA+3BMQ==\n".into(),
+                stderr: String::new(),
+            }) // the member is saved
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(21),
+                stdout: String::new(),
+                stderr: String::new(),
+            }) // the load fails
+            .ssh_output(ok_ssh()); // the member goes back to its backup
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+
+        let failure = switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
+            &project.id,
+            ProjectTarget::Container(true),
+            &mut steps,
+        )
+        .await
+        .expect_err("the copy's failure surfaces");
+        assert!(failure.to_string().contains("copied"), "{failure}");
+
+        assert_eq!(podman.calls().len(), 10);
+        assert_eq!(
+            project_mode(&pool, &project.id).await.unwrap(),
+            DevMode::Container
+        );
+        assert!(steps.steps.contains(&PStep::ApplyProxy));
     }
 
     #[tokio::test]

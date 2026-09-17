@@ -49,6 +49,10 @@ pub struct ModeStatus {
 /// the pod resolution reads.
 pub struct UnitPaths {
     pub reference_dir: PathBuf,
+    /// Where a data copy keeps the target's backup for the length of a
+    /// switch (ADR 0025): under the app's data directory, beside nothing
+    /// else, and emptied of a member's file as soon as its copy lands.
+    pub data_backup_dir: PathBuf,
     /// Root of the per-version native PHP settings (`infra::paths::
     /// php_settings_root`): the pod resolution derives the containers'
     /// `PHP_*` variables from the php.ini found there (issue #56).

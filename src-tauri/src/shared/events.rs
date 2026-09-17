@@ -188,6 +188,38 @@ pub struct ImagePullProgress {
     pub total: u32,
 }
 
+/// What a data copy is doing right now (ADR 0025). A logical dump does not
+/// announce its size, so the copy names its phase instead of counting
+/// bytes.
+#[derive(Clone, Copy, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DataCopyPhase {
+    /// The target is being dumped to the app's data directory.
+    SavingTarget,
+    /// The source is being read into the emptied target.
+    Copying,
+    /// The copy failed and the target is going back to its backup.
+    RestoringTarget,
+}
+
+/// One phase of one project's data copy.
+#[derive(Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DataCopyProgress {
+    /// The project whose data is travelling: the switch is per project, and
+    /// so is what the page shows.
+    pub project_id: String,
+    pub phase: DataCopyPhase,
+}
+
+/// End of a data copy, successful or not, so the page stops showing a
+/// phase that is over.
+#[derive(Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DataCopyComplete {
+    pub project_id: String,
+}
+
 /// End of a pre-pull batch, successful or not, so the dashboard clears the
 /// progress display. Only emitted when the batch actually pulled something.
 #[derive(Clone, Serialize, specta::Type)]

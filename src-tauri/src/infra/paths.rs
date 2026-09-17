@@ -305,6 +305,13 @@ pub fn units_reference_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("units"))
 }
 
+/// Backups a data copy takes of the side it is about to reload, for the
+/// length of one switch (ADR 0025): a failed copy reloads the target from
+/// here, a successful one leaves nothing behind.
+pub fn data_backup_dir() -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("data-backups"))
+}
+
 /// Returns the binary directory for a singleton service.
 /// - macOS: `/Users/Shared/Fadogen/{service}/`
 /// - Linux/Windows: `bin_dir()/{service}/`
