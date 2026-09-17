@@ -613,6 +613,7 @@ async fn resolve_cache_member(
         password: derived.password,
         redis_database: derived.redis_database,
         options: derived.options,
+        prefixes: derived.prefixes,
     })
 }
 
@@ -2010,7 +2011,7 @@ mod tests {
     use crate::domain::projects::container_port::CONTAINER_PORT_RANGE;
     use crate::domain::projects::model::CreateProjectRequest;
     use crate::domain::services::datastore::model::ServiceType;
-    use crate::domain::units::catalog::{CacheEngine, DatabaseEngine};
+    use crate::domain::units::catalog::{CacheEngine, CachePrefixes, DatabaseEngine};
     use sqlx::sqlite::SqlitePoolOptions;
 
     /// A migrated SQLite database in a temp dir, plus a reference directory.
@@ -3730,6 +3731,7 @@ mod tests {
             password: String::new(),
             redis_database: None,
             options: Vec::new(),
+            prefixes: CachePrefixes::Known(vec!["app-database-".into()]),
         });
         assert_eq!(
             pods_needing_reconciliation(std::slice::from_ref(&grown), reference_dir).len(),
