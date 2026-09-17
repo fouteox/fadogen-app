@@ -24,7 +24,12 @@ import {
 import { sanitizeProjectName } from "@/lib/sanitize-project-name";
 import { checkProjectNameAvailable } from "@/lib/api";
 import { useErrorTranslator } from "@/hooks/form";
-import { projectFormOpts, frameworkOptions, databaseOptions } from "@/lib/schemas/project-creation";
+import {
+  projectFormOpts,
+  frameworkOptions,
+  databaseOptions,
+  modeOptions,
+} from "@/lib/schemas/project-creation";
 import type { PhpVersion, WatchedDirectory } from "@/types";
 
 const FRAMEWORK_ICONS: Record<string, React.ReactNode> = {
@@ -75,6 +80,8 @@ export const GeneralSection = withForm({
         })),
       [],
     );
+
+    const localModeOptions = useMemo(() => modeOptions(t), [t]);
 
     const dbOptions = useMemo(
       () =>
@@ -217,6 +224,17 @@ export const GeneralSection = withForm({
               </div>
             );
           }}
+        />
+
+        <form.AppField
+          name="mode"
+          children={(field) => (
+            <field.OptionCardGroupField
+              label={t("Local mode")}
+              options={localModeOptions}
+              columns={2}
+            />
+          )}
         />
 
         <form.AppField

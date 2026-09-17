@@ -102,10 +102,8 @@ impl AppState {
     }
 
     /// [`record_project_reconciliation_error`] with an explicit scope, for
-    /// the mode-race debts a creation records (review of PR #63). The
-    /// creation-debt scopes are also persisted on the project row, so a
-    /// relaunch reconstructs them instead of forgetting the unprovisioned
-    /// backend (review of PR #63).
+    /// the failures whose repair no pod gesture provides (review of
+    /// PR #63).
     pub async fn record_project_error_scoped(
         &self,
         project_id: &str,
@@ -135,89 +133,25 @@ impl AppState {
         {
             return;
         }
-        let mut entry = ProjectReconciliationError { scope, value };
-        if matches!(
-            scope,
-            ProjectErrorScope::ContainerCreationDebt | ProjectErrorScope::NativeCreationDebt
-        ) && let Err(e) = self
-            .projects
-            .service
-            .set_creation_debt(project_id, Some(&entry))
-            .await
-        {
-            // The failed persistence is not silently accepted: the debt
-            // itself now warns that it will not survive a relaunch, so the
-            // banner tells the user to act before the process dies with the
-            // only remaining copy (review of PR #63).
-            log::warn!("[Mode] Creation debt of {project_id} not persisted: {e}");
-            let chained: crate::error::AppError =
-                crate::domain::services::error::ServiceError::InitFailed(format!(
-                    "{error}; this warning could not be persisted and will NOT survive an \
-                     app relaunch: {e}"
-                ))
-                .into();
-            if let Ok(chained_value) = serde_json::to_value(&chained) {
-                entry.value = chained_value;
-            }
-        }
+        let entry = ProjectReconciliationError { scope, value };
         errors.insert(project_id.to_string(), entry);
     }
 
     /// Clears a project's pending failure repaired by its own pod
-    /// reconciliation: the gesture (or a full Container switch) that just
-    /// completed redeposited and drove the pod, which also provides the
-    /// backend a Container-creation debt was missing. A Native-creation
-    /// debt survives — no pod carries its singletons; only a completed
-    /// Native switch (or the project's deletion) clears it — and so do a
-    /// deletion replay and a pending PHP repair, which only the deletion
-    /// (or the repair) actually finishing resolves (review of PR #63).
+    /// reconciliation: the gesture that just completed redeposited and
+    /// drove the pod. A deletion replay and a pending PHP repair survive:
+    /// only the deletion (or the repair) actually finishing resolves them
+    /// (review of PR #63).
     pub async fn clear_project_reconciliation_error(&self, project_id: &str) {
         let mut errors = self.project_reconciliation_errors.write().await;
-        match errors.get(project_id) {
-            Some(e)
-                if matches!(
-                    e.scope,
-                    ProjectErrorScope::NativeCreationDebt
-                        | ProjectErrorScope::DeletionReplay
-                        | ProjectErrorScope::PhpRepair
-                ) =>
-            {
-                return;
-            }
-            Some(e) => {
-                // The in-memory entry only goes once the durable copy is
-                // cleared: removed first, a failed clear would resurrect a
-                // repaid debt at the next launch with nothing left to
-                // retry it — kept, its message names the stale persisted
-                // copy and the next successful gesture retries the clear
-                // (review of PR #63).
-                if e.scope == ProjectErrorScope::ContainerCreationDebt
-                    && let Err(err) = self
-                        .projects
-                        .service
-                        .set_creation_debt(project_id, None)
-                        .await
-                {
-                    log::warn!("[Mode] Creation debt of {project_id} not cleared: {err}");
-                    let chained: crate::error::AppError =
-                        crate::domain::services::error::ServiceError::InitFailed(format!(
-                            "the creation debt is repaid but its persisted copy could not be \
-                             cleared and will reappear at the next launch: {err}"
-                        ))
-                        .into();
-                    if let Ok(value) = serde_json::to_value(&chained) {
-                        errors.insert(
-                            project_id.to_string(),
-                            ProjectReconciliationError {
-                                scope: ProjectErrorScope::ContainerCreationDebt,
-                                value,
-                            },
-                        );
-                    }
-                    return;
-                }
-            }
-            None => {}
+        if matches!(
+            errors.get(project_id),
+            Some(e) if matches!(
+                e.scope,
+                ProjectErrorScope::DeletionReplay | ProjectErrorScope::PhpRepair
+            )
+        ) {
+            return;
         }
         errors.remove(project_id);
     }

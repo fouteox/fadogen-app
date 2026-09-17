@@ -122,6 +122,8 @@ pub struct CreateLaravelProjectRequest {
     pub directory: String,
     pub project_name: String,
     pub php_version: String,
+    /// The mode the project is created in, chosen on the form (ADR 0025).
+    pub mode: crate::domain::projects::DevMode,
     pub database: Database,
     pub starter_kit: StarterKit,
     pub custom_starter_kit_repo: String,
@@ -213,6 +215,8 @@ pub struct CreateSymfonyProjectRequest {
     pub directory: String,
     pub project_name: String,
     pub php_version: String,
+    /// The mode the project is created in, chosen on the form (ADR 0025).
+    pub mode: crate::domain::projects::DevMode,
     pub database: Database,
     pub project_type: SymfonyProjectType,
     #[serde(default)]
@@ -236,6 +240,7 @@ mod tests {
             directory: "dir".into(),
             project_name: "test".into(),
             php_version: "8.4".into(),
+            mode: crate::domain::projects::DevMode::Native,
             database: Database::Sqlite,
             starter_kit: StarterKit::None,
             custom_starter_kit_repo: String::new(),
@@ -385,6 +390,7 @@ mod tests {
             directory: "dir".into(),
             project_name: "test".into(),
             php_version: "8.4".into(),
+            mode: crate::domain::projects::DevMode::Native,
             database: Database::Sqlite,
             project_type: SymfonyProjectType::Webapp,
             outdated_datastore_choices: OutdatedDatastoreChoices::default(),

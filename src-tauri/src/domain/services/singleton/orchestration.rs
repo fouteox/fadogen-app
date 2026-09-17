@@ -301,8 +301,6 @@ mod tests {
     use super::super::types::RunningSingleton;
     use super::*;
     use crate::domain::services::core::ServiceId;
-    use crate::domain::settings::DevMode;
-    use crate::domain::settings::repository::update_dev_mode;
 
     /// A shared service whose only observable behaviors are whether it
     /// reports itself installed and whether its process was started.
@@ -407,14 +405,13 @@ mod tests {
 
     impl SingletonHooks for FakeSharedService {}
 
-    async fn container_pool() -> SqlitePool {
+    async fn migrated_pool() -> SqlitePool {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
             .unwrap();
         sqlx::migrate!().run(&pool).await.unwrap();
-        update_dev_mode(&pool, DevMode::Container).await.unwrap();
         pool
     }
 
@@ -423,15 +420,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_start_reaches_its_install_check_in_container_mode() {
-        let pool = container_pool().await;
+    async fn a_start_reaches_its_install_check_whatever_the_projects_run_in() {
+        let pool = migrated_pool().await;
         let ops = FakeSharedService::new(false);
         let state = StandardServiceState::default();
 
         let failure = start(&ops, silent_emitter(), &pool, &state).await;
 
-        // The gesture runs its own checks instead of the mode's: a shared
-        // service is pilotable in either mode (ADR 0025).
+        // The gesture runs its own checks and no mode's: a shared service
+        // is pilotable whatever the projects run in (ADR 0025).
         assert!(
             matches!(failure, Err(ServiceError::NotFound(_))),
             "the start must reach the install check, not a mode refusal: {failure:?}"
@@ -439,8 +436,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_installed_service_auto_starts_in_container_mode() {
-        let pool = container_pool().await;
+    async fn an_installed_service_auto_starts_whatever_the_projects_run_in() {
+        let pool = migrated_pool().await;
         let ops = FakeSharedService::new(true);
         let state = StandardServiceState::default();
 

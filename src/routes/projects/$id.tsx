@@ -40,10 +40,16 @@ import { useState } from "react";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import {
-  useIsContainerMode,
+  useModeStatus,
   usePolledModeStatus,
   useProjectContainerState,
+  useProjectMode,
 } from "@/hooks/queries/use-mode";
+import { useSettings, useUpdateSettings } from "@/hooks/queries/use-settings";
+import { ModeDataNoticeDialog } from "@/components/mode-data-notice-dialog";
+import { containerModeUnavailableReason } from "@/lib/podman";
+import { DEV_MODE, type DevMode, type Project } from "@/types";
+import * as api from "@/lib/api";
 import { OnAirIndicator } from "@/components/on-air-indicator";
 import { OpenInIdeButton } from "@/components/open-in-ide-button";
 import { UnitLogsViewer } from "@/components/unit-logs-viewer";
@@ -76,14 +82,15 @@ export const Route = createFileRoute("/projects/$id")({
 function ContainerSection({
   projectId,
   localUrl,
+  mode,
   octane,
 }: {
   projectId: string;
   localUrl: string;
+  mode: DevMode;
   octane: boolean;
 }) {
   const { t } = useTranslation();
-  const isContainerMode = useIsContainerMode();
   // Polled: no event fires when the pod dies or restarts, only the poll
   // keeps this indicator honest while the page stays open.
   const modeStatus = usePolledModeStatus();
@@ -91,7 +98,8 @@ function ContainerSection({
   const octaneMutation = useSetProjectOctane();
   const [showLogs, setShowLogs] = useState(false);
 
-  if (!isContainerMode) return null;
+  // The pod belongs to a container project alone (ADR 0025).
+  if (mode !== DEV_MODE.CONTAINER) return null;
 
   // The pod's systemd service derives from the hostname slug, exactly how
   // the backend derives it from the local URL. A persisted project row is
@@ -216,6 +224,115 @@ function ContainerSection({
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * The project's own mode (ADR 0025): Native renders it to the PHP-FPM of
+ * its version, Container to its pod's published port, and both run side by
+ * side with the other projects. Moving into the Container mode switches the
+ * pod on; the switch below turns it off again without leaving the mode.
+ */
+function ModeSection({ project }: { project: Project }) {
+  const { t } = useTranslation();
+  const status = useModeStatus();
+  const modeMutation = useProjectMode(project.id);
+  const { data: settings } = useSettings();
+  const updateSettings = useUpdateSettings();
+  // The notice announces the copy this switch performs and the divergence
+  // of the two storages afterwards: once per project, unless the developer
+  // silenced it for every project (ADR 0025).
+  const [noticePending, setNoticePending] = useState(false);
+
+  const unavailable = status ? containerModeUnavailableReason(t, status.podman) : null;
+  const isBusy = modeMutation.isPending || updateSettings.isPending;
+
+  const switchTo = (mode: DevMode) => {
+    modeMutation.mutate(mode, {
+      onSuccess: () =>
+        toast.success(
+          mode === DEV_MODE.CONTAINER
+            ? t("Project switched to Container mode")
+            : t("Project switched to Native mode"),
+        ),
+      onError: (error) => toast.error(getErrorMessage(error, t("Failed to switch the mode"))),
+    });
+  };
+
+  const handleChange = (value: string | null) => {
+    if (value === null || isBusy || value === project.mode) return;
+    const mode = value as DevMode;
+    if (
+      mode === DEV_MODE.CONTAINER &&
+      !project.mode_notice_acknowledged &&
+      settings?.modeDataNoticeAcknowledged !== true
+    ) {
+      setNoticePending(true);
+      return;
+    }
+    switchTo(mode);
+  };
+
+  const confirmNotice = async (silenced: boolean) => {
+    setNoticePending(false);
+    // The acknowledgement lands BEFORE the switch: a failure here would
+    // otherwise reopen the notice at every later gesture, or skip it for
+    // good on a silenced box that never reached the settings.
+    try {
+      await api.acknowledgeProjectModeNotice(project.id);
+      if (silenced) {
+        await updateSettings.mutateAsync({ modeDataNoticeAcknowledged: true });
+      }
+    } catch (error) {
+      toast.error(getErrorMessage(error, t("Failed to switch the mode")));
+      return;
+    }
+    switchTo(DEV_MODE.CONTAINER);
+  };
+
+  return (
+    <div>
+      <h2 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        {t("Mode")}
+      </h2>
+      <div className="divide-y divide-border">
+        <div className="flex items-center justify-between py-3.5">
+          <div className="min-w-0">
+            <span className="text-sm">{t("Local mode")}</span>
+            <p className="text-xs text-muted-foreground">
+              {project.mode === DEV_MODE.CONTAINER
+                ? t("Served from this project's pod")
+                : t("Served from the PHP-FPM of its version")}
+            </p>
+          </div>
+          <div className="flex items-center gap-1">
+            {isBusy && <Loader2 className="size-3 animate-spin" />}
+            <Select value={project.mode} onValueChange={handleChange}>
+              <SelectTrigger size="sm" className="w-32" disabled={isBusy}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={DEV_MODE.NATIVE}>{t("Native")}</SelectItem>
+                <SelectItem value={DEV_MODE.CONTAINER} disabled={unavailable !== null}>
+                  {t("Container")}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+        {unavailable !== null && project.mode === DEV_MODE.NATIVE && (
+          <div className="py-3.5">
+            <p className="text-xs text-muted-foreground">{unavailable}</p>
+          </div>
+        )}
+      </div>
+
+      <ModeDataNoticeDialog
+        open={noticePending}
+        onConfirm={confirmNotice}
+        onCancel={() => setNoticePending(false)}
+      />
     </div>
   );
 }
@@ -350,10 +467,14 @@ function ProjectDetailPage() {
             </div>
           </div>
 
+          {/* The project's own mode (ADR 0025) */}
+          <ModeSection project={project} />
+
           {/* Container mode: the per-project switch (ADR 0017) */}
           <ContainerSection
             projectId={project.id}
             localUrl={project.local_url}
+            mode={project.mode}
             octane={project.octane}
           />
 

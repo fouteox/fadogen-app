@@ -232,7 +232,7 @@ impl ErrorInfo for ServiceError {
             ),
             Self::MachineAbsent => (
                 "machineAbsent",
-                "The default Podman Machine does not exist; switch to Native mode and back to Container mode to create it",
+                "The default Podman Machine does not exist; switch a project back to Container mode to create it",
                 ErrorArgs::None {},
             ),
             Self::UnitFailed { name, detail } => (
@@ -281,7 +281,7 @@ impl ErrorInfo for ServiceError {
             ),
             Self::TunnelUnavailableInContainerMode => (
                 "tunnelUnavailableInContainerMode",
-                "Local tunnels are unavailable in Container mode; they will come with the projects in containers",
+                "A project in Container mode cannot open a local tunnel; tunnels will come with the projects in containers",
                 ErrorArgs::None {},
             ),
             Self::TunnelAlreadyActive(id) => (

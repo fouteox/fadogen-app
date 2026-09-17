@@ -9,21 +9,22 @@ use crate::domain::services::mode::engine::PodmanStatus;
 use crate::domain::services::mode::machine::MachineState;
 use crate::domain::services::mode::projects::ProjectPod;
 use crate::domain::services::mode::units::UnitStatus;
-use crate::domain::settings::DevMode;
 
 /// Complete status information for the frontend.
 #[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ModeStatus {
-    /// Current development mode.
-    pub current_mode: DevMode,
+    /// Whether at least one project runs in Container mode (ADR 0025).
+    /// There is no global mode any more: this is what decides that the
+    /// Machine is worth driving and that the Units section exists at all.
+    pub has_container_projects: bool,
     /// State of the Engine and whether it makes the Container mode available.
     pub podman: PodmanStatus,
     /// State of the default Machine, `None` when it could not be observed
     /// (Engine unavailable, or the list itself failed).
     pub machine: Option<MachineState>,
-    /// State of Fadogen's Units, observed only in Container mode on a running
-    /// Machine, `None` otherwise.
+    /// State of Fadogen's Units, observed only with a container project on a
+    /// running Machine, `None` otherwise.
     pub units: Option<Vec<UnitStatus>>,
     /// Whether the Proxy local is running.
     pub caddy_running: bool,
@@ -54,59 +55,38 @@ pub struct UnitPaths {
     pub php_settings_root: PathBuf,
 }
 
-/// The side effects a mode switch drives on the local stack, behind a seam so
-/// the switch sequence can be tested against the scripted Podman without
-/// real processes. The application layer implements it on its state.
-pub trait ModeSwitchSteps {
-    /// Records a scoped database reconciliation failure independently of
-    /// the bulk switch's first-error accumulator.
-    async fn database_reconciliation_failed(
-        &mut self,
-        _project_id: &str,
-        _failure: &crate::domain::services::error::ServiceError,
-    ) {
-    }
-
-    /// Stops the local tunnels. No native service stops for a mode
-    /// (ADR 0025), but a tunnel Caddyfile is built for PHP-FPM only, so it
-    /// cannot serve a project the switch moves into a pod.
-    async fn stop_local_tunnels(&mut self);
-
-    /// Records that every pinned image the switch is about to run is
-    /// present in the Machine: the pre-pull succeeded, or had nothing to
-    /// fetch. The application layer clears its startup pre-pull error here
-    /// rather than on the switch's `Ok` — a completed switch may still
-    /// surface a post-pull failure (a broken Unit, the proxy) as an `Err`
-    /// even though every image landed.
-    async fn images_ready(&mut self);
-
-    /// Probes that a container can really write through the shared mount at
-    /// each project's path (ADR 0014), in one grouped `podman run` with a
-    /// per-project fallback for attribution (issue #58); a failure refuses
-    /// the switch to the Container mode.
-    async fn probe_project_writes(&mut self, pods: &[&ProjectPod]) -> Result<()>;
-
-    /// Regenerates the main Caddyfile for `mode` and applies it to the Proxy
-    /// local: reloaded when running, started otherwise.
-    async fn apply_local_proxy(&mut self, mode: DevMode) -> Result<()>;
-
-    /// Starts the native services that are not running (the Proxy local
-    /// included): they never stopped for the mode, so this repairs a
-    /// service that died rather than undoing the switch.
-    async fn start_native_services(&mut self);
-}
-
 /// The side effects a per-project switch drives outside the Machine, behind
 /// a seam so the gesture sequence can be tested against the scripted Podman.
 /// The application layer implements it on its state.
 pub trait ProjectSwitchSteps {
+    /// Makes the Engine and the default Machine ready for a project moving
+    /// into the Container mode: the detection and the Machine reconciliation
+    /// the global switch used to run once, now driven on demand by the first
+    /// project that needs them (ADR 0025). A failure refuses the gesture
+    /// while the project still runs natively. Never called for a project
+    /// going the other way, so an app with no container project never
+    /// touches the Machine.
+    async fn ensure_container_runtime(&mut self) -> Result<()>;
+
     /// Probes that a container can really write through the shared mount at
     /// the project's path (ADR 0014); a failure refuses the gesture.
     async fn probe_project_write(&mut self, pod: &ProjectPod) -> Result<()>;
 
-    /// Re-reconciles the project's Caddyfile from the deposited desired
-    /// state and reloads the Proxy local: a switched-off project falls back
-    /// to the 404 page instead of proxying into the void.
+    /// Stops the project's tunnel before it enters the Container mode: the
+    /// tunnel Caddyfile is built for PHP-FPM only, so it cannot serve a
+    /// project that runs in a pod.
+    async fn stop_project_tunnel(&mut self);
+
+    /// Starts the PHP-FPM of `php_version` when it is not running: the Proxy
+    /// local renders a native project to it. No FPM ever stops for a mode
+    /// (ADR 0025), so this only ever adds one.
+    async fn ensure_project_fpm(&mut self, php_version: &str) -> Result<()>;
+
+    /// Re-reconciles the project's Caddyfile from its mode and its deposited
+    /// desired state, and reloads the Proxy local: a native project renders
+    /// to the PHP-FPM of its version, a switched-on container project to its
+    /// pod's published port, and a switched-off one falls back to the 404
+    /// page instead of proxying into the void (ADR 0025).
     async fn apply_project_proxy(&mut self) -> Result<()>;
 
     /// The gesture's ghost guard ran the GLOBAL orphan sweep and it

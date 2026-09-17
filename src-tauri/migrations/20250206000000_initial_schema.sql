@@ -13,14 +13,22 @@ CREATE TABLE IF NOT EXISTS projects (
     local_url TEXT NOT NULL UNIQUE,
     php_version TEXT NOT NULL DEFAULT 'default',
     watched_directory_id TEXT REFERENCES watched_directories(id) ON DELETE CASCADE,
+    -- The project's local mode (ADR 0025): 'native' renders it to the
+    -- PHP-FPM of its version, 'container' to its pod's published port. Both
+    -- run side by side on the same machine, so the mode is a property of
+    -- the row and never a global setting.
+    mode TEXT NOT NULL DEFAULT 'native',
+    -- The data notice was acknowledged for THIS project: it announces the
+    -- copy its switch performs and the divergence of the two storages
+    -- afterwards (ADR 0025), so it belongs to the project that switches.
+    mode_notice_acknowledged INTEGER NOT NULL DEFAULT 0,
     -- Born switched on in Container mode: set only for a creation through
-    -- Fadogen while that mode was active (ADR 0017); the intent lives in the
-    -- row so a failed birth gesture can never silently lose it.
+    -- Fadogen in that mode (ADR 0017); the intent lives in the row so a
+    -- failed birth gesture can never silently lose it.
     container_born_on INTEGER NOT NULL DEFAULT 0,
     -- Octane opt-in (ADR 0014): the Container-mode PHP member runs
     -- octane:start, and the native watcher drives octane:reload (ADR 0018).
     octane INTEGER NOT NULL DEFAULT 0,
-    creation_debt TEXT,
     -- Monotonic revision of the birth flag: bumped by every explicit
     -- gesture's write, so an older gesture can tell a NEWER same-valued
     -- gesture from its own write — a boolean alone cannot.
@@ -36,7 +44,10 @@ CREATE TABLE IF NOT EXISTS settings (
     onboarding_completed  INTEGER NOT NULL DEFAULT 0,
     php_default_version   TEXT    NOT NULL DEFAULT '',
     theme                 TEXT    NOT NULL DEFAULT 'system',
-    dev_mode              TEXT    NOT NULL DEFAULT 'native',
+    -- The mode the project creation form preselects: the last one chosen
+    -- there. It decides nothing by itself — every project carries its own
+    -- mode (ADR 0025).
+    last_project_mode     TEXT    NOT NULL DEFAULT 'native',
     user_name             TEXT,
     language              TEXT,
     preferred_ide         TEXT,

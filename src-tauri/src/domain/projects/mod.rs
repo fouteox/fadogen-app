@@ -12,6 +12,6 @@ pub mod service;
 pub mod versions_file;
 pub mod watcher;
 
-pub use model::Project;
+pub use model::{DevMode, Project};
 pub use service::ProjectService;
 pub use watcher::{WatcherHandle, restore_watchers_on_startup};

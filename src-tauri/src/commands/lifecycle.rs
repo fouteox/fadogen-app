@@ -6,11 +6,10 @@
 //! reconciliation of the project pods in the Machine.
 
 use crate::AppState;
+use crate::domain::projects::DevMode;
 use crate::domain::services::error::ServiceError;
 use crate::domain::services::php::repository as php_repo;
 use crate::domain::services::{caddy, datastore, garage, mailpit, mode, php, reverb, typesense};
-use crate::domain::settings::DevMode;
-use crate::domain::settings::repository::get_dev_mode;
 use crate::error::AppError;
 use crate::shared::event_emitter::EventEmitter;
 use log::{error, info};
@@ -51,42 +50,11 @@ async fn handle_startup_error(
 ///
 /// Errors are logged but don't crash the application.
 pub async fn auto_start_services(state: &AppState) {
-    let pool = &state.db;
-
-    // Get current mode from settings
-    let current_mode = get_dev_mode(pool).await.unwrap_or_default();
-    info!("[Startup] Current mode: {:?}", current_mode);
-
     // A relaunch after a half-committed PHP default change or removal
     // lost the in-memory debt: the marker and the pinned rows are derived
     // back from the persisted state, in every mode, before anything
     // resolves a PHP version (review of PR #63).
     crate::commands::services::php::repair_php_default_state(state).await;
-
-    // The creation debts persisted on the project rows are reconstructed
-    // into the per-project map: a relaunch must not forget an
-    // unprovisioned backend (review of PR #63).
-    match state.projects.service.creation_debts().await {
-        Ok(debts) if !debts.is_empty() => {
-            let mut errors = state.project_reconciliation_errors.write().await;
-            for (id, entry) in debts {
-                errors.entry(id).or_insert(entry);
-            }
-        }
-        Ok(_) => {}
-        // An unreadable load keeps the possibility PENDING: presenting a
-        // clean mode status while persisted debts exist would hide skipped
-        // provisioning for the whole session (review of PR #63).
-        Err(e) => {
-            log::warn!("[Startup] Persisted creation debts not loaded: {e}");
-            let failure: crate::error::AppError =
-                crate::domain::services::error::ServiceError::InitFailed(format!(
-                    "the persisted creation debts could not be loaded: {e}"
-                ))
-                .into();
-            state.record_startup_reconciliation_error(&failure).await;
-        }
-    }
 
     // Only generate cert files (no trust store installation, no user dialog).
     // Trust store installation is handled by the frontend PKI setup dialog.
@@ -102,76 +70,56 @@ pub async fn auto_start_services(state: &AppState) {
         error!("[Startup] Failed to update php.ini SSL config: {}", e);
     }
 
-    if current_mode == DevMode::Native {
-        // A past Native switch may have failed its container stop on a
-        // running Machine: the durable token makes this launch retry
-        // it, the in-memory error having died with the process (review
-        // of PR #63).
-        if let Ok(unit_paths) = crate::commands::services::mode::app_unit_paths() {
-            if let Some(failure) =
-                mode::manager::retry_pending_native_stop(&state.podman, &unit_paths, &state.db)
-                    .await
-            {
-                // The Native status now carries the reconciliation
-                // slot: without this, the workload would keep running
-                // beside the natives with no signal until another
-                // restart (review of PR #63).
-                let app_error: crate::error::AppError = failure.into();
-                state.record_startup_reconciliation_error(&app_error).await;
-            }
-            // The Native launch meets a surviving mailpit.container too:
-            // its `[Install]` section had the Machine cold-boot it, and
-            // its container would hold 1025 and 8025 against the native
-            // Mailpit started just below (ADR 0025). A reference copy
-            // that is not there — every launch once this ran, and every
-            // launch of an install that never entered the Container
-            // mode — drives nothing at all, Machine or no Machine.
-            if let Err(e) =
-                mode::units::remove_retired_units(&state.podman, &unit_paths.reference_dir).await
-            {
-                // Never a refusal: an unreachable or stopped Machine
-                // publishes no port, and the Container reconciliation
-                // retries the removal whole.
-                log::warn!("[Startup] Retired Units not removed: {e}");
-            }
-        }
-    }
-
     info!("[Startup] Starting native services...");
     {
-        // The Proxy local is the only native whose configuration depends on
-        // the mode, so it alone starts under the lock, on a mode re-read: a
-        // switch racing this launch must not leave it on the losing mode's
-        // configuration. The other natives read no mode at all and start
-        // outside, where a slow datastore readiness cannot queue the user's
-        // mode switch behind it.
+        // The Proxy local renders every project in its own mode, so it
+        // starts under the lock: a gesture racing this launch must not
+        // leave it on the losing rendering. The other natives read no
+        // project at all and start outside, where a slow datastore
+        // readiness cannot queue a user's gesture behind it.
         let _mode_guard = state.mode_switch_lock.lock().await;
-        // A tunnel Caddyfile can survive a kill of the app in Native mode.
-        // In Container mode the shared projects/* import would serve its
-        // php_fastcgi block for a project that runs in a pod, so it is
-        // swept before Caddy loads. The sweep is NOT safe on an uncertain
-        // mode: tunnels are exactly what the Native mode may be running.
-        match get_dev_mode(&state.db).await {
-            Ok(DevMode::Container) => caddy::remove_all_tunnel_caddyfiles(),
-            Ok(DevMode::Native) => {}
-            Err(e) => log::warn!(
-                "[Startup] Mode unreadable before the proxy, the tunnel Caddyfiles stay: {e}"
-            ),
-        }
+        // A tunnel Caddyfile can survive a kill of the app, and the shared
+        // projects/* import would serve its php_fastcgi block for a project
+        // that now runs in a pod (ADR 0025). Only the container projects'
+        // files are swept: a native project's tunnel file is stale but
+        // harmless, and nothing else remembers it.
+        sweep_container_tunnel_caddyfiles(state).await;
         start_caddy_services(state.emitter.clone(), &state.db, &state.caddy).await;
     }
-    // Every native runs in either mode (ADR 0025): none of them stops for a
-    // mode any more, so the launch starts the same local stack whatever the
-    // mode says. The proxy above is already up; its start here is the
-    // guarded no-op of a running Caddy.
+    // Every native runs whatever the projects' modes are (ADR 0025): none of
+    // them stops for a mode, so the launch starts the same local stack every
+    // time. The proxy above is already up; its start here is the guarded
+    // no-op of a running Caddy.
     start_native_services(state).await;
 
-    if current_mode == DevMode::Container {
-        info!("[Startup] Reconciling the container workloads...");
-        reconcile_container_workloads(state).await;
-    }
+    // The Machine is only touched when a project actually runs in it: an app
+    // with no container project never boots a VM (ADR 0025).
+    reconcile_container_workloads(state, ReconcileDriver::Startup).await;
 
     info!("[Startup] Auto-start complete");
+}
+
+/// Removes the tunnel Caddyfile of every CONTAINER project: its php_fastcgi
+/// block would be imported beside the project's own `reverse_proxy` one and
+/// serve the project's hostname from a PHP-FPM that does not run it
+/// (ADR 0025). An unreadable listing sweeps nothing — the next gesture on
+/// the project rewrites its files anyway.
+async fn sweep_container_tunnel_caddyfiles(state: &AppState) {
+    let projects = match state.projects.service.list_projects().await {
+        Ok(projects) => projects,
+        Err(e) => {
+            log::warn!("[Startup] Projects not listed, the tunnel Caddyfiles stay: {e}");
+            return;
+        }
+    };
+    for project in projects.iter().filter(|p| p.mode == DevMode::Container) {
+        if let Err(e) = caddy::remove_tunnel_caddyfile(project) {
+            log::warn!(
+                "[Startup] Tunnel Caddyfile of {} not removed: {e}",
+                project.name
+            );
+        }
+    }
 }
 
 /// Starts native mode services (Caddy, PHP-FPM, Mailpit, Reverb, Garage, Typesense, Datastore).
@@ -274,9 +222,44 @@ pub async fn start_native_services(state: &AppState) {
 /// in either mode: a slow or offline registry must not keep every local
 /// HTTPS domain down for minutes. An unavailable Engine is logged and shown
 /// by the mode status.
-async fn reconcile_container_workloads(state: &AppState) {
+/// Who is driving the container reconciliation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReconcileDriver {
+    /// The app launch. A standing inventory-unread token is a pending
+    /// failure it cannot repair on its own: it publishes it and asks for the
+    /// user's gesture.
+    Startup,
+    /// The user's "Reconcile the containers" action: the very gesture that
+    /// token asks for. It reads the token as nothing and consumes both
+    /// durable Machine tokens when the pass settles without a failure — it
+    /// replaces the global switch, which was the only gesture that cleared
+    /// `inventory_unread` (ADR 0025).
+    Gesture,
+}
+
+/// Reconciles the container workloads: the Machine, the deposited Units and
+/// the pods of every Container-mode project. Returns the first failure the
+/// pass could not repair, `None` when it settled cleanly.
+pub(crate) async fn reconcile_container_workloads(
+    state: &AppState,
+    driver: ReconcileDriver,
+) -> Option<ServiceError> {
+    // No container project, nothing in the Machine to reconcile — and the
+    // Machine is not even looked at: an app that owns no pod never boots a
+    // VM (ADR 0025).
+    match state.projects.service.has_container_projects().await {
+        Ok(false) => return None,
+        Ok(true) => {}
+        Err(e) => {
+            error!("[Startup] Container projects not listed: {e}");
+            return Some(ServiceError::InitFailed(format!(
+                "the projects could not be listed: {e}"
+            )));
+        }
+    }
+    info!("[Startup] Reconciling the container workloads...");
     // A stopped Machine is started, an absent one is NOT created (creation
-    // only happens on an explicit switch): the error is logged here and the
+    // only happens on an explicit gesture): the error is logged here and the
     // dashboard shows it through the machine state of the mode status. On a
     // ready Machine the Units are re-deposited (idempotent, covers a
     // recreated VM) and standalone containers are started, a no-op when
@@ -286,7 +269,7 @@ async fn reconcile_container_workloads(state: &AppState) {
         .require_available()
     {
         error!("[Startup] Container mode unavailable: {e}");
-        return;
+        return Some(e);
     }
     // The machine-boot token is read BEFORE the Machine is driven: written
     // by any launch or switch that booted (or waited on) the Machine and
@@ -325,20 +308,26 @@ async fn reconcile_container_workloads(state: &AppState) {
         Ok(booted) => booted || boot_owed,
         Err(e) => {
             error!("[Startup] Machine not ready: {e}");
-            return;
+            return Some(e);
         }
     };
     {
-        // Best-effort early exit, deliberately without the lock: a switch
-        // to Native completed while the Machine was booting makes the whole
-        // reconciliation pointless, and resolving then pulling images would
-        // download for a mode we left. An unreadable mode skips too — no
-        // mutation happens on uncertain data, the next launch retries. The
-        // races a snapshot cannot see are handled below: every mutation
-        // runs under the lock with the mode re-read.
-        if get_dev_mode(&state.db).await.unwrap_or_default() != DevMode::Container {
-            info!("[Startup] Mode changed during the Machine boot, skipping the deposit");
-            return;
+        // Best-effort early exit, deliberately without the lock: the last
+        // container project went Native while the Machine was booting, and
+        // resolving then pulling images would download for nothing. An
+        // unreadable listing skips too — no mutation happens on uncertain
+        // data, the next pass retries. The races a snapshot cannot see are
+        // handled below: every mutation runs under the lock with the
+        // listing re-read.
+        if !state
+            .projects
+            .service
+            .has_container_projects()
+            .await
+            .unwrap_or(false)
+        {
+            info!("[Startup] No container project left after the Machine boot, nothing to deposit");
+            return None;
         }
         match unit_paths {
             Ok(unit_paths) => {
@@ -367,13 +356,17 @@ async fn reconcile_container_workloads(state: &AppState) {
                     &state.db,
                     &unit_paths.reference_dir,
                     &unit_paths.php_settings_root,
-                    mode::projects::ResolveScope::AlreadyDeposited,
                 )
                 .await
                 {
                     Ok(pods) => {
-                        units.extend(pods.iter().flat_map(mode::projects::ProjectPod::units));
-                        resolved = pods;
+                        // A project whose own spec refuses — a PHP version
+                        // with no FrankenPHP image, an unreadable .env — is
+                        // refused ALONE: its failure lands under it, and
+                        // every other pod is pulled and driven (ADR 0025).
+                        record_refusals(state, &pods.refused).await;
+                        units.extend(pods.pods.iter().flat_map(mode::projects::ProjectPod::units));
+                        resolved = pods.pods;
                     }
                     Err(e) => error!("[Startup] Project pods not resolved for the pre-pull: {e}"),
                 }
@@ -470,7 +463,6 @@ async fn reconcile_container_workloads(state: &AppState) {
                             &state.db,
                             &unit_paths.reference_dir,
                             &unit_paths.php_settings_root,
-                            mode::projects::ResolveScope::AlreadyDeposited,
                         )
                         .await
                         {
@@ -486,6 +478,7 @@ async fn reconcile_container_workloads(state: &AppState) {
                                 // launch (review of PR #63).
                                 needed.extend(
                                     fresh
+                                        .pods
                                         .iter()
                                         .filter(|pod| {
                                             pod.enabled || prepull_restarting.contains(&pod.slug)
@@ -556,37 +549,37 @@ mutation; the rollout proceeds"
                     // across the unbounded registry pull above: a Native
                     // switch gesture must not stay queued behind a slow
                     // pull with no way out of the UI (review of PR #62).
-                    // The mode is re-read under the lock — a switch that
-                    // completed during the pull leaves everything unrun —
-                    // and the reconciliation candidates are recomputed: a
-                    // concurrent Container retry may have reconciled some
-                    // meanwhile.
+                    // The listing is re-read under the lock — the last
+                    // container project may have gone Native during the
+                    // pull, leaving everything unrun — and the
+                    // reconciliation candidates are recomputed: a
+                    // concurrent gesture may have reconciled some meanwhile.
                     let _mode_guard = state.mode_switch_lock.lock().await;
-                    match get_dev_mode(&state.db).await {
-                        Ok(DevMode::Container) => {}
-                        Ok(_) => {
+                    match state.projects.service.has_container_projects().await {
+                        Ok(true) => {}
+                        Ok(false) => {
                             info!(
-                                "[Startup] Mode changed during the pre-pull, skipping the deposit"
+                                "[Startup] No container project left after the pre-pull, \
+                                 skipping the deposit"
                             );
-                            return;
+                            return None;
                         }
                         Err(e) => {
-                            // A transient read failure is not a completed
-                            // mode change — and the pre-pull already
-                            // cleared the reconciliation error, so
-                            // returning silently would show Container as
-                            // healthy while the rollout never ran. The
-                            // failure takes the error slot and the next
-                            // launch retries.
-                            error!("[Startup] Mode unreadable after the pre-pull: {e}");
-                            let failure: ServiceError = e.into();
-                            let app_error: crate::error::AppError = failure.into();
-                            state.record_startup_reconciliation_error(&app_error).await;
+                            // A transient read failure is not an emptied
+                            // listing — and the pre-pull already cleared the
+                            // reconciliation error, so returning silently
+                            // would show the pods as healthy while the
+                            // rollout never ran. The failure takes the error
+                            // slot and the next pass retries.
+                            error!("[Startup] Projects unreadable after the pre-pull: {e}");
+                            let failure =
+                                publish_failure(state, format!("the projects are unreadable: {e}"))
+                                    .await;
                             state.emitter.emit_serialized(
                                 crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                                 &crate::shared::events::ImagePullComplete { batch: 0 },
                             );
-                            return;
+                            return Some(failure);
                         }
                     }
                     // The pre-pull snapshot can be stale by now: a completed
@@ -609,7 +602,6 @@ mutation; the rollout proceeds"
                             &state.db,
                             &unit_paths.reference_dir,
                             &unit_paths.php_settings_root,
-                            mode::projects::ResolveScope::AlreadyDeposited,
                         )
                         .await
                         {
@@ -636,6 +628,7 @@ mutation; the rollout proceeds"
                                 // launch (review of PR #63).
                                 needed.extend(
                                     fresh
+                                        .pods
                                         .iter()
                                         .filter(|pod| {
                                             pod.enabled || prepull_restarting.contains(&pod.slug)
@@ -677,24 +670,25 @@ mutation; the rollout proceeds"
                                         "[Startup] The fresh snapshot needs images the batch did \
                                          not ensure; the rollout is left pending"
                                     );
-                                    let failure = ServiceError::InitFailed(
-                                        "the project configuration changed while the images were \
-                                         being pulled; retry the Container mode from the dashboard"
-                                            .into(),
-                                    );
-                                    let app_error: crate::error::AppError = failure.into();
-                                    state.record_startup_reconciliation_error(&app_error).await;
+                                    let message = "the project configuration changed while the \
+                                         images were being pulled; reconcile the containers from \
+                                         the dashboard";
+                                    let failure = publish_failure(state, message.into()).await;
                                     state.emitter.emit_serialized(
                                         crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                                         &crate::shared::events::ImagePullComplete { batch: 0 },
                                     );
-                                    return;
+                                    return Some(failure);
                                 }
+                                record_refusals(state, &fresh.refused).await;
                                 units = mode::units::delivered_units();
                                 units.extend(
-                                    fresh.iter().flat_map(mode::projects::ProjectPod::units),
+                                    fresh
+                                        .pods
+                                        .iter()
+                                        .flat_map(mode::projects::ProjectPod::units),
                                 );
-                                resolved = fresh;
+                                resolved = fresh.pods;
                             }
                             Err(e) => {
                                 // The rollout cannot run on a stale snapshot
@@ -702,13 +696,12 @@ mutation; the rollout proceeds"
                                 // slot says so instead of a silently clean
                                 // reconciliation.
                                 error!("[Startup] Superseded snapshot not re-resolved: {e}");
-                                let app_error: crate::error::AppError = e.into();
-                                state.record_startup_reconciliation_error(&app_error).await;
+                                let failure = publish_failure(state, e.to_string()).await;
                                 state.emitter.emit_serialized(
                                     crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                                     &crate::shared::events::ImagePullComplete { batch: 0 },
                                 );
-                                return;
+                                return Some(failure);
                             }
                         }
                     }
@@ -745,22 +738,28 @@ mutation; the rollout proceeds"
                     // gesture below. The error stays persisted until the
                     // user's Container retry clears the token (review of
                     // PR #63).
-                    match mode::projects::inventory_unread(&unit_paths.reference_dir) {
-                        Ok(true) => {
-                            rollout_failure.get_or_insert(ServiceError::InitFailed(
-                                "the Quadlet inventory could not be read at a previous launch; \
-retry the Container mode from the dashboard"
-                                    .into(),
-                            ));
-                        }
-                        Ok(false) => {}
-                        // Indeterminate: the token may exist — reporting
-                        // clean could strand a pod that missed its boot
-                        // (review of PR #63).
-                        Err(e) => {
-                            rollout_failure.get_or_insert(ServiceError::InitFailed(format!(
-                                "the inventory-unread token could not be read: {e}"
-                            )));
+                    // The user's own reconciliation IS the gesture the
+                    // token asks for: it reads it as nothing and consumes
+                    // it below (ADR 0025), where the launch can only
+                    // publish it.
+                    if driver == ReconcileDriver::Startup {
+                        match mode::projects::inventory_unread(&unit_paths.reference_dir) {
+                            Ok(true) => {
+                                rollout_failure.get_or_insert(ServiceError::InitFailed(
+                                    "the Quadlet inventory could not be read at a previous \
+launch; reconcile the containers from the dashboard"
+                                        .into(),
+                                ));
+                            }
+                            Ok(false) => {}
+                            // Indeterminate: the token may exist —
+                            // reporting clean could strand a pod that
+                            // missed its boot (review of PR #63).
+                            Err(e) => {
+                                rollout_failure.get_or_insert(ServiceError::InitFailed(format!(
+                                    "the inventory-unread token could not be read: {e}"
+                                )));
+                            }
                         }
                     }
                     // The listing is kept beyond the boot-gesture decision:
@@ -830,9 +829,8 @@ retry the Container mode from the dashboard"
                                         &unit_paths.reference_dir,
                                     )
                                 {
-                                    let failure: AppError = error.into();
-                                    state.record_startup_reconciliation_error(&failure).await;
-                                    return;
+                                    let failure = publish_failure(state, error.to_string()).await;
+                                    return Some(failure);
                                 }
                                 let mut pending: std::collections::HashMap<String, BootGesture> =
                                     std::collections::HashMap::new();
@@ -944,16 +942,15 @@ retry the Container mode from the dashboard"
                                         // the next launch retries whole
                                         // (review of PR #63).
                                         error!("[Startup] Inventory-unread token not written: {e}");
-                                        let failure = ServiceError::InitFailed(format!(
+                                        let message = format!(
                                             "the inventory-unread token could not be written: {e}"
-                                        ));
-                                        let app_error: crate::error::AppError = failure.into();
-                                        state.record_startup_reconciliation_error(&app_error).await;
+                                        );
+                                        let failure = publish_failure(state, message).await;
                                         state.emitter.emit_serialized(
                                             crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                                             &crate::shared::events::ImagePullComplete { batch: 0 },
                                         );
-                                        return;
+                                        return Some(failure);
                                     }
                                     std::collections::HashMap::new()
                                 }
@@ -1728,7 +1725,6 @@ invalidated: {e}",
                     // would keep serving the fallback 404 until another
                     // toggle (review of PR #63).
                     if let Err(e) = crate::domain::services::caddy::ensure_local_proxy(
-                        crate::domain::settings::DevMode::Container,
                         state.emitter.clone(),
                         &state.db,
                         &state.caddy,
@@ -1742,11 +1738,7 @@ invalidated: {e}",
                     // watcher, whatever the rollout outcome: each watcher
                     // follows its own project's recorded state, read under
                     // the lock this rollout still holds (ADR 0018).
-                    crate::commands::services::mode::reconcile_all_octane_watchers_for_mode(
-                        state,
-                        DevMode::Container,
-                    )
-                    .await;
+                    crate::commands::services::mode::reconcile_all_octane_watchers(state).await;
                     // The machine-boot token is consumed only by a rollout
                     // that settled without a failure: every owed boot
                     // gesture ran, was legitimately skipped (a manual stop
@@ -1756,15 +1748,17 @@ invalidated: {e}",
                     // consumed one would strand a pod the failure left down
                     // (issue #67). The clear failure is only logged for the
                     // same reason: the survivor is benign.
-                    if rollout_failure.is_none()
-                        && let Err(e) =
-                            mode::projects::clear_machine_boot_pending(&unit_paths.reference_dir)
-                    {
-                        log::warn!("[Startup] Machine-boot token not cleared: {e}");
+                    if let Err(e) = mode::projects::settle_machine_tokens(
+                        &unit_paths.reference_dir,
+                        rollout_failure.is_none(),
+                        driver == ReconcileDriver::Gesture,
+                    ) {
+                        rollout_failure = Some(ServiceError::InitFailed(format!(
+                            "the inventory-unread token could not be cleared: {e}"
+                        )));
                     }
                     if let Some(failure) = rollout_failure {
-                        let app_error: crate::error::AppError = failure.into();
-                        state.record_startup_reconciliation_error(&app_error).await;
+                        let failure = publish_failure(state, failure.to_string()).await;
                         // Stored after the last completion event already
                         // refreshed the frontend cache: re-published so the
                         // banner does not wait for the next status poll.
@@ -1772,44 +1766,64 @@ invalidated: {e}",
                             crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                             &crate::shared::events::ImagePullComplete { batch: 0 },
                         );
-                    } else {
-                        // The rollout settled cleanly AFTER the pre-pull's
-                        // own completion event: a first deposit may have
-                        // just birthed a copy-less project ON, and a page
-                        // mounted during the rollout cached the pre-deposit
-                        // state — republished so the frontend refetches the
-                        // per-project switch states now, not at the next
-                        // focus (review of PR #63).
-                        state.emitter.emit_serialized(
-                            crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
-                            &crate::shared::events::ImagePullComplete { batch: 0 },
-                        );
+                        return Some(failure);
                     }
+                    // The rollout settled cleanly AFTER the pre-pull's own
+                    // completion event: a first deposit may have just
+                    // birthed a copy-less project ON, and a page mounted
+                    // during the rollout cached the pre-deposit state —
+                    // republished so the frontend refetches the per-project
+                    // switch states now, not at the next focus (review of
+                    // PR #63).
+                    state.emitter.emit_serialized(
+                        crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
+                        &crate::shared::events::ImagePullComplete { batch: 0 },
+                    );
+                    None
                 } else {
                     // The rollout is skipped, but the PRESERVED remote
                     // deployment keeps its switched-on pods running: their
                     // Octane watchers must not wait for a successful
-                    // pre-pull (review of PR #64). Under the lock, the
-                    // mode re-read: a switch completing during the pull
-                    // owns the watchers; an unreadable mode fails closed.
+                    // pre-pull (review of PR #64). Under the lock, each
+                    // watcher on its own project's mode and recorded state.
                     let _mode_guard = state.mode_switch_lock.lock().await;
-                    match get_dev_mode(&state.db).await {
-                        Ok(mode) => {
-                            crate::commands::services::mode::reconcile_all_octane_watchers_for_mode(
-                                state, mode,
-                            )
-                            .await;
-                        }
-                        Err(e) => {
-                            log::warn!(
-                                "[Startup] Mode unreadable, Octane watchers not started: {e}"
-                            );
-                        }
-                    }
+                    crate::commands::services::mode::reconcile_all_octane_watchers(state).await;
+                    Some(ServiceError::InitFailed(
+                        "the pinned images could not all be pulled; reconcile the containers \
+from the dashboard"
+                            .into(),
+                    ))
                 }
             }
-            Err(e) => error!("[Startup] Unit paths unavailable: {e}"),
+            Err(e) => {
+                error!("[Startup] Unit paths unavailable: {e}");
+                Some(ServiceError::InitFailed(format!(
+                    "the app unit directories are unavailable: {e}"
+                )))
+            }
         }
+    }
+}
+
+/// Publishes a reconciliation failure where the dashboard reads it, and hands
+/// the same failure back to the caller: the gesture that drove the pass
+/// reports it where the user clicked, and the launch simply returns it.
+async fn publish_failure(state: &AppState, message: String) -> ServiceError {
+    let app_error: crate::error::AppError = ServiceError::InitFailed(message.clone()).into();
+    state.record_startup_reconciliation_error(&app_error).await;
+    ServiceError::InitFailed(message)
+}
+
+/// Records under each project the refusal its own spec raised during a bulk
+/// resolution: a project whose PHP version has no FrankenPHP image is
+/// refused alone, and the rest of the pass runs (ADR 0025).
+async fn record_refusals(state: &AppState, refused: &[(String, ServiceError)]) {
+    for (project_id, failure) in refused {
+        let app_error: crate::error::AppError =
+            ServiceError::InitFailed(failure.to_string()).into();
+        state
+            .record_project_reconciliation_error(project_id, &app_error)
+            .await;
     }
 }
 

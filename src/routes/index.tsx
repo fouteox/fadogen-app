@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { Play, Square, Loader2, Terminal } from "lucide-react";
+import { Play, Square, Loader2, RefreshCw, Terminal } from "lucide-react";
 import { ErrorBanner } from "@/components/error-banner";
 import { LogsViewer } from "@/components/logs-viewer";
 import { UnitLogsViewer, unitDisplayName } from "@/components/unit-logs-viewer";
@@ -9,9 +9,8 @@ import { modeQueries } from "@/lib/queries/mode";
 import { caddyQueries } from "@/lib/queries/caddy";
 import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
-import { ModeOrbitalToggle } from "@/components/mode-orbital-toggle";
-import { ModeDataNoticeDialog } from "@/components/mode-data-notice-dialog";
-import { useImagePullProgress, useMachinePhase, useMode } from "@/hooks/queries/use-mode";
+import { Button } from "@/components/ui/button";
+import { useContainerStack, useImagePullProgress, useMachinePhase } from "@/hooks/queries/use-mode";
 import { useCaddy } from "@/hooks/queries/use-caddy";
 import {
   containerModeNextStep,
@@ -20,14 +19,7 @@ import {
   machineStateLabel,
 } from "@/lib/podman";
 import { cn } from "@/lib/utils";
-import {
-  DEV_MODE,
-  CADDY_STATUS,
-  type DevMode,
-  type MachineState,
-  type PodmanStatus,
-  type UnitStatus,
-} from "@/types";
+import { CADDY_STATUS, type MachineState, type PodmanStatus, type UnitStatus } from "@/types";
 
 export const Route = createFileRoute("/")({
   loader: ({ context: { queryClient } }) =>
@@ -40,15 +32,7 @@ export const Route = createFileRoute("/")({
 
 function DashboardPage() {
   const { t } = useTranslation();
-  const {
-    status,
-    isSwitching,
-    error,
-    switchMode,
-    dataNoticePending,
-    confirmDataNotice,
-    cancelDataNotice,
-  } = useMode();
+  const { status, error, reconcile, isReconciling } = useContainerStack();
   // A creation or a start in progress (event-driven) wins over the polled
   // Machine state, which can lag behind for minutes during an init.
   const machinePhase = useMachinePhase();
@@ -78,9 +62,6 @@ function DashboardPage() {
   };
 
   const isCaddyBusy = caddyOperating;
-  const containerModeUnavailableMessage = status
-    ? containerModeUnavailableReason(t, status.podman)
-    : t("Checking Podman…");
 
   // The Proxy local (Caddy) is common to both modes, so its controls stay
   // available whichever mode is active.
@@ -89,7 +70,7 @@ function DashboardPage() {
       <GlassIconButton
         onClick={toggleLogs}
         title={t("Logs")}
-        className={cn(showLogs && "bg-accent", isSwitching && "pointer-events-none opacity-50")}
+        className={cn(showLogs && "bg-accent")}
       >
         <Terminal className="size-4" />
       </GlassIconButton>
@@ -100,7 +81,7 @@ function DashboardPage() {
             ? t("Stop {{service}}", { service: "Caddy" })
             : t("Start {{service}}", { service: "Caddy" })
         }
-        className={isCaddyBusy || isSwitching ? "pointer-events-none opacity-50" : ""}
+        className={isCaddyBusy ? "pointer-events-none opacity-50" : ""}
       >
         {isCaddyBusy ? (
           <Loader2 className="size-5 animate-spin" />
@@ -115,19 +96,7 @@ function DashboardPage() {
 
   return (
     <div className="flex flex-1 flex-col">
-      <Toolbar
-        title={t("Dashboard")}
-        center={
-          <ModeOrbitalToggle
-            currentMode={status?.currentMode ?? DEV_MODE.NATIVE}
-            onSwitch={switchMode}
-            isDisabled={isSwitching}
-            isContainerUnavailable={containerModeUnavailableMessage !== null}
-            containerUnavailableReason={containerModeUnavailableMessage ?? undefined}
-          />
-        }
-        actions={toolbarActions}
-      />
+      <Toolbar title={t("Dashboard")} actions={toolbarActions} />
       <div className="flex flex-1 flex-col min-h-0 p-4 space-y-6 overflow-y-auto">
         <ErrorBanner error={error || caddyError} />
 
@@ -157,27 +126,24 @@ function DashboardPage() {
               <PodmanStatusCard
                 podman={status.podman}
                 machine={machineState}
-                currentMode={status.currentMode}
+                hasContainerProjects={status.hasContainerProjects}
               />
             )}
           </div>
         </div>
 
-        {/* Fadogen's Units, in Container mode on a running Machine */}
-        {status?.currentMode === DEV_MODE.CONTAINER && status.units && (
-          <UnitsSection units={status.units} />
+        {/* Fadogen's Units, as soon as one project runs in a pod */}
+        {status?.hasContainerProjects && (
+          <UnitsSection
+            units={status.units}
+            onReconcile={reconcile}
+            isReconciling={isReconciling}
+          />
         )}
 
         {/* Caddy Logs Panel */}
         {showLogs && <LogsViewer title={t("Caddy Logs")} logs={logs} onClear={clearLogs} />}
       </div>
-
-      {/* First switch to Container mode: each mode owns its data (ADR 0016) */}
-      <ModeDataNoticeDialog
-        open={dataNoticePending}
-        onConfirm={confirmDataNotice}
-        onCancel={cancelDataNotice}
-      />
     </div>
   );
 }
@@ -187,15 +153,36 @@ function DashboardPage() {
  * the deposited project pods — with their journal on demand (this is where
  * the Traefik logs used to live).
  */
-function UnitsSection({ units }: { units: UnitStatus[] }) {
+function UnitsSection({
+  units,
+  onReconcile,
+  isReconciling,
+}: {
+  units: UnitStatus[] | null;
+  onReconcile: () => void;
+  isReconciling: boolean;
+}) {
   const { t } = useTranslation();
   const [openLogsService, setOpenLogsService] = useState<string | null>(null);
 
   return (
     <div className="space-y-3">
-      <h2 className="text-sm font-medium text-muted-foreground">{t("Units")}</h2>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-sm font-medium text-muted-foreground">{t("Units")}</h2>
+        {/* Replays the launch reconciliation and consumes the durable
+            Machine tokens on success: the retry the banner asks for
+            (ADR 0025). */}
+        <Button variant="outline" size="sm" onClick={onReconcile} disabled={isReconciling}>
+          {isReconciling ? (
+            <Loader2 className="size-3.5 animate-spin" />
+          ) : (
+            <RefreshCw className="size-3.5" />
+          )}
+          {t("Reconcile the containers")}
+        </Button>
+      </div>
       <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
-        {units.map((unit) => (
+        {(units ?? []).map((unit) => (
           <div
             key={unit.name}
             className="flex items-center gap-3 rounded-lg border border-border p-3"
@@ -257,11 +244,11 @@ function StatusCard({ title, status, hasError }: StatusCardProps) {
 function PodmanStatusCard({
   podman,
   machine,
-  currentMode,
+  hasContainerProjects,
 }: {
   podman: PodmanStatus;
   machine: MachineState | null;
-  currentMode: DevMode;
+  hasContainerProjects: boolean;
 }) {
   const { t } = useTranslation();
   const reason = containerModeUnavailableReason(t, podman);
@@ -271,9 +258,10 @@ function PodmanStatusCard({
     : t("Not installed");
   const machineLabel = machineStateLabel(t, machine);
   const machineInTransition = machine !== null && isTransientMachineState(machine);
-  // At startup in Container mode an absent Machine is deliberately not
-  // created (creation only happens on an explicit switch): surface it.
-  const machineMissingInContainerMode = currentMode === DEV_MODE.CONTAINER && machine === "absent";
+  // At startup an absent Machine is deliberately not created (creation only
+  // happens when a project enters the Container mode): surface it as soon as
+  // a project needs it.
+  const machineMissingInContainerMode = hasContainerProjects && machine === "absent";
 
   return (
     <div className="flex items-start gap-3 rounded-lg border border-border p-3">
@@ -293,7 +281,7 @@ function PodmanStatusCard({
         {machineMissingInContainerMode && (
           <div className="mt-1 text-xs text-destructive">
             {t(
-              "The default Podman Machine does not exist; switch to Native mode and back to Container mode to create it",
+              "The default Podman Machine does not exist; switch a project back to Container mode to create it",
             )}
           </div>
         )}
