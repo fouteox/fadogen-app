@@ -528,9 +528,12 @@ fn start_reserve(copy: &CacheCopy<'_>, backup: Option<&str>) -> String {
              FADOGEN_BACKUP\n"
         ));
     }
+    // The log file is what keeps the reserve off standard output, which
+    // the backup itself travels on: a daemonized server with none writes
+    // its own startup lines there, and the phase comes back unreadable.
     script.push_str(&format!(
         "{} --port 0 --unixsocket {RESERVE_SOCKET} --dir {RESERVE_DIR} --dbfilename {RESERVE_RDB} \
-         --save '' --appendonly no --daemonize yes\n",
+         --logfile {RESERVE_DIR}/reserve.log --save '' --appendonly no --daemonize yes\n",
         server_program(copy.member.engine)
     ));
     script.push_str(&ready_loop(
@@ -972,6 +975,10 @@ echo OK
                 "{direction:?} saves its own target: {script}"
             );
             assert!(script.contains("--port 0 --unixsocket"));
+            assert!(
+                script.contains("--logfile /tmp/fadogen-cache-reserve/reserve.log"),
+                "the reserve's own lines stay off the channel the backup travels on"
+            );
             assert!(script.contains("UNLINK"), "the reserve is pruned too");
             assert!(script.contains("SAVE"));
             assert!(script.contains("gzip -c /tmp/fadogen-cache-reserve/reserve.rdb | base64"));
@@ -1005,5 +1012,397 @@ echo OK
         assert!(!to_native.contains("FLUSHALL"));
         assert!(to_native.contains("--scan --pattern 'app-database-*'"));
         assert!(to_native.contains("MIGRATE 'host.containers.internal' 6379"));
+    }
+}
+
+/// The copy against the real pinned images, one container playing the pod's
+/// member and another playing the native instance. Run only on an ephemeral
+/// CI host: it starts servers, and the production transport remains
+/// [`PodmanPort`].
+#[cfg(test)]
+mod image_tests {
+    use std::process::Stdio;
+
+    use tokio::io::AsyncWriteExt;
+
+    use super::*;
+    use crate::domain::units::catalog::ProjectCache;
+    use crate::infra::podman::{CommandOutput, Machine};
+
+    /// The two servers and the network that joins them, removed whatever
+    /// the test does.
+    struct CacheBench {
+        /// The cache member of the project's pod, where every client runs.
+        member: String,
+        /// The stand-in for the project's native instance: the same engine
+        /// and major, with no authentication at all, exactly as Fadogen
+        /// starts the one it installs.
+        native: String,
+        network: String,
+    }
+
+    impl Drop for CacheBench {
+        fn drop(&mut self) {
+            for name in [&self.member, &self.native] {
+                let _ = std::process::Command::new("podman")
+                    .args(["rm", "--force", "--volumes", name])
+                    .output();
+            }
+            let _ = std::process::Command::new("podman")
+                .args(["network", "rm", "--force", &self.network])
+                .output();
+        }
+    }
+
+    /// Only the member is ever executed in, which is the copy's own rule;
+    /// `is-active` answers for a container that really is running.
+    impl PodmanPort for CacheBench {
+        async fn client_version(&self) -> crate::infra::podman::Result<Option<String>> {
+            unreachable!()
+        }
+        async fn list_machines(&self) -> crate::infra::podman::Result<Vec<Machine>> {
+            unreachable!()
+        }
+        async fn init_default_machine(&self) -> crate::infra::podman::Result<()> {
+            unreachable!()
+        }
+        async fn start_default_machine(&self) -> crate::infra::podman::Result<()> {
+            unreachable!()
+        }
+        async fn ssh(
+            &self,
+            command: &[&str],
+            _: Option<&[u8]>,
+        ) -> crate::infra::podman::Result<CommandOutput> {
+            assert_eq!(
+                command[..3],
+                ["systemctl", "--user", "is-active"],
+                "the copy drives nothing else outside the member"
+            );
+            Ok(CommandOutput {
+                code: Some(0),
+                stdout: "active\n".into(),
+                stderr: String::new(),
+            })
+        }
+        async fn exec_with_input(
+            &self,
+            _: &str,
+            command: &[&str],
+            stdin: &[u8],
+        ) -> crate::infra::podman::Result<CommandOutput> {
+            Ok(exec_in(&self.member, command, stdin).await)
+        }
+    }
+
+    async fn exec_in(container: &str, command: &[&str], stdin: &[u8]) -> CommandOutput {
+        let mut child = tokio::process::Command::new("podman")
+            .args(["exec", "-i", container])
+            .args(command)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("podman exec");
+        let mut input = child.stdin.take().expect("stdin");
+        input.write_all(stdin).await.expect("write stdin");
+        input.shutdown().await.expect("close stdin");
+        drop(input);
+        child.wait_with_output().await.expect("exec output").into()
+    }
+
+    fn silent_emitter() -> EventEmitter {
+        std::sync::Arc::new(|_: &str, _: serde_json::Value| {})
+    }
+
+    /// One of the bench's two servers, addressed as a client of its own.
+    struct Cli<'a> {
+        container: &'a str,
+        engine: CacheEngine,
+        port: u16,
+        /// Empty for the stand-in, which plays a Fadogen installation.
+        password: &'a str,
+    }
+
+    impl Cli<'_> {
+        /// One command, with its arguments already quoted for the shell.
+        async fn run(&self, command: &str) -> String {
+            let password = if self.password.is_empty() {
+                String::new()
+            } else {
+                format!("REDISCLI_AUTH={} ", shell_quote(self.password))
+            };
+            let output = exec_in(
+                self.container,
+                &["sh", "-s"],
+                format!(
+                    "{password}{} -h 127.0.0.1 -p {} {command}\n",
+                    client_program(self.engine),
+                    self.port
+                )
+                .as_bytes(),
+            )
+            .await;
+            assert!(
+                output.success(),
+                "{} in {}: {}",
+                command,
+                self.container,
+                output.stderr
+            );
+            output.stdout.trim().to_string()
+        }
+
+        /// Waits for the server to answer, which a container does not the
+        /// instant it is started.
+        async fn wait_ready(&self) {
+            for _ in 0..60 {
+                if self.run("PING").await == "PONG" {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+            panic!("{} never became ready", self.container);
+        }
+    }
+
+    /// The project's cache as the catalog renders it for a member, and as
+    /// the project's `.env` names it.
+    fn bench_cache(
+        engine: CacheEngine,
+        major: &str,
+        port: u16,
+        prefixes: Vec<String>,
+    ) -> ProjectCache {
+        ProjectCache {
+            engine,
+            image: catalog::cache_image(engine, major).unwrap(),
+            port,
+            username: String::new(),
+            password: "secret".into(),
+            redis_database: None,
+            options: vec![],
+            prefixes: CachePrefixes::Known(prefixes),
+        }
+    }
+
+    /// The member, exactly as the catalog renders it for a project.
+    async fn start_member(bench: &CacheBench, slug: &str, cache: &ProjectCache) {
+        let spec = catalog::ProjectPodSpec {
+            slug,
+            path: Path::new("/tmp"),
+            webroot: Path::new("/tmp/public"),
+            php_version: "8.4",
+            php_config: crate::domain::services::php::model::PhpConfig::default(),
+            container_port: 18080,
+            enabled: true,
+            octane: false,
+            volume_key: "test",
+            host_gateway: Some("host.containers.internal"),
+            database: None,
+            cache: Some(cache),
+            typesense: false,
+            s3_endpoint: None,
+            reverb: None,
+        };
+        let (_, unit) = catalog::project_cache(&spec).unwrap();
+        let mut command = tokio::process::Command::new("podman");
+        command.args([
+            "run",
+            "--detach",
+            "--network",
+            &bench.network,
+            "--name",
+            &bench.member,
+        ]);
+        command.arg(unit.image.reference());
+        if let Some(exec) = unit.exec {
+            command.args(exec.split_whitespace());
+        }
+        assert!(command.output().await.unwrap().status.success());
+    }
+
+    /// The stand-in for the project's native instance: same engine and
+    /// major, started the way Fadogen starts the one it installs — no
+    /// authentication, which is what its `.env` expects there.
+    async fn start_native(bench: &CacheBench, engine: CacheEngine, major: &str, port: u16) {
+        let mut command = tokio::process::Command::new("podman");
+        command.args([
+            "run",
+            "--detach",
+            "--network",
+            &bench.network,
+            "--name",
+            &bench.native,
+        ]);
+        command.arg(catalog::cache_image(engine, major).unwrap().reference());
+        command.args([server_program(engine), "--port", &port.to_string()]);
+        assert!(command.output().await.unwrap().status.success());
+    }
+
+    fn start_bench(slug: &str, suffix: &str) -> CacheBench {
+        let bench = CacheBench {
+            member: catalog::project_cache_container_name(slug),
+            native: format!("fadogen-native-{suffix}"),
+            network: format!("fadogen-cache-{suffix}"),
+        };
+        assert!(
+            std::process::Command::new("podman")
+                .args(["network", "create", &bench.network])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        bench
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an explicitly isolated Podman host; CI runs it"]
+    async fn a_redis_project_carries_its_cache_keys_across_both_switches() {
+        carries_its_keys(CacheEngine::Redis).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an explicitly isolated Podman host; CI runs it"]
+    async fn a_valkey_project_carries_its_cache_keys_across_both_switches() {
+        // The other engine ships its own client and server, and its image
+        // its own shell: the scripts are written for both.
+        carries_its_keys(CacheEngine::Valkey).await;
+    }
+
+    async fn carries_its_keys(engine: CacheEngine) {
+        assert_eq!(
+            std::env::var("FADOGEN_DISPOSABLE_DATABASE_TESTS").as_deref(),
+            Ok("1")
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let slug = format!("copy{}", &suffix[..8]);
+        let major = catalog::highest_cache_major(engine);
+        let port = 6379;
+        let prefixes = vec!["app-database-".to_string(), "app_horizon:".to_string()];
+        let bench = start_bench(&slug, &suffix);
+        let cache = bench_cache(engine, major, port, prefixes.clone());
+        start_member(&bench, &slug, &cache).await;
+        start_native(&bench, engine, major, port).await;
+
+        let member = Cli {
+            container: &bench.member,
+            engine,
+            port,
+            password: &cache.password,
+        };
+        let native = Cli {
+            container: &bench.native,
+            engine,
+            port,
+            password: "",
+        };
+        member.wait_ready().await;
+        native.wait_ready().await;
+
+        // The project's keys on the native side it is about to leave, of
+        // every shape a Laravel application writes, beside another
+        // project's under a prefix of its own.
+        native
+            .run("SET app-database-laravel-cache-home 'the home page'")
+            .await;
+        native.run("SETEX app-database-lock 600 held").await;
+        native
+            .run("HSET app-database-users:1 name Ada role admin")
+            .await;
+        native
+            .run("RPUSH app-database-queues:default first second third")
+            .await;
+        native.run("SET app_horizon:masters supervisor-1").await;
+        native.run("SET other-database-cache-home 'not ours'").await;
+
+        let backups = dir.path().join("data-backups");
+        let into_pod = CacheCopy {
+            direction: CopyDirection::ToContainer,
+            member: CacheMember {
+                slug: &slug,
+                engine,
+                port,
+                username: &cache.username,
+                password: &cache.password,
+                database: 0,
+                prefixes: &prefixes,
+            },
+            gateway: &bench.native,
+            backup_dir: &backups,
+            project_id: "test",
+        };
+        copy_cache(&bench, &into_pod, &silent_emitter())
+            .await
+            .expect("the keys cross into the member");
+
+        // Every shape crossed, TTLs and all, and the other project's key
+        // did not stay behind in the pod.
+        assert_eq!(
+            member.run("GET app-database-laravel-cache-home").await,
+            "the home page"
+        );
+        let ttl: i64 = member.run("TTL app-database-lock").await.parse().unwrap();
+        assert!((1..=600).contains(&ttl), "the TTL crossed: {ttl}");
+        assert_eq!(member.run("HGET app-database-users:1 role").await, "admin");
+        assert_eq!(
+            member.run("LRANGE app-database-queues:default 0 -1").await,
+            "first\nsecond\nthird"
+        );
+        assert_eq!(member.run("GET app_horizon:masters").await, "supervisor-1");
+        assert_eq!(
+            member.run("EXISTS other-database-cache-home").await,
+            "0",
+            "another project's key does not stay in the pod"
+        );
+        assert!(
+            !backups.join(format!("{slug}.to-container.rdb.gz")).exists(),
+            "a successful copy leaves no backup behind"
+        );
+
+        // The project works in its pod, then comes back: what it wrote
+        // there travels the other way, and the native instance keeps every
+        // key that is not the project's.
+        member.run("SET app-database-written-in-the-pod yes").await;
+        member.run("DEL app-database-laravel-cache-home").await;
+        copy_cache(
+            &bench,
+            &CacheCopy {
+                direction: CopyDirection::ToNative,
+                ..into_pod
+            },
+            &silent_emitter(),
+        )
+        .await
+        .expect("the keys cross back");
+
+        assert_eq!(
+            native.run("GET app-database-written-in-the-pod").await,
+            "yes"
+        );
+        assert_eq!(
+            native.run("EXISTS app-database-laravel-cache-home").await,
+            "0",
+            "a key the project dropped in its pod does not come back"
+        );
+        let ttl: i64 = native.run("TTL app-database-lock").await.parse().unwrap();
+        assert!((1..=600).contains(&ttl), "the TTL came back: {ttl}");
+        assert_eq!(native.run("HGET app-database-users:1 name").await, "Ada");
+        assert_eq!(
+            native.run("LRANGE app-database-queues:default 0 -1").await,
+            "first\nsecond\nthird"
+        );
+        assert_eq!(
+            native.run("GET other-database-cache-home").await,
+            "not ours",
+            "another project's key stands through the copy"
+        );
+        assert_eq!(
+            member.run("GET app-database-written-in-the-pod").await,
+            "yes",
+            "the source side is only ever read"
+        );
     }
 }
