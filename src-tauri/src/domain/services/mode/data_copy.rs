@@ -796,12 +796,33 @@ fn sql_statement(sql: &str, client: &str) -> String {
     format!("printf '%s' {} | {client}\n", shell_quote(sql))
 }
 
+/// What MySQL alone has to be told, and MariaDB would not understand.
+///
+/// MySQL runs with GTIDs on out of the box, and `mysqldump` then writes the
+/// source server's `GTID_PURGED` into the dump. The two sides of a switch
+/// are independent servers, each with a transaction history of its own, and
+/// a target refuses identifiers it has already executed: `@@GLOBAL.
+/// GTID_PURGED cannot be changed: the added gtid set must not overlap with
+/// @@GLOBAL.GTID_EXECUTED`. Unasked for, that kills the way back — the
+/// member's dump carries what the first copy poured into it, which is the
+/// native side's own history — and the restore from the backup with it, the
+/// backup carrying the target's history too. MariaDB writes no GTIDs by
+/// default and `mariadb-dump` has no such option.
+fn mysql_gtid_option(engine: DatabaseEngine) -> &'static str {
+    if engine == DatabaseEngine::MariaDb {
+        ""
+    } else {
+        " --set-gtid-purged=OFF"
+    }
+}
+
 /// The dump of one side of a member of the mysql family, the database it
 /// carries selected the way that family spells it.
 fn mysql_dump(copy: &DataCopy<'_>, side: Side) -> String {
     format!(
-        "{} {MYSQL_DUMP_OPTIONS} --databases {}",
+        "{} {MYSQL_DUMP_OPTIONS}{} --databases {}",
         mysql_client(copy, MysqlClient::Dump, side),
+        mysql_gtid_option(copy.member.engine),
         shell_quote(copy.member.database)
     )
 }
@@ -1065,6 +1086,33 @@ mod tests {
             DatabaseEngine::MariaDb => member(),
             DatabaseEngine::MySql => mysql_member(),
             DatabaseEngine::PostgreSql => postgres_member(),
+        }
+    }
+
+    #[test]
+    fn a_mysql_dump_leaves_the_source_servers_own_transaction_history_behind() {
+        // MySQL runs with GTIDs on out of the box, and its dump replays the
+        // source's `GTID_PURGED` on the target: two independent servers,
+        // each with a history of its own, and the target refuses the
+        // identifiers it has already executed. MariaDB writes none and its
+        // dump does not know the option.
+        let dir = tempfile::tempdir().unwrap();
+        for member in [member(), mysql_member()] {
+            let copy = DataCopy {
+                direction: CopyDirection::ToContainer,
+                member,
+                gateway: "host.containers.internal",
+                backup_dir: dir.path(),
+                project_id: "ab123456",
+            };
+            for side in [Side::Source, Side::Target] {
+                let dump = mysql_dump(&copy, side);
+                assert_eq!(
+                    dump.contains("--set-gtid-purged=OFF"),
+                    copy.member.engine == DatabaseEngine::MySql,
+                    "only mysqldump is told to leave them out: {dump}"
+                );
+            }
         }
     }
 
@@ -2077,17 +2125,17 @@ mod image_tests {
                     self.port,
                     self.user
                 ),
-                DatabaseEngine::MariaDb => format!(
-                    "MYSQL_PWD={} mariadb --protocol=socket -u{} --binary-mode --batch \
+                DatabaseEngine::MariaDb | DatabaseEngine::MySql => format!(
+                    "MYSQL_PWD={} {} --protocol=socket -u{} --binary-mode --batch \
                      --skip-column-names{}",
                     shell_quote(self.password),
+                    MysqlClient::Shell.binary(self.engine),
                     self.user,
                     database.map_or(String::new(), |name| format!(
                         " --database={}",
                         shell_quote(name)
                     ))
                 ),
-                DatabaseEngine::MySql => unimplemented!("#145 brings MySQL to the benches"),
             }
         }
 
@@ -2112,11 +2160,11 @@ mod image_tests {
                 DatabaseEngine::PostgreSql => {
                     format!("pg_isready -q -d postgres -h 127.0.0.1 -p {}\n", self.port)
                 }
-                DatabaseEngine::MariaDb => format!(
-                    "mariadb-admin --protocol=tcp -h127.0.0.1 -P{} ping\n",
+                DatabaseEngine::MariaDb | DatabaseEngine::MySql => format!(
+                    "{} --protocol=tcp -h127.0.0.1 -P{} ping\n",
+                    MysqlClient::Admin.binary(self.engine),
                     self.port
                 ),
-                DatabaseEngine::MySql => unimplemented!("#145 brings MySQL to the benches"),
             };
             for _ in 0..60 {
                 if exec_in(self.container, &["sh", "-s"], probe.as_bytes())
@@ -2130,18 +2178,20 @@ mod image_tests {
             panic!("{} never became ready", self.container);
         }
 
-        /// The independent answer both sides must agree on. MariaDB has a
-        /// checksum of its own; PostgreSQL has none, so it is asked for the
-        /// count of its rows, their summed length and a digest of them in
-        /// key order, which is what the bench of 2026-09-15 compared.
+        /// The independent answer both sides must agree on. The mysql
+        /// family has a checksum of its own; PostgreSQL has none, so it is
+        /// asked for the count of its rows, their summed length and a digest
+        /// of them in key order, which is what the bench of 2026-09-15
+        /// compared.
         async fn fingerprint(&self, database: &str, table: &str) -> String {
             let sql = match self.engine {
                 DatabaseEngine::PostgreSql => format!(
                     "SELECT count(*) || ' ' || coalesce(sum(length(t::text)), 0) || ' ' || \
                      coalesce(md5(string_agg(t::text, '|' ORDER BY t.id)), '') FROM \"{table}\" AS t;"
                 ),
-                DatabaseEngine::MariaDb => format!("CHECKSUM TABLE `{table}` EXTENDED;"),
-                DatabaseEngine::MySql => unimplemented!("#145 brings MySQL to the benches"),
+                DatabaseEngine::MariaDb | DatabaseEngine::MySql => {
+                    format!("CHECKSUM TABLE `{table}` EXTENDED;")
+                }
             };
             let output = self.run(Some(database), &sql).await;
             assert!(
@@ -2253,7 +2303,16 @@ mod image_tests {
                 "MARIADB_ROOT_HOST=%".to_string(),
                 format!("MYSQL_TCP_PORT={port}"),
             ],
-            DatabaseEngine::MySql => unimplemented!("#145 brings MySQL to the benches"),
+            // The real one is initialized by `mysqld --initialize-insecure`,
+            // which leaves root passwordless but creates it for `localhost`
+            // alone; the stand-in opens it to the network the member reaches
+            // it on, which is the one thing this bench cannot prove of the
+            // installed server.
+            DatabaseEngine::MySql => vec![
+                "MYSQL_ALLOW_EMPTY_PASSWORD=1".to_string(),
+                "MYSQL_ROOT_HOST=%".to_string(),
+                format!("MYSQL_TCP_PORT={port}"),
+            ],
         };
         let mut command = tokio::process::Command::new("podman");
         command.args([
@@ -2282,6 +2341,20 @@ mod image_tests {
     #[tokio::test]
     #[ignore = "requires an explicitly isolated Podman host; CI runs it"]
     async fn a_mariadb_project_carries_its_data_across_both_switches() {
+        a_project_of_the_mysql_family_carries_its_data(DatabaseEngine::MariaDb).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an explicitly isolated Podman host; CI runs it"]
+    async fn a_mysql_project_carries_its_data_across_both_switches() {
+        a_project_of_the_mysql_family_carries_its_data(DatabaseEngine::MySql).await;
+    }
+
+    /// The copy of one engine of the mysql family, both ways, against the
+    /// image the catalog pins for its highest major. The two engines share
+    /// every line of this: the SQL, the checksum both sides must agree on
+    /// and the frame around them, only the binaries differ.
+    async fn a_project_of_the_mysql_family_carries_its_data(engine: DatabaseEngine) {
         assert_eq!(
             std::env::var("FADOGEN_DISPOSABLE_DATABASE_TESTS").as_deref(),
             Ok("1")
@@ -2289,7 +2362,6 @@ mod image_tests {
         let dir = tempfile::tempdir().unwrap();
         let suffix = uuid::Uuid::new_v4().simple().to_string();
         let slug = format!("copy{}", &suffix[..8]);
-        let engine = DatabaseEngine::MariaDb;
         let major = catalog::highest_database_major(engine);
         let port = 3306;
         let database = "app";
@@ -2413,9 +2485,10 @@ mod image_tests {
             &bench.member,
             &["sh", "-s"],
             format!(
-                "printf 'SELECT COUNT(*) FROM `durable`;\\n' | MYSQL_PWD=secret mariadb \
+                "printf 'SELECT COUNT(*) FROM `durable`;\\n' | MYSQL_PWD=secret {} \
                  --protocol=tcp -h127.0.0.1 -P{port} -uapp --database={database} --batch \
-                 --skip-column-names\n"
+                 --skip-column-names\n",
+                MysqlClient::Shell.binary(engine)
             )
             .as_bytes(),
         )
