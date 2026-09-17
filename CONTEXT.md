@@ -52,6 +52,10 @@ _Avoid_ : service du projet, base du projet, instance liée
 Le geste qui dépose les Units d'un projet créé en mode conteneur, allumé d'emblée. C'est le seul geste qui porte le moteur de cache choisi au formulaire, que la copie déposée fixe ensuite.
 _Avoid_ : premier démarrage, initialisation, bootstrap
 
+**Plan de retour au natif** :
+Ce qu'il manque à la machine pour qu'un projet quitte son pod, calculé depuis les métadonnées de l'OS courant : les majors à installer et sur quel port, les clés du `.env` qui suivent, et ce que le projet laisse derrière lui. L'utilisateur le valide, et rien ne s'installe ni ne s'écrit sans cette validation.
+_Avoid_ : prérequis, migration, assistant
+
 **Passerelle hôte** :
 Adresse fixe propre à chaque OS, par laquelle un pod joint les services liés au loopback de la machine de l'utilisateur.
 _Avoid_ : host gateway, IP de l'hôte
