@@ -26,8 +26,9 @@ use crate::domain::units::catalog::{CacheEngine, DatabaseEngine};
 
 /// Everything the plan is computed from, read once by the command layer:
 /// the project's `.env` derivation, the installed native services, the
-/// cache member already deposited, and what the current platform's metadata
-/// offers. Pure input — the plan itself reaches nothing.
+/// database and cache members already deposited, and what the current
+/// platform's metadata offers. Pure input — the plan itself reaches
+/// nothing.
 pub struct NativePlanInputs<'a> {
     /// The stateful services the project's `.env` asks for.
     pub derived: &'a DerivedServices,
@@ -381,7 +382,7 @@ pub fn build_plan(inputs: &NativePlanInputs<'_>) -> NativeSwitchPlan {
         let (engine, major) = native_link::resolve_cache(
             inputs.installed,
             cache.port,
-            inputs.deposited_cache.clone(),
+            inputs.deposited_cache.as_ref(),
             None,
         );
         let mut service_type = native_link::cache_service_type(engine);
