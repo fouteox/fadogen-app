@@ -361,7 +361,7 @@ jobs:
 
       # Only the disposable hosted runner executes real database images. No
       # ports are published and the tests remove their containers, volumes
-      # and networks. The last two carry a project's data across both
+      # and networks. All but the first carry a project's data across both
       # switches between two real servers, one playing the native instance.
       - name: Qualify pinned database images
         if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
@@ -373,3 +373,5 @@ jobs:
           cargo test --locked --lib pinned_images_reconcile_credentials_without_losing_data -- --ignored --nocapture
           cargo test --locked --lib a_mariadb_project_carries_its_data_across_both_switches -- --ignored --nocapture
           cargo test --locked --lib a_postgresql_project_carries_its_data_across_both_switches -- --ignored --nocapture
+          cargo test --locked --lib a_redis_project_carries_its_cache_keys_across_both_switches -- --ignored --nocapture
+          cargo test --locked --lib a_valkey_project_carries_its_cache_keys_across_both_switches -- --ignored --nocapture
