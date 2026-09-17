@@ -152,7 +152,13 @@ pub fn image_major(tag: &str) -> &str {
 
 /// File name of the reference copy of a project's cache member.
 pub fn project_cache_file_name(slug: &str) -> String {
-    format!("{}-cache.container", project_pod_unit_name(slug))
+    format!("{}.container", project_cache_container_name(slug))
+}
+
+/// Name of a project's cache member container, which is also the unit the
+/// Quadlet generator derives from its file.
+pub fn project_cache_container_name(slug: &str) -> String {
+    format!("{}-cache", project_pod_unit_name(slug))
 }
 
 /// File name of the reference copy of a project's database member.

@@ -22,7 +22,7 @@ use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mode::data_copy;
 use crate::domain::services::mode::env_services::{DerivedServices, PortKey};
 use crate::domain::services::mode::native_link;
-use crate::domain::units::catalog::{CacheEngine, DatabaseEngine};
+use crate::domain::units::catalog::{CacheEngine, CachePrefixes, DatabaseEngine};
 
 /// Everything the plan is computed from, read once by the command layer:
 /// the project's `.env` derivation, the installed native services, the
@@ -122,6 +122,12 @@ pub enum NativePlanWarning {
     /// (#145 adds the last one): the project comes back native, and its
     /// rows stay in the pod's volume until then.
     DatabaseNotCopiedYet { service: ServiceType },
+    /// Nothing says which keys of an instance every project shares belong
+    /// to this one: a Symfony project, which names its cache pools and its
+    /// Messenger streams itself, or a Laravel project whose connection
+    /// prefix is emptied on purpose. Its keys stay on the side they are
+    /// already on, whichever way it is going (ADR 0025).
+    CachePrefixesUnknown,
     /// A shared service the project uses has no binary on this platform: it
     /// runs as a member of the pod there, and does not come back native.
     /// This warns without blocking — the project itself still switches.
@@ -385,6 +391,13 @@ pub fn build_plan(inputs: &NativePlanInputs<'_>) -> NativeSwitchPlan {
             inputs.deposited_cache.as_ref(),
             None,
         );
+        // The keys of a Redis or Valkey instance carry no project of
+        // their own: their prefix is the only thing that does, and a
+        // project whose configuration gives them none crosses with none of
+        // them, in either direction.
+        if cache.prefixes == CachePrefixes::Unknown {
+            plan.warnings.push(NativePlanWarning::CachePrefixesUnknown);
+        }
         let mut service_type = native_link::cache_service_type(engine);
         let mut major = major;
         // Valkey has no binary on every platform the metadata serves. The
@@ -1173,10 +1186,50 @@ mod tests {
         assert_eq!(plan.env_writes, vec![]);
         assert_eq!(
             plan.warnings,
-            vec![NativePlanWarning::PortNotWritable {
-                service: ServiceType::Redis,
-                port: 6380,
-            }]
+            vec![
+                // A Symfony project names its own cache keys, so none of
+                // them crosses either way.
+                NativePlanWarning::CachePrefixesUnknown,
+                NativePlanWarning::PortNotWritable {
+                    service: ServiceType::Redis,
+                    port: 6380,
+                },
+            ]
         );
+    }
+
+    #[test]
+    fn keys_nothing_tells_apart_stay_where_they_are_in_either_direction() {
+        // The prefix of a project's keys is the only thing that tells them
+        // from another project's inside an instance both modes share: a
+        // configuration giving them none carries none of them, and the
+        // plan says so at every passage — it is shown going out as much as
+        // coming back (ADR 0025).
+        let installed = [service(ServiceType::Redis, "8", 6379)];
+        let metadata = macos_metadata();
+        let plan = |derived: &DerivedServices| {
+            build_plan(&NativePlanInputs {
+                derived,
+                installed: &installed,
+                deposited_database: None,
+                deposited_cache: Some((CacheEngine::Redis, "8".to_string())),
+                metadata: &metadata,
+                typesense_available: true,
+                garage_available: true,
+            })
+        };
+        let unknown =
+            env_services::derive_services("REDIS_URL=redis://127.0.0.1:6379\n", Dialect::Symfony);
+        assert_eq!(
+            plan(&unknown).warnings,
+            vec![NativePlanWarning::CachePrefixesUnknown]
+        );
+        // A Laravel project's own prefixes say it all, and the plan has
+        // nothing to warn about.
+        let known = env_services::derive_services(
+            "APP_NAME=Laravel\nCACHE_STORE=redis\nREDIS_PORT=6379\n",
+            Dialect::Laravel,
+        );
+        assert_eq!(plan(&known).warnings, vec![]);
     }
 }
