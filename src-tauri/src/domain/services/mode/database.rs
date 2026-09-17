@@ -55,6 +55,30 @@ fn private_directory(path: &Path) -> std::io::Result<()> {
 /// The credential survives engine switches and removal of the Unit family,
 /// like the volume itself. Atomic publication prevents a partial credential
 /// becoming the next bootstrap value after an interrupted host write.
+/// The credential this member's volume was bootstrapped with, WITHOUT
+/// creating one: `None` says no member of that engine and major ever ran
+/// here. The readers that only address an existing server need this —
+/// minting a fresh value would hand them a credential no server knows.
+pub fn recorded_administrator_password(
+    reference_dir: &Path,
+    slug: &str,
+    volume_key: &str,
+    engine: DatabaseEngine,
+    major: &str,
+) -> Result<Option<String>> {
+    let path = state_path(reference_dir, slug, volume_key, engine, major, "credential");
+    match std::fs::read_to_string(&path) {
+        Ok(value) if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            Ok(Some(value))
+        }
+        Ok(_) => Err(ServiceError::InitFailed(
+            "invalid database administrator credential".into(),
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub fn administrator_password(
     reference_dir: &Path,
     slug: &str,

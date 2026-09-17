@@ -30,7 +30,8 @@ use crate::domain::services::php::config as php_config;
 use crate::domain::services::php::model::PhpConfig;
 use crate::domain::services::php::repository as php_repo;
 use crate::domain::units::catalog::{
-    self, CacheEngine, ProjectCache, ProjectDatabase, ProjectPodSpec, SharedEndpoint, SharedReverb,
+    self, CacheEngine, DatabaseEngine, ProjectCache, ProjectDatabase, ProjectPodSpec,
+    SharedEndpoint, SharedReverb,
 };
 use crate::domain::units::model::{PinnedImage, Unit};
 use crate::domain::units::quadlet::Quadlet;
@@ -303,8 +304,16 @@ pub struct ProjectNativeInputs {
     /// Absolute path of the project tree, where the `.env` the plan writes
     /// lives.
     pub project_path: PathBuf,
+    /// Database id of the project, which the copy's progress events name.
+    pub project_id: String,
+    /// Shell-safe hostname slug, which names the project's members and the
+    /// reference copies the data copy reads its administrator from.
+    pub slug: String,
+    /// Persistent identity of the project's data volumes.
+    pub volume_key: String,
     pub derived: env_services::DerivedServices,
     pub installed: Vec<ServiceVersion>,
+    pub deposited_database: Option<(DatabaseEngine, String)>,
     pub deposited_cache: Option<(CacheEngine, String)>,
 }
 
@@ -325,10 +334,16 @@ pub async fn native_plan_inputs(
     let slug = slug_from_local_url(&project)?;
     Ok(ProjectNativeInputs {
         project_path: PathBuf::from(&project.path),
+        project_id: project_id.to_string(),
+        volume_key: volume_key(project_id).ok_or_else(|| {
+            ServiceError::InvalidInput(format!("project {project_id} has an unusable id"))
+        })?,
+        slug: slug.clone(),
         derived: derive_services_from_env(Path::new(&project.path), &project.name)?,
         installed: datastore_repo::get_all_services(pool)
             .await
             .map_err(|e| ServiceError::InvalidInput(e.to_string()))?,
+        deposited_database: deposited_database_member(reference_dir, &slug)?,
         deposited_cache: deposited_cache_member(reference_dir, &slug)?,
     })
 }
@@ -614,6 +629,25 @@ fn deposited_cache_member(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(ServiceError::InitFailed(format!(
             "unreadable cache member copy {}: {e}",
+            path.display()
+        ))),
+    }
+}
+
+/// The database engine and major the project's already deposited member
+/// records, read exactly like the cache's: an unreadable copy is an error,
+/// never "not deposited" — the major it names is what decides whether the
+/// project's data can cross at its switch (ADR 0025).
+pub(crate) fn deposited_database_member(
+    reference_dir: &Path,
+    slug: &str,
+) -> Result<Option<(DatabaseEngine, String)>> {
+    let path = reference_dir.join(catalog::project_database_file_name(slug));
+    match std::fs::read_to_string(&path) {
+        Ok(content) => Ok(catalog::database_member_of_deposit(&content)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(ServiceError::InitFailed(format!(
+            "unreadable database member copy {}: {e}",
             path.display()
         ))),
     }

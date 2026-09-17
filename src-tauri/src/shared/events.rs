@@ -188,6 +188,54 @@ pub struct ImagePullProgress {
     pub total: u32,
 }
 
+/// What a data copy is doing right now (ADR 0025). A logical dump does not
+/// announce its size, so the copy names its phase instead of counting
+/// bytes.
+#[derive(Clone, Copy, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DataCopyPhase {
+    /// The target is being dumped to the app's data directory.
+    SavingTarget,
+    /// The source is being read into the emptied target.
+    Copying,
+    /// The copy failed and the target is going back to its backup.
+    RestoringTarget,
+}
+
+/// One phase of one project's data copy.
+#[derive(Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DataCopyProgress {
+    /// The project whose data is travelling: the switch is per project, and
+    /// so is what the page shows.
+    pub project_id: String,
+    pub phase: DataCopyPhase,
+}
+
+/// What became of a project's data at its switch.
+#[derive(Clone, Copy, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DataCopyOutcome {
+    /// The data crossed.
+    Copied,
+    /// Nothing crossed, and nothing was wrong: the project has no database,
+    /// its engine is not driven yet, or it has no native instance the copy
+    /// could reach (ADR 0025). Its rows stayed where they were.
+    Skipped,
+    /// The copy failed; the error travels on its own, with the target back
+    /// on its backup.
+    Failed,
+}
+
+/// End of a data copy, whatever became of it, so the page stops showing a
+/// phase that is over and can say what happened.
+#[derive(Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DataCopyComplete {
+    pub project_id: String,
+    pub outcome: DataCopyOutcome,
+}
+
 /// End of a pre-pull batch, successful or not, so the dashboard clears the
 /// progress display. Only emitted when the batch actually pulled something.
 #[derive(Clone, Serialize, specta::Type)]
