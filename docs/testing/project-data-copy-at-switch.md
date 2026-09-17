@@ -61,8 +61,30 @@ Le préfixe ne borne pas une base logique. `config/database.php` donne au cache 
 
 Le serveur de réserve parle sur la sortie standard. La sauvegarde du cache est le RDB d'un serveur que le membre lance le temps de la phase, et ce RDB revient à l'hôte en base64 sur cette même sortie. Un `redis-server --daemonize yes` sans `--logfile` y écrit ses lignes de démarrage, qui décalent le padding du flux et rendent la sauvegarde illisible. Le banc l'a trouvé au premier essai. Le même piège tenait la copie PostgreSQL, `psql` accusant sur la sortie standard chaque instruction qu'on lui donne, et #173 l'a réglé en donnant à l'encodeur un canal à lui : toute phase de sauvegarde ouvre désormais `exec 3>&1 1>&2` et encode sur ce descripteur, le cache compris, le `--logfile` de la réserve restant ce qui la muselle avant même que la phase ne tourne.
 
+## Ajout du 2026-09-17, à l'implémentation de #145
+
+MySQL entrait dans l'ADR 0025 sans jamais y avoir été mesuré. Il l'est ici contre l'image épinglée du major le plus haut, `mysql:9.7.2`, dans les deux sens : un conteneur joue le membre du pod, `MYSQL_ROOT_HOST=localhost` et `mysqld --skip-name-resolve` comme le catalogue le rend, un second joue l'instance native, ouvert au réseau par `MYSQL_ROOT_HOST=%` et sans mot de passe. Données : 16 384 `users` et 98 304 `posts`, 43 Mo InnoDB, dump SQL de 38 Mo, sauvegarde gzip et base64 de 2,0 Mo.
+
+| Sens                 | Phase                                                           | Durée  | Intégrité                          |
+| -------------------- | --------------------------------------------------------------- | ------ | ---------------------------------- |
+| MySQL natif vers pod | sauvegarde de la cible, vide                                    | 0,4 s  | sauvegarde lisible                 |
+| MySQL natif vers pod | `mysqldump` et `mysql` dans le membre, source par la passerelle | 0,9 s  | sommes `CHECKSUM TABLE` identiques |
+| MySQL pod vers natif | sauvegarde de la cible, 38 Mo relus jusqu'à l'hôte              | 0,35 s | 38 Mo décodés depuis le base64     |
+| MySQL pod vers natif | tout dans le membre, cible par la passerelle                    | 1,0 s  | sommes `CHECKSUM TABLE` identiques |
+
+Le débit est celui de MariaDB au banc du 2026-09-15, où 105 Mo passaient en 2,1 s : à 43 Mo, une seconde par sens, moteur compris. La copie reste dans le geste de bascule.
+
+Un fait en est sorti, qui a d'abord cassé la copie, et une limite reste.
+
+MySQL tourne avec les GTID actifs, ce que MariaDB ne fait pas. `mysqldump` écrit alors le `GTID_PURGED` de la source en tête du dump, et les deux côtés d'une bascule sont deux serveurs indépendants, chacun avec son historique : le premier sens verse l'historique du natif dans le membre, le retour le rend au serveur qui l'a écrit, et celui-ci refuse ce qu'il a déjà exécuté, `@@GLOBAL.GTID_PURGED cannot be changed: the added gtid set must not overlap with @@GLOBAL.GTID_EXECUTED`. La restauration depuis la sauvegarde mourait de la même cause, la sauvegarde portant elle aussi l'historique de la cible. Le dump les laisse dehors par `--set-gtid-purged=OFF`, que `mariadb-dump` ne connaît pas : c'est le second écart entre les deux moteurs, après le nom des binaires.
+
+La limite est le compte administrateur du natif. Le natif que Fadogen installe est initialisé par `mysqld --initialize-insecure`, qui laisse root sans mot de passe mais ne crée que `root@localhost` ; le remplaçant du banc est un conteneur ouvert par `MYSQL_ROOT_HOST=%`, donc il répond là où le vrai pourrait refuser. Que la connexion venue du pod par la passerelle, que l'hôte voit arriver de `127.0.0.1`, corresponde à `root@localhost` est ce que la qualification live doit dire, et elle seule.
+
+Le canal de la sauvegarde tient pour MySQL comme pour les autres : les 38 Mo relus jusqu'à l'hôte se décodent entiers, là où un mot du client devant le base64 en décalerait le padding.
+
 ## Pièges du banc
 
 - `mariadbd` et `postgres` refusent une socket Unix dont le chemin dépasse 103 octets : le répertoire de travail de l'agent est trop long, utiliser `$TMPDIR`.
 - `DEBUG POPULATE` est désactivé par défaut sur Valkey 9 : peupler par `valkey-cli --pipe`.
 - `psql -c` enchaîne ses commandes dans une transaction, `CREATE DATABASE` y échoue : un `-c` par commande.
+- Deux MySQL 9 sur la Machine se dimensionnent chacun sur toute sa mémoire : à 300 000 `posts` sur une Machine de 2 Gio, le remplaçant natif est tué en pleine écriture, code 137. La mesure ci-dessus tient à 98 304 `posts` avec `--innodb-buffer-pool-size=256M` des deux côtés.

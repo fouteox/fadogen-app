@@ -38,11 +38,6 @@ function warningText(warning: NativePlanWarning, t: TFunction): string {
       return t(
         "Fadogen cannot tell which cache keys belong to this project: they stay on the side they are on, in both directions.",
       );
-    case "databaseNotCopiedYet":
-      return t(
-        "Fadogen does not copy {{service}} data yet: the project comes back, its rows stay in the pod.",
-        { service: serviceLabel(warning.service) },
-      );
     case "memberMajorUnavailable":
       return warning.fallback === null
         ? t(
