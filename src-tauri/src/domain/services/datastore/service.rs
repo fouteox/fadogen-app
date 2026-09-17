@@ -62,7 +62,7 @@ impl DatastoreService {
     }
 
     /// Returns metadata from cache, fetching once if not cached.
-    async fn require_metadata(&self) -> Result<ServicesMetadata> {
+    pub async fn require_metadata(&self) -> Result<ServicesMetadata> {
         cache::get_or_fetch_once(&self.metadata_cache, download::fetch_metadata, "Services")
             .await
             .ok_or_else(|| ServiceError::MetadataUnavailable("Services".into()))

@@ -12,6 +12,8 @@ pub mod images;
 pub mod machine;
 pub mod manager;
 pub mod model;
+pub mod native_link;
+pub mod native_plan;
 pub mod octane;
 pub mod probe;
 pub mod projects;

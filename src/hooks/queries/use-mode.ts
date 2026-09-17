@@ -103,7 +103,11 @@ export function useProjectContainerState(projectId: string) {
 export function useProjectMode(projectId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (mode: DevMode) => api.setProjectMode(projectId, mode),
+    // `planAccepted` carries the developer's validation of the plan the
+    // Native direction needs: the backend refuses that direction without it
+    // whenever the plan has something to say (ADR 0025).
+    mutationFn: ({ mode, planAccepted = false }: { mode: DevMode; planAccepted?: boolean }) =>
+      api.setProjectMode(projectId, mode, planAccepted),
     // Even a failed gesture can have moved state (the mode committed before
     // a start failed): refetch the project, the desired state and the
     // observed units either way.
