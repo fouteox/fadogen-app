@@ -63,7 +63,7 @@ pub fn native_instance<'a>(
 pub fn resolve_cache(
     services: &[ServiceVersion],
     port: u16,
-    deposited: Option<(CacheEngine, String)>,
+    deposited: Option<&(CacheEngine, String)>,
     born: Option<CacheEngine>,
 ) -> (CacheEngine, String) {
     let native = native_instance(services, &[ServiceType::Redis, ServiceType::Valkey], port);
@@ -81,7 +81,7 @@ pub fn resolve_cache(
     // pinning refuses the project rather than silently moving its data
     // directory, and its way out is the switch back native, which copies.
     if let Some(member) = deposited {
-        return member;
+        return member.clone();
     }
     if let Some(service) = native {
         let engine = match service.service_type {
@@ -116,7 +116,8 @@ pub fn database_major(
     port: u16,
     deposited: Option<&(DatabaseEngine, String)>,
 ) -> String {
-    if let Some((_, major)) = deposited.filter(|(deposited, _)| *deposited == engine) {
+    if let Some((_, major)) = deposited.filter(|(deposited_engine, _)| *deposited_engine == engine)
+    {
         return major.clone();
     }
     native_instance(services, &[database_service_type(engine)], port)
@@ -189,7 +190,7 @@ mod tests {
             resolve_cache(
                 &redis,
                 6379,
-                Some((CacheEngine::Valkey, "9".to_string())),
+                Some(&(CacheEngine::Valkey, "9".to_string())),
                 None
             ),
             (CacheEngine::Valkey, "9".to_string())
@@ -201,7 +202,7 @@ mod tests {
             resolve_cache(
                 &redis,
                 6379,
-                Some((CacheEngine::Redis, "7".to_string())),
+                Some(&(CacheEngine::Redis, "7".to_string())),
                 None
             ),
             (CacheEngine::Redis, "7".to_string())
@@ -236,7 +237,7 @@ mod tests {
             resolve_cache(
                 &redis,
                 6379,
-                Some((CacheEngine::Valkey, "9".to_string())),
+                Some(&(CacheEngine::Valkey, "9".to_string())),
                 None
             ),
             (CacheEngine::Valkey, "9".to_string())
@@ -251,7 +252,7 @@ mod tests {
             resolve_cache(
                 &[],
                 6379,
-                Some((CacheEngine::Redis, "8".to_string())),
+                Some(&(CacheEngine::Redis, "8".to_string())),
                 Some(CacheEngine::Valkey)
             ),
             (CacheEngine::Valkey, "9".to_string())

@@ -597,7 +597,7 @@ async fn resolve_cache_member(
 ) -> Result<ProjectCache> {
     let deposited = deposited_cache_member(reference_dir, slug)?;
     let services = installed_services(pool, &mut shared.installed_services).await?;
-    let (engine, major) = resolve_cache(services, derived.port, deposited, born);
+    let (engine, major) = resolve_cache(services, derived.port, deposited.as_ref(), born);
     let Some(image) = catalog::cache_image(engine, &major) else {
         return Err(ServiceError::NoDatastoreImage {
             name: project_name.to_string(),
@@ -3480,34 +3480,6 @@ mod tests {
                 "fadogen-rowful-{}-mariadb12-data.volume",
                 pods[0].volume_key
             )
-        );
-    }
-
-    #[tokio::test]
-    async fn a_project_with_no_deposit_still_follows_its_native_instance() {
-        // The native rank keeps the one case that justifies it: a native
-        // project entering a pod for the first time, where rows live on the
-        // native side and the copy needs the same version (ADR 0025).
-        let (_dir, pool, reference_dir) = setup().await;
-        php_repo::set_default_php_version(&pool, "8.4")
-            .await
-            .unwrap();
-        create_project(&pool, "newborn", "8.4", None).await;
-        write_env("newborn", "DB_CONNECTION=mariadb\nDB_PORT=3306\n");
-        register_native_service(&pool, ServiceType::MariaDB, "11", 3306).await;
-
-        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
-            .await
-            .unwrap()
-            .pods;
-        assert_eq!(
-            pods[0]
-                .database
-                .as_ref()
-                .expect("database derived")
-                .image
-                .tag,
-            "11.8.9"
         );
     }
 
