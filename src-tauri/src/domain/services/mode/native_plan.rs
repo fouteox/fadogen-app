@@ -118,7 +118,7 @@ pub enum NativePlanWarning {
         fallback: Option<String>,
     },
     /// The database member runs an engine the data copy does not drive yet
-    /// (#143 and #145 add the rest): the project comes back native, and its
+    /// (#145 adds the last one): the project comes back native, and its
     /// rows stay in the pod's volume until then.
     DatabaseNotCopiedYet { service: ServiceType },
     /// A shared service the project uses has no binary on this platform: it
@@ -635,27 +635,44 @@ mod tests {
 
     #[test]
     fn a_database_on_an_engine_fadogen_cannot_copy_yet_says_so() {
-        // The frame is shared but only MariaDB is wired on it (#142): a
-        // project whose member runs another engine comes back native with
-        // its rows left in the pod, and the plan is where it reads that.
-        let derived = laravel("DB_CONNECTION=pgsql\nDB_PORT=5432\n");
-        let installed = [service(ServiceType::PostgreSQL, "17", 5432)];
-        let plan = build_plan(&NativePlanInputs {
-            derived: &derived,
-            installed: &installed,
-            deposited_database: Some((DatabaseEngine::PostgreSql, "17".into())),
-            deposited_cache: None,
-            metadata: &macos_metadata(),
-            typesense_available: true,
-            garage_available: true,
-        });
-        assert_eq!(
-            plan.warnings,
-            vec![NativePlanWarning::DatabaseNotCopiedYet {
-                service: ServiceType::PostgreSQL,
-            }]
-        );
-        assert_eq!(plan.installs, vec![]);
+        // MySQL alone is still off the shared frame (#145): a project whose
+        // member runs it comes back native with its rows left in the pod,
+        // and the plan is where it reads that. PostgreSQL crosses since
+        // #143, so the plan says nothing about it.
+        for (connection, engine, major, port, service_type, expected) in [
+            (
+                "mysql",
+                DatabaseEngine::MySql,
+                "9",
+                3306,
+                ServiceType::MySQL,
+                vec![NativePlanWarning::DatabaseNotCopiedYet {
+                    service: ServiceType::MySQL,
+                }],
+            ),
+            (
+                "pgsql",
+                DatabaseEngine::PostgreSql,
+                "17",
+                5432,
+                ServiceType::PostgreSQL,
+                vec![],
+            ),
+        ] {
+            let derived = laravel(&format!("DB_CONNECTION={connection}\nDB_PORT={port}\n"));
+            let installed = [service(service_type, major, port)];
+            let plan = build_plan(&NativePlanInputs {
+                derived: &derived,
+                installed: &installed,
+                deposited_database: Some((engine, major.into())),
+                deposited_cache: None,
+                metadata: &macos_metadata(),
+                typesense_available: true,
+                garage_available: true,
+            });
+            assert_eq!(plan.warnings, expected, "{connection}");
+            assert_eq!(plan.installs, vec![]);
+        }
     }
 
     #[test]

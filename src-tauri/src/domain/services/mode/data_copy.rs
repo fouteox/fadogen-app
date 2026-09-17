@@ -278,12 +278,12 @@ fn announce_skipped(emitter: &EventEmitter, project_id: &str, slug: &str) {
     );
 }
 
-/// Whether this frame already drives that engine. MariaDB alone for now:
-/// PostgreSQL, the caches and MySQL come with #143, #144 and #145, and
-/// until then a project on those engines switches WITHOUT a copy rather
-/// than failing — the plan says so on the way back.
+/// Whether this frame already drives that engine. MariaDB and PostgreSQL
+/// for now: the caches and MySQL come with #144 and #145, and until then a
+/// project on those engines switches WITHOUT a copy rather than failing —
+/// the plan says so on the way back.
 pub fn copies_yet(engine: DatabaseEngine) -> bool {
-    engine == DatabaseEngine::MariaDb
+    matches!(engine, DatabaseEngine::MariaDb | DatabaseEngine::PostgreSql)
 }
 
 /// The project's native instance, when it is the one a copy can cross to:
@@ -506,7 +506,8 @@ async fn run(
     );
     let script = match copy.member.engine {
         DatabaseEngine::MariaDb => mysql_script(copy, phase, backup),
-        DatabaseEngine::MySql | DatabaseEngine::PostgreSql => {
+        DatabaseEngine::PostgreSql => postgres_script(copy, phase, backup),
+        DatabaseEngine::MySql => {
             return Err(failure(copy, "this engine does not copy yet"));
         }
     };
@@ -612,74 +613,34 @@ const MYSQL_DUMP_OPTIONS: &str =
 
 /// Waits for one side to answer before touching it: a member this gesture
 /// has just started, or a native instance the plan has just installed, both
-/// accept a socket well before they serve. `mariadb-admin ping` answers on
-/// reachability alone, so it needs no credential of its own.
-fn mysql_ready(copy: &DataCopy<'_>, name: &str, side: Side) -> String {
+/// accept a socket well before they serve. Every probe used here answers on
+/// reachability alone, so none needs a credential of its own.
+fn ready_loop(name: &str, probe: &str) -> String {
     format!(
-        "{name}() {{ {} ping >/dev/null 2>&1; }}\ni=0\nuntil {name}; do i=$((i+1)); [ \"$i\" -lt 60 ] \
-         || exit 10; sleep 1; done\n",
-        mysql_client(copy, "mariadb-admin", side)
+        "{name}() {{ {probe} >/dev/null 2>&1; }}\ni=0\nuntil {name}; do i=$((i+1)); [ \"$i\" -lt 60 ] \
+         || exit 10; sleep 1; done\n"
+    )
+}
+
+fn mysql_ready(copy: &DataCopy<'_>, name: &str, side: Side) -> String {
+    ready_loop(
+        name,
+        &format!("{} ping", mysql_client(copy, "mariadb-admin", side)),
     )
 }
 
 /// A dump whose own failure would otherwise be swallowed: a POSIX shell has
 /// no `pipefail`, and a truncated stream loads without complaint.
-const MYSQL_DUMP_RECEIPT: &str = "/tmp/fadogen-dump.rc";
+const DUMP_RECEIPT: &str = "/tmp/fadogen-dump.rc";
 
-fn mysql_dump_pipe(dump: &str, database: &str, into: &str) -> String {
+/// One side's dump piped into the other's client, or into the host's own
+/// encoder. `dump` names its database itself: each family selects one its
+/// own way.
+fn dump_pipe(dump: &str, into: &str) -> String {
     format!(
-        "rm -f {MYSQL_DUMP_RECEIPT}\n{{ {dump} {MYSQL_DUMP_OPTIONS} --databases {} || echo failed > \
-         {MYSQL_DUMP_RECEIPT}; }} | {into}\n[ ! -s {MYSQL_DUMP_RECEIPT} ] || exit 21\n",
-        shell_quote(database)
+        "rm -f {DUMP_RECEIPT}\n{{ {dump} || echo failed > {DUMP_RECEIPT}; }} | {into}\n\
+         [ ! -s {DUMP_RECEIPT} ] || exit 21\n"
     )
-}
-
-fn mysql_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> String {
-    let database = copy.member.database;
-    let target = mysql_client(copy, "mariadb", Side::Target);
-    let dump_program = "mariadb-dump";
-    let quoted = mysql_identifier(database);
-    let ready_target = mysql_ready(copy, "target_ready", Side::Target);
-    // A target with no database yet — a freshly installed native instance —
-    // is saved as an empty one rather than refusing the switch.
-    let ensure = mysql_statement(
-        &format!("CREATE DATABASE IF NOT EXISTS {quoted};\n"),
-        &target,
-    );
-    let empty = mysql_statement(
-        &format!("DROP DATABASE IF EXISTS {quoted};\nCREATE DATABASE {quoted};\n"),
-        &target,
-    );
-    match phase {
-        Phase::Backup => format!(
-            "set -eu\n{ready_target}{ensure}{}",
-            mysql_dump_pipe(
-                &mysql_client(copy, dump_program, Side::Target),
-                database,
-                "gzip | base64"
-            )
-        ),
-        Phase::Load => format!(
-            "set -eu\n{ready_target}{}{empty}{}",
-            mysql_ready(copy, "source_ready", Side::Source),
-            mysql_dump_pipe(
-                &mysql_client(copy, dump_program, Side::Source),
-                database,
-                &target
-            )
-        ),
-        // The heredoc's delimiter cannot appear in its body: the backup
-        // reached the host through `decode_base64`, which refuses anything
-        // outside the base64 alphabet — and `FADOGEN_BACKUP` carries an
-        // underscore. A backup that could close the heredoc never became a
-        // backup at all.
-        Phase::Restore => format!(
-            "set -eu\n{ready_target}{}base64 -d <<'FADOGEN_BACKUP' | gzip -d | {target}\n{}\n\
-             FADOGEN_BACKUP\n",
-            mysql_statement(&format!("DROP DATABASE IF EXISTS {quoted};\n"), &target),
-            backup.unwrap_or_default()
-        ),
-    }
 }
 
 /// One SQL payload handed to a client, quoted whole before the shell ever
@@ -690,12 +651,223 @@ fn mysql_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> Stri
 /// otherwise close the literal and run the rest as commands. The member
 /// reaches the shared native instance as a passwordless superuser, so that
 /// would reach every other project's data.
-fn mysql_statement(sql: &str, client: &str) -> String {
+fn sql_statement(sql: &str, client: &str) -> String {
     format!("printf '%s' {} | {client}\n", shell_quote(sql))
+}
+
+/// The dump of one side of a member of the mysql family, the database it
+/// carries selected the way that family spells it.
+fn mysql_dump(copy: &DataCopy<'_>, side: Side) -> String {
+    format!(
+        "{} {MYSQL_DUMP_OPTIONS} --databases {}",
+        mysql_client(copy, "mariadb-dump", side),
+        shell_quote(copy.member.database)
+    )
+}
+
+fn mysql_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> String {
+    let target = mysql_client(copy, "mariadb", Side::Target);
+    let quoted = mysql_identifier(copy.member.database);
+    let ready_target = mysql_ready(copy, "target_ready", Side::Target);
+    // A target with no database yet — a freshly installed native instance —
+    // is saved as an empty one rather than refusing the switch.
+    let ensure = sql_statement(
+        &format!("CREATE DATABASE IF NOT EXISTS {quoted};\n"),
+        &target,
+    );
+    let empty = sql_statement(
+        &format!("DROP DATABASE IF EXISTS {quoted};\nCREATE DATABASE {quoted};\n"),
+        &target,
+    );
+    match phase {
+        Phase::Backup => format!(
+            "set -eu\n{ready_target}{ensure}{}",
+            dump_pipe(&mysql_dump(copy, Side::Target), "gzip | base64")
+        ),
+        Phase::Load => format!(
+            "set -eu\n{ready_target}{}{empty}{}",
+            mysql_ready(copy, "source_ready", Side::Source),
+            dump_pipe(&mysql_dump(copy, Side::Source), &target)
+        ),
+        // The heredoc's delimiter cannot appear in its body: the backup
+        // reached the host through `decode_base64`, which refuses anything
+        // outside the base64 alphabet — and `FADOGEN_BACKUP` carries an
+        // underscore. A backup that could close the heredoc never became a
+        // backup at all.
+        Phase::Restore => format!(
+            "set -eu\n{ready_target}{}base64 -d <<'FADOGEN_BACKUP' | gzip -d | {target}\n{}\n\
+             FADOGEN_BACKUP\n",
+            sql_statement(&format!("DROP DATABASE IF EXISTS {quoted};\n"), &target),
+            backup.unwrap_or_default()
+        ),
+    }
 }
 
 fn mysql_identifier(value: &str) -> String {
     format!("`{}`", value.replace('`', "``"))
+}
+
+/// Where a PostgreSQL client finds one side, and as whom.
+///
+/// The member answers on the container's own socket, where the `local all
+/// all trust` rule its HBA file opens with lets the volume's bootstrap
+/// superuser in whatever user `podman exec` lands on. The native instance is
+/// joined through the host gateway on the very port the project's `.env`
+/// names — gvproxy makes that connection arrive on the host's own loopback,
+/// which `initdb --auth-host=trust` trusts — as the passwordless superuser
+/// Fadogen's installation leaves. Neither side asks for a password, so none
+/// travels.
+fn postgres_connection(copy: &DataCopy<'_>, side: Side) -> String {
+    let member = &copy.member;
+    if side.is_the_member(copy.direction) {
+        format!("-p {} -U {}", member.port, database::POSTGRES_ADMIN)
+    } else {
+        format!(
+            "-h {} -p {} -U {NATIVE_ADMINISTRATOR}",
+            shell_quote(copy.gateway),
+            member.port
+        )
+    }
+}
+
+/// The role the copy leaves the objects it loads to on one side. In the pod
+/// that is the role every application login starts its sessions as, so the
+/// project's own login can migrate what the copy brought in; natively it is
+/// the superuser, which is also the login a project's `.env` names there.
+/// Neither side knows the other's roles, which is why the dump carries no
+/// owner at all.
+fn postgres_owner(copy: &DataCopy<'_>, side: Side) -> &'static str {
+    if side.is_the_member(copy.direction) {
+        database::POSTGRES_OWNER
+    } else {
+        NATIVE_ADMINISTRATOR
+    }
+}
+
+/// The administrative client of one side, on the maintenance database every
+/// cluster has: PostgreSQL refuses to drop the database its own session is
+/// connected to.
+fn postgres_admin(copy: &DataCopy<'_>, side: Side) -> String {
+    format!(
+        "PGOPTIONS='-c search_path=pg_catalog' psql -X --no-password -v ON_ERROR_STOP=1 {} -d \
+         postgres",
+        postgres_connection(copy, side)
+    )
+}
+
+/// The client that reloads one side, in the project's own database and
+/// under the role that side gives its objects to. `ON_ERROR_STOP` is to
+/// psql what the receipt file is to the pipe: without it a dump that breaks
+/// loads halfway and psql still exits zero. The load is one transaction, so
+/// a target it cannot fill stays empty rather than half full.
+fn postgres_load(copy: &DataCopy<'_>, side: Side) -> String {
+    format!(
+        "PGOPTIONS={} PGDATABASE={} psql -X --no-password -v ON_ERROR_STOP=1 --single-transaction \
+         {}",
+        shell_quote(&format!("-c role={}", postgres_owner(copy, side))),
+        shell_quote(copy.member.database),
+        postgres_connection(copy, side)
+    )
+}
+
+/// The dump of one side, in plain SQL: the only form the backup's own
+/// channel carries, and the one both phases load the same way. The owner
+/// and the grants are left out because the two sides share no role, and the
+/// load hands every object it creates to the target's own role instead.
+fn postgres_dump(copy: &DataCopy<'_>, side: Side) -> String {
+    format!(
+        "PGDATABASE={} pg_dump --no-password --no-owner --no-privileges {}",
+        shell_quote(copy.member.database),
+        postgres_connection(copy, side)
+    )
+}
+
+/// Whether one side answers yet. Over TCP on both sides, never the socket:
+/// the socket already answers while the image runs the temporary bootstrap
+/// server of a fresh volume, which serves no network, and a copy must never
+/// act on that unfinished cluster — the identity reconciliation waits the
+/// same way for the same reason. `pg_isready` answers on reachability alone,
+/// so it carries no credential; it is pointed at the maintenance database
+/// because a probe without one has the server look for a database named
+/// after the user it fell back to.
+fn postgres_probe(copy: &DataCopy<'_>, side: Side) -> String {
+    let address = if side.is_the_member(copy.direction) {
+        "127.0.0.1".to_string()
+    } else {
+        shell_quote(copy.gateway)
+    };
+    format!(
+        "pg_isready -q -d postgres -h {address} -p {}",
+        copy.member.port
+    )
+}
+
+fn postgres_ready(copy: &DataCopy<'_>, name: &str, side: Side) -> String {
+    ready_loop(name, &postgres_probe(copy, side))
+}
+
+/// Administrative payloads pin their search path and their string literals,
+/// as the identity reconciliation does: nothing loaded in a project's
+/// database may shadow `format`, and the database name reaches the server as
+/// a literal that `%I` turns into an identifier, never as one this app
+/// quoted by hand.
+const POSTGRES_SQL_PREAMBLE: &str =
+    "SET search_path = pg_catalog;\nSET standard_conforming_strings = on;\n";
+
+/// The payload that leaves one side holding an empty database of that name,
+/// owned by `owner`. `FORCE` is what makes it land on a database the
+/// project's application still holds a connection to; it has been in
+/// PostgreSQL since 13, below every major this catalog pins.
+fn postgres_empty(database: &str, owner: &str) -> String {
+    format!(
+        "{POSTGRES_SQL_PREAMBLE}SELECT format('DROP DATABASE IF EXISTS %I WITH (FORCE)', \
+         {name})\\gexec\nSELECT format('CREATE DATABASE %I OWNER %I', {name}, {owner})\\gexec\n",
+        name = database::literal(database),
+        owner = database::literal(owner)
+    )
+}
+
+/// The same database, created only when it is missing: a target that has
+/// none yet — a freshly installed native instance — is saved as an empty
+/// one rather than refusing the switch.
+fn postgres_ensure(database: &str, owner: &str) -> String {
+    format!(
+        "{POSTGRES_SQL_PREAMBLE}SELECT format('CREATE DATABASE %I OWNER %I', {name}, {owner}) WHERE \
+         NOT EXISTS (SELECT FROM pg_database WHERE datname = {name})\\gexec\n",
+        name = database::literal(database),
+        owner = database::literal(owner)
+    )
+}
+
+fn postgres_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> String {
+    let database = copy.member.database;
+    let owner = postgres_owner(copy, Side::Target);
+    let admin = postgres_admin(copy, Side::Target);
+    let target = postgres_load(copy, Side::Target);
+    let ready_target = postgres_ready(copy, "target_ready", Side::Target);
+    let empty = sql_statement(&postgres_empty(database, owner), &admin);
+    match phase {
+        Phase::Backup => format!(
+            "set -eu\n{ready_target}{}{}",
+            sql_statement(&postgres_ensure(database, owner), &admin),
+            dump_pipe(&postgres_dump(copy, Side::Target), "gzip | base64")
+        ),
+        Phase::Load => format!(
+            "set -eu\n{ready_target}{}{empty}{}",
+            postgres_ready(copy, "source_ready", Side::Source),
+            dump_pipe(&postgres_dump(copy, Side::Source), &target)
+        ),
+        // A plain dump names no database of its own, so the target is built
+        // again before the backup goes back in. The heredoc's delimiter
+        // cannot appear in its body: the backup reached the host through
+        // `decode_base64`, which refuses anything outside the base64
+        // alphabet — and `FADOGEN_BACKUP` carries an underscore.
+        Phase::Restore => format!(
+            "set -eu\n{ready_target}{empty}base64 -d <<'FADOGEN_BACKUP' | gzip -d | {target}\n{}\n\
+             FADOGEN_BACKUP\n",
+            backup.unwrap_or_default()
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -789,6 +961,65 @@ mod tests {
         assert!(
             !load.contains("DROP DATABASE IF EXISTS `app`;\nDROP"),
             "the source side is only ever read"
+        );
+        assert!(
+            std::fs::read_dir(dir.path()).is_ok_and(|mut entries| entries.next().is_none()),
+            "a successful copy leaves no backup behind"
+        );
+    }
+
+    fn postgres_member() -> DatabaseMember<'static> {
+        DatabaseMember {
+            engine: DatabaseEngine::PostgreSql,
+            major: "17",
+            port: 5432,
+            ..member()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_postgresql_copy_runs_every_client_in_the_member() {
+        // The same frame as MariaDB, with the clients PostgreSQL ships: the
+        // target is dumped first, then emptied and reloaded from the
+        // source, which is only ever read (ADR 0025). The member answers on
+        // its own socket, where the trust rule of its HBA file stands, and
+        // the native instance is joined through the host gateway.
+        let dir = tempfile::tempdir().unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
+            .ssh_output(output(0, ""));
+
+        copy_database(
+            &podman,
+            &DataCopy {
+                direction: CopyDirection::ToContainer,
+                member: postgres_member(),
+                gateway: "host.containers.internal",
+                backup_dir: dir.path(),
+                project_id: "ab123456",
+            },
+            &silent_emitter(),
+        )
+        .await
+        .expect("the copy succeeds");
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 2);
+        let backup = script(&calls[0]);
+        assert!(backup.contains("pg_dump"));
+        assert!(backup.contains("--no-owner --no-privileges"));
+        assert!(
+            !backup.contains("host.containers.internal"),
+            "the target is the member, reached on its own socket"
+        );
+        let load = script(&calls[1]);
+        assert!(
+            load.contains("-h 'host.containers.internal'"),
+            "the source is the native instance, joined through the gateway"
+        );
+        assert!(
+            load.contains("--single-transaction"),
+            "a load that breaks halfway leaves the target empty, not half full"
         );
         assert!(
             std::fs::read_dir(dir.path()).is_ok_and(|mut entries| entries.next().is_none()),
@@ -953,6 +1184,17 @@ mod tests {
     /// The plan's inputs for a project whose `.env` names a MariaDB on
     /// `env_port`, with `installed` as the machine's native services.
     fn native_inputs(env_port: u16, installed: Vec<ServiceVersion>) -> ProjectNativeInputs {
+        engine_inputs(DatabaseEngine::MariaDb, "11", env_port, installed)
+    }
+
+    /// The same, for a project whose `.env` names `engine` and whose pod
+    /// deposited a member of `major`.
+    fn engine_inputs(
+        engine: DatabaseEngine,
+        major: &str,
+        env_port: u16,
+        installed: Vec<ServiceVersion>,
+    ) -> ProjectNativeInputs {
         ProjectNativeInputs {
             project_path: PathBuf::from("/tmp/app"),
             project_id: "ab123456".into(),
@@ -960,25 +1202,32 @@ mod tests {
             volume_key: "ab123456".into(),
             derived: crate::domain::services::mode::env_services::derive_services(
                 &format!(
-                    "DB_CONNECTION=mariadb\nDB_PORT={env_port}\nDB_DATABASE=app\n\
-                     DB_USERNAME=app\nDB_PASSWORD=secret\n"
+                    "DB_CONNECTION={}\nDB_PORT={env_port}\nDB_DATABASE=app\n\
+                     DB_USERNAME=app\nDB_PASSWORD=secret\n",
+                    engine.connection_name()
                 ),
                 crate::domain::services::mode::env_services::Dialect::Laravel,
             ),
             installed,
-            deposited_database: Some((DatabaseEngine::MariaDb, "11".into())),
+            deposited_database: Some((engine, major.into())),
             deposited_cache: None,
         }
     }
 
     fn installed_mariadb(major: &str, port: u16) -> ServiceVersion {
-        ServiceVersion::new(
+        installed_service(
             crate::domain::services::datastore::model::ServiceType::MariaDB,
             major,
-            "0.0.0",
-            "sha",
             port,
         )
+    }
+
+    fn installed_service(
+        service_type: crate::domain::services::datastore::model::ServiceType,
+        major: &str,
+        port: u16,
+    ) -> ServiceVersion {
+        ServiceVersion::new(service_type, major, "0.0.0", "sha", port)
     }
 
     #[test]
@@ -1041,6 +1290,102 @@ mod tests {
     /// Every event the copy emitted, in order.
     type RecordedEvents = Arc<Mutex<Vec<(String, serde_json::Value)>>>;
 
+    /// An empty gzip stream, base64-encoded: the smallest thing a restore
+    /// can be handed that its own pipe reads to the end.
+    const EMPTY_BACKUP: &str = "H4sIAAAAAAAAAwMAAAAAAAAAAAA=";
+
+    /// One phase's script with every client replaced: `cat` for the ones
+    /// that are handed SQL, so what the shell gives a server comes back on
+    /// standard output, `true` for the ones that only have to answer.
+    fn stubbed(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> String {
+        let mut script = match copy.member.engine {
+            DatabaseEngine::PostgreSql => postgres_script(copy, phase, backup),
+            _ => mysql_script(copy, phase, backup),
+        };
+        for side in [Side::Source, Side::Target] {
+            for (client, stub) in [
+                (postgres_admin(copy, side), "cat"),
+                (postgres_load(copy, side), "cat"),
+                (postgres_dump(copy, side), "true"),
+                (postgres_probe(copy, side), "true"),
+                (mysql_client(copy, "mariadb", side), "cat"),
+                (mysql_dump(copy, side), "true"),
+                (
+                    format!("{} ping", mysql_client(copy, "mariadb-admin", side)),
+                    "true",
+                ),
+            ] {
+                script = script.replace(&client, stub);
+            }
+        }
+        script
+    }
+
+    /// What the target's clients were handed by one phase, the script run
+    /// by a real shell. A phase that does not run at all is a failure of
+    /// its own: these scripts are written for the `/bin/sh` of the images.
+    async fn handed_to_the_target(copy: &DataCopy<'_>, phase: Phase) -> String {
+        let script = stubbed(copy, phase, Some(EMPTY_BACKUP));
+        let output = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(&script)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{phase:?} did not run: {}\n{script}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    #[tokio::test]
+    async fn a_postgresql_copy_hands_each_side_the_rows_under_its_own_role() {
+        // The two sides share no role: in the pod the objects belong to the
+        // role every application login starts its sessions as, so the
+        // project's own login can migrate what the copy brought in;
+        // natively they belong to the superuser the `.env` names. The dump
+        // carries no owner, and each side's load names its own.
+        let dir = tempfile::tempdir().unwrap();
+        for (direction, owner) in [
+            (CopyDirection::ToContainer, "_fadogen_owner"),
+            (CopyDirection::ToNative, "root"),
+        ] {
+            let copy = DataCopy {
+                direction,
+                member: postgres_member(),
+                gateway: "host.containers.internal",
+                backup_dir: dir.path(),
+                project_id: "ab123456",
+            };
+            assert!(
+                postgres_load(&copy, Side::Target).contains(&format!("-c role={owner}")),
+                "{direction:?} loads under the target's own role"
+            );
+            assert!(
+                postgres_dump(&copy, Side::Source).contains("--no-owner --no-privileges"),
+                "{direction:?} reads no owner it could not restore"
+            );
+            for phase in [Phase::Load, Phase::Restore] {
+                let handed = handed_to_the_target(&copy, phase).await;
+                assert!(
+                    handed.contains("DROP DATABASE IF EXISTS %I WITH (FORCE)"),
+                    "{phase:?} empties a database the project may still hold open: {handed}"
+                );
+                assert!(
+                    handed.contains(&format!("CREATE DATABASE %I OWNER %I', 'app', '{owner}'")),
+                    "{phase:?} builds it again for {owner}: {handed}"
+                );
+            }
+            // A target with no database yet is saved as an empty one rather
+            // than refusing the switch, and nothing it holds is dropped.
+            let saved = handed_to_the_target(&copy, Phase::Backup).await;
+            assert!(saved.contains("WHERE NOT EXISTS"));
+            assert!(!saved.contains("DROP DATABASE"));
+        }
+    }
+
     #[tokio::test]
     async fn a_database_name_cannot_break_out_of_the_copy_scripts() {
         // The name comes from the project's `.env`, which the developer
@@ -1053,61 +1398,93 @@ mod tests {
         let witness = dir.path().join("broke-out");
         let hostile = format!("x'; touch {}; #", witness.display());
         let hostile = hostile.as_str();
-        let mut member = member();
-        member.database = hostile;
-        let copy = DataCopy {
-            direction: CopyDirection::ToContainer,
-            member,
-            gateway: "host.containers.internal",
-            backup_dir: dir.path(),
-            project_id: "ab123456",
-        };
-        for phase in [Phase::Backup, Phase::Load, Phase::Restore] {
-            // The clients are replaced by `cat`, so what the shell hands
-            // the server is what comes back on standard output: anything
-            // the name managed to execute would show up there too.
-            let script = mysql_script(&copy, phase, Some("QkFDS1VQ"))
-                .replace(&mysql_client(&copy, "mariadb", Side::Target), "cat")
-                .replace(&mysql_client(&copy, "mariadb", Side::Source), "cat")
-                .replace(&mysql_client(&copy, "mariadb-dump", Side::Target), "true")
-                .replace(&mysql_client(&copy, "mariadb-dump", Side::Source), "true")
-                .replace(&mysql_client(&copy, "mariadb-admin", Side::Target), "true")
-                .replace(&mysql_client(&copy, "mariadb-admin", Side::Source), "true");
-            let output = tokio::process::Command::new("sh")
-                .arg("-c")
-                .arg(&script)
-                .output()
-                .await
-                .unwrap();
-            let printed = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                !witness.exists(),
-                "{phase:?} ran the name instead of quoting it: {printed}"
-            );
-            assert!(
-                printed.contains(hostile),
-                "{phase:?} must still address the database it was given: {printed}"
-            );
+        // Each family renders that name its own way, and both are written
+        // out here rather than read back off the code: MariaDB quotes an
+        // identifier in backticks, PostgreSQL hands the server a string
+        // literal, where a quote is doubled, for `format('%I', …)` to turn
+        // into one.
+        for (engine, addressed) in [
+            (DatabaseEngine::MariaDb, "`x'; touch "),
+            (DatabaseEngine::PostgreSql, "'x''; touch "),
+        ] {
+            let mut member = match engine {
+                DatabaseEngine::PostgreSql => postgres_member(),
+                _ => member(),
+            };
+            member.database = hostile;
+            let copy = DataCopy {
+                direction: CopyDirection::ToContainer,
+                member,
+                gateway: "host.containers.internal",
+                backup_dir: dir.path(),
+                project_id: "ab123456",
+            };
+            for phase in [Phase::Backup, Phase::Load, Phase::Restore] {
+                // The clients are replaced by `cat`, so what the shell hands
+                // a server is what comes back on standard output: anything
+                // the name managed to execute would show up there too.
+                let printed = handed_to_the_target(&copy, phase).await;
+                assert!(
+                    !witness.exists(),
+                    "{engine:?} {phase:?} ran the name instead of quoting it: {printed}"
+                );
+                assert!(
+                    printed.contains(addressed) && printed.contains("broke-out; #"),
+                    "{engine:?} {phase:?} must still address the database it was given: {printed}"
+                );
+            }
         }
     }
 
     #[test]
     fn an_engine_this_ticket_has_not_wired_yet_crosses_without_a_copy() {
-        // The frame is shared but only MariaDB is wired on it: a project on
-        // another engine switches WITHOUT a copy, which #143 and #145 then
-        // make cross. Refusing at the door is what makes that a switch and
-        // not a failure.
+        // MySQL alone is still off the shared frame: a project on it
+        // switches WITHOUT a copy, which #145 then makes cross. Refusing at
+        // the door is what makes that a switch and not a failure.
         let dir = tempfile::tempdir().unwrap();
         let mut inputs = native_inputs(3307, vec![installed_mariadb("11", 3307)]);
-        for engine in [DatabaseEngine::PostgreSql, DatabaseEngine::MySql] {
-            inputs.deposited_database = Some((engine, "11".into()));
-            assert!(
-                NativeReturnCopy::read(&inputs, dir.path())
-                    .unwrap()
-                    .is_none(),
-                "{engine:?} must not be handed a copy it cannot run"
-            );
-        }
+        inputs.deposited_database = Some((DatabaseEngine::MySql, "11".into()));
+        assert!(
+            NativeReturnCopy::read(&inputs, dir.path())
+                .unwrap()
+                .is_none(),
+            "MySQL must not be handed a copy it cannot run"
+        );
+    }
+
+    #[test]
+    fn a_postgresql_project_is_handed_the_copy_of_its_member() {
+        // PostgreSQL crosses on the shared frame since #143: the door lets
+        // it through on the rule of same major, with the member's own
+        // bootstrap credential and the port the `.env` names.
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = engine_inputs(
+            DatabaseEngine::PostgreSql,
+            "17",
+            5432,
+            vec![installed_service(
+                crate::domain::services::datastore::model::ServiceType::PostgreSQL,
+                "17",
+                5432,
+            )],
+        );
+        let bootstrapped = database::administrator_password(
+            dir.path(),
+            "app",
+            "ab123456",
+            DatabaseEngine::PostgreSql,
+            "17",
+        )
+        .unwrap();
+        let read = NativeReturnCopy::read(&inputs, dir.path())
+            .unwrap()
+            .expect("the data can cross");
+        let copy = read.copy(dir.path());
+        assert_eq!(copy.member.engine, DatabaseEngine::PostgreSql);
+        assert_eq!(copy.member.major, "17");
+        assert_eq!(copy.member.port, 5432);
+        assert_eq!(copy.member.database, "app");
+        assert_eq!(copy.member.administrator_password, bootstrapped);
     }
 
     #[test]
@@ -1360,79 +1737,114 @@ mod image_tests {
         child.wait_with_output().await.expect("exec output").into()
     }
 
-    /// One SQL statement run as the superuser of `container`, `password`
-    /// empty for the native stand-in.
-    async fn admin_sql(container: &str, password: &str, port: u16, sql: &str) -> CommandOutput {
-        let script = format!(
-            "printf '%s' {} | MYSQL_PWD={} mariadb --protocol=tcp -h127.0.0.1 -P{port} -uroot \
-             --binary-mode --batch --skip-column-names\n",
-            shell_quote(sql),
-            shell_quote(password)
-        );
-        exec_in(container, &["sh", "-s"], script.as_bytes()).await
-    }
-
-    async fn wait_ready(container: &str, port: u16) {
-        for _ in 0..60 {
-            let output = exec_in(
-                container,
-                &["sh", "-s"],
-                format!("mariadb-admin --protocol=tcp -h127.0.0.1 -P{port} ping\n").as_bytes(),
-            )
-            .await;
-            if output.success() {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        }
-        panic!("{container} never became ready");
-    }
-
-    /// The table's checksum, the independent answer both sides must agree
-    /// on.
-    async fn checksum(container: &str, password: &str, port: u16, database: &str) -> String {
-        let output = admin_sql(
-            container,
-            password,
-            port,
-            &format!("CHECKSUM TABLE `{database}`.`durable` EXTENDED;"),
-        )
-        .await;
-        assert!(
-            output.success(),
-            "checksum in {container}: {}",
-            output.stderr
-        );
-        output.stdout.trim().to_string()
-    }
-
     fn silent_emitter() -> EventEmitter {
         std::sync::Arc::new(|_: &str, _: serde_json::Value| {})
     }
 
-    #[tokio::test]
-    #[ignore = "requires an explicitly isolated Podman host; CI runs it"]
-    async fn a_mariadb_project_carries_its_data_across_both_switches() {
-        assert_eq!(
-            std::env::var("FADOGEN_DISPOSABLE_DATABASE_TESTS").as_deref(),
-            Ok("1")
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let suffix = uuid::Uuid::new_v4().simple().to_string();
-        let slug = format!("copy{}", &suffix[..8]);
-        let major = catalog::highest_database_major(DatabaseEngine::MariaDb);
-        let port = 3306;
-        let database = "app";
-        let administrator_password = database::administrator_password(
-            dir.path(),
-            &slug,
-            "test",
-            DatabaseEngine::MariaDb,
-            major,
-        )
-        .unwrap();
+    /// One of the bench's two servers, addressed as its own superuser over
+    /// its own socket: the catalog keeps the member's administrator off TCP,
+    /// and the stand-in answers there too, so the bench never depends on how
+    /// either image resolves a remote host.
+    struct Admin<'a> {
+        container: &'a str,
+        engine: DatabaseEngine,
+        user: &'a str,
+        /// Empty for the stand-in, which plays a Fadogen installation.
+        password: &'a str,
+        port: u16,
+    }
+
+    impl Admin<'_> {
+        /// The client, on `database` or on the maintenance database of the
+        /// engine when there is none yet.
+        fn client(&self, database: Option<&str>) -> String {
+            match self.engine {
+                DatabaseEngine::PostgreSql => format!(
+                    "PGDATABASE={} psql -X --no-password -v ON_ERROR_STOP=1 -At -p {} -U {}",
+                    shell_quote(database.unwrap_or("postgres")),
+                    self.port,
+                    self.user
+                ),
+                _ => format!(
+                    "MYSQL_PWD={} mariadb --protocol=socket -u{} --binary-mode --batch \
+                     --skip-column-names{}",
+                    shell_quote(self.password),
+                    self.user,
+                    database.map_or(String::new(), |name| format!(
+                        " --database={}",
+                        shell_quote(name)
+                    ))
+                ),
+            }
+        }
+
+        async fn run(&self, database: Option<&str>, sql: &str) -> CommandOutput {
+            exec_in(
+                self.container,
+                &["sh", "-s"],
+                format!(
+                    "printf '%s' {} | {}\n",
+                    shell_quote(sql),
+                    self.client(database)
+                )
+                .as_bytes(),
+            )
+            .await
+        }
+
+        /// Waits over TCP, not the socket: the socket answers during the
+        /// image's temporary bootstrap server, which serves no network.
+        async fn wait_ready(&self) {
+            let probe = match self.engine {
+                DatabaseEngine::PostgreSql => {
+                    format!("pg_isready -q -d postgres -h 127.0.0.1 -p {}\n", self.port)
+                }
+                _ => format!(
+                    "mariadb-admin --protocol=tcp -h127.0.0.1 -P{} ping\n",
+                    self.port
+                ),
+            };
+            for _ in 0..60 {
+                if exec_in(self.container, &["sh", "-s"], probe.as_bytes())
+                    .await
+                    .success()
+                {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+            panic!("{} never became ready", self.container);
+        }
+
+        /// The independent answer both sides must agree on. MariaDB has a
+        /// checksum of its own; PostgreSQL has none, so it is asked for the
+        /// count of its rows, their summed length and a digest of them in
+        /// key order, which is what the bench of 2026-09-15 compared.
+        async fn fingerprint(&self, database: &str, table: &str) -> String {
+            let sql = match self.engine {
+                DatabaseEngine::PostgreSql => format!(
+                    "SELECT count(*) || ' ' || coalesce(sum(length(t::text)), 0) || ' ' || \
+                     coalesce(md5(string_agg(t::text, '|' ORDER BY t.id)), '') FROM \"{table}\" AS t;"
+                ),
+                _ => format!("CHECKSUM TABLE `{table}` EXTENDED;"),
+            };
+            let output = self.run(Some(database), &sql).await;
+            assert!(
+                output.success(),
+                "fingerprint in {}: {}",
+                self.container,
+                output.stderr
+            );
+            let printed = output.stdout.trim().to_string();
+            assert!(!printed.is_empty(), "an empty fingerprint proves nothing");
+            printed
+        }
+    }
+
+    /// The bench's network and the names its two servers take.
+    fn start_bench(slug: &str, suffix: &str) -> CopyBench {
         let bench = CopyBench {
-            member: catalog::project_database_container_name(&slug),
+            member: catalog::project_database_container_name(slug),
             native: format!("fadogen-native-{suffix}"),
             network: format!("fadogen-copy-{suffix}"),
         };
@@ -1444,21 +1856,36 @@ mod image_tests {
                 .status
                 .success()
         );
+        bench
+    }
 
-        // The member, exactly as the catalog renders it for a project.
-        let db = ProjectDatabase {
-            administrator_password: administrator_password.clone(),
-            engine: DatabaseEngine::MariaDb,
-            image: catalog::database_image(DatabaseEngine::MariaDb, major).unwrap(),
+    /// The project's database as the catalog renders it for a member, and
+    /// as the project's `.env` names it.
+    fn bench_database(
+        engine: DatabaseEngine,
+        major: &str,
+        port: u16,
+        administrator_password: &str,
+    ) -> ProjectDatabase {
+        ProjectDatabase {
+            administrator_password: administrator_password.to_string(),
+            engine,
+            image: catalog::database_image(engine, major).unwrap(),
             port,
-            database: database.into(),
+            database: "app".into(),
             username: "app".into(),
             password: "secret".into(),
             options: vec![],
             url_scheme: None,
-        };
+        }
+    }
+
+    /// The member, exactly as the catalog renders it for a project. Its
+    /// administrator travels through this process's own environment, never
+    /// on the command line.
+    async fn start_member(bench: &CopyBench, slug: &str, database: &ProjectDatabase) {
         let spec = catalog::ProjectPodSpec {
-            slug: &slug,
+            slug,
             path: Path::new("/tmp"),
             webroot: Path::new("/tmp/public"),
             php_version: "8.4",
@@ -1468,7 +1895,7 @@ mod image_tests {
             octane: false,
             volume_key: "test",
             host_gateway: Some("host.containers.internal"),
-            database: Some(&db),
+            database: Some(database),
             cache: None,
             typesense: false,
             s3_endpoint: None,
@@ -1492,59 +1919,115 @@ mod image_tests {
             command.args(exec.split_whitespace());
         }
         assert!(command.output().await.unwrap().status.success());
+    }
 
-        // The stand-in for the native instance: same engine and major, the
-        // passwordless superuser, reachable over TCP the way the host's own
-        // instance is through the gateway.
-        assert!(
-            tokio::process::Command::new("podman")
-                .args([
-                    "run",
-                    "--detach",
-                    "--network",
-                    &bench.network,
-                    "--name",
-                    &bench.native,
-                    "--env",
-                    "MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1",
-                    "--env",
-                    "MARIADB_ROOT_HOST=%",
-                    "--env",
-                    &format!("MYSQL_TCP_PORT={port}"),
-                    &catalog::database_image(DatabaseEngine::MariaDb, major)
-                        .unwrap()
-                        .reference(),
-                ])
-                .output()
-                .await
-                .unwrap()
-                .status
-                .success()
+    /// The stand-in for the project's native instance: same engine and
+    /// major, initialized the way Fadogen initializes the one it installs —
+    /// a passwordless superuser named `root`, trusted over the network the
+    /// member reaches it on, as gvproxy makes the real one look local.
+    async fn start_native(bench: &CopyBench, engine: DatabaseEngine, major: &str, port: u16) {
+        let environment = match engine {
+            DatabaseEngine::PostgreSql => vec![
+                format!("POSTGRES_USER={NATIVE_ADMINISTRATOR}"),
+                "POSTGRES_HOST_AUTH_METHOD=trust".to_string(),
+                "POSTGRES_DB=postgres".to_string(),
+                format!("PGPORT={port}"),
+            ],
+            _ => vec![
+                "MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1".to_string(),
+                "MARIADB_ROOT_HOST=%".to_string(),
+                format!("MYSQL_TCP_PORT={port}"),
+            ],
+        };
+        let mut command = tokio::process::Command::new("podman");
+        command.args([
+            "run",
+            "--detach",
+            "--network",
+            &bench.network,
+            "--name",
+            &bench.native,
+        ]);
+        for variable in &environment {
+            command.args(["--env", variable]);
+        }
+        command.arg(catalog::database_image(engine, major).unwrap().reference());
+        assert!(command.output().await.unwrap().status.success());
+    }
+
+    /// The backup of one direction, which a landed copy must not leave.
+    fn backup_of(slug: &str, engine: DatabaseEngine, major: &str, direction: &str) -> String {
+        format!(
+            "fadogen-{slug}-test-{}{major}-data.{direction}.sql.gz",
+            catalog::database_engine_key(engine)
+        )
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an explicitly isolated Podman host; CI runs it"]
+    async fn a_mariadb_project_carries_its_data_across_both_switches() {
+        assert_eq!(
+            std::env::var("FADOGEN_DISPOSABLE_DATABASE_TESTS").as_deref(),
+            Ok("1")
         );
-        wait_ready(&bench.member, port).await;
-        wait_ready(&bench.native, port).await;
+        let dir = tempfile::tempdir().unwrap();
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let slug = format!("copy{}", &suffix[..8]);
+        let engine = DatabaseEngine::MariaDb;
+        let major = catalog::highest_database_major(engine);
+        let port = 3306;
+        let database = "app";
+        let administrator_password =
+            database::administrator_password(dir.path(), &slug, "test", engine, major).unwrap();
+        let bench = start_bench(&slug, &suffix);
+        let db = bench_database(engine, major, port, &administrator_password);
+        start_member(&bench, &slug, &db).await;
+        start_native(&bench, engine, major, port).await;
+
+        let member_admin = Admin {
+            container: &bench.member,
+            engine,
+            user: NATIVE_ADMINISTRATOR,
+            password: &administrator_password,
+            port,
+        };
+        let native_admin = Admin {
+            container: &bench.native,
+            engine,
+            user: NATIVE_ADMINISTRATOR,
+            password: "",
+            port,
+        };
+        member_admin.wait_ready().await;
+        native_admin.wait_ready().await;
+
+        // The identity the project's `.env` names, created in the member
+        // exactly as a switch into the Container mode creates it, before
+        // anything crosses.
+        database::reconcile(&bench, &bench.member, &db)
+            .await
+            .expect("the member's identity is reconciled");
 
         // The project's data, on the native side it is about to leave.
         assert!(
-            admin_sql(
-                &bench.native,
-                "",
-                port,
-                &format!(
-                    "CREATE DATABASE `{database}`; CREATE TABLE `{database}`.`durable` (id INT \
-                     PRIMARY KEY, label VARCHAR(64)); INSERT INTO `{database}`.`durable` VALUES \
-                     (1, 'native'), (2, 'data');"
-                ),
-            )
-            .await
-            .success()
+            native_admin
+                .run(
+                    None,
+                    &format!(
+                        "CREATE DATABASE `{database}`; CREATE TABLE `{database}`.`durable` (id \
+                         INT PRIMARY KEY, label VARCHAR(64)); INSERT INTO `{database}`.`durable` \
+                         VALUES (1, 'native'), (2, 'data');"
+                    ),
+                )
+                .await
+                .success()
         );
-        let native_checksum = checksum(&bench.native, "", port, database).await;
+        let native_fingerprint = native_admin.fingerprint(database, "durable").await;
 
         let member = DatabaseMember {
             slug: &slug,
             volume_key: "test",
-            engine: DatabaseEngine::MariaDb,
+            engine,
             major,
             port,
             database,
@@ -1562,13 +2045,13 @@ mod image_tests {
             .await
             .expect("the data crosses into the member");
         assert_eq!(
-            checksum(&bench.member, &administrator_password, port, database).await,
-            native_checksum,
+            member_admin.fingerprint(database, "durable").await,
+            native_fingerprint,
             "the member holds exactly what the native instance held"
         );
         assert!(
             !backups
-                .join(format!("fadogen-{slug}-test-mariadb{major}-data.sql.gz"))
+                .join(backup_of(&slug, engine, major, "to-container"))
                 .exists(),
             "a successful copy leaves no backup behind"
         );
@@ -1577,18 +2060,16 @@ mod image_tests {
         // there travels the other way, and the native side ends up holding
         // exactly the member's rows.
         assert!(
-            admin_sql(
-                &bench.member,
-                &administrator_password,
-                port,
-                &format!("INSERT INTO `{database}`.`durable` VALUES (3, 'written in the pod');"),
-            )
-            .await
-            .success()
+            member_admin
+                .run(
+                    Some(database),
+                    "INSERT INTO `durable` VALUES (3, 'written in the pod');",
+                )
+                .await
+                .success()
         );
-        let member_checksum =
-            checksum(&bench.member, &administrator_password, port, database).await;
-        assert_ne!(member_checksum, native_checksum);
+        let member_fingerprint = member_admin.fingerprint(database, "durable").await;
+        assert_ne!(member_fingerprint, native_fingerprint);
         copy_database(
             &bench,
             &DataCopy {
@@ -1600,13 +2081,13 @@ mod image_tests {
         .await
         .expect("the data crosses back");
         assert_eq!(
-            checksum(&bench.native, "", port, database).await,
-            member_checksum,
+            native_admin.fingerprint(database, "durable").await,
+            member_fingerprint,
             "the native instance holds exactly what the member held"
         );
         assert_eq!(
-            checksum(&bench.member, &administrator_password, port, database).await,
-            member_checksum,
+            member_admin.fingerprint(database, "durable").await,
+            member_fingerprint,
             "the source side is only ever read"
         );
 
@@ -1625,5 +2106,173 @@ mod image_tests {
         .await;
         assert!(probe.success(), "the project's own login: {}", probe.stderr);
         assert_eq!(probe.stdout.trim(), "3");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an explicitly isolated Podman host; CI runs it"]
+    async fn a_postgresql_project_carries_its_data_across_both_switches() {
+        assert_eq!(
+            std::env::var("FADOGEN_DISPOSABLE_DATABASE_TESTS").as_deref(),
+            Ok("1")
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let slug = format!("copy{}", &suffix[..8]);
+        let engine = DatabaseEngine::PostgreSql;
+        let major = catalog::highest_database_major(engine);
+        let port = 5432;
+        let database = "app";
+        let administrator_password =
+            database::administrator_password(dir.path(), &slug, "test", engine, major).unwrap();
+        let bench = start_bench(&slug, &suffix);
+        let db = bench_database(engine, major, port, &administrator_password);
+        start_member(&bench, &slug, &db).await;
+        start_native(&bench, engine, major, port).await;
+
+        // The member runs under the reserved superuser the catalog
+        // bootstraps it with; the stand-in under the passwordless one
+        // `initdb -U root` leaves on the host.
+        let member_admin = Admin {
+            container: &bench.member,
+            engine,
+            user: database::POSTGRES_ADMIN,
+            password: &administrator_password,
+            port,
+        };
+        let native_admin = Admin {
+            container: &bench.native,
+            engine,
+            user: NATIVE_ADMINISTRATOR,
+            password: "",
+            port,
+        };
+        member_admin.wait_ready().await;
+        native_admin.wait_ready().await;
+
+        // The identity the project's `.env` names, created in the member
+        // exactly as a switch into the Container mode creates it: the
+        // owner role, the login that starts its sessions as that role, and
+        // the HBA rules that let it in.
+        database::reconcile(&bench, &bench.member, &db)
+            .await
+            .expect("the member's identity is reconciled");
+
+        // The project's data, on the native side it is about to leave.
+        assert!(
+            native_admin
+                .run(None, &format!("CREATE DATABASE \"{database}\";"))
+                .await
+                .success()
+        );
+        assert!(
+            native_admin
+                .run(
+                    Some(database),
+                    "CREATE TABLE durable (id int PRIMARY KEY, label text);\nINSERT INTO durable \
+                     VALUES (1, 'native'), (2, 'data');",
+                )
+                .await
+                .success()
+        );
+        let native_fingerprint = native_admin.fingerprint(database, "durable").await;
+
+        let member = DatabaseMember {
+            slug: &slug,
+            volume_key: "test",
+            engine,
+            major,
+            port,
+            database,
+            administrator_password: &administrator_password,
+        };
+        let backups = dir.path().join("data-backups");
+        let into_container = DataCopy {
+            direction: CopyDirection::ToContainer,
+            member,
+            gateway: &bench.native,
+            backup_dir: &backups,
+            project_id: "test",
+        };
+        copy_database(&bench, &into_container, &silent_emitter())
+            .await
+            .expect("the data crosses into the member");
+        assert_eq!(
+            member_admin.fingerprint(database, "durable").await,
+            native_fingerprint,
+            "the member holds exactly what the native instance held"
+        );
+        assert!(
+            !backups
+                .join(backup_of(&slug, engine, major, "to-container"))
+                .exists(),
+            "a successful copy leaves no backup behind"
+        );
+
+        // What the copy loaded belongs to the owner role, so the login the
+        // `.env` names migrates it: a Laravel migration alters a table the
+        // copy brought in and creates one of its own. Without the handover
+        // those objects would belong to the administrator and the project
+        // would be locked out of its own schema.
+        let application = format!(
+            "PGPASSWORD={} PGDATABASE={} psql -X --no-password -v ON_ERROR_STOP=1 -At -h 127.0.0.1 \
+             -p {port} -U {}",
+            shell_quote(&db.password),
+            shell_quote(database),
+            shell_quote(&db.username)
+        );
+        let migration = exec_in(
+            &bench.member,
+            &["sh", "-s"],
+            format!(
+                "printf '%s' {} | {application}\n",
+                shell_quote(
+                    "ALTER TABLE durable ADD COLUMN note text;\nCREATE TABLE migrated (id int \
+                     PRIMARY KEY);\nINSERT INTO migrated VALUES (1);\nINSERT INTO durable VALUES \
+                     (3, 'written in the pod', 'migrated');\n"
+                )
+            )
+            .as_bytes(),
+        )
+        .await;
+        assert!(
+            migration.success(),
+            "the project's own login migrates what the copy brought in: {}",
+            migration.stderr
+        );
+
+        // The project comes back: what it wrote in its pod travels the
+        // other way, schema included, and the native side ends up holding
+        // exactly the member's rows.
+        let member_fingerprint = member_admin.fingerprint(database, "durable").await;
+        assert_ne!(member_fingerprint, native_fingerprint);
+        copy_database(
+            &bench,
+            &DataCopy {
+                direction: CopyDirection::ToNative,
+                ..into_container
+            },
+            &silent_emitter(),
+        )
+        .await
+        .expect("the data crosses back");
+        assert_eq!(
+            native_admin.fingerprint(database, "durable").await,
+            member_fingerprint,
+            "the native instance holds exactly what the member held"
+        );
+        assert_eq!(
+            member_admin.fingerprint(database, "durable").await,
+            member_fingerprint,
+            "the source side is only ever read"
+        );
+        assert_eq!(
+            native_admin
+                .run(Some(database), "SELECT count(*) FROM migrated;")
+                .await
+                .stdout
+                .trim(),
+            "1",
+            "the table the migration created crossed with the rows"
+        );
     }
 }
