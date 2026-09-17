@@ -484,8 +484,6 @@ fn sort_available_services(services: &mut [AvailableServiceVersion]) {
 mod tests {
     use super::super::model::{AvailableServiceVersion, ServiceType};
     use super::*;
-    use crate::domain::settings::DevMode;
-    use crate::domain::settings::repository::update_dev_mode;
 
     const INSTALLED_SHA256: &str =
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -807,14 +805,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_container_mode_refuses_no_datastore_gesture() {
+    async fn no_datastore_gesture_is_refused_for_a_mode() {
         let (service, installed, emitter) = installed_service().await;
-        update_dev_mode(&service.pool, DevMode::Container)
-            .await
-            .unwrap();
 
-        // Every gesture runs its own checks instead of the mode's: a
-        // database and a cache are pilotable in either mode (ADR 0025).
+        // Every gesture runs its own checks and no mode's: a database and a
+        // cache are pilotable whatever the projects run in (ADR 0025).
         for (gesture, failure) in [
             ("start", service.start_service(&emitter, "absent").await),
             ("restart", service.restart_service(&emitter, "absent").await),

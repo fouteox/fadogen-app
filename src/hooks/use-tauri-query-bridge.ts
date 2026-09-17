@@ -15,7 +15,6 @@ import {
   phpKeys,
   composerKeys,
   vpKeys,
-  singletonServiceKeys,
   tunnelKeys,
 } from "@/lib/query-keys";
 import { isTransientStatus } from "@/lib/service-status";
@@ -70,34 +69,12 @@ export function useTauriQueryBridge() {
     unlisteners.push(events.teamEvicted.listen(invalidate(teamKeys.all)));
     unlisteners.push(events.personalBlobUpdated.listen(invalidate(teamKeys.all, profileKeys.all)));
 
-    // Mode — invalidate the precise status keys only. Using the `*.all` roots
-    // would also drop the log queries living under them (caddy/singleton
-    // logs), forcing a snapshot refetch that overlaps the live log stream.
-    unlisteners.push(
-      events.modeChanged.listen(
-        invalidate(
-          modeKeys.status(),
-          // A switch's bulk deposit can flip a project's recorded state (a
-          // first deposit births it on): the cached per-project switch
-          // states must refetch too, or a page revisited within staleTime
-          // shows OFF over an ON copy.
-          modeKeys.projectContainerStates(),
-          caddyKeys.status(),
-          datastoreKeys.databases(),
-          datastoreKeys.caches(),
-          singletonServiceKeys.reverb(),
-          singletonServiceKeys.garage(),
-          singletonServiceKeys.typesense(),
-          singletonServiceKeys.mailpit(),
-        ),
-      ),
-    );
-
-    // Machine transitions during a reconciliation (switch or startup): the
-    // status carries the observed Machine state, refresh it at each step.
+    // Machine transitions during a reconciliation (a project gesture or the
+    // startup one): the status carries the observed Machine state, refresh
+    // it at each step.
     unlisteners.push(events.modeMachineStateChanged.listen(invalidate(modeKeys.status())));
 
-    // Pinned-image pre-pull progress (mode switch and startup
+    // Pinned-image pre-pull progress (a project gesture and the startup
     // reconciliation, ADR 0015). Bridged here at the app root so a pull
     // already in flight when the dashboard mounts still shows its progress;
     // the backend closes every batch — on failure too — so the store never

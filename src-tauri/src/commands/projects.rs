@@ -1,10 +1,10 @@
 //! Tauri commands for project management.
 
 use crate::AppState;
+use crate::domain::projects::DevMode;
 use crate::domain::projects::error::ProjectError;
 use crate::domain::projects::generation::prerequisites::{
-    PrePipelinePlan, ServiceStatusSnapshot, build_pre_pipeline_plan, required_datastore_types,
-    required_singletons,
+    PrePipelinePlan, ServiceStatusSnapshot, build_pre_pipeline_plan,
 };
 use crate::domain::projects::generation::{
     CreateLaravelProjectRequest, CreateSymfonyProjectRequest, LaravelPipeline, SymfonyPipeline,
@@ -13,11 +13,10 @@ use crate::domain::projects::generation::{
 use crate::domain::projects::model::VERSION_DEFAULT;
 use crate::domain::projects::model::{CreateProjectRequest, Project, WatchedDirectory};
 use crate::domain::projects::service::{
-    on_project_registered, on_projects_registered_batch, reconcile_caddy_if_native,
+    on_project_registered, on_projects_registered_batch, reconcile_project_caddyfile,
 };
 use crate::domain::projects::watcher::start_directory_watcher;
 use crate::domain::services::php;
-use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
 use crate::error::Result;
 use crate::shared::constants::events;
 use crate::shared::events as typed_events;
@@ -142,7 +141,7 @@ pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) ->
 
     // In Container mode the deleted projects' Units go now, or their pods
     // would keep running against nothing (see delete_project).
-    crate::commands::services::mode::remove_orphan_units_if_container(&state).await?;
+    crate::commands::services::mode::remove_orphan_units_if_machine_running(&state).await?;
 
     Ok(())
 }
@@ -158,6 +157,21 @@ pub async fn list_projects(state: State<'_, AppState>) -> Result<Vec<Project>> {
 #[tauri::command]
 #[specta::specta]
 pub async fn get_project(id: String, state: State<'_, AppState>) -> Result<Project> {
+    Ok(state.projects.service.get_project(&id).await?)
+}
+
+/// Records that the developer acknowledged the data notice for this
+/// project. The dialog opens once per project, before its first passage
+/// into the Container mode: it announces the copy the switch performs and
+/// the divergence of the two storages afterwards (ADR 0025). Silencing it
+/// for every project is a separate settings flag the same dialog offers.
+#[tauri::command]
+#[specta::specta]
+pub async fn acknowledge_project_mode_notice(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<Project> {
+    state.projects.service.acknowledge_mode_notice(&id).await?;
     Ok(state.projects.service.get_project(&id).await?)
 }
 
@@ -195,7 +209,13 @@ pub async fn set_project_octane(
         }
     }
     state.projects.service.set_octane(&id, octane).await?;
-    match crate::commands::services::mode::switch_project_container_state(&state, &id, None).await {
+    match crate::commands::services::mode::switch_project_target(
+        &state,
+        &id,
+        crate::domain::services::mode::manager::ProjectTarget::ContainerRecorded,
+    )
+    .await
+    {
         // The redeposit ran: like the interrupteur, a completed gesture
         // resolves THIS project's pending failure (review of PR #63).
         Ok(ProjectSwitch::Applied) => {
@@ -240,10 +260,10 @@ pub async fn update_project(
         // the WHOLE pod resolution: refused before anything is persisted.
         {
             let _mode_guard = state.mode_switch_lock.lock().await;
-            // An unreadable mode must not default to Native: the Container
-            // guard would be skipped and the unsupported version persisted
-            // (review of PR #63).
-            let mode = get_dev_mode(&state.db).await?;
+            // The project's own mode decides, re-read under the lock: a
+            // gesture moving it into the Container mode must not let an
+            // unsupported version land unvalidated (review of PR #63).
+            let mode = state.projects.service.get_project(&id).await?.mode;
             if mode == DevMode::Container {
                 let concrete = if version == VERSION_DEFAULT {
                     crate::domain::services::php::repository::get_default_php_version(&state.db)
@@ -261,17 +281,16 @@ pub async fn update_project(
                 .service
                 .update_project_php_version(&id, version)
                 .await?;
-            // Started under the same acquisition as the mode decision: a
-            // Container switch queued on the lock stops every native
-            // service the moment it runs, and an FPM started after it from
-            // this stale read would sit beside the container stack (review
-            // of PR #63).
+            // A native project renders to the PHP-FPM of its version: the
+            // FPM must be up before the proxy below points at it. Nothing
+            // stops — no FPM ever stops for a mode (ADR 0025).
             if mode == DevMode::Native && version != VERSION_DEFAULT {
                 php::start_fpm_internal(version, state.php.running_fpm.clone()).await?;
             }
         }
 
-        if let Err(e) = reconcile_caddy_if_native(&state.db, &id, state.caddy.running.clone()).await
+        if let Err(e) =
+            reconcile_project_caddyfile(&state.db, &id, state.caddy.running.clone()).await
         {
             warn!(
                 "[Projects] Failed to update Caddy config for project '{}': {}",
@@ -313,8 +332,12 @@ pub async fn update_project(
         // past the validation through a racing transition additionally
         // rolls the update back — permanent, it would block every later
         // resolution.
-        match crate::commands::services::mode::switch_project_container_state(&state, &id, None)
-            .await
+        match crate::commands::services::mode::switch_project_target(
+            &state,
+            &id,
+            crate::domain::services::mode::manager::ProjectTarget::ContainerRecorded,
+        )
+        .await
         {
             Ok(crate::domain::services::mode::manager::ProjectSwitch::Applied) => {
                 // This internal reconciliation fully repaired the pod: a
@@ -408,7 +431,7 @@ pub async fn delete_project(id: String, state: State<'_, AppState>) -> Result<()
     // PR #63). A failure surfaces — the deletion itself is done, but the
     // user must know the pod is still up (the next switch or launch
     // retries the removal).
-    crate::commands::services::mode::remove_orphan_units_if_container(&state).await?;
+    crate::commands::services::mode::remove_orphan_units_if_machine_running(&state).await?;
     Ok(())
 }
 
@@ -491,23 +514,24 @@ async fn create_laravel_project_inner(
         return Err(ProjectError::AlreadyExists(request.project_name.clone()).into());
     }
 
-    // In Container mode the project is born switched on and its pod needs a
-    // FrankenPHP image for the requested version: refused BEFORE the
-    // pipeline runs, instead of a confirmed creation whose pod can never be
-    // enabled (review of PR #63). Read under the mode switch lock like the
-    // update validation. The mode read here also decides the born-on
-    // intent persisted with the row below.
-    let creation_mode = {
-        let _mode_guard = state.mode_switch_lock.lock().await;
-        // An unreadable mode must not default to Native and skip the
-        // Container guard (review of PR #63).
-        get_dev_mode(&state.db).await?
-    };
+    // A project created in Container mode is born switched on and its pod
+    // needs a FrankenPHP image for the requested version: refused BEFORE
+    // the pipeline runs, instead of a confirmed creation whose pod can
+    // never be enabled (review of PR #63). The mode comes from the form and
+    // nothing can move it under the pipeline (ADR 0025).
+    let creation_mode = request.mode;
     if creation_mode == DevMode::Container {
         crate::domain::services::mode::images::require_frankenphp_image(
             &request.project_name,
             &request.php_version,
         )?;
+    }
+    // The form opens on the last mode chosen there. A failure only costs
+    // the next form its preselection.
+    if let Err(e) =
+        crate::domain::settings::repository::set_last_project_mode(&state.db, creation_mode).await
+    {
+        warn!("[Projects] Last creation mode not persisted: {e}");
     }
 
     // Gather current service status and build the pre-pipeline plan. A
@@ -567,13 +591,13 @@ async fn create_laravel_project_inner(
             name: request.project_name.clone(),
             path: project_path_str,
             watched_directory_id: Some(request.directory.clone()),
+            mode: creation_mode,
             // The birth gesture below is the ONLY writer of this flag: it
             // makes the intent durable under the mode switch lock as its
-            // first mutation, so a creation finishing in Native needs no
-            // fallible false-write afterwards — the flag simply never rose
-            // (review of PR #63). Until the gesture runs, a concurrent
-            // reconciliation births the row OFF like any watched project;
-            // the gesture then deposits ON explicitly and converges.
+            // first mutation (review of PR #63). Until the gesture runs, a
+            // concurrent reconciliation births the row OFF like any watched
+            // project; the gesture then deposits ON explicitly and
+            // converges.
             container_born_on: false,
             // The Octane feature installs laravel/octane below: the opt-in
             // is recorded at birth so the first deposit already runs
@@ -628,14 +652,9 @@ async fn create_laravel_project_inner(
     )
     .await;
 
-    finalize_birth(
-        state,
-        &project,
-        container_creation,
-        &required_singletons(request),
-        !required_datastore_types(request).is_empty(),
-    )
-    .await;
+    if container_creation {
+        finalize_birth(state, &project).await;
+    }
 
     Ok(project)
 }
@@ -701,24 +720,25 @@ async fn create_symfony_project_inner(
         return Err(ProjectError::AlreadyExists(request.project_name.clone()).into());
     }
 
-    // Same pre-pipeline guard as the Laravel creation: in Container mode
-    // the project is born switched on and its pod needs a FrankenPHP image
-    // for the requested version, refused BEFORE the pipeline runs. The
-    // Symfony request selects no singleton, so no singleton refusal exists.
-    let creation_mode = {
-        let _mode_guard = state.mode_switch_lock.lock().await;
-        // An unreadable mode must not default to Native and skip the
-        // Container guard (review of PR #63).
-        get_dev_mode(&state.db).await?
-    };
+    // Same pre-pipeline guard as the Laravel creation: a project created in
+    // Container mode is born switched on and its pod needs a FrankenPHP
+    // image for the requested version, refused BEFORE the pipeline runs.
+    // The Symfony request selects no singleton, so no singleton refusal
+    // exists.
+    let creation_mode = request.mode;
     if creation_mode == DevMode::Container {
         crate::domain::services::mode::images::require_frankenphp_image(
             &request.project_name,
             &request.php_version,
         )?;
     }
+    if let Err(e) =
+        crate::domain::settings::repository::set_last_project_mode(&state.db, creation_mode).await
+    {
+        warn!("[Projects] Last creation mode not persisted: {e}");
+    }
 
-    // In Container mode the natives MUST stay stopped: the pod members
+    // A Container creation owes the natives no datastore: the pod members
     // provide the database (review of PR #63).
     let container_creation = creation_mode == DevMode::Container;
     let plan = if container_creation {
@@ -743,7 +763,7 @@ async fn create_symfony_project_inner(
     .await;
     if container_creation {
         // The pod member adopts the .env's port, so a native port is kept —
-        // but it runs the pinned image, not the (stopped) native service:
+        // but it runs the pinned image, not whatever the native service is:
         // a native serverVersion would make Doctrine target the wrong
         // platform. Cleared, so the URL falls back to the image version.
         service_ports.db_server_version = None;
@@ -771,6 +791,7 @@ async fn create_symfony_project_inner(
             name: request.project_name.clone(),
             path: project_path_str,
             watched_directory_id: Some(request.directory.clone()),
+            mode: creation_mode,
             // Same birth contract as the Laravel creation: the birth
             // gesture below is the flag's only writer (review of PR #63).
             container_born_on: false,
@@ -817,17 +838,9 @@ async fn create_symfony_project_inner(
     )
     .await;
 
-    finalize_birth(
-        state,
-        &project,
-        container_creation,
-        // The Symfony request selects no singleton, so no native debt can arise.
-        &[],
-        // A service-backed DATABASE_URL provisioned nothing in a Container
-        // creation that finished in Native.
-        request.database != crate::domain::projects::generation::model::Database::Sqlite,
-    )
-    .await;
+    if container_creation {
+        finalize_birth(state, &project).await;
+    }
 
     Ok(project)
 }
@@ -844,7 +857,7 @@ async fn rollback_failed_generation(state: &State<'_, AppState>, project: &Proje
     match state.projects.service.delete_project(&project.id).await {
         Ok(()) => {
             if let Err(cleanup) =
-                crate::commands::services::mode::remove_orphan_units_if_container(state).await
+                crate::commands::services::mode::remove_orphan_units_if_machine_running(state).await
             {
                 warn!("[Projects] Rolled-back project's Units not removed: {cleanup}");
             }
@@ -901,14 +914,16 @@ async fn apply_requested_php_version(
     // not persisted (unvalidated), the failure lands under the project
     // and the page's version selector retries (review of PR #63).
     let _mode_guard = state.mode_switch_lock.lock().await;
-    let validated = match get_dev_mode(&state.db).await {
-        Ok(DevMode::Container) => crate::domain::services::mode::images::require_frankenphp_image(
-            &project.name,
-            requested_php_version,
-        ),
+    let validated = match state.projects.service.get_project(&project.id).await {
+        Ok(fresh) if fresh.mode == DevMode::Container => {
+            crate::domain::services::mode::images::require_frankenphp_image(
+                &project.name,
+                requested_php_version,
+            )
+        }
         Ok(_) => Ok(()),
         Err(e) => Err(crate::domain::services::error::ServiceError::InitFailed(
-            format!("the mode could not be read to validate the PHP version: {e}"),
+            format!("the project mode could not be read to validate the PHP version: {e}"),
         )),
     };
     match validated {
@@ -941,130 +956,23 @@ async fn apply_requested_php_version(
     }
 }
 
-/// Runs the birth gesture and records the mode-crossing creation debts.
+/// Runs the birth gesture of a project created through Fadogen in Container
+/// mode: it is born switched on and deposits its Units at creation
+/// (ADR 0017). Best-effort — the project itself is created either way, and
+/// the switch on its page retries.
 ///
-/// A project created through Fadogen in Container mode is born switched on
-/// and deposits its Units at creation (ADR 0017). The gesture itself
-/// reads the mode under the mode switch lock, so the decision and the
-/// deposit are atomic across an in-flight transition — a switch still
-/// holding the lock is waited out, and only a real Native mode skips
-/// (review of PR #63). Best-effort past that: the project itself is
-/// created either way, and the toggle on its page retries.
-///
-/// `native_singletons` are the singleton services the request provisioned
-/// natively (empty when the request selects none), and
-/// `container_needs_datastores` says whether a Container creation relied on
-/// pod-provided datastores.
-async fn finalize_birth(
-    state: &State<'_, AppState>,
-    project: &Project,
-    container_creation: bool,
-    native_singletons: &[crate::domain::services::singleton::ProjectSingleton],
-    container_needs_datastores: bool,
-) {
-    let birth_outcome = crate::commands::services::mode::switch_project_container_state(
+/// No mode-crossing debt can arise any more: the mode is a property of the
+/// row chosen by the creation itself, so nothing can move it under a
+/// running pipeline (ADR 0025).
+async fn finalize_birth(state: &State<'_, AppState>, project: &Project) {
+    match crate::commands::services::mode::switch_project_target(
         state,
         &project.id,
-        Some(true),
+        crate::domain::services::mode::manager::ProjectTarget::Container(true),
     )
-    .await;
-
-    // A creation that BEGAN in Native provisioned and relies on the native
-    // singletons, and a switch to Container completing during the long
-    // pipeline has stopped them — the deposited pod carries no Reverb,
-    // Typesense or Garage Unit, so the generated application's selected
-    // backend is down. The debt is recorded INDEPENDENTLY of the gesture
-    // outcome: a failed or superseded birth gesture ran in Container mode
-    // all the same, and only a proven Native mode (NotInContainerMode)
-    // escapes the debt — the native singletons then keep running (review
-    // of PR #63). Recorded BEFORE the failure arms below: the downgrade
-    // guard then keeps a pod failure from displacing it. A Container
-    // creation never gets here: its singleton selections were refused
-    // before the pipeline.
-    if !container_creation
-        && !native_singletons.is_empty()
-        && !matches!(
-            birth_outcome,
-            Ok(crate::domain::services::mode::manager::ProjectSwitch::NotInContainerMode)
-        )
+    .await
     {
-        let names = native_singletons
-            .iter()
-            .map(|s| s.service_id().display_name())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let failure: crate::error::AppError =
-            crate::domain::services::error::ServiceError::InitFailed(format!(
-                "the project was created in Native mode using {names}, and the mode \
-                 switched to Container during generation: these services have no \
-                 per-project container Unit yet and are not running — switch back to \
-                 Native mode to run them"
-            ))
-            .into();
-        warn!(
-            "[Projects] Project '{}' relies on native singletons unavailable in Container: {}",
-            project.name, failure
-        );
-        state
-            .record_project_error_scoped(
-                &project.id,
-                &failure,
-                crate::state::ProjectErrorScope::NativeCreationDebt,
-            )
-            .await;
-    }
-
-    match birth_outcome {
-        // The gesture's own serialized read IS the final mode decision,
-        // and the gesture is the flag's only writer: NotInContainerMode
-        // means the flag never rose — nothing to undo — while every
-        // Container outcome already wrote it durably as the gesture's
-        // first mutation (review of PR #63).
-        //
-        // But a creation that BEGAN in Container ran with the empty plan:
-        // if the mode switched to Native during the long pipeline, the
-        // native datastores were never installed or started, and a
-        // service-backed database never migrated. The command still
-        // reports the committed creation; the debt lands under the
-        // project, where the page's own gesture (after switching back to
-        // Container) or the project's deletion clears it (review of
-        // PR #63). Requests needing no datastore (pure SQLite) carry no
-        // debt: their Native and Container plans are identical.
-        Ok(crate::domain::services::mode::manager::ProjectSwitch::NotInContainerMode)
-            if container_creation && container_needs_datastores =>
-        {
-            let failure: crate::error::AppError =
-                crate::domain::services::error::ServiceError::InitFailed(
-                    "the project was created for Container mode but the mode is now Native: \
-                     its native services were not provisioned and the service-backed \
-                     migrations did not run — switch back to Container mode, or install \
-                     and start the services and migrate manually"
-                        .to_string(),
-                )
-                .into();
-            warn!(
-                "[Projects] Project '{}' was created for Container mode but finished in Native: {}",
-                project.name, failure
-            );
-            state
-                .record_project_error_scoped(
-                    &project.id,
-                    &failure,
-                    crate::state::ProjectErrorScope::ContainerCreationDebt,
-                )
-                .await;
-        }
         Ok(_) => {}
-        // The creation itself committed — row, generated tree,
-        // registration — so it is reported as the success it is (an Err
-        // here would strand the frontend on a project it refuses to
-        // navigate to, and a retry on AlreadyExists). But the failure must
-        // not vanish into a log line: the deposited copy can already record
-        // ON while the pod is down, and this path has no caller-visible
-        // error — every born-on rollout failure, the permanent
-        // NoFrankenphpImage and the transient start/proxy ones alike, lands
-        // in the dashboard's reconciliation slot, where the next launch or
-        // the page's own switch retries it (review of PR #63).
         // Superseded: the user switched the project OFF while its birth
         // gesture was pulling — the freshest state stands, nothing pending
         // (review of PR #63).
@@ -1076,24 +984,23 @@ async fn finalize_birth(
                 project.name
             );
         }
+        // The creation itself committed — row, generated tree,
+        // registration — so it is reported as the success it is (an Err
+        // here would strand the frontend on a project it refuses to
+        // navigate to, and a retry on AlreadyExists). But the failure must
+        // not vanish into a log line: the deposited copy can already record
+        // ON while the pod is down, and this path has no caller-visible
+        // error — every born-on rollout failure lands in the dashboard's
+        // reconciliation slot, where the next launch or the page's own
+        // switch retries it (review of PR #63).
         Err(failure) => {
             warn!(
                 "[Projects] Project '{}' is born switched on but its pod rollout failed: {}",
                 project.name, failure
             );
-            // Recorded under THIS project, like every explicit-gesture
-            // failure: the page's own successful toggle (or the project's
-            // deletion) then clears it — a global entry would outlive both,
-            // and only a confirmed NotFound suppresses the insertion
-            // (review of PR #63).
             state
                 .record_project_reconciliation_error(&project.id, &failure)
                 .await;
-            // Even failing BEFORE any reference copy lands loses nothing:
-            // the gesture wrote the born-on flag as its first mutation (or
-            // refused before anything moved), so the bulk resolution
-            // behind the dashboard retry births the copy-less project as
-            // asked (review of PR #63).
         }
     }
 }

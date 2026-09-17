@@ -2,21 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Development mode for local services.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, specta::Type, sqlx::Type,
-)]
-#[serde(rename_all = "lowercase")]
-#[sqlx(rename_all = "lowercase")]
-pub enum DevMode {
-    /// Native services: Caddy + PHP-FPM + local databases/caches.
-    #[default]
-    Native,
-    /// Container mode: chosen deliberately by the developer, everything runs
-    /// in Podman containers, with the sole exception of the Proxy local (the
-    /// native Caddy, common to both modes).
-    Container,
-}
+use crate::domain::projects::model::DevMode;
 
 /// UI color theme.
 #[derive(
@@ -45,8 +31,10 @@ pub struct Settings {
     pub user_name: Option<String>,
     /// UI language: "en" or "fr".
     pub language: Option<String>,
-    /// Development mode: native or container.
-    pub dev_mode: DevMode,
+    /// The mode the project creation form preselects: the last one chosen
+    /// there (ADR 0025). Every project carries its own mode, so this
+    /// decides nothing but the default of the next form.
+    pub last_project_mode: DevMode,
     /// Preferred IDE for "Open in Editor".
     pub preferred_ide: Option<String>,
     /// Whether to start the app minimized to the system tray.
@@ -59,9 +47,10 @@ pub struct Settings {
     /// Email used for Let's Encrypt (ACME) registration when deployed sites
     /// obtain certificates via the DNS-01 challenge (site deployment flow).
     pub acme_email: Option<String>,
-    /// Whether the developer acknowledged the first-switch data notice:
-    /// each local mode owns its services' data, the switch only promises
-    /// the runtime (ADR 0016).
+    /// Whether the developer silenced the data notice for good. The notice
+    /// itself opens once per project (`Project::mode_notice_acknowledged`);
+    /// this is the "never show it again" the dialog offers, and it hides it
+    /// for every project, acknowledged or not (ADR 0025).
     pub mode_data_notice_acknowledged: bool,
 }
 
@@ -73,7 +62,7 @@ impl Default for Settings {
             theme: Theme::System,
             user_name: None,
             language: None,
-            dev_mode: DevMode::Native,
+            last_project_mode: DevMode::Native,
             preferred_ide: None,
             minimize_on_startup: false,
             autostart: false,
@@ -92,7 +81,7 @@ impl Settings {
             theme: u.theme.unwrap_or(self.theme),
             user_name: u.user_name.or(self.user_name),
             language: u.language.or(self.language),
-            dev_mode: self.dev_mode,
+            last_project_mode: self.last_project_mode,
             preferred_ide: u.preferred_ide.or(self.preferred_ide),
             minimize_on_startup: u.minimize_on_startup.unwrap_or(self.minimize_on_startup),
             autostart: u.autostart.unwrap_or(self.autostart),

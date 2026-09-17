@@ -118,13 +118,10 @@ impl PhpService {
 
     /// Removes a PHP version with full orchestration + PHP-specific post-removal
     /// (FPM for new default, Caddy reconciliation).
-    /// `native` comes from the caller, read under the mode switch lock,
-    /// like [`Self::switch_default`].
     pub async fn remove_version(
         &self,
         version: &str,
         caddy_running: &CaddyRunning,
-        native: bool,
     ) -> Result<PhpRemoveResult> {
         // Stop this version's PHP-FPM before its binaries are deleted: dropping a
         // running `php-fpm` child does not kill it on Unix, so a removed version
@@ -136,14 +133,12 @@ impl PhpService {
 
         let result = versioned_runtime::remove_version(self, version).await?;
 
-        if let Some(ref new_ver) = result.new_default
-            && native
-        {
+        if let Some(ref new_ver) = result.new_default {
             manager::start_fpm_internal(new_ver, self.running_fpm.clone()).await?;
             caddy::regenerate_main_caddyfile(&self.pool).await?;
         }
 
-        if (!result.updated_projects.is_empty() || result.new_default.is_some()) && native {
+        if !result.updated_projects.is_empty() || result.new_default.is_some() {
             caddy::reconcile_all_projects_internal(&self.pool).await?;
             caddy::reload_if_running(caddy_running).await?;
         }
@@ -181,28 +176,21 @@ impl PhpService {
     }
 
     /// Switches the default PHP version: updates DB/marker, starts FPM,
-    /// reconciles Caddy configs.
-    /// `native` comes from the caller, read under the mode switch lock: in
-    /// Container mode the natives are stopped, and starting PHP-FPM here
-    /// would run a native service alongside the container stack (review of
-    /// PR #63).
-    pub async fn switch_default(
-        &self,
-        version: &str,
-        caddy_running: &CaddyRunning,
-        native: bool,
-    ) -> Result<()> {
+    /// reconciles Caddy configs. None of it is gated on a mode: the default
+    /// version's FPM runs whatever the projects run in (ADR 0025).
+    pub async fn switch_default(&self, version: &str, caddy_running: &CaddyRunning) -> Result<()> {
         self.set_default_version(version).await?;
 
-        if native {
-            let short = paths::version_short(version);
-            if !self.running_fpm.read().await.contains_key(&short) {
-                manager::start_fpm_internal(version, self.running_fpm.clone()).await?;
-            }
-            caddy::regenerate_main_caddyfile(&self.pool).await?;
-            caddy::reconcile_all_projects_internal(&self.pool).await?;
-            caddy::reload_if_running(caddy_running).await?;
+        // The default version's FPM runs whatever the projects' modes are,
+        // and the Proxy local serves its phpinfo block in every case
+        // (ADR 0025): no mode gates these.
+        let short = paths::version_short(version);
+        if !self.running_fpm.read().await.contains_key(&short) {
+            manager::start_fpm_internal(version, self.running_fpm.clone()).await?;
         }
+        caddy::regenerate_main_caddyfile(&self.pool).await?;
+        caddy::reconcile_all_projects_internal(&self.pool).await?;
+        caddy::reload_if_running(caddy_running).await?;
 
         Ok(())
     }

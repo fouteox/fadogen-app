@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle } from "lucide-react";
 import {
@@ -9,19 +10,28 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
 
 interface ModeDataNoticeDialogProps {
   open: boolean;
-  onConfirm: () => void;
+  /** `silenced` is the "do not show this again" box, ticked for every project. */
+  onConfirm: (silenced: boolean) => void;
   onCancel: () => void;
 }
 
 /**
- * Warns once before the first switch to Container mode: each mode owns its
- * services' data, the switch only promises the runtime (ADR 0016).
+ * Warns before a project's first passage into the Container mode: each mode
+ * owns that project's services' data, and the two storages diverge from the
+ * switch on (ADR 0025).
+ *
+ * It opens once per project, where the consequence is real. The checkbox is
+ * for the developer who already knows: ticked, it silences the notice for
+ * every project at once.
  */
 export function ModeDataNoticeDialog({ open, onConfirm, onCancel }: ModeDataNoticeDialogProps) {
   const { t } = useTranslation();
+  const [silenced, setSilenced] = useState(false);
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onCancel()}>
@@ -37,11 +47,21 @@ export function ModeDataNoticeDialog({ open, onConfirm, onCancel }: ModeDataNoti
             )}
           </DialogDescription>
         </DialogHeader>
+        <div className="flex items-center gap-2">
+          <Checkbox
+            id="mode-data-notice-silenced"
+            checked={silenced}
+            onCheckedChange={(checked) => setSilenced(checked === true)}
+          />
+          <Label htmlFor="mode-data-notice-silenced" className="font-normal">
+            {t("Do not show this again for any project")}
+          </Label>
+        </div>
         <DialogFooter>
           <Button variant="outline" onClick={onCancel}>
             {t("Cancel")}
           </Button>
-          <Button onClick={onConfirm}>{t("Switch to Container mode")}</Button>
+          <Button onClick={() => onConfirm(silenced)}>{t("Switch to Container mode")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

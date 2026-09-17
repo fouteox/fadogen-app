@@ -4,9 +4,9 @@ use super::error::ProjectError;
 use super::model::VERSION_DEFAULT;
 use super::model::{CreateProjectRequest, Project, WatchedDirectory};
 use super::repository::{SqliteProjectRepository, SqliteWatchedDirectoryRepository};
+use crate::domain::projects::DevMode;
 use crate::domain::services::caddy::{self, RunningCaddy};
 use crate::domain::services::php::{self, RunningFpm};
-use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
 use crate::shared::events as typed_events;
@@ -63,44 +63,26 @@ impl ProjectService {
         self.project_repo.set_octane(id, octane).await
     }
 
-    /// Persists (or clears) a project's creation debt, serialized on its
-    /// row: a relaunch reconstructs the pending mode-race warning from it
-    /// (review of PR #63).
-    pub async fn set_creation_debt(
-        &self,
-        id: &str,
-        debt: Option<&super::model::ProjectReconciliationError>,
-    ) -> Result<()> {
-        let serialized = match debt {
-            Some(entry) => Some(
-                serde_json::to_string(entry)
-                    .map_err(|e| ProjectError::InvalidInput(e.to_string()))?,
-            ),
-            None => None,
-        };
-        self.project_repo
-            .set_creation_debt(id, serialized.as_deref())
-            .await
+    /// Records that the data notice was acknowledged for this project: it
+    /// announces the copy the switch performs and the divergence of the two
+    /// storages, and opens once per project (ADR 0025).
+    pub async fn acknowledge_mode_notice(&self, id: &str) -> Result<()> {
+        self.project_repo.acknowledge_mode_notice(id).await
     }
 
-    /// The persisted creation debts, deserialized; an unreadable entry is
-    /// logged and skipped rather than blocking the rest.
-    pub async fn creation_debts(
-        &self,
-    ) -> Result<Vec<(String, super::model::ProjectReconciliationError)>> {
-        Ok(self
-            .project_repo
-            .creation_debts()
-            .await?
-            .into_iter()
-            .filter_map(|(id, raw)| match serde_json::from_str(&raw) {
-                Ok(entry) => Some((id, entry)),
-                Err(e) => {
-                    log::warn!("[Projects] Creation debt of {id} unreadable, skipped: {e}");
-                    None
-                }
-            })
-            .collect())
+    /// Whether any project runs in Container mode (ADR 0025): what decides
+    /// that the launch reconciles the Machine at all.
+    pub async fn has_container_projects(&self) -> Result<bool> {
+        self.project_repo.has_container_projects().await
+    }
+
+    /// Whether any container project resolves its pod image from the default
+    /// PHP version: what makes a default change subject to the FrankenPHP
+    /// image guard (ADR 0025).
+    pub async fn has_container_projects_on_default_php(&self) -> Result<bool> {
+        self.project_repo
+            .has_container_projects_on_default_php()
+            .await
     }
 
     /// Creates a new project with a unique hostname.
@@ -249,6 +231,9 @@ impl ProjectService {
                 name,
                 path: path_str,
                 watched_directory_id: Some(watched_dir_id.to_string()),
+                // A project the watcher discovers is born native: the
+                // Container mode is always a deliberate gesture (ADR 0025).
+                mode: crate::domain::projects::DevMode::Native,
                 container_born_on: false,
                 octane: false,
             };
@@ -386,27 +371,24 @@ impl ProjectService {
     }
 }
 
-/// Reconciles Caddy configuration only in Native mode.
-///
-/// Checks current dev mode and skips reconciliation in Container mode.
-/// Returns Ok(()) if mode is Container or reconciliation succeeded.
-pub async fn reconcile_caddy_if_native(
+/// Reconciles the project's Caddyfile and reloads the Proxy local. The
+/// rendering follows the project's own mode (ADR 0025), so this runs for
+/// every project: a native one gets its `php_fastcgi` block, a container
+/// one its `reverse_proxy` or no file at all.
+pub async fn reconcile_project_caddyfile(
     pool: &SqlitePool,
     project_id: &str,
     running_caddy: Arc<RwLock<Option<RunningCaddy>>>,
 ) -> Result<()> {
-    let mode = get_dev_mode(pool).await.unwrap_or_default();
-    if mode == DevMode::Native {
-        caddy::reconcile_and_reload_project(pool, project_id, running_caddy)
-            .await
-            .map_err(|e| ProjectError::WatcherError(e.to_string()))?;
-    }
+    caddy::reconcile_and_reload_project(pool, project_id, running_caddy)
+        .await
+        .map_err(|e| ProjectError::WatcherError(e.to_string()))?;
     Ok(())
 }
 
 /// Side effects after a project is registered in DB.
-/// Ensures FPM is running for non-default PHP versions, reconciles Caddy config
-/// (if native mode), and emits PROJECT_CREATED event.
+/// Ensures FPM is running for a native project on a non-default PHP version,
+/// reconciles its Caddyfile, and emits PROJECT_CREATED.
 pub async fn on_project_registered(
     pool: &SqlitePool,
     project: &Project,
@@ -414,8 +396,9 @@ pub async fn on_project_registered(
     caddy_running: Arc<RwLock<Option<RunningCaddy>>>,
     emitter: &EventEmitter,
 ) {
-    let mode = get_dev_mode(pool).await.unwrap_or_default();
-    if mode == DevMode::Native
+    // A container project runs PHP in its pod and owes the native FPM
+    // nothing (ADR 0025).
+    if project.mode == DevMode::Native
         && project.php_version != VERSION_DEFAULT
         && let Err(e) = php::start_fpm_internal(&project.php_version, running_fpm).await
     {
@@ -425,7 +408,7 @@ pub async fn on_project_registered(
         );
     }
 
-    if let Err(e) = reconcile_caddy_if_native(pool, &project.id, caddy_running).await {
+    if let Err(e) = reconcile_project_caddyfile(pool, &project.id, caddy_running).await {
         warn!(
             "[Projects] Failed to configure Caddy for '{}': {}",
             project.name, e
@@ -450,21 +433,20 @@ pub async fn on_projects_registered_batch(
         return;
     }
 
-    let mode = get_dev_mode(pool).await.unwrap_or_default();
-    if mode == DevMode::Native {
-        let mut needs_reload = false;
-        for project in projects {
-            match caddy::reconcile_project_internal(pool, &project.id).await {
-                Ok(changed) => needs_reload |= changed,
-                Err(e) => warn!(
-                    "[Projects] Caddy reconcile failed for '{}': {}",
-                    project.name, e
-                ),
-            }
+    // Every project gets its file, each in the form its own mode asks for
+    // (ADR 0025); one reload covers the batch.
+    let mut needs_reload = false;
+    for project in projects {
+        match caddy::reconcile_project_internal(pool, &project.id).await {
+            Ok(changed) => needs_reload |= changed,
+            Err(e) => warn!(
+                "[Projects] Caddy reconcile failed for '{}': {}",
+                project.name, e
+            ),
         }
-        if needs_reload && let Err(e) = caddy::reload_if_running(&caddy_running).await {
-            warn!("[Projects] Caddy reload failed: {}", e);
-        }
+    }
+    if needs_reload && let Err(e) = caddy::reload_if_running(&caddy_running).await {
+        warn!("[Projects] Caddy reload failed: {}", e);
     }
 
     for project in projects {
