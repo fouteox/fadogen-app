@@ -291,6 +291,7 @@ pub(super) async fn reconcile(
             Some(10) => "database readiness timed out",
             Some(20) => "database identity SQL failed",
             Some(30) => "database TCP authentication failed",
+            Some(40) => "the database named no rules file of its own",
             _ => "database reconciliation failed",
         };
         return Err(ServiceError::InitFailed(phase.into()));
@@ -425,7 +426,7 @@ fn reconciliation_script(database: &ProjectDatabase) -> String {
     // /var/lib/postgresql/18/docker while mounting /var/lib/postgresql.
     let reload = if database.engine == DatabaseEngine::PostgreSql {
         format!(
-            "umask 077\nhba=$(printf 'SHOW hba_file;\\n' | {admin} -qAt)\n[ -n \"$hba\" ] || exit 20\nprintf '%s' {} | {admin} -qAt > \"$hba.fadogen-pending\"\nchown postgres \"$hba.fadogen-pending\"\nsync -f \"$hba.fadogen-pending\"\nmv \"$hba.fadogen-pending\" \"$hba\"\nsync -f \"${{hba%/*}}\"\nprintf 'SELECT pg_reload_conf();\\n' | {admin} >/dev/null 2>&1\n",
+            "umask 077\nhba=$(printf 'SHOW hba_file;\\n' | {admin} -qAt)\n[ -n \"$hba\" ] || exit 40\nprintf '%s' {} | {admin} -qAt > \"$hba.fadogen-pending\"\nchown postgres \"$hba.fadogen-pending\"\nsync -f \"$hba.fadogen-pending\"\nmv \"$hba.fadogen-pending\" \"$hba\"\nsync -f \"${{hba%/*}}\"\nprintf 'SELECT pg_reload_conf();\\n' | {admin} >/dev/null 2>&1\n",
             shell_quote(postgres_hba_sql())
         )
     } else {
