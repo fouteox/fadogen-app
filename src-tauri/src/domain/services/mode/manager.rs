@@ -161,7 +161,8 @@ pub enum ProjectTarget {
     /// only ever says `redis`, and a newborn project has neither a native
     /// instance nor a deposited member, so this is the one gesture that can
     /// settle Valkey — the first deposit fixes it, and every later
-    /// resolution reads it back off that copy (ADR 0025).
+    /// resolution reads it back off that copy, which outranks the native
+    /// instance (ADR 0025).
     Born(Option<CacheEngine>),
     /// Container, following the state the reference copy already records:
     /// the internal redeposit of a reconciliation (a PHP change, a shared
