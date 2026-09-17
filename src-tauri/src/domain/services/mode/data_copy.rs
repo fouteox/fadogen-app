@@ -642,9 +642,13 @@ fn mysql_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> Stri
     let ready_target = mysql_ready(copy, "target_ready", Side::Target);
     // A target with no database yet — a freshly installed native instance —
     // is saved as an empty one rather than refusing the switch.
-    let ensure = format!("printf 'CREATE DATABASE IF NOT EXISTS {quoted};\\n' | {target}\n");
-    let empty = format!(
-        "printf 'DROP DATABASE IF EXISTS {quoted};\\nCREATE DATABASE {quoted};\\n' | {target}\n"
+    let ensure = mysql_statement(
+        &format!("CREATE DATABASE IF NOT EXISTS {quoted};\n"),
+        &target,
+    );
+    let empty = mysql_statement(
+        &format!("DROP DATABASE IF EXISTS {quoted};\nCREATE DATABASE {quoted};\n"),
+        &target,
     );
     match phase {
         Phase::Backup => format!(
@@ -664,12 +668,30 @@ fn mysql_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> Stri
                 &target
             )
         ),
+        // The heredoc's delimiter cannot appear in its body: the backup
+        // reached the host through `decode_base64`, which refuses anything
+        // outside the base64 alphabet — and `FADOGEN_BACKUP` carries an
+        // underscore. A backup that could close the heredoc never became a
+        // backup at all.
         Phase::Restore => format!(
-            "set -eu\n{ready_target}printf 'DROP DATABASE IF EXISTS {quoted};\\n' | {target}\nbase64 \
-             -d <<'FADOGEN_BACKUP' | gzip -d | {target}\n{}\nFADOGEN_BACKUP\n",
+            "set -eu\n{ready_target}{}base64 -d <<'FADOGEN_BACKUP' | gzip -d | {target}\n{}\n\
+             FADOGEN_BACKUP\n",
+            mysql_statement(&format!("DROP DATABASE IF EXISTS {quoted};\n"), &target),
             backup.unwrap_or_default()
         ),
     }
+}
+
+/// One SQL payload handed to a client, quoted whole before the shell ever
+/// sees it — exactly as the identity reconciliation does.
+///
+/// The database name comes from the project's `.env`, which the developer
+/// does not always write themselves, and a name carrying a quote would
+/// otherwise close the literal and run the rest as commands. The member
+/// reaches the shared native instance as a passwordless superuser, so that
+/// would reach every other project's data.
+fn mysql_statement(sql: &str, client: &str) -> String {
+    format!("printf '%s' {} | {client}\n", shell_quote(sql))
 }
 
 fn mysql_identifier(value: &str) -> String {
@@ -1018,6 +1040,56 @@ mod tests {
 
     /// Every event the copy emitted, in order.
     type RecordedEvents = Arc<Mutex<Vec<(String, serde_json::Value)>>>;
+
+    #[tokio::test]
+    async fn a_database_name_cannot_break_out_of_the_copy_scripts() {
+        // The name comes from the project's `.env`, which the developer
+        // does not always write themselves. The member reaches the shared
+        // native instance as a passwordless superuser, so a name escaping
+        // its quotes would reach every other project's data.
+        let dir = tempfile::tempdir().unwrap();
+        // A file is the witness, not a word on standard output: the client
+        // legitimately prints the whole name back, escaped or not.
+        let witness = dir.path().join("broke-out");
+        let hostile = format!("x'; touch {}; #", witness.display());
+        let hostile = hostile.as_str();
+        let mut member = member();
+        member.database = hostile;
+        let copy = DataCopy {
+            direction: CopyDirection::ToContainer,
+            member,
+            gateway: "host.containers.internal",
+            backup_dir: dir.path(),
+            project_id: "ab123456",
+        };
+        for phase in [Phase::Backup, Phase::Load, Phase::Restore] {
+            // The clients are replaced by `cat`, so what the shell hands
+            // the server is what comes back on standard output: anything
+            // the name managed to execute would show up there too.
+            let script = mysql_script(&copy, phase, Some("QkFDS1VQ"))
+                .replace(&mysql_client(&copy, "mariadb", Side::Target), "cat")
+                .replace(&mysql_client(&copy, "mariadb", Side::Source), "cat")
+                .replace(&mysql_client(&copy, "mariadb-dump", Side::Target), "true")
+                .replace(&mysql_client(&copy, "mariadb-dump", Side::Source), "true")
+                .replace(&mysql_client(&copy, "mariadb-admin", Side::Target), "true")
+                .replace(&mysql_client(&copy, "mariadb-admin", Side::Source), "true");
+            let output = tokio::process::Command::new("sh")
+                .arg("-c")
+                .arg(&script)
+                .output()
+                .await
+                .unwrap();
+            let printed = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                !witness.exists(),
+                "{phase:?} ran the name instead of quoting it: {printed}"
+            );
+            assert!(
+                printed.contains(hostile),
+                "{phase:?} must still address the database it was given: {printed}"
+            );
+        }
+    }
 
     #[test]
     fn an_engine_this_ticket_has_not_wired_yet_crosses_without_a_copy() {
