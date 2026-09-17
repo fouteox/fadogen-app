@@ -998,11 +998,17 @@ export type NativeInstall = {
  */
 export type NativePlanWarning = 
 /**
- *  The redis-protocol engine the project's pod runs has no binary on
- *  this platform: the project comes back on `fallback`, and the keys of
- *  its cache stay in the pod's volume (ADR 0025).
+ *  The redis-protocol member the pod runs is not the one the project
+ *  comes back to — another engine, another major, or both: the keys of
+ *  its cache stay in the pod's volume, a copy only crossing between the
+ *  same version (ADR 0025).
+ * 
+ *  The platform having no binary for the pod's engine is one way here;
+ *  a native instance of another flavour already listening on the `.env`
+ *  port is another, since that instance is what the project comes back
+ *  to.
  */
-{ kind: "cacheEngineUnavailable"; service: ServiceType; fallback: ServiceType } | 
+{ kind: "cacheNotCopied"; podService: ServiceType; podMajor: string; nativeService: ServiceType; nativeMajor: string } | 
 /**
  *  The major the project's member runs has no binary on this platform:
  *  it comes back on the highest one served, `None` when the platform

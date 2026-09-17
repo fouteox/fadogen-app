@@ -21,7 +21,7 @@ use crate::domain::services::datastore::ports::next_free_port;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mode::env_services::{DerivedServices, PortKey};
 use crate::domain::services::mode::native_link;
-use crate::domain::units::catalog::{self, CacheEngine};
+use crate::domain::units::catalog::CacheEngine;
 
 /// Everything the plan is computed from, read once by the command layer:
 /// the project's `.env` derivation, the installed native services, the
@@ -80,14 +80,26 @@ pub struct EnvWrite {
 /// What a project loses by coming back native on this platform. Every case
 /// fires where the metadata has no entry, never on the platform's name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum NativePlanWarning {
-    /// The redis-protocol engine the project's pod runs has no binary on
-    /// this platform: the project comes back on `fallback`, and the keys of
-    /// its cache stay in the pod's volume (ADR 0025).
-    CacheEngineUnavailable {
-        service: ServiceType,
-        fallback: ServiceType,
+    /// The redis-protocol member the pod runs is not the one the project
+    /// comes back to — another engine, another major, or both: the keys of
+    /// its cache stay in the pod's volume, a copy only crossing between the
+    /// same version (ADR 0025).
+    ///
+    /// The platform having no binary for the pod's engine is one way here;
+    /// a native instance of another flavour already listening on the `.env`
+    /// port is another, since that instance is what the project comes back
+    /// to.
+    CacheNotCopied {
+        pod_service: ServiceType,
+        pod_major: String,
+        native_service: ServiceType,
+        native_major: String,
     },
     /// The major the project's member runs has no binary on this platform:
     /// it comes back on the highest one served, `None` when the platform
@@ -225,6 +237,19 @@ fn plan_member(
     }
 }
 
+/// One stateful member as the plan takes it in hand: what it runs, where
+/// its `.env` addresses it, and how that address is spelled.
+struct MemberRequest<'a> {
+    service_type: ServiceType,
+    major: String,
+    /// The port the project's `.env` currently names.
+    env_port: u16,
+    port_key: PortKey,
+    /// This member's connection spelled as a URL on a given port, for the
+    /// keys that carry one.
+    url: &'a dyn Fn(u16) -> String,
+}
+
 /// The `.env` write that moves a member to `port`, in the shape the key
 /// carrying that port takes: the split key on its own, or the whole URL
 /// rebuilt around the new port — which is what the creation writes and what
@@ -232,24 +257,49 @@ fn plan_member(
 ///
 /// `None` when the key cannot be rewritten without dropping what the
 /// derivation does not read; the caller warns instead.
-fn env_write(
-    port_key: PortKey,
-    split_key: &str,
-    port: u16,
-    url: impl FnOnce() -> String,
-) -> Option<EnvWrite> {
-    match port_key {
-        PortKey::Split => Some(EnvWrite {
-            key: split_key.to_string(),
+fn env_write(member: &MemberRequest<'_>, port: u16) -> Option<EnvWrite> {
+    match member.port_key {
+        PortKey::Split(key) => Some(EnvWrite {
+            key: key.to_string(),
             value: port.to_string(),
             port,
         }),
         PortKey::Url(key) => Some(EnvWrite {
             key: key.to_string(),
-            value: url(),
+            value: (member.url)(port),
             port,
         }),
         PortKey::MessengerDsn => None,
+    }
+}
+
+/// One member's half of the plan: the major this platform actually serves,
+/// where that member comes back, and the `.env` write that follows it.
+fn plan_stateful_member(
+    installed: &[ServiceVersion],
+    metadata: &ServicesMetadata,
+    member: MemberRequest<'_>,
+    plan: &mut NativeSwitchPlan,
+) {
+    let Some(major) = served_major(
+        metadata,
+        member.service_type,
+        member.major.clone(),
+        &mut plan.warnings,
+    ) else {
+        return;
+    };
+    let resolved = plan_member(installed, member.service_type, &major, member.env_port);
+    plan.installs.extend(resolved.install);
+    if resolved.port == member.env_port {
+        return;
+    }
+    match env_write(&member, resolved.port) {
+        Some(write) => plan.env_writes.push(write),
+        None => plan.warnings.push(NativePlanWarning::PortNotWritable {
+            service: member.service_type,
+            port: resolved.port,
+        }),
     }
 }
 
@@ -281,34 +331,22 @@ pub fn build_plan(inputs: &NativePlanInputs<'_>) -> NativeSwitchPlan {
     let mut plan = NativeSwitchPlan::default();
     if let Some(database) = &inputs.derived.database {
         let service_type = native_link::database_service_type(database.engine);
-        let major = native_link::database_major(inputs.installed, database.engine, database.port);
-        if let Some(major) = served_major(inputs.metadata, service_type, major, &mut plan.warnings)
-        {
-            let member = plan_member(inputs.installed, service_type, &major, database.port);
-            plan.installs.extend(member.install);
-            if member.port != database.port {
-                let write = env_write(database.port_key, "DB_PORT", member.port, || {
-                    catalog::rebuild_connection_url(
-                        database
-                            .url_scheme
-                            .as_deref()
-                            .unwrap_or_else(|| database.engine.connection_name()),
-                        &database.username,
-                        &database.password,
-                        member.port,
-                        Some(&database.database),
-                        &database.options,
-                    )
-                });
-                match write {
-                    Some(write) => plan.env_writes.push(write),
-                    None => plan.warnings.push(NativePlanWarning::PortNotWritable {
-                        service: service_type,
-                        port: member.port,
-                    }),
-                }
-            }
-        }
+        plan_stateful_member(
+            inputs.installed,
+            inputs.metadata,
+            MemberRequest {
+                service_type,
+                major: native_link::database_major(
+                    inputs.installed,
+                    database.engine,
+                    database.port,
+                ),
+                env_port: database.port,
+                port_key: database.port_key,
+                url: &|port| database.connection_url(port),
+            },
+            &mut plan,
+        );
     }
     if let Some(cache) = &inputs.derived.cache {
         // No birth choice here: a project coming back native was born long
@@ -323,43 +361,39 @@ pub fn build_plan(inputs: &NativePlanInputs<'_>) -> NativeSwitchPlan {
         let mut major = major;
         // Valkey has no binary on every platform the metadata serves. The
         // `.env` says `redis` either way, so only the port can move: the
-        // project comes back on a native Redis, and the keys its pod holds
-        // stay in that pod's volume (ADR 0025).
+        // project comes back on a native Redis instead.
         if highest_served_major(inputs.metadata, service_type).is_none()
             && let Some(fallback_major) = highest_served_major(inputs.metadata, ServiceType::Redis)
         {
-            plan.warnings
-                .push(NativePlanWarning::CacheEngineUnavailable {
-                    service: service_type,
-                    fallback: ServiceType::Redis,
-                });
             service_type = ServiceType::Redis;
             major = fallback_major;
         }
-        if let Some(major) = served_major(inputs.metadata, service_type, major, &mut plan.warnings)
-        {
-            let member = plan_member(inputs.installed, service_type, &major, cache.port);
-            plan.installs.extend(member.install);
-            if member.port != cache.port {
-                let write = env_write(cache.port_key, "REDIS_PORT", member.port, || {
-                    catalog::rebuild_connection_url(
-                        "redis",
-                        &cache.username,
-                        &cache.password,
-                        member.port,
-                        cache.redis_database.as_deref(),
-                        &cache.options,
-                    )
+        // Whatever led here, a member the pod does not run is a member its
+        // keys cannot be copied into: the deposit is what the pod runs, and
+        // the copy only crosses between the same version (ADR 0025).
+        if let Some((pod_engine, pod_major)) = &inputs.deposited_cache {
+            let pod_service = native_link::cache_service_type(*pod_engine);
+            if pod_service != service_type || *pod_major != major {
+                plan.warnings.push(NativePlanWarning::CacheNotCopied {
+                    pod_service,
+                    pod_major: pod_major.clone(),
+                    native_service: service_type,
+                    native_major: major.clone(),
                 });
-                match write {
-                    Some(write) => plan.env_writes.push(write),
-                    None => plan.warnings.push(NativePlanWarning::PortNotWritable {
-                        service: service_type,
-                        port: member.port,
-                    }),
-                }
             }
         }
+        plan_stateful_member(
+            inputs.installed,
+            inputs.metadata,
+            MemberRequest {
+                service_type,
+                major,
+                env_port: cache.port,
+                port_key: cache.port_key,
+                url: &|port| cache.connection_url(port),
+            },
+            &mut plan,
+        );
     }
     // The shared services never become plan actions: they stay native in
     // both modes where a binary exists, and where none does the project
@@ -610,9 +644,11 @@ mod tests {
         assert_eq!(plan.env_writes, vec![]);
         assert_eq!(
             plan.warnings,
-            vec![NativePlanWarning::CacheEngineUnavailable {
-                service: ServiceType::Valkey,
-                fallback: ServiceType::Redis,
+            vec![NativePlanWarning::CacheNotCopied {
+                pod_service: ServiceType::Valkey,
+                pod_major: "9".to_string(),
+                native_service: ServiceType::Redis,
+                native_major: "8".to_string(),
             }]
         );
     }
@@ -870,6 +906,112 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.path().join(".env")).expect("read"),
             "APP_ENV=dev\nDATABASE_URL=\"mysql://root@127.0.0.1:3307/app?charset=utf8mb4\"\n"
+        );
+    }
+
+    #[test]
+    fn a_cache_coming_back_on_another_engine_says_its_keys_stay_behind() {
+        // The pod runs Valkey, but a native Redis already listens on the
+        // `.env` port, so that instance is what the project comes back to
+        // (ADR 0025). Nothing to install, nothing to write — and the keys
+        // of the pod's cache stay where they are, which has to be said.
+        let derived = laravel("CACHE_STORE=redis\nREDIS_HOST=127.0.0.1\nREDIS_PORT=6379\n");
+        let installed = [service(ServiceType::Redis, "8", 6379)];
+        let plan = build_plan(&NativePlanInputs {
+            derived: &derived,
+            installed: &installed,
+            deposited_cache: Some((CacheEngine::Valkey, "9".to_string())),
+            metadata: &macos_metadata(),
+            typesense_available: true,
+            garage_available: true,
+        });
+        assert_eq!(plan.installs, vec![]);
+        assert_eq!(plan.env_writes, vec![]);
+        assert_eq!(
+            plan.warnings,
+            vec![NativePlanWarning::CacheNotCopied {
+                pod_service: ServiceType::Valkey,
+                pod_major: "9".to_string(),
+                native_service: ServiceType::Redis,
+                native_major: "8".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_cache_coming_back_on_its_own_engine_and_major_says_nothing() {
+        let derived = laravel("CACHE_STORE=redis\nREDIS_HOST=127.0.0.1\nREDIS_PORT=6379\n");
+        let installed = [service(ServiceType::Valkey, "9", 6379)];
+        let plan = build_plan(&NativePlanInputs {
+            derived: &derived,
+            installed: &installed,
+            deposited_cache: Some((CacheEngine::Valkey, "9".to_string())),
+            metadata: &macos_metadata(),
+            typesense_available: true,
+            garage_available: true,
+        });
+        assert!(plan.is_empty());
+    }
+
+    #[test]
+    fn an_env_port_another_major_holds_installs_beside_it_and_moves_the_env() {
+        // MariaDB 10 is the project's native instance, so its member runs
+        // 10 — but this platform stopped serving 10, so the project comes
+        // back on 11, which cannot take the port 10 already holds.
+        let derived = laravel("DB_CONNECTION=mariadb\nDB_PORT=3306\n");
+        let installed = [service(ServiceType::MariaDB, "10", 3306)];
+        let plan = build_plan(&NativePlanInputs {
+            derived: &derived,
+            installed: &installed,
+            deposited_cache: None,
+            metadata: &metadata(&[("mariadb", &["11"])]),
+            typesense_available: true,
+            garage_available: true,
+        });
+        assert_eq!(
+            plan.installs,
+            vec![NativeInstall {
+                service_type: ServiceType::MariaDB,
+                major: "11".to_string(),
+                port: 3307,
+            }]
+        );
+        assert_eq!(
+            plan.env_writes,
+            vec![EnvWrite {
+                key: "DB_PORT".to_string(),
+                value: "3307".to_string(),
+                port: 3307,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_port_only_a_messenger_dsn_names_is_moved_by_hand() {
+        // Rebuilding that DSN would drop the stream name and the transport
+        // options the derivation never reads, so the plan says so instead
+        // of writing a value it cannot spell.
+        let derived = env_services::derive_services(
+            "MESSENGER_TRANSPORT_DSN=redis://127.0.0.1:6379/messages\n",
+            Dialect::Symfony,
+        );
+        let installed = [service(ServiceType::Redis, "8", 6380)];
+        let plan = build_plan(&NativePlanInputs {
+            derived: &derived,
+            installed: &installed,
+            deposited_cache: None,
+            metadata: &macos_metadata(),
+            typesense_available: true,
+            garage_available: true,
+        });
+        assert_eq!(plan.installs, vec![]);
+        assert_eq!(plan.env_writes, vec![]);
+        assert_eq!(
+            plan.warnings,
+            vec![NativePlanWarning::PortNotWritable {
+                service: ServiceType::Redis,
+                port: 6380,
+            }]
         );
     }
 }

@@ -46,8 +46,7 @@ import {
   useProjectMode,
 } from "@/hooks/queries/use-mode";
 import { useSettings, useUpdateSettings } from "@/hooks/queries/use-settings";
-import { ModeDataNoticeDialog } from "@/components/mode-data-notice-dialog";
-import { NativeSwitchPlanDialog } from "@/components/native-switch-plan-dialog";
+import { ModeSwitchDialog } from "@/components/mode-switch-dialog";
 import { isNativePlanEmpty } from "@/lib/native-plan";
 import type { NativeSwitchPlan } from "@/bindings";
 import { containerModeUnavailableReason } from "@/lib/podman";
@@ -243,18 +242,17 @@ function ModeSection({ project }: { project: Project }) {
   const modeMutation = useProjectMode(project.id);
   const { data: settings } = useSettings();
   const updateSettings = useUpdateSettings();
-  // The notice announces the copy this switch performs and the divergence
-  // of the two storages afterwards: once per project, unless the developer
-  // silenced it for every project (ADR 0025).
-  const [noticePending, setNoticePending] = useState(false);
-  // The plan the Native direction needs, validated before anything is
-  // installed or written. Both directions compute it: the way in announces
-  // what the way back would leave behind.
-  const [plan, setPlan] = useState<NativeSwitchPlan | null>(null);
-  const [planPending, setPlanPending] = useState(false);
+  // The pending gesture: which mode it moves to, and the plan the developer
+  // decides on. Going Native the plan IS the gesture, going Container it
+  // announces what coming back will take (ADR 0025).
+  const [pending, setPending] = useState<{ target: DevMode; plan: NativeSwitchPlan } | null>(null);
   const [computing, setComputing] = useState(false);
 
   const unavailable = status ? containerModeUnavailableReason(t, status.podman) : null;
+  // The data notice is owed once per project, unless the developer silenced
+  // it for every project (ADR 0025).
+  const showsDataNotice =
+    !project.mode_notice_acknowledged && settings?.modeDataNoticeAcknowledged !== true;
   const isBusy = modeMutation.isPending || updateSettings.isPending || computing;
 
   const switchTo = (mode: DevMode, planAccepted = false) => {
@@ -274,27 +272,30 @@ function ModeSection({ project }: { project: Project }) {
 
   const handleChange = async (value: string | null) => {
     if (value === null || isBusy || value === project.mode) return;
-    const mode = value as DevMode;
+    const target = value as DevMode;
     setComputing(true);
     try {
-      if (mode === DEV_MODE.NATIVE) {
+      if (target === DEV_MODE.NATIVE) {
         // The way back needs the plan. It is read over the network, and a
         // read that fails refuses the gesture: switching blind would leave
         // the project addressing services this machine does not run.
-        const computed = await api.planNativeSwitch(project.id);
-        setPlan(computed);
-        if (isNativePlanEmpty(computed)) switchTo(mode);
-        else setPlanPending(true);
+        const plan = await api.planNativeSwitch(project.id);
+        if (isNativePlanEmpty(plan)) switchTo(target);
+        else setPending({ target, plan });
         return;
       }
       // The way in only announces the plan; the switch itself does not
       // depend on it, so a failed read costs the announcement alone.
-      const computed = await api.planNativeSwitch(project.id).catch(() => null);
-      setPlan(computed);
-      const showsDataNotice =
-        !project.mode_notice_acknowledged && settings?.modeDataNoticeAcknowledged !== true;
-      if (showsDataNotice || (computed?.warnings.length ?? 0) > 0) setNoticePending(true);
-      else switchTo(mode);
+      const plan = await api.planNativeSwitch(project.id).catch(() => null);
+      if (plan !== null && (showsDataNotice || !isNativePlanEmpty(plan))) {
+        setPending({ target, plan });
+        return;
+      }
+      if (plan === null && showsDataNotice) {
+        setPending({ target, plan: { installs: [], envWrites: [], warnings: [] } });
+        return;
+      }
+      switchTo(target);
     } catch (error) {
       toast.error(getErrorMessage(error, t("Failed to switch the mode")));
     } finally {
@@ -302,8 +303,14 @@ function ModeSection({ project }: { project: Project }) {
     }
   };
 
-  const confirmNotice = async (silenced: boolean) => {
-    setNoticePending(false);
+  const confirmPending = async (silenced: boolean) => {
+    if (pending === null) return;
+    const { target } = pending;
+    setPending(null);
+    if (target === DEV_MODE.NATIVE) {
+      switchTo(target, true);
+      return;
+    }
     // The acknowledgement lands BEFORE the switch: a failure here would
     // otherwise reopen the notice at every later gesture, or skip it for
     // good on a silenced box that never reached the settings.
@@ -316,12 +323,7 @@ function ModeSection({ project }: { project: Project }) {
       toast.error(getErrorMessage(error, t("Failed to switch the mode")));
       return;
     }
-    switchTo(DEV_MODE.CONTAINER);
-  };
-
-  const confirmPlan = () => {
-    setPlanPending(false);
-    switchTo(DEV_MODE.NATIVE, true);
+    switchTo(target);
   };
 
   return (
@@ -361,22 +363,14 @@ function ModeSection({ project }: { project: Project }) {
         )}
       </div>
 
-      <ModeDataNoticeDialog
-        open={noticePending}
-        warnings={plan?.warnings ?? []}
-        showDataNotice={
-          !project.mode_notice_acknowledged && settings?.modeDataNoticeAcknowledged !== true
-        }
-        onConfirm={confirmNotice}
-        onCancel={() => setNoticePending(false)}
-      />
-
-      <NativeSwitchPlanDialog
-        open={planPending}
-        plan={plan}
+      <ModeSwitchDialog
+        open={pending !== null}
+        target={pending?.target ?? DEV_MODE.NATIVE}
+        plan={pending?.plan ?? null}
+        showDataNotice={showsDataNotice}
         busy={modeMutation.isPending}
-        onConfirm={confirmPlan}
-        onCancel={() => setPlanPending(false)}
+        onConfirm={(silenced) => void confirmPending(silenced)}
+        onCancel={() => setPending(null)}
       />
     </div>
   );

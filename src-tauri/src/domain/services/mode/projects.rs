@@ -298,11 +298,6 @@ async fn resolve_listed_project(
     ))
 }
 
-/// Resolves one project into its pod spec, the desired state forced to
-/// `enabled`: the toggle IS the desired-state gesture (ADR 0017), so the
-/// reference copy is not consulted. Unlike the bulk resolution, a missing
-/// tree is an error — the gesture targets that very project, and skipping it
-/// would silently do nothing.
 /// Everything a native switch plan is computed from, read for one project.
 pub struct ProjectNativeInputs {
     /// Absolute path of the project tree, where the `.env` the plan writes
@@ -338,6 +333,11 @@ pub async fn native_plan_inputs(
     })
 }
 
+/// Resolves one project into its pod spec, the desired state forced to
+/// `enabled`: the toggle IS the desired-state gesture (ADR 0017), so the
+/// reference copy is not consulted. Unlike the bulk resolution, a missing
+/// tree is an error — the gesture targets that very project, and skipping it
+/// would silently do nothing.
 pub async fn resolve_project_pod(
     pool: &SqlitePool,
     php_settings_root: &Path,

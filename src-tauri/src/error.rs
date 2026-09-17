@@ -161,6 +161,11 @@ impl ErrorInfo for InfraError {
                 "Download error: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
+            Self::NotFound(url) => (
+                "downloadNotFound",
+                "Nothing published at {{path}}",
+                ErrorArgs::Path { path: url.clone() },
+            ),
             Self::Keyring(d) => (
                 "keyring",
                 "Keyring error: {{detail}}",
