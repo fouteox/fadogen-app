@@ -47,6 +47,9 @@ import {
 } from "@/hooks/queries/use-mode";
 import { useSettings, useUpdateSettings } from "@/hooks/queries/use-settings";
 import { ModeDataNoticeDialog } from "@/components/mode-data-notice-dialog";
+import { NativeSwitchPlanDialog } from "@/components/native-switch-plan-dialog";
+import { isNativePlanEmpty } from "@/lib/native-plan";
+import type { NativeSwitchPlan } from "@/bindings";
 import { containerModeUnavailableReason } from "@/lib/podman";
 import { DEV_MODE, type DevMode, type Project } from "@/types";
 import * as api from "@/lib/api";
@@ -244,30 +247,59 @@ function ModeSection({ project }: { project: Project }) {
   // of the two storages afterwards: once per project, unless the developer
   // silenced it for every project (ADR 0025).
   const [noticePending, setNoticePending] = useState(false);
+  // The plan the Native direction needs, validated before anything is
+  // installed or written. Both directions compute it: the way in announces
+  // what the way back would leave behind.
+  const [plan, setPlan] = useState<NativeSwitchPlan | null>(null);
+  const [planPending, setPlanPending] = useState(false);
+  const [computing, setComputing] = useState(false);
 
   const unavailable = status ? containerModeUnavailableReason(t, status.podman) : null;
-  const isBusy = modeMutation.isPending || updateSettings.isPending;
+  const isBusy = modeMutation.isPending || updateSettings.isPending || computing;
 
-  const switchTo = (mode: DevMode) => {
-    modeMutation.mutate(mode, {
-      onSuccess: () =>
-        toast.success(
-          mode === DEV_MODE.CONTAINER
-            ? t("Project switched to Container mode")
-            : t("Project switched to Native mode"),
-        ),
-      onError: (error) => toast.error(getErrorMessage(error, t("Failed to switch the mode"))),
-    });
+  const switchTo = (mode: DevMode, planAccepted = false) => {
+    modeMutation.mutate(
+      { mode, planAccepted },
+      {
+        onSuccess: () =>
+          toast.success(
+            mode === DEV_MODE.CONTAINER
+              ? t("Project switched to Container mode")
+              : t("Project switched to Native mode"),
+          ),
+        onError: (error) => toast.error(getErrorMessage(error, t("Failed to switch the mode"))),
+      },
+    );
   };
 
-  const handleChange = (value: string | null) => {
+  const handleChange = async (value: string | null) => {
     if (value === null || isBusy || value === project.mode) return;
     const mode = value as DevMode;
-    if (
-      mode === DEV_MODE.CONTAINER &&
-      !project.mode_notice_acknowledged &&
-      settings?.modeDataNoticeAcknowledged !== true
-    ) {
+    // The plan is read for both directions: it is what the way back needs,
+    // and what the way in announces. A plan that cannot be computed refuses
+    // the gesture rather than switching blind.
+    setComputing(true);
+    let computed: NativeSwitchPlan;
+    try {
+      computed = await api.planNativeSwitch(project.id);
+    } catch (error) {
+      toast.error(getErrorMessage(error, t("Failed to switch the mode")));
+      return;
+    } finally {
+      setComputing(false);
+    }
+    setPlan(computed);
+    if (mode === DEV_MODE.NATIVE) {
+      if (isNativePlanEmpty(computed)) {
+        switchTo(mode);
+        return;
+      }
+      setPlanPending(true);
+      return;
+    }
+    const showsDataNotice =
+      !project.mode_notice_acknowledged && settings?.modeDataNoticeAcknowledged !== true;
+    if (showsDataNotice || computed.warnings.length > 0) {
       setNoticePending(true);
       return;
     }
@@ -291,6 +323,11 @@ function ModeSection({ project }: { project: Project }) {
     switchTo(DEV_MODE.CONTAINER);
   };
 
+  const confirmPlan = () => {
+    setPlanPending(false);
+    switchTo(DEV_MODE.NATIVE, true);
+  };
+
   return (
     <div>
       <h2 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
@@ -308,7 +345,7 @@ function ModeSection({ project }: { project: Project }) {
           </div>
           <div className="flex items-center gap-1">
             {isBusy && <Loader2 className="size-3 animate-spin" />}
-            <Select value={project.mode} onValueChange={handleChange}>
+            <Select value={project.mode} onValueChange={(value) => void handleChange(value)}>
               <SelectTrigger size="sm" className="w-32" disabled={isBusy}>
                 <SelectValue />
               </SelectTrigger>
@@ -330,8 +367,20 @@ function ModeSection({ project }: { project: Project }) {
 
       <ModeDataNoticeDialog
         open={noticePending}
+        warnings={plan?.warnings ?? []}
+        showDataNotice={
+          !project.mode_notice_acknowledged && settings?.modeDataNoticeAcknowledged !== true
+        }
         onConfirm={confirmNotice}
         onCancel={() => setNoticePending(false)}
+      />
+
+      <NativeSwitchPlanDialog
+        open={planPending}
+        plan={plan}
+        busy={modeMutation.isPending}
+        onConfirm={confirmPlan}
+        onCancel={() => setPlanPending(false)}
       />
     </div>
   );
