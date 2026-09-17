@@ -59,7 +59,7 @@ La copie du cache tourne depuis contre les images épinglées, `redis:8.10.1` et
 
 Le préfixe ne borne pas une base logique. `config/database.php` donne au cache sa propre connexion sur `REDIS_CACHE_DB`, dont le défaut est 1, et laisse files d'attente et sessions sur 0 : un projet Laravel vit donc dans deux bases logiques à la fois. Une copie qui n'en suivrait qu'une emporterait la moitié du projet et, en entrant dans le pod, effacerait l'autre. La copie parcourt toutes les bases que `INFO keyspace` annonce, et `MIGRATE` rend chaque clé à celle dont elle vient.
 
-Le serveur de réserve parle sur la sortie standard. La sauvegarde du cache est le RDB d'un serveur que le membre lance le temps de la phase, et ce RDB revient à l'hôte en base64 sur cette même sortie. Un `redis-server --daemonize yes` sans `--logfile` y écrit ses lignes de démarrage, qui décalent le padding du flux et rendent la sauvegarde illisible. Le banc l'a trouvé au premier essai.
+Le serveur de réserve parle sur la sortie standard. La sauvegarde du cache est le RDB d'un serveur que le membre lance le temps de la phase, et ce RDB revient à l'hôte en base64 sur cette même sortie. Un `redis-server --daemonize yes` sans `--logfile` y écrit ses lignes de démarrage, qui décalent le padding du flux et rendent la sauvegarde illisible. Le banc l'a trouvé au premier essai. Le même piège tenait la copie PostgreSQL, `psql` accusant sur la sortie standard chaque instruction qu'on lui donne, et #173 l'a réglé en donnant à l'encodeur un canal à lui : toute phase de sauvegarde ouvre désormais `exec 3>&1 1>&2` et encode sur ce descripteur, le cache compris, le `--logfile` de la réserve restant ce qui la muselle avant même que la phase ne tourne.
 
 ## Pièges du banc
 

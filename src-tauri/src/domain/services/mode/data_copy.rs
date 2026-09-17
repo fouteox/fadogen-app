@@ -752,7 +752,7 @@ pub(super) const DUMP_RECEIPT: &str = "/tmp/fadogen-dump.rc";
 /// four — so the encoder is given a channel of its own and standard output
 /// goes to standard error. Nothing is silenced by that: a client still says
 /// what it was handed, next to the errors it raises anyway.
-const BACKUP_CHANNEL: &str = "exec 3>&1 1>&2\n";
+pub(super) const BACKUP_CHANNEL: &str = "exec 3>&1 1>&2\n";
 
 /// Where a backup phase encodes the dump it reads: the channel opened
 /// above, which carries nothing else.

@@ -26,7 +26,7 @@ use crate::domain::servers::provisioning::shell_quote;
 use crate::domain::services::datastore::model::ServiceVersion;
 use crate::domain::services::error::Result;
 use crate::domain::services::mode::data_copy::{
-    self, CopyDirection, MemberCopy, Phase, Side, ready_loop,
+    self, BACKUP_CHANNEL, CopyDirection, MemberCopy, Phase, Side, ready_loop,
 };
 use crate::domain::services::mode::engine::Platform;
 use crate::domain::services::mode::native_link;
@@ -494,9 +494,11 @@ fn start_reserve(copy: &CacheCopy<'_>, backup: Option<&str>) -> String {
              FADOGEN_BACKUP\n"
         ));
     }
-    // The log file is what keeps the reserve off standard output, which
-    // the backup itself travels on: a daemonized server with none writes
-    // its own startup lines there, and the phase comes back unreadable.
+    // The log file is what keeps the reserve off the channel the backup
+    // travels on: a daemonized server with none writes its own startup
+    // lines on standard output, which a backup phase has already handed to
+    // standard error — but this one is written before that phase ever runs
+    // it, and outlives it.
     script.push_str(&format!(
         "{} --port 0 --unixsocket {RESERVE_SOCKET} --dir {RESERVE_DIR} --dbfilename {RESERVE_RDB} \
          --logfile {RESERVE_DIR}/reserve.log --save '' --appendonly no --daemonize yes\n",
@@ -529,8 +531,8 @@ fn cache_script(copy: &CacheCopy<'_>, phase: Phase, backup: Option<&str>) -> Str
         // else: a reserve server replicates it whole, drops what is not the
         // project's, and saves the RDB this backup is.
         (Phase::Backup, _) => format!(
-            "set -eu\n{ready_target}{}{}{}{reserve} SAVE >/dev/null\ngzip -c \
-             {RESERVE_DIR}/{RESERVE_RDB} | base64\n{}",
+            "set -eu\n{BACKUP_CHANNEL}{ready_target}{}{}{}{reserve} SAVE >/dev/null\ngzip -c \
+             {RESERVE_DIR}/{RESERVE_RDB} | base64 >&3\n{}",
             start_reserve(copy, None),
             replicate(copy, &reserve, Side::Target),
             prune(copy, &reserve),
@@ -951,6 +953,10 @@ echo OK
                 "{direction:?} saves its own target: {script}"
             );
             assert!(script.contains("--port 0 --unixsocket"));
+            assert!(
+                script.starts_with("set -eu\nexec 3>&1 1>&2\n"),
+                "standard output belongs to the backup alone: {script}"
+            );
             assert!(
                 script.contains("--logfile /tmp/fadogen-cache-reserve/reserve.log"),
                 "the reserve's own lines stay off the channel the backup travels on"
