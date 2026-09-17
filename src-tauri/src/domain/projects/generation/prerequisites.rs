@@ -4,6 +4,7 @@ use crate::domain::services::datastore::model::{
     AvailableServiceVersion, ServiceType, ServiceVersion,
 };
 use crate::domain::services::singleton::{ProjectSingleton, ServiceRunStatus};
+use crate::domain::units::catalog::CacheEngine;
 
 use super::model::{
     CreateLaravelProjectRequest, CreateSymfonyProjectRequest, Database, DatastoreAction,
@@ -73,6 +74,20 @@ impl CreateLaravelProjectRequest {
             datastores: required_datastore_types(self),
             singletons: required_singletons(self),
             outdated_choices: self.outdated_datastore_choices.clone(),
+        }
+    }
+
+    /// The redis-protocol flavour this request asks for, which a Container
+    /// creation carries to the first deposit of its pod: the `.env` only
+    /// ever says `redis`, and a newborn project has neither a native
+    /// instance nor a deposited member to name Valkey (ADR 0025). A queue on
+    /// the database, or none at all, writes no cache in the `.env` and
+    /// settles nothing.
+    pub fn born_cache_engine(&self) -> Option<CacheEngine> {
+        match (self.queue_service, self.queue_backend) {
+            (QueueService::None, _) | (_, QueueBackend::Database) => None,
+            (_, QueueBackend::Redis) => Some(CacheEngine::Redis),
+            (_, QueueBackend::Valkey) => Some(CacheEngine::Valkey),
         }
     }
 }
