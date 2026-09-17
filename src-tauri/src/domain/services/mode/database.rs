@@ -14,8 +14,11 @@ use crate::infra::podman::PodmanPort;
 
 use super::projects::{self, ProjectPod};
 
-const POSTGRES_ADMIN: &str = crate::domain::units::catalog::POSTGRESQL_ADMIN_ROLE;
-const POSTGRES_OWNER: &str = "_fadogen_owner";
+/// The two roles the reconciliation reserves, which the data copy borrows:
+/// the volume's bootstrap superuser, and the role every application login
+/// starts its sessions as and every object of the project belongs to.
+pub(super) const POSTGRES_ADMIN: &str = crate::domain::units::catalog::POSTGRESQL_ADMIN_ROLE;
+pub(super) const POSTGRES_OWNER: &str = "_fadogen_owner";
 
 fn state_path(
     reference_dir: &Path,
@@ -272,7 +275,7 @@ fn failure(pod: &ProjectPod, detail: &str) -> ServiceError {
 
 /// SQL and credentials travel over stdin; neither transport errors nor SQL
 /// stderr are reflected to logs, where client errors can echo whole queries.
-async fn reconcile(
+pub(super) async fn reconcile(
     podman: &impl PodmanPort,
     container: &str,
     database: &ProjectDatabase,
@@ -288,6 +291,7 @@ async fn reconcile(
             Some(10) => "database readiness timed out",
             Some(20) => "database identity SQL failed",
             Some(30) => "database TCP authentication failed",
+            Some(40) => "the database named no rules file of its own",
             _ => "database reconciliation failed",
         };
         return Err(ServiceError::InitFailed(phase.into()));
@@ -295,7 +299,10 @@ async fn reconcile(
     Ok(())
 }
 
-fn literal(value: &str) -> String {
+/// One value as SQL reads it, whatever quote it carries. Shared with the
+/// data copy, which names the project's database to `format('%I', …)` the
+/// same way rather than quoting an identifier by hand.
+pub(super) fn literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
@@ -414,9 +421,12 @@ fn reconciliation_script(database: &ProjectDatabase) -> String {
             database.port
         )
     };
+    // The server names its own rules file: an image's data directory is
+    // not where its volume is mounted, PostgreSQL 18 keeping its data under
+    // /var/lib/postgresql/18/docker while mounting /var/lib/postgresql.
     let reload = if database.engine == DatabaseEngine::PostgreSql {
         format!(
-            "umask 077\nprintf '%s' {} | {admin} -qAt > /var/lib/postgresql/data/pg_hba.fadogen-pending\nchown postgres /var/lib/postgresql/data/pg_hba.fadogen-pending\nsync -f /var/lib/postgresql/data/pg_hba.fadogen-pending\nmv /var/lib/postgresql/data/pg_hba.fadogen-pending /var/lib/postgresql/data/pg_hba.conf\nsync -f /var/lib/postgresql/data\nprintf 'SELECT pg_reload_conf();\\n' | {admin} >/dev/null 2>&1\n",
+            "umask 077\nhba=$(printf 'SHOW hba_file;\\n' | {admin} -qAt)\n[ -n \"$hba\" ] || exit 40\nprintf '%s' {} | {admin} -qAt > \"$hba.fadogen-pending\"\nchown postgres \"$hba.fadogen-pending\"\nsync -f \"$hba.fadogen-pending\"\nmv \"$hba.fadogen-pending\" \"$hba\"\nsync -f \"${{hba%/*}}\"\nprintf 'SELECT pg_reload_conf();\\n' | {admin} >/dev/null 2>&1\n",
             shell_quote(postgres_hba_sql())
         )
     } else {
@@ -720,6 +730,21 @@ mod tests {
             let db = pod(engine).database.unwrap();
             assert!(reconciliation_script(&db).contains(&format!("ready() {{ {executable} ")));
         }
+    }
+
+    #[test]
+    fn the_hba_rules_are_written_where_the_server_says_they_live() {
+        // PGDATA is not the mount point: the postgres 18 image mounts
+        // /var/lib/postgresql and keeps its data under
+        // /var/lib/postgresql/18/docker, where 14 to 17 mount the data
+        // directory itself. A path spelled out here writes the rules where
+        // no server reads them, and the reconciliation dies on the move.
+        let script = reconciliation_script(&pod(DatabaseEngine::PostgreSql).database.unwrap());
+        assert!(script.contains("SHOW hba_file;"));
+        assert!(
+            !script.contains("/var/lib/postgresql"),
+            "the server names its own file: {script}"
+        );
     }
 
     #[test]
