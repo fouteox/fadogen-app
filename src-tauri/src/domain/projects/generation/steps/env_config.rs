@@ -4,7 +4,7 @@ use crate::domain::projects::generation::model::{
 };
 use crate::domain::projects::generation::pipeline::EnvServicePorts;
 use crate::domain::services::caddy;
-use crate::domain::units::catalog::{MARIADB_IMAGE, MYSQL_IMAGE, POSTGRESQL_IMAGE};
+use crate::domain::units::catalog::{self, DatabaseEngine};
 use std::path::Path;
 
 type Result<T> = crate::domain::projects::error::Result<T>;
@@ -109,22 +109,32 @@ pub fn build_symfony_env_values(
 /// which is also the marker the container derivation keys the engine on.
 ///
 /// `serverVersion` comes from the installed native service; when none exists
-/// (Container mode installs nothing natively), it falls back to the pinned
-/// pod image version, which is exactly what the pod member will run.
+/// (Container mode installs nothing natively), it falls back to the image
+/// pinned for the highest major, which is exactly what the pod member of a
+/// project with no native instance will run (ADR 0025).
 fn symfony_database_url(database: Database, ports: &EnvServicePorts, app_url: &str) -> String {
-    let (scheme, default_port, fallback_version, version_suffix, charset) = match database {
+    let (scheme, default_port, engine, version_suffix, charset) = match database {
         Database::Sqlite => {
             return "\"sqlite:///%kernel.project_dir%/var/data_%kernel.environment%.db\"".into();
         }
-        Database::Mysql => ("mysql", 3306u16, MYSQL_IMAGE.1, "", "utf8mb4"),
-        Database::Mariadb => ("mysql", 3306, MARIADB_IMAGE.1, "-MariaDB", "utf8mb4"),
-        Database::Postgresql => ("postgresql", 5432, POSTGRESQL_IMAGE.1, "", "utf8"),
+        Database::Mysql => ("mysql", 3306u16, DatabaseEngine::MySql, "", "utf8mb4"),
+        Database::Mariadb => (
+            "mysql",
+            3306,
+            DatabaseEngine::MariaDb,
+            "-MariaDB",
+            "utf8mb4",
+        ),
+        Database::Postgresql => ("postgresql", 5432, DatabaseEngine::PostgreSql, "", "utf8"),
     };
+    let fallback_version = catalog::database_image(engine, catalog::highest_database_major(engine))
+        .expect("the highest pinned major has an image")
+        .tag;
     let port = ports.db_port.unwrap_or(default_port);
     let server_version = ports
         .db_server_version
         .as_deref()
-        .unwrap_or(fallback_version);
+        .unwrap_or(&fallback_version);
     format!(
         "\"{scheme}://root@127.0.0.1:{port}/{database}?serverVersion={server_version}{version_suffix}&charset={charset}\"",
         database = database_name(app_url),

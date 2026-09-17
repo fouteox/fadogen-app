@@ -104,6 +104,11 @@ pub(crate) enum ErrorArgs {
         name: String,
         version: String,
     },
+    NameServiceVersion {
+        name: String,
+        service: String,
+        version: String,
+    },
     Version {
         version: String,
     },
@@ -256,6 +261,19 @@ impl ErrorInfo for ServiceError {
                 "No FrankenPHP image exists for PHP {{version}}: project {{name}} cannot run in Container mode",
                 ErrorArgs::NameVersion {
                     name: name.clone(),
+                    version: version.clone(),
+                },
+            ),
+            Self::NoDatastoreImage {
+                name,
+                service,
+                version,
+            } => (
+                "noDatastoreImage",
+                "No image is pinned for {{service}} {{version}}: project {{name}} cannot run in Container mode",
+                ErrorArgs::NameServiceVersion {
+                    name: name.clone(),
+                    service: service.clone(),
                     version: version.clone(),
                 },
             ),
