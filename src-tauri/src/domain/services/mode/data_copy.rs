@@ -20,10 +20,10 @@ use std::path::{Path, PathBuf};
 use sqlx::SqlitePool;
 
 use crate::domain::servers::provisioning::shell_quote;
-use crate::domain::services::datastore::model::ServiceVersion;
+use crate::domain::services::datastore::model::{ServiceType, ServiceVersion};
 use crate::domain::services::datastore::repository as datastore_repo;
 use crate::domain::services::error::{Result, ServiceError};
-use crate::domain::services::mode::cache_copy::{self, CacheCopy, NativeReturnCache, copy_cache};
+use crate::domain::services::mode::cache_copy::{CacheCopy, NativeReturnCache, copy_cache};
 use crate::domain::services::mode::database;
 use crate::domain::services::mode::engine::Platform;
 use crate::domain::services::mode::manager::ModeHandles;
@@ -50,6 +50,18 @@ pub enum CopyDirection {
     /// Back out of the pod: the member is read, the native instance is
     /// reloaded.
     ToNative,
+}
+
+impl CopyDirection {
+    /// How a backup file names this direction. The direction is in the
+    /// name because a return that could not land must not make the next
+    /// redeposit copy the other way round.
+    pub(super) fn in_backup_name(self) -> &'static str {
+        match self {
+            Self::ToContainer => "to-container",
+            Self::ToNative => "to-native",
+        }
+    }
 }
 
 /// A project's database member, as the copy addresses it on both sides.
@@ -111,7 +123,12 @@ impl<'a> DataCopy<'a> {
         if !copies_yet(member.engine) {
             return None;
         }
-        native_instance(installed, member.engine, member.major, member.port)?;
+        native_instance(
+            installed,
+            native_link::database_service_type(member.engine),
+            member.major,
+            member.port,
+        )?;
         Some(Self {
             direction,
             member,
@@ -158,7 +175,14 @@ impl NativeReturnCopy {
         if engine != derived.engine || !copies_yet(engine) {
             return Ok(None);
         }
-        if native_instance(&inputs.installed, engine, &major, derived.port).is_none() {
+        if native_instance(
+            &inputs.installed,
+            native_link::database_service_type(engine),
+            &major,
+            derived.port,
+        )
+        .is_none()
+        {
             return Ok(None);
         }
         // Read, never written: the administrator is bootstrapped with the
@@ -231,12 +255,12 @@ pub async fn copy_into_member(
     let cache = CacheCopy::of_pod(pod, &installed, CopyDirection::ToContainer, backups);
     let mut project = ProjectCopy::default();
     if let Some(copy) = &database
-        && (entering || copy_is_due(copy))
+        && (entering || copy.member_copy().is_due())
     {
         project.record(copy_database(handles.podman, copy, handles.emitter).await);
     }
     if let Some(copy) = &cache
-        && (entering || cache_copy::copy_is_due(copy))
+        && (entering || copy.member_copy().is_due())
     {
         project.record(copy_cache(handles.podman, copy, handles.emitter).await);
     }
@@ -294,23 +318,23 @@ impl ProjectCopy {
         }
     }
 
-    /// Closes the gesture with one outcome. `announce` is the switch that
-    /// carries the project across: a redeposit that had nothing to copy
-    /// says nothing, where a project entering the Container mode — or
-    /// coming back from it — tells the developer its data stayed where it
-    /// was.
+    /// Closes the gesture with one outcome. `switching` is whether this
+    /// gesture is the one that carries the project across: a redeposit
+    /// that had nothing to copy says nothing, where a project entering the
+    /// Container mode — or coming back from it — is told its data stayed
+    /// where it was.
     fn close(
         self,
         emitter: &EventEmitter,
         project_id: &str,
         slug: &str,
-        announce: bool,
+        switching: bool,
     ) -> Result<()> {
         let outcome = match (&self.failure, self.copied) {
             (Some(_), _) => typed_events::DataCopyOutcome::Failed,
             (None, true) => typed_events::DataCopyOutcome::Copied,
             (None, false) => {
-                if !announce {
+                if !switching {
                     return Ok(());
                 }
                 log::info!("[Mode] Project {slug} switched without a data copy");
@@ -339,21 +363,18 @@ pub fn copies_yet(engine: DatabaseEngine) -> bool {
     matches!(engine, DatabaseEngine::MariaDb | DatabaseEngine::PostgreSql)
 }
 
-/// The project's native instance, when it is the one a copy can cross to:
-/// the installed service of the member's engine, listening on the port both
-/// sides share, running the member's own major (ADR 0025).
-pub fn native_instance<'a>(
+/// The project's native instance of one member, when it is the one a copy
+/// can cross to: the installed service of that member's own engine,
+/// listening on the port both sides share, running the member's own major
+/// (ADR 0025).
+pub(super) fn native_instance<'a>(
     installed: &'a [ServiceVersion],
-    engine: DatabaseEngine,
+    service_type: ServiceType,
     major: &str,
     port: u16,
 ) -> Option<&'a ServiceVersion> {
-    native_link::native_instance(
-        installed,
-        &[native_link::database_service_type(engine)],
-        port,
-    )
-    .filter(|instance| instance.major == major)
+    native_link::native_instance(installed, &[service_type], port)
+        .filter(|instance| instance.major == major)
 }
 
 /// What a script does to the member, which is also the sentence a failure
@@ -371,7 +392,7 @@ pub(super) enum Phase {
 impl Phase {
     /// What a failure of this phase leaves behind, which is the sentence
     /// the developer reads.
-    pub(super) fn detail(self, backup: &Path) -> String {
+    fn detail(self, backup: &Path) -> String {
         match self {
             Self::Backup => "the target could not be saved".into(),
             Self::Load => "the data could not be copied".into(),
@@ -382,7 +403,7 @@ impl Phase {
         }
     }
 
-    pub(super) fn announced(self) -> typed_events::DataCopyPhase {
+    fn announced(self) -> typed_events::DataCopyPhase {
         match self {
             Self::Backup => typed_events::DataCopyPhase::SavingTarget,
             Self::Load => typed_events::DataCopyPhase::Copying,
@@ -404,18 +425,15 @@ fn backup_path(copy: &DataCopy<'_>) -> PathBuf {
             member.major
         ),
     );
-    // The direction is in the name: a return that could not land must not
-    // make the next redeposit copy the other way round.
-    let direction = match copy.direction {
-        CopyDirection::ToContainer => "to-container",
-        CopyDirection::ToNative => "to-native",
-    };
-    copy.backup_dir.join(format!("{volume}.{direction}.sql.gz"))
+    copy.backup_dir.join(format!(
+        "{volume}.{}.sql.gz",
+        copy.direction.in_backup_name()
+    ))
 }
 
 /// This database member's copy, as the shared frame runs it.
 impl DataCopy<'_> {
-    fn member_copy(&self) -> MemberCopy<'_> {
+    pub(super) fn member_copy(&self) -> MemberCopy<'_> {
         MemberCopy {
             direction: self.direction,
             container: catalog::project_database_container_name(self.member.slug),
@@ -428,17 +446,6 @@ impl DataCopy<'_> {
             project_id: self.project_id,
         }
     }
-}
-
-/// Whether this copy still owes the project its data: the backup a failed
-/// gesture could not consume is what says so, and a landed copy removes it.
-///
-/// The project's mode cannot answer this. A copy into the container fails
-/// with the project ALREADY in that mode — every refusal is behind the mode
-/// write by the time a member exists to copy into (review of PR #63) — so
-/// the retry ADR 0025 promises would otherwise find nothing left to do.
-pub fn copy_is_due(copy: &DataCopy<'_>) -> bool {
-    backup_path(copy).exists()
 }
 
 /// Copies one project's database across its switch.
@@ -479,6 +486,19 @@ pub(super) struct MemberCopy<'a> {
 }
 
 impl MemberCopy<'_> {
+    /// Whether this copy still owes the project its data: the backup a
+    /// failed gesture could not consume is what says so, and a landed copy
+    /// removes it.
+    ///
+    /// The project's mode cannot answer this. A copy into the container
+    /// fails with the project ALREADY in that mode — every refusal is
+    /// behind the mode write by the time a member exists to copy into
+    /// (review of PR #63) — so the retry ADR 0025 promises would otherwise
+    /// find nothing left to do.
+    pub(super) fn is_due(&self) -> bool {
+        self.backup.exists()
+    }
+
     fn failure(&self, detail: &str) -> ServiceError {
         ServiceError::DataCopyFailed {
             name: self.name.to_string(),
@@ -741,7 +761,7 @@ const BACKUP_ENCODER: &str = "gzip | base64 >&3";
 /// One side's dump piped into the other's client, or into the host's own
 /// encoder. `dump` names its database itself: each family selects one its
 /// own way.
-pub(super) fn dump_pipe(dump: &str, into: &str) -> String {
+fn dump_pipe(dump: &str, into: &str) -> String {
     format!(
         "rm -f {DUMP_RECEIPT}\n{{ {dump} || echo failed > {DUMP_RECEIPT}; }} | {into}\n\
          [ ! -s {DUMP_RECEIPT} ] || exit 21\n"
@@ -1699,7 +1719,7 @@ mod tests {
             backup_dir: dir.path(),
             project_id: "ab123456",
         };
-        assert!(!copy_is_due(&copy));
+        assert!(!copy.member_copy().is_due());
 
         let podman = ScriptedPodman::new()
             .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
@@ -1708,7 +1728,7 @@ mod tests {
         copy_database(&podman, &copy, &silent_emitter())
             .await
             .expect_err("the copy fails");
-        assert!(copy_is_due(&copy), "the retry must copy again");
+        assert!(copy.member_copy().is_due(), "the retry must copy again");
 
         // The other direction's own failure never triggers the way in: a
         // refused return would otherwise overwrite the member at the next
@@ -1717,7 +1737,7 @@ mod tests {
             direction: CopyDirection::ToNative,
             ..copy
         };
-        assert!(!copy_is_due(&back) || backup_path(&back) != backup_path(&copy));
+        assert!(!back.member_copy().is_due() || backup_path(&back) != backup_path(&copy));
 
         let podman = ScriptedPodman::new()
             .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
@@ -1725,7 +1745,10 @@ mod tests {
         copy_database(&podman, &copy, &silent_emitter())
             .await
             .expect("the retry succeeds");
-        assert!(!copy_is_due(&copy), "a landed copy is no longer due");
+        assert!(
+            !copy.member_copy().is_due(),
+            "a landed copy is no longer due"
+        );
     }
 
     fn recording_emitter() -> (EventEmitter, RecordedEvents) {

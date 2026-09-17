@@ -6,6 +6,7 @@
 //! mode available on this machine.
 
 pub mod cache_copy;
+pub mod cache_prefixes;
 pub mod data_copy;
 pub mod database;
 pub mod engine;

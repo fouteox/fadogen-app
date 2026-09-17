@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 
 use crate::domain::services::caddy;
+use crate::domain::services::mode::cache_prefixes;
 use crate::domain::services::reverb::model::REVERB_PROXY_SUBDOMAIN;
 use crate::domain::units::catalog::{
     self, CachePrefixes, DatabaseEngine, SharedEndpoint, SharedReverb,
@@ -315,7 +316,19 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
                 (Some(_), false) => PortKey::Url("REDIS_URL"),
                 (Some(_), true) => PortKey::MessengerDsn,
             },
-            prefixes: cache_prefixes(&values, &get, dialect),
+            prefixes: match dialect {
+                // Symfony names its cache pools and its Messenger streams
+                // itself: nothing in the `.env` says which keys are the
+                // project's, so none of them crosses (ADR 0025).
+                Dialect::Symfony => CachePrefixes::Unknown,
+                Dialect::Laravel => cache_prefixes::laravel(&|key| {
+                    // A key the file does not name at all is what lets its
+                    // default apply; one it names null or empty is a prefix
+                    // Laravel leaves off the keys.
+                    values.get(key)?;
+                    Some(get(key).unwrap_or_default().to_string())
+                }),
+            },
         }
     });
 
@@ -354,122 +367,6 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
         cache,
         shared,
     }
-}
-
-/// The key prefixes a project's cache keys carry (ADR 0025).
-///
-/// Only a Laravel project says them. `config/database.php` prefixes the
-/// whole Redis connection with `REDIS_PREFIX`, whose default is
-/// `Str::slug(APP_NAME).'-database-'` since Laravel 12 and
-/// `Str::slug(APP_NAME, '_').'_database_'` before it: the keys on disk
-/// carry whichever spelling wrote them, so both are this project's.
-/// `config/horizon.php` gives Horizon its own connection under
-/// `HORIZON_PREFIX`, whose default is `Str::slug(APP_NAME, '_').'_horizon:'`
-/// in every Horizon release — a project without Horizon simply has no key
-/// there.
-///
-/// `CACHE_PREFIX` is NOT one of them: the client prefixes every command
-/// with the connection's prefix, so a cache key reads
-/// `laravel-database-laravel-cache-…` and the connection prefix already
-/// covers it.
-///
-/// A connection prefix the `.env` empties — a literal empty value, or the
-/// `null` sentinel Laravel reads as one — leaves every key of the project
-/// at the root of an instance every project shares, queues included, with
-/// nothing to tell them apart: none of them crosses then.
-fn cache_prefixes<'a>(
-    values: &HashMap<String, String>,
-    get: &impl Fn(&str) -> Option<&'a str>,
-    dialect: Dialect,
-) -> CachePrefixes {
-    if dialect == Dialect::Symfony {
-        return CachePrefixes::Unknown;
-    }
-    // A key the file does not name at all is what lets its default apply;
-    // one it names null or empty is a prefix Laravel leaves off the keys.
-    let named = |key: &str| -> Option<String> {
-        values.get(key)?;
-        Some(get(key).unwrap_or_default().to_string())
-    };
-    let app_name = named("APP_NAME").unwrap_or_else(|| "laravel".to_string());
-    let mut prefixes = match named("REDIS_PREFIX") {
-        Some(prefix) if prefix.is_empty() => return CachePrefixes::Unknown,
-        Some(prefix) => vec![prefix],
-        None => vec![
-            format!("{}-database-", slug(&app_name, '-')),
-            format!("{}_database_", slug(&app_name, '_')),
-        ],
-    };
-    match named("HORIZON_PREFIX") {
-        // Horizon's own keys are then unbounded too, and stay where they
-        // are; the connection prefix still bounds everything else.
-        Some(prefix) if prefix.is_empty() => {}
-        Some(prefix) => prefixes.push(prefix),
-        None => prefixes.push(format!("{}_horizon:", slug(&app_name, '_'))),
-    }
-    CachePrefixes::Known(prefixes)
-}
-
-/// Laravel's `Str::slug`, which is what the default prefixes are built
-/// from: the value transliterated to ASCII, the other separator folded
-/// into this one, `@` spelled out, then everything but letters, numbers,
-/// whitespace and the separator dropped from its lowercase form, runs of
-/// separator and whitespace collapsed into one, and that trimmed off both
-/// ends.
-fn slug(value: &str, separator: char) -> String {
-    let flip = if separator == '-' { '_' } else { '-' };
-    let folded: String = ascii(value)
-        .chars()
-        .map(|c| if c == flip { separator } else { c })
-        .collect();
-    let spelled = folded.replace('@', &format!("{separator}at{separator}"));
-    let kept: String = spelled
-        .to_lowercase()
-        .chars()
-        .filter(|c| *c == separator || c.is_alphabetic() || c.is_numeric() || c.is_whitespace())
-        .collect();
-    let mut slug = String::with_capacity(kept.len());
-    for c in kept.chars() {
-        if c == separator || c.is_whitespace() {
-            if !slug.ends_with(separator) {
-                slug.push(separator);
-            }
-        } else {
-            slug.push(c);
-        }
-    }
-    slug.trim_matches(separator).to_string()
-}
-
-/// The ASCII of a value, as `Str::slug` takes it: the Latin letters of
-/// U+00C0 to U+017F spelled out, every other non-ASCII character left for
-/// the filter that follows. Laravel transliterates the whole of Unicode
-/// there; a name outside these two blocks keeps its letters instead of
-/// losing them, and the copy is what tells the developer nothing crossed.
-static LATIN_FOLD: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
-    /// One entry per code point from U+00C0 to U+017F, in order; `.` is a
-    /// code point this table spells out no letter for.
-    const LATIN: &str = "\
-        A A A A A A AE C E E E E I I I I D N O O O O O . O U U U U Y TH ss \
-        a a a a a a ae c e e e e i i i i d n o o o o o . o u u u u y th y \
-        A a A a A a C c C c C c C c D d D d E e E e E e E e E e G g G g \
-        G g G g H h H h I i I i I i I i I i IJ ij J j K k k L l L l L l L \
-        l L l N n N n N n n N n O o O o O o OE oe R r R r R r S s S s S s \
-        S s T t T t T t U u U u U u U u U u U u W w Y y Y Z z Z z Z z s";
-    LATIN.split_whitespace().collect()
-});
-
-fn ascii(value: &str) -> String {
-    value
-        .chars()
-        .map(|c| {
-            u32::from(c)
-                .checked_sub(0xC0)
-                .and_then(|offset| LATIN_FOLD.get(offset as usize))
-                .filter(|folded| **folded != ".")
-                .map_or_else(|| c.to_string(), |folded| (*folded).to_string())
-        })
-        .collect()
 }
 
 /// A URL the `.env` points at the host loopback, split for the pod to
@@ -1408,13 +1305,9 @@ DB_PASSWORD=pw
     }
 
     #[test]
-    fn a_laravel_project_naming_no_prefix_carries_the_defaults_of_its_app_name() {
-        // config/database.php prefixes the whole Redis connection with
-        // `Str::slug(APP_NAME).'-database-'`, and config/horizon.php gives
-        // Horizon's own connection `Str::slug(APP_NAME, '_').'_horizon:'`.
-        // Laravel 12 moved the connection's separator from `_` to `-`, and
-        // the keys on disk carry whichever spelling the version that wrote
-        // them used: both are this project's.
+    fn a_laravel_project_carries_the_prefixes_of_its_configuration() {
+        // The rules themselves are `cache_prefixes`' own; what this holds
+        // is that they reach the derived cache, read off the same `.env`.
         let env = "APP_NAME=\"Mon Café\"\nCACHE_STORE=redis\n";
         let cache = derive_services(env, Dialect::Laravel)
             .cache
@@ -1427,79 +1320,6 @@ DB_PASSWORD=pw
                 "mon_cafe_horizon:".into(),
             ])
         );
-    }
-
-    #[test]
-    fn a_laravel_project_naming_its_own_prefixes_carries_those() {
-        // A prefix the `.env` spells out replaces the default it overrides,
-        // and only that one: the other keys keep deriving from APP_NAME.
-        let env = "APP_NAME=Shop\nCACHE_STORE=redis\nREDIS_PREFIX=shop:\n";
-        let cache = derive_services(env, Dialect::Laravel)
-            .cache
-            .expect("cache derived");
-        assert_eq!(
-            cache.prefixes,
-            CachePrefixes::Known(vec!["shop:".into(), "shop_horizon:".into()])
-        );
-
-        let env = "APP_NAME=Shop\nCACHE_STORE=redis\nHORIZON_PREFIX=jobs:\n";
-        let cache = derive_services(env, Dialect::Laravel)
-            .cache
-            .expect("cache derived");
-        assert_eq!(
-            cache.prefixes,
-            CachePrefixes::Known(vec![
-                "shop-database-".into(),
-                "shop_database_".into(),
-                "jobs:".into(),
-            ])
-        );
-    }
-
-    #[test]
-    fn a_cache_prefix_of_its_own_stays_under_the_connection_prefix() {
-        // The cache store's own prefix is not a key prefix: phpredis
-        // prefixes every command with the connection's, so a cache key
-        // reads `laravel-database-shop-cache-…` and the connection prefix
-        // already covers it.
-        let env = "APP_NAME=Laravel\nCACHE_STORE=redis\nCACHE_PREFIX=shop-cache-\n";
-        let cache = derive_services(env, Dialect::Laravel)
-            .cache
-            .expect("cache derived");
-        assert_eq!(
-            cache.prefixes,
-            CachePrefixes::Known(vec![
-                "laravel-database-".into(),
-                "laravel_database_".into(),
-                "laravel_horizon:".into(),
-            ])
-        );
-    }
-
-    #[test]
-    fn a_connection_prefix_emptied_on_purpose_leaves_no_boundary() {
-        // Every key of the project then sits at the root of an instance two
-        // modes share with every other project: nothing tells them apart,
-        // so the switch carries none of them.
-        let env = "APP_NAME=Laravel\nCACHE_STORE=redis\nREDIS_PREFIX=\n";
-        let cache = derive_services(env, Dialect::Laravel)
-            .cache
-            .expect("cache derived");
-        assert_eq!(cache.prefixes, CachePrefixes::Unknown);
-    }
-
-    #[test]
-    fn the_transliteration_table_spans_both_latin_blocks() {
-        // One entry per code point of U+00C0 to U+017F: a table that
-        // drifted by one would silently spell every later letter as its
-        // neighbour, and the prefixes derived from an accented APP_NAME
-        // would match no key at all.
-        assert_eq!(LATIN_FOLD.len(), 0x180 - 0xC0);
-        assert_eq!(slug("Łódź Ström & Œuf", '_'), "lodz_strom_oeuf");
-        assert_eq!(slug("Crème @ Brûlée", '-'), "creme-at-brulee");
-        // A block the table does not cover keeps its letters, which
-        // Laravel's own transliteration would have spelled out.
-        assert_eq!(slug("Привет", '-'), "привет");
     }
 
     #[test]
