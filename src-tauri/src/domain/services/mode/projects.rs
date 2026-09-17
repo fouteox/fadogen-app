@@ -3446,6 +3446,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_deposited_cache_major_the_catalog_dropped_refuses_its_project_alone() {
+        // The member's major outranks the native instance, so a major the
+        // catalog has stopped pinning an image for refuses this project
+        // instead of silently moving its keys onto the instance's volume
+        // (ADR 0025). Its way out is the switch back native, which copies.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        let refused = create_project(&pool, "stale", "8.4", None).await;
+        write_env("stale", "SESSION_DRIVER=redis\n");
+        let slug = slug_from_local_url(&refused).expect("slug");
+        std::fs::write(
+            reference_dir.join(catalog::project_cache_file_name(&slug)),
+            "Image=docker.io/library/redis:7.4.1\n",
+        )
+        .unwrap();
+        // The instance that used to decide, and would have taken the member
+        // to its own major without a word.
+        register_native_service(&pool, ServiceType::Redis, "8", 6379).await;
+        create_project(&pool, "fine", "8.4", None).await;
+        write_env("fine", "SESSION_DRIVER=redis\n");
+
+        let resolved = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap();
+        assert_eq!(resolved.pods.len(), 1);
+        assert_eq!(resolved.pods[0].slug, "fine");
+        assert_eq!(resolved.refused.len(), 1);
+        assert_eq!(resolved.refused[0].0, refused.id);
+        assert!(matches!(
+            resolved.refused[0].1,
+            ServiceError::NoDatastoreImage { ref service, ref version, .. }
+                if service == "Redis" && version == "7"
+        ));
+    }
+
+    #[tokio::test]
     async fn a_major_the_catalog_pins_no_image_for_refuses_its_project_alone() {
         // A native major Fadogen serves but pins no image for cannot run in
         // Container mode. The refusal is per project, exactly like a PHP

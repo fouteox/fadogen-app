@@ -2,11 +2,13 @@
 //!
 //! The native instance of a project is the installed service of the engine
 //! its `.env` names that listens on the port that `.env` names. It settles
-//! the major — and for the cache the engine — of a project that has never
-//! been deposited; a project that has a member carries what that member
-//! carries, the member being what holds the data. Nothing here is
-//! persisted: every rule derives from the `.env`, the installed services
-//! and the already deposited member.
+//! the major the project's pod member carries, and the major the project
+//! needs installed to come back native. For the cache it settles the
+//! engine too, and only for a project that has never been deposited: a
+//! member already deposited carries its own engine and its own major,
+//! being what holds the data (ADR 0025). Nothing here is persisted: every
+//! rule derives from the `.env`, the installed services and the already
+//! deposited member.
 //!
 //! These rules are pure on purpose: the pod resolution feeds them from the
 //! database, and the native switch plan feeds them from a read-only
