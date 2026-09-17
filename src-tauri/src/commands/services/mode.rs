@@ -15,7 +15,7 @@ use crate::domain::services::mode::manager::{
 use crate::domain::services::mode::model::{ModeStatus, ProjectSwitchSteps, UnitPaths};
 use crate::domain::services::mode::native_plan::{self, NativeSwitchPlan};
 use crate::domain::services::mode::projects::ProjectPod;
-use crate::domain::services::mode::{probe, projects, units};
+use crate::domain::services::mode::{data_copy, probe, projects, units};
 use crate::domain::services::php;
 use crate::error::Result;
 use crate::infra::paths;
@@ -194,6 +194,7 @@ async fn native_switch_plan(
     let plan = native_plan::build_plan(&native_plan::NativePlanInputs {
         derived: &inputs.derived,
         installed: &inputs.installed,
+        deposited_database: inputs.deposited_database.clone(),
         deposited_cache: inputs.deposited_cache.clone(),
         metadata: &metadata,
         typesense_available,
@@ -231,6 +232,32 @@ async fn apply_native_plan(state: &AppState, project_id: &str, accepted: bool) -
     // Last, and only once every install landed: a `.env` pointing at a port
     // nothing listens on is worse than one still pointing at the old one.
     native_plan::apply_env_writes(&inputs.project_path, &plan.env_writes).await?;
+    copy_data_back(state, project_id).await
+}
+
+/// The project's data follows it out of its pod (ADR 0025), read from the
+/// state the plan has just settled: the `.env` it rewrote and the instance
+/// it installed, never what preceded them.
+///
+/// A project with nothing that can cross — no database, no deposited
+/// member, or an instance the rule of same version refuses — comes back
+/// without a copy, which the plan already announced. A copy that fails
+/// refuses the switch while the project still runs in its pod, its member
+/// reloaded from the backup and its pod as the copy found it.
+async fn copy_data_back(state: &AppState, project_id: &str) -> Result<()> {
+    let unit_paths = app_unit_paths()?;
+    let inputs =
+        projects::native_plan_inputs(&state.db, &unit_paths.reference_dir, project_id).await?;
+    let Some(read) = data_copy::NativeReturnCopy::read(&inputs, &unit_paths.reference_dir)? else {
+        log::info!("[Mode] Project {project_id} comes back native without a data copy");
+        return Ok(());
+    };
+    data_copy::copy_database(
+        &state.podman,
+        &read.copy(&unit_paths.data_backup_dir),
+        &state.emitter,
+    )
+    .await?;
     Ok(())
 }
 
@@ -741,6 +768,7 @@ pub(crate) async fn reconcile_all_octane_watchers(state: &AppState) {
 pub fn app_unit_paths() -> Result<UnitPaths> {
     Ok(UnitPaths {
         reference_dir: paths::units_reference_dir()?,
+        data_backup_dir: paths::data_backup_dir()?,
         php_settings_root: paths::php_settings_root()?,
     })
 }

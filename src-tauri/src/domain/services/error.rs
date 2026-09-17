@@ -57,6 +57,12 @@ pub enum ServiceError {
     NativePlanNotAccepted,
     #[error("A container could not write through the shared mount at {path}: {detail}")]
     WriteProbeFailed { path: String, detail: String },
+    /// A project's data could not follow it across its mode switch
+    /// (ADR 0025). The source side was only ever read, so it still holds
+    /// everything; the target has been reloaded from the backup this
+    /// gesture took, unless the detail says otherwise.
+    #[error("The data of {name} could not be copied: {detail}")]
+    DataCopyFailed { name: String, detail: String },
     #[error(
         "A project in Container mode cannot open a local tunnel; tunnels will come with the projects in containers"
     )]

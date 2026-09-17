@@ -17,10 +17,10 @@ Deux projets Laravel : `qualif-natif` en mode natif, MariaDB et Redis ; `qualif-
 
 Les deux projets répondent en HTTPS en même temps, 200 chacun, et l'unique Caddy natif rend chacun selon son mode :
 
-| Projet | Mode | Rendu |
-| --- | --- | --- |
-| `qualif-natif` | natif | `php_fastcgi 127.0.0.1:9084` |
-| `qualif-pod` | conteneur | `reverse_proxy 127.0.0.1:20000` |
+| Projet         | Mode      | Rendu                           |
+| -------------- | --------- | ------------------------------- |
+| `qualif-natif` | natif     | `php_fastcgi 127.0.0.1:9084`    |
+| `qualif-pod`   | conteneur | `reverse_proxy 127.0.0.1:20000` |
 
 Aucun service natif ne s'est arrêté pour un mode, et le port publié du pod suit l'ADR 0014.
 

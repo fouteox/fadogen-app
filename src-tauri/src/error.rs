@@ -299,6 +299,14 @@ impl ErrorInfo for ServiceError {
                 "Coming back to the Native mode needs services this machine does not run yet; validate the plan first",
                 ErrorArgs::None {},
             ),
+            Self::DataCopyFailed { name, detail } => (
+                "dataCopyFailed",
+                "The data of {{name}} could not be copied: {{detail}}",
+                ErrorArgs::NameDetail {
+                    name: name.clone(),
+                    detail: detail.clone(),
+                },
+            ),
             Self::WriteProbeFailed { path, detail } => (
                 "writeProbeFailed",
                 "A container could not write through the shared mount at {{path}}: {{detail}}",

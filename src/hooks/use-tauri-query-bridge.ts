@@ -23,6 +23,7 @@ import { cleanupListeners } from "@/lib/tauri-utils";
 import { useServiceOpsStore } from "@/stores/service-operations";
 import { useProvisioningStore } from "@/stores/provisioning";
 import { useImagePullStore } from "@/stores/image-pull";
+import { useDataCopyStore } from "@/stores/data-copy";
 import type { ServiceVersionInfo, TunnelState } from "@/types";
 
 /**
@@ -82,6 +83,19 @@ export function useTauriQueryBridge() {
     unlisteners.push(
       events.modeImagePullProgress.listen(({ payload }) => {
         useImagePullStore.getState().setProgress(payload);
+      }),
+    );
+    // The data a project carries across its switch (ADR 0025): the phase
+    // shows on that project's page, and the closing event fires whatever
+    // the outcome, so a failed copy leaves no phase behind.
+    unlisteners.push(
+      events.modeDataCopyProgress.listen(({ payload }) => {
+        useDataCopyStore.getState().setPhase(payload.projectId, payload.phase);
+      }),
+    );
+    unlisteners.push(
+      events.modeDataCopyComplete.listen(({ payload }) => {
+        useDataCopyStore.getState().clearProject(payload.projectId);
       }),
     );
     unlisteners.push(

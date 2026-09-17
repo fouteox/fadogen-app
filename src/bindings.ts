@@ -493,6 +493,8 @@ export const events = {
 	inviteJoinRequestReceived: makeEvent<InviteJoinRequest>("invite:join-request-received"),
 	inviteVerificationCode: makeEvent<InviteVerificationCode>("invite:verification-code"),
 	metadataLoaded: makeEvent<MetadataLoaded>("metadata:loaded"),
+	modeDataCopyComplete: makeEvent<DataCopyComplete>("mode:data-copy-complete"),
+	modeDataCopyProgress: makeEvent<DataCopyProgress>("mode:data-copy-progress"),
 	modeImagePullComplete: makeEvent<ImagePullComplete>("mode:image-pull-complete"),
 	modeImagePullProgress: makeEvent<ImagePullProgress>("mode:image-pull-progress"),
 	modeMachineStateChanged: makeEvent<MachineStateChanged>("mode:machine-state-changed"),
@@ -670,6 +672,37 @@ export type CreatedInvitation = {
 	code: string,
 	inviteId: string,
 	timeoutSecs: number,
+};
+
+/**
+ *  End of a data copy, successful or not, so the page stops showing a
+ *  phase that is over.
+ */
+export type DataCopyComplete = {
+	projectId: string,
+};
+
+/**
+ *  What a data copy is doing right now (ADR 0025). A logical dump does not
+ *  announce its size, so the copy names its phase instead of counting
+ *  bytes.
+ */
+export type DataCopyPhase = 
+/**  The target is being dumped to the app's data directory. */
+"savingTarget" | 
+/**  The source is being read into the emptied target. */
+"copying" | 
+/**  The copy failed and the target is going back to its backup. */
+"restoringTarget";
+
+/**  One phase of one project's data copy. */
+export type DataCopyProgress = {
+	/**
+	 *  The project whose data is travelling: the switch is per project, and
+	 *  so is what the page shows.
+	 */
+	projectId: string,
+	phase: DataCopyPhase,
 };
 
 export type Database = "sqlite" | "mysql" | "mariadb" | "postgresql";

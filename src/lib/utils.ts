@@ -117,6 +117,11 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
         "No FrankenPHP image exists for PHP {{version}}: it cannot be the default version in Container mode",
         { version: interp(args.version) },
       );
+    case "dataCopyFailed":
+      return i18n.t("The data of {{name}} could not be copied: {{detail}}", {
+        name: interp(args.name),
+        detail: interp(args.detail),
+      });
     case "writeProbeFailed":
       return i18n.t(
         "A container could not write through the shared mount at {{path}}: {{detail}}",
