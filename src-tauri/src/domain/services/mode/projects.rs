@@ -539,9 +539,10 @@ async fn resolve_pod(
     })
 }
 
-/// The project's database member: the major of its native instance settles
-/// the image, the volume name and the data mount (ADR 0025), and a major
-/// the catalog pins no image for refuses this project alone.
+/// The project's database member, its major settled by [`database_major`]:
+/// that major settles the image, the volume name and the data mount
+/// (ADR 0025), and one the catalog pins no image for refuses this project
+/// alone rather than moving its rows to another volume.
 async fn resolve_database(
     pool: &SqlitePool,
     shared: &mut SharedResolution,
@@ -551,8 +552,9 @@ async fn resolve_database(
     project_name: &str,
     derived: env_services::DerivedDatabase,
 ) -> Result<ProjectDatabase> {
+    let deposited = deposited_database_member(reference_dir, slug)?;
     let services = installed_services(pool, &mut shared.installed_services).await?;
-    let major = database_major(services, derived.engine, derived.port);
+    let major = database_major(services, derived.engine, derived.port, deposited.as_ref());
     let Some(image) = catalog::database_image(derived.engine, &major) else {
         return Err(ServiceError::NoDatastoreImage {
             name: project_name.to_string(),
@@ -3446,6 +3448,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_deposited_database_member_keeps_its_major_against_a_native_instance() {
+        // The member holds the rows and its volume is keyed by its major,
+        // so a native instance of another major installed later for another
+        // project does not pull it down at the next launch (ADR 0025). The
+        // resolution reads the same answer the switch-back plan does.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        let project = create_project(&pool, "rowful", "8.4", None).await;
+        write_env("rowful", "DB_CONNECTION=mariadb\nDB_PORT=3306\n");
+        let slug = slug_from_local_url(&project).expect("slug");
+        std::fs::write(
+            reference_dir.join(catalog::project_database_file_name(&slug)),
+            "Image=docker.io/library/mariadb:12.3.3\n",
+        )
+        .unwrap();
+        register_native_service(&pool, ServiceType::MariaDB, "11", 3306).await;
+
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
+        let database = pods[0].database.as_ref().expect("database derived");
+        assert_eq!(database.image.tag, "12.3.3");
+        let (volume, _) = catalog::project_database(&pods[0].spec()).expect("database member");
+        assert_eq!(
+            volume.file_name(),
+            format!(
+                "fadogen-rowful-{}-mariadb12-data.volume",
+                pods[0].volume_key
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_project_with_no_deposit_still_follows_its_native_instance() {
+        // The native rank keeps the one case that justifies it: a native
+        // project entering a pod for the first time, where rows live on the
+        // native side and the copy needs the same version (ADR 0025).
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        create_project(&pool, "newborn", "8.4", None).await;
+        write_env("newborn", "DB_CONNECTION=mariadb\nDB_PORT=3306\n");
+        register_native_service(&pool, ServiceType::MariaDB, "11", 3306).await;
+
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
+        assert_eq!(
+            pods[0]
+                .database
+                .as_ref()
+                .expect("database derived")
+                .image
+                .tag,
+            "11.8.9"
+        );
+    }
+
+    #[tokio::test]
     async fn a_deposited_cache_major_the_catalog_dropped_refuses_its_project_alone() {
         // The member's major outranks the native instance, so a major the
         // catalog has stopped pinning an image for refuses this project
@@ -3480,6 +3546,43 @@ mod tests {
             resolved.refused[0].1,
             ServiceError::NoDatastoreImage { ref service, ref version, .. }
                 if service == "Redis" && version == "7"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_deposited_database_major_the_catalog_dropped_refuses_its_project_alone() {
+        // Same refusal as the cache's, for the same reason: a member whose
+        // major the catalog pins no image for is refused alone instead of
+        // being moved onto the native instance's major, which would leave
+        // its rows in the volume the old major keyed (ADR 0025). Its way
+        // out is the switch back native, which copies them.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        let refused = create_project(&pool, "dropped", "8.4", None).await;
+        write_env("dropped", "DB_CONNECTION=mariadb\nDB_PORT=3306\n");
+        let slug = slug_from_local_url(&refused).expect("slug");
+        std::fs::write(
+            reference_dir.join(catalog::project_database_file_name(&slug)),
+            "Image=docker.io/library/mariadb:9.7.1\n",
+        )
+        .unwrap();
+        register_native_service(&pool, ServiceType::MariaDB, "11", 3306).await;
+        create_project(&pool, "sound", "8.4", None).await;
+        write_env("sound", "DB_CONNECTION=mariadb\nDB_PORT=3306\n");
+
+        let resolved = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap();
+        assert_eq!(resolved.pods.len(), 1);
+        assert_eq!(resolved.pods[0].slug, "sound");
+        assert_eq!(resolved.refused.len(), 1);
+        assert_eq!(resolved.refused[0].0, refused.id);
+        assert!(matches!(
+            resolved.refused[0].1,
+            ServiceError::NoDatastoreImage { ref service, ref version, .. }
+                if service == "MariaDB" && version == "9"
         ));
     }
 
