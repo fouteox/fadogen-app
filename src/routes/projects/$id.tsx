@@ -275,35 +275,31 @@ function ModeSection({ project }: { project: Project }) {
   const handleChange = async (value: string | null) => {
     if (value === null || isBusy || value === project.mode) return;
     const mode = value as DevMode;
-    // The plan is read for both directions: it is what the way back needs,
-    // and what the way in announces. A plan that cannot be computed refuses
-    // the gesture rather than switching blind.
     setComputing(true);
-    let computed: NativeSwitchPlan;
     try {
-      computed = await api.planNativeSwitch(project.id);
+      if (mode === DEV_MODE.NATIVE) {
+        // The way back needs the plan. It is read over the network, and a
+        // read that fails refuses the gesture: switching blind would leave
+        // the project addressing services this machine does not run.
+        const computed = await api.planNativeSwitch(project.id);
+        setPlan(computed);
+        if (isNativePlanEmpty(computed)) switchTo(mode);
+        else setPlanPending(true);
+        return;
+      }
+      // The way in only announces the plan; the switch itself does not
+      // depend on it, so a failed read costs the announcement alone.
+      const computed = await api.planNativeSwitch(project.id).catch(() => null);
+      setPlan(computed);
+      const showsDataNotice =
+        !project.mode_notice_acknowledged && settings?.modeDataNoticeAcknowledged !== true;
+      if (showsDataNotice || (computed?.warnings.length ?? 0) > 0) setNoticePending(true);
+      else switchTo(mode);
     } catch (error) {
       toast.error(getErrorMessage(error, t("Failed to switch the mode")));
-      return;
     } finally {
       setComputing(false);
     }
-    setPlan(computed);
-    if (mode === DEV_MODE.NATIVE) {
-      if (isNativePlanEmpty(computed)) {
-        switchTo(mode);
-        return;
-      }
-      setPlanPending(true);
-      return;
-    }
-    const showsDataNotice =
-      !project.mode_notice_acknowledged && settings?.modeDataNoticeAcknowledged !== true;
-    if (showsDataNotice || computed.warnings.length > 0) {
-      setNoticePending(true);
-      return;
-    }
-    switchTo(mode);
   };
 
   const confirmNotice = async (silenced: boolean) => {
