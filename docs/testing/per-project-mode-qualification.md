@@ -44,7 +44,7 @@ Dans les trois cas, le projet finit natif, son pod éteint sans `[Install]`, ses
 
 ## Constat remonté
 
-Le membre cache est passé de `valkey:9.1.2` à `redis:8.10.1` au premier redépôt, laissant le volume `...-valkey9-data` orphelin. Conforme au code et à l'ADR, dont l'ordre place l'instance native devant la copie déposée hors du geste de naissance, mais le choix de naissance ne survit donc à aucun redépôt sur une machine qui fait tourner un Redis natif sur ce port. Consigné en #165.
+Le membre cache est passé de `valkey:9.1.2` à `redis:8.10.1` au premier redépôt, laissant le volume `...-valkey9-data` orphelin. Conforme au code et à l'ADR de ce jour-là, dont l'ordre plaçait l'instance native devant la copie déposée hors du geste de naissance, le choix de naissance ne survivant donc à aucun redépôt sur une machine qui fait tourner un Redis natif sur ce port. Consigné en #165, dont la décision a inversé les deux rangs : le membre déjà déposé passe devant l'instance native, qui ne décide plus que pour un projet sans dépôt.
 
 ## Limites
 
