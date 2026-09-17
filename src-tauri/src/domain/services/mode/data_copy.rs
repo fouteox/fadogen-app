@@ -761,11 +761,13 @@ fn postgres_admin(copy: &DataCopy<'_>, side: Side) -> String {
 /// loads halfway and psql still exits zero. The load is one transaction, so
 /// a target it cannot fill stays empty rather than half full.
 ///
-/// The session role costs the member's load its superuser: a dump that
-/// creates an extension only a superuser may create, PostGIS for one, fails
-/// here where the way back loads as one and passes. That failure is clean —
-/// the target is reloaded from its backup and the error surfaces — but a
-/// project on such an extension does not cross yet.
+/// The session role costs the member's load its superuser: a dump creating
+/// an untrusted extension, `pg_stat_statements` and the rest of contrib,
+/// fails here where the way back loads as a superuser and passes. That
+/// failure is clean — the target is reloaded from its backup and the error
+/// surfaces — but a project on one does not cross yet. An extension the
+/// pinned image does not ship at all, PostGIS for one, is a different
+/// refusal, and no role would lift it (ADR 0015).
 fn postgres_load(copy: &DataCopy<'_>, side: Side) -> String {
     format!(
         "PGOPTIONS={} PGDATABASE={} psql -X --no-password -v ON_ERROR_STOP=1 --single-transaction \
