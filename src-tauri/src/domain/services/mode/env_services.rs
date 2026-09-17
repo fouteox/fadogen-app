@@ -58,6 +58,23 @@ pub enum DerivedReverb {
     Loopback(SharedReverb),
 }
 
+/// Which `.env` key carries a member's port — the one a native switch plan
+/// rewrites when the project comes back to an instance listening elsewhere
+/// (ADR 0025).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortKey {
+    /// The split keys, `DB_PORT` or `REDIS_PORT`.
+    Split,
+    /// A connection URL, under this key: `DB_URL`, `DATABASE_URL` or
+    /// `REDIS_URL`. The whole URL is rewritten, its components preserved.
+    Url(&'static str),
+    /// A Messenger transport DSN. Its path is a stream name and its query
+    /// is transport configuration, neither of which this derivation reads:
+    /// it cannot be rebuilt without dropping them, so a plan that would
+    /// have to move this port warns instead.
+    MessengerDsn,
+}
+
 /// The database a project's `.env` points at, before the resolution settles
 /// the major and the image its pod member carries (ADR 0025).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +91,8 @@ pub struct DerivedDatabase {
     /// keep the reader's spelling — Doctrine has no mariadb:// scheme, it
     /// writes mysql:// plus a serverVersion discriminator.
     pub url_scheme: Option<String>,
+    /// Which key of the `.env` carries this port.
+    pub port_key: PortKey,
 }
 
 /// The redis-protocol cache a project's `.env` points at. Neither the engine
@@ -90,6 +109,8 @@ pub struct DerivedCache {
     pub redis_database: Option<String>,
     /// Non-identity query options of `REDIS_URL`.
     pub options: Vec<(String, String)>,
+    /// Which key of the `.env` carries this port.
+    pub port_key: PortKey,
 }
 
 /// Which framework's dotenv semantics the text follows. The caller knows
@@ -134,12 +155,14 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
     // syntactically valid but unrelated DB_URL (an HTTP service, say) must
     // fall through to Doctrine's DATABASE_URL, while a deliberate sqlite://
     // is terminal (no member, no fallback).
-    let db_url = [get("DB_URL"), get("DATABASE_URL")]
-        .into_iter()
-        .flatten()
-        .filter_map(parse_connection_url)
-        .find(|url| {
-            database_engine_from_url(url).is_some()
+    let db_url = [
+        ("DB_URL", get("DB_URL")),
+        ("DATABASE_URL", get("DATABASE_URL")),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| Some((key, parse_connection_url(value?)?)))
+    .find(|(_, url)| {
+        database_engine_from_url(url).is_some()
                 // Database drivers Fadogen cannot containerize are terminal:
                 // the app deliberately talks to that engine, falling back
                 // to another key would derive the wrong member.
@@ -147,7 +170,9 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
                     url.driver.as_str(),
                     "sqlite" | "sqlite3" | "sqlsrv" | "mssql"
                 )
-        });
+    });
+    let db_url_key = db_url.as_ref().map(|(key, _)| *key);
+    let db_url = db_url.map(|(_, url)| url);
     let engine = match &db_url {
         Some(url) => database_engine_from_url(url),
         None => match get("DB_CONNECTION") {
@@ -173,6 +198,12 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
             port: url
                 .and_then(|u| u.port)
                 .unwrap_or_else(|| port_or(get("DB_PORT"), default_port)),
+            // Whichever key actually spells the port out: a URL without one
+            // falls through to DB_PORT, which is then what a plan rewrites.
+            port_key: match (url.and_then(|u| u.port), db_url_key) {
+                (Some(_), Some(key)) => PortKey::Url(key),
+                _ => PortKey::Split,
+            },
             database: url
                 .and_then(|u| u.database.clone())
                 .or_else(|| get("DB_DATABASE").map(str::to_string))
@@ -241,6 +272,11 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
                 .filter(|_| !from_messenger)
                 .map(|u| u.options.clone())
                 .unwrap_or_default(),
+            port_key: match (url.and_then(|u| u.port), from_messenger) {
+                (None, _) => PortKey::Split,
+                (Some(_), false) => PortKey::Url("REDIS_URL"),
+                (Some(_), true) => PortKey::MessengerDsn,
+            },
         }
     });
 
@@ -731,6 +767,7 @@ MAIL_MAILER=smtp
                 password: String::new(),
                 options: Vec::new(),
                 url_scheme: None,
+                port_key: PortKey::Split,
             })
         );
         assert_eq!(derived.cache, None);
@@ -1448,6 +1485,53 @@ AWS_USE_PATH_STYLE_ENDPOINT=true
                 port: Some(3900),
                 path: String::new(),
             })
+        );
+    }
+
+    #[test]
+    fn the_port_key_names_whichever_key_actually_spells_the_port_out() {
+        // What a native switch plan rewrites when the member comes back on
+        // another port (ADR 0025).
+        let split = derive_services(
+            "DB_CONNECTION=mariadb\nDB_PORT=3306\nREDIS_URL=redis://127.0.0.1\nCACHE_STORE=redis\n",
+            Dialect::Laravel,
+        );
+        assert_eq!(split.database.expect("database").port_key, PortKey::Split);
+        // The URL has no port of its own: REDIS_PORT is what carries it.
+        assert_eq!(split.cache.expect("cache").port_key, PortKey::Split);
+
+        let urls = derive_services(
+            "DB_URL=mysql://root@127.0.0.1:3306/app\nREDIS_URL=redis://127.0.0.1:6379\n\
+             CACHE_STORE=redis\n",
+            Dialect::Laravel,
+        );
+        assert_eq!(
+            urls.database.expect("database").port_key,
+            PortKey::Url("DB_URL")
+        );
+        assert_eq!(
+            urls.cache.expect("cache").port_key,
+            PortKey::Url("REDIS_URL")
+        );
+
+        let doctrine = derive_services(
+            "DATABASE_URL=\"postgresql://app@127.0.0.1:5432/app?serverVersion=18\"\n",
+            Dialect::Symfony,
+        );
+        assert_eq!(
+            doctrine.database.expect("database").port_key,
+            PortKey::Url("DATABASE_URL")
+        );
+
+        // A Messenger transport DSN alone: its stream name and its
+        // transport options are not derived, so the DSN cannot be rebuilt.
+        let messenger = derive_services(
+            "MESSENGER_TRANSPORT_DSN=redis://127.0.0.1:6379/messages\n",
+            Dialect::Symfony,
+        );
+        assert_eq!(
+            messenger.cache.expect("cache").port_key,
+            PortKey::MessengerDsn
         );
     }
 
