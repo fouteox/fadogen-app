@@ -210,6 +210,18 @@ pub enum DatabaseEngine {
     PostgreSql,
 }
 
+impl DatabaseEngine {
+    /// How a `.env` spells this engine in `DB_CONNECTION`, which is also
+    /// the scheme of a connection URL that has none of its own.
+    pub fn connection_name(self) -> &'static str {
+        match self {
+            Self::MariaDb => "mariadb",
+            Self::MySql => "mysql",
+            Self::PostgreSql => "pgsql",
+        }
+    }
+}
+
 /// Redis-protocol cache engine of a project. The `.env` only ever says
 /// `redis`; the resolution picks Valkey when it is the installed native
 /// flavour, Redis otherwise.
@@ -599,11 +611,7 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
     // loopback, socket cleared, URL neutralized (an empty url is falsy for
     // Laravel's ConfigurationUrlParser, so the split keys below apply).
     if let Some(database) = spec.database {
-        let connection = match database.engine {
-            DatabaseEngine::MariaDb => "mariadb",
-            DatabaseEngine::MySql => "mysql",
-            DatabaseEngine::PostgreSql => "pgsql",
-        };
+        let connection = database.engine.connection_name();
         // The pinned URL is always rebuilt on the derived identity and the
         // pod loopback, residual options (a charset, serverVersion, ...)
         // preserved: Doctrine reads only DATABASE_URL — an empty one would
@@ -698,11 +706,15 @@ fn php_ini_environment(config: &PhpConfig) -> Vec<EnvVar> {
     ]
 }
 
-/// Rebuilds a normalized connection URL for the PHP member: pod loopback
-/// host, derived identity in the components, residual options in the query
-/// (which outranks the components on re-read, consistently with the
-/// derivation's own merge). Components are percent-encoded.
-fn rebuild_connection_url(
+/// Rebuilds a normalized connection URL on the loopback: derived identity
+/// in the components, residual options in the query (which outranks the
+/// components on re-read, consistently with the derivation's own merge).
+/// Components are percent-encoded.
+///
+/// The PHP member is pinned to it, and a native switch plan writes the same
+/// shape back into the project's `.env` when its port moves — both address
+/// 127.0.0.1, the pod loopback there and the machine's own here.
+pub(crate) fn rebuild_connection_url(
     scheme: &str,
     username: &str,
     password: &str,

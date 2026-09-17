@@ -26,15 +26,12 @@ pub enum PortValidation {
     },
 }
 
-/// Suggests the next available port for a service type.
-/// Starts from the default port and increments until finding an unused one.
-/// Checks ALL installed services to avoid conflicts between different service types
-/// that share the same default port (e.g., MySQL and MariaDB both default to 3306).
-pub async fn suggest_port(pool: &SqlitePool, service_type: ServiceType) -> Result<u16> {
-    let default_port = service_type.default_port();
-    let all_ports = repository::get_all_service_ports(pool).await?;
-    let used_ports: Vec<u16> = all_ports.into_iter().map(|(_, port)| port).collect();
-
+/// The first port from `default_port` up that no installed service holds.
+///
+/// ALL installed services count, whatever their engine: MySQL and MariaDB
+/// both default to 3306. Pure, so the native switch plan settles a port the
+/// same way an install does, without reaching the database (ADR 0025).
+pub fn next_free_port(default_port: u16, used_ports: &[u16]) -> u16 {
     let mut port = default_port;
     while used_ports.contains(&port) {
         match port.checked_add(1) {
@@ -46,8 +43,15 @@ pub async fn suggest_port(pool: &SqlitePool, service_type: ServiceType) -> Resul
             }
         }
     }
+    port
+}
 
-    Ok(port)
+/// Suggests the next available port for a service type.
+/// Starts from the default port and increments until finding an unused one.
+pub async fn suggest_port(pool: &SqlitePool, service_type: ServiceType) -> Result<u16> {
+    let all_ports = repository::get_all_service_ports(pool).await?;
+    let used_ports: Vec<u16> = all_ports.into_iter().map(|(_, port)| port).collect();
+    Ok(next_free_port(service_type.default_port(), &used_ports))
 }
 
 /// Validates a port is available for use.
@@ -94,4 +98,20 @@ pub async fn find_port_conflict(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_next_free_port_walks_up_from_the_engine_default() {
+        // The default when nothing holds it, the first port above it
+        // otherwise — every installed service counts, whatever its engine:
+        // MySQL and MariaDB both default to 3306.
+        assert_eq!(next_free_port(3306, &[]), 3306);
+        assert_eq!(next_free_port(3306, &[3306]), 3307);
+        assert_eq!(next_free_port(3306, &[3306, 3307, 3309]), 3308);
+        assert_eq!(next_free_port(6379, &[3306]), 6379);
+    }
 }

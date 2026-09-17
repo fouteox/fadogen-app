@@ -161,6 +161,11 @@ impl ErrorInfo for InfraError {
                 "Download error: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
+            Self::NotFound(url) => (
+                "downloadNotFound",
+                "Nothing published at {{path}}",
+                ErrorArgs::Path { path: url.clone() },
+            ),
             Self::Keyring(d) => (
                 "keyring",
                 "Keyring error: {{detail}}",
@@ -287,6 +292,11 @@ impl ErrorInfo for ServiceError {
             Self::GestureSuperseded => (
                 "gestureSuperseded",
                 "The gesture was superseded by a newer one; the latest state stands",
+                ErrorArgs::None {},
+            ),
+            Self::NativePlanNotAccepted => (
+                "nativePlanNotAccepted",
+                "Coming back to the Native mode needs services this machine does not run yet; validate the plan first",
                 ErrorArgs::None {},
             ),
             Self::WriteProbeFailed { path, detail } => (

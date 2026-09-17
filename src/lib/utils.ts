@@ -40,6 +40,8 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       return i18n.t("Path error: {{detail}}", { detail: interp(args.detail) });
     case "download":
       return i18n.t("Download error: {{detail}}", { detail: interp(args.detail) });
+    case "downloadNotFound":
+      return i18n.t("Nothing published at {{path}}", { path: interp(args.path) });
     case "keyring":
       return i18n.t("Keyring error: {{detail}}", { detail: interp(args.detail) });
     case "ssh":
@@ -97,6 +99,10 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       );
     case "gestureSuperseded":
       return i18n.t("The gesture was superseded by a newer one; the latest state stands");
+    case "nativePlanNotAccepted":
+      return i18n.t(
+        "Coming back to the Native mode needs services this machine does not run yet; validate the plan first",
+      );
     case "noDatastoreImage":
       return i18n.t(
         "No image is pinned for {{service}} {{version}}: project {{name}} cannot run in Container mode",
