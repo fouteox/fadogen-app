@@ -24,7 +24,7 @@ use crate::domain::services::datastore::model::{ServiceType, ServiceVersion};
 use crate::domain::services::datastore::repository as datastore_repo;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mode::cache_copy::{CacheCopy, NativeReturnCache, copy_cache};
-use crate::domain::services::mode::database;
+use crate::domain::services::mode::database::{self, MysqlClient};
 use crate::domain::services::mode::engine::Platform;
 use crate::domain::services::mode::manager::ModeHandles;
 use crate::domain::services::mode::model::UnitPaths;
@@ -680,35 +680,6 @@ impl Side {
     }
 }
 
-/// One client of the mysql family, under the names its two engines give it.
-/// MariaDB renamed all three binaries and MySQL kept the original ones, and
-/// neither image carries the other's: the identity reconciliation already
-/// picks between them the same way.
-#[derive(Debug, Clone, Copy)]
-pub(super) enum MysqlClient {
-    /// The shell every SQL payload is handed to.
-    Shell,
-    /// The dump one side is read with.
-    Dump,
-    /// The probe that answers on reachability alone.
-    Admin,
-}
-
-impl MysqlClient {
-    fn binary(self, engine: DatabaseEngine) -> &'static str {
-        let (mariadb, mysql) = match self {
-            Self::Shell => ("mariadb", "mysql"),
-            Self::Dump => ("mariadb-dump", "mysqldump"),
-            Self::Admin => ("mariadb-admin", "mysqladmin"),
-        };
-        if engine == DatabaseEngine::MariaDb {
-            mariadb
-        } else {
-            mysql
-        }
-    }
-}
-
 /// How a client of the mysql family addresses one side.
 fn mysql_client(copy: &DataCopy<'_>, client: MysqlClient, side: Side) -> String {
     let member = &copy.member;
@@ -1107,8 +1078,11 @@ mod tests {
             };
             for side in [Side::Source, Side::Target] {
                 let dump = mysql_dump(&copy, side);
+                // Both separators are pinned: spliced without its own
+                // space the flag would glue to the option before it, and
+                // the dump would refuse the whole line.
                 assert_eq!(
-                    dump.contains("--set-gtid-purged=OFF"),
+                    dump.contains(" --set-gtid-purged=OFF --databases "),
                     copy.member.engine == DatabaseEngine::MySql,
                     "only mysqldump is told to leave them out: {dump}"
                 );

@@ -352,6 +352,39 @@ fn postgres_hba_sql() -> &'static str {
     r#"SELECT line FROM (SELECT 0 AS position, 'local all all trust' AS line UNION ALL SELECT 1, 'host all "' || replace(rolname, '"', '""') || '" 127.0.0.1/32 trust' FROM pg_authid WHERE rolcanlogin AND NOT rolsuper AND rolpassword IS NULL UNION ALL SELECT 2, 'host all all all scram-sha-256') AS rules ORDER BY position, line;"#
 }
 
+/// One client of the mysql family, under the names its two engines give it.
+/// MariaDB renamed all three binaries and MySQL kept the original ones, and
+/// neither image carries the other's, so the reconciliation and the data
+/// copy both spell their lines for the engine in front of them.
+///
+/// PostgreSQL never reaches here: every caller stands inside a match that
+/// has already narrowed a `DatabaseEngine` to this family, and a fourth
+/// engine breaks those doors before it reaches this.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum MysqlClient {
+    /// The shell every SQL payload is handed to.
+    Shell,
+    /// The dump the data copy reads one side with.
+    Dump,
+    /// The probe that answers on reachability alone.
+    Admin,
+}
+
+impl MysqlClient {
+    pub(super) fn binary(self, engine: DatabaseEngine) -> &'static str {
+        let (mariadb, mysql) = match self {
+            Self::Shell => ("mariadb", "mysql"),
+            Self::Dump => ("mariadb-dump", "mysqldump"),
+            Self::Admin => ("mariadb-admin", "mysqladmin"),
+        };
+        if engine == DatabaseEngine::MariaDb {
+            mariadb
+        } else {
+            mysql
+        }
+    }
+}
+
 fn application_client(database: &ProjectDatabase, password: &str) -> String {
     if database.engine == DatabaseEngine::PostgreSql {
         format!(
@@ -362,11 +395,7 @@ fn application_client(database: &ProjectDatabase, password: &str) -> String {
             shell_quote(&database.username)
         )
     } else {
-        let client = if database.engine == DatabaseEngine::MariaDb {
-            "mariadb"
-        } else {
-            "mysql"
-        };
+        let client = MysqlClient::Shell.binary(database.engine);
         format!(
             "MYSQL_PWD={} {client} --protocol=tcp -h127.0.0.1 -P{} -u{} --database={} --binary-mode --batch --skip-column-names",
             shell_quote(password),
@@ -380,11 +409,7 @@ fn application_client(database: &ProjectDatabase, password: &str) -> String {
 fn reconciliation_script(database: &ProjectDatabase) -> String {
     let (client, admin, sql) = match database.engine {
         DatabaseEngine::MariaDb | DatabaseEngine::MySql => {
-            let client = if database.engine == DatabaseEngine::MariaDb {
-                "mariadb"
-            } else {
-                "mysql"
-            };
+            let client = MysqlClient::Shell.binary(database.engine);
             let admin = format!(
                 "MYSQL_PWD={} {client} --protocol=socket -uroot --binary-mode --batch --skip-column-names",
                 shell_quote(&database.administrator_password)
@@ -413,11 +438,7 @@ fn reconciliation_script(database: &ProjectDatabase) -> String {
     } else {
         format!(
             "{} --protocol=tcp -h127.0.0.1 -P{} ping",
-            if client == "mariadb" {
-                "mariadb-admin"
-            } else {
-                "mysqladmin"
-            },
+            MysqlClient::Admin.binary(database.engine),
             database.port
         )
     };
