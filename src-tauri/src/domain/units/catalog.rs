@@ -1958,10 +1958,11 @@ Restart=always
     #[test]
     fn stale_member_units_are_the_complement_of_the_emitted_members() {
         // A .env can stop asking for a service (MySQL to SQLite, Redis
-        // dropped), change engines, or change the major its native instance
-        // runs: the redeposit must know every file a member may have been
-        // deposited under before, minus what the current spec emits, so
-        // nothing stale can restart with the pod. One candidate per engine
+        // dropped) or change engines, and a project with no deposit yet
+        // takes the major its native instance runs: the redeposit must know
+        // every file a member may have been deposited under before, minus
+        // what the current spec emits, so nothing stale can restart with
+        // the pod. One candidate per engine
         // AND major, since the volume is keyed by both (ADR 0025).
         // Dependency order (volumes first): removal stops in reverse.
         let mut spec = spec();
