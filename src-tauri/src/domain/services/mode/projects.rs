@@ -3392,10 +3392,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_deposited_cache_member_keeps_its_engine_when_no_instance_runs() {
-        // Second rank of the order: with no native instance, the engine is
-        // the one read back from the member already deposited — the
-        // reference copy IS the state (ADR 0017).
+    async fn a_deposited_cache_member_keeps_its_engine_against_a_native_instance() {
+        // Second rank of the order, right behind the birth gesture: the
+        // engine is the one read back from the member already deposited —
+        // the reference copy IS the state (ADR 0017) — and a native
+        // instance of the other flavour that starts listening on the
+        // project's own port does not take it back (ADR 0025).
         let (_dir, pool, reference_dir) = setup().await;
         php_repo::set_default_php_version(&pool, "8.4")
             .await
@@ -3422,8 +3424,12 @@ mod tests {
         )
         .unwrap();
 
-        // Every later resolution reads it back off that copy, with no birth
-        // choice and no native instance left to say so.
+        // A native Redis is installed later on the port the `.env` names,
+        // which is what the reconciliation at every app launch resolves
+        // against. Every later resolution still reads the engine and the
+        // major back off that copy: the member holds the keys, and its
+        // volume is keyed by both.
+        register_native_service(&pool, ServiceType::Redis, "8", 6379).await;
         let pod = resolve_project_pod(
             &pool,
             &php_root(&reference_dir),
@@ -3434,10 +3440,9 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(
-            pod.cache.as_ref().expect("cache derived").engine,
-            CacheEngine::Valkey
-        );
+        let cache = pod.cache.as_ref().expect("cache derived");
+        assert_eq!(cache.engine, CacheEngine::Valkey);
+        assert_eq!(cache.image.repository, "docker.io/valkey/valkey");
     }
 
     #[tokio::test]
