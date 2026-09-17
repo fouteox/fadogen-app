@@ -30,7 +30,9 @@ except an explicitly passwordless application login receives a narrowly scoped
 loopback trust entry. Changing it to a nonempty password removes that entry.
 The HBA file is generated with explicit rule ordering using raw psql output
 (COPY TEXT would escape backslashes incorrectly), synced and atomically replaced
-before reloading PostgreSQL. Control characters in identity names are refused
+before reloading PostgreSQL, in the file the server itself names: an image's
+data directory is not its mount point, PostgreSQL 18 keeping its data under
+/var/lib/postgresql/18/docker while mounting /var/lib/postgresql. Control characters in identity names are refused
 before any SQL. Administrative sessions pin search_path to pg_catalog.
 
 The SQL uses CREATE, ALTER and GRANT, never DROP. Old databases and accounts
@@ -75,8 +77,9 @@ Checked against the official entrypoint sources on 2026-09-07:
   are evaluated in order, with quoted user names treated literally.
 
 The CI image qualification is the executable check against the exact catalog
-patches: MariaDB 11.8.9, MySQL 8.4.11 and PostgreSQL 17.11. Source inspection
-alone does not qualify their runtime behavior.
+pins, at the highest major each engine pins: MariaDB 12.3.3, MySQL 9.7.2 and
+PostgreSQL 18.6 on 2026-09-17. Source inspection alone does not qualify their
+runtime behavior.
 
 ## Validation
 
