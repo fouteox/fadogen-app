@@ -223,6 +223,7 @@
   "Extracting": "Extracting",
   "Extracting...": "Extracting...",
   "Fadogen Caddy image": "Fadogen Caddy image",
+  "Fadogen cannot tell which cache keys belong to this project: they stay on the side they are on, in both directions.": "Fadogen cannot tell which cache keys belong to this project: they stay on the side they are on, in both directions.",
   "Fadogen does not copy {{service}} data yet: the project comes back, its rows stay in the pod.": "Fadogen does not copy {{service}} data yet: the project comes back, its rows stay in the pod.",
   "Failed": "Failed",
   "Failed to complete setup": "Failed to complete setup",

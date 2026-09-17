@@ -20,9 +20,10 @@ use std::path::{Path, PathBuf};
 use sqlx::SqlitePool;
 
 use crate::domain::servers::provisioning::shell_quote;
-use crate::domain::services::datastore::model::ServiceVersion;
+use crate::domain::services::datastore::model::{ServiceType, ServiceVersion};
 use crate::domain::services::datastore::repository as datastore_repo;
 use crate::domain::services::error::{Result, ServiceError};
+use crate::domain::services::mode::cache_copy::{CacheCopy, NativeReturnCache, copy_cache};
 use crate::domain::services::mode::database;
 use crate::domain::services::mode::engine::Platform;
 use crate::domain::services::mode::manager::ModeHandles;
@@ -49,6 +50,18 @@ pub enum CopyDirection {
     /// Back out of the pod: the member is read, the native instance is
     /// reloaded.
     ToNative,
+}
+
+impl CopyDirection {
+    /// How a backup file names this direction. The direction is in the
+    /// name because a return that could not land must not make the next
+    /// redeposit copy the other way round.
+    pub(super) fn in_backup_name(self) -> &'static str {
+        match self {
+            Self::ToContainer => "to-container",
+            Self::ToNative => "to-native",
+        }
+    }
 }
 
 /// A project's database member, as the copy addresses it on both sides.
@@ -110,7 +123,12 @@ impl<'a> DataCopy<'a> {
         if !copies_yet(member.engine) {
             return None;
         }
-        native_instance(installed, member.engine, member.major, member.port)?;
+        native_instance(
+            installed,
+            native_link::database_service_type(member.engine),
+            member.major,
+            member.port,
+        )?;
         Some(Self {
             direction,
             member,
@@ -157,7 +175,14 @@ impl NativeReturnCopy {
         if engine != derived.engine || !copies_yet(engine) {
             return Ok(None);
         }
-        if native_instance(&inputs.installed, engine, &major, derived.port).is_none() {
+        if native_instance(
+            &inputs.installed,
+            native_link::database_service_type(engine),
+            &major,
+            derived.port,
+        )
+        .is_none()
+        {
             return Ok(None);
         }
         // Read, never written: the administrator is bootstrapped with the
@@ -206,16 +231,16 @@ impl NativeReturnCopy {
     }
 }
 
-/// Copies a project's data into its member at the gesture that brings it
+/// Copies a project's data into its members at the gesture that brings it
 /// into the Container mode (ADR 0025), and at the retry of a gesture whose
 /// copy could not land.
 ///
 /// `entering` is that first condition: a redeposit, or a switch-on of a
-/// project already in that mode, must never overwrite the volume the member
-/// has been writing to. A project with nothing that can cross — no
-/// database, an engine this frame does not drive yet, or no native instance
-/// of the member's major on the shared port — switches without a copy, and
-/// says so.
+/// project already in that mode, must never overwrite the volumes the
+/// members have been writing to. A project with nothing that can cross —
+/// no member, an engine this frame does not drive yet, cache keys with no
+/// prefix of their own, or no native instance of a member's own engine and
+/// major on the shared port — switches without a copy, and says so.
 pub async fn copy_into_member(
     handles: &ModeHandles<'_, impl PodmanPort>,
     pod: &ProjectPod,
@@ -225,28 +250,28 @@ pub async fn copy_into_member(
     let installed = datastore_repo::get_all_services(handles.pool)
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-    let Some(copy) = DataCopy::of_pod(
-        pod,
-        &installed,
-        CopyDirection::ToContainer,
-        &unit_paths.data_backup_dir,
-    ) else {
-        if entering {
-            announce_skipped(handles.emitter, &pod.project_id, &pod.slug);
-        }
-        return Ok(());
-    };
-    if !entering && !copy_is_due(&copy) {
-        return Ok(());
+    let backups = &unit_paths.data_backup_dir;
+    let database = DataCopy::of_pod(pod, &installed, CopyDirection::ToContainer, backups);
+    let cache = CacheCopy::of_pod(pod, &installed, CopyDirection::ToContainer, backups);
+    let mut project = ProjectCopy::default();
+    if let Some(copy) = &database
+        && (entering || copy.member_copy().is_due())
+    {
+        project.record(copy_database(handles.podman, copy, handles.emitter).await);
     }
-    copy_database(handles.podman, &copy, handles.emitter).await
+    if let Some(copy) = &cache
+        && (entering || copy.member_copy().is_due())
+    {
+        project.record(copy_cache(handles.podman, copy, handles.emitter).await);
+    }
+    project.close(handles.emitter, &pod.project_id, &pod.slug, entering)
 }
 
 /// Copies a project's data back out of its pod, on the state the native
-/// switch plan has just settled: the `.env` it rewrote and the instance it
+/// switch plan has just settled: the `.env` it rewrote and the instances it
 /// installed, never what preceded them (ADR 0025).
 ///
-/// A project with nothing that can cross comes back without a copy, which
+/// A member with nothing that can cross comes back without a copy, which
 /// the plan already announced and which this says again. A copy that fails
 /// refuses the switch while the project still runs in its pod.
 pub async fn copy_back_to_native(
@@ -257,56 +282,105 @@ pub async fn copy_back_to_native(
     emitter: &EventEmitter,
 ) -> Result<()> {
     let inputs = projects::native_plan_inputs(pool, &unit_paths.reference_dir, project_id).await?;
-    let Some(read) = NativeReturnCopy::read(&inputs, &unit_paths.reference_dir)? else {
-        announce_skipped(emitter, project_id, &inputs.slug);
-        return Ok(());
-    };
-    copy_database(podman, &read.copy(&unit_paths.data_backup_dir), emitter).await
+    let backups = &unit_paths.data_backup_dir;
+    let database = NativeReturnCopy::read(&inputs, &unit_paths.reference_dir)?;
+    let cache = NativeReturnCache::read(&inputs);
+    let mut project = ProjectCopy::default();
+    if let Some(read) = &database {
+        project.record(copy_database(podman, &read.copy(backups), emitter).await);
+    }
+    if let Some(read) = &cache {
+        project.record(copy_cache(podman, &read.copy(backups), emitter).await);
+    }
+    project.close(emitter, project_id, &inputs.slug, true)
 }
 
-/// Says that this switch carried no data, so the developer knows the other
-/// side is where their rows stayed. The closing event is the one the page
-/// already listens to; nothing ever announced a phase for this copy.
-fn announce_skipped(emitter: &EventEmitter, project_id: &str, slug: &str) {
-    log::info!("[Mode] Project {slug} switched without a data copy");
-    emitter.emit_serialized(
-        events::MODE_DATA_COPY_COMPLETE,
-        &typed_events::DataCopyComplete {
-            project_id: project_id.to_string(),
-            outcome: typed_events::DataCopyOutcome::Skipped,
-        },
-    );
+/// What became of a project's members at one switch. A project has two of
+/// them and one gesture: the page listens for exactly one closing event,
+/// and what the developer needs to know is whether any of their data
+/// crossed.
+#[derive(Default)]
+struct ProjectCopy {
+    copied: bool,
+    failure: Option<ServiceError>,
 }
 
-/// Whether this frame already drives that engine. MariaDB and PostgreSQL
-/// for now: the caches and MySQL come with #144 and #145, and until then a
-/// project on those engines switches WITHOUT a copy rather than failing —
-/// the plan says so on the way back.
+impl ProjectCopy {
+    fn record(&mut self, outcome: Result<()>) {
+        match outcome {
+            Ok(()) => self.copied = true,
+            // The first failure is the one that surfaces, exactly as the
+            // gesture around it keeps its own: a member that could not
+            // cross does not stop the other from trying.
+            Err(failure) => {
+                self.failure.get_or_insert(failure);
+            }
+        }
+    }
+
+    /// Closes the gesture with one outcome. `switching` is whether this
+    /// gesture is the one that carries the project across: a redeposit
+    /// that had nothing to copy says nothing, where a project entering the
+    /// Container mode — or coming back from it — is told its data stayed
+    /// where it was.
+    fn close(
+        self,
+        emitter: &EventEmitter,
+        project_id: &str,
+        slug: &str,
+        switching: bool,
+    ) -> Result<()> {
+        let outcome = match (&self.failure, self.copied) {
+            (Some(_), _) => typed_events::DataCopyOutcome::Failed,
+            (None, true) => typed_events::DataCopyOutcome::Copied,
+            (None, false) => {
+                if !switching {
+                    return Ok(());
+                }
+                log::info!("[Mode] Project {slug} switched without a data copy");
+                typed_events::DataCopyOutcome::Skipped
+            }
+        };
+        emitter.emit_serialized(
+            events::MODE_DATA_COPY_COMPLETE,
+            &typed_events::DataCopyComplete {
+                project_id: project_id.to_string(),
+                outcome,
+            },
+        );
+        match self.failure {
+            Some(failure) => Err(failure),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Whether this frame already drives that database engine. MariaDB and
+/// PostgreSQL for now, the caches crossing on a frame of their own: MySQL
+/// comes with #145, and until then a project on it switches WITHOUT a copy
+/// rather than failing — the plan says so on the way back.
 pub fn copies_yet(engine: DatabaseEngine) -> bool {
     matches!(engine, DatabaseEngine::MariaDb | DatabaseEngine::PostgreSql)
 }
 
-/// The project's native instance, when it is the one a copy can cross to:
-/// the installed service of the member's engine, listening on the port both
-/// sides share, running the member's own major (ADR 0025).
-pub fn native_instance<'a>(
+/// The project's native instance of one member, when it is the one a copy
+/// can cross to: the installed service of that member's own engine,
+/// listening on the port both sides share, running the member's own major
+/// (ADR 0025).
+pub(super) fn native_instance<'a>(
     installed: &'a [ServiceVersion],
-    engine: DatabaseEngine,
+    service_type: ServiceType,
     major: &str,
     port: u16,
 ) -> Option<&'a ServiceVersion> {
-    native_link::native_instance(
-        installed,
-        &[native_link::database_service_type(engine)],
-        port,
-    )
-    .filter(|instance| instance.major == major)
+    native_link::native_instance(installed, &[service_type], port)
+        .filter(|instance| instance.major == major)
 }
 
 /// What a script does to the member, which is also the sentence a failure
 /// carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Phase {
+pub(super) enum Phase {
     /// Dumps the target, gzipped and base64-encoded on standard output.
     Backup,
     /// Empties the target and reloads it from the source.
@@ -351,24 +425,27 @@ fn backup_path(copy: &DataCopy<'_>) -> PathBuf {
             member.major
         ),
     );
-    // The direction is in the name: a return that could not land must not
-    // make the next redeposit copy the other way round.
-    let direction = match copy.direction {
-        CopyDirection::ToContainer => "to-container",
-        CopyDirection::ToNative => "to-native",
-    };
-    copy.backup_dir.join(format!("{volume}.{direction}.sql.gz"))
+    copy.backup_dir.join(format!(
+        "{volume}.{}.sql.gz",
+        copy.direction.in_backup_name()
+    ))
 }
 
-/// Whether this copy still owes the project its data: the backup a failed
-/// gesture could not consume is what says so, and a landed copy removes it.
-///
-/// The project's mode cannot answer this. A copy into the container fails
-/// with the project ALREADY in that mode — every refusal is behind the mode
-/// write by the time a member exists to copy into (review of PR #63) — so
-/// the retry ADR 0025 promises would otherwise find nothing left to do.
-pub fn copy_is_due(copy: &DataCopy<'_>) -> bool {
-    backup_path(copy).exists()
+/// This database member's copy, as the shared frame runs it.
+impl DataCopy<'_> {
+    pub(super) fn member_copy(&self) -> MemberCopy<'_> {
+        MemberCopy {
+            direction: self.direction,
+            container: catalog::project_database_container_name(self.member.slug),
+            service: format!(
+                "{}.service",
+                catalog::project_database_container_name(self.member.slug)
+            ),
+            backup: backup_path(self),
+            name: self.member.slug,
+            project_id: self.project_id,
+        }
+    }
 }
 
 /// Copies one project's database across its switch.
@@ -376,6 +453,68 @@ pub async fn copy_database(
     podman: &impl PodmanPort,
     copy: &DataCopy<'_>,
     emitter: &EventEmitter,
+) -> Result<()> {
+    run_member_copy(podman, &copy.member_copy(), emitter, |phase, backup| {
+        Ok(match copy.member.engine {
+            DatabaseEngine::MariaDb => mysql_script(copy, phase, backup),
+            DatabaseEngine::PostgreSql => postgres_script(copy, phase, backup),
+            DatabaseEngine::MySql => {
+                return Err(failure(copy, "this engine does not copy yet"));
+            }
+        })
+    })
+    .await
+}
+
+/// One member's copy as the frame runs it, whichever member carries the
+/// data: where its clients run, which service the gesture may have to
+/// start, and where the target's backup lives.
+pub(super) struct MemberCopy<'a> {
+    pub direction: CopyDirection,
+    /// The member's container, which every client of this copy runs in.
+    pub container: String,
+    /// The member's own service, which the generator binds to its pod:
+    /// starting it starts the pod, stopping it leaves the pod's other
+    /// members alone.
+    pub service: String,
+    /// Where the target's backup lives for the length of the gesture.
+    pub backup: PathBuf,
+    /// The member's project, as a failure names it.
+    pub name: &'a str,
+    /// The project this member belongs to, which the progress events name.
+    pub project_id: &'a str,
+}
+
+impl MemberCopy<'_> {
+    /// Whether this copy still owes the project its data: the backup a
+    /// failed gesture could not consume is what says so, and a landed copy
+    /// removes it.
+    ///
+    /// The project's mode cannot answer this. A copy into the container
+    /// fails with the project ALREADY in that mode — every refusal is
+    /// behind the mode write by the time a member exists to copy into
+    /// (review of PR #63) — so the retry ADR 0025 promises would otherwise
+    /// find nothing left to do.
+    pub(super) fn is_due(&self) -> bool {
+        self.backup.exists()
+    }
+
+    fn failure(&self, detail: &str) -> ServiceError {
+        ServiceError::DataCopyFailed {
+            name: self.name.to_string(),
+            detail: detail.to_string(),
+        }
+    }
+}
+
+/// Runs one member's copy: the target is saved first, then emptied and
+/// reloaded from the source, and a load that fails puts the backup back
+/// (ADR 0025). The gesture around it is what closes the project's copy.
+pub(super) async fn run_member_copy(
+    podman: &impl PodmanPort,
+    copy: &MemberCopy<'_>,
+    emitter: &EventEmitter,
+    script: impl Fn(Phase, Option<&str>) -> Result<String>,
 ) -> Result<()> {
     // On the way back the member is the SOURCE, and a project whose pod is
     // switched off still carries its data out of it: the member runs for
@@ -387,64 +526,37 @@ pub async fn copy_database(
         CopyDirection::ToNative => start_member_if_stopped(podman, copy).await,
         CopyDirection::ToContainer => Ok(false),
     };
-    let outcome = match started {
+    match started {
         Ok(started) => {
-            let outcome = run_copy(podman, copy, emitter).await;
+            let outcome = run_copy(podman, copy, emitter, &script).await;
             if started {
                 stop_member(podman, copy).await;
             }
             outcome
         }
         Err(failure) => Err(failure),
-    };
-    // Closed whatever happened, or the page would keep showing a phase
-    // that is over.
-    emitter.emit_serialized(
-        events::MODE_DATA_COPY_COMPLETE,
-        &typed_events::DataCopyComplete {
-            project_id: copy.project_id.to_string(),
-            outcome: if outcome.is_ok() {
-                typed_events::DataCopyOutcome::Copied
-            } else {
-                typed_events::DataCopyOutcome::Failed
-            },
-        },
-    );
-    outcome
-}
-
-/// The member's own service, which the generator binds to its pod: starting
-/// it starts the pod, stopping it leaves the pod's other members alone.
-fn member_service(copy: &DataCopy<'_>) -> String {
-    format!(
-        "{}.service",
-        catalog::project_database_container_name(copy.member.slug)
-    )
+    }
 }
 
 /// Starts the member when it is not already running, answering whether
 /// this gesture is the one that started it.
-async fn start_member_if_stopped(podman: &impl PodmanPort, copy: &DataCopy<'_>) -> Result<bool> {
-    let service = member_service(copy);
+async fn start_member_if_stopped(podman: &impl PodmanPort, copy: &MemberCopy<'_>) -> Result<bool> {
     let output = podman
-        .systemctl_user(&["is-active", &service])
+        .systemctl_user(&["is-active", &copy.service])
         .await
-        .map_err(|_| failure(copy, "the member's activity could not be observed"))?;
+        .map_err(|_| copy.failure("the member's activity could not be observed"))?;
     if output.stdout.trim() == "active" && output.success() {
         return Ok(false);
     }
     podman
-        .systemctl_user(&["start", &service])
+        .systemctl_user(&["start", &copy.service])
         .await
-        .map_err(|_| failure(copy, "the member could not be started for the copy"))
+        .map_err(|_| copy.failure("the member could not be started for the copy"))
         .and_then(|output| {
             if output.success() {
                 Ok(true)
             } else {
-                Err(failure(
-                    copy,
-                    "the member could not be started for the copy",
-                ))
+                Err(copy.failure("the member could not be started for the copy"))
             }
         })
 }
@@ -452,38 +564,43 @@ async fn start_member_if_stopped(podman: &impl PodmanPort, copy: &DataCopy<'_>) 
 /// Puts the member back where the copy found it. A stop that does not land
 /// never fails the copy: the data crossed, and the switch that follows
 /// stops the pod anyway.
-async fn stop_member(podman: &impl PodmanPort, copy: &DataCopy<'_>) {
-    match podman
-        .systemctl_user(&["stop", &member_service(copy)])
-        .await
-    {
+async fn stop_member(podman: &impl PodmanPort, copy: &MemberCopy<'_>) {
+    match podman.systemctl_user(&["stop", &copy.service]).await {
         Ok(output) if output.success() => {}
         outcome => log::warn!(
             "[Mode] Member of {} not stopped after its copy: {outcome:?}",
-            copy.member.slug
+            copy.name
         ),
     }
 }
 
 async fn run_copy(
     podman: &impl PodmanPort,
-    copy: &DataCopy<'_>,
+    copy: &MemberCopy<'_>,
     emitter: &EventEmitter,
+    script: &impl Fn(Phase, Option<&str>) -> Result<String>,
 ) -> Result<()> {
-    let backup = backup_path(copy);
-    let encoded = run(podman, copy, emitter, Phase::Backup, None).await?;
-    write_backup(&backup, &encoded)?;
-    let outcome = run(podman, copy, emitter, Phase::Load, None)
+    let encoded = run(podman, copy, emitter, script, Phase::Backup, None).await?;
+    write_backup(&copy.backup, &encoded)?;
+    let outcome = run(podman, copy, emitter, script, Phase::Load, None)
         .await
         .map(|_| ());
     if outcome.is_ok() {
         // The data the copy replaced still lives on the source side, which
         // was only read: keeping the file would pile up a dump per project
         // and per gesture for nothing.
-        remove_backup(&backup);
+        remove_backup(&copy.backup);
         return outcome;
     }
-    run(podman, copy, emitter, Phase::Restore, Some(&encoded)).await?;
+    run(
+        podman,
+        copy,
+        emitter,
+        script,
+        Phase::Restore,
+        Some(&encoded),
+    )
+    .await?;
     outcome
 }
 
@@ -492,8 +609,9 @@ async fn run_copy(
 /// Machine's process list.
 async fn run(
     podman: &impl PodmanPort,
-    copy: &DataCopy<'_>,
+    copy: &MemberCopy<'_>,
     emitter: &EventEmitter,
+    script: &impl Fn(Phase, Option<&str>) -> Result<String>,
     phase: Phase,
     backup: Option<&str>,
 ) -> Result<String> {
@@ -504,23 +622,17 @@ async fn run(
             phase: phase.announced(),
         },
     );
-    let script = match copy.member.engine {
-        DatabaseEngine::MariaDb => mysql_script(copy, phase, backup),
-        DatabaseEngine::PostgreSql => postgres_script(copy, phase, backup),
-        DatabaseEngine::MySql => {
-            return Err(failure(copy, "this engine does not copy yet"));
-        }
-    };
+    let script = script(phase, backup)?;
     let output = podman
         .exec_with_input(
-            &shell_quote(&catalog::project_database_container_name(copy.member.slug)),
+            &shell_quote(&copy.container),
             &["sh", "-s"],
             script.as_bytes(),
         )
         .await
-        .map_err(|_| failure(copy, "the member could not be reached"))?;
+        .map_err(|_| copy.failure("the member could not be reached"))?;
     if !output.success() {
-        return Err(failure(copy, &phase.detail(&backup_path(copy))));
+        return Err(copy.failure(&phase.detail(&copy.backup)));
     }
     Ok(output.stdout)
 }
@@ -568,7 +680,7 @@ fn decode_base64(encoded: &str) -> Result<Vec<u8>> {
 /// the container is the member, and so is the source of a switch back out
 /// of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Side {
+pub(super) enum Side {
     /// The side being read, and never written.
     Source,
     /// The side being saved, emptied and reloaded.
@@ -576,7 +688,7 @@ enum Side {
 }
 
 impl Side {
-    fn is_the_member(self, direction: CopyDirection) -> bool {
+    pub(super) fn is_the_member(self, direction: CopyDirection) -> bool {
         matches!(
             (direction, self),
             (CopyDirection::ToContainer, Self::Target) | (CopyDirection::ToNative, Self::Source)
@@ -615,7 +727,7 @@ const MYSQL_DUMP_OPTIONS: &str =
 /// has just started, or a native instance the plan has just installed, both
 /// accept a socket well before they serve. Every probe used here answers on
 /// reachability alone, so none needs a credential of its own.
-fn ready_loop(name: &str, probe: &str) -> String {
+pub(super) fn ready_loop(name: &str, probe: &str) -> String {
     format!(
         "{name}() {{ {probe} >/dev/null 2>&1; }}\ni=0\nuntil {name}; do i=$((i+1)); [ \"$i\" -lt 60 ] \
          || exit 10; sleep 1; done\n"
@@ -631,7 +743,7 @@ fn mysql_ready(copy: &DataCopy<'_>, name: &str, side: Side) -> String {
 
 /// A dump whose own failure would otherwise be swallowed: a POSIX shell has
 /// no `pipefail`, and a truncated stream loads without complaint.
-const DUMP_RECEIPT: &str = "/tmp/fadogen-dump.rc";
+pub(super) const DUMP_RECEIPT: &str = "/tmp/fadogen-dump.rc";
 
 /// The backup travels on standard output, and the host decodes what comes
 /// back whole. Everything else a backup phase runs writes there too — psql
@@ -640,7 +752,7 @@ const DUMP_RECEIPT: &str = "/tmp/fadogen-dump.rc";
 /// four — so the encoder is given a channel of its own and standard output
 /// goes to standard error. Nothing is silenced by that: a client still says
 /// what it was handed, next to the errors it raises anyway.
-const BACKUP_CHANNEL: &str = "exec 3>&1 1>&2\n";
+pub(super) const BACKUP_CHANNEL: &str = "exec 3>&1 1>&2\n";
 
 /// Where a backup phase encodes the dump it reads: the channel opened
 /// above, which carries nothing else.
@@ -1607,7 +1719,7 @@ mod tests {
             backup_dir: dir.path(),
             project_id: "ab123456",
         };
-        assert!(!copy_is_due(&copy));
+        assert!(!copy.member_copy().is_due());
 
         let podman = ScriptedPodman::new()
             .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
@@ -1616,7 +1728,7 @@ mod tests {
         copy_database(&podman, &copy, &silent_emitter())
             .await
             .expect_err("the copy fails");
-        assert!(copy_is_due(&copy), "the retry must copy again");
+        assert!(copy.member_copy().is_due(), "the retry must copy again");
 
         // The other direction's own failure never triggers the way in: a
         // refused return would otherwise overwrite the member at the next
@@ -1625,7 +1737,7 @@ mod tests {
             direction: CopyDirection::ToNative,
             ..copy
         };
-        assert!(!copy_is_due(&back) || backup_path(&back) != backup_path(&copy));
+        assert!(!back.member_copy().is_due() || backup_path(&back) != backup_path(&copy));
 
         let podman = ScriptedPodman::new()
             .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
@@ -1633,7 +1745,10 @@ mod tests {
         copy_database(&podman, &copy, &silent_emitter())
             .await
             .expect("the retry succeeds");
-        assert!(!copy_is_due(&copy), "a landed copy is no longer due");
+        assert!(
+            !copy.member_copy().is_due(),
+            "a landed copy is no longer due"
+        );
     }
 
     fn recording_emitter() -> (EventEmitter, RecordedEvents) {
@@ -1646,10 +1761,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_copy_announces_each_phase_and_always_closes() {
+    async fn the_copy_announces_each_phase_it_runs() {
         // A logical dump never announces its size, so the copy names what
-        // it is doing instead of counting bytes. The closing event fires
-        // whatever the outcome, or the display would hang on a failure.
+        // it is doing instead of counting bytes. The gesture around it is
+        // what closes the project's copy, once for its two members.
         let dir = tempfile::tempdir().unwrap();
         let copy = DataCopy {
             direction: CopyDirection::ToContainer,
@@ -1683,7 +1798,6 @@ mod tests {
                     "savingTarget".into()
                 ),
                 (events::MODE_DATA_COPY_PROGRESS.into(), "copying".into()),
-                (events::MODE_DATA_COPY_COMPLETE.into(), String::new()),
             ]
         );
 
@@ -1702,15 +1816,55 @@ mod tests {
                 None => event.clone(),
             })
             .collect();
-        assert_eq!(
-            phases,
-            vec![
-                "savingTarget",
-                "copying",
-                "restoringTarget",
-                events::MODE_DATA_COPY_COMPLETE,
-            ]
-        );
+        assert_eq!(phases, vec!["savingTarget", "copying", "restoringTarget"]);
+    }
+
+    #[test]
+    fn one_gesture_closes_a_project_once_whatever_its_members_did() {
+        // A project has two members and one gesture: the page listens for
+        // exactly one closing event, and what it says is whether any of
+        // the project's data crossed. A member that failed is what
+        // surfaces, even beside one that landed.
+        for (outcomes, announced, fails) in [
+            (vec![Ok(())], Some("copied"), false),
+            (vec![], Some("skipped"), false),
+            (
+                vec![
+                    Ok(()),
+                    Err(ServiceError::DataCopyFailed {
+                        name: "app".into(),
+                        detail: "the data could not be copied".into(),
+                    }),
+                ],
+                Some("failed"),
+                true,
+            ),
+        ] {
+            let (emitter, events) = recording_emitter();
+            let mut project = ProjectCopy::default();
+            for outcome in outcomes {
+                project.record(outcome);
+            }
+            assert_eq!(
+                project.close(&emitter, "ab123456", "app", true).is_err(),
+                fails
+            );
+            let closings: Vec<String> = events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(event, _)| event == events::MODE_DATA_COPY_COMPLETE)
+                .map(|(_, payload)| payload["outcome"].as_str().unwrap_or_default().to_string())
+                .collect();
+            assert_eq!(closings, announced.into_iter().collect::<Vec<_>>());
+        }
+        // A redeposit with nothing to copy says nothing at all: the
+        // developer made no gesture that carries data.
+        let (emitter, events) = recording_emitter();
+        ProjectCopy::default()
+            .close(&emitter, "ab123456", "app", false)
+            .unwrap();
+        assert!(events.lock().unwrap().is_empty());
     }
 }
 

@@ -152,7 +152,13 @@ pub fn image_major(tag: &str) -> &str {
 
 /// File name of the reference copy of a project's cache member.
 pub fn project_cache_file_name(slug: &str) -> String {
-    format!("{}-cache.container", project_pod_unit_name(slug))
+    format!("{}.container", project_cache_container_name(slug))
+}
+
+/// Name of a project's cache member container, which is also the unit the
+/// Quadlet generator derives from its file.
+pub fn project_cache_container_name(slug: &str) -> String {
+    format!("{}-cache", project_pod_unit_name(slug))
 }
 
 /// File name of the reference copy of a project's database member.
@@ -314,6 +320,26 @@ pub struct ProjectCache {
     pub redis_database: Option<String>,
     /// Non-identity query options of `REDIS_URL`, preserved likewise.
     pub options: Vec<(String, String)>,
+    /// The key prefixes the project's keys carry, which the copy at a mode
+    /// switch works under; the member itself is rendered without them.
+    pub prefixes: CachePrefixes,
+}
+
+/// The key prefixes a project's cache keys carry, which is the only thing
+/// that tells one project's keys from another's inside an instance both
+/// modes share (ADR 0025): a switch scans, prunes and migrates under them
+/// and touches nothing else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CachePrefixes {
+    /// The prefixes the project's own configuration gives its keys, in the
+    /// order the derivation reads them. Never empty, and no prefix of them
+    /// is: a prefix matching every key would carry every project's.
+    Known(Vec<String>),
+    /// Nothing says which keys belong to this project, so none of them
+    /// crosses: a Symfony project, which names its cache pools and its
+    /// Messenger streams itself, or a Laravel project whose connection
+    /// prefix is emptied on purpose.
+    Unknown,
 }
 
 /// A URL a project's `.env` points at the host loopback, split so the pod
@@ -1252,6 +1278,7 @@ mod tests {
             password: String::new(),
             redis_database: None,
             options: Vec::new(),
+            prefixes: CachePrefixes::Known(vec!["app-database-".into()]),
         }
     }
 
@@ -1601,6 +1628,7 @@ VolumeName=fadogen-myapp-a1b2c3d4-redis8-data
             password: String::new(),
             redis_database: None,
             options: Vec::new(),
+            prefixes: CachePrefixes::Known(vec!["app-database-".into()]),
         };
         spec.cache = Some(&cache);
         let (_, unit) = project_cache(&spec).expect("cache requested");
@@ -1633,6 +1661,7 @@ Restart=always
             password: String::new(),
             redis_database: None,
             options: Vec::new(),
+            prefixes: CachePrefixes::Known(vec!["app-database-".into()]),
         };
         spec.cache = Some(&cache);
         let (_, unit) = project_cache(&spec).expect("cache requested");
@@ -1668,6 +1697,7 @@ Restart=always
             password: "secret".into(),
             redis_database: None,
             options: Vec::new(),
+            prefixes: CachePrefixes::Known(vec!["app-database-".into()]),
         };
         spec.cache = Some(&cache);
         let (_, unit) = project_cache(&spec).expect("cache requested");
@@ -1684,6 +1714,7 @@ Restart=always
             password: "p w\"x".into(),
             redis_database: None,
             options: Vec::new(),
+            prefixes: CachePrefixes::Known(vec!["app-database-".into()]),
         };
         spec.cache = Some(&cache);
         let (_, unit) = project_cache(&spec).expect("cache requested");
@@ -1708,6 +1739,7 @@ Restart=always
             password: "secret".into(),
             redis_database: None,
             options: Vec::new(),
+            prefixes: CachePrefixes::Known(vec!["app-database-".into()]),
         };
         spec.cache = Some(&cache);
         let (_, unit) = project_cache(&spec).expect("cache requested");
@@ -1731,6 +1763,7 @@ Restart=always
             password: "a\nb".into(),
             redis_database: None,
             options: Vec::new(),
+            prefixes: CachePrefixes::Known(vec!["app-database-".into()]),
         };
         spec.cache = Some(&cache);
         let (_, unit) = project_cache(&spec).expect("cache requested");
@@ -1791,6 +1824,7 @@ Restart=always
             password: "secret".into(),
             redis_database: None,
             options: Vec::new(),
+            prefixes: CachePrefixes::Known(vec!["app-database-".into()]),
         };
         spec.database = Some(&database);
         spec.cache = Some(&cache);
@@ -1839,6 +1873,7 @@ Restart=always
             password: "secret".into(),
             redis_database: Some("5".to_string()),
             options: Vec::new(),
+            prefixes: CachePrefixes::Known(vec!["app-database-".into()]),
         };
         spec.database = Some(&database);
         spec.cache = Some(&cache);

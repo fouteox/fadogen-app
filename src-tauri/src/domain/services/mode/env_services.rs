@@ -11,8 +11,11 @@
 use std::collections::HashMap;
 
 use crate::domain::services::caddy;
+use crate::domain::services::mode::cache_prefixes;
 use crate::domain::services::reverb::model::REVERB_PROXY_SUBDOMAIN;
-use crate::domain::units::catalog::{self, DatabaseEngine, SharedEndpoint, SharedReverb};
+use crate::domain::units::catalog::{
+    self, CachePrefixes, DatabaseEngine, SharedEndpoint, SharedReverb,
+};
 
 /// The stateful services a project's `.env` asks for. The cache engine is
 /// not decided here: the `.env` only ever says `redis`, and the resolution
@@ -129,6 +132,9 @@ pub struct DerivedCache {
     pub options: Vec<(String, String)>,
     /// Which key of the `.env` carries this port.
     pub port_key: PortKey,
+    /// The key prefixes this project's keys carry, which a mode switch
+    /// copies under and nothing else (ADR 0025).
+    pub prefixes: CachePrefixes,
 }
 
 impl DerivedCache {
@@ -309,6 +315,19 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
                 (None, _) => PortKey::Split("REDIS_PORT"),
                 (Some(_), false) => PortKey::Url("REDIS_URL"),
                 (Some(_), true) => PortKey::MessengerDsn,
+            },
+            prefixes: match dialect {
+                // Symfony names its cache pools and its Messenger streams
+                // itself: nothing in the `.env` says which keys are the
+                // project's, so none of them crosses (ADR 0025).
+                Dialect::Symfony => CachePrefixes::Unknown,
+                Dialect::Laravel => cache_prefixes::laravel(&|key| {
+                    // A key the file does not name at all is what lets its
+                    // default apply; one it names null or empty is a prefix
+                    // Laravel leaves off the keys.
+                    values.get(key)?;
+                    Some(get(key).unwrap_or_default().to_string())
+                }),
             },
         }
     });
@@ -1283,6 +1302,36 @@ DB_PASSWORD=pw
             .expect("cache derived");
         assert_eq!(cache.port, 6380);
         assert_eq!(cache.password, "pw");
+    }
+
+    #[test]
+    fn a_laravel_project_carries_the_prefixes_of_its_configuration() {
+        // The rules themselves are `cache_prefixes`' own; what this holds
+        // is that they reach the derived cache, read off the same `.env`.
+        let env = "APP_NAME=\"Mon Café\"\nCACHE_STORE=redis\n";
+        let cache = derive_services(env, Dialect::Laravel)
+            .cache
+            .expect("cache derived");
+        assert_eq!(
+            cache.prefixes,
+            CachePrefixes::Known(vec![
+                "mon-cafe-database-".into(),
+                "mon_cafe_database_".into(),
+                "mon_cafe_horizon:".into(),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_symfony_project_carries_no_prefix_at_all() {
+        // Symfony names its cache pools and its Messenger streams itself:
+        // Fadogen does not know which keys belong to the project, so it
+        // says so instead of guessing (ADR 0025).
+        let env = "REDIS_URL=redis://127.0.0.1:6379\n";
+        let cache = derive_services(env, Dialect::Symfony)
+            .cache
+            .expect("cache derived");
+        assert_eq!(cache.prefixes, CachePrefixes::Unknown);
     }
 
     #[test]
