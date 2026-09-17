@@ -53,6 +53,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::services::caddy::setup_pki,
             // Mode commands
             crate::commands::services::mode::get_mode_status,
+            crate::commands::services::mode::plan_native_switch,
             crate::commands::services::mode::set_project_mode,
             crate::commands::services::mode::reconcile_containers,
             crate::commands::services::mode::get_unit_logs,

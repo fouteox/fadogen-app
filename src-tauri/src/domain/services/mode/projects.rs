@@ -303,6 +303,41 @@ async fn resolve_listed_project(
 /// reference copy is not consulted. Unlike the bulk resolution, a missing
 /// tree is an error — the gesture targets that very project, and skipping it
 /// would silently do nothing.
+/// Everything a native switch plan is computed from, read for one project.
+pub struct ProjectNativeInputs {
+    /// Absolute path of the project tree, where the `.env` the plan writes
+    /// lives.
+    pub project_path: PathBuf,
+    pub derived: env_services::DerivedServices,
+    pub installed: Vec<ServiceVersion>,
+    pub deposited_cache: Option<(CacheEngine, String)>,
+}
+
+/// Reads what a native switch plan needs about one project, WITHOUT
+/// resolving its pod: a plan is a read-only question, while a resolution
+/// allocates a published port, reads the native php.ini and refuses a
+/// project whose PHP version has no image. The rules the plan then applies
+/// are the same the resolution applies (`native_link`), fed from here.
+pub async fn native_plan_inputs(
+    pool: &SqlitePool,
+    reference_dir: &Path,
+    project_id: &str,
+) -> Result<ProjectNativeInputs> {
+    let project = SqliteProjectRepository::new(pool.clone())
+        .get_by_id(project_id)
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+    let slug = slug_from_local_url(&project)?;
+    Ok(ProjectNativeInputs {
+        project_path: PathBuf::from(&project.path),
+        derived: derive_services_from_env(Path::new(&project.path), &project.name)?,
+        installed: datastore_repo::get_all_services(pool)
+            .await
+            .map_err(|e| ServiceError::InvalidInput(e.to_string()))?,
+        deposited_cache: deposited_cache_member(reference_dir, &slug)?,
+    })
+}
+
 pub async fn resolve_project_pod(
     pool: &SqlitePool,
     php_settings_root: &Path,
