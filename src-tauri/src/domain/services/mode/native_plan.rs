@@ -19,6 +19,7 @@ use crate::domain::projects::generation::env_editor::update_existing_env_values;
 use crate::domain::services::datastore::model::{ServiceType, ServiceVersion, ServicesMetadata};
 use crate::domain::services::datastore::ports::next_free_port;
 use crate::domain::services::error::{Result, ServiceError};
+use crate::domain::services::mode::data_copy;
 use crate::domain::services::mode::env_services::{DerivedServices, PortKey};
 use crate::domain::services::mode::native_link;
 use crate::domain::units::catalog::{CacheEngine, DatabaseEngine};
@@ -116,6 +117,10 @@ pub enum NativePlanWarning {
         major: String,
         fallback: Option<String>,
     },
+    /// The database member runs an engine the data copy does not drive yet
+    /// (#143 and #145 add the rest): the project comes back native, and its
+    /// rows stay in the pod's volume until then.
+    DatabaseNotCopiedYet { service: ServiceType },
     /// A shared service the project uses has no binary on this platform: it
     /// runs as a member of the pod there, and does not come back native.
     /// This warns without blocking — the project itself still switches.
@@ -336,6 +341,17 @@ pub fn build_plan(inputs: &NativePlanInputs<'_>) -> NativeSwitchPlan {
     let mut plan = NativeSwitchPlan::default();
     if let Some(database) = &inputs.derived.database {
         let service_type = native_link::database_service_type(database.engine);
+        // The member is what holds the rows, so it decides: a project with
+        // no member yet has nothing to leave behind.
+        if inputs
+            .deposited_database
+            .as_ref()
+            .is_some_and(|(engine, _)| !data_copy::copies_yet(*engine))
+        {
+            plan.warnings.push(NativePlanWarning::DatabaseNotCopiedYet {
+                service: service_type,
+            });
+        }
         plan_stateful_member(
             inputs.installed,
             inputs.metadata,
@@ -615,6 +631,31 @@ mod tests {
             }]
         );
         assert_eq!(plan.warnings, vec![]);
+    }
+
+    #[test]
+    fn a_database_on_an_engine_fadogen_cannot_copy_yet_says_so() {
+        // The frame is shared but only MariaDB is wired on it (#142): a
+        // project whose member runs another engine comes back native with
+        // its rows left in the pod, and the plan is where it reads that.
+        let derived = laravel("DB_CONNECTION=pgsql\nDB_PORT=5432\n");
+        let installed = [service(ServiceType::PostgreSQL, "17", 5432)];
+        let plan = build_plan(&NativePlanInputs {
+            derived: &derived,
+            installed: &installed,
+            deposited_database: Some((DatabaseEngine::PostgreSql, "17".into())),
+            deposited_cache: None,
+            metadata: &macos_metadata(),
+            typesense_available: true,
+            garage_available: true,
+        });
+        assert_eq!(
+            plan.warnings,
+            vec![NativePlanWarning::DatabaseNotCopiedYet {
+                service: ServiceType::PostgreSQL,
+            }]
+        );
+        assert_eq!(plan.installs, vec![]);
     }
 
     #[test]

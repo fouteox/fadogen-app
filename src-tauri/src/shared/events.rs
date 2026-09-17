@@ -212,12 +212,28 @@ pub struct DataCopyProgress {
     pub phase: DataCopyPhase,
 }
 
-/// End of a data copy, successful or not, so the page stops showing a
-/// phase that is over.
+/// What became of a project's data at its switch.
+#[derive(Clone, Copy, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DataCopyOutcome {
+    /// The data crossed.
+    Copied,
+    /// Nothing crossed, and nothing was wrong: the project has no database,
+    /// its engine is not driven yet, or it has no native instance the copy
+    /// could reach (ADR 0025). Its rows stayed where they were.
+    Skipped,
+    /// The copy failed; the error travels on its own, with the target back
+    /// on its backup.
+    Failed,
+}
+
+/// End of a data copy, whatever became of it, so the page stops showing a
+/// phase that is over and can say what happened.
 #[derive(Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DataCopyComplete {
     pub project_id: String,
+    pub outcome: DataCopyOutcome,
 }
 
 /// End of a pre-pull batch, successful or not, so the dashboard clears the

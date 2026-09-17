@@ -47,7 +47,8 @@ import {
 } from "@/hooks/queries/use-mode";
 import { useSettings, useUpdateSettings } from "@/hooks/queries/use-settings";
 import { ModeSwitchDialog } from "@/components/mode-switch-dialog";
-import { dataCopyPhaseLabel, isNativePlanEmpty } from "@/lib/native-plan";
+import { isNativePlanEmpty } from "@/lib/native-plan";
+import { dataCopyPhaseLabel } from "@/lib/data-copy";
 import { useDataCopyStore } from "@/stores/data-copy";
 import type { NativeSwitchPlan } from "@/bindings";
 import { containerModeUnavailableReason } from "@/lib/podman";

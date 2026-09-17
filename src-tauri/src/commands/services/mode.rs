@@ -235,30 +235,19 @@ async fn apply_native_plan(state: &AppState, project_id: &str, accepted: bool) -
     copy_data_back(state, project_id).await
 }
 
-/// The project's data follows it out of its pod (ADR 0025), read from the
-/// state the plan has just settled: the `.env` it rewrote and the instance
-/// it installed, never what preceded them.
-///
-/// A project with nothing that can cross — no database, no deposited
-/// member, or an instance the rule of same version refuses — comes back
-/// without a copy, which the plan already announced. A copy that fails
-/// refuses the switch while the project still runs in its pod, its member
-/// reloaded from the backup and its pod as the copy found it.
+/// The project's data follows it out of its pod (ADR 0025). Last of the
+/// plan, so a copy that fails refuses the switch while the project still
+/// runs in its pod, its target reloaded from the backup and its pod as the
+/// copy found it.
 async fn copy_data_back(state: &AppState, project_id: &str) -> Result<()> {
-    let unit_paths = app_unit_paths()?;
-    let inputs =
-        projects::native_plan_inputs(&state.db, &unit_paths.reference_dir, project_id).await?;
-    let Some(read) = data_copy::NativeReturnCopy::read(&inputs, &unit_paths.reference_dir)? else {
-        log::info!("[Mode] Project {project_id} comes back native without a data copy");
-        return Ok(());
-    };
-    data_copy::copy_database(
+    Ok(data_copy::copy_back_to_native(
         &state.podman,
-        &read.copy(&unit_paths.data_backup_dir),
+        &state.db,
+        &app_unit_paths()?,
+        project_id,
         &state.emitter,
     )
-    .await?;
-    Ok(())
+    .await?)
 }
 
 /// Switches one project between the three states of ADR 0025: Native,
