@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use crate::domain::services::caddy;
 use crate::domain::services::reverb::model::REVERB_PROXY_SUBDOMAIN;
-use crate::domain::units::catalog::{DatabaseEngine, SharedEndpoint, SharedReverb};
+use crate::domain::units::catalog::{self, DatabaseEngine, SharedEndpoint, SharedReverb};
 
 /// The stateful services a project's `.env` asks for. The cache engine is
 /// not decided here: the `.env` only ever says `redis`, and the resolution
@@ -63,8 +63,8 @@ pub enum DerivedReverb {
 /// (ADR 0025).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PortKey {
-    /// The split keys, `DB_PORT` or `REDIS_PORT`.
-    Split,
+    /// The split key, `DB_PORT` or `REDIS_PORT`.
+    Split(&'static str),
     /// A connection URL, under this key: `DB_URL`, `DATABASE_URL` or
     /// `REDIS_URL`. The whole URL is rewritten, its components preserved.
     Url(&'static str),
@@ -95,6 +95,24 @@ pub struct DerivedDatabase {
     pub port_key: PortKey,
 }
 
+impl DerivedDatabase {
+    /// This connection on `port`, spelled as a URL: the reader's own scheme,
+    /// the derived identity, the residual options. Same shape the creation
+    /// writes and the PHP member is pinned to, both on 127.0.0.1.
+    pub fn connection_url(&self, port: u16) -> String {
+        catalog::rebuild_connection_url(
+            self.url_scheme
+                .as_deref()
+                .unwrap_or_else(|| self.engine.connection_name()),
+            &self.username,
+            &self.password,
+            port,
+            Some(&self.database),
+            &self.options,
+        )
+    }
+}
+
 /// The redis-protocol cache a project's `.env` points at. Neither the engine
 /// nor the image is decided here: both come from the major the project uses
 /// natively (ADR 0025).
@@ -111,6 +129,21 @@ pub struct DerivedCache {
     pub options: Vec<(String, String)>,
     /// Which key of the `.env` carries this port.
     pub port_key: PortKey,
+}
+
+impl DerivedCache {
+    /// This cache on `port`, spelled as a URL, plus the logical database its
+    /// path selects.
+    pub fn connection_url(&self, port: u16) -> String {
+        catalog::rebuild_connection_url(
+            "redis",
+            &self.username,
+            &self.password,
+            port,
+            self.redis_database.as_deref(),
+            &self.options,
+        )
+    }
 }
 
 /// Which framework's dotenv semantics the text follows. The caller knows
@@ -202,7 +235,7 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
             // falls through to DB_PORT, which is then what a plan rewrites.
             port_key: match (url.and_then(|u| u.port), db_url_key) {
                 (Some(_), Some(key)) => PortKey::Url(key),
-                _ => PortKey::Split,
+                _ => PortKey::Split("DB_PORT"),
             },
             database: url
                 .and_then(|u| u.database.clone())
@@ -273,7 +306,7 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
                 .map(|u| u.options.clone())
                 .unwrap_or_default(),
             port_key: match (url.and_then(|u| u.port), from_messenger) {
-                (None, _) => PortKey::Split,
+                (None, _) => PortKey::Split("REDIS_PORT"),
                 (Some(_), false) => PortKey::Url("REDIS_URL"),
                 (Some(_), true) => PortKey::MessengerDsn,
             },
@@ -767,7 +800,7 @@ MAIL_MAILER=smtp
                 password: String::new(),
                 options: Vec::new(),
                 url_scheme: None,
-                port_key: PortKey::Split,
+                port_key: PortKey::Split("DB_PORT"),
             })
         );
         assert_eq!(derived.cache, None);
@@ -1496,9 +1529,15 @@ AWS_USE_PATH_STYLE_ENDPOINT=true
             "DB_CONNECTION=mariadb\nDB_PORT=3306\nREDIS_URL=redis://127.0.0.1\nCACHE_STORE=redis\n",
             Dialect::Laravel,
         );
-        assert_eq!(split.database.expect("database").port_key, PortKey::Split);
+        assert_eq!(
+            split.database.expect("database").port_key,
+            PortKey::Split("DB_PORT")
+        );
         // The URL has no port of its own: REDIS_PORT is what carries it.
-        assert_eq!(split.cache.expect("cache").port_key, PortKey::Split);
+        assert_eq!(
+            split.cache.expect("cache").port_key,
+            PortKey::Split("REDIS_PORT")
+        );
 
         let urls = derive_services(
             "DB_URL=mysql://root@127.0.0.1:3306/app\nREDIS_URL=redis://127.0.0.1:6379\n\

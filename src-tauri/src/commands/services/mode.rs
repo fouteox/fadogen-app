@@ -154,6 +154,23 @@ pub async fn plan_native_switch(
     Ok(native_switch_plan(&state, &project_id).await?.1)
 }
 
+/// Whether a shared service's metadata probe proves this platform serves no
+/// binary for it. Only a 404 does: it is the answer of a file that was never
+/// published for this platform and architecture. Every other failure leaves
+/// the question open, and an open question is not a warning.
+fn platform_serves<T>(probe: crate::domain::services::error::Result<T>) -> bool {
+    match probe {
+        Ok(_) => true,
+        Err(crate::domain::services::error::ServiceError::Infra(
+            crate::infra::error::InfraError::NotFound(_),
+        )) => false,
+        Err(e) => {
+            log::warn!("[Mode] Shared service metadata unreadable, not reported as missing: {e}");
+            true
+        }
+    }
+}
+
 /// Reads the plan's inputs and computes it. The metadata is the cached one,
 /// fetched once — this runs on every mode menu, and the versions a platform
 /// serves do not move between two clicks.
@@ -165,18 +182,15 @@ async fn native_switch_plan(
         projects::native_plan_inputs(&state.db, &app_unit_paths()?.reference_dir, project_id)
             .await?;
     let metadata = state.datastore.service.require_metadata().await?;
-    // Only the services the project actually uses are probed, and only
-    // after the datastore metadata answered on the same network: a failure
-    // then says this platform serves no binary, not that the machine is
-    // offline.
+    // Only the services the project actually uses are probed. A 404 is the
+    // only answer that says this platform has no binary — an offline
+    // machine, a timeout or a 500 say nothing about the platform, and must
+    // not fabricate a warning that would then demand a validation for a
+    // plan nobody can trust.
     let typesense_available = !inputs.derived.shared.typesense
-        || crate::domain::services::typesense::download::fetch_metadata()
-            .await
-            .is_ok();
+        || platform_serves(crate::domain::services::typesense::download::fetch_metadata().await);
     let garage_available = inputs.derived.shared.s3_endpoint.is_none()
-        || crate::domain::services::garage::download::fetch_metadata()
-            .await
-            .is_ok();
+        || platform_serves(crate::domain::services::garage::download::fetch_metadata().await);
     let plan = native_plan::build_plan(&native_plan::NativePlanInputs {
         derived: &inputs.derived,
         installed: &inputs.installed,

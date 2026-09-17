@@ -78,6 +78,9 @@ pub async fn fetch_json<T: DeserializeOwned>(url: &str, timeout_secs: u64) -> Re
                         tokio::time::sleep(retry_delays[attempt]).await;
                         continue;
                     }
+                    if status == reqwest::StatusCode::NOT_FOUND {
+                        return Err(InfraError::NotFound(url.to_string()));
+                    }
                     return Err(InfraError::Download(format!(
                         "HTTP {} fetching {}",
                         status, url
