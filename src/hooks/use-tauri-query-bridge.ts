@@ -1,4 +1,6 @@
 import { useEffect } from "react";
+import i18n from "i18next";
+import { toast } from "sonner";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { QueryKey } from "@tanstack/react-query";
 import { events } from "@/bindings";
@@ -96,6 +98,14 @@ export function useTauriQueryBridge() {
     unlisteners.push(
       events.modeDataCopyComplete.listen(({ payload }) => {
         useDataCopyStore.getState().clearProject(payload.projectId);
+        // A switch that carried nothing is not a failure, and nothing else
+        // would say it: the rows stayed on the side the project just left.
+        // A copy that failed says so through the gesture's own error.
+        if (payload.outcome === "skipped") {
+          toast.info(
+            i18n.t("This switch carried no data: the project's rows stayed where they were."),
+          );
+        }
       }),
     );
     unlisteners.push(

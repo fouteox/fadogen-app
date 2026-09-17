@@ -16,7 +16,7 @@ use super::engine::{self, Platform};
 use super::images;
 use super::machine::{self, MachineState};
 use super::model::{ModeStatus, ProjectSwitchSteps, UnitPaths};
-use super::projects::{self, ProjectPod};
+use super::projects;
 use super::units;
 
 /// Gets the complete mode status for the frontend.
@@ -846,9 +846,13 @@ written: {e}",
                     // The member is active and its identity reconciled:
                     // the project's data can now follow it (ADR 0025).
                     Ok(()) => {
-                        if entering_container
-                            && let Err(e) =
-                                copy_database_into_member(handles, &pod, unit_paths).await
+                        if let Err(e) = data_copy::copy_into_member(
+                            handles,
+                            &pod,
+                            unit_paths,
+                            entering_container,
+                        )
+                        .await
                         {
                             log::warn!("[Mode] The data of {} was not copied: {e}", pod.slug);
                             first_failure.get_or_insert(e);
@@ -931,34 +935,6 @@ written: {e}",
     }
 
     first_failure.map_or(Ok(ProjectSwitch::Applied), Err)
-}
-
-/// Copies a project's data into its member as it enters the Container mode
-/// (ADR 0025). A project with no database, or none the copy can cross to —
-/// no native instance of the member's major on the shared port — switches
-/// without one, which the log records: the member then starts empty, as it
-/// always did.
-async fn copy_database_into_member(
-    handles: &ModeHandles<'_, impl PodmanPort>,
-    pod: &ProjectPod,
-    unit_paths: &UnitPaths,
-) -> Result<()> {
-    let installed = crate::domain::services::datastore::repository::get_all_services(handles.pool)
-        .await
-        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-    let Some(copy) = data_copy::DataCopy::of_pod(
-        pod,
-        &installed,
-        data_copy::CopyDirection::ToContainer,
-        &unit_paths.data_backup_dir,
-    ) else {
-        log::info!(
-            "[Mode] Project {} entered the Container mode without a data copy",
-            pod.slug
-        );
-        return Ok(());
-    };
-    data_copy::copy_database(handles.podman, &copy, handles.emitter).await
 }
 
 /// Repairs the Unit files of a pod whose rendering did not verifiably land
@@ -1274,13 +1250,18 @@ mod tests {
     /// Records the steps a project switch drives, and can make the write
     /// probe fail.
     #[derive(Default)]
-    struct RecordingProjectSteps {
+    struct RecordingProjectSteps<'a> {
         steps: Vec<PStep>,
         probe_failure: Option<ServiceError>,
         runtime_failure: Option<ServiceError>,
+        /// The Podman calls already made when the proxy was reconciled: the
+        /// gesture must carry the data before it changes what the Proxy
+        /// local renders (ADR 0025), and only the call count can say so.
+        podman: Option<&'a ScriptedPodman>,
+        calls_before_the_proxy: Option<usize>,
     }
 
-    impl ProjectSwitchSteps for RecordingProjectSteps {
+    impl ProjectSwitchSteps for RecordingProjectSteps<'_> {
         async fn ensure_container_runtime(&mut self) -> Result<()> {
             self.steps.push(PStep::EnsureRuntime);
             match self.runtime_failure.take() {
@@ -1311,6 +1292,7 @@ mod tests {
 
         async fn apply_project_proxy(&mut self) -> Result<()> {
             self.steps.push(PStep::ApplyProxy);
+            self.calls_before_the_proxy = self.podman.map(|podman| podman.calls().len());
             Ok(())
         }
     }
@@ -2365,6 +2347,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_gesture_after_a_failed_copy_copies_again() {
+        // The failed gesture left the project in the Container mode, so its
+        // mode no longer says a copy is due: the backup it could not consume
+        // does, and this is the retry ADR 0025 promises the developer.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_with_a_native_mariadb(&pool, "retried", "12", 3306).await;
+        claim_port(&pool, &project.id, 20777).await;
+        crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone())
+            .set_mode(&project.id, DevMode::Container)
+            .await
+            .unwrap();
+        // What the failed copy left behind, for this member and this way.
+        std::fs::create_dir_all(&unit_paths.data_backup_dir).unwrap();
+        let volume_key = projects::volume_key(&project.id).unwrap();
+        std::fs::write(
+            unit_paths.data_backup_dir.join(format!(
+                "fadogen-retried-{volume_key}-mariadb12-data.to-container.sql.gz"
+            )),
+            b"gzip",
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php
+            .ssh_output(ok_ssh()) // image exists mariadb
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // restart the pod service
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                stdout: "active\n".into(),
+                stderr: String::new(),
+            }) // is-active for the identity reconciliation
+            .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                stdout: "H4sIAAAAAAAAA+3BMQ==\n".into(),
+                stderr: String::new(),
+            }) // the member is saved again
+            .ssh_output(ok_ssh()); // the native data is loaded into it
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+
+        switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
+            &project.id,
+            ProjectTarget::Container(true),
+            &mut steps,
+        )
+        .await
+        .expect("the retry succeeds");
+
+        assert_eq!(podman.calls().len(), 9);
+        assert!(
+            std::fs::read_dir(&unit_paths.data_backup_dir)
+                .is_ok_and(|mut entries| entries.next().is_none()),
+            "the landed copy consumed the backup"
+        );
+    }
+
+    #[tokio::test]
     async fn a_copy_that_fails_keeps_the_project_in_the_container_mode_and_surfaces() {
         // Every refusal is behind the mode write by the time a member
         // exists to copy into (review of PR #63): the failed copy reloads
@@ -2400,7 +2450,10 @@ mod tests {
             .ssh_output(ok_ssh()); // the member goes back to its backup
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
-        let mut steps = RecordingProjectSteps::default();
+        let mut steps = RecordingProjectSteps {
+            podman: Some(&podman),
+            ..Default::default()
+        };
 
         let failure = switch_project(
             &ModeHandles {
@@ -2423,7 +2476,10 @@ mod tests {
             project_mode(&pool, &project.id).await.unwrap(),
             DevMode::Container
         );
-        assert!(steps.steps.contains(&PStep::ApplyProxy));
+        // Save, empty, reload, THEN render: the proxy follows a gesture
+        // whose copy is settled, failure included (ADR 0025).
+        assert_eq!(steps.steps.last(), Some(&PStep::ApplyProxy));
+        assert_eq!(steps.calls_before_the_proxy, Some(10));
     }
 
     #[tokio::test]

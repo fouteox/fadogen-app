@@ -17,13 +17,18 @@
 
 use std::path::{Path, PathBuf};
 
+use sqlx::SqlitePool;
+
 use crate::domain::servers::provisioning::shell_quote;
 use crate::domain::services::datastore::model::ServiceVersion;
+use crate::domain::services::datastore::repository as datastore_repo;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mode::database;
 use crate::domain::services::mode::engine::Platform;
+use crate::domain::services::mode::manager::ModeHandles;
+use crate::domain::services::mode::model::UnitPaths;
 use crate::domain::services::mode::native_link;
-use crate::domain::services::mode::projects::{ProjectNativeInputs, ProjectPod};
+use crate::domain::services::mode::projects::{self, ProjectNativeInputs, ProjectPod};
 use crate::domain::units::catalog::{self, DatabaseEngine};
 use crate::infra::podman::PodmanPort;
 use crate::shared::constants::events;
@@ -102,7 +107,10 @@ impl<'a> DataCopy<'a> {
             database: &database.database,
             administrator_password: &database.administrator_password,
         };
-        native_instance_of(&member, installed)?;
+        if !copies_yet(member.engine) {
+            return None;
+        }
+        native_instance(installed, member.engine, member.major, member.port)?;
         Some(Self {
             direction,
             member,
@@ -146,30 +154,28 @@ impl NativeReturnCopy {
         let Some((engine, major)) = inputs.deposited_database.clone() else {
             return Ok(None);
         };
-        if engine != derived.engine {
+        if engine != derived.engine || !copies_yet(engine) {
             return Ok(None);
         }
-        let member = DatabaseMember {
-            slug: &inputs.slug,
-            volume_key: &inputs.volume_key,
+        if native_instance(&inputs.installed, engine, &major, derived.port).is_none() {
+            return Ok(None);
+        }
+        // Read, never written: the administrator is bootstrapped with the
+        // member's volume, so no file means no member ever ran — and a
+        // fresh one here would hand the copy a credential no server knows.
+        let Some(administrator_password) = database::recorded_administrator_password(
+            reference_dir,
+            &inputs.slug,
+            &inputs.volume_key,
             engine,
-            major: &major,
-            port: derived.port,
-            database: &derived.database,
-            administrator_password: "",
-        };
-        if native_instance_of(&member, &inputs.installed).is_none() {
+            &major,
+        )?
+        else {
             return Ok(None);
-        }
+        };
         Ok(Some(Self {
             gateway,
-            administrator_password: database::administrator_password(
-                reference_dir,
-                &inputs.slug,
-                &inputs.volume_key,
-                engine,
-                &major,
-            )?,
+            administrator_password,
             slug: inputs.slug.clone(),
             volume_key: inputs.volume_key.clone(),
             engine,
@@ -200,19 +206,101 @@ impl NativeReturnCopy {
     }
 }
 
+/// Copies a project's data into its member at the gesture that brings it
+/// into the Container mode (ADR 0025), and at the retry of a gesture whose
+/// copy could not land.
+///
+/// `entering` is that first condition: a redeposit, or a switch-on of a
+/// project already in that mode, must never overwrite the volume the member
+/// has been writing to. A project with nothing that can cross — no
+/// database, an engine this frame does not drive yet, or no native instance
+/// of the member's major on the shared port — switches without a copy, and
+/// says so.
+pub async fn copy_into_member(
+    handles: &ModeHandles<'_, impl PodmanPort>,
+    pod: &ProjectPod,
+    unit_paths: &UnitPaths,
+    entering: bool,
+) -> Result<()> {
+    let installed = datastore_repo::get_all_services(handles.pool)
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+    let Some(copy) = DataCopy::of_pod(
+        pod,
+        &installed,
+        CopyDirection::ToContainer,
+        &unit_paths.data_backup_dir,
+    ) else {
+        if entering {
+            announce_skipped(handles.emitter, &pod.project_id, &pod.slug);
+        }
+        return Ok(());
+    };
+    if !entering && !copy_is_due(&copy) {
+        return Ok(());
+    }
+    copy_database(handles.podman, &copy, handles.emitter).await
+}
+
+/// Copies a project's data back out of its pod, on the state the native
+/// switch plan has just settled: the `.env` it rewrote and the instance it
+/// installed, never what preceded them (ADR 0025).
+///
+/// A project with nothing that can cross comes back without a copy, which
+/// the plan already announced and which this says again. A copy that fails
+/// refuses the switch while the project still runs in its pod.
+pub async fn copy_back_to_native(
+    podman: &impl PodmanPort,
+    pool: &SqlitePool,
+    unit_paths: &UnitPaths,
+    project_id: &str,
+    emitter: &EventEmitter,
+) -> Result<()> {
+    let inputs = projects::native_plan_inputs(pool, &unit_paths.reference_dir, project_id).await?;
+    let Some(read) = NativeReturnCopy::read(&inputs, &unit_paths.reference_dir)? else {
+        announce_skipped(emitter, project_id, &inputs.slug);
+        return Ok(());
+    };
+    copy_database(podman, &read.copy(&unit_paths.data_backup_dir), emitter).await
+}
+
+/// Says that this switch carried no data, so the developer knows the other
+/// side is where their rows stayed. The closing event is the one the page
+/// already listens to; nothing ever announced a phase for this copy.
+fn announce_skipped(emitter: &EventEmitter, project_id: &str, slug: &str) {
+    log::info!("[Mode] Project {slug} switched without a data copy");
+    emitter.emit_serialized(
+        events::MODE_DATA_COPY_COMPLETE,
+        &typed_events::DataCopyComplete {
+            project_id: project_id.to_string(),
+            outcome: typed_events::DataCopyOutcome::Skipped,
+        },
+    );
+}
+
+/// Whether this frame already drives that engine. MariaDB alone for now:
+/// PostgreSQL, the caches and MySQL come with #143, #144 and #145, and
+/// until then a project on those engines switches WITHOUT a copy rather
+/// than failing — the plan says so on the way back.
+pub fn copies_yet(engine: DatabaseEngine) -> bool {
+    engine == DatabaseEngine::MariaDb
+}
+
 /// The project's native instance, when it is the one a copy can cross to:
 /// the installed service of the member's engine, listening on the port both
 /// sides share, running the member's own major (ADR 0025).
-pub fn native_instance_of<'a>(
-    member: &DatabaseMember<'_>,
+pub fn native_instance<'a>(
     installed: &'a [ServiceVersion],
+    engine: DatabaseEngine,
+    major: &str,
+    port: u16,
 ) -> Option<&'a ServiceVersion> {
     native_link::native_instance(
         installed,
-        &[native_link::database_service_type(member.engine)],
-        member.port,
+        &[native_link::database_service_type(engine)],
+        port,
     )
-    .filter(|instance| instance.major == member.major)
+    .filter(|instance| instance.major == major)
 }
 
 /// What a script does to the member, which is also the sentence a failure
@@ -263,7 +351,24 @@ fn backup_path(copy: &DataCopy<'_>) -> PathBuf {
             member.major
         ),
     );
-    copy.backup_dir.join(format!("{volume}.sql.gz"))
+    // The direction is in the name: a return that could not land must not
+    // make the next redeposit copy the other way round.
+    let direction = match copy.direction {
+        CopyDirection::ToContainer => "to-container",
+        CopyDirection::ToNative => "to-native",
+    };
+    copy.backup_dir.join(format!("{volume}.{direction}.sql.gz"))
+}
+
+/// Whether this copy still owes the project its data: the backup a failed
+/// gesture could not consume is what says so, and a landed copy removes it.
+///
+/// The project's mode cannot answer this. A copy into the container fails
+/// with the project ALREADY in that mode — every refusal is behind the mode
+/// write by the time a member exists to copy into (review of PR #63) — so
+/// the retry ADR 0025 promises would otherwise find nothing left to do.
+pub fn copy_is_due(copy: &DataCopy<'_>) -> bool {
+    backup_path(copy).exists()
 }
 
 /// Copies one project's database across its switch.
@@ -298,6 +403,11 @@ pub async fn copy_database(
         events::MODE_DATA_COPY_COMPLETE,
         &typed_events::DataCopyComplete {
             project_id: copy.project_id.to_string(),
+            outcome: if outcome.is_ok() {
+                typed_events::DataCopyOutcome::Copied
+            } else {
+                typed_events::DataCopyOutcome::Failed
+            },
         },
     );
     outcome
@@ -453,13 +563,30 @@ fn decode_base64(encoded: &str) -> Result<Vec<u8>> {
         .map_err(|e| ServiceError::InitFailed(format!("unreadable database backup: {e}")))
 }
 
+/// Which end of the copy a client addresses. The target of a switch INTO
+/// the container is the member, and so is the source of a switch back out
+/// of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    /// The side being read, and never written.
+    Source,
+    /// The side being saved, emptied and reloaded.
+    Target,
+}
+
+impl Side {
+    fn is_the_member(self, direction: CopyDirection) -> bool {
+        matches!(
+            (direction, self),
+            (CopyDirection::ToContainer, Self::Target) | (CopyDirection::ToNative, Self::Source)
+        )
+    }
+}
+
 /// How a client of the mysql family addresses one side.
-fn mysql_client(copy: &DataCopy<'_>, program: &str, target: bool) -> String {
+fn mysql_client(copy: &DataCopy<'_>, program: &str, side: Side) -> String {
     let member = &copy.member;
-    // The target of a switch INTO the container is the member, and so is
-    // the source of a switch back out of it.
-    let in_member = (copy.direction == CopyDirection::ToContainer) == target;
-    if in_member {
+    if side.is_the_member(copy.direction) {
         // `MARIADB_ROOT_HOST=localhost` keeps the member's administrator
         // off TCP, so it is reached over the container's own socket.
         format!(
@@ -487,11 +614,11 @@ const MYSQL_DUMP_OPTIONS: &str =
 /// has just started, or a native instance the plan has just installed, both
 /// accept a socket well before they serve. `mariadb-admin ping` answers on
 /// reachability alone, so it needs no credential of its own.
-fn mysql_ready(copy: &DataCopy<'_>, name: &str, target: bool) -> String {
+fn mysql_ready(copy: &DataCopy<'_>, name: &str, side: Side) -> String {
     format!(
         "{name}() {{ {} ping >/dev/null 2>&1; }}\ni=0\nuntil {name}; do i=$((i+1)); [ \"$i\" -lt 60 ] \
          || exit 10; sleep 1; done\n",
-        mysql_client(copy, "mariadb-admin", target)
+        mysql_client(copy, "mariadb-admin", side)
     )
 }
 
@@ -509,10 +636,10 @@ fn mysql_dump_pipe(dump: &str, database: &str, into: &str) -> String {
 
 fn mysql_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> String {
     let database = copy.member.database;
-    let target = mysql_client(copy, "mariadb", true);
+    let target = mysql_client(copy, "mariadb", Side::Target);
     let dump_program = "mariadb-dump";
     let quoted = mysql_identifier(database);
-    let ready_target = mysql_ready(copy, "target_ready", true);
+    let ready_target = mysql_ready(copy, "target_ready", Side::Target);
     // A target with no database yet — a freshly installed native instance —
     // is saved as an empty one rather than refusing the switch.
     let ensure = format!("printf 'CREATE DATABASE IF NOT EXISTS {quoted};\\n' | {target}\n");
@@ -523,15 +650,19 @@ fn mysql_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> Stri
         Phase::Backup => format!(
             "set -eu\n{ready_target}{ensure}{}",
             mysql_dump_pipe(
-                &mysql_client(copy, dump_program, true),
+                &mysql_client(copy, dump_program, Side::Target),
                 database,
                 "gzip | base64"
             )
         ),
         Phase::Load => format!(
             "set -eu\n{ready_target}{}{empty}{}",
-            mysql_ready(copy, "source_ready", false),
-            mysql_dump_pipe(&mysql_client(copy, dump_program, false), database, &target)
+            mysql_ready(copy, "source_ready", Side::Source),
+            mysql_dump_pipe(
+                &mysql_client(copy, dump_program, Side::Source),
+                database,
+                &target
+            )
         ),
         Phase::Restore => format!(
             "set -eu\n{ready_target}printf 'DROP DATABASE IF EXISTS {quoted};\\n' | {target}\nbase64 \
@@ -685,7 +816,7 @@ mod tests {
         // overwrites.
         assert!(
             dir.path()
-                .join("fadogen-app-ab123456-mariadb11-data.sql.gz")
+                .join("fadogen-app-ab123456-mariadb11-data.to-container.sql.gz")
                 .is_file()
         );
     }
@@ -836,6 +967,16 @@ mod tests {
         // was bootstrapped with (ADR 0025).
         let dir = tempfile::tempdir().unwrap();
         let inputs = native_inputs(3307, vec![installed_mariadb("11", 3307)]);
+        // The member's volume was bootstrapped, so its credential is on
+        // disk: that is what the copy reads.
+        let bootstrapped = database::administrator_password(
+            dir.path(),
+            "app",
+            "ab123456",
+            DatabaseEngine::MariaDb,
+            "11",
+        )
+        .unwrap();
         let read = NativeReturnCopy::read(&inputs, dir.path())
             .unwrap()
             .expect("the data can cross");
@@ -844,17 +985,7 @@ mod tests {
         assert_eq!(copy.member.port, 3307);
         assert_eq!(copy.member.major, "11");
         assert_eq!(copy.member.database, "app");
-        assert_eq!(
-            copy.member.administrator_password,
-            crate::domain::services::mode::database::administrator_password(
-                dir.path(),
-                "app",
-                "ab123456",
-                DatabaseEngine::MariaDb,
-                "11",
-            )
-            .unwrap()
-        );
+        assert_eq!(copy.member.administrator_password, bootstrapped);
     }
 
     #[test]
@@ -887,6 +1018,101 @@ mod tests {
 
     /// Every event the copy emitted, in order.
     type RecordedEvents = Arc<Mutex<Vec<(String, serde_json::Value)>>>;
+
+    #[test]
+    fn an_engine_this_ticket_has_not_wired_yet_crosses_without_a_copy() {
+        // The frame is shared but only MariaDB is wired on it: a project on
+        // another engine switches WITHOUT a copy, which #143 and #145 then
+        // make cross. Refusing at the door is what makes that a switch and
+        // not a failure.
+        let dir = tempfile::tempdir().unwrap();
+        let mut inputs = native_inputs(3307, vec![installed_mariadb("11", 3307)]);
+        for engine in [DatabaseEngine::PostgreSql, DatabaseEngine::MySql] {
+            inputs.deposited_database = Some((engine, "11".into()));
+            assert!(
+                NativeReturnCopy::read(&inputs, dir.path())
+                    .unwrap()
+                    .is_none(),
+                "{engine:?} must not be handed a copy it cannot run"
+            );
+        }
+    }
+
+    #[test]
+    fn a_member_whose_administrator_was_never_written_crosses_nothing() {
+        // The administrator is bootstrapped with the member's volume: no
+        // file means no member ever ran, so there is nothing to read. Making
+        // a fresh one here would hand the copy a credential no server knows.
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = native_inputs(3307, vec![installed_mariadb("11", 3307)]);
+        assert!(
+            NativeReturnCopy::read(&inputs, dir.path())
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            !dir.path().join(".database").exists(),
+            "reading a plan must not write a credential"
+        );
+        // With the member's own credential on disk, the copy is built.
+        let expected = database::administrator_password(
+            dir.path(),
+            "app",
+            "ab123456",
+            DatabaseEngine::MariaDb,
+            "11",
+        )
+        .unwrap();
+        let read = NativeReturnCopy::read(&inputs, dir.path())
+            .unwrap()
+            .expect("the data can cross");
+        assert_eq!(
+            read.copy(dir.path()).member.administrator_password,
+            expected
+        );
+    }
+
+    #[tokio::test]
+    async fn a_backup_left_by_a_failed_copy_is_what_makes_the_retry_copy_again() {
+        // The gesture that failed left the project in the Container mode,
+        // so its mode no longer says a copy is due: the backup it could not
+        // consume does, and only for the direction that took it (ADR 0025).
+        let dir = tempfile::tempdir().unwrap();
+        let copy = DataCopy {
+            direction: CopyDirection::ToContainer,
+            member: member(),
+            gateway: "host.containers.internal",
+            backup_dir: dir.path(),
+            project_id: "ab123456",
+        };
+        assert!(!copy_is_due(&copy));
+
+        let podman = ScriptedPodman::new()
+            .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
+            .ssh_output(output(21, ""))
+            .ssh_output(output(0, ""));
+        copy_database(&podman, &copy, &silent_emitter())
+            .await
+            .expect_err("the copy fails");
+        assert!(copy_is_due(&copy), "the retry must copy again");
+
+        // The other direction's own failure never triggers the way in: a
+        // refused return would otherwise overwrite the member at the next
+        // redeposit.
+        let back = DataCopy {
+            direction: CopyDirection::ToNative,
+            ..copy
+        };
+        assert!(!copy_is_due(&back) || backup_path(&back) != backup_path(&copy));
+
+        let podman = ScriptedPodman::new()
+            .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
+            .ssh_output(output(0, ""));
+        copy_database(&podman, &copy, &silent_emitter())
+            .await
+            .expect("the retry succeeds");
+        assert!(!copy_is_due(&copy), "a landed copy is no longer due");
+    }
 
     fn recording_emitter() -> (EventEmitter, RecordedEvents) {
         let events = Arc::new(Mutex::new(Vec::new()));

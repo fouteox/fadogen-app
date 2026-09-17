@@ -34,6 +34,11 @@ function warningText(warning: NativePlanWarning, t: TFunction): string {
           nativeMajor: warning.nativeMajor,
         },
       );
+    case "databaseNotCopiedYet":
+      return t(
+        "Fadogen does not copy {{service}} data yet: the project comes back, its rows stay in the pod.",
+        { service: serviceLabel(warning.service) },
+      );
     case "memberMajorUnavailable":
       return warning.fallback === null
         ? t(

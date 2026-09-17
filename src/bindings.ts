@@ -675,12 +675,29 @@ export type CreatedInvitation = {
 };
 
 /**
- *  End of a data copy, successful or not, so the page stops showing a
- *  phase that is over.
+ *  End of a data copy, whatever became of it, so the page stops showing a
+ *  phase that is over and can say what happened.
  */
 export type DataCopyComplete = {
 	projectId: string,
+	outcome: DataCopyOutcome,
 };
+
+/**  What became of a project's data at its switch. */
+export type DataCopyOutcome = 
+/**  The data crossed. */
+"copied" | 
+/**
+ *  Nothing crossed, and nothing was wrong: the project has no database,
+ *  its engine is not driven yet, or it has no native instance the copy
+ *  could reach (ADR 0025). Its rows stayed where they were.
+ */
+"skipped" | 
+/**
+ *  The copy failed; the error travels on its own, with the target back
+ *  on its backup.
+ */
+"failed";
 
 /**
  *  What a data copy is doing right now (ADR 0025). A logical dump does not
@@ -1050,6 +1067,12 @@ export type NativePlanWarning =
  *  the member's data stays in the pod.
  */
 { kind: "memberMajorUnavailable"; service: ServiceType; major: string; fallback: string | null } | 
+/**
+ *  The database member runs an engine the data copy does not drive yet
+ *  (#143 and #145 add the rest): the project comes back native, and its
+ *  rows stay in the pod's volume until then.
+ */
+{ kind: "databaseNotCopiedYet"; service: ServiceType } | 
 /**
  *  A shared service the project uses has no binary on this platform: it
  *  runs as a member of the pod there, and does not come back native.
