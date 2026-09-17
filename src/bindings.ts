@@ -54,13 +54,28 @@ export const commands = {
 	/**  Gets the current mode status. */
 	getModeStatus: () => typedError<ModeStatus, AppError>(__TAURI_INVOKE("get_mode_status")),
 	/**
+	 *  What a project's return to the Native mode needs on this machine
+	 *  (ADR 0025): the majors to install and where, the `.env` keys that move
+	 *  with them, and what the project loses on a platform whose metadata
+	 *  serves no binary for one of its services.
+	 * 
+	 *  Read-only: this is the preview the developer validates. The switch
+	 *  itself recomputes the plan and is the only thing that acts.
+	 */
+	planNativeSwitch: (projectId: string) => typedError<NativeSwitchPlan, AppError>(__TAURI_INVOKE("plan_native_switch", { projectId })),
+	/**
 	 *  Switches one project between the three states of ADR 0025: Native,
 	 *  Container switched off, Container switched on. Moving a project INTO the
 	 *  Container mode switches its pod on — that is what the developer asked
 	 *  for — and the interrupteur below is what turns it off again without
 	 *  leaving the mode.
+	 * 
+	 *  `plan_accepted` is the developer's validation of the plan the other
+	 *  direction needs: a Native gesture whose plan has something to say is
+	 *  refused without it, before anything moves. A plan that asks for nothing
+	 *  never needs it.
 	 */
-	setProjectMode: (projectId: string, mode: DevMode) => typedError<null, AppError>(__TAURI_INVOKE("set_project_mode", { projectId, mode })),
+	setProjectMode: (projectId: string, mode: DevMode, planAccepted: boolean) => typedError<null, AppError>(__TAURI_INVOKE("set_project_mode", { projectId, mode, planAccepted })),
 	/**
 	 *  Replays the launch reconciliation of the container workloads: the
 	 *  Machine, the deposited Units and the pods of every Container-mode
@@ -713,6 +728,20 @@ export type DownloadProgress = {
 	percentage: number,
 };
 
+/**
+ *  One `.env` key the plan rewrites, so the project addresses the native
+ *  instance it comes back to.
+ */
+export type EnvWrite = {
+	key: string,
+	value: string,
+	/**
+	 *  The port the member moves to: the sentence the developer reads names
+	 *  it, the key and the value being the mechanics.
+	 */
+	port: number,
+};
+
 /**  Structured error args for frontend consumption. */
 export type ErrorArgs = ({ port: number; processInfo: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ id: string }) & { action?: never; command?: never; detail?: never; end?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ path: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ name: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ detail: string }) & { action?: never; command?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ service: string; version: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; start?: never; step?: never } | ({ version: string; minimum: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never } | ({ start: number; end: number }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ publicKey: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; service?: never; start?: never; step?: never; version?: never } | ({ action: string }) & { command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ step: string; detail: string }) & { action?: never; command?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; version?: never } | ({ command: string; detail: string }) & { action?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ name: string; detail: string }) & { action?: never; command?: never; end?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ name: string; version: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never } | ({ name: string; service: string; version: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; start?: never; step?: never } | ({ version: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never } | ({ path: string; detail: string }) & { action?: never; command?: never; end?: never; id?: never; minimum?: never; name?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | (Record<string, never>) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never };
 
@@ -954,6 +983,53 @@ export type ModeStatus = {
 	 *  replayed), and the polled status lets it catch up.
 	 */
 	imagePullProgress: ImagePullProgress | null,
+};
+
+/**  One native service the plan installs, on the port it settles. */
+export type NativeInstall = {
+	serviceType: ServiceType,
+	major: string,
+	port: number,
+};
+
+/**
+ *  What a project loses by coming back native on this platform. Every case
+ *  fires where the metadata has no entry, never on the platform's name.
+ */
+export type NativePlanWarning = 
+/**
+ *  The redis-protocol engine the project's pod runs has no binary on
+ *  this platform: the project comes back on `fallback`, and the keys of
+ *  its cache stay in the pod's volume (ADR 0025).
+ */
+{ kind: "cacheEngineUnavailable"; service: ServiceType; fallback: ServiceType } | 
+/**
+ *  The major the project's member runs has no binary on this platform:
+ *  it comes back on the highest one served, `None` when the platform
+ *  serves that engine no binary at all — in which case nothing is
+ *  installed. The rule of same version no longer holds either way, so
+ *  the member's data stays in the pod.
+ */
+{ kind: "memberMajorUnavailable"; service: ServiceType; major: string; fallback: string | null } | 
+/**
+ *  A shared service the project uses has no binary on this platform: it
+ *  runs as a member of the pod there, and does not come back native.
+ *  This warns without blocking — the project itself still switches.
+ */
+{ kind: "sharedServiceUnavailable"; service: SharedService } | 
+/**
+ *  The member comes back on a port the `.env` cannot be moved to: a
+ *  Messenger transport DSN carries it, and rebuilding that DSN would
+ *  drop the stream name and the transport options this app does not
+ *  read. The developer moves it by hand.
+ */
+{ kind: "portNotWritable"; service: ServiceType; port: number };
+
+/**  What the plan asks for before a project comes back native. */
+export type NativeSwitchPlan = {
+	installs: NativeInstall[],
+	envWrites: EnvWrite[],
+	warnings: NativePlanWarning[],
 };
 
 /**
@@ -1544,6 +1620,12 @@ export type SettingsUpdate = {
 	acmeEmail?: string | null,
 	modeDataNoticeAcknowledged?: boolean | null,
 };
+
+/**
+ *  A service shared by every project, native in both modes where a binary
+ *  exists for the platform (ADR 0025).
+ */
+export type SharedService = "typesense" | "garage";
 
 export type SiteDeployment = {
 	id: string,

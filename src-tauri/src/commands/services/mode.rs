@@ -13,6 +13,7 @@ use crate::domain::services::mode::manager::{
     switch_project,
 };
 use crate::domain::services::mode::model::{ModeStatus, ProjectSwitchSteps, UnitPaths};
+use crate::domain::services::mode::native_plan::{self, NativeSwitchPlan};
 use crate::domain::services::mode::projects::ProjectPod;
 use crate::domain::services::mode::{probe, projects, units};
 use crate::domain::services::php;
@@ -137,20 +138,114 @@ pub async fn get_project_container_state(
     Ok(projects::recorded_state(&state.db, &project_id, &paths::units_reference_dir()?).await?)
 }
 
+/// What a project's return to the Native mode needs on this machine
+/// (ADR 0025): the majors to install and where, the `.env` keys that move
+/// with them, and what the project loses on a platform whose metadata
+/// serves no binary for one of its services.
+///
+/// Read-only: this is the preview the developer validates. The switch
+/// itself recomputes the plan and is the only thing that acts.
+#[tauri::command]
+#[specta::specta]
+pub async fn plan_native_switch(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<NativeSwitchPlan> {
+    Ok(native_switch_plan(&state, &project_id).await?.1)
+}
+
+/// Reads the plan's inputs and computes it. The metadata is the cached one,
+/// fetched once — this runs on every mode menu, and the versions a platform
+/// serves do not move between two clicks.
+async fn native_switch_plan(
+    state: &AppState,
+    project_id: &str,
+) -> Result<(projects::ProjectNativeInputs, NativeSwitchPlan)> {
+    let inputs =
+        projects::native_plan_inputs(&state.db, &app_unit_paths()?.reference_dir, project_id)
+            .await?;
+    let metadata = state.datastore.service.require_metadata().await?;
+    // Only the services the project actually uses are probed, and only
+    // after the datastore metadata answered on the same network: a failure
+    // then says this platform serves no binary, not that the machine is
+    // offline.
+    let typesense_available = !inputs.derived.shared.typesense
+        || crate::domain::services::typesense::download::fetch_metadata()
+            .await
+            .is_ok();
+    let garage_available = inputs.derived.shared.s3_endpoint.is_none()
+        || crate::domain::services::garage::download::fetch_metadata()
+            .await
+            .is_ok();
+    let plan = native_plan::build_plan(&native_plan::NativePlanInputs {
+        derived: &inputs.derived,
+        installed: &inputs.installed,
+        deposited_cache: inputs.deposited_cache.clone(),
+        metadata: &metadata,
+        typesense_available,
+        garage_available,
+    });
+    Ok((inputs, plan))
+}
+
+/// Everything the plan asks for, run before the switch itself: a refusal
+/// here leaves the project exactly where it was, in its pod, with nothing
+/// installed and nothing written (ADR 0025).
+///
+/// The plan is recomputed here rather than carried from the preview: this
+/// is the only truth that acts, and what the developer validated is that
+/// the machine may gain these services — an instance installed meanwhile
+/// simply makes the plan smaller.
+async fn apply_native_plan(state: &AppState, project_id: &str, accepted: bool) -> Result<()> {
+    let (inputs, plan) = native_switch_plan(state, project_id).await?;
+    plan.require_consent(accepted)?;
+    for install in &plan.installs {
+        // Auto-start on: the project renders to this instance the moment
+        // the switch completes, so it has to be running.
+        state
+            .datastore
+            .service
+            .install_service(
+                &state.emitter,
+                install.service_type,
+                &install.major,
+                install.port,
+                true,
+            )
+            .await?;
+    }
+    // Last, and only once every install landed: a `.env` pointing at a port
+    // nothing listens on is worse than one still pointing at the old one.
+    native_plan::apply_env_writes(&inputs.project_path, &plan.env_writes).await?;
+    Ok(())
+}
+
 /// Switches one project between the three states of ADR 0025: Native,
 /// Container switched off, Container switched on. Moving a project INTO the
 /// Container mode switches its pod on — that is what the developer asked
 /// for — and the interrupteur below is what turns it off again without
 /// leaving the mode.
+///
+/// `plan_accepted` is the developer's validation of the plan the other
+/// direction needs: a Native gesture whose plan has something to say is
+/// refused without it, before anything moves. A plan that asks for nothing
+/// never needs it.
 #[tauri::command]
 #[specta::specta]
 pub async fn set_project_mode(
     state: State<'_, AppState>,
     project_id: String,
     mode: DevMode,
+    plan_accepted: bool,
 ) -> Result<()> {
     let target = match mode {
-        DevMode::Native => ProjectTarget::Native,
+        DevMode::Native => {
+            // Before the switch, never during: an install or a write that
+            // fails leaves a container project untouched, and the developer
+            // retries.
+            apply_native_plan(&state, &project_id, plan_accepted).await?;
+            ProjectTarget::Native
+        }
         DevMode::Container => ProjectTarget::Container(true),
     };
     apply_project_target(&state, &project_id, target).await

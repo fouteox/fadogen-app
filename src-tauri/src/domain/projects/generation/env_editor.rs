@@ -125,6 +125,16 @@ pub async fn update_env_file(
     tokio::fs::write(path, updated).await
 }
 
+/// Read file, apply `set_existing_env_values`, write back.
+pub async fn update_existing_env_values(
+    path: &std::path::Path,
+    values: &[(&str, &str)],
+) -> std::io::Result<()> {
+    let content = tokio::fs::read_to_string(path).await?;
+    let updated = set_existing_env_values(&content, values);
+    tokio::fs::write(path, updated).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,14 +232,4 @@ mod tests {
         let result = set_env_values(content, &[("APP_KEY", "base64:new=val==")]);
         assert!(result.contains("APP_KEY=base64:new=val=="));
     }
-}
-
-/// Read file, apply `set_existing_env_values`, write back.
-pub async fn update_existing_env_values(
-    path: &std::path::Path,
-    values: &[(&str, &str)],
-) -> std::io::Result<()> {
-    let content = tokio::fs::read_to_string(path).await?;
-    let updated = set_existing_env_values(&content, values);
-    tokio::fs::write(path, updated).await
 }
