@@ -359,20 +359,14 @@ pub fn build_plan(inputs: &NativePlanInputs<'_>) -> NativeSwitchPlan {
                 service_type,
                 // The deposited member is the data: its own major is what
                 // the project must come back on, and only a project with
-                // no member yet falls back to the rule the resolution
-                // applies (ADR 0025).
-                major: inputs
-                    .deposited_database
-                    .as_ref()
-                    .filter(|(engine, _)| *engine == database.engine)
-                    .map(|(_, major)| major.clone())
-                    .unwrap_or_else(|| {
-                        native_link::database_major(
-                            inputs.installed,
-                            database.engine,
-                            database.port,
-                        )
-                    }),
+                // no member yet falls back to its native instance — the
+                // same answer the pod resolution reads (ADR 0025).
+                major: native_link::database_major(
+                    inputs.installed,
+                    database.engine,
+                    database.port,
+                    inputs.deposited_database.as_ref(),
+                ),
                 env_port: database.port,
                 port_key: database.port_key,
                 url: &|port| database.connection_url(port),
