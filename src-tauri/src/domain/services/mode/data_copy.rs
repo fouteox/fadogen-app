@@ -765,7 +765,7 @@ fn postgres_admin(copy: &DataCopy<'_>, side: Side) -> String {
 /// an untrusted extension, `pg_stat_statements` and the rest of contrib,
 /// fails here where the way back loads as a superuser and passes. That
 /// failure is clean — the target is reloaded from its backup and the error
-/// surfaces — but a project on one does not cross yet. An extension the
+/// surfaces — but a project on one does not cross yet (#169). An extension the
 /// pinned image does not ship at all, PostGIS for one, is a different
 /// refusal, and no role would lift it (ADR 0015).
 fn postgres_load(copy: &DataCopy<'_>, side: Side) -> String {
