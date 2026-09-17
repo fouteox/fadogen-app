@@ -155,16 +155,22 @@ pub fn project_cache_file_name(slug: &str) -> String {
     format!("{}-cache.container", project_pod_unit_name(slug))
 }
 
-/// The cache engine a deposited member's rendering records, read off its
-/// `Image=` line: the reference copy IS the state, exactly as its
-/// `[Install]` section is the desired state (ADR 0017). `None` when the
-/// rendering names no image this catalog pins.
-pub fn cache_engine_of_deposit(content: &str) -> Option<CacheEngine> {
+/// The cache engine AND major a deposited member's rendering records, read
+/// off its `Image=` line: the reference copy IS the state, exactly as its
+/// `[Install]` section is the desired state (ADR 0017). The major travels
+/// with the engine because the member's volume is keyed by both — reading
+/// the flavour back but not the major would move a living member's data
+/// directory the day a second major is pinned for its engine. `None` when
+/// the rendering names no image this catalog pins.
+pub fn cache_member_of_deposit(content: &str) -> Option<(CacheEngine, String)> {
     content
         .lines()
         .find_map(|line| line.trim().strip_prefix("Image="))
         .and_then(|reference| reference.trim().rsplit_once(':'))
-        .and_then(|(repository, _)| cache_engine_of_repository(repository))
+        .and_then(|(repository, tag)| {
+            cache_engine_of_repository(repository)
+                .map(|engine| (engine, image_major(tag).to_string()))
+        })
 }
 
 /// The cache engine an image repository belongs to, `None` for a repository
@@ -464,7 +470,7 @@ pub fn file_belongs_to_project(slug: &str, file_name: &str) -> bool {
                 return identity.split_once('-').is_some_and(|(key, engine)| {
                     !key.is_empty()
                         && key.chars().all(|c| c.is_ascii_alphanumeric())
-                        && member_volume_keys().iter().any(|key| key == engine)
+                        && member_volume_keys().iter().any(|pinned| pinned == engine)
                 });
             }
             false
@@ -772,21 +778,25 @@ fn cache_engine_key(engine: CacheEngine) -> &'static str {
 }
 
 /// Every engine-and-major key a project's volumes may be named after, in
-/// the fixed order the stale-member complement relies on.
-fn member_volume_keys() -> Vec<String> {
-    let databases = DATABASE_ENGINES.iter().flat_map(|engine| {
-        database_images(*engine)
-            .1
-            .iter()
-            .map(move |(major, _)| volume_engine_key(database_engine_key(*engine), major))
+/// the fixed order the stale-member complement relies on. Built once: the
+/// name predicates below run per file over a whole reference directory.
+fn member_volume_keys() -> &'static [String] {
+    static KEYS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        let databases = DATABASE_ENGINES.iter().flat_map(|engine| {
+            database_images(*engine)
+                .1
+                .iter()
+                .map(move |(major, _)| volume_engine_key(database_engine_key(*engine), major))
+        });
+        let caches = CACHE_ENGINES.iter().flat_map(|engine| {
+            cache_images(*engine)
+                .1
+                .iter()
+                .map(move |(major, _)| volume_engine_key(cache_engine_key(*engine), major))
+        });
+        databases.chain(caches).collect()
     });
-    let caches = CACHE_ENGINES.iter().flat_map(|engine| {
-        cache_images(*engine)
-            .1
-            .iter()
-            .map(move |(major, _)| volume_engine_key(cache_engine_key(*engine), major))
-    });
-    databases.chain(caches).collect()
+    &KEYS
 }
 
 /// The engine-and-major segment of a volume name. A server refuses a data

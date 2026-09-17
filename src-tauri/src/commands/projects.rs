@@ -543,19 +543,7 @@ async fn create_laravel_project_inner(
     // would say so (issue #138). With none selected nothing is gathered —
     // the snapshot refreshes the service metadata over the network.
     let container_creation = creation_mode == DevMode::Container;
-    // The redis-protocol flavour the form chose, which the birth gesture
-    // carries to the first deposit (ADR 0025). A queue on the database, or
-    // none at all, writes no cache in the `.env` and settles nothing.
-    let born_cache = match (request.queue_service, request.queue_backend) {
-        (crate::domain::projects::generation::model::QueueService::None, _)
-        | (_, crate::domain::projects::generation::model::QueueBackend::Database) => None,
-        (_, crate::domain::projects::generation::model::QueueBackend::Redis) => {
-            Some(crate::domain::units::catalog::CacheEngine::Redis)
-        }
-        (_, crate::domain::projects::generation::model::QueueBackend::Valkey) => {
-            Some(crate::domain::units::catalog::CacheEngine::Valkey)
-        }
-    };
+    let born_cache = request.born_cache_engine();
     let requirements = if container_creation {
         request.service_requirements().in_container_mode()
     } else {

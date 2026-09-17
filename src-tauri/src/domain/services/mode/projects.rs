@@ -419,7 +419,7 @@ fn native_instance<'a>(
 fn resolve_cache(
     services: &[ServiceVersion],
     port: u16,
-    deposited: Option<CacheEngine>,
+    deposited: Option<(CacheEngine, String)>,
     born: Option<CacheEngine>,
 ) -> (CacheEngine, String) {
     let native = native_instance(services, &[ServiceType::Redis, ServiceType::Valkey], port);
@@ -439,8 +439,15 @@ fn resolve_cache(
         };
         return (engine, service.major.clone());
     }
-    let engine = deposited.unwrap_or(CacheEngine::Redis);
-    (engine, catalog::highest_cache_major(engine).to_string())
+    // The deposit carries its own major: the member already runs that one,
+    // and its volume is keyed by it. A major the catalog has stopped pinning
+    // refuses the project rather than silently moving its data directory.
+    deposited.unwrap_or_else(|| {
+        (
+            CacheEngine::Redis,
+            catalog::highest_cache_major(CacheEngine::Redis).to_string(),
+        )
+    })
 }
 
 /// The major a project's database member carries: that of its native
@@ -623,7 +630,7 @@ async fn resolve_cache_member(
     derived: env_services::DerivedCache,
     born: Option<CacheEngine>,
 ) -> Result<ProjectCache> {
-    let deposited = deposited_cache_engine(reference_dir, slug)?;
+    let deposited = deposited_cache_member(reference_dir, slug)?;
     let services = installed_services(pool, &mut shared.installed_services).await?;
     let (engine, major) = resolve_cache(services, derived.port, deposited, born);
     let Some(image) = catalog::cache_image(engine, &major) else {
@@ -644,14 +651,18 @@ async fn resolve_cache_member(
     })
 }
 
-/// The cache engine the project's already deposited member records. An
+/// The cache engine and major the project's already deposited member
+/// records. An
 /// unreadable copy is an error, never "not deposited": reading it as absent
 /// would silently move a living member to the other engine, and its volume
 /// with it.
-fn deposited_cache_engine(reference_dir: &Path, slug: &str) -> Result<Option<CacheEngine>> {
+fn deposited_cache_member(
+    reference_dir: &Path,
+    slug: &str,
+) -> Result<Option<(CacheEngine, String)>> {
     let path = reference_dir.join(catalog::project_cache_file_name(slug));
     match std::fs::read_to_string(&path) {
-        Ok(content) => Ok(catalog::cache_engine_of_deposit(&content)),
+        Ok(content) => Ok(catalog::cache_member_of_deposit(&content)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(ServiceError::InitFailed(format!(
             "unreadable cache member copy {}: {e}",
@@ -2042,11 +2053,27 @@ mod tests {
         // engine read back from the deposited member, else Redis.
         let valkey = [service(ServiceType::Valkey, "9", 6379)];
         assert_eq!(
-            resolve_cache(&valkey, 6379, Some(CacheEngine::Redis), None),
+            resolve_cache(
+                &valkey,
+                6379,
+                Some((CacheEngine::Redis, "8".to_string())),
+                None
+            ),
             (CacheEngine::Valkey, "9".to_string())
         );
+        // The deposit carries its own major, not the highest pinned one:
+        // the member already runs that one and its volume is keyed by it.
         assert_eq!(
-            resolve_cache(&[], 6379, Some(CacheEngine::Valkey), None),
+            resolve_cache(&[], 6379, Some((CacheEngine::Redis, "7".to_string())), None),
+            (CacheEngine::Redis, "7".to_string())
+        );
+        assert_eq!(
+            resolve_cache(
+                &[],
+                6379,
+                Some((CacheEngine::Valkey, "9".to_string())),
+                None
+            ),
             (CacheEngine::Valkey, "9".to_string())
         );
         assert_eq!(
@@ -2068,7 +2095,7 @@ mod tests {
             resolve_cache(
                 &[],
                 6379,
-                Some(CacheEngine::Redis),
+                Some((CacheEngine::Redis, "8".to_string())),
                 Some(CacheEngine::Valkey)
             ),
             (CacheEngine::Valkey, "9".to_string())
@@ -3185,9 +3212,14 @@ mod tests {
         std::fs::write(path, content).unwrap();
     }
 
-    /// Registers an installed native cache, so the Redis/Valkey pick has a
-    /// flavour to read.
-    async fn register_cache(pool: &SqlitePool, service_type: ServiceType, major: &str, port: u16) {
+    /// Registers an installed native service: the row a project's `.env`
+    /// resolves its own instance against, by engine and port.
+    async fn register_native_service(
+        pool: &SqlitePool,
+        service_type: ServiceType,
+        major: &str,
+        port: u16,
+    ) {
         crate::domain::services::datastore::repository::register_service(
             pool,
             &crate::domain::services::datastore::model::ServiceVersion::new(
@@ -3446,7 +3478,7 @@ mod tests {
             .unwrap();
         create_project(&pool, "cachey", "8.4", None).await;
         write_env("cachey", "SESSION_DRIVER=redis\n");
-        register_cache(&pool, ServiceType::Valkey, "9", 6379).await;
+        register_native_service(&pool, ServiceType::Valkey, "9", 6379).await;
 
         let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
             .await
@@ -3458,7 +3490,7 @@ mod tests {
 
         // Redis installed alongside, on another port: it is not this
         // project's instance, and the member stays Valkey.
-        register_cache(&pool, ServiceType::Redis, "8", 6380).await;
+        register_native_service(&pool, ServiceType::Redis, "8", 6380).await;
         let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
             .await
             .unwrap()
@@ -3530,7 +3562,7 @@ mod tests {
             .unwrap();
         let refused = create_project(&pool, "unpinned", "8.4", None).await;
         write_env("unpinned", "DB_CONNECTION=pgsql\nDB_PORT=5499\n");
-        register_cache(&pool, ServiceType::PostgreSQL, "13", 5499).await;
+        register_native_service(&pool, ServiceType::PostgreSQL, "13", 5499).await;
         create_project(&pool, "fine", "8.4", None).await;
         write_env("fine", "DB_CONNECTION=pgsql\nDB_DATABASE=fine\n");
 
@@ -3562,7 +3594,7 @@ mod tests {
             "majorful",
             "DB_CONNECTION=pgsql\nDB_PORT=5433\nDB_DATABASE=majorful\n",
         );
-        register_cache(&pool, ServiceType::PostgreSQL, "18", 5433).await;
+        register_native_service(&pool, ServiceType::PostgreSQL, "18", 5433).await;
 
         let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
             .await
