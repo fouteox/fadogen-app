@@ -2,13 +2,13 @@
 //!
 //! The native instance of a project is the installed service of the engine
 //! its `.env` names that listens on the port that `.env` names. It settles
-//! the major the project's pod member carries, and the major the project
-//! needs installed to come back native. For the cache it settles the
-//! engine too, and only for a project that has never been deposited: a
-//! member already deposited carries its own engine and its own major,
-//! being what holds the data (ADR 0025). Nothing here is persisted: every
-//! rule derives from the `.env`, the installed services and the already
-//! deposited member.
+//! the major the project's pod member carries — and for the cache the
+//! engine — for a project that has never been deposited, which is a native
+//! project entering a pod for the first time. A member already deposited
+//! carries its own major, and its own engine where the `.env` cannot name
+//! one: it holds the data, and its volume is keyed by what it runs
+//! (ADR 0025). Nothing here is persisted: every rule derives from the
+//! `.env`, the installed services and the already deposited member.
 //!
 //! These rules are pure on purpose: the pod resolution feeds them from the
 //! database, and the native switch plan feeds them from a read-only
@@ -63,7 +63,7 @@ pub fn native_instance<'a>(
 pub fn resolve_cache(
     services: &[ServiceVersion],
     port: u16,
-    deposited: Option<(CacheEngine, String)>,
+    deposited: Option<&(CacheEngine, String)>,
     born: Option<CacheEngine>,
 ) -> (CacheEngine, String) {
     let native = native_instance(services, &[ServiceType::Redis, ServiceType::Valkey], port);
@@ -81,7 +81,7 @@ pub fn resolve_cache(
     // pinning refuses the project rather than silently moving its data
     // directory, and its way out is the switch back native, which copies.
     if let Some(member) = deposited {
-        return member;
+        return member.clone();
     }
     if let Some(service) = native {
         let engine = match service.service_type {
@@ -96,12 +96,30 @@ pub fn resolve_cache(
     )
 }
 
-/// The major a project's database member carries: that of its native
-/// instance, or the highest major the catalog pins when the project has
-/// none — a `.env` naming an engine no instance runs, or a port no
-/// installed service listens on, falls back the same way. The native side
-/// is never assumed installed (ADR 0025).
-pub fn database_major(services: &[ServiceVersion], engine: DatabaseEngine, port: u16) -> String {
+/// The major a project's database member carries, in the order ADR 0025
+/// fixes.
+///
+/// `deposited` is the member already deposited, which holds the rows and
+/// whose volume is keyed by its major: it decides, so an instance of
+/// another major taking the `.env` port does not move the project's data
+/// directory. A deposit of another engine lends nothing — the `.env` names
+/// the engine, and the major of one means nothing to the other.
+///
+/// Then the project's native instance, which settles a project with no
+/// deposit at all, the one case where a copy crosses. Then the highest
+/// major the catalog pins: a `.env` naming an engine no instance runs, or
+/// a port no installed service listens on, falls back the same way. The
+/// native side is never assumed installed.
+pub fn database_major(
+    services: &[ServiceVersion],
+    engine: DatabaseEngine,
+    port: u16,
+    deposited: Option<&(DatabaseEngine, String)>,
+) -> String {
+    if let Some((_, major)) = deposited.filter(|(deposited_engine, _)| *deposited_engine == engine)
+    {
+        return major.clone();
+    }
     native_instance(services, &[database_service_type(engine)], port)
         .map(|service| service.major.clone())
         .unwrap_or_else(|| catalog::highest_database_major(engine).to_string())
@@ -121,12 +139,44 @@ mod tests {
         // creates container projects installs no engine at all (ADR 0025).
         // A port no installed service listens on falls back the same way.
         let services = [service(ServiceType::MariaDB, "10", 3306)];
-        assert_eq!(database_major(&[], DatabaseEngine::PostgreSql, 5432), "18");
         assert_eq!(
-            database_major(&services, DatabaseEngine::MariaDb, 3399),
+            database_major(&[], DatabaseEngine::PostgreSql, 5432, None),
+            "18"
+        );
+        assert_eq!(
+            database_major(&services, DatabaseEngine::MariaDb, 3399, None),
             "12"
         );
-        assert_eq!(database_major(&services, DatabaseEngine::MySql, 3306), "9");
+        assert_eq!(
+            database_major(&services, DatabaseEngine::MySql, 3306, None),
+            "9"
+        );
+    }
+
+    #[test]
+    fn the_database_major_follows_the_deposit_before_the_native_instance() {
+        // The member holds the rows and its volume is keyed by its major,
+        // so a native instance of another major taking the `.env` port does
+        // not move it (ADR 0025). Without a deposit the instance decides,
+        // which is a native project entering a pod for the first time — the
+        // one case where a copy crosses.
+        let mariadb11 = [service(ServiceType::MariaDB, "11", 3306)];
+        let deposited = (DatabaseEngine::MariaDb, "12".to_string());
+        assert_eq!(
+            database_major(&mariadb11, DatabaseEngine::MariaDb, 3306, Some(&deposited)),
+            "12"
+        );
+        assert_eq!(
+            database_major(&mariadb11, DatabaseEngine::MariaDb, 3306, None),
+            "11"
+        );
+        // A `.env` that changed engine leaves a deposit of the old one
+        // behind: it lends nothing, the major of one engine meaning
+        // nothing to the other.
+        assert_eq!(
+            database_major(&[], DatabaseEngine::PostgreSql, 5432, Some(&deposited)),
+            "18"
+        );
     }
 
     #[test]
@@ -140,7 +190,7 @@ mod tests {
             resolve_cache(
                 &redis,
                 6379,
-                Some((CacheEngine::Valkey, "9".to_string())),
+                Some(&(CacheEngine::Valkey, "9".to_string())),
                 None
             ),
             (CacheEngine::Valkey, "9".to_string())
@@ -152,7 +202,7 @@ mod tests {
             resolve_cache(
                 &redis,
                 6379,
-                Some((CacheEngine::Redis, "7".to_string())),
+                Some(&(CacheEngine::Redis, "7".to_string())),
                 None
             ),
             (CacheEngine::Redis, "7".to_string())
@@ -187,7 +237,7 @@ mod tests {
             resolve_cache(
                 &redis,
                 6379,
-                Some((CacheEngine::Valkey, "9".to_string())),
+                Some(&(CacheEngine::Valkey, "9".to_string())),
                 None
             ),
             (CacheEngine::Valkey, "9".to_string())
@@ -202,7 +252,7 @@ mod tests {
             resolve_cache(
                 &[],
                 6379,
-                Some((CacheEngine::Redis, "8".to_string())),
+                Some(&(CacheEngine::Redis, "8".to_string())),
                 Some(CacheEngine::Valkey)
             ),
             (CacheEngine::Valkey, "9".to_string())
@@ -219,11 +269,11 @@ mod tests {
             service(ServiceType::PostgreSQL, "16", 3307),
         ];
         assert_eq!(
-            database_major(&services, DatabaseEngine::MariaDb, 3307),
+            database_major(&services, DatabaseEngine::MariaDb, 3307, None),
             "12"
         );
         assert_eq!(
-            database_major(&services, DatabaseEngine::MariaDb, 3306),
+            database_major(&services, DatabaseEngine::MariaDb, 3306, None),
             "10"
         );
     }
