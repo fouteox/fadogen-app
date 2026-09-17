@@ -44,6 +44,14 @@ _Avoid_ : service compose, stack, spec de conteneur
 Projet en mode conteneur dont le pod doit tourner ; l'état, choisi par interrupteur, survit à la fermeture de l'app et au reboot de la Machine.
 _Avoid_ : projet ouvert, projet actif, projet démarré
 
+**Instance native d'un projet** :
+Le service installé du moteur que nomme le `.env` d'un projet et qui écoute sur le port que ce `.env` nomme. Elle donne le major, et pour le cache le moteur, que porte le membre du pod ; un projet peut n'en avoir aucune, le natif n'étant jamais supposé installé.
+_Avoid_ : service du projet, base du projet, instance liée
+
+**Naissance d'un projet** :
+Le geste qui dépose les Units d'un projet créé en mode conteneur, allumé d'emblée. C'est le seul geste qui porte le moteur de cache choisi au formulaire, que la copie déposée fixe ensuite.
+_Avoid_ : premier démarrage, initialisation, bootstrap
+
 **Passerelle hôte** :
 Adresse fixe propre à chaque OS, par laquelle un pod joint les services liés au loopback de la machine de l'utilisateur.
 _Avoid_ : host gateway, IP de l'hôte

@@ -6,6 +6,7 @@ use tokio::sync::RwLock;
 use crate::domain::projects::DevMode;
 use crate::domain::services::caddy::RunningCaddy;
 use crate::domain::services::error::{Result, ServiceError};
+use crate::domain::units::catalog::CacheEngine;
 use crate::domain::units::quadlet::Quadlet;
 use crate::infra::podman::PodmanPort;
 use crate::shared::event_emitter::EventEmitter;
@@ -154,6 +155,13 @@ pub enum ProjectTarget {
     Native,
     /// Container, with the pod's own interrupteur explicitly set (ADR 0017).
     Container(bool),
+    /// The birth gesture of a project created in Container mode: switched
+    /// on, and carrying the cache engine the creation form chose. The `.env`
+    /// only ever says `redis`, and a newborn project has neither a native
+    /// instance nor a deposited member, so this is the one gesture that can
+    /// settle Valkey — the first deposit fixes it, and every later
+    /// resolution reads it back off that copy (ADR 0025).
+    Born(Option<CacheEngine>),
     /// Container, following the state the reference copy already records:
     /// the internal redeposit of a reconciliation (a PHP change, a shared
     /// service that moved its port), never a user gesture.
@@ -166,6 +174,14 @@ impl ProjectTarget {
     /// project's tunnel goes down.
     fn is_container(self) -> bool {
         self != Self::Native
+    }
+
+    /// The cache engine the project's birth carries, if this target is one.
+    fn born_cache(self) -> Option<CacheEngine> {
+        match self {
+            Self::Born(engine) => engine,
+            _ => None,
+        }
     }
 
     /// Whether this target IS the developer's decision, as opposed to the
@@ -352,6 +368,8 @@ pub async fn switch_project(
             // so coming back is a gesture that switches it on (ADR 0025).
             ProjectTarget::Native => false,
             ProjectTarget::Container(explicit) => explicit,
+            // A project created in Container mode is born switched on.
+            ProjectTarget::Born(_) => true,
             ProjectTarget::ContainerRecorded => {
                 match projects::recorded_state(pool, project_id, &unit_paths.reference_dir).await? {
                     Some(recorded) => {
@@ -415,6 +433,7 @@ pub async fn switch_project(
             &unit_paths.reference_dir,
             project_id,
             enabled,
+            target.born_cache(),
         )
         .await
         {
@@ -1607,7 +1626,7 @@ mod tests {
         let alpha = create_project(&pool, "stalemember", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
         let key = projects::volume_key(&alpha.id).expect("usable project id");
-        let volume_file = format!("fadogen-stalemember-{key}-mariadb-data.volume");
+        let volume_file = format!("fadogen-stalemember-{key}-mariadb11-data.volume");
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         // A stale member implies an earlier successful deposit, which
         // always landed the identity-bearing pod copy too: without it the
@@ -1662,7 +1681,7 @@ mod tests {
                 "--user",
                 "stop",
                 "fadogen-stalemember-db.service",
-                &format!("fadogen-stalemember-{key}-mariadb-data-volume.service"),
+                &format!("fadogen-stalemember-{key}-mariadb11-data-volume.service"),
             ])
         );
         assert_eq!(

@@ -12,16 +12,14 @@ use std::collections::HashMap;
 
 use crate::domain::services::caddy;
 use crate::domain::services::reverb::model::REVERB_PROXY_SUBDOMAIN;
-use crate::domain::units::catalog::{
-    DatabaseEngine, ProjectDatabase, SharedEndpoint, SharedReverb,
-};
+use crate::domain::units::catalog::{DatabaseEngine, SharedEndpoint, SharedReverb};
 
 /// The stateful services a project's `.env` asks for. The cache engine is
 /// not decided here: the `.env` only ever says `redis`, and the resolution
 /// picks Redis or Valkey from the installed native flavour.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DerivedServices {
-    pub database: Option<ProjectDatabase>,
+    pub database: Option<DerivedDatabase>,
     /// The redis-protocol cache the `.env` points at, when any of the
     /// cache-bearing keys says `redis`.
     pub cache: Option<DerivedCache>,
@@ -60,7 +58,27 @@ pub enum DerivedReverb {
     Loopback(SharedReverb),
 }
 
-/// The cache as the `.env` describes it, engine left to the resolution.
+/// The database a project's `.env` points at, before the resolution settles
+/// the major and the image its pod member carries (ADR 0025).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DerivedDatabase {
+    pub engine: DatabaseEngine,
+    pub port: u16,
+    pub database: String,
+    pub username: String,
+    pub password: String,
+    /// Non-identity query options of `DB_URL` (e.g. `charset`), preserved
+    /// into the rebuilt pinned URL of the PHP member.
+    pub options: Vec<(String, String)>,
+    /// Scheme of the source URL when one was derived: the rebuilt URL must
+    /// keep the reader's spelling — Doctrine has no mariadb:// scheme, it
+    /// writes mysql:// plus a serverVersion discriminator.
+    pub url_scheme: Option<String>,
+}
+
+/// The redis-protocol cache a project's `.env` points at. Neither the engine
+/// nor the image is decided here: both come from the major the project uses
+/// natively (ADR 0025).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DerivedCache {
     pub port: u16,
@@ -150,8 +168,7 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
         // The remaining fallbacks are Laravel's own config/database.php
         // defaults: a .env that omits a key still connects natively with
         // them, so the member must match them too.
-        ProjectDatabase {
-            administrator_password: String::new(),
+        DerivedDatabase {
             engine,
             port: url
                 .and_then(|u| u.port)
@@ -706,8 +723,7 @@ MAIL_MAILER=smtp
         let derived = derive_services(env, Dialect::Laravel);
         assert_eq!(
             derived.database,
-            Some(ProjectDatabase {
-                administrator_password: String::new(),
+            Some(DerivedDatabase {
                 engine: DatabaseEngine::MariaDb,
                 port: 3306,
                 database: "myapp".into(),

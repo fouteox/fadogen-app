@@ -22,12 +22,16 @@ fn state_path(
     slug: &str,
     volume_key: &str,
     engine: DatabaseEngine,
+    major: &str,
     suffix: &str,
 ) -> PathBuf {
     let volume = crate::domain::units::catalog::member_volume_name(
         slug,
         volume_key,
-        crate::domain::units::catalog::database_engine_key(engine),
+        &format!(
+            "{}{major}",
+            crate::domain::units::catalog::database_engine_key(engine)
+        ),
     );
     reference_dir
         .join(".database")
@@ -56,8 +60,9 @@ pub fn administrator_password(
     slug: &str,
     volume_key: &str,
     engine: DatabaseEngine,
+    major: &str,
 ) -> Result<String> {
-    let path = state_path(reference_dir, slug, volume_key, engine, "credential");
+    let path = state_path(reference_dir, slug, volume_key, engine, major, "credential");
     match std::fs::read_to_string(&path) {
         Ok(value) if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) => {
             // A concurrent publisher may not have synced the directory yet.
@@ -90,7 +95,7 @@ pub fn administrator_password(
             Ok(value)
         }
         Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
-            administrator_password(reference_dir, slug, volume_key, engine)
+            administrator_password(reference_dir, slug, volume_key, engine, major)
         }
         Err(e) => Err(e.error.into()),
     }
@@ -162,6 +167,7 @@ pub fn needs_reconciliation(reference_dir: &Path, pod: &ProjectPod) -> bool {
             &pod.slug,
             &pod.volume_key,
             database.engine,
+            crate::domain::units::catalog::image_major(&database.image.tag),
             "applied",
         );
         std::fs::read_to_string(receipt).map_or(true, |value| value != desired(database))
@@ -182,6 +188,7 @@ pub async fn finish(
             &pod.slug,
             &pod.volume_key,
             database.engine,
+            crate::domain::units::catalog::image_major(&database.image.tag),
             "applied",
         );
         let expected = desired(database);
@@ -423,6 +430,8 @@ mod tests {
             volume_key: "ab123456".into(),
             database: Some(ProjectDatabase {
                 engine,
+                image: catalog::database_image(engine, catalog::highest_database_major(engine))
+                    .unwrap(),
                 port: 3306,
                 database: "app".into(),
                 username: "app".into(),
@@ -449,13 +458,20 @@ mod tests {
     #[test]
     fn administrator_survives_engine_switches_and_is_private() {
         let dir = tempfile::tempdir().unwrap();
-        let a = administrator_password(dir.path(), "app", "a123", DatabaseEngine::MySql).unwrap();
-        let b =
-            administrator_password(dir.path(), "app", "a123", DatabaseEngine::PostgreSql).unwrap();
+        let a =
+            administrator_password(dir.path(), "app", "a123", DatabaseEngine::MySql, "8").unwrap();
+        let b = administrator_password(dir.path(), "app", "a123", DatabaseEngine::PostgreSql, "17")
+            .unwrap();
         assert_ne!(a, b);
         assert_eq!(
             a,
-            administrator_password(dir.path(), "app", "a123", DatabaseEngine::MySql).unwrap()
+            administrator_password(dir.path(), "app", "a123", DatabaseEngine::MySql, "8").unwrap()
+        );
+        // The credential is scoped to the volume, and the volume is keyed by
+        // major too: another major is another data directory (ADR 0025).
+        assert_ne!(
+            a,
+            administrator_password(dir.path(), "app", "a123", DatabaseEngine::MySql, "9").unwrap()
         );
         #[cfg(unix)]
         {
@@ -465,6 +481,7 @@ mod tests {
                 "app",
                 "a123",
                 DatabaseEngine::MySql,
+                "8",
                 "credential",
             );
             assert_eq!(
@@ -523,6 +540,7 @@ mod tests {
             &pod.slug,
             &pod.volume_key,
             DatabaseEngine::MySql,
+            "8",
         )
         .unwrap();
         let running = ScriptedPodman::new()
@@ -535,6 +553,7 @@ mod tests {
             &pod.slug,
             &pod.volume_key,
             DatabaseEngine::MySql,
+            "8",
         )
         .unwrap();
         assert_ne!(original, new);
@@ -555,6 +574,7 @@ mod tests {
             &pod.slug,
             &pod.volume_key,
             DatabaseEngine::MySql,
+            "8",
         )
         .unwrap();
         let initial = ScriptedPodman::new()
@@ -568,7 +588,8 @@ mod tests {
                 dir.path(),
                 &pod.slug,
                 &pod.volume_key,
-                DatabaseEngine::MySql
+                DatabaseEngine::MySql,
+                "8"
             )
             .unwrap()
         );
@@ -794,15 +815,18 @@ mod image_tests {
             DatabaseEngine::PostgreSql,
         ] {
             let dir = tempfile::tempdir().unwrap();
+            let major = catalog::highest_database_major(engine);
             let mut db = ProjectDatabase {
                 administrator_password: administrator_password(
                     dir.path(),
                     "qualification",
                     "test",
                     engine,
+                    major,
                 )
                 .unwrap(),
                 engine,
+                image: catalog::database_image(engine, major).unwrap(),
                 port: if engine == DatabaseEngine::PostgreSql {
                     5432
                 } else {
