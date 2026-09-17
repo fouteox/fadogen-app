@@ -633,6 +633,19 @@ fn mysql_ready(copy: &DataCopy<'_>, name: &str, side: Side) -> String {
 /// no `pipefail`, and a truncated stream loads without complaint.
 const DUMP_RECEIPT: &str = "/tmp/fadogen-dump.rc";
 
+/// The backup travels on standard output, and the host decodes what comes
+/// back whole. Everything else a backup phase runs writes there too — psql
+/// acknowledges on standard output every statement it is handed, and those
+/// words, glued in front of the base64, shift its padding off a multiple of
+/// four — so the encoder is given a channel of its own and standard output
+/// goes to standard error. Nothing is silenced by that: a client still says
+/// what it was handed, next to the errors it raises anyway.
+const BACKUP_CHANNEL: &str = "exec 3>&1 1>&2\n";
+
+/// Where a backup phase encodes the dump it reads: the channel opened
+/// above, which carries nothing else.
+const BACKUP_ENCODER: &str = "gzip | base64 >&3";
+
 /// One side's dump piped into the other's client, or into the host's own
 /// encoder. `dump` names its database itself: each family selects one its
 /// own way.
@@ -681,8 +694,8 @@ fn mysql_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> Stri
     );
     match phase {
         Phase::Backup => format!(
-            "set -eu\n{ready_target}{ensure}{}",
-            dump_pipe(&mysql_dump(copy, Side::Target), "gzip | base64")
+            "set -eu\n{BACKUP_CHANNEL}{ready_target}{ensure}{}",
+            dump_pipe(&mysql_dump(copy, Side::Target), BACKUP_ENCODER)
         ),
         Phase::Load => format!(
             "set -eu\n{ready_target}{}{empty}{}",
@@ -856,9 +869,9 @@ fn postgres_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> S
     let empty = sql_statement(&postgres_empty(database, owner), &admin);
     match phase {
         Phase::Backup => format!(
-            "set -eu\n{ready_target}{}{}",
+            "set -eu\n{BACKUP_CHANNEL}{ready_target}{}{}",
             sql_statement(&postgres_ensure(database, owner), &admin),
-            dump_pipe(&postgres_dump(copy, Side::Target), "gzip | base64")
+            dump_pipe(&postgres_dump(copy, Side::Target), BACKUP_ENCODER)
         ),
         Phase::Load => format!(
             "set -eu\n{ready_target}{}{empty}{}",
@@ -1330,10 +1343,10 @@ mod tests {
         script
     }
 
-    /// What the target's clients were handed by one phase, the script run
-    /// by a real shell. A phase that does not run at all is a failure of
-    /// its own: these scripts are written for the `/bin/sh` of the images.
-    async fn handed_to_the_target(copy: &DataCopy<'_>, phase: Phase) -> String {
+    /// One phase run by a real shell, its two channels kept apart. A phase
+    /// that does not run at all is a failure of its own: these scripts are
+    /// written for the `/bin/sh` of the images.
+    async fn run_phase(copy: &DataCopy<'_>, phase: Phase) -> (String, String) {
         let script = stubbed(copy, phase, Some(EMPTY_BACKUP));
         let output = tokio::process::Command::new("sh")
             .arg("-c")
@@ -1346,7 +1359,18 @@ mod tests {
             "{phase:?} did not run: {}\n{script}",
             String::from_utf8_lossy(&output.stderr)
         );
-        String::from_utf8_lossy(&output.stdout).into_owned()
+        (
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    }
+
+    /// What the target's clients were handed by one phase, on whichever
+    /// channel that phase leaves them speaking on: the backup's own phase
+    /// keeps standard output for the encoder alone.
+    async fn handed_to_the_target(copy: &DataCopy<'_>, phase: Phase) -> String {
+        let (stdout, stderr) = run_phase(copy, phase).await;
+        format!("{stdout}{stderr}")
     }
 
     #[tokio::test]
@@ -1392,6 +1416,45 @@ mod tests {
             let saved = handed_to_the_target(&copy, Phase::Backup).await;
             assert!(saved.contains("WHERE NOT EXISTS"));
             assert!(!saved.contains("DROP DATABASE"));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_backup_phase_yields_nothing_but_the_backup() {
+        // Standard output is the channel the backup travels on, and the
+        // host decodes what comes back whole. Both families run an
+        // administrative client before the dump, and one that answers
+        // there — psql acknowledges every statement it is handed — glues
+        // its words in front of the base64, shifts the padding off a
+        // multiple of four, and the switch fails on a backup nothing can
+        // read. The stubbed clients hand their whole payload back, which is
+        // louder than either real one.
+        let dir = tempfile::tempdir().unwrap();
+        for engine in [DatabaseEngine::MariaDb, DatabaseEngine::PostgreSql] {
+            let copy = DataCopy {
+                direction: CopyDirection::ToContainer,
+                member: match engine {
+                    DatabaseEngine::PostgreSql => postgres_member(),
+                    DatabaseEngine::MariaDb => member(),
+                    DatabaseEngine::MySql => unimplemented!("#145 wires MySQL on the frame"),
+                },
+                gateway: "host.containers.internal",
+                backup_dir: dir.path(),
+                project_id: "ab123456",
+            };
+            let (saved, said) = run_phase(&copy, Phase::Backup).await;
+            let bytes = decode_base64(&saved)
+                .unwrap_or_else(|e| panic!("{engine:?} saved more than its backup: {e}\n{saved}"));
+            assert!(
+                bytes.starts_with(&[0x1f, 0x8b]),
+                "{engine:?} saved the gzip stream the restore reads back: {bytes:?}"
+            );
+            // Nothing was silenced to get there: the client still says what
+            // it was handed, on the channel that carries no data.
+            assert!(
+                said.contains("CREATE DATABASE"),
+                "{engine:?} keeps its administrative client audible: {said}"
+            );
         }
     }
 
