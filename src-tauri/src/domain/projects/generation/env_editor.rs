@@ -84,6 +84,37 @@ pub fn strip_env_value(content: &str, key: &str) -> String {
     result
 }
 
+/// Replaces the values of keys the file already has, and only those,
+/// keeping each value's own quoting: a key the project does not spell out
+/// must not appear, and the doctrine-bundle recipe quotes `DATABASE_URL`.
+pub fn set_existing_env_values(content: &str, values: &[(&str, &str)]) -> String {
+    let lines: Vec<String> = content
+        .lines()
+        .map(|line| {
+            if is_non_assignment(line) {
+                return line.to_string();
+            }
+            let (key, old_value) = line.split_once('=').unwrap_or((line, ""));
+            let Some((_, new_value)) = values.iter().find(|(k, _)| *k == key) else {
+                return line.to_string();
+            };
+            let quote = ['"', '\''].into_iter().find(|q| {
+                old_value.len() >= 2 && old_value.starts_with(*q) && old_value.ends_with(*q)
+            });
+            match quote {
+                Some(quote) => format!("{key}={quote}{new_value}{quote}"),
+                None => format!("{key}={new_value}"),
+            }
+        })
+        .collect();
+
+    let mut result = lines.join("\n");
+    if content.ends_with('\n') {
+        result.push('\n');
+    }
+    result
+}
+
 /// Read file, apply `set_env_values`, write back.
 pub async fn update_env_file(
     path: &std::path::Path,
@@ -191,4 +222,14 @@ mod tests {
         let result = set_env_values(content, &[("APP_KEY", "base64:new=val==")]);
         assert!(result.contains("APP_KEY=base64:new=val=="));
     }
+}
+
+/// Read file, apply `set_existing_env_values`, write back.
+pub async fn update_existing_env_values(
+    path: &std::path::Path,
+    values: &[(&str, &str)],
+) -> std::io::Result<()> {
+    let content = tokio::fs::read_to_string(path).await?;
+    let updated = set_existing_env_values(&content, values);
+    tokio::fs::write(path, updated).await
 }

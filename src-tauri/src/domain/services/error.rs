@@ -51,6 +51,10 @@ pub enum ServiceError {
     },
     #[error("the gesture was superseded by a newer one; the latest state stands")]
     GestureSuperseded,
+    #[error(
+        "Coming back to the Native mode needs services this machine does not run yet; validate the plan first"
+    )]
+    NativePlanNotAccepted,
     #[error("A container could not write through the shared mount at {path}: {detail}")]
     WriteProbeFailed { path: String, detail: String },
     #[error(
