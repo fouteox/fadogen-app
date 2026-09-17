@@ -1069,11 +1069,11 @@ mod tests {
     }
 
     #[test]
-    fn a_cache_coming_back_on_another_engine_says_its_keys_stay_behind() {
-        // The pod runs Valkey, but a native Redis already listens on the
-        // `.env` port, so that instance is what the project comes back to
-        // (ADR 0025). Nothing to install, nothing to write — and the keys
-        // of the pod's cache stay where they are, which has to be said.
+    fn a_cache_member_comes_back_beside_the_native_instance_of_the_other_engine() {
+        // The pod runs Valkey and a native Redis holds the `.env` port: the
+        // member carries the keys, so it decides, and the plan installs its
+        // engine on a free port beside that Redis, writing the move to the
+        // `.env` (ADR 0025). Nothing stays behind, so nothing is warned.
         let derived = laravel("CACHE_STORE=redis\nREDIS_HOST=127.0.0.1\nREDIS_PORT=6379\n");
         let installed = [service(ServiceType::Redis, "8", 6379)];
         let plan = build_plan(&NativePlanInputs {
@@ -1085,17 +1085,23 @@ mod tests {
             typesense_available: true,
             garage_available: true,
         });
-        assert_eq!(plan.installs, vec![]);
-        assert_eq!(plan.env_writes, vec![]);
         assert_eq!(
-            plan.warnings,
-            vec![NativePlanWarning::CacheNotCopied {
-                pod_service: ServiceType::Valkey,
-                pod_major: "9".to_string(),
-                native_service: ServiceType::Redis,
-                native_major: "8".to_string(),
+            plan.installs,
+            vec![NativeInstall {
+                service_type: ServiceType::Valkey,
+                major: "9".to_string(),
+                port: 6380,
             }]
         );
+        assert_eq!(
+            plan.env_writes,
+            vec![EnvWrite {
+                key: "REDIS_PORT".to_string(),
+                value: "6380".to_string(),
+                port: 6380,
+            }]
+        );
+        assert_eq!(plan.warnings, vec![]);
     }
 
     #[test]

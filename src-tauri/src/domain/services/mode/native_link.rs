@@ -51,13 +51,12 @@ pub fn native_instance<'a>(
 /// `born` is the developer's own choice at a container creation, which has
 /// neither a native instance nor a deposit yet: it travels to the first
 /// deposit and settles the engine there, so it outranks the rest for that
-/// one gesture. Then the project's native instance, whose flavour the `.env`
-/// cannot name — it only ever says `redis`. Then `deposited`, the engine
-/// read back from the member already deposited, the reference copy being
-/// the state itself (ADR 0017). Redis otherwise.
-///
-/// The major follows the same instance, or the highest the catalog pins for
-/// the engine that won.
+/// one gesture. Then `deposited`, the engine and major read back from the
+/// member already deposited, the reference copy being the state itself
+/// (ADR 0017): that member holds the keys, so it decides. Then the
+/// project's native instance, whose flavour the `.env` cannot name — it
+/// only ever says `redis` — which settles a project that has no deposit at
+/// all, the one case where a copy crosses. Redis otherwise.
 pub fn resolve_cache(
     services: &[ServiceVersion],
     port: u16,
@@ -74,6 +73,13 @@ pub fn resolve_cache(
             .unwrap_or_else(|| catalog::highest_cache_major(engine).to_string());
         return (engine, major);
     }
+    // The deposit carries its own engine and major: the member already runs
+    // them, and its volume is keyed by them. A major the catalog has stopped
+    // pinning refuses the project rather than silently moving its data
+    // directory, and its way out is the switch back native, which copies.
+    if let Some(member) = deposited {
+        return member;
+    }
     if let Some(service) = native {
         let engine = match service.service_type {
             ServiceType::Valkey => CacheEngine::Valkey,
@@ -81,15 +87,10 @@ pub fn resolve_cache(
         };
         return (engine, service.major.clone());
     }
-    // The deposit carries its own major: the member already runs that one,
-    // and its volume is keyed by it. A major the catalog has stopped pinning
-    // refuses the project rather than silently moving its data directory.
-    deposited.unwrap_or_else(|| {
-        (
-            CacheEngine::Redis,
-            catalog::highest_cache_major(CacheEngine::Redis).to_string(),
-        )
-    })
+    (
+        CacheEngine::Redis,
+        catalog::highest_cache_major(CacheEngine::Redis).to_string(),
+    )
 }
 
 /// The major a project's database member carries: that of its native
@@ -126,32 +127,39 @@ mod tests {
     }
 
     #[test]
-    fn the_cache_engine_follows_the_native_instance_then_the_deposit_then_redis() {
-        // Order of ADR 0025: the native instance's own flavour, else the
-        // engine read back from the deposited member, else Redis.
-        let valkey = [service(ServiceType::Valkey, "9", 6379)];
+    fn the_cache_engine_follows_the_deposit_then_the_native_instance_then_redis() {
+        // Order of ADR 0025: the engine read back from the deposited
+        // member, else the native instance's own flavour, else Redis. The
+        // member is what holds the keys, so an instance of the other
+        // flavour listening on the `.env` port no longer takes it over.
+        let redis = [service(ServiceType::Redis, "8", 6379)];
         assert_eq!(
             resolve_cache(
-                &valkey,
-                6379,
-                Some((CacheEngine::Redis, "8".to_string())),
-                None
-            ),
-            (CacheEngine::Valkey, "9".to_string())
-        );
-        // The deposit carries its own major, not the highest pinned one:
-        // the member already runs that one and its volume is keyed by it.
-        assert_eq!(
-            resolve_cache(&[], 6379, Some((CacheEngine::Redis, "7".to_string())), None),
-            (CacheEngine::Redis, "7".to_string())
-        );
-        assert_eq!(
-            resolve_cache(
-                &[],
+                &redis,
                 6379,
                 Some((CacheEngine::Valkey, "9".to_string())),
                 None
             ),
+            (CacheEngine::Valkey, "9".to_string())
+        );
+        // The deposit carries its own major, not the highest pinned one
+        // and not the instance's: the member already runs that one and its
+        // volume is keyed by it.
+        assert_eq!(
+            resolve_cache(
+                &redis,
+                6379,
+                Some((CacheEngine::Redis, "7".to_string())),
+                None
+            ),
+            (CacheEngine::Redis, "7".to_string())
+        );
+        // Without a deposit the native instance decides, which is a native
+        // project entering a pod for the first time — the one case where a
+        // copy crosses, and the one the rule of same version serves.
+        let valkey = [service(ServiceType::Valkey, "9", 6379)];
+        assert_eq!(
+            resolve_cache(&valkey, 6379, None, None),
             (CacheEngine::Valkey, "9".to_string())
         );
         assert_eq!(
@@ -162,13 +170,31 @@ mod tests {
 
     #[test]
     fn the_birth_choice_settles_the_cache_engine_of_a_first_deposit() {
-        // A container creation that chose Valkey has no native instance and
-        // no deposited copy: the choice travels to the first deposit, which
-        // fixes it — every later resolution reads it back off that copy.
+        // A container creation that chose Valkey has no deposited copy of
+        // its own: the choice travels to the first deposit, which fixes it
+        // — every later resolution reads it back off that copy, on a
+        // machine that runs a native Redis on the project's `.env` port as
+        // much as on one that runs nothing at all.
+        let redis = [service(ServiceType::Redis, "8", 6379)];
+        assert_eq!(
+            resolve_cache(&redis, 6379, None, Some(CacheEngine::Valkey)),
+            (CacheEngine::Valkey, "9".to_string())
+        );
+        assert_eq!(
+            resolve_cache(
+                &redis,
+                6379,
+                Some((CacheEngine::Valkey, "9".to_string())),
+                None
+            ),
+            (CacheEngine::Valkey, "9".to_string())
+        );
         assert_eq!(
             resolve_cache(&[], 6379, None, Some(CacheEngine::Valkey)),
             (CacheEngine::Valkey, "9".to_string())
         );
+        // A repair that replays the birth over a deposit of the other
+        // engine still names the engine: the gesture outranks the copy.
         assert_eq!(
             resolve_cache(
                 &[],
