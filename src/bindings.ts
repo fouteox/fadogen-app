@@ -1053,10 +1053,10 @@ export type NativePlanWarning =
  *  its cache stay in the pod's volume, a copy only crossing between the
  *  same version (ADR 0025).
  * 
- *  The platform having no binary for the pod's engine is one way here;
- *  a native instance of another flavour already listening on the `.env`
- *  port is another, since that instance is what the project comes back
- *  to.
+ *  The platform having no binary for the pod's engine is what leads
+ *  here: the member's own engine and major are otherwise what the
+ *  project comes back on, installed beside whatever already listens on
+ *  the `.env` port.
  */
 { kind: "cacheNotCopied"; podService: ServiceType; podMajor: string; nativeService: ServiceType; nativeMajor: string } | 
 /**
@@ -1069,10 +1069,18 @@ export type NativePlanWarning =
 { kind: "memberMajorUnavailable"; service: ServiceType; major: string; fallback: string | null } | 
 /**
  *  The database member runs an engine the data copy does not drive yet
- *  (#143 and #145 add the rest): the project comes back native, and its
+ *  (#145 adds the last one): the project comes back native, and its
  *  rows stay in the pod's volume until then.
  */
 { kind: "databaseNotCopiedYet"; service: ServiceType } | 
+/**
+ *  Nothing says which keys of an instance every project shares belong
+ *  to this one: a Symfony project, which names its cache pools and its
+ *  Messenger streams itself, or a Laravel project whose connection
+ *  prefix is emptied on purpose. Its keys stay on the side they are
+ *  already on, whichever way it is going (ADR 0025).
+ */
+{ kind: "cachePrefixesUnknown" } | 
 /**
  *  A shared service the project uses has no binary on this platform: it
  *  runs as a member of the pod there, and does not come back native.
