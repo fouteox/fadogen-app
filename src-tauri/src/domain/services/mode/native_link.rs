@@ -1,0 +1,201 @@
+//! The link between a project and the native side (ADR 0025).
+//!
+//! The native instance of a project is the installed service of the engine
+//! its `.env` names that listens on the port that `.env` names. It settles
+//! the major — and for the cache the engine — the project's pod member
+//! carries, and the major the project needs installed to come back native.
+//! Nothing here is persisted: every rule derives from the `.env`, the
+//! installed services and the already deposited member.
+//!
+//! These rules are pure on purpose: the pod resolution feeds them from the
+//! database, and the native switch plan feeds them from a read-only
+//! snapshot, both reading the same answers.
+
+use crate::domain::services::datastore::model::{ServiceType, ServiceVersion};
+use crate::domain::units::catalog::{self, CacheEngine, DatabaseEngine};
+
+/// The installed service type a database engine runs as natively.
+pub fn database_service_type(engine: DatabaseEngine) -> ServiceType {
+    match engine {
+        DatabaseEngine::MariaDb => ServiceType::MariaDB,
+        DatabaseEngine::MySql => ServiceType::MySQL,
+        DatabaseEngine::PostgreSql => ServiceType::PostgreSQL,
+    }
+}
+
+/// The installed service type a cache engine runs as natively.
+pub fn cache_service_type(engine: CacheEngine) -> ServiceType {
+    match engine {
+        CacheEngine::Redis => ServiceType::Redis,
+        CacheEngine::Valkey => ServiceType::Valkey,
+    }
+}
+
+/// The project's native instance among `services`: the installed service of
+/// one of `types` that listens on `port` (ADR 0025). The `.env` is the only
+/// source — it names an engine and a port, never a version — and the
+/// installed services hold one row per engine and major.
+pub fn native_instance<'a>(
+    services: &'a [ServiceVersion],
+    types: &[ServiceType],
+    port: u16,
+) -> Option<&'a ServiceVersion> {
+    services
+        .iter()
+        .find(|service| types.contains(&service.service_type) && service.port == port)
+}
+
+/// The redis-protocol flavour of a project's cache member and the major it
+/// carries, in the order ADR 0025 fixes.
+///
+/// `born` is the developer's own choice at a container creation, which has
+/// neither a native instance nor a deposit yet: it travels to the first
+/// deposit and settles the engine there, so it outranks the rest for that
+/// one gesture. Then the project's native instance, whose flavour the `.env`
+/// cannot name — it only ever says `redis`. Then `deposited`, the engine
+/// read back from the member already deposited, the reference copy being
+/// the state itself (ADR 0017). Redis otherwise.
+///
+/// The major follows the same instance, or the highest the catalog pins for
+/// the engine that won.
+pub fn resolve_cache(
+    services: &[ServiceVersion],
+    port: u16,
+    deposited: Option<(CacheEngine, String)>,
+    born: Option<CacheEngine>,
+) -> (CacheEngine, String) {
+    let native = native_instance(services, &[ServiceType::Redis, ServiceType::Valkey], port);
+    if let Some(engine) = born {
+        // The birth choice names the engine; its major still comes from an
+        // instance of THAT engine when the machine already runs one.
+        let major = native
+            .filter(|service| service.service_type == cache_service_type(engine))
+            .map(|service| service.major.clone())
+            .unwrap_or_else(|| catalog::highest_cache_major(engine).to_string());
+        return (engine, major);
+    }
+    if let Some(service) = native {
+        let engine = match service.service_type {
+            ServiceType::Valkey => CacheEngine::Valkey,
+            _ => CacheEngine::Redis,
+        };
+        return (engine, service.major.clone());
+    }
+    // The deposit carries its own major: the member already runs that one,
+    // and its volume is keyed by it. A major the catalog has stopped pinning
+    // refuses the project rather than silently moving its data directory.
+    deposited.unwrap_or_else(|| {
+        (
+            CacheEngine::Redis,
+            catalog::highest_cache_major(CacheEngine::Redis).to_string(),
+        )
+    })
+}
+
+/// The major a project's database member carries: that of its native
+/// instance, or the highest major the catalog pins when the project has
+/// none — a `.env` naming an engine no instance runs, or a port no
+/// installed service listens on, falls back the same way. The native side
+/// is never assumed installed (ADR 0025).
+pub fn database_major(services: &[ServiceVersion], engine: DatabaseEngine, port: u16) -> String {
+    native_instance(services, &[database_service_type(engine)], port)
+        .map(|service| service.major.clone())
+        .unwrap_or_else(|| catalog::highest_database_major(engine).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn service(service_type: ServiceType, major: &str, port: u16) -> ServiceVersion {
+        ServiceVersion::new(service_type, major, "0.0.0", "sha", port)
+    }
+
+    #[test]
+    fn a_project_without_a_native_instance_takes_the_highest_pinned_major() {
+        // The native side is never assumed installed: a user who only ever
+        // creates container projects installs no engine at all (ADR 0025).
+        // A port no installed service listens on falls back the same way.
+        let services = [service(ServiceType::MariaDB, "10", 3306)];
+        assert_eq!(database_major(&[], DatabaseEngine::PostgreSql, 5432), "18");
+        assert_eq!(
+            database_major(&services, DatabaseEngine::MariaDb, 3399),
+            "12"
+        );
+        assert_eq!(database_major(&services, DatabaseEngine::MySql, 3306), "9");
+    }
+
+    #[test]
+    fn the_cache_engine_follows_the_native_instance_then_the_deposit_then_redis() {
+        // Order of ADR 0025: the native instance's own flavour, else the
+        // engine read back from the deposited member, else Redis.
+        let valkey = [service(ServiceType::Valkey, "9", 6379)];
+        assert_eq!(
+            resolve_cache(
+                &valkey,
+                6379,
+                Some((CacheEngine::Redis, "8".to_string())),
+                None
+            ),
+            (CacheEngine::Valkey, "9".to_string())
+        );
+        // The deposit carries its own major, not the highest pinned one:
+        // the member already runs that one and its volume is keyed by it.
+        assert_eq!(
+            resolve_cache(&[], 6379, Some((CacheEngine::Redis, "7".to_string())), None),
+            (CacheEngine::Redis, "7".to_string())
+        );
+        assert_eq!(
+            resolve_cache(
+                &[],
+                6379,
+                Some((CacheEngine::Valkey, "9".to_string())),
+                None
+            ),
+            (CacheEngine::Valkey, "9".to_string())
+        );
+        assert_eq!(
+            resolve_cache(&[], 6379, None, None),
+            (CacheEngine::Redis, "8".to_string())
+        );
+    }
+
+    #[test]
+    fn the_birth_choice_settles_the_cache_engine_of_a_first_deposit() {
+        // A container creation that chose Valkey has no native instance and
+        // no deposited copy: the choice travels to the first deposit, which
+        // fixes it — every later resolution reads it back off that copy.
+        assert_eq!(
+            resolve_cache(&[], 6379, None, Some(CacheEngine::Valkey)),
+            (CacheEngine::Valkey, "9".to_string())
+        );
+        assert_eq!(
+            resolve_cache(
+                &[],
+                6379,
+                Some((CacheEngine::Redis, "8".to_string())),
+                Some(CacheEngine::Valkey)
+            ),
+            (CacheEngine::Valkey, "9".to_string())
+        );
+    }
+
+    #[test]
+    fn the_native_instance_is_the_installed_service_of_the_engine_on_that_port() {
+        // The project's native instance is the installed service of the
+        // engine its `.env` names that listens on its DB_PORT (ADR 0025).
+        let services = [
+            service(ServiceType::MariaDB, "10", 3306),
+            service(ServiceType::MariaDB, "12", 3307),
+            service(ServiceType::PostgreSQL, "16", 3307),
+        ];
+        assert_eq!(
+            database_major(&services, DatabaseEngine::MariaDb, 3307),
+            "12"
+        );
+        assert_eq!(
+            database_major(&services, DatabaseEngine::MariaDb, 3306),
+            "10"
+        );
+    }
+}
