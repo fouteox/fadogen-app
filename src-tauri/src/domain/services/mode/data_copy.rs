@@ -120,9 +120,6 @@ impl<'a> DataCopy<'a> {
             database: &database.database,
             administrator_password: &database.administrator_password,
         };
-        if !copies_yet(member.engine) {
-            return None;
-        }
         native_instance(
             installed,
             native_link::database_service_type(member.engine),
@@ -172,7 +169,7 @@ impl NativeReturnCopy {
         let Some((engine, major)) = inputs.deposited_database.clone() else {
             return Ok(None);
         };
-        if engine != derived.engine || !copies_yet(engine) {
+        if engine != derived.engine {
             return Ok(None);
         }
         if native_instance(
@@ -238,9 +235,9 @@ impl NativeReturnCopy {
 /// `entering` is that first condition: a redeposit, or a switch-on of a
 /// project already in that mode, must never overwrite the volumes the
 /// members have been writing to. A project with nothing that can cross —
-/// no member, an engine this frame does not drive yet, cache keys with no
-/// prefix of their own, or no native instance of a member's own engine and
-/// major on the shared port — switches without a copy, and says so.
+/// no member, cache keys with no prefix of their own, or no native instance
+/// of a member's own engine and major on the shared port — switches without
+/// a copy, and says so.
 pub async fn copy_into_member(
     handles: &ModeHandles<'_, impl PodmanPort>,
     pod: &ProjectPod,
@@ -355,14 +352,6 @@ impl ProjectCopy {
     }
 }
 
-/// Whether this frame already drives that database engine. MariaDB and
-/// PostgreSQL for now, the caches crossing on a frame of their own: MySQL
-/// comes with #145, and until then a project on it switches WITHOUT a copy
-/// rather than failing — the plan says so on the way back.
-pub fn copies_yet(engine: DatabaseEngine) -> bool {
-    matches!(engine, DatabaseEngine::MariaDb | DatabaseEngine::PostgreSql)
-}
-
 /// The project's native instance of one member, when it is the one a copy
 /// can cross to: the installed service of that member's own engine,
 /// listening on the port both sides share, running the member's own major
@@ -455,15 +444,17 @@ pub async fn copy_database(
     emitter: &EventEmitter,
 ) -> Result<()> {
     run_member_copy(podman, &copy.member_copy(), emitter, |phase, backup| {
-        Ok(match copy.member.engine {
-            DatabaseEngine::MariaDb => mysql_script(copy, phase, backup),
-            DatabaseEngine::PostgreSql => postgres_script(copy, phase, backup),
-            DatabaseEngine::MySql => {
-                return Err(failure(copy, "this engine does not copy yet"));
-            }
-        })
+        Ok(engine_script(copy, phase, backup))
     })
     .await
+}
+
+/// The script one phase runs, in the spelling the member's engine reads.
+fn engine_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> String {
+    match copy.member.engine {
+        DatabaseEngine::MariaDb | DatabaseEngine::MySql => mysql_script(copy, phase, backup),
+        DatabaseEngine::PostgreSql => postgres_script(copy, phase, backup),
+    }
 }
 
 /// One member's copy as the frame runs it, whichever member carries the
@@ -637,13 +628,6 @@ async fn run(
     Ok(output.stdout)
 }
 
-fn failure(copy: &DataCopy<'_>, detail: &str) -> ServiceError {
-    ServiceError::DataCopyFailed {
-        name: copy.member.slug.to_string(),
-        detail: detail.to_string(),
-    }
-}
-
 /// The backup travels base64-encoded — the transport reads standard output
 /// as text — and is stored as the gzip stream it wraps.
 fn write_backup(path: &Path, encoded: &str) -> Result<()> {
@@ -696,12 +680,43 @@ impl Side {
     }
 }
 
+/// One client of the mysql family, under the names its two engines give it.
+/// MariaDB renamed all three binaries and MySQL kept the original ones, and
+/// neither image carries the other's: the identity reconciliation already
+/// picks between them the same way.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum MysqlClient {
+    /// The shell every SQL payload is handed to.
+    Shell,
+    /// The dump one side is read with.
+    Dump,
+    /// The probe that answers on reachability alone.
+    Admin,
+}
+
+impl MysqlClient {
+    fn binary(self, engine: DatabaseEngine) -> &'static str {
+        let (mariadb, mysql) = match self {
+            Self::Shell => ("mariadb", "mysql"),
+            Self::Dump => ("mariadb-dump", "mysqldump"),
+            Self::Admin => ("mariadb-admin", "mysqladmin"),
+        };
+        if engine == DatabaseEngine::MariaDb {
+            mariadb
+        } else {
+            mysql
+        }
+    }
+}
+
 /// How a client of the mysql family addresses one side.
-fn mysql_client(copy: &DataCopy<'_>, program: &str, side: Side) -> String {
+fn mysql_client(copy: &DataCopy<'_>, client: MysqlClient, side: Side) -> String {
     let member = &copy.member;
+    let program = client.binary(member.engine);
     if side.is_the_member(copy.direction) {
-        // `MARIADB_ROOT_HOST=localhost` keeps the member's administrator
-        // off TCP, so it is reached over the container's own socket.
+        // `MARIADB_ROOT_HOST=localhost`, `MYSQL_ROOT_HOST=localhost` for
+        // MySQL, keeps the member's administrator off TCP, so it is reached
+        // over the container's own socket.
         format!(
             "MYSQL_PWD={} {program} --protocol=socket -u{NATIVE_ADMINISTRATOR}",
             shell_quote(member.administrator_password)
@@ -719,7 +734,8 @@ fn mysql_client(copy: &DataCopy<'_>, program: &str, side: Side) -> String {
 }
 
 /// The dump options: a consistent snapshot of an InnoDB schema, its
-/// routines, triggers and events, with binary columns hex-encoded.
+/// routines, triggers and events, with binary columns hex-encoded. Both
+/// engines' dumps read them the same way.
 const MYSQL_DUMP_OPTIONS: &str =
     "--single-transaction --skip-lock-tables --routines --triggers --events --hex-blob";
 
@@ -737,7 +753,7 @@ pub(super) fn ready_loop(name: &str, probe: &str) -> String {
 fn mysql_ready(copy: &DataCopy<'_>, name: &str, side: Side) -> String {
     ready_loop(
         name,
-        &format!("{} ping", mysql_client(copy, "mariadb-admin", side)),
+        &format!("{} ping", mysql_client(copy, MysqlClient::Admin, side)),
     )
 }
 
@@ -785,13 +801,13 @@ fn sql_statement(sql: &str, client: &str) -> String {
 fn mysql_dump(copy: &DataCopy<'_>, side: Side) -> String {
     format!(
         "{} {MYSQL_DUMP_OPTIONS} --databases {}",
-        mysql_client(copy, "mariadb-dump", side),
+        mysql_client(copy, MysqlClient::Dump, side),
         shell_quote(copy.member.database)
     )
 }
 
 fn mysql_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> String {
-    let target = mysql_client(copy, "mariadb", Side::Target);
+    let target = mysql_client(copy, MysqlClient::Shell, Side::Target);
     let quoted = mysql_identifier(copy.member.database);
     let ready_target = mysql_ready(copy, "target_ready", Side::Target);
     // A target with no database yet — a freshly installed native instance —
@@ -1031,6 +1047,62 @@ mod tests {
             port: 3306,
             database: "app",
             administrator_password: "admin-secret",
+        }
+    }
+
+    fn mysql_member() -> DatabaseMember<'static> {
+        DatabaseMember {
+            engine: DatabaseEngine::MySql,
+            major: "9",
+            ..member()
+        }
+    }
+
+    /// The member of one engine, on the port and the major its own family
+    /// takes.
+    fn member_of(engine: DatabaseEngine) -> DatabaseMember<'static> {
+        match engine {
+            DatabaseEngine::MariaDb => member(),
+            DatabaseEngine::MySql => mysql_member(),
+            DatabaseEngine::PostgreSql => postgres_member(),
+        }
+    }
+
+    #[test]
+    fn each_engine_of_the_mysql_family_is_addressed_by_its_own_binaries() {
+        // MariaDB renamed all three of its clients and MySQL kept the
+        // original names; neither image carries the other's, so every line
+        // the copy writes is spelled for the engine its member runs, the
+        // way the identity reconciliation already spells its own.
+        let dir = tempfile::tempdir().unwrap();
+        for (member, shell, dump, admin) in [
+            (member(), "mariadb", "mariadb-dump", "mariadb-admin"),
+            (mysql_member(), "mysql", "mysqldump", "mysqladmin"),
+        ] {
+            let copy = DataCopy {
+                direction: CopyDirection::ToContainer,
+                member,
+                gateway: "host.containers.internal",
+                backup_dir: dir.path(),
+                project_id: "ab123456",
+            };
+            for side in [Side::Source, Side::Target] {
+                assert!(
+                    mysql_client(&copy, MysqlClient::Shell, side).contains(shell),
+                    "{:?} {side:?} is handed its SQL by {shell}",
+                    copy.member.engine
+                );
+                assert!(
+                    mysql_dump(&copy, side).contains(dump),
+                    "{:?} {side:?} is read by {dump}",
+                    copy.member.engine
+                );
+                assert!(
+                    mysql_ready(&copy, "probe", side).contains(admin),
+                    "{:?} {side:?} answers {admin}",
+                    copy.member.engine
+                );
+            }
         }
     }
 
@@ -1431,21 +1503,17 @@ mod tests {
     /// that are handed SQL, so what the shell gives a server comes back on
     /// standard output, `true` for the ones that only have to answer.
     fn stubbed(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> String {
-        let mut script = match copy.member.engine {
-            DatabaseEngine::PostgreSql => postgres_script(copy, phase, backup),
-            DatabaseEngine::MariaDb => mysql_script(copy, phase, backup),
-            DatabaseEngine::MySql => unimplemented!("#145 wires MySQL on the frame"),
-        };
+        let mut script = engine_script(copy, phase, backup);
         for side in [Side::Source, Side::Target] {
             for (client, stub) in [
                 (postgres_admin(copy, side), "cat"),
                 (postgres_load(copy, side), "cat"),
                 (postgres_dump(copy, side), "true"),
                 (postgres_probe(copy, side), "true"),
-                (mysql_client(copy, "mariadb", side), "cat"),
+                (mysql_client(copy, MysqlClient::Shell, side), "cat"),
                 (mysql_dump(copy, side), "true"),
                 (
-                    format!("{} ping", mysql_client(copy, "mariadb-admin", side)),
+                    format!("{} ping", mysql_client(copy, MysqlClient::Admin, side)),
                     "true",
                 ),
             ] {
@@ -1542,14 +1610,14 @@ mod tests {
         // read. The stubbed clients hand their whole payload back, which is
         // louder than either real one.
         let dir = tempfile::tempdir().unwrap();
-        for engine in [DatabaseEngine::MariaDb, DatabaseEngine::PostgreSql] {
+        for engine in [
+            DatabaseEngine::MariaDb,
+            DatabaseEngine::MySql,
+            DatabaseEngine::PostgreSql,
+        ] {
             let copy = DataCopy {
                 direction: CopyDirection::ToContainer,
-                member: match engine {
-                    DatabaseEngine::PostgreSql => postgres_member(),
-                    DatabaseEngine::MariaDb => member(),
-                    DatabaseEngine::MySql => unimplemented!("#145 wires MySQL on the frame"),
-                },
+                member: member_of(engine),
                 gateway: "host.containers.internal",
                 backup_dir: dir.path(),
                 project_id: "ab123456",
@@ -1583,19 +1651,16 @@ mod tests {
         let hostile = format!("x'; touch {}; #", witness.display());
         let hostile = hostile.as_str();
         // Each family renders that name its own way, and both are written
-        // out here rather than read back off the code: MariaDB quotes an
-        // identifier in backticks, PostgreSQL hands the server a string
-        // literal, where a quote is doubled, for `format('%I', …)` to turn
-        // into one.
+        // out here rather than read back off the code: the mysql family
+        // quotes an identifier in backticks, PostgreSQL hands the server a
+        // string literal, where a quote is doubled, for `format('%I', …)` to
+        // turn into one.
         for (engine, addressed) in [
             (DatabaseEngine::MariaDb, "`x'; touch "),
+            (DatabaseEngine::MySql, "`x'; touch "),
             (DatabaseEngine::PostgreSql, "'x''; touch "),
         ] {
-            let mut member = match engine {
-                DatabaseEngine::PostgreSql => postgres_member(),
-                DatabaseEngine::MariaDb => member(),
-                DatabaseEngine::MySql => unimplemented!("#145 wires MySQL on the frame"),
-            };
+            let mut member = member_of(engine);
             member.database = hostile;
             let copy = DataCopy {
                 direction: CopyDirection::ToContainer,
@@ -1622,19 +1687,39 @@ mod tests {
     }
 
     #[test]
-    fn an_engine_this_ticket_has_not_wired_yet_crosses_without_a_copy() {
-        // MySQL alone is still off the shared frame: a project on it
-        // switches WITHOUT a copy, which #145 then makes cross. Refusing at
-        // the door is what makes that a switch and not a failure.
+    fn a_mysql_project_is_handed_the_copy_of_its_member() {
+        // MySQL crosses on the shared frame since #145, the last engine to
+        // join it: the door lets it through on the rule of same major, with
+        // the member's own bootstrap credential and the port the `.env`
+        // names.
         let dir = tempfile::tempdir().unwrap();
-        let mut inputs = native_inputs(3307, vec![installed_mariadb("11", 3307)]);
-        inputs.deposited_database = Some((DatabaseEngine::MySql, "11".into()));
-        assert!(
-            NativeReturnCopy::read(&inputs, dir.path())
-                .unwrap()
-                .is_none(),
-            "MySQL must not be handed a copy it cannot run"
+        let inputs = engine_inputs(
+            DatabaseEngine::MySql,
+            "9",
+            3306,
+            vec![installed_service(
+                crate::domain::services::datastore::model::ServiceType::MySQL,
+                "9",
+                3306,
+            )],
         );
+        let bootstrapped = database::administrator_password(
+            dir.path(),
+            "app",
+            "ab123456",
+            DatabaseEngine::MySql,
+            "9",
+        )
+        .unwrap();
+        let read = NativeReturnCopy::read(&inputs, dir.path())
+            .unwrap()
+            .expect("the data can cross");
+        let copy = read.copy(dir.path());
+        assert_eq!(copy.member.engine, DatabaseEngine::MySql);
+        assert_eq!(copy.member.major, "9");
+        assert_eq!(copy.member.port, 3306);
+        assert_eq!(copy.member.database, "app");
+        assert_eq!(copy.member.administrator_password, bootstrapped);
     }
 
     #[test]
