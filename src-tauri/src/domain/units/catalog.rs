@@ -48,17 +48,159 @@ pub fn frankenphp_image(php_version: &str) -> Option<PinnedImage> {
 const FRANKENPHP_HTTP_PORT: u16 = 8080;
 
 /// Official images of the stateful project members, pinned to a full patch
-/// release and bumped by Fadogen releases (ADR 0015). Here the patch tag is the
-/// pin, published once, unlike the serversideup tags above. One line per
-/// engine: the project's `.env` names an engine, never a version, so each
-/// engine ships the current stable line — and each mode owns its data
-/// anyway (ADR 0016).
-pub const MARIADB_IMAGE: (&str, &str) = ("docker.io/library/mariadb", "11.8.9");
-pub const MYSQL_IMAGE: (&str, &str) = ("docker.io/library/mysql", "8.4.11");
+/// release and bumped by Fadogen releases (ADR 0015). Here the patch tag is
+/// the pin, published once, unlike the serversideup tags above.
+///
+/// One line per major the native side offers, because a project's member
+/// carries the image of the major that project uses natively (ADR 0025) and
+/// a logical copy at the switch needs the same major on both sides. The
+/// majors are those of the service metadata Fadogen downloads; each tag is
+/// the current patch of its major and publishes a linux/arm64 variant,
+/// checked on the registry when it is written (ADR 0012 — the default
+/// provider emulates no amd64).
+pub const MARIADB_IMAGE_REPOSITORY: &str = "docker.io/library/mariadb";
+const MARIADB_IMAGE_TAGS: &[(&str, &str)] =
+    &[("10", "10.11.19"), ("11", "11.8.9"), ("12", "12.3.3")];
+pub const MYSQL_IMAGE_REPOSITORY: &str = "docker.io/library/mysql";
+const MYSQL_IMAGE_TAGS: &[(&str, &str)] = &[("8", "8.4.11"), ("9", "9.7.2")];
 pub const POSTGRESQL_ADMIN_ROLE: &str = "_fadogen_admin";
-pub const POSTGRESQL_IMAGE: (&str, &str) = ("docker.io/library/postgres", "17.11");
-pub const REDIS_IMAGE: (&str, &str) = ("docker.io/library/redis", "8.10.1");
-pub const VALKEY_IMAGE: (&str, &str) = ("docker.io/valkey/valkey", "9.1.1");
+pub const POSTGRESQL_IMAGE_REPOSITORY: &str = "docker.io/library/postgres";
+const POSTGRESQL_IMAGE_TAGS: &[(&str, &str)] = &[
+    ("14", "14.24"),
+    ("15", "15.19"),
+    ("16", "16.15"),
+    ("17", "17.11"),
+    ("18", "18.6"),
+];
+pub const REDIS_IMAGE_REPOSITORY: &str = "docker.io/library/redis";
+const REDIS_IMAGE_TAGS: &[(&str, &str)] = &[("8", "8.10.1")];
+pub const VALKEY_IMAGE_REPOSITORY: &str = "docker.io/valkey/valkey";
+const VALKEY_IMAGE_TAGS: &[(&str, &str)] = &[("9", "9.1.2")];
+
+/// The repository and the pinned majors of a database engine.
+fn database_images(
+    engine: DatabaseEngine,
+) -> (&'static str, &'static [(&'static str, &'static str)]) {
+    match engine {
+        DatabaseEngine::MariaDb => (MARIADB_IMAGE_REPOSITORY, MARIADB_IMAGE_TAGS),
+        DatabaseEngine::MySql => (MYSQL_IMAGE_REPOSITORY, MYSQL_IMAGE_TAGS),
+        DatabaseEngine::PostgreSql => (POSTGRESQL_IMAGE_REPOSITORY, POSTGRESQL_IMAGE_TAGS),
+    }
+}
+
+fn pinned_image(
+    repository: &'static str,
+    tags: &[(&str, &str)],
+    major: &str,
+) -> Option<PinnedImage> {
+    tags.iter()
+        .find(|(pinned, _)| *pinned == major)
+        .map(|(_, tag)| PinnedImage::new(repository, *tag))
+}
+
+/// The image pinned for `major` of `engine`. `None` when the catalog pins
+/// no image for that major: the project that asks for it is refused alone
+/// (ADR 0025).
+pub fn database_image(engine: DatabaseEngine, major: &str) -> Option<PinnedImage> {
+    let (repository, tags) = database_images(engine);
+    pinned_image(repository, tags, major)
+}
+
+/// The repository and the pinned majors of a cache engine.
+fn cache_images(engine: CacheEngine) -> (&'static str, &'static [(&'static str, &'static str)]) {
+    match engine {
+        CacheEngine::Redis => (REDIS_IMAGE_REPOSITORY, REDIS_IMAGE_TAGS),
+        CacheEngine::Valkey => (VALKEY_IMAGE_REPOSITORY, VALKEY_IMAGE_TAGS),
+    }
+}
+
+/// Any pinned image, for the removal paths that build a [`ContainerUnit`]
+/// only to read its file name back: a removal never pulls, and no image of
+/// a definition Fadogen has stopped honouring may be spelled out by hand.
+pub fn removal_placeholder_image() -> PinnedImage {
+    PinnedImage::new(MARIADB_IMAGE_REPOSITORY, MARIADB_IMAGE_TAGS[0].1)
+}
+
+/// [`database_image`] for a cache engine.
+pub fn cache_image(engine: CacheEngine, major: &str) -> Option<PinnedImage> {
+    let (repository, tags) = cache_images(engine);
+    pinned_image(repository, tags, major)
+}
+
+/// The highest major the catalog pins an image for, which a project with no
+/// native instance of its engine takes (ADR 0025). The tables are written in
+/// ascending major order, asserted by the tag lock test.
+pub fn highest_database_major(engine: DatabaseEngine) -> &'static str {
+    highest_major(database_images(engine).1)
+}
+
+pub fn highest_cache_major(engine: CacheEngine) -> &'static str {
+    highest_major(cache_images(engine).1)
+}
+
+fn highest_major(tags: &'static [(&'static str, &'static str)]) -> &'static str {
+    tags.last().expect("every engine pins at least one major").0
+}
+
+/// The major an image tag names: everything before its first dot. Every
+/// pinned tag begins with its own major (locked by the tag test), so the
+/// resolved image of a member carries the major its volume and its data
+/// mount are keyed by.
+pub fn image_major(tag: &str) -> &str {
+    tag.split('.').next().unwrap_or(tag)
+}
+
+/// File name of the reference copy of a project's cache member.
+pub fn project_cache_file_name(slug: &str) -> String {
+    format!("{}-cache.container", project_pod_unit_name(slug))
+}
+
+/// The cache engine AND major a deposited member's rendering records, read
+/// off its `Image=` line: the reference copy IS the state, exactly as its
+/// `[Install]` section is the desired state (ADR 0017). The major travels
+/// with the engine because the member's volume is keyed by both — reading
+/// the flavour back but not the major would move a living member's data
+/// directory the day a second major is pinned for its engine. `None` when
+/// the rendering names no image this catalog pins.
+pub fn cache_member_of_deposit(content: &str) -> Option<(CacheEngine, String)> {
+    content
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Image="))
+        .and_then(|reference| reference.trim().rsplit_once(':'))
+        .and_then(|(repository, tag)| {
+            cache_engine_of_repository(repository)
+                .map(|engine| (engine, image_major(tag).to_string()))
+        })
+}
+
+/// The cache engine an image repository belongs to, `None` for a repository
+/// the catalog does not pin. This is how the cache engine of an already
+/// deposited member is read back: the reference copy IS the state, exactly
+/// as its `[Install]` section is the desired state (ADR 0017).
+pub fn cache_engine_of_repository(repository: &str) -> Option<CacheEngine> {
+    match repository {
+        REDIS_IMAGE_REPOSITORY => Some(CacheEngine::Redis),
+        VALKEY_IMAGE_REPOSITORY => Some(CacheEngine::Valkey),
+        _ => None,
+    }
+}
+
+/// Where the database image mounts its data directory. PostgreSQL moved the
+/// volume up from /var/lib/postgresql/data to /var/lib/postgresql in its 18
+/// image, whose PGDATA became /var/lib/postgresql/18/docker; the mysqld and
+/// mariadbd images keep one path across every major.
+fn database_data_mount(engine: DatabaseEngine, major: &str) -> &'static str {
+    match engine {
+        DatabaseEngine::MariaDb | DatabaseEngine::MySql => "/var/lib/mysql",
+        DatabaseEngine::PostgreSql => {
+            if major.parse::<u32>().is_ok_and(|major| major >= 18) {
+                "/var/lib/postgresql"
+            } else {
+                "/var/lib/postgresql/data"
+            }
+        }
+    }
+}
 
 /// Database engine of a project, from its `.env` `DB_CONNECTION`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +227,12 @@ pub struct ProjectDatabase {
     /// Stable bootstrap administrator credential, independent of the app identity.
     pub administrator_password: String,
     pub engine: DatabaseEngine,
+    /// The image pinned for the major the project uses natively (ADR 0025),
+    /// resolved by [`database_image`]. It carries the major itself — the
+    /// tag begins with it — so the volume name and the data mount read it
+    /// back through [`image_major`] and a member can never name a major no
+    /// image exists for.
+    pub image: PinnedImage,
     pub port: u16,
     pub database: String,
     pub username: String,
@@ -98,10 +246,14 @@ pub struct ProjectDatabase {
     pub url_scheme: Option<String>,
 }
 
-/// The project's cache as its `.env` describes it.
+/// The project's cache as its `.env` describes it, with the engine and the
+/// image the resolution settled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectCache {
     pub engine: CacheEngine,
+    /// The image pinned for the major the project uses natively, exactly as
+    /// [`ProjectDatabase::image`].
+    pub image: PinnedImage,
     pub port: u16,
     /// ACL username from `REDIS_URL`; empty means the default user.
     pub username: String,
@@ -251,7 +403,7 @@ pub fn project_unit_file_names(slug: &str, volume_key: &str) -> Vec<String> {
     for role in MEMBER_CONTAINER_ROLES {
         names.push(format!("fadogen-{slug}-{role}.container"));
     }
-    for engine in DATABASE_ENGINE_KEYS.iter().chain(CACHE_ENGINE_KEYS.iter()) {
+    for engine in member_volume_keys() {
         names.push(format!("fadogen-{slug}-{volume_key}-{engine}-data.volume"));
     }
     names
@@ -280,21 +432,18 @@ pub fn project_slug_of_file(file_name: &str) -> Option<&str> {
         });
     }
     if let Some(identity) = rest.strip_suffix("-data.volume") {
-        return DATABASE_ENGINE_KEYS
-            .iter()
-            .chain(CACHE_ENGINE_KEYS.iter())
-            .find_map(|engine| {
-                identity
-                    .strip_suffix(engine)
-                    .and_then(|s| s.strip_suffix('-'))
-                    .and_then(|s| s.rsplit_once('-'))
-                    .filter(|(slug, key)| {
-                        !slug.is_empty()
-                            && !key.is_empty()
-                            && key.chars().all(|c| c.is_ascii_alphanumeric())
-                    })
-                    .map(|(slug, _)| slug)
-            });
+        return member_volume_keys().iter().find_map(|engine| {
+            identity
+                .strip_suffix(engine.as_str())
+                .and_then(|s| s.strip_suffix('-'))
+                .and_then(|s| s.rsplit_once('-'))
+                .filter(|(slug, key)| {
+                    !slug.is_empty()
+                        && !key.is_empty()
+                        && key.chars().all(|c| c.is_ascii_alphanumeric())
+                })
+                .map(|(slug, _)| slug)
+        });
     }
     None
 }
@@ -321,8 +470,7 @@ pub fn file_belongs_to_project(slug: &str, file_name: &str) -> bool {
                 return identity.split_once('-').is_some_and(|(key, engine)| {
                     !key.is_empty()
                         && key.chars().all(|c| c.is_ascii_alphanumeric())
-                        && (DATABASE_ENGINE_KEYS.contains(&engine)
-                            || CACHE_ENGINE_KEYS.contains(&engine))
+                        && member_volume_keys().iter().any(|pinned| pinned == engine)
                 });
             }
             false
@@ -605,10 +753,14 @@ fn percent_encode(component: &str) -> String {
     out
 }
 
-/// Every string the engine-keyed volume names are built from, in the fixed
-/// order the stale-member complement relies on.
-const DATABASE_ENGINE_KEYS: &[&str] = &["mariadb", "mysql", "postgresql"];
-const CACHE_ENGINE_KEYS: &[&str] = &["redis", "valkey"];
+/// Every engine key of a database, in the fixed order the stale-member
+/// complement relies on.
+const DATABASE_ENGINES: &[DatabaseEngine] = &[
+    DatabaseEngine::MariaDb,
+    DatabaseEngine::MySql,
+    DatabaseEngine::PostgreSql,
+];
+const CACHE_ENGINES: &[CacheEngine] = &[CacheEngine::Redis, CacheEngine::Valkey];
 
 pub(crate) fn database_engine_key(engine: DatabaseEngine) -> &'static str {
     match engine {
@@ -625,11 +777,41 @@ fn cache_engine_key(engine: CacheEngine) -> &'static str {
     }
 }
 
+/// Every engine-and-major key a project's volumes may be named after, in
+/// the fixed order the stale-member complement relies on. Built once: the
+/// name predicates below run per file over a whole reference directory.
+fn member_volume_keys() -> &'static [String] {
+    static KEYS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        let databases = DATABASE_ENGINES.iter().flat_map(|engine| {
+            database_images(*engine)
+                .1
+                .iter()
+                .map(move |(major, _)| volume_engine_key(database_engine_key(*engine), major))
+        });
+        let caches = CACHE_ENGINES.iter().flat_map(|engine| {
+            cache_images(*engine)
+                .1
+                .iter()
+                .map(move |(major, _)| volume_engine_key(cache_engine_key(*engine), major))
+        });
+        databases.chain(caches).collect()
+    });
+    &KEYS
+}
+
+/// The engine-and-major segment of a volume name. A server refuses a data
+/// directory another major initialized, so the major is part of the key and
+/// not only of the image (ADR 0025).
+fn volume_engine_key(engine_key: &str, major: &str) -> String {
+    format!("{engine_key}{major}")
+}
+
 /// Unit name of a project's data volume, keyed by the project's persistent
-/// identity and by engine.
+/// identity and by engine and major.
 pub(crate) fn member_volume_name(slug: &str, volume_key: &str, engine_key: &str) -> String {
     assert_shell_safe_slug(slug);
     assert_shell_safe_volume_key(volume_key);
+    assert_shell_safe_volume_key(engine_key);
     format!(
         "{}-{volume_key}-{engine_key}-data",
         project_pod_unit_name(slug)
@@ -660,7 +842,7 @@ fn stateful_member(
     role: &str,
     role_label: &str,
     engine_key: &str,
-    image: (&str, &str),
+    image: &PinnedImage,
     data_mount: &str,
 ) -> (VolumeUnit, ContainerUnit) {
     let pod_name = project_pod_unit_name(spec.slug);
@@ -671,8 +853,7 @@ fn stateful_member(
     volume.description = Some(format!("Fadogen project {} {role_label} data", spec.slug));
     volume.volume_name = Some(volume_name.clone());
 
-    let (repository, tag) = image;
-    let mut unit = ContainerUnit::new(&name, PinnedImage::new(repository, tag));
+    let mut unit = ContainerUnit::new(&name, image.clone());
     unit.description = Some(format!("Fadogen project {} {role_label}", spec.slug));
     unit.container_name = Some(name);
     unit.pod = Some(pod_name);
@@ -691,20 +872,14 @@ fn stateful_member(
 /// creates the application identity. Migrations stay the developer's gesture.
 pub fn project_database(spec: &ProjectPodSpec) -> Option<(VolumeUnit, ContainerUnit)> {
     let database = spec.database?;
-    let (image, data_mount) = match database.engine {
-        DatabaseEngine::MariaDb => (MARIADB_IMAGE, "/var/lib/mysql"),
-        DatabaseEngine::MySql => (MYSQL_IMAGE, "/var/lib/mysql"),
-        // The 17-line image; the 18 image moved its volume up to
-        // /var/lib/postgresql, so a line bump must revisit this mount.
-        DatabaseEngine::PostgreSql => (POSTGRESQL_IMAGE, "/var/lib/postgresql/data"),
-    };
+    let major = image_major(&database.image.tag);
     let (volume, mut unit) = stateful_member(
         spec,
         "db",
         "database",
-        database_engine_key(database.engine),
-        image,
-        data_mount,
+        &volume_engine_key(database_engine_key(database.engine), major),
+        &database.image,
+        database_data_mount(database.engine, major),
     );
     unit.environment = database_environment(database);
     // Numeric loopback app accounts remain distinct from root@localhost,
@@ -758,16 +933,19 @@ fn database_environment(database: &ProjectDatabase) -> Vec<EnvVar> {
 /// pod. `/data` is the image workdir where the dump lands.
 pub fn project_cache(spec: &ProjectPodSpec) -> Option<(VolumeUnit, ContainerUnit)> {
     let cache = spec.cache?;
-    let (image, server) = match cache.engine {
-        CacheEngine::Redis => (REDIS_IMAGE, "redis-server"),
-        CacheEngine::Valkey => (VALKEY_IMAGE, "valkey-server"),
+    let server = match cache.engine {
+        CacheEngine::Redis => "redis-server",
+        CacheEngine::Valkey => "valkey-server",
     };
     let (volume, mut unit) = stateful_member(
         spec,
         "cache",
         "cache",
-        cache_engine_key(cache.engine),
-        image,
+        &volume_engine_key(
+            cache_engine_key(cache.engine),
+            image_major(&cache.image.tag),
+        ),
+        &cache.image,
         "/data",
     );
     let mut exec = format!("{server} --port {}", cache.port);
@@ -812,19 +990,14 @@ pub fn project_stale_member_units(spec: &ProjectPodSpec) -> Vec<Unit> {
         .collect();
 
     let pod_name = project_pod_unit_name(spec.slug);
-    let mut candidates: Vec<Unit> = DATABASE_ENGINE_KEYS
+    let mut candidates: Vec<Unit> = member_volume_keys()
         .iter()
-        .chain(CACHE_ENGINE_KEYS)
         .map(|key| VolumeUnit::new(member_volume_name(spec.slug, spec.volume_key, key)).into())
         .collect();
     for role in ["db", "cache"] {
         // Removal only reads names; the image is the constructor's toll.
         candidates.push(
-            ContainerUnit::new(
-                format!("{pod_name}-{role}"),
-                PinnedImage::new(MARIADB_IMAGE.0, MARIADB_IMAGE.1),
-            )
-            .into(),
+            ContainerUnit::new(format!("{pod_name}-{role}"), removal_placeholder_image()).into(),
         );
     }
     candidates.retain(|unit| !emitted.contains(&unit.file_name()));
@@ -1011,6 +1184,7 @@ mod tests {
         ProjectDatabase {
             administrator_password: "managed-secret".into(),
             engine: DatabaseEngine::MariaDb,
+            image: database_image(DatabaseEngine::MariaDb, "11").unwrap(),
             port: 3307,
             database: "myapp".into(),
             username: "root".into(),
@@ -1023,6 +1197,7 @@ mod tests {
     fn redis() -> ProjectCache {
         ProjectCache {
             engine: CacheEngine::Redis,
+            image: cache_image(CacheEngine::Redis, "8").unwrap(),
             port: 6379,
             username: String::new(),
             password: String::new(),
@@ -1032,34 +1207,79 @@ mod tests {
     }
 
     #[test]
-    fn stateful_image_tags_are_full_patch_pins() {
+    fn database_image_is_pinned_per_major() {
+        // The member carries the image of the major the project uses
+        // natively (ADR 0025), so the catalog pins one image per major the
+        // native side offers.
+        let image = database_image(DatabaseEngine::PostgreSql, "18")
+            .expect("PostgreSQL 18 is a major the native side offers");
+        assert_eq!(image.repository, "docker.io/library/postgres");
+        assert_eq!(image.tag, "18.6");
+        let image = database_image(DatabaseEngine::MariaDb, "10")
+            .expect("MariaDB 10 is a major the native side offers");
+        assert_eq!(image.repository, "docker.io/library/mariadb");
+        assert_eq!(image.tag, "10.11.19");
+        assert_eq!(database_image(DatabaseEngine::PostgreSql, "13"), None);
+    }
+
+    #[test]
+    fn stateful_image_tags_are_full_patch_pins_of_the_majors_the_native_side_offers() {
         // A `latest` or `X.Y` tag floats to whatever the registry serves the
         // day it is pulled; only a full patch tag pins the image (ADR 0015).
-        // Redis and Postgres number their patch releases X.Y.Z and X.Y.
-        for (image, dots) in [
-            (MARIADB_IMAGE, 2),
-            (MYSQL_IMAGE, 2),
-            (POSTGRESQL_IMAGE, 1),
-            (REDIS_IMAGE, 2),
-            (VALKEY_IMAGE, 2),
+        // Redis, Valkey, MariaDB and MySQL number their patch releases
+        // X.Y.Z, PostgreSQL X.Y. The majors are those the service metadata
+        // Fadogen downloads offers natively, so a project's member can carry
+        // the major that project uses natively (ADR 0025); each tag was
+        // checked on its registry when it was written, arm64 variant
+        // included (ADR 0012). Ascending order is what makes the last entry
+        // the highest major.
+        for (repository, tags, dots, majors) in [
+            (
+                MARIADB_IMAGE_REPOSITORY,
+                MARIADB_IMAGE_TAGS,
+                2,
+                &["10", "11", "12"][..],
+            ),
+            (MYSQL_IMAGE_REPOSITORY, MYSQL_IMAGE_TAGS, 2, &["8", "9"]),
+            (
+                POSTGRESQL_IMAGE_REPOSITORY,
+                POSTGRESQL_IMAGE_TAGS,
+                1,
+                &["14", "15", "16", "17", "18"],
+            ),
+            (REDIS_IMAGE_REPOSITORY, REDIS_IMAGE_TAGS, 2, &["8"]),
+            (VALKEY_IMAGE_REPOSITORY, VALKEY_IMAGE_TAGS, 2, &["9"]),
         ] {
-            let (repository, tag) = image;
             assert!(
                 repository.starts_with("docker.io/"),
                 "{repository} is not fully qualified"
             );
-            let parts: Vec<&str> = tag.split('.').collect();
+            let pinned: Vec<&str> = tags.iter().map(|(major, _)| *major).collect();
             assert_eq!(
-                parts.len(),
-                dots + 1,
-                "{repository}:{tag} does not pin a full patch release"
+                pinned, majors,
+                "{repository} does not pin the majors the native side offers, in ascending order"
             );
-            assert!(
-                parts
-                    .iter()
-                    .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())),
-                "{repository}:{tag} is not a plain numeric version tag"
-            );
+            for (major, tag) in tags {
+                let parts: Vec<&str> = tag.split('.').collect();
+                assert_eq!(
+                    parts.len(),
+                    dots + 1,
+                    "{repository}:{tag} does not pin a full patch release"
+                );
+                assert!(
+                    parts
+                        .iter()
+                        .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())),
+                    "{repository}:{tag} is not a plain numeric version tag"
+                );
+                // The member's volume name and data mount read the major
+                // back off the resolved image, so a tag must name its own.
+                assert_eq!(
+                    image_major(tag),
+                    *major,
+                    "{repository}:{tag} does not name major {major}"
+                );
+            }
         }
     }
 
@@ -1074,14 +1294,14 @@ mod tests {
         let (volume, _) = project_database(&spec).expect("database requested");
         assert_eq!(
             volume.file_name(),
-            "fadogen-myapp-a1b2c3d4-mariadb-data.volume"
+            "fadogen-myapp-a1b2c3d4-mariadb11-data.volume"
         );
         let expected = "\
 [Unit]
 Description=Fadogen project myapp database data
 
 [Volume]
-VolumeName=fadogen-myapp-a1b2c3d4-mariadb-data
+VolumeName=fadogen-myapp-a1b2c3d4-mariadb11-data
 ";
         assert_eq!(volume.render(), expected);
     }
@@ -1110,7 +1330,7 @@ Exec=mariadbd --skip-name-resolve
 Environment=MYSQL_TCP_PORT=3307
 Environment=MARIADB_ROOT_PASSWORD=managed-secret
 Environment=MARIADB_ROOT_HOST=localhost
-Volume=fadogen-myapp-a1b2c3d4-mariadb-data.volume:/var/lib/mysql
+Volume=fadogen-myapp-a1b2c3d4-mariadb11-data.volume:/var/lib/mysql
 
 [Service]
 Restart=always
@@ -1143,6 +1363,7 @@ Restart=always
         let database = ProjectDatabase {
             administrator_password: "managed-secret".into(),
             engine: DatabaseEngine::MySql,
+            image: database_image(DatabaseEngine::MySql, "8").unwrap(),
             port: 3306,
             database: "myapp".into(),
             username: "app".into(),
@@ -1164,7 +1385,7 @@ Exec=mysqld --skip-name-resolve
 Environment=MYSQL_TCP_PORT=3306
 Environment=MYSQL_ROOT_PASSWORD=managed-secret
 Environment=MYSQL_ROOT_HOST=localhost
-Volume=fadogen-myapp-a1b2c3d4-mysql-data.volume:/var/lib/mysql
+Volume=fadogen-myapp-a1b2c3d4-mysql8-data.volume:/var/lib/mysql
 
 [Service]
 Restart=always
@@ -1182,6 +1403,7 @@ Restart=always
         let database = ProjectDatabase {
             administrator_password: "managed-secret".into(),
             engine: DatabaseEngine::PostgreSql,
+            image: database_image(DatabaseEngine::PostgreSql, "17").unwrap(),
             port: 5432,
             database: "myapp".into(),
             username: "root".into(),
@@ -1204,7 +1426,7 @@ Environment=POSTGRES_DB=postgres
 Environment=POSTGRES_USER=_fadogen_admin
 Environment=POSTGRES_PASSWORD=managed-secret
 Environment=\"POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust\"
-Volume=fadogen-myapp-a1b2c3d4-postgresql-data.volume:/var/lib/postgresql/data
+Volume=fadogen-myapp-a1b2c3d4-postgresql17-data.volume:/var/lib/postgresql/data
 
 [Service]
 Restart=always
@@ -1283,14 +1505,14 @@ Restart=always
         let (volume, _) = project_cache(&spec).expect("cache requested");
         assert_eq!(
             volume.file_name(),
-            "fadogen-myapp-a1b2c3d4-redis-data.volume"
+            "fadogen-myapp-a1b2c3d4-redis8-data.volume"
         );
         let expected = "\
 [Unit]
 Description=Fadogen project myapp cache data
 
 [Volume]
-VolumeName=fadogen-myapp-a1b2c3d4-redis-data
+VolumeName=fadogen-myapp-a1b2c3d4-redis8-data
 ";
         assert_eq!(volume.render(), expected);
     }
@@ -1303,6 +1525,7 @@ VolumeName=fadogen-myapp-a1b2c3d4-redis-data
         let mut spec = spec();
         let cache = ProjectCache {
             engine: CacheEngine::Redis,
+            image: cache_image(CacheEngine::Redis, "8").unwrap(),
             port: 6380,
             username: String::new(),
             password: String::new(),
@@ -1321,7 +1544,7 @@ Image=docker.io/library/redis:8.10.1
 ContainerName=fadogen-myapp-cache
 Pod=fadogen-myapp.pod
 Exec=redis-server --port 6380
-Volume=fadogen-myapp-a1b2c3d4-redis-data.volume:/data
+Volume=fadogen-myapp-a1b2c3d4-redis8-data.volume:/data
 
 [Service]
 Restart=always
@@ -1334,6 +1557,7 @@ Restart=always
         let mut spec = spec();
         let cache = ProjectCache {
             engine: CacheEngine::Valkey,
+            image: cache_image(CacheEngine::Valkey, "9").unwrap(),
             port: 6379,
             username: String::new(),
             password: String::new(),
@@ -1347,11 +1571,11 @@ Restart=always
 Description=Fadogen project myapp cache
 
 [Container]
-Image=docker.io/valkey/valkey:9.1.1
+Image=docker.io/valkey/valkey:9.1.2
 ContainerName=fadogen-myapp-cache
 Pod=fadogen-myapp.pod
 Exec=valkey-server --port 6379
-Volume=fadogen-myapp-a1b2c3d4-valkey-data.volume:/data
+Volume=fadogen-myapp-a1b2c3d4-valkey9-data.volume:/data
 
 [Service]
 Restart=always
@@ -1368,6 +1592,7 @@ Restart=always
         let mut spec = spec();
         let cache = ProjectCache {
             engine: CacheEngine::Redis,
+            image: cache_image(CacheEngine::Redis, "8").unwrap(),
             port: 6379,
             username: String::new(),
             password: "secret".into(),
@@ -1383,6 +1608,7 @@ Restart=always
 
         let cache = ProjectCache {
             engine: CacheEngine::Valkey,
+            image: cache_image(CacheEngine::Valkey, "9").unwrap(),
             port: 6379,
             username: String::new(),
             password: "p w\"x".into(),
@@ -1406,6 +1632,7 @@ Restart=always
         let mut spec = spec();
         let cache = ProjectCache {
             engine: CacheEngine::Redis,
+            image: cache_image(CacheEngine::Redis, "8").unwrap(),
             port: 6379,
             username: "app".into(),
             password: "secret".into(),
@@ -1428,6 +1655,7 @@ Restart=always
         let mut spec = spec();
         let cache = ProjectCache {
             engine: CacheEngine::Redis,
+            image: cache_image(CacheEngine::Redis, "8").unwrap(),
             port: 6379,
             username: String::new(),
             password: "a\nb".into(),
@@ -1487,6 +1715,7 @@ Restart=always
         let database = mariadb();
         let cache = ProjectCache {
             engine: CacheEngine::Redis,
+            image: cache_image(CacheEngine::Redis, "8").unwrap(),
             port: 6380,
             username: "app".into(),
             password: "secret".into(),
@@ -1534,6 +1763,7 @@ Restart=always
         database.options = vec![("charset".to_string(), "latin1".to_string())];
         let cache = ProjectCache {
             engine: CacheEngine::Redis,
+            image: cache_image(CacheEngine::Redis, "8").unwrap(),
             port: 6379,
             username: String::new(),
             password: "secret".into(),
@@ -1658,9 +1888,11 @@ Restart=always
     #[test]
     fn stale_member_units_are_the_complement_of_the_emitted_members() {
         // A .env can stop asking for a service (MySQL to SQLite, Redis
-        // dropped) or change engines: the redeposit must know every file a
-        // member may have been deposited under before, minus what the
-        // current spec emits, so nothing stale can restart with the pod.
+        // dropped), change engines, or change the major its native instance
+        // runs: the redeposit must know every file a member may have been
+        // deposited under before, minus what the current spec emits, so
+        // nothing stale can restart with the pod. One candidate per engine
+        // AND major, since the volume is keyed by both (ADR 0025).
         // Dependency order (volumes first): removal stops in reverse.
         let mut spec = spec();
         let database = mariadb();
@@ -1673,10 +1905,18 @@ Restart=always
         assert_eq!(
             stale,
             [
-                "fadogen-myapp-a1b2c3d4-mysql-data.volume",
-                "fadogen-myapp-a1b2c3d4-postgresql-data.volume",
-                "fadogen-myapp-a1b2c3d4-redis-data.volume",
-                "fadogen-myapp-a1b2c3d4-valkey-data.volume",
+                // Every major but the 11 the spec emits.
+                "fadogen-myapp-a1b2c3d4-mariadb10-data.volume",
+                "fadogen-myapp-a1b2c3d4-mariadb12-data.volume",
+                "fadogen-myapp-a1b2c3d4-mysql8-data.volume",
+                "fadogen-myapp-a1b2c3d4-mysql9-data.volume",
+                "fadogen-myapp-a1b2c3d4-postgresql14-data.volume",
+                "fadogen-myapp-a1b2c3d4-postgresql15-data.volume",
+                "fadogen-myapp-a1b2c3d4-postgresql16-data.volume",
+                "fadogen-myapp-a1b2c3d4-postgresql17-data.volume",
+                "fadogen-myapp-a1b2c3d4-postgresql18-data.volume",
+                "fadogen-myapp-a1b2c3d4-redis8-data.volume",
+                "fadogen-myapp-a1b2c3d4-valkey9-data.volume",
                 "fadogen-myapp-cache.container",
             ]
         );
@@ -1690,11 +1930,18 @@ Restart=always
         assert_eq!(
             stale,
             [
-                "fadogen-myapp-a1b2c3d4-mariadb-data.volume",
-                "fadogen-myapp-a1b2c3d4-mysql-data.volume",
-                "fadogen-myapp-a1b2c3d4-postgresql-data.volume",
-                "fadogen-myapp-a1b2c3d4-redis-data.volume",
-                "fadogen-myapp-a1b2c3d4-valkey-data.volume",
+                "fadogen-myapp-a1b2c3d4-mariadb10-data.volume",
+                "fadogen-myapp-a1b2c3d4-mariadb11-data.volume",
+                "fadogen-myapp-a1b2c3d4-mariadb12-data.volume",
+                "fadogen-myapp-a1b2c3d4-mysql8-data.volume",
+                "fadogen-myapp-a1b2c3d4-mysql9-data.volume",
+                "fadogen-myapp-a1b2c3d4-postgresql14-data.volume",
+                "fadogen-myapp-a1b2c3d4-postgresql15-data.volume",
+                "fadogen-myapp-a1b2c3d4-postgresql16-data.volume",
+                "fadogen-myapp-a1b2c3d4-postgresql17-data.volume",
+                "fadogen-myapp-a1b2c3d4-postgresql18-data.volume",
+                "fadogen-myapp-a1b2c3d4-redis8-data.volume",
+                "fadogen-myapp-a1b2c3d4-valkey9-data.volume",
                 "fadogen-myapp-db.container",
                 "fadogen-myapp-cache.container",
             ]
@@ -1705,7 +1952,8 @@ Restart=always
     fn full_project_units_list_resources_before_their_consumers() {
         // Pod first so members can reference it, then each stateful pair
         // volume before container; the emitter stays total on db/cache (the
-        // images are engine-pinned, only PHP can be missing).
+        // resolution refused an unpinned major before the spec existed, so
+        // only PHP can be missing here).
         let mut spec = spec();
         let database = mariadb();
         let cache = redis();
@@ -1718,9 +1966,9 @@ Restart=always
             [
                 "fadogen-myapp.pod",
                 "fadogen-myapp-php.container",
-                "fadogen-myapp-a1b2c3d4-mariadb-data.volume",
+                "fadogen-myapp-a1b2c3d4-mariadb11-data.volume",
                 "fadogen-myapp-db.container",
-                "fadogen-myapp-a1b2c3d4-redis-data.volume",
+                "fadogen-myapp-a1b2c3d4-redis8-data.volume",
                 "fadogen-myapp-cache.container",
             ]
         );

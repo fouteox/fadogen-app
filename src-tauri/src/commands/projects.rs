@@ -543,6 +543,7 @@ async fn create_laravel_project_inner(
     // would say so (issue #138). With none selected nothing is gathered —
     // the snapshot refreshes the service metadata over the network.
     let container_creation = creation_mode == DevMode::Container;
+    let born_cache = request.born_cache_engine();
     let requirements = if container_creation {
         request.service_requirements().in_container_mode()
     } else {
@@ -653,7 +654,7 @@ async fn create_laravel_project_inner(
     .await;
 
     if container_creation {
-        finalize_birth(state, &project).await;
+        finalize_birth(state, &project, born_cache).await;
     }
 
     Ok(project)
@@ -839,7 +840,9 @@ async fn create_symfony_project_inner(
     .await;
 
     if container_creation {
-        finalize_birth(state, &project).await;
+        // A Symfony creation offers no cache choice: the resolution decides
+        // the engine on its own.
+        finalize_birth(state, &project, None).await;
     }
 
     Ok(project)
@@ -964,11 +967,19 @@ async fn apply_requested_php_version(
 /// No mode-crossing debt can arise any more: the mode is a property of the
 /// row chosen by the creation itself, so nothing can move it under a
 /// running pipeline (ADR 0025).
-async fn finalize_birth(state: &State<'_, AppState>, project: &Project) {
+/// `born_cache` is the cache engine the creation form chose, which nothing
+/// else can tell the first deposit: the `.env` only ever says `redis`, and a
+/// newborn project has neither a native instance nor a deposited member
+/// (ADR 0025).
+async fn finalize_birth(
+    state: &State<'_, AppState>,
+    project: &Project,
+    born_cache: Option<crate::domain::units::catalog::CacheEngine>,
+) {
     match crate::commands::services::mode::switch_project_target(
         state,
         &project.id,
-        crate::domain::services::mode::manager::ProjectTarget::Container(true),
+        crate::domain::services::mode::manager::ProjectTarget::Born(born_cache),
     )
     .await
     {
