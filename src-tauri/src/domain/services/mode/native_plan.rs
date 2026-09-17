@@ -97,10 +97,10 @@ pub enum NativePlanWarning {
     /// its cache stay in the pod's volume, a copy only crossing between the
     /// same version (ADR 0025).
     ///
-    /// The platform having no binary for the pod's engine is one way here;
-    /// a native instance of another flavour already listening on the `.env`
-    /// port is another, since that instance is what the project comes back
-    /// to.
+    /// The platform having no binary for the pod's engine is what leads
+    /// here: the member's own engine and major are otherwise what the
+    /// project comes back on, installed beside whatever already listens on
+    /// the `.env` port.
     CacheNotCopied {
         pod_service: ServiceType,
         pod_major: String,
@@ -382,7 +382,8 @@ pub fn build_plan(inputs: &NativePlanInputs<'_>) -> NativeSwitchPlan {
     }
     if let Some(cache) = &inputs.derived.cache {
         // No birth choice here: a project coming back native was born long
-        // ago, and its engine is settled by its instance or its deposit.
+        // ago, and its engine is settled by its deposit — by its native
+        // instance only when it has none.
         let (engine, major) = native_link::resolve_cache(
             inputs.installed,
             cache.port,
