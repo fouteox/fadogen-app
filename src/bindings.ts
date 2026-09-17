@@ -1068,12 +1068,6 @@ export type NativePlanWarning =
  */
 { kind: "memberMajorUnavailable"; service: ServiceType; major: string; fallback: string | null } | 
 /**
- *  The database member runs an engine the data copy does not drive yet
- *  (#145 adds the last one): the project comes back native, and its
- *  rows stay in the pod's volume until then.
- */
-{ kind: "databaseNotCopiedYet"; service: ServiceType } | 
-/**
  *  Nothing says which keys of an instance every project shares belong
  *  to this one: a Symfony project, which names its cache pools and its
  *  Messenger streams itself, or a Laravel project whose connection
