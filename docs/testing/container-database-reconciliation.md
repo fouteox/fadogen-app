@@ -32,8 +32,10 @@ The HBA file is generated with explicit rule ordering using raw psql output
 (COPY TEXT would escape backslashes incorrectly), synced and atomically replaced
 before reloading PostgreSQL, in the file the server itself names: an image's
 data directory is not its mount point, PostgreSQL 18 keeping its data under
-/var/lib/postgresql/18/docker while mounting /var/lib/postgresql. Control characters in identity names are refused
-before any SQL. Administrative sessions pin search_path to pg_catalog.
+/var/lib/postgresql/18/docker while mounting /var/lib/postgresql. A server
+that names no rules file stops the reconciliation under its own code.
+Control characters in identity names are refused before any SQL.
+Administrative sessions pin search_path to pg_catalog.
 
 The SQL uses CREATE, ALTER and GRANT, never DROP. Old databases and accounts
 remain; when the same username changes password, the old password stops working.

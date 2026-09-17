@@ -760,6 +760,12 @@ fn postgres_admin(copy: &DataCopy<'_>, side: Side) -> String {
 /// psql what the receipt file is to the pipe: without it a dump that breaks
 /// loads halfway and psql still exits zero. The load is one transaction, so
 /// a target it cannot fill stays empty rather than half full.
+///
+/// The session role costs the member's load its superuser: a dump that
+/// creates an extension only a superuser may create, PostGIS for one, fails
+/// here where the way back loads as one and passes. That failure is clean —
+/// the target is reloaded from its backup and the error surfaces — but a
+/// project on such an extension does not cross yet.
 fn postgres_load(copy: &DataCopy<'_>, side: Side) -> String {
     format!(
         "PGOPTIONS={} PGDATABASE={} psql -X --no-password -v ON_ERROR_STOP=1 --single-transaction \
@@ -1300,7 +1306,8 @@ mod tests {
     fn stubbed(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> String {
         let mut script = match copy.member.engine {
             DatabaseEngine::PostgreSql => postgres_script(copy, phase, backup),
-            _ => mysql_script(copy, phase, backup),
+            DatabaseEngine::MariaDb => mysql_script(copy, phase, backup),
+            DatabaseEngine::MySql => unimplemented!("#145 wires MySQL on the frame"),
         };
         for side in [Side::Source, Side::Target] {
             for (client, stub) in [
@@ -1409,7 +1416,8 @@ mod tests {
         ] {
             let mut member = match engine {
                 DatabaseEngine::PostgreSql => postgres_member(),
-                _ => member(),
+                DatabaseEngine::MariaDb => member(),
+                DatabaseEngine::MySql => unimplemented!("#145 wires MySQL on the frame"),
             };
             member.database = hostile;
             let copy = DataCopy {
@@ -1765,7 +1773,7 @@ mod image_tests {
                     self.port,
                     self.user
                 ),
-                _ => format!(
+                DatabaseEngine::MariaDb => format!(
                     "MYSQL_PWD={} mariadb --protocol=socket -u{} --binary-mode --batch \
                      --skip-column-names{}",
                     shell_quote(self.password),
@@ -1775,6 +1783,7 @@ mod image_tests {
                         shell_quote(name)
                     ))
                 ),
+                DatabaseEngine::MySql => unimplemented!("#145 brings MySQL to the benches"),
             }
         }
 
@@ -1799,10 +1808,11 @@ mod image_tests {
                 DatabaseEngine::PostgreSql => {
                     format!("pg_isready -q -d postgres -h 127.0.0.1 -p {}\n", self.port)
                 }
-                _ => format!(
+                DatabaseEngine::MariaDb => format!(
                     "mariadb-admin --protocol=tcp -h127.0.0.1 -P{} ping\n",
                     self.port
                 ),
+                DatabaseEngine::MySql => unimplemented!("#145 brings MySQL to the benches"),
             };
             for _ in 0..60 {
                 if exec_in(self.container, &["sh", "-s"], probe.as_bytes())
@@ -1826,7 +1836,8 @@ mod image_tests {
                     "SELECT count(*) || ' ' || coalesce(sum(length(t::text)), 0) || ' ' || \
                      coalesce(md5(string_agg(t::text, '|' ORDER BY t.id)), '') FROM \"{table}\" AS t;"
                 ),
-                _ => format!("CHECKSUM TABLE `{table}` EXTENDED;"),
+                DatabaseEngine::MariaDb => format!("CHECKSUM TABLE `{table}` EXTENDED;"),
+                DatabaseEngine::MySql => unimplemented!("#145 brings MySQL to the benches"),
             };
             let output = self.run(Some(database), &sql).await;
             assert!(
@@ -1933,11 +1944,12 @@ mod image_tests {
                 "POSTGRES_DB=postgres".to_string(),
                 format!("PGPORT={port}"),
             ],
-            _ => vec![
+            DatabaseEngine::MariaDb => vec![
                 "MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1".to_string(),
                 "MARIADB_ROOT_HOST=%".to_string(),
                 format!("MYSQL_TCP_PORT={port}"),
             ],
+            DatabaseEngine::MySql => unimplemented!("#145 brings MySQL to the benches"),
         };
         let mut command = tokio::process::Command::new("podman");
         command.args([
