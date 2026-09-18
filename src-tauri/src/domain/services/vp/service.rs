@@ -1,7 +1,7 @@
 //! Vite+ service, subprocess wrappers around the `vp` CLI.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use log::{debug, info, warn};
@@ -63,7 +63,12 @@ fn user_path() -> Option<OsString> {
 pub fn vp_cmd() -> Result<Command> {
     let binary = vp_executable()
         .ok_or_else(|| ServiceError::NotInstalled(super::model::DISPLAY_NAME.into()))?;
-    let mut cmd = silent_cmd(&binary);
+    Ok(vp_cmd_at(&binary))
+}
+
+/// The vp Command of an already located executable.
+pub fn vp_cmd_at(binary: &Path) -> Command {
+    let mut cmd = silent_cmd(binary);
 
     // Uses the platform path separator (`:` on Unix, `;` on Windows).
     if let (Some(bin_dir), Some(path)) = (binary.parent(), std::env::var_os("PATH")) {
@@ -74,7 +79,7 @@ pub fn vp_cmd() -> Result<Command> {
         }
     }
 
-    Ok(cmd)
+    cmd
 }
 
 /// Runs a vp command, returns stdout on success.

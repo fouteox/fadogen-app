@@ -2,9 +2,7 @@ use crate::domain::projects::error::ProjectError;
 use crate::domain::projects::generation::env_editor::update_env_file;
 use crate::domain::projects::generation::model::{CreateLaravelProjectRequest, QueueService};
 use crate::domain::projects::generation::pipeline::EnvServicePorts;
-use crate::domain::projects::generation::process::{
-    CommandRunner, artisan_command, composer_command, js_command,
-};
+use crate::domain::projects::generation::process::{CommandRunner, GenerationTooling};
 use crate::domain::projects::generation::steps::env_config;
 use crate::domain::services::caddy::shared_service_host;
 use crate::domain::services::garage::buckets;
@@ -37,6 +35,7 @@ async fn update_project_env(
 
 pub async fn install_packages(
     runner: &impl CommandRunner,
+    tooling: &GenerationTooling,
     request: &CreateLaravelProjectRequest,
     ports: &EnvServicePorts,
     project_path: &Path,
@@ -44,31 +43,23 @@ pub async fn install_packages(
     emitter: &EventEmitter,
 ) -> Result<()> {
     if request.queue_service == QueueService::Horizon {
-        install_horizon(runner, &request.php_version, project_path, emitter).await?;
+        install_horizon(runner, tooling, project_path, emitter).await?;
     }
 
     if request.reverb {
-        install_reverb(runner, request, project_path, emitter).await?;
+        install_reverb(runner, tooling, request, project_path, emitter).await?;
     }
 
     if request.octane {
-        install_octane(runner, &request.php_version, project_path, emitter).await?;
+        install_octane(runner, tooling, project_path, emitter).await?;
     }
 
     if request.scout {
-        install_scout(runner, request, ports, project_path, emitter).await?;
+        install_scout(runner, tooling, request, ports, project_path, emitter).await?;
     }
 
     if request.s3_storage {
-        install_s3_storage(
-            runner,
-            &request.php_version,
-            ports,
-            project_path,
-            app_url,
-            emitter,
-        )
-        .await?;
+        install_s3_storage(runner, tooling, ports, project_path, app_url, emitter).await?;
     }
 
     Ok(())
@@ -76,22 +67,17 @@ pub async fn install_packages(
 
 async fn install_horizon(
     runner: &impl CommandRunner,
-    php_version: &str,
+    tooling: &GenerationTooling,
     project_path: &Path,
     emitter: &EventEmitter,
 ) -> Result<()> {
-    let cmd = composer_command(
-        php_version,
+    let cmd = tooling.composer_command(
         project_path,
         &["require", "laravel/horizon", "--no-interaction"],
-    )?;
+    );
     runner.run(cmd, "packages:horizon", Some(emitter)).await?;
 
-    let cmd = artisan_command(
-        php_version,
-        project_path,
-        &["horizon:install", "--no-interaction"],
-    )?;
+    let cmd = tooling.artisan_command(project_path, &["horizon:install", "--no-interaction"]);
     runner
         .run(cmd, "packages:horizon-install", Some(emitter))
         .await?;
@@ -100,12 +86,12 @@ async fn install_horizon(
 
 async fn install_reverb(
     runner: &impl CommandRunner,
+    tooling: &GenerationTooling,
     request: &CreateLaravelProjectRequest,
     project_path: &Path,
     emitter: &EventEmitter,
 ) -> Result<()> {
-    let cmd = artisan_command(
-        &request.php_version,
+    let cmd = tooling.artisan_command(
         project_path,
         &[
             "install:broadcasting",
@@ -113,18 +99,18 @@ async fn install_reverb(
             "--without-node",
             "--no-interaction",
         ],
-    )?;
+    );
     runner.run(cmd, "packages:reverb", Some(emitter)).await?;
 
     update_project_env(project_path, &reverb_env_values(), "packages:reverb-env").await?;
 
     // Install JS echo packages if starter kit present
     if request.has_starter_kit() {
-        let cmd = js_command(
+        let cmd = tooling.js_command(
             request.js_package_manager,
             project_path,
             &["add", "laravel-echo", "pusher-js"],
-        )?;
+        );
         runner.run(cmd, "packages:reverb-js", Some(emitter)).await?;
     }
 
@@ -133,22 +119,20 @@ async fn install_reverb(
 
 async fn install_octane(
     runner: &impl CommandRunner,
-    php_version: &str,
+    tooling: &GenerationTooling,
     project_path: &Path,
     emitter: &EventEmitter,
 ) -> Result<()> {
-    let cmd = composer_command(
-        php_version,
+    let cmd = tooling.composer_command(
         project_path,
         &["require", "laravel/octane", "--no-interaction"],
-    )?;
+    );
     runner.run(cmd, "packages:octane", Some(emitter)).await?;
 
-    let cmd = artisan_command(
-        php_version,
+    let cmd = tooling.artisan_command(
         project_path,
         &["octane:install", "--server=frankenphp", "--no-interaction"],
-    )?;
+    );
     runner
         .run(cmd, "packages:octane-install", Some(emitter))
         .await?;
@@ -234,28 +218,25 @@ pub(super) fn scout_env_values(
 
 async fn install_scout(
     runner: &impl CommandRunner,
+    tooling: &GenerationTooling,
     request: &CreateLaravelProjectRequest,
     ports: &EnvServicePorts,
     project_path: &Path,
     emitter: &EventEmitter,
 ) -> Result<()> {
-    let php = &request.php_version;
-
-    let cmd = composer_command(
-        php,
+    let cmd = tooling.composer_command(
         project_path,
         &["require", "laravel/scout", "--no-interaction"],
-    )?;
+    );
     runner.run(cmd, "packages:scout", Some(emitter)).await?;
 
-    let cmd = artisan_command(
-        php,
+    let cmd = tooling.artisan_command(
         project_path,
         &[
             "vendor:publish",
             "--provider=Laravel\\Scout\\ScoutServiceProvider",
         ],
-    )?;
+    );
     runner
         .run(cmd, "packages:scout-publish", Some(emitter))
         .await?;
@@ -271,14 +252,13 @@ async fn install_scout(
 
 async fn install_s3_storage(
     runner: &impl CommandRunner,
-    php_version: &str,
+    tooling: &GenerationTooling,
     ports: &EnvServicePorts,
     project_path: &Path,
     app_url: &str,
     emitter: &EventEmitter,
 ) -> Result<()> {
-    let cmd = composer_command(
-        php_version,
+    let cmd = tooling.composer_command(
         project_path,
         &[
             "require",
@@ -287,7 +267,7 @@ async fn install_s3_storage(
             "--with-all-dependencies",
             "--no-interaction",
         ],
-    )?;
+    );
     runner.run(cmd, "packages:s3", Some(emitter)).await?;
 
     // The project's storage exists before its .env points at it. The native

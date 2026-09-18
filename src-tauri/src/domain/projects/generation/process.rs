@@ -3,7 +3,8 @@ use crate::infra::{command::silent_cmd, paths};
 use crate::shared::constants::events as event_names;
 use crate::shared::event_emitter::EventEmitter;
 use crate::shared::events::ProjectGenerationLog;
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 type Result<T> = crate::domain::projects::error::Result<T>;
@@ -156,45 +157,71 @@ async fn run_command_streaming(
     Ok(stdout_text)
 }
 
-/// Creates a composer command: php <composer.phar> <args...>
-pub fn composer_command(php_version: &str, cwd: &Path, args: &[&str]) -> Result<Command> {
-    let mut cmd = paths::php_command(php_version)?;
-    cmd.arg(paths::composer_phar_path()?);
-    cmd.args(args);
-    cmd.current_dir(cwd);
-    Ok(cmd)
+/// The development tooling a generation drives, resolved by the caller for
+/// the PHP version of the request. The domain receives the paths and never
+/// reads the app directories itself.
+#[derive(Debug, Clone)]
+pub struct GenerationTooling {
+    /// The PHP CLI binary of the requested version.
+    pub php_cli: PathBuf,
+    /// The config directory that version loads its php.ini from.
+    pub php_ini_scan_dir: PathBuf,
+    pub composer_phar: PathBuf,
+    /// The located `vp`, `None` when it is not installed.
+    pub vp: Option<PathBuf>,
+    /// The local certificate and key the Vite dev server is pointed at.
+    pub server_cert: PathBuf,
+    pub server_key: PathBuf,
 }
 
-/// Creates an artisan command: php artisan <args...>
-pub fn artisan_command(php_version: &str, cwd: &Path, args: &[&str]) -> Result<Command> {
-    let mut cmd = paths::php_command(php_version)?;
-    cmd.arg("artisan");
-    cmd.args(args);
-    cmd.current_dir(cwd);
-    Ok(cmd)
-}
+impl GenerationTooling {
+    /// Creates a PHP command: php <args...>
+    pub fn php_command(&self, cwd: &Path, args: &[&OsStr]) -> Command {
+        let mut cmd = paths::php_command_at(&self.php_cli, &self.php_ini_scan_dir);
+        cmd.args(args);
+        cmd.current_dir(cwd);
+        cmd
+    }
 
-/// Creates a JS package manager command via `vp`, which auto-detects the
-/// package manager (npm/pnpm/yarn/bun) from the lockfile present in the
-/// project directory.
-pub fn js_command(
-    manager: super::model::JsPackageManager,
-    cwd: &Path,
-    args: &[&str],
-) -> Result<Command> {
-    // Without a located vp, the PATH lookup makes the spawn fail through the
-    // generation step's usual error.
-    let mut cmd =
-        crate::domain::services::vp::service::vp_cmd().unwrap_or_else(|_| silent_cmd("vp"));
-    cmd.args(args);
-    cmd.current_dir(cwd);
-    log::debug!(
-        "[Generation] js_command: {:?} {} (cwd={})",
-        manager,
-        args.join(" "),
-        cwd.display()
-    );
-    Ok(cmd)
+    /// Creates a composer command: php <composer.phar> <args...>
+    pub fn composer_command(&self, cwd: &Path, args: &[&str]) -> Command {
+        let mut cmd = self.php_command(cwd, &[self.composer_phar.as_os_str()]);
+        cmd.args(args);
+        cmd
+    }
+
+    /// Creates an artisan command: php artisan <args...>
+    pub fn artisan_command(&self, cwd: &Path, args: &[&str]) -> Command {
+        let mut cmd = self.php_command(cwd, &[OsStr::new("artisan")]);
+        cmd.args(args);
+        cmd
+    }
+
+    /// Creates a JS package manager command via `vp`, which auto-detects the
+    /// package manager (npm/pnpm/yarn/bun) from the lockfile present in the
+    /// project directory.
+    pub fn js_command(
+        &self,
+        manager: super::model::JsPackageManager,
+        cwd: &Path,
+        args: &[&str],
+    ) -> Command {
+        // Without a located vp, the PATH lookup makes the spawn fail through
+        // the generation step's usual error.
+        let mut cmd = self.vp.as_deref().map_or_else(
+            || silent_cmd("vp"),
+            crate::domain::services::vp::service::vp_cmd_at,
+        );
+        cmd.args(args);
+        cmd.current_dir(cwd);
+        log::debug!(
+            "[Generation] js_command: {:?} {} (cwd={})",
+            manager,
+            args.join(" "),
+            cwd.display()
+        );
+        cmd
+    }
 }
 
 /// Creates a git command in the given directory.

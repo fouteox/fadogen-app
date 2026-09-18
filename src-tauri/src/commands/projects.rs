@@ -6,7 +6,7 @@ use crate::domain::projects::error::ProjectError;
 use crate::domain::projects::generation::prerequisites::{
     PrePipelinePlan, ServiceStatusSnapshot, build_pre_pipeline_plan,
 };
-use crate::domain::projects::generation::process::SpawningCommands;
+use crate::domain::projects::generation::process::{GenerationTooling, SpawningCommands};
 use crate::domain::projects::generation::{
     CreateLaravelProjectRequest, CreateSymfonyProjectRequest, LaravelPipeline, SymfonyPipeline,
     emit_generation_progress, resolve_env_service_ports,
@@ -580,6 +580,19 @@ async fn create_laravel_project_inner(
         resolve_native_database(state, request.database.service_type(), &service_ports).await
     };
 
+    // Resolved after the pre-pipeline plan, which may have just installed
+    // what the tooling names, and before the row is reserved, so a refusal
+    // here leaves nothing to roll back. The Bun version is the generation's
+    // only network read, made here so the pipeline itself stays offline.
+    let tooling = resolve_generation_tooling(&request.php_version)?;
+    let bun_version = if request.js_package_manager
+        == crate::domain::projects::generation::model::JsPackageManager::Bun
+    {
+        Some(crate::domain::projects::generation::fetch_latest_bun_version().await?)
+    } else {
+        None
+    };
+
     // Register in DB early to reserve the name and prevent the directory watcher
     // from racing to register the same project during generation. This also
     // resolves the authoritative local_url (sanitized + deduplicated hostname),
@@ -617,6 +630,7 @@ async fn create_laravel_project_inner(
         && request.database != crate::domain::projects::generation::model::Database::Sqlite;
     let pipeline = LaravelPipeline {
         runner: SpawningCommands,
+        tooling,
         request: request.clone(),
         emitter: state.emitter.clone(),
         service_ports,
@@ -624,6 +638,7 @@ async fn create_laravel_project_inner(
         app_url: project.local_url.clone(),
         skip_service_migrations,
         native_database,
+        bun_version,
     };
 
     // Run the generation pipeline
@@ -781,6 +796,10 @@ async fn create_symfony_project_inner(
         resolve_native_database(state, request.database.service_type(), &service_ports).await
     };
 
+    // Same ordering as the Laravel creation: after the pre-pipeline plan,
+    // before the row is reserved.
+    let tooling = resolve_generation_tooling(&request.php_version)?;
+
     // Register in DB early to reserve the name and prevent the directory
     // watcher from racing to register the same project during generation.
     // This also resolves the authoritative local_url, whose hostname slug
@@ -805,6 +824,7 @@ async fn create_symfony_project_inner(
 
     let pipeline = SymfonyPipeline {
         runner: SpawningCommands,
+        tooling,
         request: request.clone(),
         emitter: state.emitter.clone(),
         service_ports,
@@ -1017,6 +1037,21 @@ async fn finalize_birth(
                 .await;
         }
     }
+}
+
+/// Resolves the tooling a generation drives from the app paths, for the PHP
+/// version of the request: the command resolves, the domain receives.
+fn resolve_generation_tooling(php_version: &str) -> Result<GenerationTooling> {
+    use crate::infra::paths;
+
+    Ok(GenerationTooling {
+        php_cli: paths::php_binary_path(php_version, "cli")?,
+        php_ini_scan_dir: paths::php_config_dir(php_version)?,
+        composer_phar: paths::composer_phar_path()?,
+        vp: crate::domain::services::vp::service::vp_executable(),
+        server_cert: paths::server_cert_path()?,
+        server_key: paths::server_key_path()?,
+    })
 }
 
 /// The watcher's wiring, drawn from the live application state.
