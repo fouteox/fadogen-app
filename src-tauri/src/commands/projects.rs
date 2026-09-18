@@ -17,6 +17,7 @@ use crate::domain::projects::service::{
     on_project_registered, on_projects_registered_batch, reconcile_project_caddyfile,
 };
 use crate::domain::projects::watcher::start_directory_watcher;
+use crate::domain::services::mode::manager::ProjectTarget;
 use crate::domain::services::php;
 use crate::error::Result;
 use crate::shared::constants::events;
@@ -487,7 +488,7 @@ pub async fn create_laravel_project(
 
 async fn create_laravel_project_inner(
     request: &CreateLaravelProjectRequest,
-    state: &State<'_, AppState>,
+    state: &AppState,
 ) -> Result<Project> {
     // Validate untrusted IPC input before it touches the filesystem or composer args.
     request.validate()?;
@@ -670,8 +671,8 @@ async fn create_laravel_project_inner(
     )
     .await;
 
-    if container_creation {
-        finalize_birth(state, &project, born_cache).await;
+    if let Some(birth) = ProjectTarget::at_birth(creation_mode, born_cache) {
+        finalize_birth(state, &project, birth).await;
     }
 
     Ok(project)
@@ -710,7 +711,7 @@ pub async fn create_symfony_project(
 
 async fn create_symfony_project_inner(
     request: &CreateSymfonyProjectRequest,
-    state: &State<'_, AppState>,
+    state: &AppState,
 ) -> Result<Project> {
     // Validate untrusted IPC input before it touches the filesystem or composer args.
     request.validate()?;
@@ -862,10 +863,10 @@ async fn create_symfony_project_inner(
     )
     .await;
 
-    if container_creation {
-        // A Symfony creation offers no cache choice: the resolution decides
-        // the engine on its own.
-        finalize_birth(state, &project, None).await;
+    // A Symfony creation offers no cache choice: the resolution decides
+    // the engine on its own.
+    if let Some(birth) = ProjectTarget::at_birth(creation_mode, None) {
+        finalize_birth(state, &project, birth).await;
     }
 
     Ok(project)
@@ -879,7 +880,7 @@ async fn create_symfony_project_inner(
 /// only makes those Units orphans once the row is VERIFIABLY gone, so the
 /// sweep runs after a successful deletion only; a sweep failure lands in
 /// the cleanup slot like every deletion-driven sweep (review of PR #63).
-async fn rollback_failed_generation(state: &State<'_, AppState>, project: &Project) {
+async fn rollback_failed_generation(state: &AppState, project: &Project) {
     match state.projects.service.delete_project(&project.id).await {
         Ok(()) => {
             if let Err(cleanup) =
@@ -921,7 +922,7 @@ async fn rollback_failed_generation(state: &State<'_, AppState>, project: &Proje
 /// row was registered (and possibly already deposited) with; the
 /// permanent failure lands in the dashboard's slot (review of PR #63).
 async fn apply_requested_php_version(
-    state: &State<'_, AppState>,
+    state: &AppState,
     project: Project,
     requested_php_version: &str,
 ) -> Result<Project> {
@@ -994,18 +995,8 @@ async fn apply_requested_php_version(
 /// else can tell the first deposit: the `.env` only ever says `redis`, and a
 /// newborn project has neither a native instance nor a deposited member
 /// (ADR 0025).
-async fn finalize_birth(
-    state: &State<'_, AppState>,
-    project: &Project,
-    born_cache: Option<crate::domain::units::catalog::CacheEngine>,
-) {
-    match crate::commands::services::mode::switch_project_target(
-        state,
-        &project.id,
-        crate::domain::services::mode::manager::ProjectTarget::Born(born_cache),
-    )
-    .await
-    {
+async fn finalize_birth(state: &AppState, project: &Project, birth: ProjectTarget) {
+    match crate::commands::services::mode::switch_project_target(state, &project.id, birth).await {
         Ok(_) => {}
         // Superseded: the user switched the project OFF while its birth
         // gesture was pulling, the freshest state stands, nothing pending
@@ -1073,7 +1064,7 @@ pub(crate) fn watcher_wiring(state: &AppState) -> crate::domain::projects::watch
 /// running, port drift, SQLite) keeps the pipeline's creation step inert
 /// rather than acting on an unobserved state.
 async fn resolve_native_database(
-    state: &State<'_, AppState>,
+    state: &AppState,
     database: Option<crate::domain::services::datastore::model::ServiceType>,
     service_ports: &crate::domain::projects::generation::pipeline::EnvServicePorts,
 ) -> Option<crate::domain::projects::generation::NativeDatabase> {
@@ -1100,7 +1091,7 @@ async fn resolve_native_database(
 }
 
 /// Gathers current service status snapshot for the pre-pipeline plan.
-async fn gather_service_status(state: &State<'_, AppState>) -> ServiceStatusSnapshot {
+async fn gather_service_status(state: &AppState) -> ServiceStatusSnapshot {
     use crate::domain::services::datastore::repository as datastore_repo;
     use crate::domain::services::singleton::{self, ProjectSingleton};
 
@@ -1156,7 +1147,7 @@ async fn gather_service_status(state: &State<'_, AppState>) -> ServiceStatusSnap
 /// Executes the pre-pipeline actions (installs and starts).
 async fn execute_pre_pipeline_plan(
     plan: &PrePipelinePlan,
-    state: &State<'_, AppState>,
+    state: &AppState,
     total_steps: u32,
 ) -> Result<()> {
     use crate::commands::services::singleton_dispatch;
