@@ -1,0 +1,487 @@
+# Banc du code du mode conteneur sous Linux
+
+Banc du 2026-09-18 pour l'issue #192, neuvième ticket du milestone « Mode conteneur Linux ». Le [banc de #147](container-mode-linux-rootless.md) n'avait lancé aucun code de Fadogen : il jouait des fichiers Quadlet écrits à la main. Celui-ci joue le code porté par #184 à #191, sur une VM Debian 13 puis une VM Fedora 42, avant l'ouverture du portail par #193. Il ne rejoue pas ce que #147 a mesuré.
+
+Chaque affirmation porte sa commande et sa sortie. Ce qui est lu et non mesuré est nommé comme tel, et chaque mesure du ticket est rendue passée, échouée ou non jouée dans le [tableau des mesures](#mesures).
+
+## Ce qui contredit ou déplace l'existant
+
+À lire d'abord. Sept défauts, chacun devenu une issue du milestone, aucun corrigé ici.
+
+- **La première bascule d'un projet qui porte une base échoue à chaque fois sur un hôte local.** `database::finish` lit l'état du membre base juste après le `restart` du pod, le trouve `activating` et le tient pour indéterminé. Reproduit sur les deux distributions, et le geste rejoué échoue de même tant que le défaut est là. Sous macOS l'aller-retour de `podman machine ssh` cachait la course. Issue [#203](https://github.com/fouteox/tauri-fadogen/issues/203).
+- **La copie sauvegarde le membre avant que son serveur réponde.** L'Unit lit `active` 0,6 s avant que MariaDB accepte une connexion, et la phase de sauvegarde tombe dans cette fenêtre : `the target could not be saved`. Issue [#204](https://github.com/fouteox/tauri-fadogen/issues/204).
+- **Un échec entre l'écriture du mode et la copie fait perdre les données natives.** Le premier geste qui aboutit ensuite ne se voit plus entrant, réussit sur une base vide, et le retour au natif recopie ce vide sur l'instance native en effaçant la sauvegarde, chaque geste répondant `Ok`. Indépendant de la plateforme, révélé ici par les deux défauts précédents. Issue [#205](https://github.com/fouteox/tauri-fadogen/issues/205), qui touche l'amendement de #142 à l'ADR 0025.
+- **Sept tests de `mode::manager` échouent sous Linux**, le code qu'ils traversent lisant la plateforme courante. Issue [#206](https://github.com/fouteox/tauri-fadogen/issues/206).
+- **Le Proxy local ne démarre pas sous Debian** : `getcap` vit dans `/usr/sbin`, hors du `PATH` d'un utilisateur, et l'app conclut que Caddy n'a pas sa capacité. Issue [#207](https://github.com/fouteox/tauri-fadogen/issues/207).
+- **Le PHP-FPM natif de `linux-arm64` ne démarre pas sous Fedora 42**, faute de `libcrypt.so.1`. Issue [#208](https://github.com/fouteox/tauri-fadogen/issues/208).
+- **Le nettoyage d'un PHP-FPM orphelin tue des workers et non le maître.** Issue [#209](https://github.com/fouteox/tauri-fadogen/issues/209).
+
+Les cinq premières bloquent #193. Avec les défauts [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204) contournés dans la seule VM, tout le reste confirme les décisions de #184 à #191 : le dépôt par le canal local, `TimeoutStartSec=90` lu à `1min 30s` sous Fedora où le défaut vaut `45s`, la section `[Service]` d'un `.pod` transmise par un vrai Podman, `User=0:0` et `:z`, la Copie des données dans les deux sens pour les trois moteurs de base et les deux caches contre de vrais natifs, la passerelle `169.254.1.3`, le linger activé par l'app, l'avertissement network-online et son correctif, le retour après reboot, et zéro refus AVC.
+
+Un fait tranche une question que l'ADR 0025 laissait à la qualification live : le MySQL natif, initialisé par `mysqld --initialize-insecure`, ne porte que `root@localhost`, et la connexion venue du pod par la passerelle y correspond, la copie passant dans les deux sens. L'ADR ne reçoit pas d'amendement de ce banc : rien n'y est contredit, et la décision que [#205](https://github.com/fouteox/tauri-fadogen/issues/205) appelle lui reviendra.
+
+## Comment le code tourne sur la VM
+
+L'app est une GUI Tauri, et aucun build Tauri n'a été lancé, VM comprise. Le banc passe par les tests Rust réels, `cargo test --lib … -- --ignored`, comme `make test-containers` sur l'hôte. Le job Linux de la CI donne déjà la recette de compilation : sa liste de paquets, et des `src-tauri/resources` en fichiers vides, `tauri-build` ne regardant que leurs noms.
+
+Les tests vivent dans `src-tauri/src/commands/services/mode/linux_bench_tests.rs`. Chacun est un geste de l'app et un processus, sur un vrai `AppState` bâti sur un dossier de données partagé, comme deux lancements de l'app : `apply_project_target`, `apply_native_plan`, `reconcile_container_workloads`, avec les vraies étapes de `AppProjectSwitchSteps`, le vrai `PodmanCli` en `Channel::Local`, et les natifs installés par `DatastoreService::install_service` et `PhpService::download_version`. Ils exigent `FADOGEN_DISPOSABLE_LINUX_BENCH=1` et le fichier `/etc/fadogen-bench-vm` que le pilote pose sur la VM qu'il a clonée. Une seule couture a été ajoutée hors des tests, elle-même sous `#[cfg(test)]` : `paths::init_test_app_data_dir`, à côté de `init_test_identifier`.
+
+Ce que cette voie n'atteint pas est rendu non joué plus bas : l'interface, les événements rendus à l'écran, le tray, et l'assemblage de `get_mode_status` par la commande Tauri, dont le banc lit les trois sources, `get_status` du domaine et les deux emplacements d'avertissement de l'état.
+
+Natifs réels : `https://binaries.fadogen.app/metadata-services-linux-arm64.json` sert MariaDB 10 à 12, MySQL 8 et 9, PostgreSQL 14 à 18, Redis 8 et Valkey 9, et `metadata-php-linux-arm64.json`, `metadata-typesense-linux-arm64.json` et `metadata-garage-linux-arm64.json` répondent 200, lu par `curl`.
+
+## Le portail
+
+`supports_container_mode` reste fermé à Linux dans main, et cette PR n'y touche pas. La preuve est jouée sur l'arbre intact, avant toute ouverture, par `linux_bench_main_keeps_the_portal_closed` : un vrai Moteur au-dessus du plancher répond, la plateforme seule refuse, et le geste réel ne dépose rien.
+
+```
+[bench] detect PodmanStatus { installed: true, version: Some("5.4.2"), minimum_version: "5.4", platform_supported: false, probe_error: None, unavailable_reason: Some(PlatformUnsupported) }
+[bench] gesture on the closed portal: Err(Service(ContainerModeUnsupportedPlatform))
+[bench] quadlet directory after the refusal: CommandOutput { code: Some(2), stdout: "", stderr: "ls: cannot access '/home/admin/.config/containers/systemd': No such file or directory\n" }
+test result: ok. 1 passed
+```
+
+Fedora rend la même sortie avec `version: Some("5.8.2")`. Le portail s'ouvre ensuite par `open-portal.sh`, un `sed` sur la copie du dépôt dans la VM, qui vérifie qu'une seule ligne a bougé. Cette copie part de l'hôte par `rsync` et n'y revient jamais, et la VM est supprimée.
+
+```
+42c42
+<         self == Self::MACOS_ARM64
+---
+>         self == Self::MACOS_ARM64 || self.os == "linux"
+```
+
+Deux autres correctifs locaux à la VM contournent [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204) pour que le banc mesure la suite : `workaround-activating.py` attend que le membre base quitte `activating`, `workaround-ready.py` laisse cinq secondes au serveur du membre avant la sauvegarde. Les défauts ont été mesurés sans eux, les allers-retours avec. Côté environnement, `/usr/sbin` rejoint le `PATH` pour [#207](https://github.com/fouteox/tauri-fadogen/issues/207), `libxcrypt-compat` est installé sous Fedora pour [#208](https://github.com/fouteox/tauri-fadogen/issues/208), et le Caddy épinglé reçoit `cap_net_bind_service` par `setcap`, ce que pose l'onboarding de l'app.
+
+## Banc
+
+- Hôte : macOS 27.0, Tart 2.37.0, réseau partagé par défaut. Le réseau local répondait depuis le shell de l'agent, sondé par `ping` et `nc` sur le port 22 de chaque VM avant toute mesure.
+- Deux VM jetables, clonées, 4 vCPU, 6 Gio et 40 Go de disque, supprimées après le banc par `tart stop` puis `tart delete`, `tart list | grep -c bench192` rendant ensuite `0` : `fadogen-bench192-debian-c1d8d2` depuis `ghcr.io/cirruslabs/debian:trixie`, digest `sha256:544f204fbfcca222f34256650534defc2fa7864fada3f84fb2d5cec1dd7eb7d6`, et `fadogen-bench192-fedora-a3dd5f` depuis `ghcr.io/cirruslabs/fedora:42`, digest `sha256:05e70bebc61baf692bd98444f1ab2404747415ca3b107dd8216a4d8491d26ce0`.
+- Amorçage par l'agent invité de Tart, comme au banc de #147 : clé SSH éphémère pour `admin`, mot de passe connu verrouillé, timers d'APT arrêtés sur Debian, `systemd-resolved` pointé sur `1.1.1.1`. Les mesures passent par SSH en `admin`, uid 1000, donc dans une vraie session logind. La clé est effacée avec les VM.
+- Projet : un vrai Laravel 13, créé par `composer create-project laravel/laravel` dans l'image PHP épinglée, `.env` aux identifiants que Fadogen donne à un natif, `root` sans mot de passe sur `127.0.0.1`. Trois routes de banc lisent la base et le cache, écrivent une ligne, une clé à TTL et un fichier, et envoient un mail.
+- Le côté natif est semé et relu par Laravel lui-même, `artisan` tournant dans un conteneur jetable qui joint les natifs par `pasta:--map-host-loopback,169.254.1.3`, sans relabel de l'arbre. Aucun format de clé n'est donc deviné : la clé semée se lit `benchmaria-database-benchmaria-cache-bench-native-key` dans la base logique 1, et une clé étrangère attend dans la base 0.
+- Compilation de la suite de tests du crate sur la VM : `1m58` à froid sous Debian, `2m07` sous Fedora, Rust 1.98.1.
+
+Le pilote `scripts/testing/bench-linux-code.sh` et les scripts de `scripts/testing/linux-code-bench/` sont ceux qui ont tourné sur les VM, l'enchaînement ayant été conduit à la main, étape par étape. Le pilote les consolide et n'a pas été rejoué d'un seul tenant : `make test-linux-bench` le lance.
+
+## Mesures
+
+| Mesure du ticket                                    | Debian 13                                                                               | Fedora 42                                                                               |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Dépôt par le canal local, retour au `daemon-reload` | passée                                                                                  | passée                                                                                  |
+| Démarrage du pod d'un Laravel réel                  | échouée sans contournement, [#203](https://github.com/fouteox/tauri-fadogen/issues/203) | échouée sans contournement, [#203](https://github.com/fouteox/tauri-fadogen/issues/203) |
+| `TimeoutStartSec=90` sur le pod et chaque membre    | passée                                                                                  | passée, défaut `45s`                                                                    |
+| Section `[Service]` d'un `.pod` sur un vrai Podman  | passée, 5.4.2                                                                           | passée, 5.8.2                                                                           |
+| Écriture du membre PHP, `User=0:0` et `:z`          | passée                                                                                  | passée, arbre relabellisé                                                               |
+| Sonde d'écriture                                    | passée, et refus prouvé                                                                 | passée, et refus prouvé                                                                 |
+| Réconciliation de la base                           | passée avec contournement                                                               | passée avec contournement                                                               |
+| Copie MariaDB 12, deux sens                         | passée avec contournements                                                              | passée avec contournements                                                              |
+| Copie MySQL 9, deux sens, natif en `root@localhost` | passée avec contournements                                                              | passée avec contournements                                                              |
+| Copie PostgreSQL 18, deux sens                      | passée avec contournements                                                              | passée avec contournements                                                              |
+| Copie du cache, Redis 8 et Valkey 9, deux sens      | passée avec contournements                                                              | passée avec contournements                                                              |
+| Mailpit et Typesense réels en `169.254.1.3`, SMTP   | passée                                                                                  | passée                                                                                  |
+| Reverb et Garage réels                              | non jouée                                                                               | non jouée                                                                               |
+| Proxy local vers le port publié                     | partielle, [#207](https://github.com/fouteox/tauri-fadogen/issues/207)                  | partielle                                                                               |
+| Linger activé par l'app                             | passée                                                                                  | passée                                                                                  |
+| Avertissement network-online et son correctif       | passée                                                                                  | cible active, rien à avertir                                                            |
+| Retour après reboot, `boot_id`, passe de lancement  | passée                                                                                  | passée                                                                                  |
+| Zéro refus AVC                                      | sans objet                                                                              | passée                                                                                  |
+| Interface, événements rendus, tray                  | non jouée                                                                               | non jouée                                                                               |
+
+## Debian 13, le plancher
+
+Versions relevées : Debian GNU/Linux 13 trixie, noyau `6.12.105+deb13-arm64`, Podman `5.4.2+ds1-2+b2`, netavark `1.14.0-2`, aardvark-dns `1.14.0-3`, passt `0.0~git20250503.587980c-2+deb13u1`, crun `1.21-1`, conmon `2.1.12-4`, systemd `257.13-1~deb13u1`. Pas de SELinux. Images tirées par l'app : `serversideup/php:8.4.23-frankenphp-v4.5.1`, `mariadb:12.3.3`, `mysql:9.7.2`, `postgres:18.6`, `redis:8.10.1`, `valkey/valkey:9.1.2`. Natifs installés par l'app : PHP 8.4, MariaDB 12.3.3, MySQL 9.7.2, PostgreSQL 18.6, Redis 8.10.2, Valkey 9.1.2.
+
+### Suites existantes, arbre intact
+
+```sh
+cargo test --locked --lib -- mode:: units:: podman::
+# test result: FAILED. 483 passed; 7 failed; 11 ignored
+```
+
+Les sept échecs sont ceux de [#206](https://github.com/fouteox/tauri-fadogen/issues/206), tous dans `mode::manager::tests` :
+
+```
+a_deposited_unit_no_pod_copy_can_attribute_is_not_observed
+entering_the_container_mode_copies_the_project_data_into_its_member
+mode_status_observes_the_deposited_project_units_too
+mode_status_on_a_local_host_says_no_machine_and_observes_the_units
+mode_status_reports_the_units_with_a_container_project_on_a_running_machine
+observable_units_attribute_every_deposited_unit_to_its_project
+the_members_of_a_switched_off_pod_are_expected_inactive_too
+```
+
+Les bancs d'images de `make test-containers` et de la CI passent tous les six sur la VM, par `FADOGEN_DISPOSABLE_DATABASE_TESTS=1 cargo test --locked --lib <test> -- --ignored` :
+
+```
+pinned_images_reconcile_credentials_without_losing_data: ok, 39.10s
+a_mariadb_project_carries_its_data_across_both_switches: ok, 15.11s
+a_mysql_project_carries_its_data_across_both_switches: ok, 22.54s
+a_postgresql_project_carries_its_data_across_both_switches: ok, 6.41s
+a_redis_project_carries_its_cache_keys_across_both_switches: ok, 24.96s
+a_valkey_project_carries_its_cache_keys_across_both_switches: ok, 25.21s
+```
+
+Ils relient leurs conteneurs par un bridge nommé et ne disent donc rien de la passerelle, que mesurent les allers-retours plus bas.
+
+### Natifs installés par l'app
+
+`linux_bench_holds_the_native_services` installe, initialise, enregistre et démarre chaque natif par les services de l'app, puis les tient le temps du banc.
+
+```
+[bench] php 8.4 installed in 5.48030839s
+[bench] native mariadb:12:3306 up in 10.838729414s
+[bench] native redis:8:6379 up in 1.624760009s
+[bench] native mysql:9:3307 up in 12.781445381s
+[bench] native valkey:9:6380 up in 839.086667ms
+[bench] native postgresql:18:5432 up in 5.583768211s
+```
+
+Chacun n'écoute que `127.0.0.1`, lu par `ss -ltnH`. Le MariaDB natif porte `root@127.0.0.1`, `root@::1` et `root@localhost`, le MySQL natif `root@localhost` seul, lus par `SELECT user,host FROM mysql.user`.
+
+### Défaut [#203](https://github.com/fouteox/tauri-fadogen/issues/203) : le membre `activating`
+
+Première entrée en conteneur, arbre de main, portail ouvert, sans contournement :
+
+```
+[bench] enter benchmaria in 7.398566484s: Err(Service(InitFailed("the reconciliation of benchmaria did not complete: Unit fadogen-benchmaria-pod.service failed: database activity is indeterminate")))
+```
+
+Le dépôt a eu lieu, le pod et ses trois membres tournent une seconde plus tard. La course, mesurée à la main trois fois sur trois :
+
+```sh
+systemctl --user restart fadogen-benchmaria-pod.service
+systemctl --user is-active fadogen-benchmaria-db.service   # activating, rc=3
+sleep 0.5
+systemctl --user is-active fadogen-benchmaria-db.service   # active
+```
+
+Le geste rejoué rend la même erreur en 1,4 s. Fedora la rend en 7,1 s.
+
+### Défaut [#204](https://github.com/fouteox/tauri-fadogen/issues/204) : la sauvegarde avant le serveur
+
+Contournement de [#203](https://github.com/fouteox/tauri-fadogen/issues/203) en place, pod déjà déposé :
+
+```
+[bench] log WARN [Mode] The data of benchmaria was not copied: The data of benchmaria could not be copied: the target could not be saved
+[bench] enter benchmaria in 738.20824ms: Err(Service(DataCopyFailed { name: "benchmaria", detail: "the target could not be saved" }))
+```
+
+L'écart entre l'Unit et le serveur, par `ready-gap.sh`, depuis le `start` du pod :
+
+```
+ 319 ms unit=activating server=refused: Error: no container with name or ID "fadogen-benchmaria-db" found
+ 773 ms unit=activating server=refused: ERROR 2002 (HY000): Can't connect to local server through socket '/run/mysqld/mysqld.sock' (2)
+1055 ms unit=active server=refused: ERROR 2002 (HY000): Can't connect to local server through socket '/run/mysqld/mysqld.sock' (2)
+1367 ms unit=active server=refused: ERROR 2002 (HY000): Can't connect to local server through socket '/run/mysqld/mysqld.sock' (2)
+1682 ms unit=active server=ready
+```
+
+### Défaut [#205](https://github.com/fouteox/tauri-fadogen/issues/205) : les données natives perdues
+
+La chaîne complète, chaque geste étant celui de l'app. Le natif porte `native-1` et `native-2`, relus par `select label from benchmaria.bench_rows` avant le retour. Les deux premières entrées échouent sur [#203](https://github.com/fouteox/tauri-fadogen/issues/203), et la première a déjà écrit le mode conteneur. Le contournement de [#203](https://github.com/fouteox/tauri-fadogen/issues/203) posé, une troisième entrée bute sur un oubli du banc, la version PHP par défaut, voir les pièges. La quatrième aboutit : c'est le premier geste réussi, comme le serait celui d'un utilisateur une fois [#203](https://github.com/fouteox/tauri-fadogen/issues/203) corrigé, ou après tout autre échec passager entre l'écriture du mode et la copie.
+
+```
+[bench] enter benchmaria in 557.13481ms: Ok(())
+```
+
+Depuis le pod, `SQLSTATE[42S02]: Base table or view not found: 1146 Table 'benchmaria.bench_rows' doesn't exist` : le membre est réconcilié et vide, le projet ayant été lu déjà en conteneur. Puis le retour au natif :
+
+```
+[bench] plan NativeSwitchPlan { installs: [], env_writes: [], warnings: [] }
+[bench] plan applied in 7.212328344s: Ok(())
+[bench] return in 8.414444825s: Ok(())
+```
+
+```sh
+mariadb -h127.0.0.1 -uroot -N -e "select label from benchmaria.bench_rows"
+# ERROR 1146 (42S02) at line 1: Table 'benchmaria.bench_rows' doesn't exist
+ls -la ~/fadogen-bench/app/data-backups   # vide
+```
+
+### Réconciliation de la base
+
+Le membre base naît avec un administrateur à mot de passe tiré au sort, et le projet garde le `.env` que Fadogen donne à un natif, `DB_USERNAME=root` et `DB_PASSWORD=` vide. Que Laravel lise la base depuis le pod avec ce `.env`, par `/bench/read`, est donc la preuve que `database::finish` a réconcilié l'identité du membre, pour MariaDB, MySQL et PostgreSQL : les sorties sont celles de la section de la copie. Sans le contournement de [#203](https://github.com/fouteox/tauri-fadogen/issues/203) cette réconciliation n'est jamais atteinte.
+
+### Dépôt, générateur et `[Service]` d'un `.pod`
+
+Après l'entrée, le dossier du canal local `~/.config/containers/systemd` porte les six fichiers, et le générateur les a relus au `daemon-reload` que le geste conduit :
+
+```sh
+ls /run/user/1000/systemd/generator/ | grep fadogen-benchmaria
+# fadogen-benchmaria-886f6e21-mariadb12-data-volume.service
+# fadogen-benchmaria-886f6e21-redis8-data-volume.service
+# fadogen-benchmaria-cache.service
+# fadogen-benchmaria-db.service
+# fadogen-benchmaria-php.service
+# fadogen-benchmaria-pod.service
+```
+
+Le fichier `.pod` déposé par l'app :
+
+```ini
+[Pod]
+PodName=fadogen-benchmaria
+Network=pasta:--map-host-loopback,169.254.1.3
+PublishPort=127.0.0.1:20000:8080
+
+[Service]
+TimeoutStartSec=90
+
+[Install]
+WantedBy=default.target
+```
+
+Premier passage sur un vrai Podman de la section `[Service]` d'un `.pod`, que #186 ne tenait que de la lecture de `ConvertPod`. Le service généré, par `systemctl --user cat fadogen-benchmaria-pod.service`, la porte telle quelle à côté de ce que le générateur ajoute :
+
+```
+[X-Pod]
+[Service]
+TimeoutStartSec=90
+ExecStartPre=/usr/bin/podman pod create --infra-conmon-pidfile=%t/%N.pid --pod-id-file=%t/%N.pod-id --exit-policy=stop --replace --publish 127.0.0.1:20000:8080 --network pasta:--map-host-loopback,169.254.1.3 --infra-name fadogen-benchmaria-infra --name fadogen-benchmaria
+Type=forking
+Restart=on-failure
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user show fadogen-benchmaria-{pod,php,db,cache}.service -p TimeoutStartUSec
+# TimeoutStartUSec=1min 30s, quatre fois
+```
+
+Sous Debian le défaut vaut déjà 90 s : la mesure qui discrimine est celle de Fedora. Le pasta du pod, par `pgrep -a pasta`, et le port publié, par `ss -ltnH`, sont ceux de #147 : `--map-host-loopback 169.254.1.3`, et `127.0.0.1:20000` seul.
+
+### Membre PHP, écriture et sonde
+
+Le membre déposé porte `User=0:0` et `Volume=/home/admin/Sites/benchmaria:/home/admin/Sites/benchmaria:z`, et le service généré les transmet en `--user 0:0` et `-v …:z`. `podman exec fadogen-benchmaria-php id` rend `uid=0(root)`. Laravel écrit depuis le pod, et le fichier appartient à l'utilisateur de l'hôte :
+
+```
+{"bytes":3,"file":"\/home\/admin\/Sites\/benchmaria\/storage\/app\/bench-pod.txt"}
+-rw-r--r-- 1 1000 1000 3 Sep 18 13:44 /home/admin/Sites/benchmaria/storage/app/bench-pod.txt
+```
+
+La sonde seule, par `linux_bench_probes_the_project_write`, sur l'arbre du projet puis sur un dossier de root :
+
+```
+[bench] probe in 420.992335ms: Ok(())
+[bench] probe of a tree the user does not own: Err(WriteProbeFailed { path: "/srv/fadogen-bench-foreign", detail: "tee: /srv/fadogen-bench-foreign/.fadogen-write-probe-fadogen-write-probe-1789740545605809263-1: Permission denied" })
+```
+
+### Copie des données, dans les deux sens
+
+`round-trip.sh` sème le natif, entre en conteneur, lit et écrit depuis le pod par le port publié, revient au natif et relit le natif. Les trois projets rendent les mêmes lignes. Depuis le pod après l'entrée, puis depuis le natif après le retour :
+
+```
+{"rows":["native-1","native-2"],"cache":"seeded-natively","pod_cache":null,"user":"0"}
+{"rows":["native-1","native-2","pod"],"native":"seeded-natively","pod":"written-by-pod"}
+```
+
+La ligne et la clé écrites dans le pod sont dans le natif au retour, la clé native à TTL a traversé dans les deux sens, `data-backups` est vide après chaque copie réussie, et le plan de retour ne demande rien, `NativeSwitchPlan { installs: [], env_writes: [], warnings: [] }`.
+
+| Projet                   | Entrée, tirage des images compris | Plan et copie de retour | Retour entier                                                    |
+| ------------------------ | --------------------------------- | ----------------------- | ---------------------------------------------------------------- |
+| MariaDB 12 et Redis 8    | 18,5 s                            | 6,6 s                   | voir [#209](https://github.com/fouteox/tauri-fadogen/issues/209) |
+| MySQL 9 et Valkey 9      | 41,2 s                            | 8,2 s                   | 15,8 s                                                           |
+| PostgreSQL 18 et Redis 8 | 24,9 s                            | 6,0 s                   | 14,4 s                                                           |
+
+L'entrée compte les cinq secondes du contournement de [#204](https://github.com/fouteox/tauri-fadogen/issues/204). Le retour du premier projet a copié ses données et persisté le mode natif, puis rendu `PortInUse { port: 9084, process_info: "php-fpm (PID 37136)" }` : c'est [#209](https://github.com/fouteox/tauri-fadogen/issues/209), le PHP-FPM laissé par le processus de test précédent. Le script tue depuis ce maître avant chaque retour.
+
+### Services partagés et SMTP
+
+De vrais binaires liés au seul `127.0.0.1` de l'hôte, sur les ports de Fadogen : Mailpit v1.31.1, la version épinglée par `bundled-versions.json`, sur 8025 et 1025, et le Typesense 30.2 publié pour `linux-arm64` sur 8108. Le membre PHP a reçu `MAIL_HOST=169.254.1.3`, lu par `getenv` depuis Laravel.
+
+```sh
+podman exec fadogen-benchmaria-php curl -s http://169.254.1.3:8108/health   # {"ok":true}
+podman exec fadogen-benchmaria-php curl -s -o /dev/null -w '%{http_code}' http://169.254.1.3:8025/   # 200
+curl -s http://127.0.0.1:20000/bench/mail        # {"sent":true,"host":"169.254.1.3"}
+curl -s http://127.0.0.1:8025/api/v1/messages    # total 1, "Fadogen bench" pour bench@example.com
+```
+
+L'envoi SMTP de bout en bout, que #147 et #187 laissaient non mesuré, passe : Laravel dans le pod, Mailpit natif sur le loopback de l'hôte. Le projet de banc ne nomme ni Typesense ni Garage ni Reverb dans son `.env`, donc `TYPESENSE_HOST`, `AWS_ENDPOINT` et `REVERB_HOST` ne lui sont pas injectés, ce que Laravel lit aussi.
+
+### Proxy local
+
+Le geste écrit le fichier du projet sous `config/caddy/projects` :
+
+```
+https://benchmaria.dev.localhost {
+    tls {
+        issuer internal {
+            ca local
+        }
+    }
+    reverse_proxy 127.0.0.1:20000
+}
+```
+
+Servi par le Caddy 2.11.4 épinglé, importé par un Caddyfile de banc sur les ports 8081 et 8443, il relaie vers le pod :
+
+```sh
+curl -sk --resolve benchmaria.dev.localhost:8443:127.0.0.1 https://benchmaria.dev.localhost:8443/bench/read
+# {"rows":["native-1","native-2","pod"],"cache":"seeded-natively","pod_cache":"written-by-pod","user":"0"}
+```
+
+Réserve : le Caddy que l'app lance elle-même, sur 443 et avec son Caddyfile principal, n'a pas servi de requête au banc. La passe de lancement le réconcilie sans erreur une fois [#207](https://github.com/fouteox/tauri-fadogen/issues/207) contourné, voir plus bas.
+
+### Linger
+
+`Linger=no` et aucun fichier sous `/var/lib/systemd/linger/` avant le premier geste. Après lui, sans `sudo` et sans avertissement :
+
+```
+Linger=yes
+-rw-r--r-- 1 root root 0 Sep 18 13:34 admin
+[bench] linger_warning=None
+```
+
+L'heure du fichier est celle du premier geste : c'est `ensure_container_runtime` qui l'a posé, avant l'échec de [#203](https://github.com/fouteox/tauri-fadogen/issues/203). Le refus par une règle polkit durcie reste non joué.
+
+### Reboot et passe de lancement
+
+Redémarrage par `sudo systemctl reboot` dans la VM, état relevé par l'agent invité de Tart, sans session :
+
+```
+boot_id before: 557891c6-dea3-48bd-ae9d-25cd6060ab94
+boot_id after:  e34a4701-8fc1-4c8f-bbf6-cf580c10fbc5
+State=lingering
+Linger=yes
+fadogen-benchmaria Running
+ActiveEnterTimestamp=Fri 2026-09-18 13:56:42 UTC
+```
+
+Le projet répond sur son port publié avec ses données. Puis `linux_bench_replays_the_launch_pass` joue `reconcile_container_workloads` comme un lancement de l'app :
+
+```
+[bench] launch pass in 93.374633ms: None
+[bench] linger_warning=None
+[bench] network_online_warning=None
+ActiveEnterTimestamp=Fri 2026-09-18 13:56:42 UTC
+```
+
+Aucun geste : l'horodatage du pod n'a pas bougé, ce que `boot::plan` promettait d'un hôte local depuis #185. Avant le contournement de [#207](https://github.com/fouteox/tauri-fadogen/issues/207) la même passe rendait `Some(InitFailed("Config generation failed: Caddy requires port-binding capability. Complete PKI setup first."))`, la capacité pourtant posée. La passe journalise à chaque fois `Ignoring reference file with an unsafe name: .database`, le dossier des reçus de base : un bruit, sans effet.
+
+### Avertissement network-online et son correctif
+
+Sur l'image, `cloud-config.service` et `cloud-final.service` tirent la cible, comme au banc de #147. Pour un hôte que rien ne tire, cloud-init est coupé par `/etc/cloud/cloud-init.disabled`, puis la VM redémarrée :
+
+```
+network-online.target: inactive
+podman-user-wait-network-online.service: ExecMainStartTimestamp=13:58:15, ExecMainExitTimestamp=13:59:44, Result=timeout
+fadogen-benchmaria-pod.service: ActiveEnterTimestamp=13:59:44
+```
+
+Le pod attend 89 s. La passe de lancement avertit, avec la commande à coller :
+
+```
+[bench] network_online_warning=Some(NetworkOnlineInactive { command: "sudo mkdir -p /etc/systemd/system/user@1000.service.d\nprintf '[Unit]\\nWants=network-online.target\\nAfter=network-online.target\\n' | sudo tee /etc/systemd/system/user@1000.service.d/fadogen-network.conf >/dev/null\nsudo systemctl daemon-reload\nsudo systemctl start network-online.target", state: "inactive" })
+```
+
+Cette commande collée telle quelle, puis un nouveau reboot :
+
+```
+network-online.target: active, tirée par user@1000.service seule
+podman-user-wait-network-online.service: Result=success, départ et fin à 14:00:16
+fadogen-benchmaria-pod.service: ActiveEnterTimestamp=14:00:16
+[bench] network_online_warning=None
+```
+
+La transposition que #191 laissait à prouver tient sur un hôte où rien d'autre ne tire la cible : le drop-in sur `user@<uid>.service` de l'utilisateur qui fait tourner l'app suffit, linger actif. Ce n'est pas un poste de bureau : qui tire la cible sous NetworkManager reste à #194.
+
+## Fedora 42, SELinux
+
+Versions relevées : Fedora Linux 42 Cloud Edition, noyau `6.14.0-63.fc42.aarch64`, Podman `5.8.2-1.fc42`, netavark `1.17.2-1`, aardvark-dns `1.17.1-1`, passt `0^20260120.g386b5f5-1`, crun `1.27.1-1`, conmon `2.2.1-2`, container-selinux `2.247.0-1`, selinux-policy `42.24-1`, systemd `257.13-1`. SELinux `Enforcing`. L'image livrait Podman 5.4.1, monté en 5.8.2 par `dnf upgrade`.
+
+Mêmes scripts et mêmes tests. Arbre intact : `483 passed; 7 failed`, les sept de [#206](https://github.com/fouteox/tauri-fadogen/issues/206), et le portail fermé prouvé par le même test. Les natifs s'installent par l'app, MariaDB en 20,8 s, MySQL en 18,9 s, PostgreSQL en 5,9 s. [#203](https://github.com/fouteox/tauri-fadogen/issues/203) se reproduit à l'identique. Le défaut [#207](https://github.com/fouteox/tauri-fadogen/issues/207) n'apparaît pas, `getcap` étant dans `/usr/bin`.
+
+### `TimeoutStartSec`, la mesure qui discrimine
+
+```sh
+systemctl --user show -p DefaultTimeoutStartUSec          # DefaultTimeoutStartUSec=45s
+systemctl --user show fadogen-benchmaria-{pod,php,db,cache}.service -p TimeoutStartUSec
+# TimeoutStartUSec=1min 30s, quatre fois
+```
+
+Le service généré du pod porte `TimeoutStartSec=90` sous sa section `[Service]`, Podman 5.8.2 passant `--exit-policy stop` et `--pod fadogen-benchmaria` là où la 5.4.2 écrivait `--exit-policy=stop` et `--pod-id-file`, sans effet sur Fadogen.
+
+### Montage, relabel et écriture
+
+L'arbre est remis à son label d'origine par `restorecon -RF` avant chaque entrée, le conteneur qui sème le natif montant sans relabel. Le `:z` que l'app écrit fait donc seul le travail :
+
+```
+label before: unconfined_u:object_r:user_home_t:s0 /home/admin/Sites/benchmaria
+[bench] enter benchmaria in 18.94011216s: Ok(())
+label after: system_u:object_r:container_file_t:s0 /home/admin/Sites/benchmaria
+{"bytes":3,"file":"\/home\/admin\/Sites\/benchmaria\/storage\/app\/bench-pod.txt"}
+-rw-r--r--. 1 1000 1000 3 Sep 18 14:17 /home/admin/Sites/benchmaria/storage/app/bench-pod.txt
+```
+
+La sonde passe en 328 ms sur le projet. Sur le dossier de root elle est refusée par le relabel lui-même, avant toute écriture : `Error: lsetxattr(label=system_u:object_r:container_file_t:s0) /srv/fadogen-bench-foreign: operation not permitted`.
+
+### Copie, services partagés, proxy
+
+Les trois allers-retours rendent les mêmes lignes que sous Debian. Celui de MySQL et Valkey :
+
+```
+[bench] enter benchmysql in 43.164013245s: Ok(())
+{"rows":["native-1","native-2"],"cache":"seeded-natively","pod_cache":null,"user":"0"}
+[bench] return in 15.775564454s: Ok(())
+{"rows":["native-1","native-2","pod"],"native":"seeded-natively","pod":"written-by-pod"}
+```
+
+MariaDB entre en 18,9 s et revient en 14,6 s, PostgreSQL en 30,6 s et 15,1 s. Les services partagés et le proxy, par les mêmes scripts :
+
+```
+{"MAIL_HOST":"169.254.1.3","TYPESENSE_HOST":false,"AWS_ENDPOINT":false,"REVERB_HOST":false,"DB_HOST":"127.0.0.1","REDIS_HOST":"127.0.0.1"}
+{"ok":true}
+200
+{"sent":true,"host":"169.254.1.3"}
+{"total":1,"first":{"Subject":"Fadogen bench","To":"bench@example.com"}}
+{"rows":["native-1","native-2","pod"],"cache":"seeded-natively","pod_cache":"written-by-pod","user":"0"}
+```
+
+Dans l'ordre : l'environnement du membre lu par Laravel, Typesense et Mailpit depuis le membre, le mail envoyé puis relu dans Mailpit, et le projet lu à travers le Caddy épinglé.
+
+Le premier retour au natif a d'abord rendu une erreur, données copiées et mode persisté : c'est [#208](https://github.com/fouteox/tauri-fadogen/issues/208), levé pour la suite par `libxcrypt-compat`.
+
+```
+[bench] log ERROR [PHP-FPM 8.4 stderr] /home/admin/fadogen-bench/app/bin/php84/php-fpm: error while loading shared libraries: libcrypt.so.1: cannot open shared object file: No such file or directory
+[bench] return in 13.525787783s: Err(Service(InitFailed("PHP-FPM 8.4 exited during startup (exit status: 127)")))
+```
+
+### Reboot, passe de lancement et AVC
+
+```
+boot_id before: 38a26199-14b0-4f4f-b719-e51555cb2050
+boot_id after:  c739f048-7f2a-4931-933f-8df4eecb6136
+State=lingering  Linger=yes
+fadogen-benchmaria Running, ActiveEnterTimestamp=Fri 2026-09-18 14:20:50 UTC
+[bench] launch pass in 113.527697ms: None
+ActiveEnterTimestamp=Fri 2026-09-18 14:20:50 UTC
+```
+
+```sh
+sudo ausearch -m avc -ts today </dev/null | grep -c '^type=AVC'   # 0
+```
+
+Zéro refus AVC sur toute la journée du banc, trois bascules, trois retours, la sonde et son refus compris, ce dernier étant un `EPERM` de `lsetxattr` et non un refus de la politique.
+
+## Non joué
+
+- L'interface : la carte du Moteur, les événements rendus, le tray, et l'assemblage du statut par la commande Tauri. La voie des tests ne monte pas l'app, et aucun build Tauri n'a été lancé.
+- De vrais Reverb et Garage. Garage demande un cluster initialisé et Reverb une application PHP, que le banc n'a pas montés. La passerelle qu'ils emprunteraient est celle que Mailpit et Typesense prouvent.
+- Le Caddy lancé par l'app sur 443 servant une requête, et la chaîne PKI de l'onboarding, qui demande `pkexec`.
+- Le refus du linger par une règle polkit durcie, et un poste de bureau sous NetworkManager : #194, avec Ubuntu 26.04 et x86_64.
+- Un démarrage à froid qui approcherait les 90 s.
+- L'interrupteur d'un projet sans quitter le mode, le balayage des orphelins à la suppression d'un projet, et Octane : hors de la liste du ticket.
+- Le pilote `bench-linux-code.sh` d'un seul tenant, voir [Banc](#banc).
+
+## Pièges du banc
+
+- zsh lit `$IP:f` comme un modificateur : dans un script généré par un heredoc, écrire `${IP}:`. Payé une fois, sur la cible de `rsync`.
+- Un `nohup … &` lancé à travers SSH sans `</dev/null` garde la session ouverte : le script de la VM finit et la commande de l'hôte ne rend jamais la main.
+- `tart exec … sudo systemctl reboot` ne revient pas sous Fedora, l'agent invité mourant avec l'invité. Le lancer en arrière-plan et le tuer.
+- La page d'erreur de Laravel pèse 600 Ko sur quelques lignes : ne jamais l'imprimer, filtrer la réponse par `grep '^{'`.
+- Un `rsync --delete` du dépôt défait les correctifs locaux à la VM : pousser ensuite les seuls fichiers qui changent.
+- Créer le projet par un conteneur monté en `:z` relabellise l'arbre avant la mesure du `:z` de l'app. Monter avec `--security-opt label=disable`, et rendre le label par `restorecon -RF`.
+- Après un échec de [#203](https://github.com/fouteox/tauri-fadogen/issues/203) ou de [#204](https://github.com/fouteox/tauri-fadogen/issues/204) le projet est déjà en conteneur : le geste suivant ne copie plus, et un retour au natif détruit la semence. Arrêter le script à l'échec de l'entrée.
+- Sans version PHP par défaut en base, le rendu du Caddyfile principal échoue, `PHP default version not set` : l'onboarding de l'app la pose, le banc aussi.
+- Debian 13 n'a ni `bc` ni `getcap` dans le `PATH` d'un utilisateur. Compter en millisecondes par `date +%s%N`.
