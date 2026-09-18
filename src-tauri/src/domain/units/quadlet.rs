@@ -193,8 +193,19 @@ fn volume(mount: &VolumeMount) -> String {
         VolumeSource::HostPath(path) => path.to_string_lossy().into_owned(),
         VolumeSource::Unit(name) => format!("{name}.volume"),
     };
-    let options = if mount.read_only { ":ro" } else { "" };
-    format!("{source}:{}{options}", mount.target)
+    // Podman reads the options as one comma-separated list.
+    let relabel = mount.relabel.map(|relabel| relabel.to_string());
+    let options: Vec<&str> = mount
+        .read_only
+        .then_some("ro")
+        .into_iter()
+        .chain(relabel.as_deref())
+        .collect();
+    if options.is_empty() {
+        format!("{source}:{}", mount.target)
+    } else {
+        format!("{source}:{}:{}", mount.target, options.join(","))
+    }
 }
 
 fn restart(policy: RestartPolicy) -> &'static str {
@@ -409,7 +420,7 @@ mod tests {
     use super::*;
 
     use crate::domain::units::model::{
-        ContainerUser, EnvVar, PinnedImage, PublishedPort, VolumeMount,
+        ContainerUser, EnvVar, MountRelabel, PinnedImage, PublishedPort, VolumeMount,
     };
     use std::net::{IpAddr, Ipv4Addr};
 
@@ -589,6 +600,29 @@ WantedBy=default.target
         mount.read_only = true;
         unit.volumes = vec![mount];
         assert!(unit.render().contains("Volume=/srv/conf:/etc/redis:ro\n"));
+    }
+
+    #[test]
+    fn relabeled_mount_appends_the_z_option() {
+        let mut unit = ContainerUnit::new("app", image());
+        let mut mount = VolumeMount::host_path("/home/dev/app", "/home/dev/app");
+        mount.relabel = Some(MountRelabel::Shared);
+        unit.volumes = vec![mount];
+        assert!(
+            unit.render()
+                .contains("Volume=/home/dev/app:/home/dev/app:z\n")
+        );
+    }
+
+    #[test]
+    fn mount_options_compose_as_one_comma_separated_list() {
+        // podman-run(1): "The OPTIONS is a comma-separated list".
+        let mut unit = ContainerUnit::new("cache", image());
+        let mut mount = VolumeMount::host_path("/srv/conf", "/etc/redis");
+        mount.read_only = true;
+        mount.relabel = Some(MountRelabel::Shared);
+        unit.volumes = vec![mount];
+        assert!(unit.render().contains("Volume=/srv/conf:/etc/redis:ro,z\n"));
     }
 
     #[test]
