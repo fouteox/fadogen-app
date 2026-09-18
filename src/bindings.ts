@@ -836,8 +836,10 @@ export type GeneratedIdentity = {
  */
 export type HostWarning = 
 /**
- *  The user's linger is off and the app could not turn it on: the pods
- *  stop when the user logs out and only come back at the next login.
+ *  The user's linger is not known to be on: it reads as missing and the
+ *  app could not turn it on, or it could not be read at all. The pods
+ *  then stop when the user logs out and only come back at the next
+ *  login.
  */
 { kind: "lingerDisabled"; 
 /**
@@ -846,10 +848,23 @@ export type HostWarning =
  */
 command: string; 
 /**
- *  What the refused command said, trimmed. Nothing is assumed about
- *  its wording.
+ *  What the command that failed said, trimmed. Nothing is assumed
+ *  about its wording.
  */
-stderr: string };
+stderr: string } | 
+/**
+ *  The system `network-online.target` is not active: the wait service
+ *  every generated service orders itself after loops on it for 90 s, so
+ *  every pod starts 90 s late until something pulls the target in.
+ */
+{ kind: "networkOnlineInactive"; 
+/**
+ *  The commands that pull the target in with the rights the app
+ *  does not have, one per line, ready to paste in a terminal.
+ */
+command: string; 
+/**  What `systemctl is-active` answered, trimmed. */
+state: string };
 
 export type Ide = "vscode" | "cursor" | "phpstorm";
 

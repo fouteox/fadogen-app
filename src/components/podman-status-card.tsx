@@ -62,7 +62,7 @@ export function PodmanStatusCard() {
             <div key={warning.kind} className="mt-1 text-xs text-warning">
               <div>{notice.message}</div>
               {notice.command !== null && (
-                <code className="mt-1 block select-all font-mono text-foreground">
+                <code className="mt-1 block select-all whitespace-pre-wrap break-all font-mono text-foreground">
                   {notice.command}
                 </code>
               )}

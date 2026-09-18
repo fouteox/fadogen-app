@@ -9,6 +9,13 @@ const LINGER: HostWarning = {
   stderr: "Could not enable linger: refused",
 };
 
+const NETWORK_ONLINE: HostWarning = {
+  kind: "networkOnlineInactive",
+  command:
+    "sudo mkdir -p /etc/systemd/system/user@$(id -u).service.d\nsudo systemctl start network-online.target",
+  state: "inactive",
+};
+
 describe("the Machine state the dashboard shows", () => {
   test("is the polled state on a host that has a Machine", () => {
     expect(shownMachineState({ hasMachine: true, machine: "stopped" }, null)).toBe("stopped");
@@ -55,6 +62,23 @@ describe("what a host warning says", () => {
   test("a refusal that said nothing shows no detail", async () => {
     const i18n = await testI18n("en");
     const notice = hostWarningNotice(i18n.t.bind(i18n), { ...LINGER, stderr: "" });
+    expect(notice.detail).toBeNull();
+  });
+
+  test.each([
+    ["en", "starts 90 seconds late"],
+    ["fr", "démarre avec 90 secondes de retard"],
+  ])("an inactive network target names the delay in %s", async (language, fragment) => {
+    const i18n = await testI18n(language);
+    const notice = hostWarningNotice(i18n.t.bind(i18n), NETWORK_ONLINE);
+    expect(notice.message).toContain(fragment);
+  });
+
+  test("an inactive network target says the state it was read in and carries the repair", async () => {
+    const i18n = await testI18n("en");
+    const notice = hostWarningNotice(i18n.t.bind(i18n), { ...NETWORK_ONLINE, state: "failed" });
+    expect(notice.message).toContain("network-online.target is failed");
+    expect(notice.command).toBe(NETWORK_ONLINE.command);
     expect(notice.detail).toBeNull();
   });
 });
