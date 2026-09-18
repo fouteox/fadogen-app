@@ -358,6 +358,16 @@ impl ErrorInfo for ServiceError {
                 "PKI error: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
+            Self::CapabilityToolNotFound => (
+                "capabilityToolNotFound",
+                "getcap was not found, the port-binding capability of Caddy could not be read",
+                ErrorArgs::None {},
+            ),
+            Self::CapabilityUnreadable(d) => (
+                "capabilityUnreadable",
+                "The port-binding capability of Caddy could not be read: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
             Self::InvalidInput(d) => (
                 "invalidInput",
                 "Invalid input: {{detail}}",

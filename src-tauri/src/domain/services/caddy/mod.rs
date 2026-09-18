@@ -4,7 +4,7 @@
 //! for local development projects.
 
 mod caddyfile;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 mod capabilities;
 mod extract;
 pub mod manager;

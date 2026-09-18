@@ -46,9 +46,14 @@ pub fn check_pki_status() -> PkiStatus {
         }
         if let Ok(binary) = paths::caddy_binary_path()
             && binary.exists()
-            && !super::capabilities::has_net_bind_capability(&binary)
         {
-            return PkiStatus::NeedsInstallation;
+            let read = super::capabilities::read_net_bind_capability(&binary);
+            if let Err(e) = &read {
+                log::warn!("[PKI] Caddy capability not read: {e:?}");
+            }
+            if super::capabilities::capability_calls_for_pki_setup(&read) {
+                return PkiStatus::NeedsInstallation;
+            }
         }
     }
 
@@ -122,7 +127,7 @@ pub fn ensure_pki_ready(caddy_binary: &Path) -> Result<()> {
     let needs_trust = generated || !is_trusted(&cert_path)?;
 
     #[cfg(target_os = "linux")]
-    let needs_capability = !super::capabilities::has_net_bind_capability(caddy_binary);
+    let needs_capability = !super::capabilities::read_net_bind_capability(caddy_binary)?;
     #[cfg(not(target_os = "linux"))]
     let needs_capability = false;
 

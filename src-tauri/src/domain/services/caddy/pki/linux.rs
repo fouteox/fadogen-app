@@ -89,7 +89,7 @@ pub fn install(path: &Path, caddy_binary: &Path) -> Result<()> {
 
     let mut script = format!("cp '{path_str}' '{dest_str}' && {update_trust_cmd}");
 
-    if !capabilities::has_net_bind_capability(caddy_binary) {
+    if !capabilities::read_net_bind_capability(caddy_binary)? {
         let caddy_str = caddy_binary
             .to_str()
             .ok_or_else(|| ServiceError::Pki("Non-UTF8 Caddy binary path".to_string()))?;

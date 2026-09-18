@@ -154,6 +154,12 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       return i18n.t("Config generation failed: {{detail}}", { detail: interp(args.detail) });
     case "pki":
       return i18n.t("PKI error: {{detail}}", { detail: interp(args.detail) });
+    case "capabilityToolNotFound":
+      return i18n.t("getcap was not found, the port-binding capability of Caddy could not be read");
+    case "capabilityUnreadable":
+      return i18n.t("The port-binding capability of Caddy could not be read: {{detail}}", {
+        detail: interp(args.detail),
+      });
     case "invalidInput":
       return i18n.t("Invalid input: {{detail}}", { detail: interp(args.detail) });
     case "versionNotFound":

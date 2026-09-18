@@ -68,11 +68,9 @@ pub async fn start_caddy_internal(
     }
 
     #[cfg(target_os = "linux")]
-    if !super::capabilities::has_net_bind_capability(&caddy_binary) {
-        return Err(ServiceError::ConfigGeneration(
-            "Caddy requires port-binding capability. Complete PKI setup first.".into(),
-        ));
-    }
+    super::capabilities::require_net_bind_capability(
+        super::capabilities::read_net_bind_capability(&caddy_binary),
+    )?;
 
     if !caddyfile.exists() {
         error!("[Caddy] Caddyfile not found at: {}", caddyfile.display());
