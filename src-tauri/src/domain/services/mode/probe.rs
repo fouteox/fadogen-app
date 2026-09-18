@@ -8,9 +8,14 @@
 //! one gesture, a path Podman cannot mount (a `:` in it) and a path outside
 //! the shared mounts of the Machine, where the write lands in a VM-local
 //! directory the host never sees (review of PR #55).
+//!
+//! The container writes as the user the PHP member runs as on the channel,
+//! so the verdict is the one the pod will live with: on a rootless Linux
+//! host the image default, uid 33, cannot write where the member can.
 
 use std::path::Path;
 
+use super::engine::php_member_user;
 use super::machine;
 use crate::domain::servers::provisioning::shell_quote;
 use crate::domain::services::error::{Result, ServiceError};
@@ -66,18 +71,22 @@ async fn probe_with_token(
     let file_name = format!("{PROBE_FILE_PREFIX}{token}");
     let target = shell_quote(&format!("{}/{file_name}", path.display()));
     let reference = image.reference();
-    let command = [
-        "podman",
-        "run",
-        "--rm",
-        "-i",
+    // The probe writes as the user the PHP member runs as on this channel,
+    // read from the source the member Unit reads: under any other user it
+    // would judge a write the pod never performs.
+    let user = php_member_user(podman.channel()).map(|user| user.to_string());
+    let mut command = vec!["podman", "run", "--rm", "-i"];
+    if let Some(user) = &user {
+        command.extend(["--user", user]);
+    }
+    command.extend([
         "--volume",
         &volume,
         "--entrypoint",
         "tee",
         &reference,
         &target,
-    ];
+    ]);
     let host_file = path.join(&file_name);
     match podman.ssh(&command, Some(token.as_bytes())).await {
         Ok(output) if output.success() => {}
@@ -130,8 +139,8 @@ fn probe_failed(path: &Path, detail: impl Into<String>) -> ServiceError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infra::podman::CommandOutput;
     use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
+    use crate::infra::podman::{Channel, CommandOutput};
 
     const TOKEN: &str = "fadogen-write-probe-42";
 
@@ -196,6 +205,42 @@ mod tests {
                 .join(format!("{PROBE_FILE_PREFIX}{TOKEN}"))
                 .exists()
         );
+    }
+
+    /// The `--user` value of the recorded probe command, `None` when the
+    /// command leaves the image default.
+    fn probe_user(podman: &ScriptedPodman) -> Option<String> {
+        let calls = podman.calls();
+        let [PodmanCall::Ssh { command, .. }] = calls.as_slice() else {
+            panic!("one probe command expected, got {calls:?}");
+        };
+        command
+            .iter()
+            .position(|word| word == "--user")
+            .map(|at| command[at + 1].clone())
+    }
+
+    #[tokio::test]
+    async fn the_probe_writes_as_the_user_the_php_member_runs_as() {
+        // A probe in uid 33 on a rootless Linux host would refuse a project
+        // the pod serves: the member runs as root of the container there,
+        // and the probe has to write as the same user (ADR 0014).
+        for podman in [ScriptedPodman::on(Channel::Local), ScriptedPodman::new()] {
+            let member = php_member_user(podman.channel()).map(|user| user.to_string());
+            let dir = tempfile::tempdir().unwrap();
+            let podman = podman.ssh_output(ok_output());
+
+            // The host side of the round trip is not arranged: only the
+            // recorded command matters here.
+            let _ = probe_with_token(&podman, dir.path(), &image(), TOKEN).await;
+
+            assert_eq!(probe_user(&podman), member, "{:?}", podman.channel());
+        }
+        assert_eq!(
+            php_member_user(Channel::Local).map(|user| user.to_string()),
+            Some("0:0".to_string())
+        );
+        assert_eq!(php_member_user(Channel::Machine), None);
     }
 
     #[tokio::test]

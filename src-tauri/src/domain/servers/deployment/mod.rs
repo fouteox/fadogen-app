@@ -88,6 +88,7 @@ impl SiteRequest {
                 container_name: Some(format!("fadogen-{}-{colour}", self.id)),
                 pod: None,
                 exec: None,
+                user: None,
                 environment: vec![],
                 networks: vec![],
                 ports: vec![PublishedPort::loopback_to(port, self.container_port)],

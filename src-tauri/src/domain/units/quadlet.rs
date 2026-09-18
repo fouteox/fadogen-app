@@ -249,6 +249,7 @@ impl ContainerUnit {
             container.push("Pod", &format!("{pod}.pod"));
         }
         container.push_opt("Exec", self.exec.as_deref());
+        container.push_opt("User", self.user.map(|user| user.to_string()).as_deref());
         for env in &self.environment {
             container.push("Environment", &environment_assignment(env));
         }
@@ -407,7 +408,9 @@ pub fn pod_service_name(unit_name: &str) -> String {
 mod tests {
     use super::*;
 
-    use crate::domain::units::model::{EnvVar, PinnedImage, PublishedPort, VolumeMount};
+    use crate::domain::units::model::{
+        ContainerUser, EnvVar, PinnedImage, PublishedPort, VolumeMount,
+    };
     use std::net::{IpAddr, Ipv4Addr};
 
     #[test]
@@ -529,6 +532,16 @@ WantedBy=default.target
         let mut unit = ContainerUnit::new("cache", image());
         unit.exec = Some("redis-server --port 6380".into());
         assert!(unit.render().contains("Exec=redis-server --port 6380\n"));
+    }
+
+    #[test]
+    fn container_user_renders_as_uid_and_gid() {
+        // One `User=` line in Podman's `uid:gid` form, and none at all when
+        // the image default is kept.
+        let mut unit = ContainerUnit::new("app", image());
+        assert!(!unit.render().contains("User="));
+        unit.user = Some(ContainerUser::ROOT);
+        assert!(unit.render().contains("\nUser=0:0\n"));
     }
 
     #[test]

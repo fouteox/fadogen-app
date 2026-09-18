@@ -9,6 +9,7 @@
 use serde::Serialize;
 
 use crate::domain::services::error::{Result, ServiceError};
+use crate::domain::units::model::ContainerUser;
 use crate::infra::podman::{Channel, PodmanPort};
 
 /// Oldest Podman the Container mode accepts on the developer machine.
@@ -60,6 +61,23 @@ impl Platform {
     /// its own milestone and its own bench.
     pub fn host_gateway(self) -> Option<&'static str> {
         self.supports_container_mode().then_some(MACOS_HOST_GATEWAY)
+    }
+}
+
+/// The user the PHP member of a project pod runs as over `channel`, `None`
+/// for the image default, uid 33. The member Unit and the write probe both
+/// read it here, so the probe can never test a user the pod does not run.
+///
+/// Over [`Channel::Local`] the Engine is rootless on the host: the default
+/// user namespace maps the container's root to the host user and every other
+/// uid to a sub-uid, so uid 33 cannot write into a project tree the host user
+/// owns, while root of the container writes files that user owns (ADR 0014).
+/// Over [`Channel::Machine`] the image default writes through the virtiofs
+/// mount of the Machine.
+pub fn php_member_user(channel: Channel) -> Option<ContainerUser> {
+    match channel {
+        Channel::Local => Some(ContainerUser::ROOT),
+        Channel::Machine => None,
     }
 }
 
