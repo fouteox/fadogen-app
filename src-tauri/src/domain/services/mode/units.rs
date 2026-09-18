@@ -41,12 +41,52 @@ pub struct UnitStatus {
     /// pod is expected inactive, and the dashboard must not paint its
     /// normal off state as a failure (review of PR #63).
     pub desired_active: bool,
-    /// The identity of the project this Unit belongs to, as its deposited
-    /// `.pod` records it (`# FadogenProject=`, ADR 0017). `None` is the
-    /// static catalog, which belongs to no project: that is what the
-    /// dashboard section shows, while a project's page shows the Units
-    /// carrying its own identity.
-    pub project: Option<String>,
+    /// The project this Unit belongs to, `None` being the static catalog,
+    /// which belongs to none: that is what the dashboard section shows,
+    /// while a project's page shows the Units carrying its own identity.
+    pub project: Option<ProjectUnit>,
+}
+
+/// What ties a Unit to the project that deposited it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectUnit {
+    /// The identity the project's deposited `.pod` records
+    /// (`# FadogenProject=`, ADR 0017): the value every Unit of that
+    /// project carries, which is how its page picks its own out of one
+    /// global observation.
+    pub identity: String,
+    /// What this Unit does for the project, so a panel can name it and find
+    /// its pod without re-deriving a Quadlet naming rule of its own.
+    pub role: UnitRole,
+}
+
+/// What a Unit does for the project that deposited it (ADR 0013).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum UnitRole {
+    /// The pod itself: its service starts and stops the whole project, and
+    /// every member below is bound to it.
+    Pod,
+    Php,
+    Database,
+    Cache,
+}
+
+impl UnitRole {
+    /// The role a member's file-name segment names, as the catalog emits it
+    /// (`fadogen-<slug>-<segment>.container`). The catalog keeps the one
+    /// list of segments; a segment with no role here is a member no panel
+    /// could name, which `every_member_the_catalog_emits_has_a_role`
+    /// refuses.
+    pub fn of_member_segment(segment: &str) -> Option<Self> {
+        match segment {
+            "php" => Some(Self::Php),
+            "db" => Some(Self::Database),
+            "cache" => Some(Self::Cache),
+            _ => None,
+        }
+    }
 }
 
 /// Every Unit Fadogen currently delivers: the static catalog. Every stop,
@@ -665,6 +705,26 @@ async fn stop_service_names(
     }
 }
 
+/// What a test reads of an observation: service, owning project identity
+/// and desired state. One reader, so the modules that compose the
+/// observation and the ones that scan for it assert the same shape.
+#[cfg(test)]
+pub fn observed(units: &[ObservableUnit]) -> Vec<(&str, Option<&str>, bool)> {
+    units
+        .iter()
+        .map(|observable| {
+            (
+                observable.service.as_str(),
+                observable
+                    .project
+                    .as_ref()
+                    .map(|project| project.identity.as_str()),
+                observable.desired_active,
+            )
+        })
+        .collect()
+}
+
 /// One service an observation panel probes, with what the panel needs to
 /// read the answer: whether it is meant to run, and which project it
 /// belongs to. A service is all the probe and the journal ever need, so a
@@ -675,9 +735,9 @@ pub struct ObservableUnit {
     /// members follow the `[Install]` presence of the deposited pod file
     /// (review of PR #63).
     pub desired_active: bool,
-    /// See [`UnitStatus::project`]: the owning project's identity, `None`
-    /// for the catalog.
-    pub project: Option<String>,
+    /// See [`UnitStatus::project`]: the owning project, `None` for the
+    /// catalog.
+    pub project: Option<ProjectUnit>,
 }
 
 /// Observes `units` through one `is-active` call and pairs each answer with
@@ -2175,10 +2235,14 @@ mod tests {
             .chain(
                 service_names(&project_units())
                     .into_iter()
-                    .map(|service| ObservableUnit {
+                    .zip([UnitRole::Pod, UnitRole::Php])
+                    .map(|(service, role)| ObservableUnit {
                         service,
                         desired_active: false,
-                        project: Some("a1b2c3d4".into()),
+                        project: Some(ProjectUnit {
+                            identity: "a1b2c3d4".into(),
+                            role,
+                        }),
                     }),
             )
             .collect();
@@ -2209,13 +2273,19 @@ mod tests {
                     name: "web-pod.service".into(),
                     active: false,
                     desired_active: false,
-                    project: Some("a1b2c3d4".into()),
+                    project: Some(ProjectUnit {
+                        identity: "a1b2c3d4".into(),
+                        role: UnitRole::Pod,
+                    }),
                 },
                 UnitStatus {
                     name: "web-php.service".into(),
                     active: true,
                     desired_active: false,
-                    project: Some("a1b2c3d4".into()),
+                    project: Some(ProjectUnit {
+                        identity: "a1b2c3d4".into(),
+                        role: UnitRole::Php,
+                    }),
                 },
             ]
         );
@@ -2286,6 +2356,19 @@ mod tests {
         quadlet_dir_listing(&podman)
             .await
             .expect_err("a broken boundary surfaces");
+    }
+
+    #[test]
+    fn every_member_the_catalog_emits_has_a_role() {
+        // The catalog keeps the one list of member segments; each of them
+        // must be a role a panel can name, or the member would be observed
+        // under no name at all.
+        for segment in catalog::MEMBER_CONTAINER_ROLES {
+            assert!(
+                UnitRole::of_member_segment(segment).is_some(),
+                "member segment {segment} has no role"
+            );
+        }
     }
 
     #[tokio::test]

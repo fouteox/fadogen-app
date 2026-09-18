@@ -1275,6 +1275,22 @@ export type ProjectPodState = {
 	identity: string,
 };
 
+/**  What ties a Unit to the project that deposited it. */
+export type ProjectUnit = {
+	/**
+	 *  The identity the project's deposited `.pod` records
+	 *  (`# FadogenProject=`, ADR 0017): the value every Unit of that
+	 *  project carries, which is how its page picks its own out of one
+	 *  global observation.
+	 */
+	identity: string,
+	/**
+	 *  What this Unit does for the project, so a panel can name it and find
+	 *  its pod without re-deriving a Quadlet naming rule of its own.
+	 */
+	role: UnitRole,
+};
+
 export type ProjectUpdated = {
 	project: Project,
 };
@@ -1915,6 +1931,14 @@ export type TunnelStatusResponse = {
 	state: TunnelState,
 };
 
+/**  What a Unit does for the project that deposited it (ADR 0013). */
+export type UnitRole = 
+/**
+ *  The pod itself: its service starts and stops the whole project, and
+ *  every member below is bound to it.
+ */
+"pod" | "php" | "database" | "cache";
+
 /**  One Fadogen Unit as an observation panel shows it. */
 export type UnitStatus = {
 	/**
@@ -1932,13 +1956,11 @@ export type UnitStatus = {
 	 */
 	desiredActive: boolean,
 	/**
-	 *  The identity of the project this Unit belongs to, as its deposited
-	 *  `.pod` records it (`# FadogenProject=`, ADR 0017). `None` is the
-	 *  static catalog, which belongs to no project: that is what the
-	 *  dashboard section shows, while a project's page shows the Units
-	 *  carrying its own identity.
+	 *  The project this Unit belongs to, `None` being the static catalog,
+	 *  which belongs to none: that is what the dashboard section shows,
+	 *  while a project's page shows the Units carrying its own identity.
 	 */
-	project: string | null,
+	project: ProjectUnit | null,
 };
 
 /**  User blob containing local teams backup. */
