@@ -581,6 +581,12 @@ pub fn file_belongs_to_project(slug: &str, file_name: &str) -> bool {
     }
 }
 
+/// Seconds the service of a project pod, and of each of its members, may
+/// take to start. The default is the distribution's, 45 s on Fedora 42 and
+/// 90 s on Debian 13: written out, the same file behaves the same on every
+/// host.
+const PROJECT_START_TIMEOUT_SECONDS: u32 = 90;
+
 /// The pod grouping one project's containers (ADR 0013): its generated
 /// service starts and stops the whole project.
 ///
@@ -603,6 +609,7 @@ pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
         spec.container_port,
         FRANKENPHP_HTTP_PORT,
     )];
+    unit.start_timeout_seconds = Some(PROJECT_START_TIMEOUT_SECONDS);
     unit.install = spec.enabled.then_some(InstallTarget::Default);
     // The project's persistent identity travels in the deposited file: a
     // later project reusing the slug must never inherit its desired state
@@ -768,6 +775,7 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         ));
     }
     unit.restart = Some(RestartPolicy::Always);
+    unit.start_timeout_seconds = Some(PROJECT_START_TIMEOUT_SECONDS);
     Some(unit)
 }
 
@@ -965,6 +973,7 @@ fn stateful_member(
     unit.pod = Some(pod_name);
     unit.volumes = vec![VolumeMount::unit(volume_name, data_mount)];
     unit.restart = Some(RestartPolicy::Always);
+    unit.start_timeout_seconds = Some(PROJECT_START_TIMEOUT_SECONDS);
     (volume, unit)
 }
 
@@ -1514,6 +1523,7 @@ Volume=fadogen-myapp-a1b2c3d4-mariadb11-data.volume:/var/lib/mysql
 
 [Service]
 Restart=always
+TimeoutStartSec=90
 ";
         assert_eq!(unit.render(), expected);
     }
@@ -1569,6 +1579,7 @@ Volume=fadogen-myapp-a1b2c3d4-mysql8-data.volume:/var/lib/mysql
 
 [Service]
 Restart=always
+TimeoutStartSec=90
 ";
         assert_eq!(unit.render(), expected);
     }
@@ -1610,6 +1621,7 @@ Volume=fadogen-myapp-a1b2c3d4-postgresql17-data.volume:/var/lib/postgresql/data
 
 [Service]
 Restart=always
+TimeoutStartSec=90
 ";
         assert_eq!(unit.render(), expected);
     }
@@ -1729,6 +1741,7 @@ Volume=fadogen-myapp-a1b2c3d4-redis8-data.volume:/data
 
 [Service]
 Restart=always
+TimeoutStartSec=90
 ";
         assert_eq!(unit.render(), expected);
     }
@@ -1761,6 +1774,7 @@ Volume=fadogen-myapp-a1b2c3d4-valkey9-data.volume:/data
 
 [Service]
 Restart=always
+TimeoutStartSec=90
 ";
         assert_eq!(unit.render(), expected);
     }
@@ -2174,11 +2188,11 @@ Restart=always
         let mut spec = spec();
         spec.enabled = false;
         // Full-file assertion: switching off must strip [Install] and
-        // nothing else, the pod keeps its identity line, its network and
-        // its published port.
+        // nothing else, the pod keeps its identity line, its network, its
+        // published port and its start bound.
         assert_eq!(
             project_pod(&spec).render(),
-            "# FadogenProject=a1b2c3d4\n[Unit]\nDescription=Fadogen project myapp\n\n[Pod]\nPodName=fadogen-myapp\nNetwork=fadogen.network\nPublishPort=127.0.0.1:20001:8080\n"
+            "# FadogenProject=a1b2c3d4\n[Unit]\nDescription=Fadogen project myapp\n\n[Pod]\nPodName=fadogen-myapp\nNetwork=fadogen.network\nPublishPort=127.0.0.1:20001:8080\n\n[Service]\nTimeoutStartSec=90\n"
         );
     }
 
@@ -2416,6 +2430,7 @@ Volume=/Users/dev/My Projects/myapp:/Users/dev/My Projects/myapp
 
 [Service]
 Restart=always
+TimeoutStartSec=90
 ";
         assert_eq!(unit.render(), expected);
     }
@@ -2625,6 +2640,9 @@ PodName=fadogen-myapp
 Network=fadogen.network
 PublishPort=127.0.0.1:20001:8080
 
+[Service]
+TimeoutStartSec=90
+
 [Install]
 WantedBy=default.target
 ";
@@ -2646,6 +2664,9 @@ Description=Fadogen project myapp
 PodName=fadogen-myapp
 Network=pasta:--map-host-loopback,169.254.1.3
 PublishPort=127.0.0.1:20001:8080
+
+[Service]
+TimeoutStartSec=90
 
 [Install]
 WantedBy=default.target
@@ -2688,6 +2709,34 @@ WantedBy=default.target
     }
 
     #[test]
+    fn the_pod_and_each_member_bound_their_start_explicitly() {
+        // The default start timeout is the distribution's, 45 s on Fedora 42
+        // and 90 s on Debian 13: written out, the same file behaves the same
+        // everywhere. The volumes are oneshot services, where systemd has no
+        // `TimeoutStartSec=`.
+        let database = mariadb();
+        let cache = redis();
+        for base in [spec(), linux_spec()] {
+            let spec = ProjectPodSpec {
+                database: Some(&database),
+                cache: Some(&cache),
+                ..base
+            };
+            let units = project_units(&spec).expect("PHP 8.4 has a FrankenPHP image");
+            assert_eq!(units.len(), 6);
+            for unit in &units {
+                let rendered = unit.render();
+                let bounded = rendered
+                    .split("\n\n")
+                    .find(|section| section.starts_with("[Service]\n"))
+                    .is_some_and(|section| section.lines().any(|l| l == "TimeoutStartSec=90"));
+                let owes_a_bound = matches!(unit, Unit::Pod(_) | Unit::Container(_));
+                assert_eq!(bounded, owes_a_bound, "{}", unit.file_name());
+            }
+        }
+    }
+
+    #[test]
     fn project_units_list_the_pod_before_its_members() {
         let units = project_units(&spec()).expect("PHP 8.4 has a FrankenPHP image");
         let names: Vec<String> = units.iter().map(Quadlet::file_name).collect();
@@ -2713,8 +2762,11 @@ WantedBy=default.target
 
     /// Directives documented in `podman-systemd.unit(5)` of Podman 5.4.0
     /// (`docs/source/markdown/podman-systemd.unit.5.md` at tag v5.4.0), plus
-    /// the plain systemd sections Quadlet passes through. Anything outside
-    /// this list would only be read by a newer Podman, which ADR 0004 forbids.
+    /// the plain systemd sections Quadlet passes through, whatever the type
+    /// of the file: the generator starts from a copy of the whole file and
+    /// renames the type section alone, a `.pod` included (`ConvertPod`,
+    /// `pkg/systemd/quadlet/quadlet.go`). Anything outside this list would
+    /// only be read by a newer Podman, which ADR 0004 forbids.
     fn podman_5_4_directives() -> HashMap<&'static str, &'static [&'static str]> {
         HashMap::from([
             ("[Unit]", &["Description", "After", "Requires", "Wants"][..]),

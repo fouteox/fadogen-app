@@ -1247,7 +1247,7 @@ launch; reconcile the containers from the dashboard"
                                     !failed.contains(&unit.file_name())
                                 })
                             });
-                            if pod_needs_restart(pod, &pod_state) {
+                            if let Some(gesture) = mode::projects::stale_gesture(pod, &pod_state) {
                                 if !(fully_deposited && shared_network_deposited) {
                                     // Restarting onto incomplete or mixed
                                     // Quadlets would stop a working pod and
@@ -1261,81 +1261,56 @@ launch; reconcile the containers from the dashboard"
                                     );
                                     continue;
                                 }
-                                // A disabled pod's activity was a snapshot:
-                                // `try-restart` recycles it only if it still
-                                // runs, never reviving it against its
-                                // desired state. An enabled pod is plainly
-                                // restarted, reviving a failed one is the
-                                // point.
-                                let gesture =
-                                    if pod.enabled {
-                                        mode::units::restart_services(
-                                            &state.podman,
-                                            std::slice::from_ref(&pod.pod_service()),
-                                        )
-                                        .await
-                                    } else if pod.replayed_off {
-                                        // The missing stop of a failed explicit
-                                        // OFF gesture: stopped, never recycled;
-                                        // a pending token is consumed by the
-                                        // success (review of PR #63).
-                                        let stopped = mode::units::stop_units_tolerant(
-                                            &state.podman,
-                                            std::slice::from_ref(&pod.pod_unit()),
-                                        )
-                                        .await;
-                                        match stopped {
-                                            Ok(()) => {
-                                                // Folded into the result, like
-                                                // the switch: a surviving token
-                                                // repeats this stop forever
-                                                // while the rollout reads clean
-                                                // (review of PR #63).
-                                                mode::projects::clear_stop_pending(
-                                                    &unit_paths.reference_dir,
-                                                    &pod.slug,
-                                                )
-                                                .map_err(|e| {
-                                                    ServiceError::InitFailed(format!(
-                                                        "the stop-pending token of {} could not \
-be consumed: {e}",
-                                                        pod.slug
-                                                    ))
-                                                })
-                                            }
-                                            Err(e) => Err(e),
-                                        }
-                                    } else if !prepull_restarting.contains(&pod.slug) {
-                                        // Active but stale only in the FRESH
-                                        // snapshot (a .env edited during the
-                                        // pull): its newly required images were
-                                        // never in the batch, and a try-restart
-                                        // would pull implicitly under the mode
-                                        // lock, deferred like the full switch
-                                        // defers, the pending failure keeping
-                                        // the retry advertised (review of
-                                        // PR #63).
-                                        error!(
-                                            "[Startup] Pod {} became stale during the pull: \
+                                if gesture == mode::projects::StaleGesture::TryRestart
+                                    && !prepull_restarting.contains(&pod.slug)
+                                {
+                                    // Active but stale only in the FRESH
+                                    // snapshot (a .env edited during the
+                                    // pull): its newly required images were
+                                    // never in the batch, and a try-restart
+                                    // would pull implicitly under the mode
+                                    // lock, deferred like the full switch
+                                    // defers, the pending failure keeping
+                                    // the retry advertised (review of
+                                    // PR #63).
+                                    error!(
+                                        "[Startup] Pod {} became stale during the pull: \
 gesture deferred",
-                                            pod.slug
-                                        );
-                                        rollout_failure.get_or_insert(ServiceError::InitFailed(
-                                            format!(
-                                                "pod {} became stale while the images were being \
+                                        pod.slug
+                                    );
+                                    rollout_failure.get_or_insert(ServiceError::InitFailed(
+                                        format!(
+                                            "pod {} became stale while the images were being \
 pulled; its reconciliation is deferred",
-                                                pod.slug
-                                            ),
-                                        ));
-                                        continue;
-                                    } else {
-                                        mode::units::try_restart_services(
-                                            &state.podman,
-                                            std::slice::from_ref(&pod.pod_service()),
+                                            pod.slug
+                                        ),
+                                    ));
+                                    continue;
+                                }
+                                let driven = gesture.drive(&state.podman, pod).await;
+                                let outcome = if gesture == mode::projects::StaleGesture::Stop {
+                                    // A pending token is consumed by the
+                                    // success, folded into the result like
+                                    // the switch: a surviving token repeats
+                                    // this stop forever while the rollout
+                                    // reads clean (review of PR #63).
+                                    driven.and_then(|()| {
+                                        mode::projects::clear_stop_pending(
+                                            &unit_paths.reference_dir,
+                                            &pod.slug,
                                         )
-                                        .await
-                                    };
-                                if let Err(e) = gesture {
+                                        .map_err(|e| {
+                                            ServiceError::InitFailed(format!(
+                                                "the stop-pending token of {} could not \
+be consumed: {e}",
+                                                pod.slug
+                                            ))
+                                        })
+                                    })
+                                } else {
+                                    driven
+                                };
+                                if let Err(e) = outcome {
                                     // The Units panel only observes the
                                     // static catalog: a failed project-pod
                                     // gesture would otherwise be invisible.
@@ -1803,15 +1778,10 @@ async fn record_refusals(state: &AppState, refused: &[(String, ServiceError)]) {
     }
 }
 
-/// Whether a pod needing reconciliation gets the restart gesture, from its
-/// observed systemd state. Anything but a dead state is running or in
-/// flight: an `activating` cold boot may still finish from the old generated
-/// definition, so it is restarted too. An enabled pod that FAILED its
-/// systemd boot is restarted as well, the fresh deposit may be the fix, and
-/// marking it applied without a restart would strand it down for good. A
-/// stopped pod stays down: the app never starts a pod at launch (ADR 0017).
+/// Whether a pod needing reconciliation gets a gesture from its observed
+/// systemd state, see [`mode::projects::stale_gesture`].
 fn pod_needs_restart(pod: &mode::projects::ProjectPod, state: &str) -> bool {
-    state != "inactive" && (state != "failed" || pod.enabled)
+    mode::projects::stale_gesture(pod, state).is_some()
 }
 
 /// Starts Caddy and stores any error for frontend display (serialized for i18n).
