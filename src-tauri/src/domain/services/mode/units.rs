@@ -13,6 +13,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use super::engine::{Platform, pod_network};
 use super::machine;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::units::catalog;
@@ -119,7 +120,19 @@ impl UnitRole {
 /// Every Unit Fadogen currently delivers: the static catalog. Every stop,
 /// observe and log allowlist below derives from the returned Units.
 pub fn delivered_units() -> Vec<Unit> {
-    catalog::fadogen_units()
+    delivered_units_on(Platform::current().podman_channel())
+}
+
+/// The static catalog over `channel`: the shared network where the pods
+/// join one, nothing on a host whose pods carry their own (ADR 0025).
+pub fn delivered_units_on(channel: Channel) -> Vec<Unit> {
+    catalog::fadogen_units(&pod_network(channel))
+}
+
+/// The shared network the pods join over `channel`, `None` where they join
+/// none.
+pub fn shared_network(channel: Channel) -> Option<NetworkUnit> {
+    catalog::pod_network_unit(&pod_network(channel))
 }
 
 /// The static catalog as a dashboard observes it: it belongs to no project,
@@ -647,7 +660,7 @@ pub struct NetworkReconciliation {
 /// again from the deposited file when the first pod that requires it
 /// starts. The caller deposits that file first: removing the network under
 /// the old file would only have it created again as it was.
-pub async fn remove_diverging_network(
+async fn remove_diverging_network(
     podman: &impl PodmanPort,
     network: &NetworkUnit,
     pod_services: &[String],
@@ -659,6 +672,20 @@ pub async fn remove_diverging_network(
         outcome.failure = Some(failure);
     }
     outcome
+}
+
+/// Reconciles the options of the shared network the pods join over the
+/// channel of `podman` ([`remove_diverging_network`]). Where the pods join
+/// none, nothing is driven: no pod of Fadogen needs a `fadogen` network
+/// there, and one the user holds is theirs.
+pub async fn reconcile_shared_network(
+    podman: &impl PodmanPort,
+    pod_services: &[String],
+) -> NetworkReconciliation {
+    match shared_network(podman.channel()) {
+        Some(network) => remove_diverging_network(podman, &network, pod_services).await,
+        None => NetworkReconciliation::default(),
+    }
 }
 
 /// The sequence behind [`remove_diverging_network`]. `stopped` is filled
@@ -1788,8 +1815,57 @@ mod tests {
 
     #[test]
     fn delivered_units_carry_the_static_catalog() {
-        let names: Vec<String> = delivered_units().iter().map(Quadlet::file_name).collect();
+        let names: Vec<String> = delivered_units_on(Channel::Machine)
+            .iter()
+            .map(Quadlet::file_name)
+            .collect();
         assert_eq!(names, ["fadogen.network"]);
+    }
+
+    #[test]
+    fn a_local_host_is_delivered_no_shared_network() {
+        // Its pods map the host loopback with pasta and join no bridge, so
+        // no stop, observation or log allowlist names the network there
+        // (ADR 0025).
+        assert!(delivered_units_on(Channel::Local).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_local_host_has_no_shared_network_to_reconcile() {
+        // Nothing of Fadogen joins a `fadogen` network there. One the user
+        // holds, a container of their own attached, would refuse its
+        // removal at every launch: it is neither inspected nor removed.
+        let podman = ScriptedPodman::on(Channel::Local);
+
+        let outcome = reconcile_shared_network(&podman, &pod_services()).await;
+
+        assert!(outcome.pods_to_start.is_empty());
+        assert!(outcome.failure.is_none());
+        assert_eq!(podman.calls(), vec![]);
+    }
+
+    #[tokio::test]
+    async fn the_machine_still_reconciles_the_shared_network() {
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output(r#"[{"name": "fadogen"}]"#))
+            .ssh_output(ok_output("inactive\ninactive\n"))
+            .ssh_output(ok_output(""))
+            .ssh_output(ok_output(""));
+
+        let outcome = reconcile_shared_network(&podman, &pod_services()).await;
+
+        assert!(outcome.failure.is_none());
+        let calls = podman.calls();
+        assert_eq!(
+            calls.first(),
+            Some(&PodmanCall::ssh(&[
+                "podman", "network", "inspect", "fadogen"
+            ]))
+        );
+        assert_eq!(
+            calls.last(),
+            Some(&PodmanCall::ssh(&["podman", "network", "rm", "fadogen"]))
+        );
     }
 
     #[tokio::test]

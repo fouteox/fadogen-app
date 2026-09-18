@@ -1141,12 +1141,25 @@ pub const RETIRED_UNITS: &[RetiredUnit] = &[RetiredUnit {
     service_name: "mailpit.service",
 }];
 
-/// Every Unit Fadogen deposits. Mailpit left the catalog with ADR 0025,
-/// the shared services are native and the pods join them on the host
-/// gateway, so the network, which isolates the pods from the user's other
-/// containers, is the whole static catalog.
-pub fn fadogen_units() -> Vec<Unit> {
-    vec![fadogen_network().into()]
+/// The network Unit behind `pod_network`, `None` for a pod network written
+/// as it is, which has no Unit to deliver.
+pub fn pod_network_unit(pod_network: &PodNetwork) -> Option<NetworkUnit> {
+    match pod_network {
+        PodNetwork::Unit(name) if name == FADOGEN_NETWORK_UNIT => Some(fadogen_network()),
+        PodNetwork::Unit(_) | PodNetwork::Verbatim(_) => None,
+    }
+}
+
+/// Every Unit Fadogen deposits beside the projects, given the network their
+/// pods take. Mailpit left the catalog with ADR 0025, the shared services
+/// are native and the pods join them on the host gateway, so the network
+/// Unit the pods join, which isolates them from the user's other containers,
+/// is the whole static catalog, and pods that join none leave it empty.
+pub fn fadogen_units(pod_network: &PodNetwork) -> Vec<Unit> {
+    pod_network_unit(pod_network)
+        .into_iter()
+        .map(Unit::from)
+        .collect()
 }
 
 /// Every Unit of one project: pod first so its members can reference it,
@@ -1188,7 +1201,10 @@ mod tests {
     fn no_retired_unit_is_still_delivered() {
         // A name in both lists would have the reconciliation remove what it
         // just deposited, once per launch.
-        let delivered: Vec<String> = fadogen_units().iter().map(Quadlet::file_name).collect();
+        let delivered: Vec<String> = fadogen_units(&spec().host.network)
+            .iter()
+            .map(Quadlet::file_name)
+            .collect();
         for retired in RETIRED_UNITS {
             assert!(
                 !delivered.contains(&retired.file_name.to_string()),
@@ -1204,8 +1220,19 @@ mod tests {
         // the pods reach it on the host gateway. Nothing else is shared
         // between projects, so the network, which isolates the pods from
         // the user's other containers, is all that is left.
-        let names: Vec<String> = fadogen_units().iter().map(Quadlet::file_name).collect();
+        let names: Vec<String> = fadogen_units(&spec().host.network)
+            .iter()
+            .map(Quadlet::file_name)
+            .collect();
         assert_eq!(names, ["fadogen.network"]);
+    }
+
+    #[test]
+    fn the_static_catalog_is_empty_where_the_pods_join_no_network_unit() {
+        // On a rootless Linux host every pod carries its own pasta mapping
+        // and Podman refuses a bridge beside it: `fadogen.network` would
+        // have no pod to isolate, so it is not delivered (ADR 0025).
+        assert!(fadogen_units(&linux_spec().host.network).is_empty());
     }
 
     #[test]
@@ -2453,7 +2480,7 @@ Restart=always
         // both platforms, stateful members included.
         let database = mariadb();
         let cache = redis();
-        let mut units = fadogen_units();
+        let mut units = fadogen_units(&spec().host.network);
         for base in [spec(), linux_spec()] {
             let spec = ProjectPodSpec {
                 database: Some(&database),
@@ -2896,7 +2923,7 @@ WantedBy=default.target
         let mut spec = spec();
         spec.database = Some(&database);
         spec.cache = Some(&cache);
-        let mut units = fadogen_units();
+        let mut units = fadogen_units(&spec.host.network);
         units.extend(project_units(&spec).expect("PHP 8.4 has a FrankenPHP image"));
         for unit in units {
             let rendered = unit.render();
@@ -2912,7 +2939,7 @@ WantedBy=default.target
 
     #[test]
     fn delivered_units_only_use_podman_5_4_directives() {
-        for unit in fadogen_units() {
+        for unit in fadogen_units(&spec().host.network) {
             assert_podman_5_4_vocabulary(&unit);
         }
     }
