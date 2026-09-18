@@ -187,8 +187,8 @@ fn publish_port(port: &PublishedPort) -> String {
 }
 
 /// The `Network=` value of a pod. The generator resolves a name ending in
-/// `.network` to the Unit of that file and passes any other value on to
-/// `podman pod create --network` as it is.
+/// `.network` or `.container` to the Unit of that file and passes any other
+/// value on to `podman pod create --network` as it is.
 fn pod_network(network: &PodNetwork) -> String {
     match network {
         PodNetwork::Unit(name) => format!("{name}.network"),
@@ -707,9 +707,9 @@ WantedBy=default.target
 
     #[test]
     fn a_pod_network_written_as_is_takes_no_unit_suffix() {
-        // The generator only resolves a name ending in `.network` and hands
-        // any other value to `--network` untouched, which is how a pod
-        // carries its own pasta mapping (ADR 0025).
+        // The generator only resolves a name ending in `.network` or
+        // `.container` and hands any other value to `--network` untouched,
+        // which is how a pod carries its own pasta mapping (ADR 0025).
         let mut unit = PodUnit::new("web");
         unit.networks = vec![PodNetwork::Verbatim(
             "pasta:--map-host-loopback,169.254.1.3".into(),

@@ -586,11 +586,11 @@ pub fn file_belongs_to_project(slug: &str, file_name: &str) -> bool {
 ///
 /// Network-facing directives live here, never on the members: the pod takes
 /// the network its host gives it and publishes the project's allocated port
-/// to FrankenPHP's HTTP port on the host loopback (ADR 0014). A switched-on project gets an
-/// `[Install]` section so systemd brings the pod back at Machine boot; a
-/// switched-off one gets none, the section's presence in the deposited file
-/// is the desired state, `systemctl --user enable` being refused on
-/// Quadlet-generated services (ADR 0017).
+/// to FrankenPHP's HTTP port on the host loopback (ADR 0014). A switched-on
+/// project gets an `[Install]` section so systemd brings the pod back at
+/// Machine boot; a switched-off one gets none, the section's presence in the
+/// deposited file is the desired state, `systemctl --user enable` being
+/// refused on Quadlet-generated services (ADR 0017).
 pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
     assert_shell_safe_slug(spec.slug);
     assert_shell_safe_volume_key(spec.volume_key);
@@ -648,8 +648,8 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
     // Mailpit is native only (ADR 0025): from a pod member, 127.0.0.1 is
     // the pod itself, so the shared SMTP is reached on the host gateway,
     // where the native binary sees the connection come from the host
-    // loopback. A real environment variable overrides the
-    // project's .env value.
+    // loopback. A real environment variable overrides the project's .env
+    // value.
     if let Some(gateway) = spec.host.gateway {
         unit.environment.extend([
             EnvVar::new("MAIL_HOST", gateway),
