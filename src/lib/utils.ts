@@ -60,6 +60,11 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       return i18n.t("Service {{id}} is not running", { id: interp(args.id) });
     case "serviceInitFailed":
       return i18n.t("Service initialization failed: {{detail}}", { detail: interp(args.detail) });
+    case "missingSharedLibrary":
+      return i18n.t(
+        "{{service}} cannot start: the shared library {{library}} is missing from this system",
+        { service: interp(args.service), library: interp(args.library) },
+      );
     case "podmanNotInstalled":
       return i18n.t("Podman is not installed");
     case "podmanTooOld":

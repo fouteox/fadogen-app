@@ -73,6 +73,10 @@ pub(crate) enum ErrorArgs {
         service: String,
         version: String,
     },
+    ServiceLibrary {
+        service: String,
+        library: String,
+    },
     VersionMinimum {
         version: String,
         minimum: String,
@@ -211,6 +215,14 @@ impl ErrorInfo for ServiceError {
                 "serviceInitFailed",
                 "Service initialization failed: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::MissingSharedLibrary { service, library } => (
+                "missingSharedLibrary",
+                "{{service}} cannot start: the shared library {{library}} is missing from this system",
+                ErrorArgs::ServiceLibrary {
+                    service: service.clone(),
+                    library: library.clone(),
+                },
             ),
             Self::PodmanNotInstalled => (
                 "podmanNotInstalled",

@@ -688,6 +688,7 @@ export default interface Resources {
     "{{name}} is not installed": "{{name}} is not installed",
     "{{name}} wants to join. Ask for their verification code.": "{{name}} wants to join. Ask for their verification code.",
     "{{provider}} Integration": "{{provider}} Integration",
+    "{{service}} cannot start: the shared library {{library}} is missing from this system": "{{service}} cannot start: the shared library {{library}} is missing from this system",
     "{{service}} comes back on port {{port}}, which your .env only names in a Messenger transport DSN: move it there yourself.": "{{service}} comes back on port {{port}}, which your .env only names in a Messenger transport DSN: move it there yourself.",
     "{{service}} has no native build on this system: it runs in the project's pod and does not come back.": "{{service}} has no native build on this system: it runs in the project's pod and does not come back.",
     "{{service}} has no native build on this system: this service does not come back, and its data stays in the pod.": "{{service}} has no native build on this system: this service does not come back, and its data stays in the pod.",
