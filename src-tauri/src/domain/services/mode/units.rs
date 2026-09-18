@@ -617,8 +617,9 @@ pub struct NetworkReconciliation {
 /// removes, so a network that exists keeps the options it was created with
 /// whatever the deposited file says. A network whose options differ from
 /// the rendered ones is removed here, and the generated service creates it
-/// again, from the file the deposit writes next, when the first pod that
-/// requires it starts.
+/// again from the deposited file when the first pod that requires it
+/// starts. The caller deposits that file first: removing the network under
+/// the old file would only have it created again as it was.
 pub async fn remove_diverging_network(
     podman: &impl PodmanPort,
     network: &NetworkUnit,
@@ -653,7 +654,7 @@ async fn drive_network_removal(
     if !network_options_diverge(&network.options, &observed) {
         return Ok(());
     }
-    log::info!("[Units] Network {name} holds other options than its rendering: recreated");
+    log::info!("[Units] Network {name} holds other options than its rendering: removing it");
 
     // A pod that is running or in flight holds the network, and is the
     // only kind this pass stops: a dead one has nothing attached.

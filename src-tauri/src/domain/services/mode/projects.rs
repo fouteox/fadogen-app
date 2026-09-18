@@ -2130,6 +2130,21 @@ pub fn deposited_project_units(reference_dir: &Path) -> Result<Vec<super::units:
     Ok(observable)
 }
 
+/// The pod service of every project the reference copies record, the ones
+/// no project row resolves any more included: each holds the shared network
+/// while it runs.
+pub fn deposited_pod_services(reference_dir: &Path) -> Result<Vec<String>> {
+    Ok(deposited_project_units(reference_dir)?
+        .into_iter()
+        .filter(|unit| {
+            unit.project
+                .as_ref()
+                .is_some_and(|owner| owner.role == super::units::UnitRole::Pod)
+        })
+        .map(|unit| unit.service)
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2980,6 +2995,21 @@ mod tests {
         assert!(resolved.pods.is_empty());
         let (_, failure) = resolved.refused.first().expect("refusal recorded");
         assert!(matches!(failure, ServiceError::InvalidInput(d) if d.contains("local URL")));
+    }
+
+    #[tokio::test]
+    async fn deposited_pod_services_name_every_pod_the_copies_record() {
+        // A pod no project row resolves any more still holds the shared
+        // network: the copies name it, members left aside.
+        let (_dir, _pool, reference_dir) = setup().await;
+        write_pod_copy(&reference_dir, "blog", "a1b2c3d4", true);
+        write_pod_copy(&reference_dir, "ghost", "e5f6a7b8", false);
+        std::fs::write(reference_dir.join("fadogen-blog-php.container"), "").unwrap();
+
+        assert_eq!(
+            deposited_pod_services(&reference_dir).unwrap(),
+            ["fadogen-blog-pod.service", "fadogen-ghost-pod.service"]
+        );
     }
 
     #[tokio::test]
