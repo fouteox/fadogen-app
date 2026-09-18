@@ -241,17 +241,6 @@ impl Quadlet for ContainerUnit {
     }
 
     fn render(&self) -> String {
-        self.render_with_timeouts(None, None)
-    }
-}
-
-impl ContainerUnit {
-    /// Render explicit systemd lifecycle bounds without changing the Unit topology.
-    pub fn render_with_timeouts(
-        &self,
-        start_seconds: Option<u32>,
-        stop_seconds: Option<u32>,
-    ) -> String {
         // A pod member shares the pod's network namespace: Podman rejects
         // `--publish` and `--network` on such a container, so ports and
         // networks belong on the pod Unit (ADR 0013).
@@ -286,10 +275,10 @@ impl ContainerUnit {
 
         let mut service = Section::default();
         service.push_opt("Restart", self.restart.map(restart));
-        if let Some(seconds) = start_seconds {
+        if let Some(seconds) = self.start_timeout_seconds {
             service.push("TimeoutStartSec", &seconds.to_string());
         }
-        if let Some(seconds) = stop_seconds {
+        if let Some(seconds) = self.stop_timeout_seconds {
             service.push("TimeoutStopSec", &seconds.to_string());
         }
 
@@ -570,6 +559,17 @@ WantedBy=default.target
         let mut unit = ContainerUnit::new("cache", image());
         unit.restart = Some(RestartPolicy::OnFailure);
         assert!(unit.render().contains("[Service]\nRestart=on-failure\n"));
+    }
+
+    #[test]
+    fn container_lifecycle_bounds_render_in_the_service_section() {
+        let mut unit = ContainerUnit::new("cache", image());
+        unit.start_timeout_seconds = Some(300);
+        unit.stop_timeout_seconds = Some(90);
+        assert!(
+            unit.render()
+                .ends_with("\n[Service]\nTimeoutStartSec=300\nTimeoutStopSec=90\n")
+        );
     }
 
     #[test]
