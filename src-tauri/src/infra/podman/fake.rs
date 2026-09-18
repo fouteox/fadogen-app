@@ -151,6 +151,7 @@ pub fn command_failed(command: &str, stderr: &str) -> PodmanError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     fn ok(stdout: &str) -> CommandOutput {
         CommandOutput {
@@ -246,6 +247,106 @@ mod tests {
                 "octane:reload",
             ])]
         );
+    }
+
+    /// `podman network inspect fadogen` as Podman 6.0.2 printed it for a
+    /// network created without any option: the `options` key is left out.
+    const INSPECT_WITHOUT_OPTIONS: &str = r#"[
+     {
+          "name": "fadogen",
+          "id": "0811125ac938b8a27cbf14dfbb602712c6191a1a4cf380bcda77daee9a1f2ada",
+          "driver": "bridge",
+          "network_interface": "podman1",
+          "created": "2026-09-16T12:58:18.782870608Z",
+          "subnets": [
+               {
+                    "subnet": "10.89.0.0/24",
+                    "gateway": "10.89.0.1"
+               }
+          ],
+          "ipv6_enabled": false,
+          "internal": false,
+          "dns_enabled": true,
+          "ipam_options": {
+               "driver": "host-local"
+          },
+          "containers": {}
+     }
+]"#;
+
+    #[tokio::test]
+    async fn network_options_reads_a_network_created_without_any() {
+        let podman = ScriptedPodman::new().ssh_output(ok(INSPECT_WITHOUT_OPTIONS));
+
+        let options = podman.network_options("fadogen").await.unwrap();
+
+        assert_eq!(options, Some(BTreeMap::new()));
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ssh(&[
+                "podman", "network", "inspect", "fadogen"
+            ])]
+        );
+    }
+
+    #[tokio::test]
+    async fn network_options_reads_the_options_map() {
+        // The `options` field of libnetwork's `Network` type, a string map
+        // under the same key in common v0.62.0 (Podman 5.4) and v0.68.1
+        // (Podman 6.0.2).
+        let json = r#"[{"name": "fadogen", "driver": "bridge",
+            "options": {"isolate": "strict", "mtu": "1400"}}]"#;
+        let podman = ScriptedPodman::new().ssh_output(ok(json));
+
+        let options = podman.network_options("fadogen").await.unwrap();
+
+        assert_eq!(
+            options,
+            Some(BTreeMap::from([
+                ("isolate".to_string(), "strict".to_string()),
+                ("mtu".to_string(), "1400".to_string()),
+            ]))
+        );
+    }
+
+    #[tokio::test]
+    async fn network_options_reads_an_absent_network_as_none() {
+        // Measured on Podman 6.0.2: `[]` on stdout, the error on stderr,
+        // exit code 125.
+        let podman = ScriptedPodman::new().ssh_output(CommandOutput {
+            code: Some(125),
+            stdout: "[]\n".into(),
+            stderr: "Error: network fadogen: network not found\n".into(),
+        });
+
+        assert_eq!(podman.network_options("fadogen").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn network_options_surfaces_any_other_failure() {
+        let podman = ScriptedPodman::new().ssh_output(CommandOutput {
+            code: Some(125),
+            stdout: "[]\n".into(),
+            stderr: "Error: cannot connect to Podman socket\n".into(),
+        });
+
+        assert!(matches!(
+            podman.network_options("fadogen").await,
+            Err(PodmanError::CommandFailed {
+                code: Some(125),
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn network_options_rejects_unreadable_output() {
+        let podman = ScriptedPodman::new().ssh_output(ok("not json"));
+
+        assert!(matches!(
+            podman.network_options("fadogen").await,
+            Err(PodmanError::UnexpectedOutput(_))
+        ));
     }
 
     #[tokio::test]

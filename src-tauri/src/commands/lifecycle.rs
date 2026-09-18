@@ -1177,6 +1177,55 @@ launch; reconcile the containers from the dashboard"
                         !failed
                             .contains(&crate::domain::units::catalog::fadogen_network().file_name())
                     });
+                    // A `fadogen` network created before its current
+                    // options were rendered keeps the old ones for good,
+                    // its generated service creating with `--ignore`. It is
+                    // removed only once its file verifiably landed, or the
+                    // next pod start would create it again from the old
+                    // one and every launch would repeat the stop. Every
+                    // deposited pod is named, a refused or ghost one too,
+                    // since the stop of the network service takes down
+                    // whatever requires it. A pass that blocked a pod
+                    // leaves the network alone: a start would bring that
+                    // pod back against the guard that blocked it.
+                    if shared_network_deposited
+                        && ghost_blocked.is_empty()
+                        && stale_blocked.is_empty()
+                    {
+                        match mode::projects::deposited_pod_services(&unit_paths.reference_dir) {
+                            Ok(pod_services) => {
+                                let network = mode::units::remove_diverging_network(
+                                    &state.podman,
+                                    &crate::domain::units::catalog::fadogen_network(),
+                                    &pod_services,
+                                )
+                                .await;
+                                if let Some(e) = network.failure {
+                                    error!("[Startup] Network options not reconciled: {e}");
+                                    rollout_failure.get_or_insert(e);
+                                }
+                                // The pods it took down ran before this
+                                // pass and come back now, failure or not:
+                                // every gesture below then reads the states
+                                // a pass without it would have read.
+                                if let Err(e) = mode::units::start_services(
+                                    &state.podman,
+                                    &network.pods_to_start,
+                                )
+                                .await
+                                {
+                                    error!(
+                                        "[Startup] Pods not started after the network removal: {e}"
+                                    );
+                                    rollout_failure.get_or_insert(e);
+                                }
+                            }
+                            Err(e) => {
+                                error!("[Startup] Deposited pods not listed: {e}");
+                                rollout_failure.get_or_insert(e);
+                            }
+                        }
+                    }
                     // A pod can outlive the app shutdown on an old
                     // configuration (a .env edited while the app was
                     // closed, a rollout that failed after its files

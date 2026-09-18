@@ -332,12 +332,16 @@ impl Quadlet for NetworkUnit {
     }
 
     fn render(&self) -> String {
-        render_resource(
-            self.description.as_deref(),
-            "[Network]",
-            "NetworkName",
-            self.network_name.as_deref(),
-        )
+        let unit = unit_section(self.description.as_deref());
+        let mut network = Section::default();
+        network.push_opt("NetworkName", self.network_name.as_deref());
+        for (key, value) in &self.options {
+            network.push("Options", &format!("{key}={value}"));
+        }
+        render_file(&[
+            ("[Unit]", &unit, Presence::WhenFilled),
+            ("[Network]", &network, Presence::Always),
+        ])
     }
 }
 
