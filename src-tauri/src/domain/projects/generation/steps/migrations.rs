@@ -1,10 +1,11 @@
-use crate::domain::projects::generation::process::{artisan_command, run_command};
+use crate::domain::projects::generation::process::{CommandRunner, artisan_command};
 use crate::shared::event_emitter::EventEmitter;
 use std::path::Path;
 
 type Result<T> = crate::domain::projects::error::Result<T>;
 
 pub async fn run_migrations(
+    runner: &impl CommandRunner,
     php_version: &str,
     project_path: &Path,
     emitter: &EventEmitter,
@@ -14,6 +15,6 @@ pub async fn run_migrations(
         project_path,
         &["migrate", "--force", "--no-interaction"],
     )?;
-    run_command(cmd, "migrations", Some(emitter)).await?;
+    runner.run(cmd, "migrations", Some(emitter)).await?;
     Ok(())
 }
