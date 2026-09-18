@@ -29,7 +29,9 @@ drift the day the app changes its own. No global is touched, so nothing here
 needs `--test-threads=1`.
 
 Processes go through `ConfinedCommands`, a `CommandRunner` of the bench that
-hands every command to `SpawningCommands` after setting six variables on it:
+hands every command to `SpawningCommands` after withholding every inherited
+`COMPOSER_*` and `GIT_*` variable, which would carry the machine's credentials
+and git configuration, and setting six of its own:
 
 | Variable             | Value                                |
 | -------------------- | ------------------------------------ |
@@ -42,8 +44,10 @@ hands every command to `SpawningCommands` after setting six variables on it:
 
 Production code is unchanged: `CommandRunner` is the seam #161 put there. The
 Composer download cache is the one thing kept outside the temporary directory,
-about 27 MiB, so a second run and a CI with a warm cache pay no network for the
-packages. Git needs no identity from a home: the initial commit carries its own
+about 27 MiB, so a second run pays no network for the packages. On CI it rides
+in the `src-tauri/.fixtures` cache, which is saved once per key: a package
+published after that save is downloaded again on every run until a new PHP or
+Composer changes the key. Git needs no identity from a home: the initial commit carries its own
 through `-c`.
 
 ## Reproduce
@@ -61,8 +65,8 @@ FADOGEN_DISPOSABLE_GENERATION_TESTS=1 cargo test --lib real_generation_tests -- 
 Without the variable the test fails on its first assertion rather than running.
 `make test` leaves it out: the scaffold resolves `laravel/laravel:^12` against
 Packagist on every run, so it needs the network even on a warm cache. CI runs it
-in the `rust` job, and the key of the `src-tauri/.fixtures` cache now digests
-the PHP and Composer metadata too.
+in the `rust` job, and the key of the `src-tauri/.fixtures` cache digests the
+PHP and Composer metadata with those of the services.
 
 Measured on 2026-09-18, macOS arm64: 13.7 s on a cold cache, PHP, Composer and
 the packages downloaded, and 4.4 s on a warm one. The chain played by hand on
@@ -80,20 +84,22 @@ The request is a plain Laravel on SQLite, Bun and PHPUnit.
   the Vite certificate path, read through the app's dotenv parser in its
   Laravel dialect. The certificate is the assertion that pins the file:
   `sync_env_example` copies the rest into `.env.example` and blanks that one.
-- `APP_KEY` is a non-empty `base64:` value, so `post-root-package-install`
-  copied the `.env` before `key:generate` wrote into it.
+- `post-root-package-install` was handed to the runner before `key:generate`,
+  read off the launch record, and `APP_KEY` is a non-empty `base64:` value.
 - `php artisan migrate:status`, run on nothing but that `.env`, lists
   `create_users_table` as ran and nothing pending, and
   `database/database.sqlite` exists.
-- No JavaScript lockfile is left, `packageManager` is `bun@` followed by the
-  version handed to the pipeline, and the install is asked for once.
+- No JavaScript lockfile is left, the two the bench plants before the
+  post-install included: `laravel/laravel` ships none, a starter kit does.
+  `packageManager` is `bun@` followed by the version handed to the pipeline,
+  and the install is asked for once.
 - Every command ran with its directory under the temporary one, Composer used
   the home it was given and cached under the fixture cache.
 
 Each assertion was seen red once for a chosen reason before it was kept:
 `--stability=dev` expected, `.env.example` read in place of `.env`, the
-migrations skipped, another Bun version handed over, `COMPOSER_HOME` left
-unset.
+migrations skipped, another Bun version handed over, the lockfiles planted
+after the removal, `COMPOSER_HOME` left unset.
 
 ## The isolation, measured
 
@@ -121,12 +127,8 @@ The JavaScript install. `vp` comes from no published fixture, the `rust` job of
 CI never installs it, and it downloads Node and the package manager into its
 own directories. `ConfinedCommands` answers that one command without starting
 it, so the bench proves the install is asked for once, not that `vp install`
-succeeds. `VP_HOME` moves all of vp's directories at once, which
-is where a bench of its own would start.
-
-The removal of stray lockfiles. `laravel/laravel` ships none, so that assertion
-cannot fail with this request. A starter kit would exercise it, at the price of
-a heavier scaffold.
+succeeds. A bench of its own would start from `VP_HOME`, which moves all of
+vp's directories at once.
 
 The `php.ini` of the app. `ensure_php_ini` resolves its directory from the app
 paths, so the bench hands PHP an empty scan directory. The certificate bundle
