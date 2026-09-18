@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
 use sqlx::SqlitePool;
 
 use crate::domain::projects::container_port::ensure_container_port;
@@ -34,7 +35,7 @@ use crate::domain::units::catalog::{
     SharedEndpoint, SharedReverb,
 };
 use crate::domain::units::model::{PinnedImage, Unit};
-use crate::domain::units::quadlet::Quadlet;
+use crate::domain::units::quadlet::{self, Quadlet};
 
 /// One project as the Container mode runs it, every database and reference
 /// state already resolved into plain data.
@@ -954,18 +955,58 @@ pub async fn recorded_state(
     project_id: &str,
     reference_dir: &Path,
 ) -> Result<Option<bool>> {
+    let (slug, identity) = slug_and_identity(pool, project_id).await?;
+    desired_state(reference_dir, &slug, &identity)
+}
+
+/// The slug its reference copies are named by, and the persistent identity
+/// they are pinned to: the two values every read of a project's deposit
+/// starts from.
+async fn slug_and_identity(pool: &SqlitePool, project_id: &str) -> Result<(String, String)> {
     let project = SqliteProjectRepository::new(pool.clone())
         .get_by_id(project_id)
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
     let slug = slug_from_local_url(&project)?;
-    let key = volume_key(&project.id).ok_or_else(|| {
+    let identity = volume_key(&project.id).ok_or_else(|| {
         ServiceError::InvalidInput(format!(
             "project {} has an unusable id: {}",
             project.name, project.id
         ))
     })?;
-    desired_state(reference_dir, &slug, &key)
+    Ok((slug, identity))
+}
+
+/// What a project's page reads of its own deposit (ADR 0017).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectPodState {
+    /// Whether the deposited pod file carries its `[Install]` section, so
+    /// systemd brings the pod back at every Machine boot.
+    pub switched_on: bool,
+    /// The identity the copy is pinned to (`# FadogenProject=`): the value
+    /// every Unit of this project carries in the global observation.
+    pub identity: String,
+}
+
+/// What a project's page reads of its own deposit: whether its pod is
+/// switched on, and the identity its Units carry in the global observation
+/// — the page picks them out of that one list by this very value, so the
+/// arbitration of a reused slug stays where the copy is read (ADR 0017).
+/// `None` means THIS project never deposited: no copy, or one pinned to
+/// another identity.
+pub async fn recorded_pod_state(
+    pool: &SqlitePool,
+    project_id: &str,
+    reference_dir: &Path,
+) -> Result<Option<ProjectPodState>> {
+    let (slug, identity) = slug_and_identity(pool, project_id).await?;
+    Ok(
+        desired_state(reference_dir, &slug, &identity)?.map(|switched_on| ProjectPodState {
+            switched_on,
+            identity,
+        }),
+    )
 }
 
 /// The current birth flag and its revision. The revision doubles as the
@@ -1962,47 +2003,110 @@ pub async fn remove_orphan_project_units(
     Ok(!orphans.units.is_empty() || !orphans.markers.is_empty() || tombstoned)
 }
 
-/// The pod Units currently deposited in the Machine, for the switch back
-/// to the Native mode to stop (stop only: nothing here touches the
-/// deposited files or the desired state, ADR 0017).
+/// Every Unit the projects currently have deposited, as a dashboard, a
+/// project panel and the log allowlist observe them: each project's pod
+/// first, then the members deposited beside it, all three carrying the
+/// identity that project's `.pod` copy records (ADR 0017) and the desired
+/// state its `[Install]` section says.
 ///
 /// Derived from the host reference copies alone — no database, no PHP
-/// resolution — so a broken row can never leave a pod running: every
-/// deposited `.pod` yields its pod Unit, and stopping a pod's service stops
-/// its members (the generator's BindsTo).
-pub fn deposited_pod_units(reference_dir: &Path) -> Result<Vec<Unit>> {
-    let mut units = Vec::new();
+/// resolution, and never `podman quadlet list`, which only exists from
+/// Podman 5.6 while the floor is 5.4 (issue #146) — so a deleted project's
+/// still-deposited pod stays observed and its journal reachable, and a
+/// broken database row can never hide a running pod.
+///
+/// A copy that cannot name its owner is ISOLATED: an unreadable `.pod`, or
+/// one carrying no identity line, drops itself and its members from the
+/// observation with a warning, where failing the whole read would blind the
+/// dashboard to — and refuse the logs of — every other, healthy project
+/// until the one damaged file is repaired (review of PR #63).
+///
+/// A member is only ever claimed by the pod whose name it extends, and only
+/// under a role this catalog emits: the living `app` project's
+/// `fadogen-app-php.container` is its PHP member, never a file of a deleted
+/// `app-php` project, and a member left behind with no pod copy belongs to
+/// nobody (review of PR #63).
+pub fn deposited_project_units(reference_dir: &Path) -> Result<Vec<super::units::ObservableUnit>> {
+    let unreadable = |e: &std::io::Error| {
+        ServiceError::InitFailed(format!(
+            "unreadable reference dir {}: {e}",
+            reference_dir.display()
+        ))
+    };
     let entries = match std::fs::read_dir(reference_dir) {
         Ok(entries) => entries,
         // No reference dir: nothing was ever deposited.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(units),
-        Err(e) => {
-            return Err(ServiceError::InitFailed(format!(
-                "unreadable reference dir {}: {e}",
-                reference_dir.display()
-            )));
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(unreadable(&e)),
     };
+    let mut deposited = std::collections::HashSet::new();
+    let mut pod_stems = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|e| {
-            ServiceError::InitFailed(format!(
-                "unreadable reference dir {}: {e}",
-                reference_dir.display()
-            ))
-        })?;
-        let name = entry.file_name();
-        let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".pod")) else {
+        let entry = entry.map_err(|e| unreadable(&e))?;
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        // A foreign file's name must never reach a remote command line: the
-        // derived service name travels unquoted on `systemctl stop`.
-        if !is_shell_safe_stem(stem) {
-            log::warn!("[Mode] Ignoring reference file with an unsafe name: {stem}.pod");
-            continue;
+        if let Some(stem) = name.strip_suffix(".pod") {
+            // A foreign file's name must never reach a remote command line:
+            // the derived service name travels unquoted on `systemctl`. The
+            // member names extend this stem, so the one check covers them.
+            if is_shell_safe_stem(stem) {
+                pod_stems.push(stem.to_string());
+            } else {
+                log::warn!("[Mode] Ignoring reference file with an unsafe name: {name}");
+            }
         }
-        units.push(crate::domain::units::model::PodUnit::new(stem).into());
+        deposited.insert(name);
     }
-    Ok(units)
+    // The filesystem hands the directory back in its own order; the panels
+    // below read top to bottom, so the projects come out alphabetically.
+    pod_stems.sort();
+    let mut observable = Vec::new();
+    for stem in &pod_stems {
+        let file = reference_dir.join(format!("{stem}.pod"));
+        let content = match std::fs::read_to_string(&file) {
+            Ok(content) => content,
+            Err(e) => {
+                log::warn!(
+                    "[Mode] Pod reference copy {} unreadable, its pod is not observed: {e}",
+                    file.display()
+                );
+                continue;
+            }
+        };
+        let Some(identity) = recorded_identity(&content) else {
+            log::warn!(
+                "[Mode] Pod reference copy {} records no project, its pod is not observed",
+                file.display()
+            );
+            continue;
+        };
+        let project = Some(identity.to_string());
+        // The deposited file itself says whether THIS pod is meant to run
+        // — no identity arbitration here: a ghost pod that still runs is
+        // exactly what the observation must show.
+        let desired_active = content.lines().any(|line| line.trim() == "[Install]");
+        observable.push(super::units::ObservableUnit {
+            service: quadlet::pod_service_name(stem),
+            desired_active,
+            project: project.clone(),
+        });
+        for role in catalog::MEMBER_CONTAINER_ROLES {
+            let member = format!("{stem}-{role}");
+            if !deposited.contains(&format!("{member}.container")) {
+                continue;
+            }
+            observable.push(super::units::ObservableUnit {
+                service: quadlet::container_service_name(&member),
+                // A member carries no `[Install]` of its own: the pod's
+                // service drives it through the generator's BindsTo, so a
+                // pod switched off expects its members down too.
+                desired_active,
+                project: project.clone(),
+            });
+        }
+    }
+    Ok(observable)
 }
 
 #[cfg(test)]
@@ -2857,30 +2961,86 @@ mod tests {
         assert!(matches!(failure, ServiceError::InvalidInput(d) if d.contains("local URL")));
     }
 
+    /// A deposited pod copy recording `identity`, switched on or off.
+    fn write_pod(reference_dir: &Path, slug: &str, identity: &str, switched_on: bool) {
+        let install = if switched_on {
+            "\n[Install]\nWantedBy=default.target\n"
+        } else {
+            ""
+        };
+        std::fs::write(
+            reference_dir.join(format!("fadogen-{slug}.pod")),
+            format!("# FadogenProject={identity}\n[Pod]\n{install}"),
+        )
+        .unwrap();
+    }
+
+    /// The observable list as a test reads it: service, owning project.
+    fn observed(units: &[super::super::units::ObservableUnit]) -> Vec<(&str, Option<&str>)> {
+        units
+            .iter()
+            .map(|observable| (observable.service.as_str(), observable.project.as_deref()))
+            .collect()
+    }
+
     #[tokio::test]
-    async fn stop_units_derive_from_the_reference_copies_alone() {
-        // Stopping needs no database and no PHP resolution: every deposited
-        // `.pod` reference yields its pod Unit (stopping a pod's service
-        // stops its members through the generator's BindsTo), and a broken
-        // project row can never leave a pod running.
+    async fn observed_units_derive_from_the_reference_copies_alone() {
+        // The observation needs no database and no PHP resolution: every
+        // deposited `.pod` yields its pod service, the members deposited
+        // beside it follow, and a broken project row can never hide a
+        // running pod. A file of neither shape is not a Unit of a project.
         let (_dir, _pool, reference_dir) = setup().await;
-        std::fs::write(reference_dir.join("fadogen-deposited.pod"), "[Pod]\n").unwrap();
-        std::fs::write(reference_dir.join("fadogen-legacy.pod"), "[Pod]\n").unwrap();
-        // Non-pod files are not stop targets.
+        write_pod(&reference_dir, "deposited", "a1b2c3d4", true);
+        write_pod(&reference_dir, "legacy", "e5f6a7b8", true);
         std::fs::write(reference_dir.join("fadogen-deposited-php.container"), "").unwrap();
         std::fs::write(reference_dir.join("mailpit.container"), "").unwrap();
+        std::fs::write(
+            reference_dir.join("fadogen-deposited-a1b2c3d4-redis-data.volume"),
+            "",
+        )
+        .unwrap();
 
-        let units = deposited_pod_units(&reference_dir).unwrap();
+        let units = deposited_project_units(&reference_dir).unwrap();
 
-        let mut names: Vec<String> = units.iter().map(Quadlet::file_name).collect();
-        names.sort();
-        assert_eq!(names, ["fadogen-deposited.pod", "fadogen-legacy.pod"]);
+        assert_eq!(
+            observed(&units),
+            [
+                ("fadogen-deposited-pod.service", Some("a1b2c3d4")),
+                ("fadogen-deposited-php.service", Some("a1b2c3d4")),
+                ("fadogen-legacy-pod.service", Some("e5f6a7b8")),
+            ]
+        );
     }
 
     #[test]
-    fn deposited_pods_of_a_missing_reference_dir_are_none() {
-        let units = deposited_pod_units(Path::new("/nonexistent/fadogen-tests")).unwrap();
+    fn deposited_units_of_a_missing_reference_dir_are_none() {
+        let units = deposited_project_units(Path::new("/nonexistent/fadogen-tests")).unwrap();
         assert!(units.is_empty());
+    }
+
+    #[test]
+    fn a_member_is_claimed_by_the_pod_whose_name_it_extends() {
+        // `fadogen-app-php.container` is the living `app` project's PHP
+        // member, never a file of an `app-php` project — whose own PHP
+        // member is `fadogen-app-php-php.container` (review of PR #63).
+        let dir = tempfile::tempdir().unwrap();
+        let reference_dir = dir.path();
+        write_pod(reference_dir, "app", "a1b2c3d4", true);
+        write_pod(reference_dir, "app-php", "e5f6a7b8", true);
+        std::fs::write(reference_dir.join("fadogen-app-php.container"), "").unwrap();
+        std::fs::write(reference_dir.join("fadogen-app-php-php.container"), "").unwrap();
+
+        let units = deposited_project_units(reference_dir).unwrap();
+
+        assert_eq!(
+            observed(&units),
+            [
+                ("fadogen-app-pod.service", Some("a1b2c3d4")),
+                ("fadogen-app-php.service", Some("a1b2c3d4")),
+                ("fadogen-app-php-pod.service", Some("e5f6a7b8")),
+                ("fadogen-app-php-php.service", Some("e5f6a7b8")),
+            ]
+        );
     }
 
     #[test]
@@ -2888,15 +3048,14 @@ mod tests {
         // Fadogen only ever writes shell-safe names, but the reference dir is a
         // plain directory: a foreign file must not put its name on a remote
         // command line (`systemctl stop <name>` travels unquoted). It is
-        // ignored everywhere — the stop inventory and the orphan removal.
+        // ignored everywhere — the observation and the orphan removal.
         let dir = tempfile::tempdir().unwrap();
         let reference_dir = dir.path();
-        std::fs::write(reference_dir.join("fadogen-evil name.pod"), "[Pod]\n").unwrap();
-        std::fs::write(reference_dir.join("fadogen-safe.pod"), "[Pod]\n").unwrap();
+        write_pod(reference_dir, "evil name", "a1b2c3d4", true);
+        write_pod(reference_dir, "safe", "e5f6a7b8", true);
 
-        let units = deposited_pod_units(reference_dir).unwrap();
-        let names: Vec<String> = units.iter().map(Quadlet::file_name).collect();
-        assert_eq!(names, ["fadogen-safe.pod"]);
+        let units = deposited_project_units(reference_dir).unwrap();
+        assert_eq!(observed(&units), [("fadogen-safe-pod.service", Some("e5f6a7b8"))]);
 
         let orphans =
             orphan_project_units(reference_dir, &std::collections::HashMap::new()).unwrap();

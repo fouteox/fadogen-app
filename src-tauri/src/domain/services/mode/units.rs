@@ -27,7 +27,7 @@ pub const QUADLET_DIR: &str = "~/.config/containers/systemd";
 /// How many journal lines a log read returns.
 const LOG_LINES: &str = "200";
 
-/// One Fadogen Unit as shown on the dashboard.
+/// One Fadogen Unit as an observation panel shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UnitStatus {
@@ -36,17 +36,36 @@ pub struct UnitStatus {
     pub name: String,
     pub active: bool,
     /// Whether this Unit is MEANT to run: always true for the static
-    /// catalog, and the `[Install]` presence of the deposited file for a
-    /// project pod — a watcher-born or user-disabled pod is expected
-    /// inactive, and the dashboard must not paint its normal off state as
-    /// a failure (review of PR #63).
+    /// catalog, and the `[Install]` presence of the deposited pod file for
+    /// a project's pod and its members — a watcher-born or user-disabled
+    /// pod is expected inactive, and the dashboard must not paint its
+    /// normal off state as a failure (review of PR #63).
     pub desired_active: bool,
+    /// The identity of the project this Unit belongs to, as its deposited
+    /// `.pod` records it (`# FadogenProject=`, ADR 0017). `None` is the
+    /// static catalog, which belongs to no project: that is what the
+    /// dashboard section shows, while a project's page shows the Units
+    /// carrying its own identity.
+    pub project: Option<String>,
 }
 
 /// Every Unit Fadogen currently delivers: the static catalog. Every stop,
 /// observe and log allowlist below derives from the returned Units.
 pub fn delivered_units() -> Vec<Unit> {
     catalog::fadogen_units()
+}
+
+/// The static catalog as a dashboard observes it: it belongs to no project,
+/// and it is always meant to run — nothing switches it off.
+pub fn catalog_observables() -> Vec<ObservableUnit> {
+    delivered_units()
+        .iter()
+        .map(|unit| ObservableUnit {
+            service: unit.service_name(),
+            desired_active: true,
+            project: None,
+        })
+        .collect()
 }
 
 /// The systemd services of `units`, in the same order, as the Quadlet
@@ -646,30 +665,39 @@ async fn stop_service_names(
     }
 }
 
-/// A Unit paired with whether it is meant to run, for the dashboard
-/// observation: the static catalog always is, a project pod follows the
-/// `[Install]` presence of its deposited file (review of PR #63).
+/// One service an observation panel probes, with what the panel needs to
+/// read the answer: whether it is meant to run, and which project it
+/// belongs to. A service is all the probe and the journal ever need, so a
+/// deposited container never has to be resolved back into a full Unit.
 pub struct ObservableUnit {
-    pub unit: Unit,
+    pub service: String,
+    /// The static catalog always is meant to run; a project's pod and its
+    /// members follow the `[Install]` presence of the deposited pod file
+    /// (review of PR #63).
     pub desired_active: bool,
+    /// See [`UnitStatus::project`]: the owning project's identity, `None`
+    /// for the catalog.
+    pub project: Option<String>,
 }
 
 /// Observes `units` through one `is-active` call and pairs each answer with
-/// its desired state. The exit code only says whether all are active, the
-/// per-service answer is one stdout line each, in argument order.
+/// its desired state and its project. The exit code only says whether all
+/// are active, the per-service answer is one stdout line each, in argument
+/// order.
 pub async fn observe_units(
     podman: &impl PodmanPort,
     units: &[ObservableUnit],
 ) -> podman::Result<Vec<UnitStatus>> {
-    let bare: Vec<Unit> = units.iter().map(|o| o.unit.clone()).collect();
-    let states = observe_unit_states(podman, &bare).await?;
+    let services: Vec<String> = units.iter().map(|o| o.service.clone()).collect();
+    let states = observe_service_states(podman, &services).await?;
     Ok(units
         .iter()
         .zip(states)
         .map(|(observable, state)| UnitStatus {
-            name: observable.unit.service_name(),
+            name: observable.service.clone(),
             active: state == "active",
             desired_active: observable.desired_active,
+            project: observable.project.clone(),
         })
         .collect())
 }
@@ -685,7 +713,14 @@ pub async fn observe_unit_states(
     podman: &impl PodmanPort,
     units: &[Unit],
 ) -> podman::Result<Vec<String>> {
-    let services = service_names(units);
+    observe_service_states(podman, &service_names(units)).await
+}
+
+/// [`observe_unit_states`] on service names already derived.
+async fn observe_service_states(
+    podman: &impl PodmanPort,
+    services: &[String],
+) -> podman::Result<Vec<String>> {
     let mut args = vec!["is-active"];
     args.extend(services.iter().map(String::as_str));
     let output = podman.systemctl_user(&args).await?;
@@ -742,15 +777,17 @@ pub async fn quadlet_dir_listing(
         .collect())
 }
 
-/// Journal of one Unit service, most recent lines. Only a service derived
-/// from `units` is readable: the name ends up on a remote shell command
-/// line, nothing user-supplied may reach it.
+/// Journal of one Unit service, most recent lines. Only a service of
+/// `allowed` is readable — the observed services, nothing more: the name
+/// ends up on a remote shell command line, nothing user-supplied may reach
+/// it. The list grows with the observation (a pod's members came with
+/// issue #139); the comparison stays an exact match.
 pub async fn unit_logs(
     podman: &impl PodmanPort,
-    units: &[Unit],
+    allowed: &[String],
     service: &str,
 ) -> Result<Vec<String>> {
-    if !units.iter().any(|unit| unit.service_name() == service) {
+    if !allowed.iter().any(|observed| observed == service) {
         return Err(ServiceError::InvalidInput(format!(
             "unknown unit service: {service}"
         )));
@@ -2122,21 +2159,28 @@ mod tests {
 
     #[tokio::test]
     async fn observe_reads_one_is_active_line_per_service_project_units_included() {
-        let mut units = test_units();
-        units.extend(project_units());
         // The web pod is deliberately switched off: its inactive answer is
         // a normal state, not a failure, and the status carries that
-        // through so the dashboard never paints it destructive (review of
-        // PR #63).
-        let observable: Vec<ObservableUnit> = units
+        // through — for the pod and for the member its service drives — so
+        // the dashboard never paints it destructive (review of PR #63).
+        // Each answer keeps the project its service belongs to, the
+        // catalog keeping none.
+        let observable: Vec<ObservableUnit> = service_names(&test_units())
             .into_iter()
-            .map(|unit| {
-                let desired_active = unit.file_name() != "web.pod";
-                ObservableUnit {
-                    unit,
-                    desired_active,
-                }
+            .map(|service| ObservableUnit {
+                service,
+                desired_active: true,
+                project: None,
             })
+            .chain(
+                service_names(&project_units())
+                    .into_iter()
+                    .map(|service| ObservableUnit {
+                        service,
+                        desired_active: false,
+                        project: Some("a1b2c3d4".into()),
+                    }),
+            )
             .collect();
         let podman = ScriptedPodman::new().ssh_output(CommandOutput {
             code: Some(3),
@@ -2153,21 +2197,25 @@ mod tests {
                     name: "fadogen-network.service".into(),
                     active: true,
                     desired_active: true,
+                    project: None,
                 },
                 UnitStatus {
                     name: "standalone.service".into(),
                     active: false,
                     desired_active: true,
+                    project: None,
                 },
                 UnitStatus {
                     name: "web-pod.service".into(),
                     active: false,
                     desired_active: false,
+                    project: Some("a1b2c3d4".into()),
                 },
                 UnitStatus {
                     name: "web-php.service".into(),
                     active: true,
-                    desired_active: true,
+                    desired_active: false,
+                    project: Some("a1b2c3d4".into()),
                 },
             ]
         );
@@ -2241,13 +2289,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn logs_read_the_journal_of_a_delivered_service_only() {
-        let mut units = test_units();
-        units.extend(project_units());
+    async fn logs_read_the_journal_of_an_observed_service_only() {
+        // The allowlist IS the observed services, members included: a pod
+        // member's journal is what the project page opens, and it is
+        // readable exactly because the observation lists that member.
+        let mut allowed = service_names(&test_units());
+        allowed.extend(service_names(&project_units()));
         let podman = ScriptedPodman::new().ssh_output(ok_output("line one\nline two\n"));
 
-        // The allowlist is derived from the Units, project services included.
-        let logs = unit_logs(&podman, &units, "web-pod.service").await.unwrap();
+        let logs = unit_logs(&podman, &allowed, "web-php.service")
+            .await
+            .unwrap();
         assert_eq!(logs, vec!["line one", "line two"]);
         assert_eq!(
             podman.calls(),
@@ -2255,19 +2307,23 @@ mod tests {
                 "journalctl",
                 "--user",
                 "-u",
-                "web-pod.service",
+                "web-php.service",
                 "-n",
                 LOG_LINES,
                 "--no-pager",
             ])]
         );
 
-        // An unknown name never reaches the remote shell.
+        // A name outside the list never reaches the remote shell, and
+        // growing the list to the members loosens nothing: the comparison
+        // stays an exact match on an observed service.
         let podman = ScriptedPodman::new();
-        let err = unit_logs(&podman, &units, "evil; rm -rf /")
-            .await
-            .expect_err("rejected");
-        assert!(matches!(err, ServiceError::InvalidInput(_)));
+        for refused in ["evil; rm -rf /", "web-queue.service"] {
+            let err = unit_logs(&podman, &allowed, refused)
+                .await
+                .expect_err("rejected");
+            assert!(matches!(err, ServiceError::InvalidInput(_)));
+        }
         assert!(podman.calls().is_empty());
     }
 }
