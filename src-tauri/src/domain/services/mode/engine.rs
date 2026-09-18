@@ -9,6 +9,7 @@
 use serde::Serialize;
 
 use crate::domain::services::error::{Result, ServiceError};
+use crate::domain::units::catalog::PodHost;
 use crate::domain::units::model::{ContainerUser, MountRelabel};
 use crate::infra::podman::{Channel, PodmanPort};
 
@@ -61,6 +62,17 @@ impl Platform {
     /// its own milestone and its own bench.
     pub fn host_gateway(self) -> Option<&'static str> {
         self.supports_container_mode().then_some(MACOS_HOST_GATEWAY)
+    }
+
+    /// What a project pod owes to this platform, each fact read from its
+    /// single source.
+    pub fn pod_host(self) -> PodHost {
+        let channel = self.podman_channel();
+        PodHost {
+            gateway: self.host_gateway(),
+            php_user: php_member_user(channel),
+            project_relabel: project_mount_relabel(channel),
+        }
     }
 }
 
