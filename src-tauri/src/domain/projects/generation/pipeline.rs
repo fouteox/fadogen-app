@@ -605,7 +605,7 @@ mod tests {
     use crate::domain::projects::generation::model::*;
     use crate::domain::projects::generation::process::GenerationTooling;
     use crate::domain::projects::generation::scripted_commands::{
-        ScriptedCommands, command_failed,
+        ScriptedCommands, command_failed, silent_emitter,
     };
     use crate::domain::services::datastore::model::{ServiceType, ServiceVersion};
 
@@ -631,10 +631,6 @@ mod tests {
             s3_storage: false,
             outdated_datastore_choices: OutdatedDatastoreChoices::default(),
         }
-    }
-
-    fn silent_emitter() -> EventEmitter {
-        std::sync::Arc::new(|_: &str, _: serde_json::Value| {})
     }
 
     fn test_tooling() -> GenerationTooling {
@@ -830,6 +826,15 @@ mod tests {
             package.contains("\"packageManager\": \"bun@1.2.3\""),
             "{package}"
         );
+        let env = std::fs::read_to_string(project.join(".env")).unwrap();
+        assert!(
+            env.contains("VITE_DEV_SERVER_CERT='/pki/server.crt'"),
+            "{env}"
+        );
+        assert!(
+            env.contains("VITE_DEV_SERVER_KEY='/pki/server.key'"),
+            "{env}"
+        );
     }
 
     #[tokio::test]
@@ -866,6 +871,67 @@ mod tests {
             parent.path().exists(),
             "the watched directory itself is kept"
         );
+    }
+
+    #[tokio::test]
+    async fn a_symfony_webapp_generation_requires_its_pack_inside_the_project() {
+        let parent = tempfile::tempdir().unwrap();
+        let project = parent.path().join("test");
+        std::fs::create_dir_all(project.join("config").join("packages")).unwrap();
+        std::fs::write(project.join(".env"), "APP_ENV=dev\n").unwrap();
+        let pipeline = SymfonyPipeline {
+            runner: ScriptedCommands::new().oks(5),
+            tooling: test_tooling(),
+            request: base_symfony_request(),
+            emitter: silent_emitter(),
+            service_ports: EnvServicePorts {
+                db_port: None,
+                db_server_version: None,
+                redis_port: None,
+                typesense_port: None,
+                garage_s3_port: None,
+            },
+            step_offset: 0,
+            app_url: "https://test.dev.localhost".into(),
+            native_database: None,
+        };
+
+        pipeline.run(parent.path()).await.unwrap();
+
+        let calls = pipeline.runner.calls();
+        assert_eq!(
+            pipeline.runner.steps(),
+            [
+                "scaffold",
+                "scaffold:webapp",
+                "git:init",
+                "git:add",
+                "git:commit"
+            ]
+        );
+        assert_eq!(
+            calls[0].args,
+            strings(&[
+                "/tools/composer.phar",
+                "create-project",
+                "symfony/skeleton",
+                "test",
+                "--no-interaction",
+                "--remove-vcs",
+                "--prefer-dist",
+            ])
+        );
+        assert_eq!(calls[0].current_dir.as_deref(), Some(parent.path()));
+        assert_eq!(
+            calls[1].args,
+            strings(&[
+                "/tools/composer.phar",
+                "require",
+                "webapp",
+                "--no-interaction"
+            ])
+        );
+        assert_eq!(calls[1].current_dir.as_deref(), Some(project.as_path()));
     }
 
     #[test]

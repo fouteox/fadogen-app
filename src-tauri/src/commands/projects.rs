@@ -581,7 +581,10 @@ async fn create_laravel_project_inner(
     // what the tooling names, and before the row is reserved, so a refusal
     // here leaves nothing to roll back. The Bun version is the generation's
     // only network read, made here so the pipeline itself stays offline.
-    let tooling = resolve_generation_tooling(&request.php_version)?;
+    let tooling = resolve_generation_tooling(
+        &request.php_version,
+        crate::domain::services::vp::service::vp_executable(),
+    )?;
     let bun_version = if request.js_package_manager
         == crate::domain::projects::generation::model::JsPackageManager::Bun
     {
@@ -794,8 +797,9 @@ async fn create_symfony_project_inner(
     };
 
     // Same ordering as the Laravel creation: after the pre-pipeline plan,
-    // before the row is reserved.
-    let tooling = resolve_generation_tooling(&request.php_version)?;
+    // before the row is reserved. No Symfony step drives vp, so it is not
+    // located.
+    let tooling = resolve_generation_tooling(&request.php_version, None)?;
 
     // Register in DB early to reserve the name and prevent the directory
     // watcher from racing to register the same project during generation.
@@ -1028,14 +1032,17 @@ async fn finalize_birth(state: &AppState, project: &Project, birth: ProjectTarge
 
 /// Resolves the tooling a generation drives from the app paths, for the PHP
 /// version of the request: the command resolves, the domain receives.
-fn resolve_generation_tooling(php_version: &str) -> Result<GenerationTooling> {
+fn resolve_generation_tooling(
+    php_version: &str,
+    vp: Option<std::path::PathBuf>,
+) -> Result<GenerationTooling> {
     use crate::infra::paths;
 
     Ok(GenerationTooling {
         php_cli: paths::php_binary_path(php_version, "cli")?,
         php_ini_scan_dir: paths::php_config_dir(php_version)?,
         composer_phar: paths::composer_phar_path()?,
-        vp: crate::domain::services::vp::service::vp_executable(),
+        vp,
         server_cert: paths::server_cert_path()?,
         server_key: paths::server_key_path()?,
     })

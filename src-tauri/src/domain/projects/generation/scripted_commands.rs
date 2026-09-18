@@ -103,6 +103,11 @@ impl CommandRunner for ScriptedCommands {
     }
 }
 
+/// An emitter that drops every event, for tests that assert on commands.
+pub fn silent_emitter() -> EventEmitter {
+    std::sync::Arc::new(|_: &str, _: serde_json::Value| {})
+}
+
 /// Convenience for tests that script a refused command.
 pub fn command_failed(step: &str, stderr: &str) -> ProjectError {
     ProjectError::CommandFailed {
