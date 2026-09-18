@@ -1414,6 +1414,7 @@ mod tests {
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "alpha", "8.4").await;
+        claim_port(&pool, &alpha.id, 20777).await;
         let podman = ScriptedPodman::new()
             .ssh_output(ok_ssh()) // image exists php: present
             .ssh_output(ok_ssh()) // batched deposit of the pod and its member
