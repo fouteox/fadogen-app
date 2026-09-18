@@ -1081,11 +1081,15 @@ pub fn project_stale_member_units(spec: &ProjectPodSpec) -> Vec<Unit> {
     candidates
 }
 
-/// The `fadogen` network, shared by every container Fadogen runs.
+/// The `fadogen` network, shared by every container Fadogen runs. It is
+/// strictly isolated: no traffic to any other network, whether that one
+/// carries the option or not. Podman 6 isolates a bridge this way when the
+/// option is absent, Podman 5.4 only when it is written (ADR 0025).
 pub fn fadogen_network() -> NetworkUnit {
     let mut unit = NetworkUnit::new(FADOGEN_NETWORK_UNIT);
     unit.description = Some("Fadogen network".into());
     unit.network_name = Some(FADOGEN_NETWORK_UNIT.into());
+    unit.options = vec![("isolate".into(), "strict".into())];
     unit
 }
 
@@ -2438,7 +2442,7 @@ WantedBy=default.target
         assert_eq!(unit.file_name(), "fadogen.network");
         assert_eq!(
             unit.render(),
-            "[Unit]\nDescription=Fadogen network\n\n[Network]\nNetworkName=fadogen\n"
+            "[Unit]\nDescription=Fadogen network\n\n[Network]\nNetworkName=fadogen\nOptions=isolate=strict\n"
         );
     }
 
