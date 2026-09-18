@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cleanup, screen } from "@testing-library/react";
 import { renderWithProviders } from "@/test/render";
-import { DEV_MODE, type DevMode } from "@/types";
+import { DEV_MODE, type DevMode, type NativeSwitchPlan } from "@/types";
 import { ModeSwitchDialog } from "./mode-switch-dialog";
 
 afterEach(cleanup);
@@ -15,11 +15,12 @@ const LINGER = {
 function renderDialog(
   props: { target: DevMode; showDataNotice: boolean; announcesLinger: boolean },
   language = "en",
+  plan: NativeSwitchPlan = { installs: [], envWrites: [], warnings: [] },
 ) {
   return renderWithProviders(
     <ModeSwitchDialog
       open
-      plan={{ installs: [], envWrites: [], warnings: [] }}
+      plan={plan}
       busy={false}
       onConfirm={() => {}}
       onCancel={() => {}}
@@ -49,5 +50,26 @@ describe("the linger announcement of a first switch", () => {
     });
     expect(screen.getByText("Each mode keeps its own data")).toBeTruthy();
     expect(screen.queryByText(LINGER.en)).toBeNull();
+  });
+});
+
+describe("the return of a member that never received its data", () => {
+  test.each([
+    ["en", /The data of MariaDB never reached the pod: the project comes back without copying it/],
+    [
+      "fr",
+      /Les données de MariaDB n'ont jamais atteint le pod : le projet revient sans les copier/,
+    ],
+  ])("is announced in %s by the plan the developer validates", async (language, text) => {
+    await renderDialog(
+      { target: DEV_MODE.NATIVE, showDataNotice: false, announcesLinger: false },
+      language,
+      {
+        installs: [],
+        envWrites: [],
+        warnings: [{ kind: "memberNeverFilled", service: "mariadb" }],
+      },
+    );
+    expect(screen.getByText(text)).toBeTruthy();
   });
 });
