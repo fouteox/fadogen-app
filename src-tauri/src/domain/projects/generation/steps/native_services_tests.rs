@@ -12,6 +12,7 @@
 //! directories, not its configuration, not its ports.
 
 use super::packages::{bucket_name, env_value, reverb_env_values, s3_env_values, scout_env_values};
+use super::published_fixtures::cached_archive;
 use crate::domain::services::garage::model::{GARAGE_KEY_NAME, GarageConfig};
 use crate::domain::services::garage::{buckets, config, initializer};
 use crate::domain::services::mode::env_services::{Dialect, lookup};
@@ -19,10 +20,7 @@ use crate::domain::services::singleton::ServiceMetadata;
 use crate::domain::services::typesense::model::TYPESENSE_API_KEY;
 use crate::infra::http::reqwest;
 use crate::infra::paths;
-use crate::infra::{
-    BINARIES_BASE_URL, DOWNLOAD_TIMEOUT, binary_download_url, create_download_client,
-    extract_archive, fetch_json, set_executable,
-};
+use crate::infra::{BINARIES_BASE_URL, DOWNLOAD_TIMEOUT, fetch_json, set_executable};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -30,58 +28,6 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 type HmacSha256 = Hmac<Sha256>;
-
-/// Puts a published build on disk without anyone installing anything: the
-/// archive and the checksum are the app's own, so the qualification runs the
-/// build a user would get. `expected_entry` is a file the archive must carry
-/// at its root, and doubles as the cache hit.
-///
-/// The result is cached under `src-tauri/.fixtures`, keyed by version, so a
-/// second run and a CI with a warm cache pay no download. Extraction stages
-/// under a process-specific name and is renamed into place, so two tests
-/// fetching at once cannot publish half a directory.
-async fn cached_archive(service: &str, metadata: ServiceMetadata, expected_entry: &str) -> PathBuf {
-    let cache = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".fixtures");
-    let install = cache.join(format!("{service}-{}", metadata.latest));
-    let entry = install.join(expected_entry);
-    if entry.exists() {
-        return install;
-    }
-
-    std::fs::create_dir_all(&cache).expect("the fixture cache directory");
-    let archive_url = binary_download_url(&metadata.filename);
-    let client = create_download_client(DOWNLOAD_TIMEOUT).expect("a download client");
-    let bytes = client
-        .get(&archive_url)
-        .send()
-        .await
-        .unwrap_or_else(|e| panic!("{archive_url} must be reachable: {e}"))
-        .error_for_status()
-        .unwrap_or_else(|e| panic!("{archive_url} must be served: {e}"))
-        .bytes()
-        .await
-        .expect("the archive body");
-    assert_eq!(
-        hex::encode(Sha256::digest(&bytes)),
-        metadata.sha256,
-        "the {service} archive must match the checksum its metadata publishes"
-    );
-
-    let staging = format!("{service}-{}-{}", metadata.latest, std::process::id());
-    let archive = cache.join(format!("{staging}.tar.gz"));
-    std::fs::write(&archive, &bytes).expect("the downloaded archive");
-    extract_archive(&archive, &cache, &staging, false).expect("the archive must extract");
-    let _ = std::fs::remove_file(&archive);
-    if std::fs::rename(cache.join(&staging), &install).is_err() {
-        // Another process published the same version first.
-        let _ = std::fs::remove_dir_all(cache.join(&staging));
-    }
-    assert!(
-        entry.exists(),
-        "the {service} archive must carry {expected_entry} at its root"
-    );
-    install
-}
 
 /// The binary of a service published per platform, ready to run.
 async fn service_binary(service: &str, binary_name: &str) -> PathBuf {
