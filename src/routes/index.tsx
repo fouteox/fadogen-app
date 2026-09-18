@@ -4,21 +4,16 @@ import { Play, Square, Loader2, Terminal } from "lucide-react";
 import { ErrorBanner } from "@/components/error-banner";
 import { LogsViewer } from "@/components/logs-viewer";
 import { StatusIndicator } from "@/components/status-indicator";
+import { PodmanStatusCard } from "@/components/podman-status-card";
 import { UnitsSection } from "@/components/units-section";
 import { modeQueries } from "@/lib/queries/mode";
 import { caddyQueries } from "@/lib/queries/caddy";
 import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
-import { useContainerStack, useImagePullProgress, useMachinePhase } from "@/hooks/queries/use-mode";
+import { useContainerStack, useImagePullProgress } from "@/hooks/queries/use-mode";
 import { useCaddy } from "@/hooks/queries/use-caddy";
-import {
-  containerModeNextStep,
-  containerModeUnavailableReason,
-  isTransientMachineState,
-  machineStateLabel,
-} from "@/lib/podman";
 import { cn } from "@/lib/utils";
-import { CADDY_STATUS, type MachineState, type PodmanStatus } from "@/types";
+import { CADDY_STATUS } from "@/types";
 
 export const Route = createFileRoute("/")({
   loader: ({ context: { queryClient } }) =>
@@ -32,10 +27,6 @@ export const Route = createFileRoute("/")({
 function DashboardPage() {
   const { t } = useTranslation();
   const { status, error, reconcile, isReconciling } = useContainerStack();
-  // A creation or a start in progress (event-driven) wins over the polled
-  // Machine state, which can lag behind for minutes during an init.
-  const machinePhase = useMachinePhase();
-  const machineState = machinePhase ?? status?.machine ?? null;
   // Pinned images being pre-pulled by a switch or the startup
   // reconciliation (ADR 0015): an image can weigh hundreds of megabytes,
   // the wait must be named.
@@ -121,13 +112,7 @@ function DashboardPage() {
               running={caddyStatus === CADDY_STATUS.RUNNING}
               hasError={!!caddyError}
             />
-            {status && (
-              <PodmanStatusCard
-                podman={status.podman}
-                machine={machineState}
-                hasContainerProjects={status.hasContainerProjects}
-              />
-            )}
+            <PodmanStatusCard />
           </div>
         </div>
 
@@ -164,63 +149,6 @@ function StatusCard({ title, running, hasError }: StatusCardProps) {
         <div className="text-xs text-muted-foreground">
           {hasError ? t("Error") : running ? t("Running") : t("Stopped")}
         </div>
-      </div>
-    </div>
-  );
-}
-
-/**
- * Engine card: whether Podman makes the Container mode available, and when it
- * does not, why and what the developer can do about it. Fadogen never installs
- * Podman nor elevates privileges on their behalf.
- */
-function PodmanStatusCard({
-  podman,
-  machine,
-  hasContainerProjects,
-}: {
-  podman: PodmanStatus;
-  machine: MachineState | null;
-  hasContainerProjects: boolean;
-}) {
-  const { t } = useTranslation();
-  const reason = containerModeUnavailableReason(t, podman);
-  const nextStep = containerModeNextStep(t, podman);
-  const detail = podman.installed
-    ? t("Version {{version}}", { version: podman.version ?? "" })
-    : t("Not installed");
-  const machineLabel = machineStateLabel(t, machine);
-  const machineInTransition = machine !== null && isTransientMachineState(machine);
-  // At startup an absent Machine is deliberately not created (creation only
-  // happens when a project enters the Container mode): surface it as soon as
-  // a project needs it.
-  const machineMissingInContainerMode = hasContainerProjects && machine === "absent";
-
-  return (
-    <div className="flex items-start gap-3 rounded-lg border border-border p-3">
-      <StatusIndicator tone={reason === null ? "active" : "failed"} />
-      <div className="flex-1 min-w-0">
-        <div className="font-medium text-sm">Podman</div>
-        <div className="text-xs text-muted-foreground">{detail}</div>
-        {machineLabel !== null && (
-          <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
-            {machineInTransition && <Loader2 className="size-3 animate-spin" />}
-            <span>{machineLabel}</span>
-          </div>
-        )}
-        {machineMissingInContainerMode && (
-          <div className="mt-1 text-xs text-destructive">
-            {t(
-              "The default Podman Machine does not exist; switch a project back to Container mode to create it",
-            )}
-          </div>
-        )}
-        {reason !== null && (
-          <div className="mt-1 text-xs text-destructive">
-            <div>{reason}</div>
-            {nextStep && <div className="text-muted-foreground">{nextStep}</div>}
-          </div>
-        )}
       </div>
     </div>
   );

@@ -1021,13 +1021,20 @@ export type ModeStatus = {
 	/**  State of the Engine and whether it makes the Container mode available. */
 	podman: PodmanStatus,
 	/**
-	 *  State of the default Machine, `None` when it could not be observed
-	 *  (Engine unavailable, or the list itself failed).
+	 *  Whether the Engine lives in a Machine on this host. `false` on a host
+	 *  that runs the Engine itself: there is no Machine state to show.
+	 */
+	hasMachine: boolean,
+	/**
+	 *  State of the default Machine. `None` when it could not be observed,
+	 *  the Engine being unavailable or the list itself failing, and on a
+	 *  host that has none.
 	 */
 	machine: MachineState | null,
 	/**
 	 *  State of Fadogen's Units, observed only with a container project on a
-	 *  running Machine, `None` otherwise.
+	 *  ready host, a running Machine or a host that needs none, `None`
+	 *  otherwise.
 	 */
 	units: UnitStatus[] | null,
 	/**  Whether the Proxy local is running. */
@@ -1162,7 +1169,7 @@ export type PodmanStatus = {
 	installed: boolean,
 	/**  Client version when installed, e.g. `6.0.2`. */
 	version: string | null,
-	/**  Version floor the Container mode requires, e.g. `6.0`. */
+	/**  Version floor the Container mode requires, e.g. `5.4`. */
 	minimumVersion: string,
 	/**  Whether this host platform runs the Container mode. */
 	platformSupported: boolean,
