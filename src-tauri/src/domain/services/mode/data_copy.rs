@@ -109,6 +109,7 @@ impl<'a> DataCopy<'a> {
         installed: &[ServiceVersion],
         direction: CopyDirection,
         backup_dir: &'a Path,
+        platform: Platform,
     ) -> Option<Self> {
         let database = pod.database.as_ref()?;
         let member = DatabaseMember {
@@ -129,7 +130,7 @@ impl<'a> DataCopy<'a> {
         Some(Self {
             direction,
             member,
-            gateway: Platform::current().host_gateway()?,
+            gateway: platform.host_gateway()?,
             backup_dir,
             project_id: &pod.project_id,
         })
@@ -159,11 +160,14 @@ impl NativeReturnCopy {
     /// that never deposited a database member, or no native instance of
     /// that member's own major on the port the `.env` names, the rule of
     /// same version, which the plan has already warned about (ADR 0025).
-    pub fn read(inputs: &ProjectNativeInputs, reference_dir: &Path) -> Result<Option<Self>> {
-        let (Some(derived), Some(gateway)) = (
-            inputs.derived.database.as_ref(),
-            Platform::current().host_gateway(),
-        ) else {
+    pub fn read(
+        inputs: &ProjectNativeInputs,
+        reference_dir: &Path,
+        platform: Platform,
+    ) -> Result<Option<Self>> {
+        let (Some(derived), Some(gateway)) =
+            (inputs.derived.database.as_ref(), platform.host_gateway())
+        else {
             return Ok(None);
         };
         let Some((engine, major)) = inputs.deposited_database.clone() else {
@@ -248,8 +252,20 @@ pub async fn copy_into_member(
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
     let backups = &unit_paths.data_backup_dir;
-    let database = DataCopy::of_pod(pod, &installed, CopyDirection::ToContainer, backups);
-    let cache = CacheCopy::of_pod(pod, &installed, CopyDirection::ToContainer, backups);
+    let database = DataCopy::of_pod(
+        pod,
+        &installed,
+        CopyDirection::ToContainer,
+        backups,
+        handles.platform,
+    );
+    let cache = CacheCopy::of_pod(
+        pod,
+        &installed,
+        CopyDirection::ToContainer,
+        backups,
+        handles.platform,
+    );
     let mut project = ProjectCopy::default();
     if let Some(copy) = &database
         && (entering || copy.member_copy().is_due())
@@ -277,11 +293,12 @@ pub async fn copy_back_to_native(
     unit_paths: &UnitPaths,
     project_id: &str,
     emitter: &EventEmitter,
+    platform: Platform,
 ) -> Result<()> {
     let inputs = projects::native_plan_inputs(pool, &unit_paths.reference_dir, project_id).await?;
     let backups = &unit_paths.data_backup_dir;
-    let database = NativeReturnCopy::read(&inputs, &unit_paths.reference_dir)?;
-    let cache = NativeReturnCache::read(&inputs);
+    let database = NativeReturnCopy::read(&inputs, &unit_paths.reference_dir, platform)?;
+    let cache = NativeReturnCache::read(&inputs, platform);
     let mut project = ProjectCopy::default();
     if let Some(read) = &database {
         project.record(copy_database(podman, &read.copy(backups), emitter).await);
@@ -1475,7 +1492,7 @@ mod tests {
             "11",
         )
         .unwrap();
-        let read = NativeReturnCopy::read(&inputs, dir.path())
+        let read = NativeReturnCopy::read(&inputs, dir.path(), Platform::MACOS_ARM64)
             .unwrap()
             .expect("the data can cross");
         let copy = read.copy(dir.path());
@@ -1493,14 +1510,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let inputs = native_inputs(3307, vec![installed_mariadb("12", 3307)]);
         assert!(
-            NativeReturnCopy::read(&inputs, dir.path())
+            NativeReturnCopy::read(&inputs, dir.path(), Platform::MACOS_ARM64)
                 .unwrap()
                 .is_none()
         );
         // Nor to a machine where the instance moved off the `.env` port.
         let inputs = native_inputs(3307, vec![installed_mariadb("11", 3306)]);
         assert!(
-            NativeReturnCopy::read(&inputs, dir.path())
+            NativeReturnCopy::read(&inputs, dir.path(), Platform::MACOS_ARM64)
                 .unwrap()
                 .is_none()
         );
@@ -1508,7 +1525,7 @@ mod tests {
         let mut inputs = native_inputs(3307, vec![installed_mariadb("11", 3307)]);
         inputs.deposited_database = None;
         assert!(
-            NativeReturnCopy::read(&inputs, dir.path())
+            NativeReturnCopy::read(&inputs, dir.path(), Platform::MACOS_ARM64)
                 .unwrap()
                 .is_none()
         );
@@ -1733,7 +1750,7 @@ mod tests {
             "9",
         )
         .unwrap();
-        let read = NativeReturnCopy::read(&inputs, dir.path())
+        let read = NativeReturnCopy::read(&inputs, dir.path(), Platform::MACOS_ARM64)
             .unwrap()
             .expect("the data can cross");
         let copy = read.copy(dir.path());
@@ -1768,7 +1785,7 @@ mod tests {
             "17",
         )
         .unwrap();
-        let read = NativeReturnCopy::read(&inputs, dir.path())
+        let read = NativeReturnCopy::read(&inputs, dir.path(), Platform::MACOS_ARM64)
             .unwrap()
             .expect("the data can cross");
         let copy = read.copy(dir.path());
@@ -1787,7 +1804,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let inputs = native_inputs(3307, vec![installed_mariadb("11", 3307)]);
         assert!(
-            NativeReturnCopy::read(&inputs, dir.path())
+            NativeReturnCopy::read(&inputs, dir.path(), Platform::MACOS_ARM64)
                 .unwrap()
                 .is_none()
         );
@@ -1804,7 +1821,7 @@ mod tests {
             "11",
         )
         .unwrap();
-        let read = NativeReturnCopy::read(&inputs, dir.path())
+        let read = NativeReturnCopy::read(&inputs, dir.path(), Platform::MACOS_ARM64)
             .unwrap()
             .expect("the data can cross");
         assert_eq!(

@@ -135,10 +135,10 @@ pub fn shared_network(channel: Channel) -> Option<NetworkUnit> {
     catalog::pod_network_unit(&pod_network(channel))
 }
 
-/// The static catalog as a dashboard observes it: it belongs to no project,
-/// and it is always meant to run, nothing switching it off.
-pub fn catalog_observables() -> Vec<ObservableUnit> {
-    delivered_units()
+/// The static catalog over `channel` as a dashboard observes it: it belongs
+/// to no project, and it is always meant to run, nothing switching it off.
+pub fn catalog_observables(channel: Channel) -> Vec<ObservableUnit> {
+    delivered_units_on(channel)
         .iter()
         .map(|unit| ObservableUnit {
             service: unit.service_name(),

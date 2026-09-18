@@ -19,6 +19,7 @@ use crate::domain::services::mode::{data_copy, probe, projects, units};
 use crate::domain::services::php;
 use crate::error::Result;
 use crate::infra::paths;
+use crate::infra::podman::PodmanPort;
 
 /// Gets the current mode status.
 #[tauri::command]
@@ -124,14 +125,15 @@ pub async fn get_unit_logs(state: State<'_, AppState>, service: String) -> Resul
     // like the status observation: the static catalog's journal does not
     // depend on the project references, only a project's Units do (review
     // of PR #63).
-    let allowed: Vec<String> = match observable_units(&unit_paths) {
+    let channel = state.podman.channel();
+    let allowed: Vec<String> = match observable_units(&unit_paths, channel) {
         Ok(observable) => observable
             .into_iter()
             .map(|observable| observable.service)
             .collect(),
         Err(e) => {
             log::warn!("[Mode] Deposited project Units unreadable, static log allowlist only: {e}");
-            units::service_names(&units::delivered_units())
+            units::service_names(&units::delivered_units_on(channel))
         }
     };
     Ok(units::unit_logs(&state.podman, &allowed, &service).await?)
@@ -267,6 +269,7 @@ async fn copy_data_back(state: &AppState, project_id: &str) -> Result<()> {
         &app_unit_paths()?,
         project_id,
         &state.emitter,
+        Platform::current(),
     )
     .await?)
 }
@@ -425,6 +428,7 @@ pub(crate) async fn switch_project_target(
             pool: &state.db,
             emitter: &state.emitter,
             mode_switch_lock: &state.mode_switch_lock,
+            platform: Platform::current(),
         },
         project_id,
         target,
