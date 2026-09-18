@@ -142,7 +142,10 @@ pub async fn get_project_container_state(
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<Option<ProjectPodState>> {
-    Ok(projects::recorded_pod_state(&state.db, &project_id, &paths::units_reference_dir()?).await?)
+    Ok(
+        projects::recorded_pod_state(&state.db, &project_id, &paths::units_reference_dir()?)
+            .await?,
+    )
 }
 
 /// What a project's return to the Native mode needs on this machine
