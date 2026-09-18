@@ -280,7 +280,8 @@ impl<R: CommandRunner> LaravelPipeline<R> {
                     .await
             }
             Step::InstallingJsDeps => {
-                js_deps::install_js_deps(&self.request, project_path, &self.emitter).await
+                js_deps::install_js_deps(&self.runner, &self.request, project_path, &self.emitter)
+                    .await
             }
             Step::ConfiguringEnvironment => {
                 env_config::configure_env(
