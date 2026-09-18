@@ -12,7 +12,8 @@ export function unitDisplayName(service: string): string {
 /**
  * Journal of one Fadogen Unit service as systemd keeps it in the Machine,
  * polled while displayed. The service name is validated backend-side
- * against the observable Units (static catalog plus deposited project pods).
+ * against the observed services (the static catalog, plus every deposited
+ * project pod and the members beside it).
  */
 export function UnitLogsViewer({ service }: { service: string }) {
   const { t } = useTranslation();
