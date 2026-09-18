@@ -35,10 +35,10 @@ export function unitTone(unit: UnitStatus): UnitTone {
 
 /**
  * How a pod member reads, which its pod decides. A member cannot run
- * without its pod: while the pod is down — switched off, or enabled and not
- * started yet — the member being down is explained by the pod's own row,
- * and reddening the three members beside it would only repeat that louder.
- * A member down under a RUNNING pod is the failure worth naming.
+ * without its pod: while the pod is down, switched off or enabled and not
+ * started yet, the member being down is explained by the pod's own row, and
+ * reddening the three members beside it would only repeat that louder. A
+ * member down under a RUNNING pod is the failure worth naming.
  */
 export function memberTone(member: UnitStatus, pod: UnitStatus | null): UnitTone {
   if (pod?.active !== true) return member.active ? "active" : "inactive";
@@ -70,9 +70,10 @@ export interface ProjectUnitPanel {
  * identity its deposited copy is pinned to (ADR 0017), the pod told from
  * its members by the role each Unit carries.
  *
- * `identity` is null when THIS project never deposited a pod — no copy, or
- * one pinned to a deleted project's identity after a reused hostname: that
- * ghost's still-running services and journals belong to the ghost, never
+ * `identity` is null when THIS project never deposited a pod, having no
+ * copy or one pinned to a deleted project's identity after a reused
+ * hostname: that ghost's still-running services and journals belong to the
+ * ghost, never
  * presented as this project's (review of PR #63). `observed` is null while
  * the Machine observes nothing, and an unobserved Unit has no state and no
  * journal to offer.
@@ -97,8 +98,8 @@ export function projectUnitPanel(
 
 /**
  * Fadogen's own Units: the ones belonging to no project. That is all the
- * dashboard section shows — after ADR 0025 the `fadogen` network alone — a
- * project's pod and members going to its own page (issue #139).
+ * dashboard section shows, which after ADR 0025 is the `fadogen` network
+ * alone, a project's pod and members going to its own page (issue #139).
  */
 export function catalogUnits(observed: UnitStatus[] | null): UnitStatus[] {
   return (observed ?? []).filter((unit) => unit.project === null);

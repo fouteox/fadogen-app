@@ -268,7 +268,7 @@ describe("switching the project's pod", () => {
   });
 
   test("a project that never deposited is switched on, not refused", async () => {
-    // Its pod file does not exist yet — or belongs to a ghost: the switch
+    // Its pod file does not exist yet, or belongs to a ghost: the switch
     // reads off, and clicking it is how this project deposits its own
     // (review of PR #63).
     const { commands } = await renderSection({ units: fullProject(), recorded: null });

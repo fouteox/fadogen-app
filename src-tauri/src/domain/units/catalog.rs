@@ -458,7 +458,7 @@ pub fn project_pod_file_name(slug: &str) -> String {
 
 /// The member-container roles the catalog emits between the slug and the
 /// `.container` extension (`fadogen-<slug>-<role>.container`), in the order
-/// [`project_units`] deposits them — which is the order the project's own
+/// [`project_units`] deposits them, which is the order the project's own
 /// panel reads them in.
 pub const MEMBER_CONTAINER_ROLES: &[&str] = &["php", "db", "cache"];
 

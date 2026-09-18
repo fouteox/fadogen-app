@@ -37,8 +37,8 @@ describe("how an observed Unit reads", () => {
   });
 
   test("a member down under a running pod is a failure, under a down pod is not", () => {
-    // A member cannot run without its pod: while the pod is down — switched
-    // off, or enabled and not started yet — the pod's own row says so, and
+    // A member cannot run without its pod: while the pod is down, switched
+    // off or enabled and not started yet, the pod's own row says so, and
     // reddening its three members beside it would only repeat it louder.
     const down = { active: false };
     const member = unit("fadogen-app-php.service", "php", "a1b2c3d4", down);

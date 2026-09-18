@@ -386,9 +386,9 @@ impl Quadlet for Unit {
 }
 
 /// The service the Quadlet generator derives from a container Unit name.
-/// Named on its own so the observation of a DEPOSITED `.container` — which
-/// needs a service and nothing else, no image, no environment — derives it
-/// by the very rule [`Quadlet::service_name`] uses.
+/// Named on its own so the observation of a DEPOSITED `.container`, which
+/// needs a service and nothing else, no image and no environment, derives
+/// it by the very rule [`Quadlet::service_name`] uses.
 pub fn container_service_name(unit_name: &str) -> String {
     format!("{unit_name}.service")
 }
