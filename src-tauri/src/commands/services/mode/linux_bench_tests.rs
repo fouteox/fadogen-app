@@ -10,7 +10,7 @@
 //!
 //! Each test is one gesture of the app and one process, sharing the app data
 //! directory and its database with the next, as two launches of the app
-//! would. The tree runs as the host sent it, with no fix local to the VM.
+//! would.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -172,8 +172,8 @@ async fn print_mode_status(state: &AppState) {
 #[tokio::test]
 #[ignore = "requires the disposable Linux VM of the code bench"]
 async fn linux_bench_detects_an_available_engine() {
-    // Run on the tree as the host sent it: a real Engine above the floor
-    // answers, and nothing blocks the Container mode on this platform.
+    // A real Engine above the floor answers, and nothing blocks the
+    // Container mode on this platform.
     let state = bench_state().await;
     let status = engine::detect(&state.podman, Platform::current()).await;
     println!("[bench] detect {status:?}");

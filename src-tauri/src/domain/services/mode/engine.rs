@@ -2,9 +2,9 @@
 //!
 //! The Engine is a system dependency Fadogen never installs, downloads or
 //! elevates privileges for. Detection goes through the Podman boundary only
-//! (`podman --version`) and the rest is pure: the platform gate (macOS on
-//! Apple silicon, and Linux) and the version floor (Podman 5.4, the same
-//! floor as the servers, ADR 0004).
+//! (`podman --version`) and the rest is pure: the platform gate, macOS on
+//! Apple silicon and Linux, and the version floor, Podman 5.4 as on the
+//! servers (ADR 0004).
 
 use serde::Serialize;
 
@@ -47,8 +47,8 @@ impl Platform {
 
     /// The channel the Podman port runs its commands over on this platform:
     /// the host itself on Linux, the Machine elsewhere. Independent of
-    /// [`Self::supports_container_mode`], which opens a platform only once
-    /// its bench has passed.
+    /// [`Self::supports_container_mode`]: a platform has its channel before
+    /// the Container mode opens to it.
     pub fn podman_channel(self) -> Channel {
         Channel::for_os(self.os)
     }
