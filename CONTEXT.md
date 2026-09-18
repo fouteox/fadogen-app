@@ -11,7 +11,7 @@ Mode d'un projet dont PHP, base et cache tournent directement sur la machine de 
 _Avoid_ : mode classique, mode binaire, mode global
 
 **Mode conteneur** :
-Mode d'un projet, choisi délibérément par le développeur, dont PHP, base et cache tournent dans son pod ; les services partagés et l'outillage de développement restent natifs.
+Mode d'un projet, choisi délibérément par le développeur, dont PHP, base et cache tournent dans son pod ; les services partagés et l'outillage de développement restent natifs. Le pod épingle des versions et n'isole pas le code du projet de l'hôte.
 _Avoid_ : mode Docker, mode Podman, mode compose, mode hybride, mode global
 
 **Bascule de mode** :
