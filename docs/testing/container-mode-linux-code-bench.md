@@ -49,7 +49,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1243 filtered out; f
 
 Chaque geste rend `Ok(())`, tirage des images compris à la première entrée, et la passe de lancement rend `None`, `linger_warning=None` et `network_online_warning=None`. La sonde d'écriture passe sur l'arbre du projet et refuse l'arbre de root, par `Permission denied` sous Debian et par le `lsetxattr` du relabel sous Fedora, qui rend `AVC today: 0`. La suite entière du crate rend sur les deux distributions `1223 passed; 1 failed; 20 ignored`, le seul échec étant celui de `vp::watcher`, issue [#214](https://github.com/fouteox/tauri-fadogen/issues/214).
 
-Décisions portées par les défauts que le banc a ouverts : [#203](https://github.com/fouteox/tauri-fadogen/issues/203) à [#207](https://github.com/fouteox/tauri-fadogen/issues/207) sont corrigées et fermées, [#208](https://github.com/fouteox/tauri-fadogen/issues/208) et [#209](https://github.com/fouteox/tauri-fadogen/issues/209) sont triées `ready-for-agent` et ne bloquent pas l'ouverture, [#214](https://github.com/fouteox/tauri-fadogen/issues/214), l'échec de `vp::watcher` sous Linux, est encore `needs-triage` et étrangère au mode conteneur.
+Décisions portées par les défauts que le banc a ouverts : [#203](https://github.com/fouteox/tauri-fadogen/issues/203) à [#207](https://github.com/fouteox/tauri-fadogen/issues/207) sont corrigées et fermées, [#208](https://github.com/fouteox/tauri-fadogen/issues/208) et [#209](https://github.com/fouteox/tauri-fadogen/issues/209), qui ne bloquaient pas l'ouverture, sont corrigées à leur tour, la seconde au [rejeu pour #209](#rejeu-pour-209), [#214](https://github.com/fouteox/tauri-fadogen/issues/214), l'échec de `vp::watcher` sous Linux, est encore `needs-triage` et étrangère au mode conteneur.
 
 ## Rejeu pour #203 et #204
 
@@ -129,6 +129,25 @@ La suite entière du crate y rend aussi `1221 passed; 1 failed`, le même échec
 
 Le même relevé fait par `tart exec … sudo -u admin` aurait menti : `sudo` impose son `secure_path`, qui porte `/usr/sbin`. Le `PATH` d'un utilisateur se lit par la session SSH.
 
+## Rejeu pour #209
+
+Rejeu du 2026-09-18 sur Debian 13, sur l'arbre du commit `5b879e35` de la branche qui corrige [#209](https://github.com/fouteox/tauri-fadogen/issues/209), par `make test-linux-bench LINUX_BENCH_DISTRO=debian`, une VM jetable à 4 vCPU et 12 Gio, pilote sorti en 0. Le `pkill -o php-fpm` que `round-trip.sh` jouait avant chaque retour est retiré : le PHP-FPM laissé par le processus de test précédent est désormais l'affaire du nettoyage d'orphelin de l'app, qui remonte du processus lu sur le port à son maître avant de tuer.
+
+Le premier retour ne croise aucun orphelin. Les deux suivants le croisent, la lecture du port y rend un worker, et le maître tombe au premier essai :
+
+```
+== return
+[bench] log WARN [PHP-FPM 8.4] Port 9084 occupied by orphan PHP process (PID 31520), killing its master (PID 31517) (attempt 1)...
+[bench] return in 10.145779555s: Ok(())
+== return
+[bench] log WARN [PHP-FPM 8.4] Port 9084 occupied by orphan PHP process (PID 33129), killing its master (PID 33127) (attempt 1)...
+[bench] return in 7.396706354s: Ok(())
+```
+
+Le banc d'origine épuisait ses trois essais sur des workers et rendait `PortInUse`. Le reste du banc passe comme aux rejeux précédents : les trois entrées et retours, les services partagés et le proxy, la passe de lancement après le reboot. La suite entière du crate rend `1238 passed; 1 failed; 20 ignored`, le seul échec étant celui de `vp::watcher`, issue [#214](https://github.com/fouteox/tauri-fadogen/issues/214).
+
+Non joué : Fedora 42, le chemin ne dépendant pas de la distribution, et le cas où la lecture du port rend le maître lui-même, que seul le test de la fonction pure tient. Le commit qui suit l'arbre joué ne fait que resserrer la visibilité du module.
+
 ## Ce qui contredit ou déplace l'existant
 
 À lire d'abord. Sept défauts, chacun devenu une issue du milestone, aucun corrigé par ce banc. [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204) le sont depuis, voir le [rejeu](#rejeu-pour-203-et-204), qui renverse aussi le diagnostic du second. [#207](https://github.com/fouteox/tauri-fadogen/issues/207) l'est aussi, voir son [rejeu](#rejeu-pour-207).
@@ -139,7 +158,7 @@ Le même relevé fait par `tart exec … sudo -u admin` aurait menti : `sudo` im
 - **Sept tests de `mode::manager` échouent sous Linux**, le code qu'ils traversent lisant la plateforme courante. Issue [#206](https://github.com/fouteox/tauri-fadogen/issues/206).
 - **Le Proxy local ne démarre pas sous Debian** : `getcap` vit dans `/usr/sbin`, hors du `PATH` d'un utilisateur, et l'app conclut que Caddy n'a pas sa capacité. Issue [#207](https://github.com/fouteox/tauri-fadogen/issues/207).
 - **Le PHP-FPM natif de `linux-arm64` ne démarre pas sous Fedora 42**, faute de `libcrypt.so.1`. Issue [#208](https://github.com/fouteox/tauri-fadogen/issues/208).
-- **Le nettoyage d'un PHP-FPM orphelin tue des workers et non le maître.** Issue [#209](https://github.com/fouteox/tauri-fadogen/issues/209).
+- **Le nettoyage d'un PHP-FPM orphelin tue des workers et non le maître.** Issue [#209](https://github.com/fouteox/tauri-fadogen/issues/209). Corrigé, voir le [rejeu pour #209](#rejeu-pour-209).
 
 Les cinq premières bloquent #193. Avec les défauts [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204) contournés dans la seule VM, tout le reste confirme les décisions de #184 à #191 : le dépôt par le canal local, `TimeoutStartSec=90` lu à `1min 30s` sous Fedora où le défaut vaut `45s`, la section `[Service]` d'un `.pod` transmise par un vrai Podman, `User=0:0` et `:z`, la Copie des données dans les deux sens pour les trois moteurs de base et les deux caches contre de vrais natifs, la passerelle `169.254.1.3`, le linger activé par l'app, l'avertissement network-online et son correctif, le retour après reboot, et zéro refus AVC.
 
@@ -411,7 +430,7 @@ La ligne et la clé écrites dans le pod sont dans le natif au retour, la clé n
 | MySQL 9 et Valkey 9      | 41,2 s                            | 8,2 s                   | 15,8 s                                                           |
 | PostgreSQL 18 et Redis 8 | 24,9 s                            | 6,0 s                   | 14,4 s                                                           |
 
-L'entrée compte les cinq secondes du contournement de [#204](https://github.com/fouteox/tauri-fadogen/issues/204). Le retour du premier projet a copié ses données et persisté le mode natif, puis rendu `PortInUse { port: 9084, process_info: "php-fpm (PID 37136)" }` : c'est [#209](https://github.com/fouteox/tauri-fadogen/issues/209), le PHP-FPM laissé par le processus de test précédent. Le script tue depuis ce maître avant chaque retour.
+L'entrée compte les cinq secondes du contournement de [#204](https://github.com/fouteox/tauri-fadogen/issues/204). Le retour du premier projet a copié ses données et persisté le mode natif, puis rendu `PortInUse { port: 9084, process_info: "php-fpm (PID 37136)" }` : c'est [#209](https://github.com/fouteox/tauri-fadogen/issues/209), le PHP-FPM laissé par le processus de test précédent. Le script tuait depuis ce maître avant chaque retour, contournement retiré au [rejeu pour #209](#rejeu-pour-209).
 
 ### Services partagés et SMTP
 
