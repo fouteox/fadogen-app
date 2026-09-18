@@ -1,11 +1,12 @@
 use crate::domain::projects::generation::model::CreateLaravelProjectRequest;
-use crate::domain::projects::generation::process::{js_command, run_command};
+use crate::domain::projects::generation::process::{CommandRunner, js_command};
 use crate::shared::event_emitter::EventEmitter;
 use std::path::Path;
 
 type Result<T> = crate::domain::projects::error::Result<T>;
 
 pub async fn install_js_deps(
+    runner: &impl CommandRunner,
     request: &CreateLaravelProjectRequest,
     project_path: &Path,
     emitter: &EventEmitter,
@@ -20,6 +21,6 @@ pub async fn install_js_deps(
         project_path.display()
     );
     let cmd = js_command(request.js_package_manager, project_path, &["install"])?;
-    run_command(cmd, "js-deps", Some(emitter)).await?;
+    runner.run(cmd, "js-deps", Some(emitter)).await?;
     Ok(())
 }
