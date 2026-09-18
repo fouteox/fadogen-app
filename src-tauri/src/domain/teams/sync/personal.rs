@@ -207,7 +207,7 @@ pub fn spawn_personal_listener(ctx: PersonalListenerContext) {
 
         // Periodically re-inject bootstrap peers while the topic has no
         // neighbors. iroh-gossip drops unreachable bootstrap peers ~500ms after
-        // subscribe with no built-in retry, so this is still required — but it
+        // subscribe with no built-in retry, so this is still required, but it
         // now gates on the native `GossipReceiver::is_joined()` instead of a
         // hand-rolled flag, and only does work while genuinely unjoined.
         let mut reconnect = tokio::time::interval_at(
@@ -283,7 +283,7 @@ async fn push_current_personal_blob(ctx: &PersonalHandlerCtx<'_>) {
     // Jitter to avoid thundering herd on simultaneous peer reconnects
     super::sleep_jitter().await;
 
-    // Re-check version after jitter — skip if a newer write happened in the meantime
+    // Re-check version after jitter, skip if a newer write happened in the meantime
     let current_version = *ctx.personal_version.read().await;
     if current_version != version {
         log::debug!(
@@ -380,7 +380,7 @@ async fn handle_personal_received(ctx: &PersonalHandlerCtx<'_>, content: &[u8]) 
 
     if payload.version < local_version {
         log::info!(
-            "[Sync] Ignoring old personal blob v{} (local v{}) — {} team(s), {} device(s)",
+            "[Sync] Ignoring old personal blob v{} (local v{}), {} team(s), {} device(s)",
             payload.version,
             local_version,
             payload.teams.len(),
@@ -402,7 +402,7 @@ async fn handle_personal_received(ctx: &PersonalHandlerCtx<'_>, content: &[u8]) 
             .collect();
         drop(local_devices);
 
-        // Merge new devices first — reconcile_teams reads known_device_ids to seed peers.
+        // Merge new devices first, reconcile_teams reads known_device_ids to seed peers.
         if !new_ids.is_empty() {
             let mut merged = ctx.known_device_ids.read().await.clone();
             merged.extend(new_ids.clone());
@@ -415,13 +415,13 @@ async fn handle_personal_received(ctx: &PersonalHandlerCtx<'_>, content: &[u8]) 
 
         let new_teams = reconcile_teams(ctx, &payload.teams).await;
 
-        // Token is a scalar value — skip reconciliation on same-version to avoid
+        // Token is a scalar value, skip reconciliation on same-version to avoid
         // ping-pong when both devices changed the token offline at the same version.
         // Only higher-version blobs (last-writer-wins) reconcile the token.
 
         if new_ids.is_empty() && new_teams == 0 {
             log::info!(
-                "[Sync] Ignoring same-version personal blob v{} — no new data",
+                "[Sync] Ignoring same-version personal blob v{}, no new data",
                 local_version
             );
             return Ok(());
@@ -442,7 +442,7 @@ async fn handle_personal_received(ctx: &PersonalHandlerCtx<'_>, content: &[u8]) 
     }
 
     log::info!(
-        "[Sync] Accepted personal blob v{} (was v{}) — {} team(s), {} device(s)",
+        "[Sync] Accepted personal blob v{} (was v{}), {} team(s), {} device(s)",
         payload.version,
         local_version,
         payload.teams.len(),

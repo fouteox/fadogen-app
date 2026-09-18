@@ -176,7 +176,7 @@ pub async fn acknowledge_project_mode_notice(
 }
 
 /// Sets the project's Octane opt-in (ADR 0014): the flag is persisted,
-/// then the recorded pod — if any, in Container mode — is redeposited so
+/// then the recorded pod, if any, in Container mode, is redeposited so
 /// its PHP member follows the flag (octane:start or the classic image
 /// CMD), and the native watcher is reconciled (ADR 0018). Outside
 /// Container mode, or before any deposit, the flag simply waits for the
@@ -253,7 +253,7 @@ pub async fn update_project(
     if let Some(ref version) = php_version {
         // Validation AND persistence run under the mode switch lock: a
         // Native-to-Container transition starting in between could resolve
-        // the old version, then let an unsupported one land unvalidated —
+        // the old version, then let an unsupported one land unvalidated,
         // reported as success while every later bulk resolution fails
         // (review of PR #63). In Container mode a version without a
         // FrankenPHP image cannot run, and a single such project refuses
@@ -283,7 +283,7 @@ pub async fn update_project(
                 .await?;
             // A native project renders to the PHP-FPM of its version: the
             // FPM must be up before the proxy below points at it. Nothing
-            // stops — no FPM ever stops for a mode (ADR 0025).
+            // stops, no FPM ever stops for a mode (ADR 0025).
             if mode == DevMode::Native && version != VERSION_DEFAULT {
                 php::start_fpm_internal(version, state.php.running_fpm.clone()).await?;
             }
@@ -321,7 +321,7 @@ pub async fn update_project(
         // A deposited pod keeps serving the old FrankenPHP image until its
         // Units are redeposited: the update re-runs the gesture with
         // `desired: None`, which follows the state the reference copy
-        // records — re-read under the gesture's own lock, so an explicit
+        // records, re-read under the gesture's own lock, so an explicit
         // switch-off overlapping this update can never be resurrected by
         // it (review of PR #63). A switched-on pod is redeposited and
         // restarted, a switched-off one gets fresh copies and stays down,
@@ -330,7 +330,7 @@ pub async fn update_project(
         // the UI must not confirm a runtime change that was not applied
         // (review of PR #63). A version without a FrankenPHP image slipping
         // past the validation through a racing transition additionally
-        // rolls the update back — permanent, it would block every later
+        // rolls the update back, permanent, it would block every later
         // resolution.
         match crate::commands::services::mode::switch_project_target(
             &state,
@@ -344,7 +344,7 @@ pub async fn update_project(
                 // pending gesture failure would otherwise keep demanding a
                 // retry for work that completed (review of PR #63). The
                 // neutral completion event refreshes the cached per-project
-                // switch states — the arbitration can have flipped the
+                // switch states, the arbitration can have flipped the
                 // recorded copy with no pull (hence no event) involved
                 // (review of PR #63).
                 state.clear_project_reconciliation_error(&id).await;
@@ -382,7 +382,7 @@ pub async fn update_project(
                 // The version IS persisted and the frontend's error refetch
                 // will display it as current, leaving no same-value retry
                 // action on the select: the pending reconciliation is
-                // recorded under THIS project — its own successful toggle,
+                // recorded under THIS project, its own successful toggle,
                 // internal retry or deletion then clears it, where a
                 // global entry would outlive all three (review of PR #63).
                 state.record_project_reconciliation_error(&id, &e).await;
@@ -425,10 +425,10 @@ pub async fn delete_project(id: String, state: State<'_, AppState>) -> Result<()
     );
     // In Container mode the deleted project's Units go now: its pod would
     // keep running, hold its published port and come back at every Machine
-    // boot. The row is already gone, so the project reads as orphan — its
+    // boot. The row is already gone, so the project reads as orphan, its
     // deletion tombstone, written by the service, keeps even a
     // reference-less remote residue discoverable by the sweep (review of
-    // PR #63). A failure surfaces — the deletion itself is done, but the
+    // PR #63). A failure surfaces, the deletion itself is done, but the
     // user must know the pod is still up (the next switch or launch
     // retries the removal).
     crate::commands::services::mode::remove_orphan_units_if_machine_running(&state).await?;
@@ -540,7 +540,7 @@ async fn create_laravel_project_inner(
     // services, which are native in either mode and reached on the host
     // gateway (ADR 0025): without this the project's `.env` would name a
     // Reverb, a Typesense or a Garage the machine does not run, and nothing
-    // would say so (issue #138). With none selected nothing is gathered —
+    // would say so (issue #138). With none selected nothing is gathered,
     // the snapshot refreshes the service metadata over the network.
     let container_creation = creation_mode == DevMode::Container;
     let born_cache = request.born_cache_engine();
@@ -571,7 +571,7 @@ async fn create_laravel_project_inner(
     .await;
 
     // The database-creation step only acts on a native service observed
-    // running at the port the .env will point at — fail-closed: in Container
+    // running at the port the .env will point at, fail-closed: in Container
     // mode the pod bootstraps the database from the .env (ADR 0016).
     let native_database = if container_creation {
         None
@@ -609,7 +609,7 @@ async fn create_laravel_project_inner(
 
     // Build the actual pipeline with correct step_offset and the resolved
     // APP_URL. Migrations are skipped only when the selected DATABASE
-    // itself is service-backed — SQLite needs no pod member and migrates
+    // itself is service-backed, SQLite needs no pod member and migrates
     // during generation regardless of a Redis/Valkey queue selection
     // (review of PR #63).
     let skip_service_migrations = container_creation
@@ -763,7 +763,7 @@ async fn create_symfony_project_inner(
     )
     .await;
     if container_creation {
-        // The pod member adopts the .env's port, so a native port is kept —
+        // The pod member adopts the .env's port, so a native port is kept,
         // but it runs the pinned image, not whatever the native service is:
         // a native serverVersion would make Doctrine target the wrong
         // platform. Cleared, so the URL falls back to the image version.
@@ -851,7 +851,7 @@ async fn create_symfony_project_inner(
 /// Rolls back the provisional row after a failed pipeline.
 ///
 /// A concurrent Container reconciliation can have deposited and started the
-/// still-generating project — the row and its born-on intent land before
+/// still-generating project, the row and its born-on intent land before
 /// the pipeline. The orphan sweep builds its living set from the rows: it
 /// only makes those Units orphans once the row is VERIFIABLY gone, so the
 /// sweep runs after a successful deletion only; a sweep failure lands in
@@ -866,13 +866,13 @@ async fn rollback_failed_generation(state: &State<'_, AppState>, project: &Proje
             }
         }
         Err(delete_err) => {
-            // The provisional row survives — PUBLISHED, or the cached
+            // The provisional row survives, PUBLISHED, or the cached
             // project list would not show the row the user must delete
             // while an immediate retry hits AlreadyExists: no created
             // event ever fired, the pipeline having failed before it
             // (review of PR #63). Its born-on flag needs NO reset: the
             // row was created with the flag false and only a gesture
-            // raises it — resetting here could race a concurrent ON
+            // raises it, resetting here could race a concurrent ON
             // gesture on the just-published row, advancing the
             // revision under it and reading later as an explicit OFF
             // (review of PR #63).
@@ -913,7 +913,7 @@ async fn apply_requested_php_version(
     // the guard in between would let a Container switch complete while
     // the update awaits, landing the unsupported row after all (review
     // of PR #63). The creation is COMMITTED by now: even an unreadable
-    // mode must not fail the command — the requested version is simply
+    // mode must not fail the command, the requested version is simply
     // not persisted (unvalidated), the failure lands under the project
     // and the page's version selector retries (review of PR #63).
     let _mode_guard = state.mode_switch_lock.lock().await;
@@ -942,7 +942,7 @@ async fn apply_requested_php_version(
                 project.name, failure
             );
             // PhpRepair-scoped: the requested version was NOT applied,
-            // and no pod toggle ever applies it — only a successful
+            // and no pod toggle ever applies it, only a successful
             // version change on the project's page (or its deletion)
             // clears this, where a PodReconciliation entry would be
             // cleared by the first successful toggle with the project
@@ -961,7 +961,7 @@ async fn apply_requested_php_version(
 
 /// Runs the birth gesture of a project created through Fadogen in Container
 /// mode: it is born switched on and deposits its Units at creation
-/// (ADR 0017). Best-effort — the project itself is created either way, and
+/// (ADR 0017). Best-effort, the project itself is created either way, and
 /// the switch on its page retries.
 ///
 /// No mode-crossing debt can arise any more: the mode is a property of the
@@ -985,7 +985,7 @@ async fn finalize_birth(
     {
         Ok(_) => {}
         // Superseded: the user switched the project OFF while its birth
-        // gesture was pulling — the freshest state stands, nothing pending
+        // gesture was pulling, the freshest state stands, nothing pending
         // (review of PR #63).
         Err(crate::error::AppError::Service(
             crate::domain::services::error::ServiceError::GestureSuperseded,
@@ -995,13 +995,13 @@ async fn finalize_birth(
                 project.name
             );
         }
-        // The creation itself committed — row, generated tree,
-        // registration — so it is reported as the success it is (an Err
+        // The creation itself committed, row, generated tree,
+        // registration, so it is reported as the success it is (an Err
         // here would strand the frontend on a project it refuses to
         // navigate to, and a retry on AlreadyExists). But the failure must
         // not vanish into a log line: the deposited copy can already record
         // ON while the pod is down, and this path has no caller-visible
-        // error — every born-on rollout failure lands in the dashboard's
+        // error, every born-on rollout failure lands in the dashboard's
         // reconciliation slot, where the next launch or the page's own
         // switch retries it (review of PR #63).
         Err(failure) => {

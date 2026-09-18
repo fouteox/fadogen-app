@@ -8,12 +8,12 @@ import type { Server } from "@/types";
 
 interface ServerRowProps {
   server: Server;
-  /** Whether the viewer can manage servers — gates the admin-only IP polling. */
+  /** Whether the viewer can manage servers, gates the admin-only IP polling. */
   isAdmin: boolean;
 }
 
 /**
- * A full-width, clickable list row for one server — the same navigate-into
+ * A full-width, clickable list row for one server, the same navigate-into
  * pattern as the projects list. The provider logo (or a neutral glyph for a
  * custom SSH host) anchors a name + "provider · IP" line, with the lifecycle
  * status on the right.

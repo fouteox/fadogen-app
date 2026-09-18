@@ -3,7 +3,7 @@
 //! The servers domain orchestrates provider HTTP APIs, the encrypted team blob,
 //! and on-target SSH provisioning, so it composes the lower-level errors of those
 //! concerns (`InfraError`, `IntegrationError`, `TeamError`) under its own type
-//! instead of borrowing one of them — which let unrelated failures masquerade as
+//! instead of borrowing one of them, which let unrelated failures masquerade as
 //! integration or infra errors.
 
 use thiserror::Error;

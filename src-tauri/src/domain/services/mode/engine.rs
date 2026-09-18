@@ -329,7 +329,7 @@ mod tests {
     #[test]
     fn only_macos_arm64_has_a_measured_host_gateway() {
         // ADR 0025: the gateway is a per-OS constant the app injects, and
-        // only macOS is measured — the same address under libkrun and
+        // only macOS is measured, the same address under libkrun and
         // applehv. Linux and Windows add theirs with their own milestones.
         assert_eq!(
             Platform::MACOS_ARM64.host_gateway(),

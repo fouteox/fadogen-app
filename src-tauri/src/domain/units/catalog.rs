@@ -1,6 +1,6 @@
 //! The Units Fadogen delivers: the static catalog (the `fadogen` network) and
 //! the dynamic per-project catalog (one pod, its FrankenPHP container, and
-//! the stateful members — database and cache — with their named volumes).
+//! the stateful members, database and cache, with their named volumes).
 //!
 //! Definitions only; depositing and starting them is the orchestration's job.
 
@@ -56,7 +56,7 @@ const FRANKENPHP_HTTP_PORT: u16 = 8080;
 /// a logical copy at the switch needs the same major on both sides. The
 /// majors are those of the service metadata Fadogen downloads; each tag is
 /// the current patch of its major and publishes a linux/arm64 variant,
-/// checked on the registry when it is written (ADR 0012 — the default
+/// checked on the registry when it is written (ADR 0012, the default
 /// provider emulates no amd64).
 pub const MARIADB_IMAGE_REPOSITORY: &str = "docker.io/library/mariadb";
 const MARIADB_IMAGE_TAGS: &[(&str, &str)] =
@@ -175,7 +175,7 @@ pub fn project_database_container_name(slug: &str) -> String {
 /// The cache engine AND major a deposited member's rendering records, read
 /// off its `Image=` line: the reference copy IS the state, exactly as its
 /// `[Install]` section is the desired state (ADR 0017). The major travels
-/// with the engine because the member's volume is keyed by both — reading
+/// with the engine because the member's volume is keyed by both, reading
 /// the flavour back but not the major would move a living member's data
 /// directory the day a second major is pinned for its engine. `None` when
 /// the rendering names no image this catalog pins.
@@ -283,8 +283,8 @@ pub struct ProjectDatabase {
     pub administrator_password: String,
     pub engine: DatabaseEngine,
     /// The image pinned for the major the project uses natively (ADR 0025),
-    /// resolved by [`database_image`]. It carries the major itself — the
-    /// tag begins with it — so the volume name and the data mount read it
+    /// resolved by [`database_image`]. It carries the major itself, the
+    /// tag begins with it, so the volume name and the data mount read it
     /// back through [`image_major`] and a member can never name a major no
     /// image exists for.
     pub image: PinnedImage,
@@ -296,7 +296,7 @@ pub struct ProjectDatabase {
     /// into the rebuilt pinned URL of the PHP member.
     pub options: Vec<(String, String)>,
     /// Scheme of the source URL when one was derived: the rebuilt URL must
-    /// keep the reader's spelling — Doctrine has no mariadb:// scheme, it
+    /// keep the reader's spelling, Doctrine has no mariadb:// scheme, it
     /// writes mysql:// plus a serverVersion discriminator.
     pub url_scheme: Option<String>,
 }
@@ -400,7 +400,7 @@ pub struct ProjectPodSpec<'a> {
     pub enabled: bool,
     /// Whether the project opted into Laravel Octane (ADR 0014): the PHP
     /// member then runs `octane:start` on FrankenPHP instead of the image's
-    /// classic-mode CMD — always without `--watch` (ADR 0018).
+    /// classic-mode CMD, always without `--watch` (ADR 0018).
     pub octane: bool,
     /// Short persistent identity of the project (derived from its database
     /// id), part of every data volume name: ADR 0017 retains a deleted
@@ -421,7 +421,7 @@ pub struct ProjectPodSpec<'a> {
     /// Whether the project's `.env` indexes on the native Typesense: the
     /// member reaches it on the host gateway, on the `.env`'s own port.
     pub typesense: bool,
-    /// The S3 endpoint the project's `.env` puts on the host loopback — the
+    /// The S3 endpoint the project's `.env` puts on the host loopback, the
     /// native Garage: re-addressed on the gateway, port and path kept.
     pub s3_endpoint: Option<&'a SharedEndpoint>,
     /// The shared native Reverb the project's `.env` addresses, already
@@ -465,13 +465,13 @@ pub const MEMBER_CONTAINER_ROLES: &[&str] = &["php", "db", "cache"];
 /// Whether `file_name` is a Unit file (or applied marker) this catalog and
 /// the mode layer could have produced for `slug`. Attribution by shape, not
 /// by prefix length: `fadogen-app-php.container` is the living `app` project's
-/// PHP member, never a file of a deleted `app-php` project — a `.pod` (and
+/// PHP member, never a file of a deleted `app-php` project, a `.pod` (and
 /// the `.applied` marker) carries the bare slug, a `.container` a known
 /// member role, a `.volume` a bare volume key and a known engine (review of
 /// PR #63).
 /// Every Unit file name this catalog can have emitted for `slug` with
 /// `volume_key`: the blind-removal set for a deleted project whose deposit
-/// left NO host reference at all — a boundary failure during the first
+/// left NO host reference at all, a boundary failure during the first
 /// deposit's reload can strand remote Quadlets with zero host files, and
 /// once the row is gone only the identity the deletion still knows can
 /// make that residue discoverable (review of PR #63).
@@ -489,7 +489,7 @@ pub fn project_unit_file_names(slug: &str, volume_key: &str) -> Vec<String> {
 /// The project slug a reference-directory file name claims through one of
 /// the catalog's emitted shapes, if any: the inverse of
 /// [`file_belongs_to_project`], for the orphan scan that must discover a
-/// slug from ANY residue — a partial deposit can leave member copies behind
+/// slug from ANY residue, a partial deposit can leave member copies behind
 /// with no `.pod` copy at all, and a scan keyed on `.pod` files alone would
 /// never reclaim them (review of PR #63).
 pub fn project_slug_of_file(file_name: &str) -> Option<&str> {
@@ -562,7 +562,7 @@ pub fn file_belongs_to_project(slug: &str, file_name: &str) -> bool {
 /// `fadogen.network` and publishes the project's allocated port to FrankenPHP's
 /// HTTP port on the host loopback (ADR 0014). A switched-on project gets an
 /// `[Install]` section so systemd brings the pod back at Machine boot; a
-/// switched-off one gets none — the section's presence in the deposited file
+/// switched-off one gets none, the section's presence in the deposited file
 /// is the desired state, `systemctl --user enable` being refused on
 /// Quadlet-generated services (ADR 0017).
 pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
@@ -634,13 +634,13 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         // Typesense, Garage and Reverb are shared native services too
         // (ADR 0025), reached the same way and by the same rule: a real
         // environment variable outranks the `.env`, and only the host it
-        // names has to move — every port the `.env` carries is already the
+        // names has to move, every port the `.env` carries is already the
         // native one the host listens on.
         //
         // The image leaves `$_ENV` empty (`variables_order=GPCS`), which
         // costs these nothing: Laravel's `Env` builds its repository from
         // phpdotenv's default adapters, `$_SERVER` and `getenv()`, and the
-        // published config files read every key below through `env()` —
+        // published config files read every key below through `env()`,
         // `config/broadcasting.php` and `config/filesystems.php` of the
         // Reverb archive say so verbatim.
         if spec.typesense {
@@ -672,16 +672,16 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
     // host, while the stateful members only listen on the pod loopback.
     // Real environment variables outrank the .env (phpdotenv's immutable
     // writer, the same mechanism as MAIL_HOST above): the member is pinned
-    // to the derived connection wholesale — host normalized to the pod
+    // to the derived connection wholesale, host normalized to the pod
     // loopback, socket cleared, URL neutralized (an empty url is falsy for
     // Laravel's ConfigurationUrlParser, so the split keys below apply).
     if let Some(database) = spec.database {
         let connection = database.engine.connection_name();
         // The pinned URL is always rebuilt on the derived identity and the
         // pod loopback, residual options (a charset, serverVersion, ...)
-        // preserved: Doctrine reads only DATABASE_URL — an empty one would
+        // preserved: Doctrine reads only DATABASE_URL, an empty one would
         // strand a Symfony project, which has no Laravel split keys to fall
-        // back to — and for Laravel the URL merges to exactly the pinned
+        // back to, and for Laravel the URL merges to exactly the pinned
         // split keys.
         let db_url = rebuild_connection_url(
             database.url_scheme.as_deref().unwrap_or(connection),
@@ -726,7 +726,7 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
     unit.volumes = vec![VolumeMount::host_path(spec.path, path.to_string())];
     // Octane opt-in: Exec= replaces the image's classic-mode CMD with
     // octane:start on FrankenPHP, bound to the same unprivileged HTTP port
-    // the pod publishes. Never --watch — the FrankenPHP watcher is blind on
+    // the pod publishes. Never --watch, the FrankenPHP watcher is blind on
     // a bind mount, the native watcher drives octane:reload instead
     // (ADR 0018). artisan is addressed absolutely: the image workdir is not
     // the mounted tree, and the path (spaces possible) is quoted for
@@ -751,8 +751,8 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
 /// dev exception into a blank page after the switch.
 ///
 /// Mirrors the native php.ini the settings write (`php::config`): errors on
-/// screen with `E_ALL` — the image documents a numeric level, and `E_ALL` is
-/// 32767 on every PHP line the catalog pins — and `post_max_size` synced to
+/// screen with `E_ALL`, the image documents a numeric level, and `E_ALL` is
+/// 32767 on every PHP line the catalog pins, and `post_max_size` synced to
 /// `upload_max_filesize` like the native writer. All values are rendered
 /// from integers, so none can carry the `%` systemd specifiers escape.
 fn php_ini_environment(config: &PhpConfig) -> Vec<EnvVar> {
@@ -777,7 +777,7 @@ fn php_ini_environment(config: &PhpConfig) -> Vec<EnvVar> {
 /// Components are percent-encoded.
 ///
 /// The PHP member is pinned to it, and a native switch plan writes the same
-/// shape back into the project's `.env` when its port moves — both address
+/// shape back into the project's `.env` when its port moves, both address
 /// 127.0.0.1, the pod loopback there and the machine's own here.
 pub(crate) fn rebuild_connection_url(
     scheme: &str,
@@ -943,8 +943,8 @@ fn stateful_member(
 /// project has none (SQLite, or no database in its `.env`).
 ///
 /// The member listens on the `.env`'s `DB_PORT` inside the pod's shared
-/// network namespace — mariadbd and mysqld honour `MYSQL_TCP_PORT`, postgres
-/// honours `PGPORT` — so the `.env` stays identical between the two modes.
+/// network namespace, mariadbd and mysqld honour `MYSQL_TCP_PORT`, postgres
+/// honours `PGPORT`, so the `.env` stays identical between the two modes.
 /// The image bootstraps a stable administrator; the active reconciliation
 /// creates the application identity. Migrations stay the developer's gesture.
 pub fn project_database(spec: &ProjectPodSpec) -> Option<(VolumeUnit, ContainerUnit)> {
@@ -1055,7 +1055,7 @@ pub fn project_cache(spec: &ProjectPodSpec) -> Option<(VolumeUnit, ContainerUnit
 /// one engine-keyed volume per known engine. The redeposit removes them so a
 /// service dropped from the `.env` (or moved to another engine) can never
 /// restart with the pod. Dependency order, volumes first: removal stops in
-/// reverse. The named volumes themselves survive in the Machine — only the
+/// reverse. The named volumes themselves survive in the Machine, only the
 /// Unit files go, the purge stays an explicit gesture (ADR 0017).
 pub fn project_stale_member_units(spec: &ProjectPodSpec) -> Vec<Unit> {
     assert_shell_safe_slug(spec.slug);
@@ -1090,8 +1090,8 @@ pub fn fadogen_network() -> NetworkUnit {
 }
 
 /// One Unit a past release deposited that Fadogen no longer delivers. Only
-/// the two names a removal needs are kept — the file to delete and the
-/// service to stop first (ADR 0013) — frozen exactly as they were written
+/// the two names a removal needs are kept, the file to delete and the
+/// service to stop first (ADR 0013), frozen exactly as they were written
 /// into the Machine: nothing derives them again, and no image, volume or
 /// port of a definition Fadogen has stopped honouring survives here.
 pub struct RetiredUnit {
@@ -1108,9 +1108,9 @@ pub const RETIRED_UNITS: &[RetiredUnit] = &[RetiredUnit {
     service_name: "mailpit.service",
 }];
 
-/// Every Unit Fadogen deposits. Mailpit left the catalog with ADR 0025 —
+/// Every Unit Fadogen deposits. Mailpit left the catalog with ADR 0025,
 /// the shared services are native and the pods join them on the host
-/// gateway — so the network, which isolates the pods from the user's other
+/// gateway, so the network, which isolates the pods from the user's other
 /// containers, is the whole static catalog.
 pub fn fadogen_units() -> Vec<Unit> {
     vec![fadogen_network().into()]
@@ -1169,8 +1169,8 @@ mod tests {
     fn the_static_catalog_delivers_the_network_alone() {
         // Mailpit left the catalog with ADR 0025: it is native only, and
         // the pods reach it on the host gateway. Nothing else is shared
-        // between projects, so the network — which isolates the pods from
-        // the user's other containers — is all that is left.
+        // between projects, so the network, which isolates the pods from
+        // the user's other containers, is all that is left.
         let names: Vec<String> = fadogen_units().iter().map(Quadlet::file_name).collect();
         assert_eq!(names, ["fadogen.network"]);
     }
@@ -1780,7 +1780,7 @@ Restart=always
         // Octane opt-in (ADR 0014): Exec= replaces the image CMD with
         // octane:start on the FrankenPHP server, bound to the same
         // unprivileged HTTP port the pod publishes. Never --watch: the
-        // FrankenPHP watcher is blind on a bind mount (ADR 0018) — the
+        // FrankenPHP watcher is blind on a bind mount (ADR 0018), the
         // native watcher drives octane:reload instead. artisan is addressed
         // absolutely (the image workdir is not the mounted tree), quoted
         // for systemd's Exec= splitter because the path carries a space.
@@ -1977,7 +1977,7 @@ Restart=always
         // Volumes are engine-keyed: a DB_CONNECTION change between
         // incompatible engines must never mount the previous engine's
         // datadir (the image init would refuse it, or worse). The previous
-        // engine's volume survives untouched under its own name — the purge
+        // engine's volume survives untouched under its own name, the purge
         // stays an explicit gesture (ADR 0017).
         let mut spec = spec();
         let database = mariadb();
@@ -2093,7 +2093,7 @@ Restart=always
         let mut spec = spec();
         spec.enabled = false;
         // Full-file assertion: switching off must strip [Install] and
-        // nothing else — the pod keeps its identity line, its network and
+        // nothing else, the pod keeps its identity line, its network and
         // its published port.
         assert_eq!(
             project_pod(&spec).render(),
@@ -2342,7 +2342,7 @@ Restart=always
         // values come from the user's native settings: post_max_size synced
         // to upload_max_filesize like the native php.ini writer, errors on
         // screen with E_ALL (numeric, the image's documented format) like
-        // the native dev defaults. Exactly these five — a native setting
+        // the native dev defaults. Exactly these five, a native setting
         // without a documented image variable is never invented.
         let vars = php_ini_environment(&PhpConfig {
             upload_max_filesize: 128,
@@ -2647,7 +2647,7 @@ WantedBy=default.target
     fn no_unit_ever_emits_autoupdate_or_an_explicit_pull() {
         // ADR 0015: `AutoUpdate=` is never emitted (podman-auto-update
         // compares digests of one tag, inoperative on pinned tags), and
-        // `Pull=` stays at Quadlet's `missing` default — the safety net
+        // `Pull=` stays at Quadlet's `missing` default, the safety net
         // under the explicit pre-pull, harmless on an immutable tag.
         let database = mariadb();
         let cache = redis();

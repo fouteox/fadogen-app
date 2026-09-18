@@ -117,9 +117,9 @@ pub fn service_names(units: &[Unit]) -> Vec<String> {
 /// Host token standing while a batched deposit is in flight: written into
 /// the reference directory before the batch runs, consumed only after the
 /// remote write succeeded. A launch that finds it standing cannot trust
-/// the short-circuit — the previous batch may have died mid-write, leaving
+/// the short-circuit, the previous batch may have died mid-write, leaving
 /// a truncated remote file the directory listing shows but whose content
-/// nothing ever confirmed (Codex review of PR #66) — so every file is
+/// nothing ever confirmed (Codex review of PR #66), so every file is
 /// deposited again, the pre-#58 behavior.
 const DEPOSIT_PENDING_TOKEN: &str = "deposit.pending";
 
@@ -140,7 +140,7 @@ struct PendingDeposit {
 #[derive(Debug)]
 pub struct DepositOutcome {
     /// File names whose remote write failed: their reference copies did not
-    /// advance, and a pod owning any of them must not be marked applied —
+    /// advance, and a pod owning any of them must not be marked applied,
     /// its restart may have recycled the surviving old definition.
     pub failed_files: std::collections::HashSet<String>,
     /// First per-Unit failure (a failed write or start), surfaced once the
@@ -153,26 +153,26 @@ pub struct DepositOutcome {
 /// `podman machine ssh` (a `sh` script of concatenated heredocs on standard
 /// input, issue #58), one `daemon-reload`, then one grouped start of the
 /// Units whose service the deposit starts (see [`Unit::started_on_deposit`])
-/// — never a pod: systemd alone brings the enabled pods back (ADR 0017).
+///, never a pod: systemd alone brings the enabled pods back (ADR 0017).
 /// Re-running is idempotent: files are overwritten in place, so the startup
 /// redeposit converges on the same state without touching a running service
-/// — except a standalone container whose rendering changed since its
+///, except a standalone container whose rendering changed since its
 /// reference copy, which is restarted so the new definition actually runs
 /// (ADR 0015).
 ///
-/// `remote_inventory` — the pre-deposit Quadlet directory listing, when the
-/// caller read one — short-circuits the write of a Unit whose reference
+/// `remote_inventory`, the pre-deposit Quadlet directory listing, when the
+/// caller read one, short-circuits the write of a Unit whose reference
 /// copy already records the exact rendering AND whose file the Machine
 /// actually holds (the `write_if_changed` precedent of the Caddy module):
 /// the copy only ever advances after a confirmed remote write, so an
 /// identical copy proves the remote content, while presence must come from
-/// the listing — a recreated Machine lost the file without touching the
+/// the listing, a recreated Machine lost the file without touching the
 /// copy. With no listing (`None`) nothing is short-circuited. When every
 /// file is skipped, the `daemon-reload` is skipped too: systemd has
 /// nothing new to read.
 ///
-/// A failed batch write fails every file OF THE BATCH — none of their
-/// copies advances, none of their containers is started — but does not
+/// A failed batch write fails every file OF THE BATCH, none of their
+/// copies advances, none of their containers is started, but does not
 /// block the skipped Units: their services are still driven, and the
 /// per-Unit failures come back inside the [`DepositOutcome`]. Only a
 /// broken boundary aborts the rollout as an `Err`.
@@ -192,7 +192,7 @@ pub async fn deposit_and_start(
     // (service, file name, content) of the standalone units whose rendering
     // differs from their reference copy: a cold boot or a previous session
     // may have such a service active on the recorded rendering, and `start`
-    // on an active service replaces nothing — a release-bumped tag would
+    // on an active service replaces nothing, a release-bumped tag would
     // keep the old image running indefinitely. They are restarted instead
     // (the ADR 0015 reconciliation, applied to the standalone containers),
     // and their copy only advances once the restart succeeded: an advanced
@@ -200,7 +200,7 @@ pub async fn deposit_and_start(
     // restart and demote the pending gesture to a no-op start. A missing or unreadable
     // copy is pending too: an earlier rollout may have started the service
     // and then failed to write the copy, so what the active container runs
-    // is unknowable — and a `restart` on a stopped service is just a start.
+    // is unknowable, and a `restart` on a stopped service is just a start.
     let mut to_restart: Vec<(String, String, String)> = Vec::new();
     let mut deposited = Vec::new();
     let mut batch: Vec<PendingDeposit> = Vec::new();
@@ -227,7 +227,7 @@ pub async fn deposit_and_start(
         let present_remotely = remote_inventory.is_some_and(|listing| listing.contains(&file_name));
         if !changed && present_remotely {
             // Nothing to write on either side; an unchanged standalone
-            // container is still started — `start` is the idempotent
+            // container is still started, `start` is the idempotent
             // launch gesture, a no-op where it already runs.
             if unit.started_on_deposit() {
                 to_start.push(unit.service_name());
@@ -265,7 +265,7 @@ pub async fn deposit_and_start(
             }
             Err(failure @ ServiceError::UnitFailed { .. }) => {
                 // One write, one failure: nothing OF THE BATCH is
-                // confirmed, so every batched file stays pending — its
+                // confirmed, so every batched file stays pending, its
                 // copy untouched, its container not started.
                 outcome
                     .failed_files
@@ -283,7 +283,7 @@ pub async fn deposit_and_start(
     // The reference copy is the record of what systemd actually applied
     // (the change detection compares against it): it only advances once the
     // remote write succeeded AND the daemon-reload made the generator read
-    // it — a copy written earlier would classify a transiently failed
+    // it, a copy written earlier would classify a transiently failed
     // rollout as applied and skip the reconciliation restart on the next
     // launch. The copies are also the stop inventory of every gesture that
     // switches a pod off, so a failed host write is best-effort collected
@@ -336,7 +336,7 @@ pub async fn deposit_and_start(
 /// Atomically replaces `path` with `content`: written to a sibling
 /// temporary file first, renamed over only once complete. `std::fs::write`
 /// truncates before writing, so a disk-full failure mid-write would leave
-/// an empty or partial copy — and a truncated `.pod` reads as switched off
+/// an empty or partial copy, and a truncated `.pod` reads as switched off
 /// (its `[Install]` gone), silently rewriting the desired state (ADR 0017).
 pub(crate) fn write_atomically(path: &Path, content: &str) -> std::io::Result<()> {
     use std::io::Write;
@@ -365,8 +365,8 @@ pub(crate) fn write_atomically(path: &Path, content: &str) -> std::io::Result<()
 
 /// Whether `service` has run at all since the Machine booted: systemd
 /// keeps an InvocationID from the moment a unit first starts, so an
-/// `inactive` service WITH one was deliberately stopped — never to be
-/// revived by a launch — while one WITHOUT never participated in the boot
+/// `inactive` service WITH one was deliberately stopped, never to be
+/// revived by a launch, while one WITHOUT never participated in the boot
 /// and the ADR 0017 boot exception may start it (review of PR #63).
 pub async fn service_ran_since_boot(podman: &impl PodmanPort, service: &str) -> Result<bool> {
     match podman
@@ -387,7 +387,7 @@ pub async fn service_ran_since_boot(podman: &impl PodmanPort, service: &str) -> 
 /// Beyond the standalone containers the deposit owns, the switch to the
 /// Container mode drives this for the project pods whose desired state is
 /// on: a daemon-reload never starts anything, and the switch is a user
-/// gesture — the "the app never starts a pod by itself" invariant only
+/// gesture, the "the app never starts a pod by itself" invariant only
 /// covers the app launch, where systemd alone decides (ADR 0017).
 ///
 /// Every start is attempted; the first failure comes back as
@@ -398,14 +398,14 @@ pub async fn start_services(podman: &impl PodmanPort, services: &[String]) -> Re
 
 /// Explicitly restarts `services`, one grouped `systemctl --user restart`:
 /// the reconciliation gesture for a pod running on an outdated deposited
-/// configuration — a `start` on an active service reloads nothing.
+/// configuration, a `start` on an active service reloads nothing.
 pub async fn restart_services(podman: &impl PodmanPort, services: &[String]) -> Result<()> {
     drive_services(podman, "restart", services).await
 }
 
 /// Restarts `services` only where they are still running (`systemctl
 /// try-restart`, a no-op on a stopped service): the reconciliation gesture
-/// for a pod whose desired state is off but that was observed active — the
+/// for a pod whose desired state is off but that was observed active, the
 /// observation is a snapshot, and a pod that stopped in the meantime (the
 /// image pre-pull can sit in between) must not be revived against its
 /// desired state. systemd itself checks activity at the moment of the
@@ -426,18 +426,18 @@ async fn drive_services(podman: &impl PodmanPort, verb: &str, services: &[String
 /// One grouped `systemctl --user <verb>` over `services` (issue #58): a
 /// bounded round-trip count instead of one `podman machine ssh` each. The
 /// grouped exit code only says whether everything succeeded, so a failure
-/// is attributed per service afterwards — and durable state must never
+/// is attributed per service afterwards, and durable state must never
 /// advance on an unconfirmed item:
 ///
 /// - `start` is attributed by one grouped `is-active` probe: active IS the
 ///   goal state, and `start` reloads no configuration, so an active answer
 ///   fully confirms the service. An unattributable answer (a probe that
-///   did not run, or the wrong line count) confirms nothing — every
+///   did not run, or the wrong line count) confirms nothing, every
 ///   service reads failed.
 /// - `restart` and `try-restart` recycle onto a NEW configuration, and an
 ///   active answer cannot tell a completed recycle from a canceled job
 ///   that left the old container running: each service is re-driven alone
-///   instead, its own exit code authoritative — the same per-item fallback
+///   instead, its own exit code authoritative, the same per-item fallback
 ///   the grouped write probe uses. A service whose grouped job already
 ///   completed is recycled once more, a redundant but correct gesture on
 ///   this failure path.
@@ -547,7 +547,7 @@ async fn drive_chunk_attributed(
 /// requires (validation #38): stop every service (reverse dependency order),
 /// then remove the deposited files, then one `daemon-reload`. A failing step
 /// aborts the sequence, so no file is ever deleted while its service may
-/// still run — a file removed first leaves a running `not-found` service
+/// still run, a file removed first leaves a running `not-found` service
 /// whose stop is incoherent. The reference copies are removed last.
 ///
 /// The stop tolerates services systemd does not know (a recreated Machine,
@@ -572,8 +572,8 @@ pub async fn remove_units(
 ///
 /// Only the ones whose reference copy still stands are touched: the copy
 /// only ever advances after a confirmed remote write, so its absence means
-/// this Machine never held the Unit — a fresh install, a developer who
-/// never entered the Container mode — and the reconciliation drives nothing
+/// this Machine never held the Unit, a fresh install, a developer who
+/// never entered the Container mode, and the reconciliation drives nothing
 /// there, launch after launch. A Machine recreated since keeps the copy
 /// without the file: the stop tolerates a service systemd does not know and
 /// `rm -f` tolerates the missing file, which leaves exactly the intended
@@ -650,7 +650,7 @@ pub async fn stop_units(podman: &impl PodmanPort, units: &[Unit]) -> Result<()> 
 
 /// [`stop_units`] tolerating services systemd does not know (exit 5): the
 /// cold-boot cleanup of a recreated Machine has nothing to stop under
-/// those names, which is exactly the state it wants — while a genuine
+/// those names, which is exactly the state it wants, while a genuine
 /// stop failure still surfaces and refuses the switch (review of PR #63).
 pub async fn stop_units_tolerant(podman: &impl PodmanPort, units: &[Unit]) -> Result<()> {
     if units.is_empty() {
@@ -695,7 +695,7 @@ async fn stop_service_names(
         }
         // A reachable Machine refusing the stop is NOT unavailability: a
         // transport failure is benign (no Machine, no ports) but a genuine
-        // refusal must surface — a pod that failed to stop keeps running,
+        // refusal must surface, a pod that failed to stop keeps running,
         // and the gesture that asked for it must say so (review of PR #63).
         Ok(output) => Err(ServiceError::UnitFailed {
             name: services.join(", "),
@@ -767,7 +767,7 @@ pub async fn observe_units(
 /// reconciliation needs the raw states: a pod in a transient activation is
 /// in flight, not stopped. `is-active` prints one line per argument when it
 /// actually ran (a non-zero exit only means not all are active), so an
-/// answer with a different line count is a failed probe — reading missing
+/// answer with a different line count is a failed probe, reading missing
 /// lines as inactive would mark a still-running pod applied for good.
 pub async fn observe_unit_states(
     podman: &impl PodmanPort,
@@ -798,13 +798,13 @@ async fn observe_service_states(
 
 /// The file names the Machine's Quadlet directory currently holds, BEFORE a
 /// redeposit: the pre-deposit inventory of what the Machine's boot could
-/// actually start. A recreated VM lost some or all deposited files — an
+/// actually start. A recreated VM lost some or all deposited files, an
 /// enabled pod whose `.pod` is missing here did not participate in the
 /// boot, and the redeposit's daemon-reload never starts it: the startup
 /// then starts it itself, the boot semantics ADR 0017 delegates to systemd
 /// (review of PR #63). One listing; ONLY an absent directory reads as
-/// empty (`test ! -d || ls`): any other listing failure — permissions, a
-/// transient I/O error — surfaces instead of masquerading as an empty
+/// empty (`test ! -d || ls`): any other listing failure, permissions, a
+/// transient I/O error, surfaces instead of masquerading as an empty
 /// Machine, which would schedule boot restarts for pods the user
 /// deliberately stopped (review of PR #63).
 pub async fn quadlet_dir_listing(
@@ -865,7 +865,7 @@ pub async fn unit_logs(
 const DEPOSIT_HEREDOC: &str = "FADOGEN_UNIT_EOF";
 
 /// The delimiter the batched deposit script can safely use: the base one,
-/// extended until no content line collides with it — a colliding line
+/// extended until no content line collides with it, a colliding line
 /// would terminate its heredoc early and corrupt the file.
 fn deposit_heredoc_delimiter(files: &[(&str, &str)]) -> String {
     let mut delimiter = DEPOSIT_HEREDOC.to_string();
@@ -879,7 +879,7 @@ fn deposit_heredoc_delimiter(files: &[(&str, &str)]) -> String {
 }
 
 /// The `sh` script depositing every file of the batch: one quoted-delimiter
-/// heredoc per file, `set -e` so a failing write aborts the rest — the
+/// heredoc per file, `set -e` so a failing write aborts the rest, the
 /// whole batch then reads unconfirmed. The renders always end with a
 /// newline (`render_file` terminates every line); a content that did not
 /// would gain the one the heredoc grammar requires, a systemd-equivalent
@@ -898,17 +898,17 @@ fn deposit_script(files: &[(&str, &str)]) -> String {
 }
 
 /// Writes every file of the batch in ONE `podman machine ssh` (issue #58):
-/// the script travels on standard input — no remote re-splitting touches
-/// the contents — and `sh` runs it. A non-zero exit fails the whole batch:
+/// the script travels on standard input, no remote re-splitting touches
+/// the contents, and `sh` runs it. A non-zero exit fails the whole batch:
 /// `set -e` stopped at the first failing write, and which files landed
 /// before it is unknowable, so no file may be individually confirmed.
 ///
 /// The in-flight token brackets the remote write: written before the ssh
-/// — a write that cannot be recorded refuses the batch, or a killed
+///, a write that cannot be recorded refuses the batch, or a killed
 /// process could strand a truncated remote file invisible to the
 /// short-circuit. The token is NOT consumed here: only the caller's
 /// `daemon-reload` makes systemd read what landed, and a short-circuited
-/// next launch skips the reload too — a token consumed before it would
+/// next launch skips the reload too, a token consumed before it would
 /// leave freshly written files the generator never read behind an
 /// unchanged copy, and `Unit not found` at every later launch (Codex
 /// review of PR #66). See [`consume_deposit_token`].
@@ -939,12 +939,12 @@ async fn deposit_files(
 /// Consumes the in-flight deposit token once a FULL batch and its
 /// `daemon-reload` both succeeded: the remote files are complete and
 /// systemd read them, so the next launch may trust the short-circuit
-/// again. Only [`deposit_and_start`] calls this — a lone repair redeposit
+/// again. Only [`deposit_and_start`] calls this, a lone repair redeposit
 /// must never consume a marker it did not establish: the standing token
 /// may cover a failed outer batch whose OTHER files are still
 /// unconfirmed, and clearing it would let the next launch short-circuit
 /// them for good (Codex review of PR #66). A token that cannot be
-/// consumed only degrades the next launch to a full redeposit — the safe
+/// consumed only degrades the next launch to a full redeposit, the safe
 /// side, like the token a repair leaves standing.
 fn consume_deposit_token(reference_dir: &Path) {
     if let Err(e) = std::fs::remove_file(reference_dir.join(DEPOSIT_PENDING_TOKEN)) {
@@ -954,7 +954,7 @@ fn consume_deposit_token(reference_dir: &Path) {
 
 /// Writes one host reference copy atomically, without touching the Machine:
 /// the local half of a state reversion when the remote side is unreachable
-/// — the copy is the source of truth every later resolution reads, and a
+///, the copy is the source of truth every later resolution reads, and a
 /// reachable Machine reconverges onto it at the next launch (review of
 /// PR #63).
 pub fn write_reference_copy(
@@ -965,10 +965,10 @@ pub fn write_reference_copy(
     write_atomically(&reference_dir.join(file_name), content)
 }
 
-/// Redeposits one already-rendered Unit file — its content taken from a
+/// Redeposits one already-rendered Unit file, its content taken from a
 /// host reference copy, not the emitter: the degraded switch-off of a
 /// project whose tree is gone re-deposits the stripped identity (review of
-/// PR #63) — then reloads systemd and advances the copy.
+/// PR #63), then reloads systemd and advances the copy.
 ///
 /// The deposit token this write establishes is deliberately left
 /// standing: the repair paths run this once per file of a FAILED outer
@@ -1032,7 +1032,7 @@ mod tests {
         // A Fadogen release bumps a pinned tag: the Machine may still run
         // the old Unit's container (a cold boot, a previous
         // session), and `systemctl start` on an active service replaces
-        // nothing — the old image would run indefinitely. A standalone
+        // nothing, the old image would run indefinitely. A standalone
         // container whose rendering differs from its reference copy is
         // restarted instead, so the release reconciliation of ADR 0015
         // reaches the static catalog too (review of PR #62).
@@ -1071,7 +1071,7 @@ mod tests {
     #[tokio::test]
     async fn a_standalone_missing_its_copy_is_restarted_and_records_it() {
         // An earlier rollout may have deposited and started the unit and
-        // then failed to write its host copy — the state
+        // then failed to write its host copy, the state
         // a_failed_reference_write_marks_the_unit_failed_and_records_the_rest
         // tolerates. The service can then be active on an unknowable
         // rendering: `start` would reload nothing, and the freshly written
@@ -1099,7 +1099,7 @@ mod tests {
     async fn a_failed_standalone_restart_keeps_the_copy_pending() {
         // The restart failed: the running container may still be the old
         // one. An advanced copy would read as unchanged next launch and the
-        // reconciliation would never be retried — the same residue the pods
+        // reconciliation would never be retried, the same residue the pods
         // avoid with their applied marker.
         let dir = tempfile::tempdir().unwrap();
         let units = test_units();
@@ -1157,7 +1157,7 @@ mod tests {
         // The host reference copy is the record of what is actually
         // deposited: the change detection compares the rendered Units
         // against it, so writing it before the remote write would classify
-        // a transiently failed deposit as applied — the retry on the next
+        // a transiently failed deposit as applied, the retry on the next
         // launch would then skip the reconciliation restart and leave the
         // running pod on the old configuration. One batched write, one
         // failure: `set -e` stopped somewhere unknowable, so EVERY file of
@@ -1300,7 +1300,7 @@ mod tests {
     #[tokio::test]
     async fn remove_retired_units_stops_removes_then_reloads() {
         // A past release deposited Mailpit and left its reference copy: the
-        // reconciliation takes both away, in the order ADR 0013 requires —
+        // reconciliation takes both away, in the order ADR 0013 requires,
         // stop the service, then delete the file, then daemon-reload.
         let dir = tempfile::tempdir().unwrap();
         let reference_dir = dir.path().join("units");
@@ -1330,7 +1330,7 @@ mod tests {
     async fn remove_retired_units_drives_nothing_on_a_machine_that_never_held_them() {
         // No reference copy, so nothing was ever deposited here: the
         // scripted double panics on any unscripted call, which is the
-        // assertion — a Machine that never ran Mailpit gets no gesture,
+        // assertion, a Machine that never ran Mailpit gets no gesture,
         // launch after launch.
         let dir = tempfile::tempdir().unwrap();
         let reference_dir = dir.path().join("units");
@@ -1384,8 +1384,8 @@ mod tests {
     async fn an_unchanged_unit_present_remotely_is_not_redeposited() {
         // The startup used to rewrite every identical file at every launch
         // (2N ssh for nothing): a copy that records the exact rendering
-        // proves the remote content — it only ever advances after a
-        // confirmed write — and the pre-deposit listing proves the file
+        // proves the remote content, it only ever advances after a
+        // confirmed write, and the pre-deposit listing proves the file
         // still exists. Nothing to write, nothing to reload: the launch
         // goes straight to the start gesture (issue #58).
         let dir = tempfile::tempdir().unwrap();
@@ -1447,7 +1447,7 @@ mod tests {
     #[tokio::test]
     async fn without_an_inventory_every_unit_is_deposited() {
         // No listing, no proof of remote presence: the short-circuit needs
-        // both sides, so every file is written — the pre-#58 behavior.
+        // both sides, so every file is written, the pre-#58 behavior.
         let dir = tempfile::tempdir().unwrap();
         let units = test_units();
         for unit in &units {
@@ -1473,8 +1473,8 @@ mod tests {
     async fn a_standing_deposit_token_disables_the_short_circuit() {
         // A previous batch died mid-write: the listing may show a file
         // whose remote content is truncated behind an unchanged copy. The
-        // standing token invalidates the whole short-circuit — everything
-        // is redeposited — and is consumed by the successful batch.
+        // standing token invalidates the whole short-circuit, everything
+        // is redeposited, and is consumed by the successful batch.
         let dir = tempfile::tempdir().unwrap();
         let units = test_units();
         for unit in &units {
@@ -1555,7 +1555,7 @@ mod tests {
         // The remote files are complete but systemd never read them: a
         // next launch whose copies are current would short-circuit both
         // the deposit AND the reload, and the generator would never see
-        // the files — `Unit not found` forever. The standing token makes
+        // the files, `Unit not found` forever. The standing token makes
         // it redeposit and reload instead.
         let dir = tempfile::tempdir().unwrap();
         let podman = ScriptedPodman::new()
@@ -1825,7 +1825,7 @@ mod tests {
     async fn an_unattributable_grouped_failure_marks_every_service_failed() {
         // The attribution probe answered garbage (fewer lines than
         // services): no service is confirmed, so none may advance durable
-        // state — every one reads failed, fail-closed.
+        // state, every one reads failed, fail-closed.
         let podman = ScriptedPodman::new()
             .ssh_output(failed_output("alpha exploded"))
             .ssh_output(CommandOutput {
@@ -1930,7 +1930,7 @@ mod tests {
     #[tokio::test]
     async fn a_failing_deposit_surfaces_as_unit_failed_without_blocking_the_others() {
         // The batch fails as one: what it does NOT block are the Units the
-        // short-circuit kept out of it — their recorded state is proven on
+        // short-circuit kept out of it, their recorded state is proven on
         // both sides, and their launch gesture still runs.
         let dir = tempfile::tempdir().unwrap();
         let units = test_units();
@@ -2118,8 +2118,8 @@ mod tests {
     #[tokio::test]
     async fn the_tolerant_stop_accepts_not_loaded_but_surfaces_real_failures() {
         // A recreated Machine knows none of the cold-booted service names:
-        // exit 5 means nothing runs under them — exactly what the cleanup
-        // wants — while a genuine failure still refuses.
+        // exit 5 means nothing runs under them, exactly what the cleanup
+        // wants, while a genuine failure still refuses.
         let podman = ScriptedPodman::new().ssh_output(CommandOutput {
             code: Some(5),
             stdout: String::new(),
@@ -2176,7 +2176,7 @@ mod tests {
     #[tokio::test]
     async fn raw_states_surface_the_transient_activations() {
         // `is-active` answers activating/deactivating during a cold boot:
-        // the reconciliation must see those raw states — a pod finishing
+        // the reconciliation must see those raw states, a pod finishing
         // its start from the old definition is in flight, not stopped, and
         // marking it applied without a restart would strand it there.
         let units = test_units();
@@ -2307,7 +2307,7 @@ mod tests {
     async fn quadlet_dir_listing_reads_the_remote_inventory_in_one_tolerant_call() {
         // A recreated Machine can be started by the user before Fadogen
         // launches: it is observed Running, yet its Quadlet directory lost
-        // some (or all) deposited files — systemd started nothing for
+        // some (or all) deposited files, systemd started nothing for
         // those at that boot and the redeposit's daemon-reload never will
         // (review of PR #63). The pre-deposit inventory names the files
         // that were actually there, per file: a directory retaining

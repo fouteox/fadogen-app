@@ -1,8 +1,8 @@
-//! Author-signed control-plane operations — the membership/rotation op-DAG.
+//! Author-signed control-plane operations, the membership/rotation op-DAG.
 //!
 //! Each [`ControlOp`] is an immutable, content-addressed node of a hash-linked DAG
 //! (ADR 0006). Unlike the now-removed data-plane key chain
-//! — which was auto-certified by a *shared* team key every admin held — every control
+//!, which was auto-certified by a *shared* team key every admin held, every control
 //! op is signed by the acting member's **individual** signing identity (the per-member
 //! Ed25519 key derived in P0, [`crate::domain::identity::service::derive_signing_identity_seed`]),
 //! material a removed admin does not possess. Children reference their parents by
@@ -32,7 +32,7 @@ use crate::domain::teams::model::TeamRole;
 /// `signed_message`, a tombstone, …).
 const OP_DOMAIN: &[u8] = b"fadogen:control-op:v1";
 
-/// Canonical kind tags — the first byte of an op's preimage after the domain tag.
+/// Canonical kind tags, the first byte of an op's preimage after the domain tag.
 /// Stable on the wire/hash; never reorder or reuse a value.
 const TAG_ADD_MEMBER: u8 = 1;
 const TAG_REMOVE_MEMBER: u8 = 2;
@@ -117,7 +117,7 @@ pub enum ControlOpKind {
     ChangeRole { public_key: String, role: TeamRole },
     /// Establish a new current team data key (`new_team_vk` is its Base64 Ed25519
     /// verifying key). The fold's latest applied `RotateDataKey` IS the key that signs
-    /// and verifies the blob payload — the sole, author-authorized data-key authority.
+    /// and verifies the blob payload, the sole, author-authorized data-key authority.
     #[serde(rename_all = "camelCase")]
     RotateDataKey { new_team_vk: String },
 }
@@ -162,7 +162,7 @@ impl ControlOp {
     }
 
     /// The content address of this op (SHA-256 of its canonical preimage).
-    /// Independent of the stored order of `parents` — the preimage sorts them.
+    /// Independent of the stored order of `parents`, the preimage sorts them.
     pub fn id(&self) -> OpHash {
         OpHash(crypto::sha256(&op_preimage(
             &self.kind,
@@ -176,7 +176,7 @@ impl ControlOp {
         crypto::verifying_key_from_base64(&self.author)
     }
 
-    /// A copy whose `parents` are in canonical form (sorted + deduped) — the SAME
+    /// A copy whose `parents` are in canonical form (sorted + deduped), the SAME
     /// normalization the id/signature already apply, so the result keeps this op's
     /// id and still verifies, but its `parents` bytes are canonical. The log merge
     /// ([`super::fold::union`]) uses this so two ops that differ only in parent
@@ -281,7 +281,7 @@ fn role_tag(role: TeamRole) -> u8 {
 mod tests {
     use super::*;
 
-    /// A deterministic signing identity from a seed byte — stands in for the
+    /// A deterministic signing identity from a seed byte, stands in for the
     /// per-member key P0 derives from the age key. Returns (secret, base64 vk).
     fn identity(seed: u8) -> (ed25519_dalek::SigningKey, String) {
         let (sk, vk) = crypto::signing_keypair_from_seed(&[seed; 32]);

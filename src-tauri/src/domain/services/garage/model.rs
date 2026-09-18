@@ -75,7 +75,7 @@ mod tests {
 
     #[test]
     fn derived_ports_reject_overflow() {
-        // s3_port + 3 would overflow u16 — must be a clean error, not a panic/wrap.
+        // s3_port + 3 would overflow u16, must be a clean error, not a panic/wrap.
         assert!(GarageConfig::derived_ports(65534).is_err());
         assert!(GarageConfig::derived_ports(u16::MAX).is_err());
     }

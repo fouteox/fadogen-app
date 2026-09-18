@@ -144,7 +144,7 @@ pub async fn start_service(
     // start of the same service: only the process that won the port bind ever
     // sees its own PID among the holders, so the loser fails readiness (its child
     // cannot bind and exits) and never reaches the insert below. An empty holder
-    // set means the socket is listening but the OS would not name its owner — a
+    // set means the socket is listening but the OS would not name its owner, a
     // soft positive, since our child is confirmed alive and the port was free
     // before spawn.
     let label = format!("{} {}", service_type.display_name(), major);

@@ -18,7 +18,7 @@
   "include": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/test/**/*", "test/*.ts"],
   // The root project excludes these very files, and `exclude` is inherited
   // through `extends`: without this override the include above would match
-  // nothing and the project would type-check an empty file set — green, and
+  // nothing and the project would type-check an empty file set, green, and
   // guarding nothing.
   "exclude": []
 }

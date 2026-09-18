@@ -90,14 +90,14 @@ pub struct PendingInvitation {
     /// The channel-bound SAS computed from THIS connection's QUIC exporter once the
     /// join request arrives. The admin's confirm step compares the entered code
     /// against this (not a recomputation), so the verification is bound to the
-    /// authenticated channel — defeating MITM and grinding (see [`compute_sas`]).
+    /// authenticated channel, defeating MITM and grinding (see [`compute_sas`]).
     pub expected_sas: Option<String>,
 }
 
 pub type PendingInvitations = Arc<RwLock<HashMap<String, PendingInvitation>>>;
 
 // =============================================================================
-// INVITE CODE — compact binary + base64url
+// INVITE CODE, compact binary + base64url
 // =============================================================================
 
 /// Generates a compact invite code: [1B version][32B NodeId][4B InviteId] → base64url.
@@ -155,7 +155,7 @@ const SAS_EXPORTER_LABEL: &[u8] = b"fadogen/invite/sas/v1";
 /// Domain-separation prefix for the SAS hash.
 const SAS_DOMAIN: &[u8] = b"fadogen:invite:sas:v1";
 
-/// Derives this invite connection's channel-binding value — the QUIC TLS exporter
+/// Derives this invite connection's channel-binding value, the QUIC TLS exporter
 /// (RFC 5705). Both peers of the SAME authenticated QUIC channel derive identical
 /// bytes; a man-in-the-middle necessarily holds two distinct channels whose
 /// exporters differ. This is what makes the SAS non-grindable and MITM-evident.
@@ -170,7 +170,7 @@ fn channel_binding(conn: &Connection) -> Result<[u8; 32]> {
 ///
 /// Binding to the QUIC TLS exporter ([`channel_binding`]) makes it non-grindable and
 /// MITM-evident: an attacker who relays the invite holds two QUIC channels whose
-/// exporters differ, so the two sides' SAS cannot match — and no amount of age-key
+/// exporters differ, so the two sides' SAS cannot match, and no amount of age-key
 /// grinding forces a match, because the binding is fixed by the handshake, not chosen
 /// by the invitee. The invitee's age key, signing identity and the invite id are
 /// folded in (length-prefixed, so the concatenation is unambiguous) so the value also
@@ -199,7 +199,7 @@ pub fn compute_sas(
 }
 
 // =============================================================================
-// INVITE HANDLER — iroh ProtocolHandler
+// INVITE HANDLER, iroh ProtocolHandler
 // =============================================================================
 
 /// Handles incoming invite protocol connections (admin side).
@@ -346,7 +346,7 @@ async fn handle_invite_connection(
 /// Performs the invitee side of the invite ceremony over iroh: connects to the
 /// admin endpoint, opens a bidirectional stream, sends the length-prefixed
 /// [`JoinRequest`], then waits (up to [`INVITE_TIMEOUT`]) for the admin's
-/// [`JoinResponse`] — which the admin delimits by finishing its send stream
+/// [`JoinResponse`], which the admin delimits by finishing its send stream
 /// (so the response is read to end, not length-prefixed).
 ///
 /// `on_sas_ready` runs once the request is on the wire and the channel-bound SAS is
@@ -448,7 +448,7 @@ mod tests {
         let invite_id: [u8; 4] = [0xDE, 0xAD, 0xBE, 0xEF];
         let code = generate_invite_code(&node_id, &invite_id);
 
-        // Insert spaces — should still parse
+        // Insert spaces, should still parse
         let messy = format!("{} {} {}", &code[..15], &code[15..35], &code[35..]);
         let parsed = parse_invite_code(&messy).unwrap();
         assert_eq!(parsed.node_id, node_id);
@@ -552,7 +552,7 @@ mod tests {
 
     /// The core security property: a man-in-the-middle holds a DIFFERENT QUIC
     /// channel, hence a different exporter binding, so the SAS differs even though
-    /// the invitee's keys are identical — the out-of-band comparison catches it,
+    /// the invitee's keys are identical, the out-of-band comparison catches it,
     /// and no age-key grinding can force a match (the binding is not chosen).
     #[test]
     fn sas_differs_when_channel_binding_differs() {

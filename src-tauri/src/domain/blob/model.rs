@@ -23,7 +23,7 @@ pub struct LocalTeamBackup {
 }
 
 /// Peer node info for P2P bootstrap (serialized in the user blob).
-/// Only stores NodeIds — relay URLs are resolved at runtime via DNS discovery.
+/// Only stores NodeIds, relay URLs are resolved at runtime via DNS discovery.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerBackup {

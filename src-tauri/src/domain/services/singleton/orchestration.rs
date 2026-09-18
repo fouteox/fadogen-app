@@ -95,7 +95,7 @@ pub async fn install<S: SingletonOps>(
     ops.handle_auto_start(emitter, pool, &config, state).await?;
 
     // Emit completion only after registration, Caddy reload, and auto-start have
-    // settled — the download pipeline no longer announces this.
+    // settled, the download pipeline no longer announces this.
     emit_install_complete(emitter, service.as_str());
 
     get_status(ops, pool, state).await

@@ -2,7 +2,7 @@
 //!
 //! After the initial provisioning run, root and password auth are disabled and
 //! (with a tunnel) the public SSH port is closed. The only remaining way in is
-//! the key-only, passwordless-sudo `admin` user — reached directly by key, or
+//! the key-only, passwordless-sudo `admin` user, reached directly by key, or
 //! through the Cloudflare tunnel via the bundled `cloudflared` when the port is
 //! shut. This module reconnects as `admin`, re-uploads the playbook bundle into
 //! its home, ensures the Ansible runtime, and runs a playbook.
@@ -28,7 +28,7 @@ use crate::infra::ssh::{SshAuth, SshClient, SshConfig};
 /// A sensitive value written to a 0600 file on the target, never passed on argv.
 ///
 /// `var_name` is set, in the playbook's extra-vars, to the file's **absolute**
-/// path on the target — modules like `docker_secret`'s `data_src` resolve paths
+/// path on the target, modules like `docker_secret`'s `data_src` resolve paths
 /// against their own temp working directory, so a relative path would not work.
 pub struct SecretFile {
     /// Path relative to the private per-run bundle directory.
@@ -39,7 +39,7 @@ pub struct SecretFile {
     pub var_name: String,
 }
 
-/// Connects to an already-provisioned `server` as the `admin` user — directly by
+/// Connects to an already-provisioned `server` as the `admin` user, directly by
 /// key, or through the Cloudflare tunnel (`cloudflared access ssh`) when the
 /// public SSH port has been closed.
 async fn connect_admin(pool: &SqlitePool, server: &Server) -> Result<SshClient> {
@@ -50,7 +50,7 @@ async fn connect_admin(pool: &SqlitePool, server: &Server) -> Result<SshClient> 
     connect_as(pool, server, ADMIN_USER, admin_private).await
 }
 
-/// Connects to an already-provisioned `server` as `username` with `private_key` —
+/// Connects to an already-provisioned `server` as `username` with `private_key`,
 /// directly by key, or through the Cloudflare tunnel when the public SSH port has
 /// been closed. Generalizes [`connect_admin`] to any provisioned identity; key
 /// rotation uses it to verify a freshly deployed key authenticates as its user.

@@ -2,7 +2,7 @@
 //!
 //! Used by project creation to orchestrate singleton service setup without
 //! coupling the project command handler to individual Ops types. The enum makes
-//! dispatch exhaustive — no stringly-typed "unknown service" arm.
+//! dispatch exhaustive, no stringly-typed "unknown service" arm.
 
 use crate::AppState;
 use crate::domain::services::error::Result;

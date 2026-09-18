@@ -1,11 +1,11 @@
 ---
 # Official connector image, pinned by tag: the tag itself is mandatory and
-# provided by the app (cloudflared_image_tag) — never `latest`, never
+# provided by the app (cloudflared_image_tag), never `latest`, never
 # auto-updated (ADR 0005).
 cloudflared_image: docker.io/cloudflare/cloudflared
 
 # Name of the podman secret holding the connector token. Mirrored in the app's
-# rotation swap script (tunnel_rotation.rs) — keep both in sync.
+# rotation swap script (tunnel_rotation.rs), keep both in sync.
 cloudflared_secret_name: cloudflared-token
 
 # When true (re-provisioning through the tunnel itself), a needed connector

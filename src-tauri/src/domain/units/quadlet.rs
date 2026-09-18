@@ -120,8 +120,8 @@ fn needs_quoting(c: char) -> bool {
 }
 
 /// Escapes one character into a double-quoted systemd word: `\` and `"` are
-/// backslash-escaped, control characters become C escapes — emitted raw they
-/// would split the directive across physical lines — and systemd C-unescapes
+/// backslash-escaped, control characters become C escapes, emitted raw they
+/// would split the directive across physical lines, and systemd C-unescapes
 /// them back inside double quotes, so the round trip restores the value.
 fn push_quoted_char(out: &mut String, c: char) {
     match c {
@@ -667,7 +667,7 @@ WantedBy=default.target
     fn dollar_signs_travel_as_double_dollar_variable_escapes() {
         // Quadlet copies values onto the generated service's ExecStart line
         // without escaping `$` (charNeedEscape, parser/split.go v5.4.0),
-        // and systemd expands `$VAR` there at launch — an unset variable
+        // and systemd expands `$VAR` there at launch, an unset variable
         // silently truncates a credential. A literal dollar must travel as
         // `$$`, exactly like the `%` specifiers.
         let mut unit = ContainerUnit::new("cache", image());

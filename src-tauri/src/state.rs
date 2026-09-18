@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 /// Which path stored the pending reconciliation failure. Ownership is the
 /// tag, never the payload: the watcher cleanup and the startup rollout can
 /// store byte-identical errors, and a successful orphan sweep may only
-/// clear a Cleanup-owned one — a global sweep success resolves any cleanup
+/// clear a Cleanup-owned one, a global sweep success resolves any cleanup
 /// failure, but says nothing about a pending startup rollout (review of
 /// PR #63).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,8 +62,8 @@ impl ReconciliationError {
 pub use crate::domain::projects::model::{ProjectErrorScope, ProjectReconciliationError};
 impl AppState {
     /// Persists a failure in the startup reconciliation slot,
-    /// Startup-owned: the recovery path of every failure with no caller —
-    /// or no direct same-state retry — to surface it, read by the
+    /// Startup-owned: the recovery path of every failure with no caller,
+    /// or no direct same-state retry, to surface it, read by the
     /// Container dashboard's same-mode retry (review of PR #63).
     pub async fn record_startup_reconciliation_error(&self, error: &crate::error::AppError) {
         *self.startup_reconciliation_error.write().await = ReconciliationError::startup(error);
@@ -72,7 +72,7 @@ impl AppState {
     /// Persists a half-committed PHP mutation failure in its OWN slot,
     /// independent of the startup reconciliation: mode switches, image
     /// retries and startup rollouts neither clear nor displace it, and it
-    /// never displaces their failures either — both debts stay visible
+    /// never displaces their failures either, both debts stay visible
     /// until each recovery path completes (review of PR #63).
     pub async fn record_php_mutation_reconciliation_error(&self, error: &crate::error::AppError) {
         if let Ok(value) = serde_json::to_value(error) {
@@ -89,7 +89,7 @@ impl AppState {
     /// Records a per-project gesture failure, unless the row is CONFIRMED
     /// gone: a deletion completing while the gesture ran has already pruned
     /// this id, and re-inserting would strand a banner no retry can clear.
-    /// Only a definite NotFound suppresses the insertion — an indeterminate
+    /// Only a definite NotFound suppresses the insertion, an indeterminate
     /// read (a busy database) keeps the recovery signal, the row most
     /// likely still exists (review of PR #63).
     pub async fn record_project_reconciliation_error(
@@ -122,7 +122,7 @@ impl AppState {
         }
         // A stronger pending debt is never downgraded: a later pod gesture
         // failing must not displace a creation debt or a deletion replay,
-        // whose repair no pod gesture provides — the next successful
+        // whose repair no pod gesture provides, the next successful
         // gesture would then clear the downgraded entry (review of
         // PR #63).
         if scope == ProjectErrorScope::PodReconciliation
@@ -158,7 +158,7 @@ impl AppState {
 
     /// Clears a project's pending failure only when it carries the given
     /// scope: the repair that owns that scope verifiably completed for
-    /// this project — other owners' failures are unrelated and stay
+    /// this project, other owners' failures are unrelated and stay
     /// (review of PR #63).
     pub async fn clear_project_error_scoped(&self, project_id: &str, scope: ProjectErrorScope) {
         let mut errors = self.project_reconciliation_errors.write().await;
@@ -208,14 +208,14 @@ pub struct AppState {
     pub generating_project: AtomicBool,
     /// Serializes the mode orchestrations: a user switch and the deferred
     /// Container-mode startup (deposit + pod reconciliation) must never
-    /// interleave — a startup restart landing after a switch to Native
+    /// interleave, a startup restart landing after a switch to Native
     /// would bring a pod back up against the native services.
     pub mode_switch_lock: Arc<tokio::sync::Mutex<()>>,
     /// Generation counter of the image reconciliations: bumped whenever a
     /// switch's pre-pull succeeds (`images_ready`). The deferred startup
     /// pull, which runs outside the mode switch lock, records the
     /// generation before pulling and drops its own failure when a newer
-    /// switch reconciled meanwhile — a superseded failure would report a
+    /// switch reconciled meanwhile, a superseded failure would report a
     /// broken reconciliation the newer rollout just completed.
     pub image_pull_generation: Arc<std::sync::atomic::AtomicU64>,
     /// Failure of the deferred startup reconciliation (image pre-pull or
@@ -226,15 +226,15 @@ pub struct AppState {
     /// Cleared once a later pre-pull succeeds.
     pub startup_reconciliation_error: Arc<RwLock<Option<ReconciliationError>>>,
     /// Pending failures of explicit per-project gestures, keyed by project
-    /// id: one project's recovery signal must never displace — nor be
-    /// cleared by — another's (review of PR #63). An entry is removed by a
+    /// id: one project's recovery signal must never displace, nor be
+    /// cleared by, another's (review of PR #63). An entry is removed by a
     /// later successful gesture on ITS project, and the whole map by a
     /// completed Container switch, whose start gestures repair every
     /// switched-on pod.
     pub project_reconciliation_errors: Arc<RwLock<HashMap<String, ProjectReconciliationError>>>,
     /// A half-committed PHP default change or removal whose recovery
     /// stayed broken, in its own slot: independent of (and never displaced
-    /// by) the startup reconciliation — see
+    /// by) the startup reconciliation, see
     /// [`Self::record_php_mutation_reconciliation_error`].
     pub php_mutation_error: Arc<RwLock<Option<serde_json::Value>>>,
     /// Latest `mode:image-pull-progress` payload of every batch still

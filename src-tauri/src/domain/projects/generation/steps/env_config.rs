@@ -103,7 +103,7 @@ pub fn build_symfony_env_values(
 }
 
 /// The Doctrine connection URL, in the doctrine-bundle recipe's own format
-/// (quoted value, `serverVersion` + `charset` options — the recipe marks
+/// (quoted value, `serverVersion` + `charset` options, the recipe marks
 /// `serverVersion` as mandatory). MariaDB has no scheme of its own in
 /// Doctrine: it is spelled `mysql://` plus a `serverVersion` naming mariadb,
 /// which is also the marker the container derivation keys the engine on.
@@ -467,7 +467,7 @@ mod tests {
     #[test]
     fn test_db_database_derives_from_app_url_slug() {
         // Criterion of issue #40: an unsafe project name yields a DB_DATABASE
-        // identical between .env, created database and container bootstrap —
+        // identical between .env, created database and container bootstrap,
         // all derived from the sanitized hostname slug, never the raw name.
         let mut request = base_request();
         request.project_name = "Mon Projet".into();

@@ -383,7 +383,7 @@ mod tests {
     #[test]
     fn select_debian_image_keeps_the_first_image_on_equal_majors() {
         // The API lists newest-first (sort=created:desc): with two Debian 13
-        // snapshots, the first — the most recent — must win.
+        // snapshots, the first, the most recent, must win.
         let images = vec![
             image(Some("debian-13"), "debian", "arm"),
             image(Some("debian-13-old"), "debian", "arm"),

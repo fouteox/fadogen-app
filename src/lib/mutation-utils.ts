@@ -9,7 +9,7 @@ export function getFirstMutationError(mutations: { error: Error | null }[]): Err
  * Returns an onSettled handler that removes the operating flag
  * and invalidates the given query.
  *
- * Download progress and install phase are NOT cleared here —
+ * Download progress and install phase are NOT cleared here,
  * on success the event bridge handles it (SERVICE_INSTALL_COMPLETE),
  * on error the caller's onError handler is responsible.
  */

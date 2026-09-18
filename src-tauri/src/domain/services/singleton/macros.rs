@@ -123,7 +123,7 @@ macro_rules! singleton_ops_impl {
         }
     };
 
-    // Simple form (no hooks) — Reverb, Typesense
+    // Simple form (no hooks), Reverb, Typesense
     (
         $Ops:ident, $Config:ty, $service_id:expr, $default_port:expr,
         build_config: |$v:ident, $p:ident, $a:ident| $build:expr,
@@ -137,7 +137,7 @@ macro_rules! singleton_ops_impl {
         impl $crate::domain::services::singleton::SingletonHooks for $Ops {}
     };
 
-    // Hooks form — Garage (custom handle_auto_start, post_start, on_port_changed)
+    // Hooks form, Garage (custom handle_auto_start, post_start, on_port_changed)
     (
         $Ops:ident, $Config:ty, $service_id:expr, $default_port:expr,
         build_config: |$v:ident, $p:ident, $a:ident| $build:expr,

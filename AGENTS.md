@@ -73,6 +73,12 @@ Pour régénérer `bindings.ts` sans lancer l'app, le test `error::tests::typesc
 
 ## Conventions
 
+- **Prose** : pas de tiret cadratin ni de demi-cadratin, et pas de parenthèse en substitut, dans
+  aucun texte du dépôt, commentaires et messages de commit compris. Si une idée demande d'être
+  séparée, finir la phrase, mettre une virgule ou un deux-points. Une plage numérique prend un trait
+  d'union. Les seuls fichiers laissés tels quels sont les migrations, dont sqlx vérifie une somme de
+  contrôle qu'un commentaire réécrit casserait sur toute base existante, et les fichiers générés, qui
+  suivent leur source.
 - **Clippy strict** : corriger le code plutôt que poser un `#[allow(clippy::...)]`.
 - **Pas de rétrocompatibilité** : l'app n'est pas en production. Écrire directement le schéma et le code voulus, sans code de migration de données ni fallback.
 - **Commentaires** : en anglais, décrivant le code tel qu'il est. Le code porte le reste.

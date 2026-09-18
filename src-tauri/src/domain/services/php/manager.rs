@@ -205,7 +205,7 @@ pub async fn start_fpm_internal(
     // Confirm FPM bound its port before recording it: fail fast on a startup
     // crash, and wait until *our* process holds the listening socket. The master
     // we spawned keeps the socket it created (its pre-forked workers merely share
-    // the fd), so checking the whole holder set — not just one PID — recognizes a
+    // the fd), so checking the whole holder set, not just one PID, recognizes a
     // healthy master without mistaking a worker for "not ours". Requiring our own
     // ownership also serializes a concurrent start of the same version: the loser
     // cannot bind, fails readiness here, and never races the slot below. An empty

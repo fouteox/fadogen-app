@@ -4,25 +4,25 @@
 //! `pending`), then resolves the DAG under the authorization policy of
 //! ADR 0006/0007:
 //!
-//! 1. **Causal authorization** — every op is judged against the state folded
+//! 1. **Causal authorization**, every op is judged against the state folded
 //!    from its OWN ancestry (the causal context its author saw), not a global
 //!    linearization: the author must be an admin there, and removals/demotions must
 //!    not strip the last admin. The genesis (the unique parentless founder self-add
 //!    as admin; smallest id if a forged log carries several) self-authorizes.
-//! 2. **Remove-wins (ADR 0007)** — an op authored by a member whose `RemoveMember` is
+//! 2. **Remove-wins (ADR 0007)**, an op authored by a member whose `RemoveMember` is
 //!    CONCURRENT with it (neither in the other's ancestry) is struck: the removal
 //!    dominates the fork. Striking cascades by re-evaluation (ops by members admitted
 //!    through a struck op lose their authorization). Conflicting sibling removals
 //!    (mutual removal) resolve to the MORE SENIOR author's ([`seniority_ranks`]):
-//!    deterministic, symmetric, and not grindable — every peer picks the same winner.
-//! 3. **Application** — the surviving ops are left-folded in one deterministic
+//!    deterministic, symmetric, and not grindable, every peer picks the same winner.
+//! 3. **Application**, the surviving ops are left-folded in one deterministic
 //!    topological order (parents first, ties by id); a last-admin guard re-checked at
 //!    application time keeps concurrent removals from folding to a zero-admin state.
 //!
 //! **Authoritative resolution.** This fold is the SOLE source of team authority,
 //! consumed by `decrypt_team_blob` (data key + roles + membership) and the listener
 //! (eviction, merge signing key, and the fork-authority gate that makes an eclipse
-//! transient — defect #4's C1). The result is permutation-invariant and fail-closed:
+//! transient, defect #4's C1). The result is permutation-invariant and fail-closed:
 //! it depends only on the SET of ops.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,7 +70,7 @@ impl ControlState {
         self.data_key.as_deref()
     }
 
-    /// Whether `signing_identity` belongs to a current admin — the authority check
+    /// Whether `signing_identity` belongs to a current admin, the authority check
     /// at the heart of the policy.
     fn is_admin(&self, signing_identity: &str) -> bool {
         self.members
@@ -120,13 +120,13 @@ pub struct Resolution {
     /// or signature-invalid), sorted by id.
     pub rejected: Vec<(OpHash, RejectReason)>,
     /// Ops buffered because part of their ancestry is absent from the log (a parent
-    /// was never delivered), and so are their descendants — sorted by id.
+    /// was never delivered), and so are their descendants, sorted by id.
     pub pending: Vec<OpHash>,
 }
 
 /// The genesis op of a log: the unique parentless op (the founder's self-signed
 /// `AddMember`, the control-plane TOFU anchor). Returns `None` if there is not
-/// exactly one parentless op — a malformed or forged log has zero or several, and
+/// exactly one parentless op, a malformed or forged log has zero or several, and
 /// must not be anchored to. Its [`id`](ControlOp::id) is what a peer pins; its
 /// `author` is the founder identity.
 pub fn genesis(ops: &[ControlOp]) -> Option<&ControlOp> {
@@ -151,13 +151,13 @@ pub fn heads(ops: &[ControlOp]) -> Vec<OpHash> {
     ids.difference(&referenced).copied().collect()
 }
 
-/// Merges two control logs into one — the CRDT merge of a grow-only op set. The
+/// Merges two control logs into one, the CRDT merge of a grow-only op set. The
 /// result is the union deduplicated by content id and ordered by id, so two peers
 /// merging the same pair (in either order) produce byte-identical logs. Each op is
 /// [canonicalized](ControlOp::canonicalized) first so two same-id variants that
 /// differ only in parent order/duplicates collapse to identical bytes. On an id
 /// collision the choice is [`supersedes`]: a variant that VERIFIES always beats a
-/// non-verifying one (so a same-id forged/tampered twin can never evict a valid op —
+/// non-verifying one (so a same-id forged/tampered twin can never evict a valid op,
 /// the id excludes the signature, making such twins trivial to craft), and among
 /// equal-validity variants the lexicographically smaller signature wins (a no-op for
 /// honest peers, since Ed25519 is deterministic, and merely canonical for two
@@ -180,8 +180,8 @@ pub fn union(a: &[ControlOp], b: &[ControlOp]) -> Vec<ControlOp> {
 
 /// Whether `candidate` should replace `current` among two same-id variants. A
 /// verifying op always supersedes a non-verifying one, so a valid op survives the
-/// merge whenever one exists; ties (both valid — hence byte-identical for honest
-/// peers — or both invalid) break on the smaller signature for an order-independent,
+/// merge whenever one exists; ties (both valid, hence byte-identical for honest
+/// peers, or both invalid) break on the smaller signature for an order-independent,
 /// peer-stable result.
 fn supersedes(candidate: &ControlOp, current: &ControlOp) -> bool {
     match (candidate.verify(), current.verify()) {
@@ -197,7 +197,7 @@ pub fn resolve(ops: &[ControlOp]) -> Resolution {
     let mut resolution = Resolution::default();
 
     // 1. Verify each op's signature + content integrity; index the valid ones by
-    //    content id (deduping identical ids — the fold is idempotent). A
+    //    content id (deduping identical ids, the fold is idempotent). A
     //    signature-invalid op never enters the DAG.
     let mut known: BTreeMap<OpHash, &ControlOp> = BTreeMap::new();
     for op in ops {
@@ -238,7 +238,7 @@ pub fn resolve(ops: &[ControlOp]) -> Resolution {
     //    broken by id ascending → output independent of input order.
     let order = topo_order(&known, &resolvable);
 
-    // 4. Transitive ancestry of each resolvable op — the causal context §5.2
+    // 4. Transitive ancestry of each resolvable op, the causal context §5.2
     //    authorizes against and §5.3's concurrency test is defined on. Parents come
     //    before children in `order`, so each set builds on its parents'.
     let mut ancestry: BTreeMap<OpHash, BTreeSet<OpHash>> = BTreeMap::new();
@@ -252,14 +252,14 @@ pub fn resolve(ops: &[ControlOp]) -> Resolution {
     }
 
     // 5. Remove-wins settlement (§5.3), ordered by seniority. Re-run the causal
-    //    pass, then settle ONE removal at a time — the most senior valid removal that
-    //    still has un-struck concurrent victims — striking the ops its removed member
+    //    pass, then settle ONE removal at a time, the most senior valid removal that
+    //    still has un-struck concurrent victims, striking the ops its removed member
     //    authored concurrently with it. Re-evaluating from scratch cascades the strike
     //    (an admin admitted by a struck op loses authorization on the next pass).
     //
     //    A settled removal is EFFECTIVE and IMMUNE: a later (more junior) removal can
     //    never strike it back. This is what makes the strike set coherent by
-    //    construction — a frustrated cycle of mutual concurrent removals (F removes B,
+    //    construction, a frustrated cycle of mutual concurrent removals (F removes B,
     //    B removes X, X removes F) has no consistent Boolean strike fixpoint, and the
     //    old monotone accumulator resolved it into a self-contradiction (an op marked
     //    `RemovedAuthor` whose author was in fact present). Seniority breaks the cycle
@@ -303,7 +303,7 @@ pub fn resolve(ops: &[ControlOp]) -> Resolution {
     // A signature-invalid op shares its id with any valid same-content variant (the
     // id excludes the signature, op.rs), so a tampered duplicate of a valid op would
     // otherwise leave the same id in BOTH `applied` and `rejected`. When a valid
-    // variant exists in the DAG its outcome is authoritative — drop the bad-signature
+    // variant exists in the DAG its outcome is authoritative, drop the bad-signature
     // copy so the two sets stay disjoint, then collapse identical entries (e.g. two
     // tampered copies of the same op).
     resolution
@@ -320,7 +320,7 @@ pub fn resolve(ops: &[ControlOp]) -> Resolution {
 /// input-order-independent topological order. A cycle is cryptographically infeasible
 /// (a parent's id is fixed before any child can reference it); were one to exist its
 /// ops would never satisfy the resolvable fixpoint in [`resolve`] and would surface
-/// as `pending`, never reaching this function — so every resolvable op is emitted.
+/// as `pending`, never reaching this function, so every resolvable op is emitted.
 fn topo_order(known: &BTreeMap<OpHash, &ControlOp>, resolvable: &BTreeSet<OpHash>) -> Vec<OpHash> {
     let mut indegree: BTreeMap<OpHash, usize> = BTreeMap::new();
     let mut children: BTreeMap<OpHash, Vec<OpHash>> = BTreeMap::new();
@@ -370,8 +370,8 @@ struct CausalPass {
 }
 
 /// Runs the §5.2 causal authorization over every non-struck op, in topo order:
-/// each op is judged against the state folded from its own (valid) ancestry — the
-/// team as its author saw it — so concurrent branches don't affect each other's
+/// each op is judged against the state folded from its own (valid) ancestry, the
+/// team as its author saw it, so concurrent branches don't affect each other's
 /// authorization. Parents precede children in `order`, so each ancestor's validity
 /// is settled before it is needed.
 fn causal_pass(
@@ -419,7 +419,7 @@ fn context_state(
 }
 
 /// The one parentless op that self-authorizes as the genesis: the founder self-added
-/// as admin. A forged log carrying several such roots resolves to the smallest id —
+/// as admin. A forged log carrying several such roots resolves to the smallest id,
 /// deterministic, and irrelevant in practice since `decrypt_team_blob` refuses any
 /// blob whose genesis is not unique ([`genesis`]) or not the pinned anchor.
 fn winning_genesis(
@@ -448,7 +448,7 @@ fn winning_genesis(
 
 /// Seniority rank of each signing identity: the founder has rank 1 and a member
 /// admitted by a rank-`i` admin has rank `i + 1`, pinned by their EARLIEST valid
-/// admission — a later re-add does not reset it (Keyhive's earliest-add rule; the
+/// admission, a later re-add does not reset it (Keyhive's earliest-add rule; the
 /// rank scheme is Kleppmann's, PaPoC'25). Ranks order conflicting removals in
 /// [`remove_wins_next_strike`] because they are the one thing an attacker cannot grind:
 /// an op's content hash is freely re-mintable (and the tombstone even hands a removed
@@ -487,28 +487,28 @@ fn seniority_ranks(
 }
 
 /// The next §5.3 remove-wins strike to settle: the most senior valid removal that
-/// still dominates a fork, together with the ops it strikes — every valid op authored
+/// still dominates a fork, together with the ops it strikes, every valid op authored
 /// by the removed member's signing identity that is CONCURRENT with the removal (the
-/// removal is not in its ancestry — the author had not seen their own removal — nor it
+/// removal is not in its ancestry, the author had not seen their own removal, nor it
 /// in the removal's). Causally-later ops are untouched (a re-added member's ops stand,
 /// the §9 anti-replay complement), and causally-earlier ones were legitimately
 /// authored. Returns the highest-priority removal with a non-empty strike set so the
 /// caller settles it and re-evaluates before the next removal is considered; `None`
 /// when no further removal strikes anything.
 ///
-/// Removals are ordered by the AUTHOR'S SENIORITY ([`seniority_ranks`]), then — for
-/// equal-rank authors, where seniority cannot decide — by the author's signing
+/// Removals are ordered by the AUTHOR'S SENIORITY ([`seniority_ranks`]), then, for
+/// equal-rank authors, where seniority cannot decide, by the author's signing
 /// IDENTITY, and finally op id. The identity tiebreak is the key: two admins admitted
 /// by the same sponsor share a rank, so a hash-first tiebreak between their mutual
 /// removals is grindable (an attacker mints op ids until theirs sorts first). The
 /// author identity is fixed at join, BEFORE any conflict exists, so it cannot be
 /// ground at removal time. Documented residual: an admin senior to every survivor can
 /// contest their own removal with a forged concurrent counter-removal, and an attacker
-/// may still grind their identity at join — inherent to any coordination-free
+/// may still grind their identity at join, inherent to any coordination-free
 /// deterministic tiebreak (ERA 2026; Keyhive accepts the same).
 ///
 /// `settled` is the set of removals already settled effective this fold: they are
-/// IMMUNE — never returned as victims — so a junior removal cannot strike back a senior
+/// IMMUNE, never returned as victims, so a junior removal cannot strike back a senior
 /// one that already dominated. This is what makes a frustrated removal cycle resolve
 /// coherently (see [`resolve`] step 5).
 fn remove_wins_next_strike(
@@ -536,7 +536,7 @@ fn remove_wins_next_strike(
 
     for removal_id in &removals {
         // A removal already settled effective has done its striking; don't reconsider
-        // it (and never let it be a victim below — it is immune).
+        // it (and never let it be a victim below, it is immune).
         if settled.contains(removal_id) {
             continue;
         }
@@ -599,7 +599,7 @@ fn authorize(
     Ok(())
 }
 
-/// Well-formedness: never strip the last admin — whether by removing them, demoting
+/// Well-formedness: never strip the last admin, whether by removing them, demoting
 /// them with `ChangeRole`, or demoting them via an `AddMember` re-add of their
 /// existing key at a lower role (`apply` overwrites an existing entry). Checked both
 /// in the op's causal context ([`authorize`]) and against the running state at
@@ -658,7 +658,7 @@ mod tests {
     use crate::domain::teams::envelope::TeamPayload;
     use crate::domain::teams::model::TeamMember;
 
-    /// A deterministic signing identity from a seed byte — stands in for the
+    /// A deterministic signing identity from a seed byte, stands in for the
     /// per-member key P0 derives from the age key. Returns (secret, base64 vk).
     fn identity(seed: u8) -> (ed25519_dalek::SigningKey, String) {
         let (sk, vk) = crypto::signing_keypair_from_seed(&[seed; 32]);
@@ -749,7 +749,7 @@ mod tests {
     }
 
     /// PARITY with the data plane. A control log built to mirror a team's member set
-    /// folds to exactly that member set/roles — the invariant the write path maintains
+    /// folds to exactly that member set/roles, the invariant the write path maintains
     /// now that the fold is the authoritative source of membership.
     #[test]
     fn fold_has_parity_with_data_plane_members() {
@@ -785,7 +785,7 @@ mod tests {
         assert_parity(&r.state, &payload.members);
     }
 
-    /// DETERMINISM — the fold depends only on the SET of ops. A shuffled input
+    /// DETERMINISM, the fold depends only on the SET of ops. A shuffled input
     /// yields the same resolved state (and the same applied order).
     #[test]
     fn fold_is_permutation_invariant() {
@@ -809,7 +809,7 @@ mod tests {
         assert_eq!(forward.state.data_key(), Some("DATAKEY-1"));
     }
 
-    /// NON-ADMIN op rejected in its causal context — the C2 property and the core of
+    /// NON-ADMIN op rejected in its causal context, the C2 property and the core of
     /// the #4 fix. A `RotateDataKey` signed by a (non-admin) member's identity has no
     /// effect; an admin-signed one does. The forged rotation never establishes a key.
     #[test]
@@ -862,7 +862,7 @@ mod tests {
         );
     }
 
-    /// MISSING PARENTS — an op whose parent was never delivered is buffered as
+    /// MISSING PARENTS, an op whose parent was never delivered is buffered as
     /// pending, not applied, and so is its descendant (transitive).
     #[test]
     fn ops_with_missing_parents_are_pending_transitively() {
@@ -948,7 +948,7 @@ mod tests {
                 .any(|(id, why)| *id == bad.id() && *why == RejectReason::Unauthorized)
         );
 
-        // Founder self-adds but as a mere member — also not a valid genesis.
+        // Founder self-adds but as a mere member, also not a valid genesis.
         let bad2 = add(&f_sk, vec![], "age-f", &f_id, TeamRole::Member);
         let r2 = resolve(std::slice::from_ref(&bad2));
         assert_eq!(r2.state.member_count(), 0);
@@ -1090,7 +1090,7 @@ mod tests {
         let (_x_sk, x_id) = identity(2);
         let g = genesis(&f_sk, &f_id, "age-f");
 
-        // No valid variant of this op is ever added — only two corrupted copies.
+        // No valid variant of this op is ever added, only two corrupted copies.
         let valid = add(&f_sk, vec![g.id()], "age-x", &x_id, TeamRole::Member);
         let mut bad1 = valid.clone();
         bad1.signature = crypto::verifying_key_to_base64(&f_sk.verifying_key());
@@ -1136,7 +1136,7 @@ mod tests {
         let g = genesis(&f_sk, &f_id, "age-f");
         let valid = add(&f_sk, vec![g.id()], "age-m", &m_id, TeamRole::Member);
 
-        // Same content (hence same id), empty signature — invalid and lex-smallest.
+        // Same content (hence same id), empty signature, invalid and lex-smallest.
         let mut twin = valid.clone();
         twin.signature = String::new();
         assert_eq!(twin.id(), valid.id());
@@ -1201,11 +1201,11 @@ mod tests {
         )
     }
 
-    /// REMOVE-WINS (§5.3) — the P2.4 core. A removed admin (A1) forks the DAG at the
+    /// REMOVE-WINS (§5.3), the P2.4 core. A removed admin (A1) forks the DAG at the
     /// pre-removal head and authors sibling ops there (admit an accomplice as admin,
     /// rotate the data key through them). The survivor's branch removes A1 and rotates
     /// to VK-NEW. The fold of the UNION must invalidate every op authored by A1
-    /// concurrently with its removal — and, by cascade, the accomplice's ops — so the
+    /// concurrently with its removal, and, by cascade, the accomplice's ops, so the
     /// accomplice never becomes a member and the data key is the survivor's.
     ///
     /// The attacker ops are GROUND (the attacker freely varies their content, here the
@@ -1230,7 +1230,7 @@ mod tests {
         // Attacker branch (A1, concurrent with its own removal): admit an accomplice
         // as admin; the accomplice rotates the data key. Grind the accomplice key so
         // (a) the accomplice admission sorts before the removal and (b) the accomplice
-        // rotation sorts after the survivor's rotation — the worst-case ordering.
+        // rotation sorts after the survivor's rotation, the worst-case ordering.
         let (add_acc, rot_acc) = (0..10_000)
             .map(|i| {
                 let acc_pk = format!("age-acc-{i}");
@@ -1266,7 +1266,7 @@ mod tests {
         assert_eq!(
             r.state.data_key(),
             Some("VK-NEW"),
-            "the survivor's rotation is the data key — the forged one is invalidated"
+            "the survivor's rotation is the data key: the forged one is invalidated"
         );
         assert!(
             r.rejected
@@ -1317,7 +1317,7 @@ mod tests {
         assert_eq!(forward.applied, backward.applied);
 
         // The founder (rank 1) out-ranks A2 (rank 2): A1's removal applies, A2's is
-        // struck — regardless of how the two ops' hashes happen to sort.
+        // struck, regardless of how the two ops' hashes happen to sort.
         assert!(
             forward.applied.contains(&rm_a2.id()),
             "the senior removal applies"
@@ -1339,7 +1339,7 @@ mod tests {
     /// A junior admin cannot win a mutual-removal fork by GRINDING their op hashes:
     /// removal precedence is the author's seniority, not the op id. The junior mints
     /// junk parent ops until their counter-removal's id sorts BELOW the senior's
-    /// removal id (the ordering a hash-first tiebreak would let them win — and our
+    /// removal id (the ordering a hash-first tiebreak would let them win, and our
     /// tombstone even hands a removed admin the legit removal's hash to grind
     /// against); the senior's removal must still prevail.
     #[test]
@@ -1390,7 +1390,7 @@ mod tests {
     /// at strictly increasing seniority (F rank 1 founds, admits B rank 2, B admits X
     /// rank 3) each emit a concurrent sibling removal forming an odd cycle: F removes
     /// B, B removes X, X removes F. Such a cycle has NO coherent Boolean strike
-    /// fixpoint, so the fold must break it deterministically by seniority — and, above
+    /// fixpoint, so the fold must break it deterministically by seniority, and, above
     /// all, the result must be self-consistent: an op reported `RemovedAuthor` must be
     /// authored by a member who really is removed in the final state. The old monotone
     /// `struck` accumulator struck B's removal-of-X while leaving B present (a phantom
@@ -1407,7 +1407,7 @@ mod tests {
         let add_x = add(&b_sk, vec![add_b.id()], "age-x", &x_id, TeamRole::Admin);
         let head = vec![add_x.id()];
 
-        // Three concurrent sibling removals off the same head — the odd cycle.
+        // Three concurrent sibling removals off the same head, the odd cycle.
         let rm_b = remove(&f_sk, head.clone(), "age-b"); // F removes B
         let rm_x = remove(&b_sk, head.clone(), "age-x"); // B removes X
         let rm_f = remove(&x_sk, head, "age-f"); // X removes F
@@ -1422,7 +1422,7 @@ mod tests {
         assert!(r.state.member("age-x").is_some(), "X survives");
 
         // COHERENCE: the only struck op is B's removal of X, and B genuinely is
-        // removed — no phantom `RemovedAuthor` for a member present in the result.
+        // removed, no phantom `RemovedAuthor` for a member present in the result.
         assert!(
             r.rejected
                 .iter()
@@ -1454,7 +1454,7 @@ mod tests {
     }
 
     /// EQUAL-SENIORITY mutual removal (#2/#10): two admins added by the SAME sponsor
-    /// share a rank, so the removal tiebreak cannot fall back to seniority — it must
+    /// share a rank, so the removal tiebreak cannot fall back to seniority, it must
     /// break on a value fixed BEFORE the conflict (the author's signing identity), not
     /// the grindable op id. The attacker (whichever admin's identity sorts LAST, so it
     /// should LOSE) grinds its counter-removal's op id BELOW the honest removal's; a
@@ -1468,14 +1468,14 @@ mod tests {
 
         // The identity that sorts FIRST is the one that must win the equal-rank fork.
         // Assign (honest, attacker) so the attacker is the identity-loser, then have it
-        // grind — proving identity, not the op id, decides.
+        // grind, proving identity, not the op id, decides.
         let (honest_sk, honest_pk, honest_id, attacker_sk, attacker_pk) = if a_id < b_id {
             (&a_sk, "age-a", &a_id, &b_sk, "age-b")
         } else {
             (&b_sk, "age-b", &b_id, &a_sk, "age-a")
         };
 
-        // F admits A and B — both rank 2 (same sponsor).
+        // F admits A and B, both rank 2 (same sponsor).
         let g = genesis(&f_sk, &f_id, "age-f");
         let add_a = add(&f_sk, vec![g.id()], "age-a", &a_id, TeamRole::Admin);
         let add_b = add(&f_sk, vec![add_a.id()], "age-b", &b_id, TeamRole::Admin);
@@ -1484,7 +1484,7 @@ mod tests {
         // Honest (identity-first) removes the attacker at the shared head.
         let honest_rm = remove(honest_sk, head.clone(), attacker_pk);
         // Attacker grinds a concurrent counter-removal whose op id sorts BELOW the
-        // honest removal's — the ordering that would win under a hash-first tiebreak.
+        // honest removal's, the ordering that would win under a hash-first tiebreak.
         let (junk, attacker_rm) = (0..20_000)
             .map(|i| {
                 let junk = rotate(attacker_sk, head.clone(), &format!("JUNK-{i}"));
@@ -1540,7 +1540,7 @@ mod tests {
     }
 
     /// CASCADE at depth ≥2 (#9): a removed admin's concurrent admission of an
-    /// accomplice, who in turn admits a sub-accomplice, must ALL fall — the remove-wins
+    /// accomplice, who in turn admits a sub-accomplice, must ALL fall, the remove-wins
     /// strike cascades through the causal re-evaluation, not just one hop. A single-pass
     /// invalidation would leave the depth-2 op standing.
     #[test]
@@ -1603,7 +1603,7 @@ mod tests {
 
     /// Concurrent self-removals of the only two admins cannot brick the team: each is
     /// authorized in its causal context (the other admin is still there), but applying
-    /// both would leave zero admins — the application-time last-admin guard rejects
+    /// both would leave zero admins, the application-time last-admin guard rejects
     /// the deterministically-later one.
     #[test]
     fn concurrent_removals_never_strip_all_admins() {
@@ -1634,7 +1634,7 @@ mod tests {
 
     /// The causal/concurrent distinction: ops authored AFTER a causal re-add are NOT
     /// struck (the §9 anti-replay complement). A1 removes A2, later re-adds A2 as
-    /// admin; A2 then rotates the data key — the removal is in the rotation's
+    /// admin; A2 then rotates the data key, the removal is in the rotation's
     /// ancestry, not concurrent with it, so remove-wins does not fire.
     #[test]
     fn ops_after_a_causal_readd_are_not_struck() {
@@ -1661,7 +1661,7 @@ mod tests {
     }
 
     /// ATTRIBUTION (C4, §10 #3): every folded op is attributable to the identity that
-    /// authored it — `applied` ids map back to ops whose `author` is the acting admin.
+    /// authored it, `applied` ids map back to ops whose `author` is the acting admin.
     #[test]
     fn applied_ops_expose_their_author() {
         let (f_sk, f_id) = identity(1);

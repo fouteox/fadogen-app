@@ -13,7 +13,7 @@ use crate::domain::integrations::model::IntegrationType;
 ///
 /// Roles gate **write** access only (member management). They are **not** a
 /// confidentiality boundary: the outer blob envelope is sealed for *every* member,
-/// so any member — `Admin` or `Member` — cryptographically holds *all* team secrets
+/// so any member, `Admin` or `Member`, cryptographically holds *all* team secrets
 /// (each server's admin SSH key ≈ root, tunnel tokens, cloud API tokens). A device
 /// compromise therefore exposes every credential regardless of role. The
 /// privilege-separation primitive is a *separate team*, not a lesser role.
@@ -23,7 +23,7 @@ pub enum TeamRole {
     /// Full access, including adding/removing members and changing roles.
     Admin,
     /// Can use resources (deploy, view logs) but cannot manage members.
-    /// Not a reduced-secret-access role — see the type-level note on blast radius.
+    /// Not a reduced-secret-access role, see the type-level note on blast radius.
     Member,
 }
 
@@ -121,7 +121,7 @@ impl TeamRow {
     /// Convert to Team by combining DB row with decrypted blob payload.
     /// Teams cross the IPC boundary, so secrets are stripped from servers and
     /// integrations, and each credential's [`RotationStatus`] (plus the team-level
-    /// `rotation_required`) is **derived** here from the rotation generations —
+    /// `rotation_required`) is **derived** here from the rotation generations,
     /// the single source of truth in the blob.
     pub fn into_team(self, payload: TeamPayload, role: TeamRole) -> Team {
         let blocked_site_secrets =
@@ -196,7 +196,7 @@ pub struct TeamMember {
     pub role: TeamRole,
     /// When the member was added (RFC3339).
     pub added_at: String,
-    /// Base64 Ed25519 **signing-identity** public key — the member's control-plane
+    /// Base64 Ed25519 **signing-identity** public key, the member's control-plane
     /// authority key, derived from their root identity
     /// ([`derive_signing_identity_seed`](crate::domain::identity::service::derive_signing_identity_seed))
     /// and pinned at invitation. Membership/rotation operations are signed by its
@@ -243,7 +243,7 @@ pub struct Integration {
     /// When the integration was created (RFC3339).
     pub created_at: String,
     /// The team rotation generation this token was last (re-)issued at. A token
-    /// is exposed — held by some removed member — while this is behind the team's
+    /// is exposed, held by some removed member, while this is behind the team's
     /// current generation. Set to the current generation when added and when the
     /// token is genuinely re-issued (see `update_integration`).
     #[serde(default)]
@@ -343,7 +343,7 @@ pub struct ServerTunnel {
     pub tunnel_token: Option<String>,
     /// DNS CNAME record id, materialized at provisioning (for teardown).
     pub dns_record_id: Option<String>,
-    /// The tunnel id being replaced during a credential rotation — the crash
+    /// The tunnel id being replaced during a credential rotation, the crash
     /// anchor of the tunnel-rotation cutover. `Some` only between persisting the
     /// freshly created replacement tunnel and settling the rotation; it lets a
     /// resuming admin tell it is mid-cutover and finish (or roll back) the swap
@@ -398,7 +398,7 @@ pub struct Server {
     pub password: Option<String>,
     /// Sudo password (BLOB ONLY).
     pub sudo_password: Option<String>,
-    /// Private key for the initial connection — the app bootstrap key injected
+    /// Private key for the initial connection, the app bootstrap key injected
     /// at the provider (cloud). BLOB ONLY; cleared once provisioned.
     pub initial_private_key: Option<String>,
     /// Public key (OpenSSH) of the local SSH-agent identity to use for the
@@ -416,7 +416,7 @@ pub struct Server {
     /// provisioning (BLOB ONLY).
     pub managed_public_key: Option<String>,
     // --- Admin access (privileged automation identity; app-owned) ---
-    /// Dedicated app-generated private key for the `admin` user — the key-only,
+    /// Dedicated app-generated private key for the `admin` user, the key-only,
     /// passwordless-sudo management identity created on every server during
     /// provisioning. Used for privileged operations (closing the SSH port after
     /// a tunnel lockdown, future re-provisioning). Generated at creation, never
@@ -453,7 +453,7 @@ pub struct Server {
     #[serde(default)]
     pub rotation_error: Option<String>,
     /// The public half of the bootstrap (root) key a not-yet-settled rotation must
-    /// still purge from the cloud server's `authorized_keys` — the crash/retry
+    /// still purge from the cloud server's `authorized_keys`, the crash/retry
     /// anchor of a bootstrap-key rotation (the analogue of
     /// [`ServerTunnel::previous_tunnel_id`]). `Some` only between persisting the new
     /// bootstrap key and settling the rotation. Since the persist overwrites
@@ -464,7 +464,7 @@ pub struct Server {
     #[serde(default)]
     pub previous_initial_public: Option<String>,
     /// The public half of the `deploy` (managed) key a not-yet-settled SSH-key
-    /// rotation must still purge from the host — the same crash/retry anchor as
+    /// rotation must still purge from the host, the same crash/retry anchor as
     /// [`Self::previous_initial_public`], for a provisioned server's managed key
     /// (Phase B). `Some` only between persisting the new keypair and settling.
     /// Cleared on settle. BLOB ONLY.
@@ -507,11 +507,11 @@ impl Server {
     /// Whether this server still holds a bootstrap key (`initial_private_key`) a
     /// removed member decrypted and that can still reach the host: an
     /// **unprovisioned cloud** server, whose root key the provider injected and
-    /// whose host is not hardened yet (root login on, port 22 open — an
+    /// whose host is not hardened yet (root login on, port 22 open, an
     /// unprovisioned cloud server always still carries `initial_private_key`,
     /// which `mark_provisioned` clears only on success, after hardening disables
-    /// root SSH). That key lives on the host, so — unlike the regenerated, not-yet-
-    /// deployed managed/admin keypairs — it can only be revoked by a real SSH
+    /// root SSH). That key lives on the host, so, unlike the regenerated, not-yet-
+    /// deployed managed/admin keypairs, it can only be revoked by a real SSH
     /// rotation of root's `authorized_keys` (the background task), never in-blob;
     /// the server therefore stays exposed for it, mirroring a materialized tunnel.
     /// Manual servers (no `initial_private_key`: agent or password auth) and
@@ -521,7 +521,7 @@ impl Server {
     }
 
     /// Derives the IPC rotation status: `None` outside a rotation window, `Done`
-    /// once caught up, or — while exposed — `InProgress` (a rotation is running),
+    /// once caught up, or, while exposed, `InProgress` (a rotation is running),
     /// `Failed` (the last attempt errored), or `Pending`.
     pub fn derive_rotation(&self, team_gen: u64) -> Option<RotationStatus> {
         if team_gen == 0 {
@@ -594,7 +594,7 @@ mod tests {
     }
 
     /// `record_reissue` settles a token (advances its generation) ONLY when the
-    /// credentials actually change — re-saving the SAME token a removed member
+    /// credentials actually change, re-saving the SAME token a removed member
     /// holds must leave it exposed. [scenario #9]
     #[test]
     fn record_reissue_settles_only_on_a_genuine_credential_change() {
@@ -668,7 +668,7 @@ mod tests {
     }
 
     /// The bootstrap (root) key is exposed exactly for an UNPROVISIONED server
-    /// that still carries an `initial_private_key` — a cloud server created but not
+    /// that still carries an `initial_private_key`, a cloud server created but not
     /// yet hardened. A manual server (no `initial_private_key`) and a provisioned
     /// one (key cleared at `mark_provisioned`) never qualify.
     #[test]
@@ -698,7 +698,7 @@ mod tests {
         );
     }
 
-    /// A tunnel counts as materialized only once its connector token exists — a
+    /// A tunnel counts as materialized only once its connector token exists, a
     /// removed member who held that token must have it rotated whether or not the
     /// server is provisioned.
     #[test]

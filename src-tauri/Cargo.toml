@@ -4,7 +4,7 @@ members = ["crates/fadogen-shim"]
 [package]
 name = "fadogen"
 version = "0.1.0"
-description = "Fadogen — local development environment"
+description = "Fadogen, local development environment"
 authors = ["Fadogen"]
 edition = "2024"
 default-run = "fadogen"

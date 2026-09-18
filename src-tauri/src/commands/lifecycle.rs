@@ -1,8 +1,8 @@
 //! Service auto-start orchestration.
 //!
-//! Starts the local services when the app launches. The native services —
+//! Starts the local services when the app launches. The native services,
 //! the Proxy local, PHP-FPM, Mailpit, the singletons and the datastore
-//! services — run in either mode (ADR 0025); the Container mode adds the
+//! services, run in either mode (ADR 0025); the Container mode adds the
 //! reconciliation of the project pods in the Machine.
 
 use crate::AppState;
@@ -102,7 +102,7 @@ pub async fn auto_start_services(state: &AppState) {
 /// Removes the tunnel Caddyfile of every CONTAINER project: its php_fastcgi
 /// block would be imported beside the project's own `reverse_proxy` one and
 /// serve the project's hostname from a PHP-FPM that does not run it
-/// (ADR 0025). An unreadable listing sweeps nothing — the next gesture on
+/// (ADR 0025). An unreadable listing sweeps nothing, the next gesture on
 /// the project rewrites its files anyway.
 async fn sweep_container_tunnel_caddyfiles(state: &AppState) {
     let projects = match state.projects.service.list_projects().await {
@@ -231,7 +231,7 @@ pub(crate) enum ReconcileDriver {
     Startup,
     /// The user's "Reconcile the containers" action: the very gesture that
     /// token asks for. It reads the token as nothing and consumes both
-    /// durable Machine tokens when the pass settles without a failure — it
+    /// durable Machine tokens when the pass settles without a failure, it
     /// replaces the global switch, which was the only gesture that cleared
     /// `inventory_unread` (ADR 0025).
     Gesture,
@@ -244,7 +244,7 @@ pub(crate) async fn reconcile_container_workloads(
     state: &AppState,
     driver: ReconcileDriver,
 ) -> Option<ServiceError> {
-    // No container project, nothing in the Machine to reconcile — and the
+    // No container project, nothing in the Machine to reconcile, and the
     // Machine is not even looked at: an app that owns no pod never boots a
     // VM (ADR 0025).
     match state.projects.service.has_container_projects().await {
@@ -274,13 +274,13 @@ pub(crate) async fn reconcile_container_workloads(
     // The machine-boot token is read BEFORE the Machine is driven: written
     // by any launch or switch that booted (or waited on) the Machine and
     // consumed only after the owed pod boot gestures ran, it is the only
-    // trace of a process killed inside that window — which spans the whole
+    // trace of a process killed inside that window, which spans the whole
     // image pre-pull. Without it the next launch sees a running Machine
     // (machine_booted false), a complete listing and current applied
     // markers: no gesture is replanned and a pod that missed its boot stays
     // down for good (issue #67). An unreadable token is honored as present:
-    // over-scheduling the benign gestures — `start` is a no-op on a running
-    // pod, the InvocationID arbitration preserves manual stops — rather
+    // over-scheduling the benign gestures, `start` is a no-op on a running
+    // pod, the InvocationID arbitration preserves manual stops, rather
     // than stranding a pod. Unresolvable unit paths skip the token layer;
     // the boot proceeds unprotected and the rollout below reports the same
     // path failure anyway.
@@ -315,7 +315,7 @@ pub(crate) async fn reconcile_container_workloads(
         // Best-effort early exit, deliberately without the lock: the last
         // container project went Native while the Machine was booting, and
         // resolving then pulling images would download for nothing. An
-        // unreadable listing skips too — no mutation happens on uncertain
+        // unreadable listing skips too, no mutation happens on uncertain
         // data, the next pass retries. The races a snapshot cannot see are
         // handled below: every mutation runs under the lock with the
         // listing re-read.
@@ -336,12 +336,12 @@ pub(crate) async fn reconcile_container_workloads(
                 // back at Machine boot, ADR 0017). This first resolution
                 // only feeds the image batch: the authoritative snapshot is
                 // re-resolved under the lock after the pull, and a failure
-                // THERE is persisted — a persistently failing resolution
+                // THERE is persisted, a persistently failing resolution
                 // can never hide behind a successful static pull (review of
                 // PR #63).
                 // The generation baseline is captured BEFORE the snapshot
                 // below is resolved: only a completed full switch bumps it
-                // (images_ready), superseding this pull's failure — a
+                // (images_ready), superseding this pull's failure, a
                 // baseline read later would adopt the bumped value and let
                 // the stale snapshot pass the equality check (review of
                 // PR #63). Per-project mutations bump nothing: a pull
@@ -360,8 +360,8 @@ pub(crate) async fn reconcile_container_workloads(
                 .await
                 {
                     Ok(pods) => {
-                        // A project whose own spec refuses — a PHP version
-                        // with no FrankenPHP image, an unreadable .env — is
+                        // A project whose own spec refuses, a PHP version
+                        // with no FrankenPHP image, an unreadable .env, is
                         // refused ALONE: its failure lands under it, and
                         // every other pod is pulled and driven (ADR 0025).
                         record_refusals(state, &pods.refused).await;
@@ -377,7 +377,7 @@ pub(crate) async fn reconcile_container_workloads(
                 // First snapshot of the reconciliation candidates, BEFORE
                 // the pre-pull, feeding ONLY the image batch: the restart
                 // below also recycles a disabled pod that is still active
-                // (started manually), so its images must be in the batch —
+                // (started manually), so its images must be in the batch,
                 // or its restart would fall back on the very implicit
                 // `Pull=missing` the pre-pull exists to avoid (review of
                 // PR #62). The gesture and the marker are decided on a
@@ -410,9 +410,9 @@ pub(crate) async fn reconcile_container_workloads(
                             }
                         }
                     };
-                // The images of everything about to run — the static
+                // The images of everything about to run, the static
                 // catalog, the switched-on pods and the pods about to be
-                // restarted — are made present explicitly, with progress,
+                // restarted, are made present explicitly, with progress,
                 // before the deposit: neither the standalone starts nor the
                 // reconciliation restart below may pull hundreds of
                 // megabytes implicitly, in silence (ADR 0015).
@@ -447,13 +447,13 @@ pub(crate) async fn reconcile_container_workloads(
                         // old containers as healthy. Unless a newer switch
                         // reconciled while this pull ran: its success
                         // supersedes this failure. The generation is
-                        // rechecked under the error lock — images_ready
-                        // bumps and clears under the same lock — so the
+                        // rechecked under the error lock, images_ready
+                        // bumps and clears under the same lock, so the
                         // check and the publication are one operation and a
                         // switch completing in between cannot be overwritten.
                         // A per-project mutation completing while the pull
-                        // was in flight — a toggle pulling the image
-                        // itself, a deletion sweeping the pod — bumps no
+                        // was in flight, a toggle pulling the image
+                        // itself, a deletion sweeping the pod, bumps no
                         // generation, yet can have made this failure
                         // obsolete: the fresh snapshot is re-checked, and
                         // only an image still genuinely missing persists
@@ -526,22 +526,22 @@ mutation; the rollout proceeds"
                 // cleared) the error: the frontend refreshes the mode
                 // status on that completion event, and its refetch can race
                 // the write above and read the previous value. Re-published
-                // now that the state landed — the extra event only costs a
+                // now that the state landed, the extra event only costs a
                 // second refetch.
                 state.emitter.emit_serialized(
                     crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                     // Batch 0, the neutral sentinel: this re-publication
-                    // refreshes the listeners without claiming — or
-                    // clearing — any live batch's progress display.
+                    // refreshes the listeners without claiming, or
+                    // clearing, any live batch's progress display.
                     &crate::shared::events::ImagePullComplete { batch: 0 },
                 );
                 // Nothing mutates past a failed pre-pull: depositing the
                 // new definitions and reloading would hand systemd, at the
                 // next Machine boot, Units whose images the explicit
-                // pre-pull could not fetch — the implicit `Pull=missing`
+                // pre-pull could not fetch, the implicit `Pull=missing`
                 // would retry the unavailable registry in silence and may
                 // leave the pods failed (review of PR #62). The previous
-                // remote state — definitions and stale members alike —
+                // remote state, definitions and stale members alike,
                 // stays bootable as a whole; markers and copies stay
                 // behind, so the next launch retries the entire gesture.
                 if prepull_ok {
@@ -549,9 +549,9 @@ mutation; the rollout proceeds"
                     // across the unbounded registry pull above: a Native
                     // switch gesture must not stay queued behind a slow
                     // pull with no way out of the UI (review of PR #62).
-                    // The listing is re-read under the lock — the last
+                    // The listing is re-read under the lock, the last
                     // container project may have gone Native during the
-                    // pull, leaving everything unrun — and the
+                    // pull, leaving everything unrun, and the
                     // reconciliation candidates are recomputed: a
                     // concurrent gesture may have reconciled some meanwhile.
                     let _mode_guard = state.mode_switch_lock.lock().await;
@@ -566,7 +566,7 @@ mutation; the rollout proceeds"
                         }
                         Err(e) => {
                             // A transient read failure is not an emptied
-                            // listing — and the pre-pull already cleared the
+                            // listing, and the pre-pull already cleared the
                             // reconciliation error, so returning silently
                             // would show the pods as healthy while the
                             // rollout never ran. The failure takes the error
@@ -591,7 +591,7 @@ mutation; the rollout proceeds"
                     // cleared the error (review of PR #63): the snapshot is
                     // re-resolved under the lock and the rollout continues,
                     // as long as the fresh spec needs no image the batch
-                    // did not ensure — pulling under the lock is not an
+                    // did not ensure, pulling under the lock is not an
                     // option, that rare tail is left to the next launch.
                     {
                         // Unconditional: a .env edited during the long pull
@@ -643,7 +643,7 @@ mutation; the rollout proceeds"
                                 // An image outside the batch can have been
                                 // pulled by a concurrent project gesture
                                 // while this pre-pull ran: only a genuinely
-                                // absent image leaves the rollout pending —
+                                // absent image leaves the rollout pending,
                                 // checking presence is cheap and pulls
                                 // nothing, so it is safe under the lock
                                 // (review of PR #63). An unreachable check
@@ -708,24 +708,24 @@ mutation; the rollout proceeds"
                     // A recreated Machine can be started by the user before
                     // Fadogen launches: it is observed Running (machine_booted
                     // stays false), yet its Quadlet directory lost some or
-                    // all deposited files — systemd started nothing (or
+                    // all deposited files, systemd started nothing (or
                     // only a crippled subset) at that boot and the
                     // redeposit's daemon-reload never will. The remote
                     // inventory is read BEFORE the redeposit fills the
                     // directory, per file and per Unit: a pod whose ANY
-                    // emitted Unit was missing — a lost member `.container`
-                    // included — could not boot whole, and `start` on its
+                    // emitted Unit was missing, a lost member `.container`
+                    // included, could not boot whole, and `start` on its
                     // possibly-active-but-incomplete service would reload
                     // nothing: it is restarted; a pod that was complete is
                     // merely started when the app itself booted the
                     // Machine, a no-op where systemd already did (review of
                     // PR #63). An unreadable inventory starts nothing
-                    // beyond the app-booted case — the user may have
-                    // stopped pods deliberately — and the next launch
+                    // beyond the app-booted case, the user may have
+                    // stopped pods deliberately, and the next launch
                     // retries.
                     // The pre-pull succeeded and cleared the startup
-                    // error, but the rollout — stale removal, deposit AND
-                    // pod gestures — is the other half of the
+                    // error, but the rollout, stale removal, deposit AND
+                    // pod gestures, is the other half of the
                     // reconciliation: its first failure is collected here
                     // and persisted once below, or the dashboard would
                     // show the old containers as healthy while the release
@@ -752,7 +752,7 @@ launch; reconcile the containers from the dashboard"
                                 ));
                             }
                             Ok(false) => {}
-                            // Indeterminate: the token may exist —
+                            // Indeterminate: the token may exist,
                             // reporting clean could strand a pod that
                             // missed its boot (review of PR #63).
                             Err(e) => {
@@ -764,7 +764,7 @@ launch; reconcile the containers from the dashboard"
                     }
                     // The listing is kept beyond the boot-gesture decision:
                     // it is the remote half of the deposit short-circuit
-                    // below (issue #58) — an unreadable listing simply
+                    // below (issue #58), an unreadable listing simply
                     // deposits everything, the pre-#58 behavior.
                     let remote_listing: Option<std::collections::HashSet<String>> =
                         match mode::units::quadlet_dir_listing(&state.podman).await {
@@ -797,14 +797,14 @@ launch; reconcile the containers from the dashboard"
                                 // is a recreated Machine: its boot ran with
                                 // nothing to start, and ADR 0017's boot
                                 // exception restarts every enabled pod after
-                                // the redeposit. The WHOLE Fadogen inventory —
-                                // static catalog and project Units alike —
+                                // the redeposit. The WHOLE Fadogen inventory,
+                                // static catalog and project Units alike,
                                 // must be absent: a directory that kept,
                                 // say, mailpit.container but lost the
                                 // network and project files is damaged, not
                                 // virgin, and a merely incomplete directory
                                 // on a Machine the app did not boot proves
-                                // nothing — the missing file may postdate a
+                                // nothing, the missing file may postdate a
                                 // deliberate stop, and reviving the pod
                                 // would override the manual stop (review of
                                 // PR #63).
@@ -817,8 +817,8 @@ launch; reconcile the containers from the dashboard"
                                 // current set: a stale member, an orphan
                                 // residue or the Units of a project skipped
                                 // by the resolution are Fadogen files too, and
-                                // their presence proves a populated — not
-                                // virgin — directory (review of PR #63).
+                                // their presence proves a populated, not
+                                // virgin, directory (review of PR #63).
                                 let virgin = remote.iter().all(|file| {
                                     !static_names.contains(file)
                                         && crate::domain::units::catalog::project_slug_of_file(file)
@@ -855,7 +855,7 @@ launch; reconcile the containers from the dashboard"
                                 // Incomplete pods on an already-running,
                                 // non-virgin Machine: only one actually
                                 // observed running is recycled onto the
-                                // redeposited files — an inactive one keeps
+                                // redeposited files, an inactive one keeps
                                 // its manual stop, the fresh files simply
                                 // wait for its next start (review of
                                 // PR #63). An unobservable state schedules
@@ -904,7 +904,7 @@ launch; reconcile the containers from the dashboard"
                                     // part of a pod: after the redeposit
                                     // fills the missing definitions, `start`
                                     // would not recycle an already-active
-                                    // incomplete service — only `restart`
+                                    // incomplete service, only `restart`
                                     // reloads it onto the complete files
                                     // (review of PR #63).
                                     resolved
@@ -924,9 +924,9 @@ launch; reconcile the containers from the dashboard"
                                     // (ADR 0017): instead a host token
                                     // keeps the error re-persisted at every
                                     // launch until the user's own Container
-                                    // retry — whose explicit start gestures
+                                    // retry, whose explicit start gestures
                                     // repair any pod the lost boot left
-                                    // down — clears it (review of PR #63).
+                                    // down, clears it (review of PR #63).
                                     if let Err(e) = mode::projects::mark_inventory_unread(
                                         &unit_paths.reference_dir,
                                     ) {
@@ -935,7 +935,7 @@ launch; reconcile the containers from the dashboard"
                                         // would hand the next launch a
                                         // complete inventory and a current
                                         // marker, with the in-memory error
-                                        // dead with this process — a lost
+                                        // dead with this process, a lost
                                         // boot would never be retried. The
                                         // rollout aborts: nothing deposited,
                                         // the inventory stays incomplete and
@@ -972,8 +972,8 @@ launch; reconcile the containers from the dashboard"
                     .await
                     {
                         // Its container held 1025 and 8025 until now, and
-                        // the native Mailpit — started far above, before
-                        // the Engine gate, so it cannot wait for this — was
+                        // the native Mailpit, started far above, before
+                        // the Engine gate, so it cannot wait for this, was
                         // refused them. The ports are free: the start is
                         // driven again, a no-op when it already succeeded.
                         Ok(true) => {
@@ -1011,7 +1011,7 @@ launch; reconcile the containers from the dashboard"
                         // ghost must neither be redeposited nor driven,
                         // exactly like the full switch decides: overwriting
                         // the identity would adopt the possibly running
-                        // ghost workload for good. The guard fails closed —
+                        // ghost workload for good. The guard fails closed,
                         // uncomputable, every resolved slug is blocked
                         // (review of PR #63).
                         ghost_blocked = match mode::projects::ghost_held_living_slugs(
@@ -1046,7 +1046,7 @@ launch; reconcile the containers from the dashboard"
                     // A member the .env no longer asks for is removed
                     // before the redeposit, so it cannot restart with its
                     // pod. A failed removal leaves the stale service
-                    // deposited — the deposit and the marker may still
+                    // deposited, the deposit and the marker may still
                     // advance, so only this accumulator tells the user the
                     // cleanup is pending a retry.
                     let stale =
@@ -1083,7 +1083,7 @@ launch; reconcile the containers from the dashboard"
                     // An enabled pod whose stale members survive is not
                     // redeposited either: its fresh [Install] definition
                     // beside the survivor would be started by a Machine
-                    // reboot on the same port — skipping only the service
+                    // reboot on the same port, skipping only the service
                     // gesture is not enough (review of PR #63). A disabled
                     // deposit stays safe: nothing starts it at boot.
                     if !stale_blocked.is_empty() {
@@ -1127,7 +1127,7 @@ launch; reconcile the containers from the dashboard"
                     // The pods whose deposit did not fully land are
                     // repaired exactly like the mode-switch paths: each
                     // failed file is re-pinned to its surviving host copy,
-                    // or removed remotely when no copy exists — a remote
+                    // or removed remotely when no copy exists, a remote
                     // member written while its copy failed would otherwise
                     // stay untracked, invisible to stale_member_units and
                     // the orphan sweep for good (review of PR #63). A
@@ -1182,8 +1182,8 @@ launch; reconcile the containers from the dashboard"
                     // closed, a rollout that failed after its files
                     // landed). The pods whose applied marker does not
                     // record the current rendering are restarted when they
-                    // actually run — the reconciliation restart ADR 0015
-                    // prescribes — and marked applied only when their every
+                    // actually run, the reconciliation restart ADR 0015
+                    // prescribes, and marked applied only when their every
                     // Unit verifiably landed and the gesture succeeded, so
                     // any failure here is retried at the next launch. A
                     // stopped pod is marked without a start: the app never
@@ -1191,7 +1191,7 @@ launch; reconcile the containers from the dashboard"
                     // deposited files up on its next start. The observation
                     // is fresh, taken after the deposit: a pod that went
                     // active or inactive during the pre-pull is seen as it
-                    // is now — a pod gone active whose images were not in
+                    // is now, a pod gone active whose images were not in
                     // the batch (a manual start during the pull) falls back
                     // on the `Pull=missing` net. An unobservable list skips
                     // the loop entirely, markers untouched, retried at the
@@ -1259,7 +1259,7 @@ launch; reconcile the containers from the dashboard"
                                 // `try-restart` recycles it only if it still
                                 // runs, never reviving it against its
                                 // desired state. An enabled pod is plainly
-                                // restarted — reviving a failed one is the
+                                // restarted, reviving a failed one is the
                                 // point.
                                 let gesture =
                                     if pod.enabled {
@@ -1305,7 +1305,7 @@ be consumed: {e}",
                                         // pull): its newly required images were
                                         // never in the batch, and a try-restart
                                         // would pull implicitly under the mode
-                                        // lock — deferred like the full switch
+                                        // lock, deferred like the full switch
                                         // defers, the pending failure keeping
                                         // the retry advertised (review of
                                         // PR #63).
@@ -1355,7 +1355,7 @@ pulled; its reconciliation is deferred",
                                 // complete pod on an app-booted Machine) or
                                 // restarted (a Unit was missing remotely,
                                 // an active-but-incomplete service reloads
-                                // nothing on `start`) — the boot semantics
+                                // nothing on `start`), the boot semantics
                                 // ADR 0017 delegates to systemd, exercised
                                 // once here. The marker only advances on
                                 // success, so a failed gesture stays
@@ -1369,7 +1369,7 @@ pulled; its reconciliation is deferred",
                                 // manual stop from a pod the boot never
                                 // started (the ADR 0017 exception that MUST
                                 // start): systemd's InvocationID arbitrates
-                                // — present, the pod ran and its stop is
+                                //, present, the pod ran and its stop is
                                 // preserved; absent, the boot missed it and
                                 // the gesture proceeds. A `failed` state is
                                 // always retried; an unobservable one
@@ -1436,7 +1436,7 @@ pulled; its reconciliation is deferred",
                                     Ok(present) => present,
                                     Err(e) => {
                                         // Indeterminate marker: neither a
-                                        // prior success nor its absence —
+                                        // prior success nor its absence,
                                         // no gesture, no marking, the error
                                         // persists and the next launch
                                         // retries (review of PR #63).
@@ -1456,7 +1456,7 @@ pulled; its reconciliation is deferred",
                             {
                                 // An enabled pod observed inactive with NO
                                 // marker at all: no gesture ever succeeded
-                                // for it — a start that failed at a switch
+                                // for it, a start that failed at a switch
                                 // or a previous launch. Restarted here (a
                                 // no-op nothing runs), the continuation of
                                 // that failed gesture rather than a launch
@@ -1526,7 +1526,7 @@ pulled; its reconciliation is deferred",
                     // The boot-pending pods the reconciliation loop did not
                     // handle: their marker is already current (no gesture,
                     // no marking), or the observation failed and the loop
-                    // was skipped entirely — `start` is a no-op and
+                    // was skipped entirely, `start` is a no-op and
                     // `restart` a recycle on a pod that actually runs, so
                     // driving them on an unobserved state is safe.
                     let gestured: std::collections::HashSet<&str> = if states_observed {
@@ -1543,8 +1543,8 @@ pulled; its reconciliation is deferred",
                         };
                         // A pod reaching this loop has a CURRENT marker: a
                         // skipped boot gesture must invalidate it, or the
-                        // next launch — its inventory repaired and complete
-                        // — would find neither boot_pending nor needing nor
+                        // next launch, its inventory repaired and complete
+                        //, would find neither boot_pending nor needing nor
                         // the marker-less fallback, and the switched-on pod
                         // would stay down for good (review of PR #63).
                         // Returns the invalidation failure so the caller
@@ -1607,7 +1607,7 @@ pulled; its reconciliation is deferred",
                         // Observed immediately before the gesture, like
                         // the reconciliation loop: an `inactive` pod was
                         // deliberately stopped since the boot and keeps its
-                        // stop — a `failed` boot is still retried (review
+                        // stop, a `failed` boot is still retried (review
                         // of PR #63). Unobservable: nothing is driven, the
                         // failure persists and the next launch retries.
                         match mode::units::observe_unit_states(
@@ -1743,7 +1743,7 @@ invalidated: {e}",
                     // that settled without a failure: every owed boot
                     // gesture ran, was legitimately skipped (a manual stop
                     // preserved) or left its pod visibly pending. A failed
-                    // rollout keeps it — a stale token only re-schedules
+                    // rollout keeps it, a stale token only re-schedules
                     // idempotent gestures at the next launch, where a
                     // consumed one would strand a pod the failure left down
                     // (issue #67). The clear failure is only logged for the
@@ -1771,7 +1771,7 @@ invalidated: {e}",
                     // The rollout settled cleanly AFTER the pre-pull's own
                     // completion event: a first deposit may have just
                     // birthed a copy-less project ON, and a page mounted
-                    // during the rollout cached the pre-deposit state —
+                    // during the rollout cached the pre-deposit state,
                     // republished so the frontend refetches the per-project
                     // switch states now, not at the next focus (review of
                     // PR #63).
@@ -1831,7 +1831,7 @@ async fn record_refusals(state: &AppState, refused: &[(String, ServiceError)]) {
 /// the Machine boot (ADR 0017's delegated boot semantics, exercised once by
 /// the app): a plain `start` for a complete pod on a Machine the app itself
 /// booted, a `restart` when any of its Unit files was missing from the
-/// pre-deposit remote inventory — its service may be active but incomplete,
+/// pre-deposit remote inventory, its service may be active but incomplete,
 /// and `start` would reload nothing (review of PR #63).
 enum BootGesture {
     Start,
@@ -1842,7 +1842,7 @@ enum BootGesture {
 /// observed systemd state. Anything but a dead state is running or in
 /// flight: an `activating` cold boot may still finish from the old generated
 /// definition, so it is restarted too. An enabled pod that FAILED its
-/// systemd boot is restarted as well — the fresh deposit may be the fix, and
+/// systemd boot is restarted as well, the fresh deposit may be the fix, and
 /// marking it applied without a restart would strand it down for good. A
 /// stopped pod stays down: the app never starts a pod at launch (ADR 0017).
 fn pod_needs_restart(pod: &mode::projects::ProjectPod, state: &str) -> bool {
@@ -1913,7 +1913,7 @@ pub async fn start_php_fpm(
 /// A no-op when it already runs: Mailpit never stops for a mode gesture
 /// (ADR 0025), so a switch back to the Native mode starts the natives with
 /// it already up, and its ports would refuse a second process. The manual
-/// command of the Mail page keeps answering `AlreadyRunning` — that is a
+/// command of the Mail page keeps answering `AlreadyRunning`, that is a
 /// true answer to a user gesture, while this is the automatic path.
 async fn start_mailpit_service(
     emitter: EventEmitter,
@@ -1970,7 +1970,7 @@ async fn start_singleton_with_auto_check<F, Fut, P, PFut>(
     // A shared service never stops for a mode (ADR 0025), so a switch back
     // to the Native mode starts the natives with it already up. Its own
     // start only checks the port, which itself holds, and would report
-    // `PortInUse` — not `AlreadyRunning` — and park an error on its page.
+    // `PortInUse`, not `AlreadyRunning`, and park an error on its page.
     // The manual command of the service page still answers that a running
     // port is taken: that is a true answer to a user gesture, while this is
     // the automatic path.

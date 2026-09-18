@@ -153,7 +153,7 @@ impl IntegrationService {
     }
 
     /// Lists all integrations for a team (from decrypted blob). Credentials are
-    /// stripped before crossing to the frontend — the provider API token is the
+    /// stripped before crossing to the frontend, the provider API token is the
     /// most damaging exposed secret and the UI never needs it.
     pub async fn list_integrations(&self, team_id: &str) -> Result<Vec<Integration>> {
         let decrypted = self

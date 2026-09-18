@@ -2,8 +2,8 @@
 //!
 //! Uses Tauri's path resolver which respects app sandbox containers.
 //! The app identifier determines all derived paths:
-//! - Dev (`debug_assertions`): `app.fadogen.app.dev` — isolated data directory
-//! - Production: `app.fadogen.app` — standard data directory
+//! - Dev (`debug_assertions`): `app.fadogen.app.dev`, isolated data directory
+//! - Production: `app.fadogen.app`, standard data directory
 
 use super::error::{InfraError, Result};
 use std::path::PathBuf;
@@ -225,7 +225,7 @@ pub fn php_settings_root() -> Result<PathBuf> {
 
 /// The PHP config directory of `version` under an explicit settings root:
 /// the Container resolution injects the root (tests use a temp dir), and
-/// [`php_config_dir`] derives it from the app paths — one join, no drift.
+/// [`php_config_dir`] derives it from the app paths, one join, no drift.
 pub fn php_config_dir_in(root: &std::path::Path, version: &str) -> PathBuf {
     #[cfg(windows)]
     {

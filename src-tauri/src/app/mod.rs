@@ -15,7 +15,7 @@ use tauri::Manager;
 /// exported to the frontend.
 ///
 /// Extracted from [`run`] so tests can drive the TypeScript export without
-/// spinning up a Tauri runtime — running the export end-to-end is the only
+/// spinning up a Tauri runtime, running the export end-to-end is the only
 /// way to catch self-referential type definitions inside the bindings
 /// generator, which otherwise stack-overflow only at app startup.
 pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
@@ -277,15 +277,15 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         // Globally allow the BigInt-typed Rust primitives (u64, i64, usize,
         // isize, u128, i128) to be exported as JS `number`. None of our
         // exposed counters or sizes can plausibly exceed `Number.MAX_SAFE_INTEGER`
-        // (2^53) — memory_mb tops out at petabytes, timestamps at hundreds
-        // of millions of years, blob versions at billions — so the
+        // (2^53), memory_mb tops out at petabytes, timestamps at hundreds
+        // of millions of years, blob versions at billions, so the
         // "dangerous" precision loss is irrelevant here. Lets us drop the
         // per-field `#[specta(type = u32)]` annotations we used as a
         // workaround before.
         .dangerously_cast_bigints_to_number()
         // Treat `f64` as TS `number` (instead of `number | null`). Our only
         // wire-exposed `f64` is `ProjectGenerationProgress.progress`, which
-        // is a 0.0–100.0 percentage and never NaN/Infinity — so the
+        // is a 0.0-100.0 percentage and never NaN/Infinity, so the
         // null-modelling for those edge cases is unnecessary noise on the
         // frontend side.
         .semantic_types(

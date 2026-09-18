@@ -89,7 +89,7 @@ pub async fn refresh_server_ip(server_id: String, state: State<'_, AppState>) ->
 
     // Notify locally (not just peers): a newly assigned IP makes an exposed cloud
     // server reachable, so the local `team:blob-updated` listener must re-drive its
-    // pending bootstrap-key rotation (Phase D) — `servers_needing_rotation` gates
+    // pending bootstrap-key rotation (Phase D), `servers_needing_rotation` gates
     // such servers on having an IP.
     broadcast_and_notify(&state, &team_id, blob_update).await?;
     Ok(server)

@@ -61,7 +61,7 @@ pub enum DerivedReverb {
     Loopback(SharedReverb),
 }
 
-/// Which `.env` key carries a member's port — the one a native switch plan
+/// Which `.env` key carries a member's port, the one a native switch plan
 /// rewrites when the project comes back to an instance listening elsewhere
 /// (ADR 0025).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,7 +91,7 @@ pub struct DerivedDatabase {
     /// into the rebuilt pinned URL of the PHP member.
     pub options: Vec<(String, String)>,
     /// Scheme of the source URL when one was derived: the rebuilt URL must
-    /// keep the reader's spelling — Doctrine has no mariadb:// scheme, it
+    /// keep the reader's spelling, Doctrine has no mariadb:// scheme, it
     /// writes mysql:// plus a serverVersion discriminator.
     pub url_scheme: Option<String>,
     /// Which key of the `.env` carries this port.
@@ -168,7 +168,7 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
     let values = parse_env(env, dialect);
     // Laravel's Env::get turns the reserved words into their PHP values
     // after phpdotenv parsing, case-insensitively, quoted or not:
-    // null/(null) reads as null — same as an absent key — and
+    // null/(null) reads as null, same as an absent key, and
     // empty/(empty) as an empty string. REDIS_PASSWORD=null is the stock
     // laravel .env.example line.
     let get = |key: &str| -> Option<&str> {
@@ -262,7 +262,7 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
         }
     });
 
-    // The Laravel stores that put Redis on the project's request path —
+    // The Laravel stores that put Redis on the project's request path,
     // cache, queue, session and event broadcasting, the pre-11 *_DRIVER
     // spellings included; any of them saying `redis` means the pod needs
     // the cache member.
@@ -277,7 +277,7 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
     .iter()
     .any(|key| get(key) == Some("redis"))
         // Symfony wires Redis through URLs alone: REDIS_URL (cache,
-        // sessions) or a redis Messenger transport DSN — the URL itself is
+        // sessions) or a redis Messenger transport DSN, the URL itself is
         // the request for the member.
         || get("REDIS_URL").is_some()
         || messenger_redis_dsn(&get).is_some();
@@ -437,7 +437,7 @@ fn messenger_redis_dsn<'a>(get: &impl Fn(&str) -> Option<&'a str>) -> Option<Con
 
 /// The container engine a connection URL names, through the parser's driver
 /// aliases (mysql2 is the RDS spelling). Doctrine spells MariaDB as mysql://
-/// plus a serverVersion option naming mariadb (either spelling —
+/// plus a serverVersion option naming mariadb (either spelling,
 /// mariadb-11.8 or 10.11.2-MariaDB): the member must run MariaDB or
 /// migrations diverge from what the preserved option makes Doctrine
 /// generate.
@@ -465,13 +465,13 @@ fn port_or(value: Option<&str>, default: u16) -> u16 {
 
 /// A connection URL as Laravel's ConfigurationUrlParser reads it (PHP's
 /// `parse_url` then `rawurldecode` on every component). Components the URL
-/// omits stay `None`, so the split `DB_*`/`REDIS_*` keys keep filling them —
+/// omits stay `None`, so the split `DB_*`/`REDIS_*` keys keep filling them,
 /// exactly the parser's null-filtered merge. The host is ignored: inside the
 /// pod every member is 127.0.0.1.
 struct ConnectionUrl {
     /// Query `driver` when present, the URL scheme otherwise: the query is
     /// merged last by the parser, so it outranks the component. Also the
-    /// spelling the rebuilt pinned URL carries — what the reader will
+    /// spelling the rebuilt pinned URL carries, what the reader will
     /// re-resolve (Doctrine has no mariadb:// scheme, its MariaDB stays
     /// mysql:// plus serverVersion).
     driver: String,
@@ -502,7 +502,7 @@ fn parse_connection_url(raw: &str) -> Option<ConnectionUrl> {
     };
     // A present-but-empty user (redis://:secret@h) is the default user and
     // must override a split username on the merge, exactly parse_url's
-    // present empty component — only an absent userinfo yields None.
+    // present empty component, only an absent userinfo yields None.
     let (username, password) = match userinfo {
         None => (None, None),
         Some(info) => match info.split_once(':') {
@@ -517,8 +517,8 @@ fn parse_connection_url(raw: &str) -> Option<ConnectionUrl> {
         None => hostport.rsplit_once(':').map(|(_, port)| port),
     };
     let database = path.split('/').next().filter(|s| !s.is_empty());
-    // ConfigurationUrlParser merges the query string (parse_str) LAST —
-    // array_merge($config, primary, query) — so a query option outranks
+    // ConfigurationUrlParser merges the query string (parse_str) LAST,
+    // array_merge($config, primary, query), so a query option outranks
     // the URL component it duplicates, and both outrank the split keys.
     let mut query_pairs: Vec<(String, String)> = Vec::new();
     for pair in query
@@ -543,7 +543,7 @@ fn parse_connection_url(raw: &str) -> Option<ConnectionUrl> {
             .map(|(_, v)| v.clone())
     };
     // Identity keys are absorbed into the derived fields; the topology
-    // keys are consumed too — preserved, a residual ?host= or ?unix_socket=
+    // keys are consumed too, preserved, a residual ?host= or ?unix_socket=
     // would override the rebuilt loopback URL on Laravel's query-last
     // merge.
     const CONSUMED_KEYS: [&str; 7] = [
@@ -604,7 +604,7 @@ fn percent_decode(component: &str) -> String {
 /// `KEY=VALUE` lines, optional `export ` prefix, full-line `#` comments,
 /// and the last occurrence of a repeated key winning (the immutable writer
 /// only protects the pre-load environment). Values follow phpdotenv's
-/// `EntryParser` boundaries and resolve `${name}` references — see
+/// `EntryParser` boundaries and resolve `${name}` references, see
 /// [`parse_value`].
 fn parse_env(env: &str, dialect: Dialect) -> HashMap<String, String> {
     let mut values = HashMap::new();
@@ -668,7 +668,7 @@ fn quoted_value_is_unterminated(raw: &str) -> bool {
 /// resolve against the keys already defined above (phpdotenv's Resolver,
 /// strictly top-down) in unquoted and double-quoted values, never in single
 /// quotes. Where phpdotenv rejects the whole file (unterminated quote,
-/// unknown escape) — a `.env` the app itself could not load — the tail is
+/// unknown escape), a `.env` the app itself could not load, the tail is
 /// kept literally instead.
 fn parse_value(raw: &str, defined: &HashMap<String, String>, dialect: Dialect) -> String {
     let raw = raw.trim();
@@ -737,7 +737,7 @@ fn parse_double_quoted(rest: &str, defined: &HashMap<String, String>, dialect: D
 
 /// Starting at the `$` at `chars[at]`, appends the resolved `${name}`
 /// reference and returns the next index. An incomplete pattern falls back to
-/// a literal `$`, and an undefined name keeps the whole reference literal —
+/// a literal `$`, and an undefined name keeps the whole reference literal,
 /// both exactly phpdotenv's Resolver.
 fn push_reference(
     chars: &[char],
@@ -984,7 +984,7 @@ DB_USERNAME='a\\b'
     fn nested_references_resolve_like_phpdotenv() {
         // ${name} resolves against the keys already defined above it
         // (sequential, first-wins), in unquoted and double-quoted values;
-        // single quotes are verbatim — exactly phpdotenv's Resolver, which
+        // single quotes are verbatim, exactly phpdotenv's Resolver, which
         // Laravel runs before connecting.
         let env = "\
 DB_SECRET=hunter2

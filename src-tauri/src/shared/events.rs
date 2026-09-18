@@ -342,7 +342,7 @@ pub struct ServiceUpdateComplete {
 /// Emits a `service:install-complete` event.
 ///
 /// Signals that a service is fully installed, registered, and in its final
-/// running state. Emitted by orchestrators once all install work is done — not
+/// running state. Emitted by orchestrators once all install work is done, not
 /// by the download pipeline, which has no knowledge of registration or startup.
 pub fn emit_install_complete(emitter: &EventEmitter, service_id: &str) {
     emitter.emit_serialized(

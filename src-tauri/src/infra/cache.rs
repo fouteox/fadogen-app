@@ -57,7 +57,7 @@ where
 
 /// Resolves `(latest_version, update_available)` from cached metadata.
 ///
-/// Pass `installed_version: None` when the service is not installed — returns `(None, false)`.
+/// Pass `installed_version: None` when the service is not installed, returns `(None, false)`.
 pub async fn check_for_update<M, E, F, Fut>(
     installed_version: Option<&str>,
     cache: &Arc<RwLock<Option<M>>>,

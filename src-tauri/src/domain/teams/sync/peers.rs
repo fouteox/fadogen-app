@@ -1,6 +1,6 @@
 //! Peer persistence for P2P sync bootstrap.
 //!
-//! Only stores NodeIds — relay URLs are resolved at runtime via DNS discovery
+//! Only stores NodeIds, relay URLs are resolved at runtime via DNS discovery
 //! (Pkarr/iroh-dns). See `address_lookup::DnsAddressLookup` in iroh.
 
 use sqlx::SqlitePool;
