@@ -1845,7 +1845,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_machine_still_reconciles_the_shared_network() {
+    async fn the_machine_reconciles_the_shared_network() {
         let podman = ScriptedPodman::new()
             .ssh_output(ok_output(r#"[{"name": "fadogen"}]"#))
             .ssh_output(ok_output("inactive\ninactive\n"))

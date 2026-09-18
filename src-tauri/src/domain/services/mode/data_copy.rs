@@ -142,7 +142,7 @@ impl<'a> DataCopy<'a> {
 /// and never what preceded it.
 pub struct NativeReturnCopy {
     /// Where the member reaches the host loopback, settled at the read: a
-    /// platform that runs no pod has no member to read from either.
+    /// platform with no measured gateway has no way to the other side.
     gateway: &'static str,
     slug: String,
     volume_key: String,
