@@ -228,6 +228,41 @@ mod tests {
     }
 
     #[test]
+    fn parses_machine_list_as_shaped_by_podman_5_4() {
+        // Written from the `ListReporter` of Podman 5.4.0
+        // (`pkg/domain/entities/machine.go` at tag v5.4.0), not captured on
+        // a live 5.4: the 6.0.2 fields minus `Swap`, under applehv, the
+        // default macOS provider of the 5.x line.
+        let json = r#"[
+    {
+        "Name": "podman-machine-default",
+        "Default": true,
+        "Created": "2025-02-14T09:12:44.102345+01:00",
+        "Running": false,
+        "Starting": true,
+        "LastUp": "2025-02-14T09:13:02.551203+01:00",
+        "Stream": "default",
+        "VMType": "applehv",
+        "CPUs": 4,
+        "Memory": "2147483648",
+        "DiskSize": "107374182400",
+        "Port": 51234,
+        "RemoteUsername": "core",
+        "IdentityPath": "/Users/florian/.local/share/containers/podman/machine/machine",
+        "UserModeNetworking": true
+    }
+]"#;
+        assert_eq!(
+            parse_machine_list(json).unwrap(),
+            vec![Machine {
+                name: "podman-machine-default".into(),
+                running: false,
+                starting: true,
+            }]
+        );
+    }
+
+    #[test]
     fn parses_empty_machine_list() {
         assert!(parse_machine_list("[]\n").unwrap().is_empty());
         assert!(parse_machine_list("null\n").unwrap().is_empty());
