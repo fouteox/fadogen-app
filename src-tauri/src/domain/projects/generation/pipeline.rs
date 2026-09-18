@@ -339,7 +339,8 @@ impl<R: CommandRunner> LaravelPipeline<R> {
                 }
             }
             Step::ConfiguringTests => {
-                testing::configure_testing(&self.request, project_path, &self.emitter).await
+                testing::configure_testing(&self.runner, &self.request, project_path, &self.emitter)
+                    .await
             }
             Step::InstallingPackages => {
                 packages::install_packages(
