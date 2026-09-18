@@ -52,11 +52,12 @@ import { dataCopyPhaseLabel } from "@/lib/data-copy";
 import { useDataCopyStore } from "@/stores/data-copy";
 import type { NativeSwitchPlan } from "@/bindings";
 import { containerModeUnavailableReason } from "@/lib/podman";
+import { unitRoleLabel } from "@/lib/units";
 import { DEV_MODE, type DevMode, type Project, type UnitStatus } from "@/types";
 import * as api from "@/lib/api";
 import { OnAirIndicator } from "@/components/on-air-indicator";
 import { OpenInIdeButton } from "@/components/open-in-ide-button";
-import { UnitLogsViewer, unitDisplayName } from "@/components/unit-logs-viewer";
+import { UnitLogsViewer } from "@/components/unit-logs-viewer";
 
 export const Route = createFileRoute("/projects/$id")({
   loader: async ({ context: { queryClient }, params }) => {
@@ -117,11 +118,19 @@ function ContainerSection({
   const units =
     recorded === null
       ? []
-      : (modeStatus?.units ?? []).filter((unit) => unit.project === recorded.identity);
-  // The Quadlet generator suffixes a pod's service, which is what tells it
-  // apart from the members beside it.
-  const podUnit = units.find((unit) => unit.name.endsWith("-pod.service")) ?? null;
-  const members = units.filter((unit) => unit !== podUnit);
+      : (modeStatus?.units ?? []).filter((unit) => unit.project?.identity === recorded.identity);
+  // Each Unit says what it does for the project, so the pod is found and
+  // every row named without the page re-deriving a Quadlet naming rule of
+  // its own.
+  const podUnit = units.find((unit) => unit.project?.role === "pod") ?? null;
+  const members = units.flatMap((unit) => {
+    const role = unit.project?.role;
+    return role === undefined || role === "pod" ? [] : [{ unit, role }];
+  });
+  // The journal stays open only while its Unit is still observed: a Machine
+  // that stops takes the rows away, and a panel left behind would show a
+  // read error instead of closing.
+  const openUnit = units.find((unit) => unit.name === openLogsService) ?? null;
   // An unreadable reference copy is an error, never "switched off": the
   // control is disabled and the failure shown instead of a false OFF.
   const switchedOn = recorded?.switchedOn ?? false;
@@ -173,10 +182,10 @@ function ContainerSection({
         </div>
         {/* The members the pod's service drives: PHP, and the database and
             cache the project's `.env` asked for (ADR 0013). */}
-        {members.map((unit) => (
+        {members.map(({ unit, role }) => (
           <div key={unit.name} className="flex items-center justify-between py-3.5">
             <div className="flex items-center gap-2 min-w-0">
-              <span className="truncate text-sm">{unitDisplayName(unit.name)}</span>
+              <span className="truncate text-sm">{unitRoleLabel(t, role)}</span>
               <UnitState unit={unit} />
             </div>
             <UnitLogsButton unit={unit} openService={openLogsService} onToggle={toggleLogs} />
@@ -204,9 +213,9 @@ function ContainerSection({
             <p className="text-xs text-destructive">{stateError}</p>
           </div>
         )}
-        {openLogsService !== null && (
+        {openUnit !== null && (
           <div className="py-3.5">
-            <UnitLogsViewer service={openLogsService} />
+            <UnitLogsViewer service={openUnit.name} />
           </div>
         )}
       </div>

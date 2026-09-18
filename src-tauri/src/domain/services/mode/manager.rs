@@ -3446,11 +3446,7 @@ mod tests {
         let (_unit_dir, unit_paths) = test_unit_paths();
         create_project(&pool, "alpha", "8.4").await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
-        std::fs::write(
-            unit_paths.reference_dir.join("fadogen-alpha.pod"),
-            "# FadogenProject=a1b2c3d4\n[Pod]\n",
-        )
-        .unwrap();
+        projects::write_pod_copy(&unit_paths.reference_dir, "alpha", "a1b2c3d4", false);
         std::fs::write(
             unit_paths.reference_dir.join("fadogen-alpha-php.container"),
             "[Container]\n",
@@ -3503,31 +3499,22 @@ mod tests {
                     name: "fadogen-alpha-pod.service".into(),
                     active: false,
                     desired_active: false,
-                    project: Some("a1b2c3d4".into()),
+                    project: Some(units::ProjectUnit {
+                        identity: "a1b2c3d4".into(),
+                        role: units::UnitRole::Pod,
+                    }),
                 },
                 units::UnitStatus {
                     name: "fadogen-alpha-php.service".into(),
                     active: false,
                     desired_active: false,
-                    project: Some("a1b2c3d4".into()),
+                    project: Some(units::ProjectUnit {
+                        identity: "a1b2c3d4".into(),
+                        role: units::UnitRole::Php,
+                    }),
                 },
             ])
         );
-    }
-
-    /// The observable list as a test reads it: service, owning project,
-    /// desired state.
-    fn observed(units: &[units::ObservableUnit]) -> Vec<(&str, Option<&str>, bool)> {
-        units
-            .iter()
-            .map(|observable| {
-                (
-                    observable.service.as_str(),
-                    observable.project.as_deref(),
-                    observable.desired_active,
-                )
-            })
-            .collect()
     }
 
     #[test]
@@ -3540,11 +3527,7 @@ mod tests {
         // (ADR 0017). Pod first, then the members in catalog order.
         let (_unit_dir, unit_paths) = test_unit_paths();
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
-        std::fs::write(
-            unit_paths.reference_dir.join("fadogen-alpha.pod"),
-            "# FadogenProject=a1b2c3d4\n[Pod]\n\n[Install]\nWantedBy=default.target\n",
-        )
-        .unwrap();
+        projects::write_pod_copy(&unit_paths.reference_dir, "alpha", "a1b2c3d4", true);
         for role in ["db", "php", "cache"] {
             std::fs::write(
                 unit_paths
@@ -3558,7 +3541,7 @@ mod tests {
         let units = observable_units(&unit_paths).unwrap();
 
         assert_eq!(
-            observed(&units),
+            units::observed(&units),
             [
                 ("fadogen-network.service", None, true),
                 ("fadogen-alpha-pod.service", Some("a1b2c3d4"), true),
@@ -3577,11 +3560,7 @@ mod tests {
         // of PR #63).
         let (_unit_dir, unit_paths) = test_unit_paths();
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
-        std::fs::write(
-            unit_paths.reference_dir.join("fadogen-alpha.pod"),
-            "# FadogenProject=a1b2c3d4\n[Pod]\n",
-        )
-        .unwrap();
+        projects::write_pod_copy(&unit_paths.reference_dir, "alpha", "a1b2c3d4", false);
         std::fs::write(
             unit_paths.reference_dir.join("fadogen-alpha-php.container"),
             "[Container]\n",
@@ -3591,7 +3570,7 @@ mod tests {
         let units = observable_units(&unit_paths).unwrap();
 
         assert_eq!(
-            observed(&units),
+            units::observed(&units),
             [
                 ("fadogen-network.service", None, true),
                 ("fadogen-alpha-pod.service", Some("a1b2c3d4"), false),
@@ -3622,16 +3601,12 @@ mod tests {
             "[Pod]\n",
         )
         .unwrap();
-        std::fs::write(
-            unit_paths.reference_dir.join("fadogen-alpha.pod"),
-            "# FadogenProject=a1b2c3d4\n[Pod]\n\n[Install]\n",
-        )
-        .unwrap();
+        projects::write_pod_copy(&unit_paths.reference_dir, "alpha", "a1b2c3d4", true);
 
         let units = observable_units(&unit_paths).unwrap();
 
         assert_eq!(
-            observed(&units),
+            units::observed(&units),
             [
                 ("fadogen-network.service", None, true),
                 ("fadogen-alpha-pod.service", Some("a1b2c3d4"), true),

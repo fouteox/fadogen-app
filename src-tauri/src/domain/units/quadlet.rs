@@ -403,6 +403,9 @@ pub fn pod_service_name(unit_name: &str) -> String {
 mod tests {
     use super::*;
 
+    use crate::domain::units::model::{EnvVar, PinnedImage, PublishedPort, VolumeMount};
+    use std::net::{IpAddr, Ipv4Addr};
+
     #[test]
     fn a_unit_name_derives_the_same_service_as_its_model() {
         // What observes a deposited file has only its name; the service it
@@ -416,8 +419,6 @@ mod tests {
         let pod: Unit = PodUnit::new("fadogen-app").into();
         assert_eq!(pod_service_name("fadogen-app"), pod.service_name());
     }
-    use crate::domain::units::model::{EnvVar, PinnedImage, PublishedPort, VolumeMount};
-    use std::net::{IpAddr, Ipv4Addr};
 
     fn image() -> PinnedImage {
         PinnedImage::new("docker.io/library/redis", "7.4.2")

@@ -59,6 +59,7 @@ export default interface Resources {
     "Blue host port": "Blue host port",
     "Build output": "Build output",
     "CRDT error: {{detail}}": "CRDT error: {{detail}}",
+    "Cache": "Cache",
     "Caches": "Caches",
     "Caddy Logs": "Caddy Logs",
     "Cancel": "Cancel",
