@@ -28,6 +28,7 @@ use crate::domain::services::mode::copy_due::{self, CopyMember};
 use crate::domain::services::mode::database::{self, MysqlClient};
 use crate::domain::services::mode::engine::Platform;
 use crate::domain::services::mode::manager::ModeHandles;
+use crate::domain::services::mode::member_wait::{self, Settled, Unsettled};
 use crate::domain::services::mode::model::UnitPaths;
 use crate::domain::services::mode::native_link;
 use crate::domain::services::mode::projects::{self, ProjectNativeInputs, ProjectPod};
@@ -95,6 +96,10 @@ pub struct DataCopy<'a> {
     pub gateway: &'a str,
     /// Where the target's backup lives for the length of the gesture.
     pub backup_dir: &'a Path,
+    /// How long the member may take to start, which bounds the wait of a
+    /// copy into the container. `None` on the way back, where the gesture
+    /// starts the member itself.
+    pub member_start_timeout: Option<std::time::Duration>,
     /// The project this member belongs to, which the progress events name.
     pub project_id: &'a str,
 }
@@ -133,6 +138,7 @@ impl<'a> DataCopy<'a> {
             member,
             gateway: platform.host_gateway()?,
             backup_dir,
+            member_start_timeout: Some(pod.member_start_timeout(CopyMember::Database)),
             project_id: &pod.project_id,
         })
     }
@@ -228,6 +234,7 @@ impl NativeReturnCopy {
             },
             gateway: self.gateway,
             backup_dir,
+            member_start_timeout: None,
             project_id: &self.project_id,
         }
     }
@@ -495,6 +502,7 @@ impl DataCopy<'_> {
                 catalog::project_database_container_name(self.member.slug)
             ),
             backup: backup_path(self),
+            start_timeout: self.member_start_timeout,
             name: self.member.slug,
             project_id: self.project_id,
         }
@@ -534,6 +542,9 @@ pub(super) struct MemberCopy<'a> {
     pub service: String,
     /// Where the target's backup lives for the length of the gesture.
     pub backup: PathBuf,
+    /// How long the member may take to start, which bounds the wait of a
+    /// copy into the container. `None` on the way back.
+    pub start_timeout: Option<std::time::Duration>,
     /// The member's project, as a failure names it.
     pub name: &'a str,
     /// The project this member belongs to, which the progress events name.
@@ -576,12 +587,20 @@ pub(super) async fn run_member_copy(
     // On the way back the member is the SOURCE, and a project whose pod is
     // switched off still carries its data out of it: the member runs for
     // the length of the copy and no longer, so a switch this copy refuses
-    // leaves the pod exactly as it was (ADR 0025). The other direction has
-    // just started the pod and reconciled the member's identity, which
-    // already proved it active.
+    // leaves the pod exactly as it was (ADR 0025). That `start` blocks
+    // until the member runs, so no phase can precede it.
+    //
+    // The other direction starts nothing, and nothing before it proves the
+    // member runs: the gesture drove the pod's service alone, its members
+    // start behind it, and the identity reconciliation reads the member
+    // only when its receipt is stale. The copy therefore waits for the
+    // member itself, within the start timeout its Unit writes, and runs no
+    // phase in a member that did not settle active (issue #204). What the
+    // wait proves is that `exec` reaches a running container; the server
+    // inside it is each script's own `ready_loop` to wait for.
     let started = match copy.direction {
         CopyDirection::ToNative => start_member_if_stopped(podman, copy).await,
-        CopyDirection::ToContainer => Ok(false),
+        CopyDirection::ToContainer => wait_for_member(podman, copy).await.map(|()| false),
     };
     match started {
         Ok(started) => {
@@ -592,6 +611,27 @@ pub(super) async fn run_member_copy(
             outcome
         }
         Err(failure) => Err(failure),
+    }
+}
+
+/// Waits for the member a copy into the container runs in, which nothing
+/// else is known to have read.
+async fn wait_for_member(podman: &impl PodmanPort, copy: &MemberCopy<'_>) -> Result<()> {
+    let bound = copy.start_timeout.unwrap_or_default();
+    match member_wait::settled(podman, &copy.service, bound).await {
+        Ok(Settled::Active) => Ok(()),
+        Ok(Settled::Inactive) => Err(copy.failure("the member is not running")),
+        Ok(Settled::Failed) => Err(copy.failure("the member failed to start")),
+        Err(Unsettled::Unobserved) => {
+            Err(copy.failure("the member's activity could not be observed"))
+        }
+        Err(Unsettled::TimedOut(bound)) => Err(copy.failure(&format!(
+            "the member was still activating after {} s",
+            bound.as_secs()
+        ))),
+        Err(Unsettled::Indeterminate) => {
+            Err(copy.failure("the member's activity is indeterminate"))
+        }
     }
 }
 
@@ -1088,6 +1128,11 @@ mod tests {
         fake::{PodmanCall, ScriptedPodman},
     };
 
+    /// The start timeout a project member's Unit writes, as a copy into the
+    /// container is handed it.
+    const MEMBER_START_TIMEOUT: Option<std::time::Duration> =
+        Some(std::time::Duration::from_secs(90));
+
     fn output(code: i32, stdout: &str) -> CommandOutput {
         CommandOutput {
             code: Some(code),
@@ -1140,6 +1185,7 @@ mod tests {
                 member,
                 gateway: "host.containers.internal",
                 backup_dir: dir.path(),
+                member_start_timeout: MEMBER_START_TIMEOUT,
                 project_id: "ab123456",
             };
             for side in [Side::Source, Side::Target] {
@@ -1172,6 +1218,7 @@ mod tests {
                 member,
                 gateway: "host.containers.internal",
                 backup_dir: dir.path(),
+                member_start_timeout: MEMBER_START_TIMEOUT,
                 project_id: "ab123456",
             };
             for side in [Side::Source, Side::Target] {
@@ -1213,6 +1260,86 @@ mod tests {
         }
     }
 
+    /// A fake whose member answers `active` to the read a copy into the
+    /// container starts with.
+    fn member_running() -> ScriptedPodman {
+        ScriptedPodman::new().ssh_output(output(0, "active\n"))
+    }
+
+    fn into_the_container(dir: &Path) -> DataCopy<'_> {
+        DataCopy {
+            direction: CopyDirection::ToContainer,
+            member: member(),
+            gateway: "host.containers.internal",
+            backup_dir: dir,
+            member_start_timeout: MEMBER_START_TIMEOUT,
+            project_id: "ab123456",
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_copy_into_the_container_waits_for_a_member_still_activating() {
+        // Nobody has read the member when the receipt of its identity is
+        // current: the gesture started the pod's service alone, and an
+        // `exec` in a member that does not run yet fails the save in well
+        // under a second (issue #204).
+        let dir = tempfile::tempdir().unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(output(3, "activating\n"))
+            .ssh_output(output(0, "active\n"))
+            .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
+            .ssh_output(output(0, ""));
+
+        copy_database(&podman, &into_the_container(dir.path()), &silent_emitter())
+            .await
+            .expect("the copy waits, then passes");
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 4);
+        for read in &calls[..2] {
+            assert_eq!(
+                read,
+                &PodmanCall::ssh(&["systemctl", "--user", "is-active", "fadogen-app-db.service"])
+            );
+        }
+        assert!(script(&calls[2]).contains("mariadb-dump"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_copy_into_the_container_never_runs_in_a_member_that_did_not_settle_active() {
+        let dir = tempfile::tempdir().unwrap();
+        for (answers, detail) in [
+            (
+                vec![output(3, "activating\n"), output(3, "failed\n")],
+                "the member failed to start",
+            ),
+            (vec![output(3, "inactive\n")], "the member is not running"),
+            (
+                vec![output(3, "activating\n"); 90 * 4 + 1],
+                "the member was still activating after 90 s",
+            ),
+            (
+                vec![output(3, "deactivating\n")],
+                "the member's activity is indeterminate",
+            ),
+        ] {
+            let mut podman = ScriptedPodman::new();
+            let reads = answers.len();
+            for answer in answers {
+                podman = podman.ssh_output(answer);
+            }
+            let failure =
+                copy_database(&podman, &into_the_container(dir.path()), &silent_emitter())
+                    .await
+                    .expect_err("no phase runs");
+            let ServiceError::DataCopyFailed { detail: said, .. } = failure else {
+                panic!("{failure}");
+            };
+            assert_eq!(said, detail);
+            assert_eq!(podman.calls().len(), reads, "no exec followed the reads");
+        }
+    }
+
     #[tokio::test]
     async fn a_copy_into_the_container_saves_the_member_before_loading_the_native_data() {
         // The target is dumped under the app's data directory first, then
@@ -1220,7 +1347,7 @@ mod tests {
         // (ADR 0025). A successful copy keeps no backup: the data it
         // replaced still lives on the source side.
         let dir = tempfile::tempdir().unwrap();
-        let podman = ScriptedPodman::new()
+        let podman = member_running()
             .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
             .ssh_output(output(0, ""));
 
@@ -1231,6 +1358,7 @@ mod tests {
                 member: member(),
                 gateway: "host.containers.internal",
                 backup_dir: dir.path(),
+                member_start_timeout: MEMBER_START_TIMEOUT,
                 project_id: "ab123456",
             },
             &silent_emitter(),
@@ -1238,7 +1366,8 @@ mod tests {
         .await
         .expect("the copy succeeds");
 
-        let calls = podman.calls();
+        // The read of the member comes first, the phases follow it.
+        let calls = &podman.calls()[1..];
         assert_eq!(calls.len(), 2);
         // The backup reads the target, the member, over its own socket,
         // the only way its root account is reachable.
@@ -1278,7 +1407,7 @@ mod tests {
         // its own socket, where the trust rule of its HBA file stands, and
         // the native instance is joined through the host gateway.
         let dir = tempfile::tempdir().unwrap();
-        let podman = ScriptedPodman::new()
+        let podman = member_running()
             .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
             .ssh_output(output(0, ""));
 
@@ -1289,6 +1418,7 @@ mod tests {
                 member: postgres_member(),
                 gateway: "host.containers.internal",
                 backup_dir: dir.path(),
+                member_start_timeout: MEMBER_START_TIMEOUT,
                 project_id: "ab123456",
             },
             &silent_emitter(),
@@ -1296,7 +1426,8 @@ mod tests {
         .await
         .expect("the copy succeeds");
 
-        let calls = podman.calls();
+        // The read of the member comes first, the phases follow it.
+        let calls = &podman.calls()[1..];
         assert_eq!(calls.len(), 2);
         let backup = script(&calls[0]);
         assert!(backup.contains("pg_dump"));
@@ -1326,7 +1457,7 @@ mod tests {
         // taken first is fed back in, and the copy's own failure is what
         // surfaces (ADR 0025).
         let dir = tempfile::tempdir().unwrap();
-        let podman = ScriptedPodman::new()
+        let podman = member_running()
             .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
             .ssh_output(output(21, ""))
             .ssh_output(output(0, ""));
@@ -1338,6 +1469,7 @@ mod tests {
                 member: member(),
                 gateway: "host.containers.internal",
                 backup_dir: dir.path(),
+                member_start_timeout: MEMBER_START_TIMEOUT,
                 project_id: "ab123456",
             },
             &silent_emitter(),
@@ -1349,7 +1481,8 @@ mod tests {
             "the copy's own failure surfaces, not the restore's success: {failure}"
         );
 
-        let calls = podman.calls();
+        // The read of the member comes first, the phases follow it.
+        let calls = &podman.calls()[1..];
         assert_eq!(calls.len(), 3);
         let restore = script(&calls[2]);
         assert!(
@@ -1372,7 +1505,7 @@ mod tests {
         // The target is then neither the source's data nor its own: that is
         // the failure the developer has to see.
         let dir = tempfile::tempdir().unwrap();
-        let podman = ScriptedPodman::new()
+        let podman = member_running()
             .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
             .ssh_output(output(21, ""))
             .ssh_output(output(1, ""));
@@ -1384,6 +1517,7 @@ mod tests {
                 member: member(),
                 gateway: "host.containers.internal",
                 backup_dir: dir.path(),
+                member_start_timeout: MEMBER_START_TIMEOUT,
                 project_id: "ab123456",
             },
             &silent_emitter(),
@@ -1419,6 +1553,7 @@ mod tests {
                 member: member(),
                 gateway: "host.containers.internal",
                 backup_dir: dir.path(),
+                member_start_timeout: None,
                 project_id: "ab123456",
             },
             &silent_emitter(),
@@ -1464,6 +1599,7 @@ mod tests {
                 member: member(),
                 gateway: "host.containers.internal",
                 backup_dir: dir.path(),
+                member_start_timeout: None,
                 project_id: "ab123456",
             },
             &silent_emitter(),
@@ -1472,6 +1608,43 @@ mod tests {
         .expect("the copy succeeds");
 
         assert_eq!(podman.calls().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn the_copy_back_starts_a_member_still_activating_and_so_waits_for_it() {
+        // The way back carries no window of its own: whatever is not
+        // `active` goes through `start`, which blocks until the member
+        // runs, the job of a member already starting included.
+        let dir = tempfile::tempdir().unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(output(3, "activating\n"))
+            .ssh_output(output(0, ""))
+            .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
+            .ssh_output(output(0, ""))
+            .ssh_output(output(0, ""));
+
+        copy_database(
+            &podman,
+            &DataCopy {
+                direction: CopyDirection::ToNative,
+                member: member(),
+                gateway: "host.containers.internal",
+                backup_dir: dir.path(),
+                member_start_timeout: None,
+                project_id: "ab123456",
+            },
+            &silent_emitter(),
+        )
+        .await
+        .expect("the copy succeeds");
+
+        let calls = podman.calls();
+        assert_eq!(
+            calls[1],
+            PodmanCall::ssh(&["systemctl", "--user", "start", "fadogen-app-db.service"]),
+            "the blocking start precedes every phase"
+        );
+        assert!(script(&calls[2]).contains("-h 'host.containers.internal'"));
     }
 
     /// The plan's inputs for a project whose `.env` names a MariaDB on
@@ -1659,6 +1832,7 @@ mod tests {
                 member: postgres_member(),
                 gateway: "host.containers.internal",
                 backup_dir: dir.path(),
+                member_start_timeout: MEMBER_START_TIMEOUT,
                 project_id: "ab123456",
             };
             assert!(
@@ -1709,6 +1883,7 @@ mod tests {
                 member: member_of(engine),
                 gateway: "host.containers.internal",
                 backup_dir: dir.path(),
+                member_start_timeout: MEMBER_START_TIMEOUT,
                 project_id: "ab123456",
             };
             let (saved, said) = run_phase(&copy, Phase::Backup).await;
@@ -1756,6 +1931,7 @@ mod tests {
                 member,
                 gateway: "host.containers.internal",
                 backup_dir: dir.path(),
+                member_start_timeout: MEMBER_START_TIMEOUT,
                 project_id: "ab123456",
             };
             for phase in [Phase::Backup, Phase::Load, Phase::Restore] {
@@ -1891,11 +2067,12 @@ mod tests {
             member: member(),
             gateway: "host.containers.internal",
             backup_dir: dir.path(),
+            member_start_timeout: MEMBER_START_TIMEOUT,
             project_id: "ab123456",
         };
         assert!(!copy.member_copy().is_due());
 
-        let podman = ScriptedPodman::new()
+        let podman = member_running()
             .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
             .ssh_output(output(21, ""))
             .ssh_output(output(0, ""));
@@ -1913,7 +2090,7 @@ mod tests {
         };
         assert!(!back.member_copy().is_due() || backup_path(&back) != backup_path(&copy));
 
-        let podman = ScriptedPodman::new()
+        let podman = member_running()
             .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
             .ssh_output(output(0, ""));
         copy_database(&podman, &copy, &silent_emitter())
@@ -1945,10 +2122,11 @@ mod tests {
             member: member(),
             gateway: "host.containers.internal",
             backup_dir: dir.path(),
+            member_start_timeout: MEMBER_START_TIMEOUT,
             project_id: "ab123456",
         };
 
-        let podman = ScriptedPodman::new()
+        let podman = member_running()
             .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
             .ssh_output(output(0, ""));
         let (emitter, events) = recording_emitter();
@@ -1975,7 +2153,7 @@ mod tests {
             ]
         );
 
-        let podman = ScriptedPodman::new()
+        let podman = member_running()
             .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
             .ssh_output(output(21, ""))
             .ssh_output(output(0, ""));
@@ -2056,6 +2234,11 @@ mod image_tests {
     use crate::domain::units::catalog::{self, ProjectDatabase};
     use crate::infra::podman::{CommandOutput, Machine};
     use crate::shared::event_emitter::EventEmitter;
+
+    /// The start timeout a project member's Unit writes, as a copy into the
+    /// container is handed it.
+    const MEMBER_START_TIMEOUT: Option<std::time::Duration> =
+        Some(std::time::Duration::from_secs(90));
 
     /// The two servers and the network that joins them, removed whatever
     /// the test does.
@@ -2471,6 +2654,7 @@ mod image_tests {
             member,
             gateway: &bench.native,
             backup_dir: &backups,
+            member_start_timeout: MEMBER_START_TIMEOUT,
             project_id: "test",
         };
         copy_database(&bench, &into_container, &silent_emitter())
@@ -2624,6 +2808,7 @@ mod image_tests {
             member,
             gateway: &bench.native,
             backup_dir: &backups,
+            member_start_timeout: MEMBER_START_TIMEOUT,
             project_id: "test",
         };
         copy_database(&bench, &into_container, &silent_emitter())

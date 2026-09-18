@@ -136,6 +136,23 @@ impl ProjectPod {
         catalog::project_pod(&self.spec()).into()
     }
 
+    /// How long `member` may take to start, read where systemd reads it:
+    /// the `TimeoutStartSec=` its own Unit writes. Whoever waits for the
+    /// member waits no longer than systemd lets it start. A pod without
+    /// that member, or a Unit that writes no timeout, waits for nothing.
+    pub fn member_start_timeout(&self, member: super::copy_due::CopyMember) -> std::time::Duration {
+        use super::copy_due::CopyMember;
+        let spec = self.spec();
+        let units = match member {
+            CopyMember::Database => catalog::project_database(&spec),
+            CopyMember::Cache => catalog::project_cache(&spec),
+        };
+        units
+            .and_then(|(_, unit)| unit.start_timeout_seconds)
+            .map(|seconds| std::time::Duration::from_secs(seconds.into()))
+            .unwrap_or_default()
+    }
+
     /// The data volume of each member this pod carries a project's data
     /// in, which is what a copy-due token is named after.
     pub fn data_volumes(&self) -> Vec<(super::copy_due::CopyMember, String)> {
