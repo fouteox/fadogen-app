@@ -10,7 +10,9 @@ Chaque affirmation porte sa commande et sa sortie, ou sa source. Ce qui est lu e
 
 - **Le membre PHP ne peut pas écrire dans le projet.** Sous Linux rootless, le membre `serversideup/php` tourne en uid 33, que l'espace de noms utilisateur par défaut envoie sur un sous-uid de l'hôte, et le dossier du projet appartient à l'uid 1000 : `Permission denied` sur toute écriture, `storage` et `bootstrap/cache` compris. L'ADR 0014 n'a prouvé l'écriture en uid 33 que sur le virtiofs de la Machine macOS. Deux corrections mesurées, chacune avec son prix, voir [Écriture dans le projet](#écriture-dans-le-projet--luid-33).
 - **Le réseau `fadogen` et son `isolate=strict` n'ont pas d'objet pour un pod de projet sous Linux.** Un pod ne prend qu'un mode réseau, et Podman refuse le cumul de pasta et d'un bridge : `cannot set multiple networks without bridge network mode, selected mode pasta`. Le pod en pasta vit dans son propre espace de noms réseau, sans aucun segment partagé avec un autre conteneur. L'isolation de #146 reste exacte, et mesurée ici sur une vraie 5.4.2, mais elle ne sert sous Linux que si un pod reste sur le bridge.
-- **Les images de l'issue n'existent pas chez Cirrus Labs.** Ni Fedora 43 ni Ubuntu 26.04 LTS : le registre `ghcr.io/cirruslabs` publie `fedora` en `38`, `39`, `42` et `latest`, ce dernier égal à `42`, et `ubuntu` en `20.04`, `22.04`, `24.04`, `docker` et `latest`, ce dernier égal à `24.04`, donc Podman 4.9.3, sous le plancher. Le banc a joué Debian 13, qui est le plancher, puis Fedora 42 pour SELinux. Fedora 42 à jour livre Podman 5.8.2, et non la 5.8.4 que l'issue prête à Fedora 43. Ubuntu 26.04 n'est pas mesurée.
+- **Les images de l'issue n'existent pas chez Cirrus Labs.** Ni Fedora 43 ni Ubuntu 26.04 LTS : le registre `ghcr.io/cirruslabs` publie `fedora` en `38`, `39`, `42` et `latest`, ce dernier égal à `42`, et `ubuntu` en `20.04`, `22.04`, `24.04`, `docker` et `latest`, ce dernier égal à `24.04`, donc Podman 4.9.3, sous le plancher. Le banc a joué Debian 13, qui est le plancher, puis Fedora 42 pour SELinux. Fedora 42 à jour livre Podman 5.8.2, et non la 5.8.4 que l'issue prête à Fedora 43. Ubuntu 26.04 n'est pas mesurée. Tags et digests lus sur le registre, par `curl` sur `https://ghcr.io/v2/cirruslabs/<image>/tags/list` puis sur le manifeste de chaque tag ; la version de Podman d'Ubuntu 24.04 vient de l'issue, non mesurée.
+- **Fedora coupe le démarrage à 45 s, pas à 90 s.** `systemctl --user show demo-pod.service -p TimeoutStartUSec` rend `45s` sur Fedora 42 et `1min 30s` sur Debian 13. L'issue mesurait le démarrage à froid « face au `TimeoutStartSec` par défaut de 90 s » : ce défaut est celui de la distribution, et le rendu ne l'écrit que si l'Unit le demande.
+- **`Restart=on-failure` d'un `.pod` n'est pas corrigé en 5.8.2.** L'amendement de l'ADR 0004 dit la nuance de la 5.4 « corrigée ensuite » : Podman 5.8.2 la porte encore, mesuré, et le dossier de recherche #28 date la correction de la 6.0. La conclusion de l'amendement tient, la nuance restant sans effet sur Fadogen, mais « ensuite » veut dire la 6.
 - **Sans linger, les pods meurent à la déconnexion**, et pas seulement au reboot. Le linger n'est pas un confort de boot : c'est la condition pour qu'un Projet allumé le reste une fois la session fermée.
 - **`network-online.target` inactif coûte 90 s à chaque pod, sans l'empêcher de démarrer.** Le banc l'a provoqué sur Debian 13.
 
@@ -42,7 +44,7 @@ ls /run/user/1000/systemd/generator/ | grep bench
 # bench-web-pod.service
 ```
 
-Aucun `podman machine ssh` n'est en jeu : le dépôt, le `daemon-reload`, le `start` et le `stop` sont des commandes locales de l'utilisateur.
+Aucun `podman machine ssh` n'est en jeu : le dépôt, le `daemon-reload`, le `start` et le `stop` sont des commandes locales de l'utilisateur. Deux réserves pour le portage, lues et non mesurées. `QUADLET_DIR` porte un `~` littéral, que développe aujourd'hui le shell de la Machine : une écriture par l'API de fichiers de Rust ne le développera pas. Et le `podman-systemd.unit(5)` installé donne `$XDG_CONFIG_HOME/containers/systemd/` avant `~/.config/containers/systemd/` : un utilisateur qui a déplacé `XDG_CONFIG_HOME` déplace le dossier que le générateur relit.
 
 ### Passerelle
 
@@ -106,6 +108,8 @@ curl -s -m 3 http://192.168.64.19:20001/  # rc=7, refusé
 
 C'est pasta lui-même qui écoute, sur le seul `127.0.0.1`. Le Proxy local natif y trouve sa cible `reverse_proxy` sans rien changer.
 
+Ce que la voie pasta demande au rendu : `PodUnit::render`, dans `src-tauri/src/domain/units/quadlet.rs`, suffixe aujourd'hui tout réseau de pod en `.network`, ce qui ferait de la valeur pasta le nom d'un fichier Quadlet. Le portage devra lui apprendre un réseau de pod écrit tel quel, et la passerelle hôte injectée, aujourd'hui `host.containers.internal` dans `src-tauri/src/domain/units/catalog.rs`, deviendra `169.254.1.3` sous Linux.
+
 ### Ce que le pod en pasta voit, et qui le voit
 
 Mesuré avec un conteneur `cp` sur le réseau `podman` par défaut, publiant `127.0.0.1:21001`, et un second pod `bench-br` sur le bridge `fadogen`, publiant `127.0.0.1:20002`.
@@ -141,7 +145,7 @@ pasta_options = ["--map-host-loopback", "169.254.1.3"]
 
 Après l'arrêt de tous les conteneurs de bridge, condition pour que le pasta partagé de `rootless-netns` reparte avec l'option, les cinq ports répondent en `169.254.1.3`, pair vu en `127.0.0.1`, et le réseau garde `{"isolate":"strict"}`. Le fichier retiré et les pods relancés, `169.254.1.3:8025` retombe en timeout.
 
-Son prix : elle écrit dans la configuration Podman de l'utilisateur, ce que l'ADR 0025 refuse, elle ouvre le loopback de l'hôte à tous ses conteneurs de bridge et pas aux seuls pods de Fadogen, et elle ne prend effet qu'une fois tous ses conteneurs de bridge arrêtés. Son gain : le rendu actuel, qui suffixe tout réseau de pod en `.network`, et l'isolation de #146 restent tels quels. La voie pasta garde l'avantage : tout tient dans le fichier `.pod`.
+Son prix : elle écrit dans la configuration Podman de l'utilisateur, ce que [la note de la passerelle](host-gateway-from-pods.md) donnait pour l'avantage de pasta, « sans toucher la configuration Podman de l'utilisateur », elle ouvre le loopback de l'hôte à tous ses conteneurs de bridge et pas aux seuls pods de Fadogen, et elle ne prend effet qu'une fois tous ses conteneurs de bridge arrêtés. Son gain : le rendu actuel, qui suffixe tout réseau de pod en `.network`, et l'isolation de #146 restent tels quels. La voie pasta garde l'avantage : tout tient dans le fichier `.pod`.
 
 ### Linger
 
@@ -208,7 +212,7 @@ Pod réaliste, trois membres, images déjà tirées, dossier de projet monté au
 | Après reboot : MariaDB `ready for connections`, volume déjà initialisé | 0,8 s après son `Started`   |
 | Tirage de `mysql:8.4.11`, 832 Mo, hors service, sur le lien du banc    | 5,8 s                       |
 
-Le `TimeoutStartSec` par défaut, relevé à `1min 30s` sur le pod et sur chaque membre, est loin : un service Quadlet est « démarré » dès que conmon le notifie, pas quand l'application est prête. Le seul moyen mesurable de l'approcher est de laisser un membre tirer son image dans son propre `ExecStart`, sur un lien lent. Le pré-tirage que l'ADR 0025 fait déjà par projet l'écarte.
+Le `TimeoutStartSec` par défaut, relevé à `1min 30s` sur le pod et sur chaque membre par `systemctl --user show demo-pod.service demo-php.service -p TimeoutStartUSec`, est loin : un service Quadlet est « démarré » dès que conmon le notifie, pas quand l'application est prête. Le seul moyen mesurable de l'approcher est de laisser un membre tirer son image dans son propre `ExecStart`, sur un lien lent. Le pré-tirage des images, que l'ADR 0025 rend par projet, l'écarte. Sur Fedora 42 le même défaut vaut `45s`, relevé par la même commande.
 
 ### `isolate`, sous le netavark de la 5.4
 
@@ -236,7 +240,7 @@ podman network inspect fadogen | jq -c '.[0] | {has_options: has("options"), opt
 # isolate=strict:    {"has_options":true,"options":{"isolate":"strict"}}
 ```
 
-Le champ `options` est bien omis quand il est vide, le code de sortie est 125 et stderr contient `network not found` : les trois faits que le code suppose. Fedora 42 et Podman 5.8.2 rendent la même sortie pour le réseau absent.
+Le champ `options` est bien omis quand il est vide, et stderr contient `network not found` : les deux faits que le code lit, avec l'échec de la commande, dont il ne regarde pas le code. Fedora 42 et Podman 5.8.2 rendent la même sortie pour le réseau absent.
 
 ### Recréation du réseau
 
@@ -265,9 +269,20 @@ Aucun `ExecStop` : le service crée et ne supprime jamais, comme lu.
 
 Tout est conforme à ce que le code suppose. Le refus de `network rm` sort en code 2 et non 125, sans conséquence pour `require_success`.
 
+Le résidu assumé par l'amendement de #146, rejoué là où le code le rencontre, pods déjà arrêtés et conteneur tiers toujours attaché :
+
+```
+systemctl --user stop bench-br-pod.service fadogen-network.service   # rc=0
+podman network rm fadogen                                            # même refus, rc=2
+systemctl --user start bench-br-pod.service                          # rc=0, pod et service du réseau active
+podman network inspect fadogen | jq -c '.[0].options'                # null, et 127.0.0.1:20002 répond
+```
+
+Le pod relancé retrouve l'ancien réseau, sans l'option, et sert. Le tiers retiré, la passe suivante supprime le réseau, rc=0, et `inspect` lit `{"isolate":"strict"}`.
+
 ### Les deux nuances de la 5.4
 
-- `Restart=on-failure` : le service généré d'un `.pod` le porte d'office, relevé par `systemctl --user show bench-web-pod.service -p Restart`. Fedora 42 et Podman 5.8.2 le portent encore. Le rendu de `PodUnit`, `src-tauri/src/domain/units/quadlet.rs`, n'écrit aucune section `[Service]`, donc Fadogen n'a aucun `Restart=` que ce défaut écraserait : sans effet, comme le dit l'amendement de l'ADR 0004.
+- `Restart=on-failure` : le service généré d'un `.pod` le porte d'office, relevé par `systemctl --user show bench-web-pod.service -p Restart`. Fedora 42 et Podman 5.8.2 le portent encore, par la même commande sur `demo-pod.service`, voir en tête de note. Le rendu de `PodUnit`, `src-tauri/src/domain/units/quadlet.rs`, n'écrit aucune section `[Service]`, donc Fadogen n'a aucun `Restart=` que ce défaut écraserait : sans effet, comme le dit l'amendement de l'ADR 0004.
 - `podman quadlet` : `Error: unrecognized command`, rc=125 en 5.4.2, présent en 5.8.2. Fadogen dépose des fichiers et n'appelle aucune sous-commande : sans effet.
 
 ## Fedora 42, SELinux
@@ -276,7 +291,20 @@ Versions relevées : Fedora Linux 42 Cloud Edition, noyau `6.14.0-63.fc42.aarch6
 
 ### Ce qui se rejoue à l'identique
 
-Linger activé sans `sudo`, même règle polkit. Dépôt relu au `daemon-reload`. Pod en `Network=pasta:--map-host-loopback,169.254.1.3` : les cinq ports répondent, pair vu en `127.0.0.1`, `host.containers.internal` refusé en `169.254.1.2`, port publié sur le seul `127.0.0.1`. `isolate=strict` : `cf` et `cp` en timeout dans les deux sens. Reboot prouvé par le `boot_id`, de `b2bec4bf…` à `da0696b4…`, pods revenus sans session, `podman-user-wait-network-online.service` en 4 ms, aucun refus AVC depuis le boot. Qui tire `network-online.target` sur cette image n'a pas été relevé.
+Mêmes fichiers et mêmes commandes que la section Debian, sorties relevées ci-dessous. Linger activé sans `sudo`, même règle polkit. Dépôt relu au `daemon-reload`. Pod en `Network=pasta:--map-host-loopback,169.254.1.3` : les cinq ports répondent, pair vu en `127.0.0.1`, `host.containers.internal` refusé en `169.254.1.2`, port publié sur le seul `127.0.0.1`. `isolate=strict` : `cf` et `cp` en timeout dans les deux sens. Reboot prouvé par le `boot_id`, de `b2bec4bf…` à `da0696b4…`, pods revenus sans session, `podman-user-wait-network-online.service` en 4 ms, aucun refus AVC depuis le boot. `network-online.target` y est active, tirée par `cloud-config.service` et `cloud-final.service` de cloud-init, lu par `systemctl list-dependencies --reverse network-online.target`.
+
+```
+loginctl enable-linger                       # rc=0, Linger=yes, implicit any: yes
+169.254.1.3:8025 -> native-mailpit-ui        # et 1025, 8080, 8108, 3900 de même
+host.containers.internal:8025 -> Connection refused, résolu 169.254.1.2
+127.0.0.1:20001 -> web-pod                   # ss: 127.0.0.1:20001
+reverb:8080 peer=('127.0.0.1', 56408)
+cf -> cp : download timed out                # isolate=strict, et cp -> cf de même
+boot_id avant: b2bec4bf-b82e-4bc1-a65d-b42b67810258
+boot_id après: da0696b4-573f-443d-b9fb-64b94b128362
+bench-web Running, demo Running              # State=lingering, sans session
+AVC depuis le boot: 0                        # ausearch -m avc -ts boot
+```
 
 ### Montage au même chemin
 
@@ -305,8 +333,8 @@ Soit environ 60 ms pour 20 000 fichiers sur le disque virtuel du banc : néglige
 
 Effet côté hôte, après `:z` :
 
-- git : `git status` en 0,06 s, aucun fichier vu comme modifié, les labels n'étant pas suivis.
-- Éditeur : l'hôte, en `unconfined_t`, écrit toujours dans l'arbre, et un fichier créé sur place hérite de `container_file_t`.
+- git : `git status` côté hôte en 0,06 s, aucun fichier vu comme modifié, les labels n'étant pas suivis. git depuis le membre n'est pas mesuré, l'image PHP n'ayant pas de binaire `git`.
+- Éditeur : aucun éditeur réel n'a tourné. L'hôte, en `unconfined_t`, écrit toujours dans l'arbre, et un fichier créé sur place hérite de `container_file_t`.
 - Piège : un fichier déplacé depuis un autre dossier garde son label d'origine, `user_tmp_t` au banc, et le pod ne le lit pas, `Permission denied`, jusqu'au prochain démarrage d'un conteneur en `:z`, qui le relabellise. Un fichier copié ou créé n'a pas ce défaut.
 - Résidu : l'arbre reste en `container_file_t` après le retour au natif. Aucun effet mesuré sur un processus `unconfined_t`.
 
@@ -330,7 +358,7 @@ Deux corrections mesurées :
 | `UserNS=keep-id:uid=33,gid=33` dans le `.pod`     | oui                                        | l'espace de noms est celui du pod : tout membre sans `User=` tourne alors en uid 33. MariaDB échoue, `Can't create/write to file './ddl_recovery.log' (Errcode: 13)`, sauf volume monté en `:U`, et son client local n'est plus `root` : `Access denied for user 'www-data'@'localhost'` |
 | `User=0:0` sur le seul membre PHP, sans `UserNS=` | oui                                        | FrankenPHP tourne en root du conteneur, qui est l'uid 1000 de l'hôte ; MariaDB et Redis inchangés, prêts comme avant                                                                                                                                                                     |
 
-`UserNS=` existe pour un `.pod` en 5.4.2, lu dans le `podman-systemd.unit(5)` installé. Le second prix de `keep-id` pèse sur la Copie des données, dont l'administration du membre passe par le socket local. Le banc ne tranche pas : il n'a essayé ni un `User=` explicite sur chaque membre de base sous `keep-id`, ni les gestes de copie sous l'une ou l'autre voie.
+`UserNS=` existe pour un `.pod` en 5.4.2, lu dans le `podman-systemd.unit(5)` installé. Le second prix de `keep-id` pèse sur la Copie des données, qui administre le membre par son socket local en `root`, comportement du code non relu pour ce banc et à vérifier par le ticket. Le banc ne tranche pas : il n'a essayé ni un `User=` explicite sur chaque membre de base sous `keep-id`, ni les gestes de copie sous l'une ou l'autre voie.
 
 ## Non mesuré
 
