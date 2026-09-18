@@ -1,5 +1,5 @@
 import type { TFunction } from "i18next";
-import type { MachineState, PodmanStatus } from "@/types";
+import type { MachineState, ModeStatus, PodmanStatus } from "@/types";
 
 /**
  * Human-readable reason why the Container mode is unavailable, or null when
@@ -75,4 +75,19 @@ export function machineStateLabel(t: TFunction, machine: MachineState | null): s
     case "running":
       return t("Machine running");
   }
+}
+
+/**
+ * The Machine state the dashboard shows, null when it shows none: before the
+ * first status lands, while the Machine could not be observed, and on a host
+ * that has no Machine at all, where the Engine runs on the host itself.
+ * Elsewhere a creation or a start in progress, event-driven, wins over the
+ * polled state, which can lag behind for minutes during an init.
+ */
+export function shownMachineState(
+  status: Pick<ModeStatus, "hasMachine" | "machine"> | null,
+  phase: MachineState | null,
+): MachineState | null {
+  if (!status?.hasMachine) return null;
+  return phase ?? status.machine;
 }
