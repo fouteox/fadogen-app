@@ -240,10 +240,10 @@ impl NativeReturnCopy {
 /// `entering` is that first condition: a redeposit, or a switch-on of a
 /// project already in that mode, must never overwrite the volumes the
 /// members have been writing to. A copy is due when the gesture enters,
-/// when the member's copy-due token stands, or when its backup does. A project with nothing that can cross,
-/// no member, cache keys with no prefix of their own, or no native instance
-/// of a member's own engine and major on the shared port, switches without
-/// a copy, and says so.
+/// when the member's copy-due token stands, or when its backup does. A
+/// project with nothing that can cross, no member, cache keys with no
+/// prefix of their own, or no native instance of a member's own engine and
+/// major on the shared port, switches without a copy, and says so.
 pub async fn copy_into_member(
     handles: &ModeHandles<'_, impl PodmanPort>,
     pod: &ProjectPod,
@@ -339,7 +339,7 @@ pub async fn copy_back_to_native(
     // back would destroy it. It comes back without a copy, which the plan
     // announced, and the switch consumes the token once the project is
     // native (ADR 0025).
-    for member in [CopyMember::Database, CopyMember::Cache] {
+    for member in CopyMember::ALL {
         if inputs.copy_due.of(member) {
             log::info!(
                 "[Mode] {member:?} member of {} never received its data, it comes back without a copy",

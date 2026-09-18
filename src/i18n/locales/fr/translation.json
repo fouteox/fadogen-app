@@ -607,7 +607,7 @@
   "The {{name}} integration has {{count}} linked server(s). What would you like to do?_many": "L'intégration {{name}} a {{count}} serveurs liés. Que souhaitez-vous faire ?",
   "The {{name}} integration has {{count}} linked server(s). What would you like to do?_other": "L'intégration {{name}} a {{count}} serveurs liés. Que souhaitez-vous faire ?",
   "The copy failed: putting the database back as it was…": "La copie a échoué : la base est remise dans son état d'origine…",
-  "The copy-due token of {{name}} could not be written, nothing was changed: {{detail}}": "Le jeton de copie due de {{name}} n'a pas pu être écrit, rien n'a été modifié : {{detail}}",
+  "The copy-due token of {{name}} could not be written, the project keeps its mode: {{detail}}": "Le jeton de copie due de {{name}} n'a pas pu être écrit, le projet garde son mode : {{detail}}",
   "The data of {{name}} could not be copied: {{detail}}": "Les données de {{name}} n'ont pas pu être copiées : {{detail}}",
   "The data of {{service}} never reached the pod: the project comes back without copying it, and the native side keeps what it holds. Anything written in the pod since stays in its volume.": "Les données de {{service}} n'ont jamais atteint le pod : le projet revient sans les copier, et le natif garde ce qu'il détient. Ce qui a été écrit dans le pod depuis reste dans son volume.",
   "The default Podman Machine does not exist; switch a project back to Container mode to create it": "La Machine Podman par défaut n'existe pas ; repassez un projet en mode conteneur pour la créer",

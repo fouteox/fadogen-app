@@ -584,7 +584,7 @@ export default interface Resources {
     "Testing": "Testing",
     "The Podman Machine is unavailable: {{detail}}": "The Podman Machine is unavailable: {{detail}}",
     "The copy failed: putting the database back as it was…": "The copy failed: putting the database back as it was…",
-    "The copy-due token of {{name}} could not be written, nothing was changed: {{detail}}": "The copy-due token of {{name}} could not be written, nothing was changed: {{detail}}",
+    "The copy-due token of {{name}} could not be written, the project keeps its mode: {{detail}}": "The copy-due token of {{name}} could not be written, the project keeps its mode: {{detail}}",
     "The data of {{name}} could not be copied: {{detail}}": "The data of {{name}} could not be copied: {{detail}}",
     "The data of {{service}} never reached the pod: the project comes back without copying it, and the native side keeps what it holds. Anything written in the pod since stays in its volume.": "The data of {{service}} never reached the pod: the project comes back without copying it, and the native side keeps what it holds. Anything written in the pod since stays in its volume.",
     "The default Podman Machine does not exist; switch a project back to Container mode to create it": "The default Podman Machine does not exist; switch a project back to Container mode to create it",

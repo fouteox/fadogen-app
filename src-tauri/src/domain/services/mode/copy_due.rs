@@ -34,6 +34,8 @@ pub enum CopyMember {
 }
 
 impl CopyMember {
+    pub const ALL: [Self; 2] = [Self::Database, Self::Cache];
+
     /// How a token names its member, between the volume and the extension:
     /// a volume name alone would need the catalog's engine keys to be told
     /// apart.
@@ -87,7 +89,7 @@ pub fn mark(reference_dir: &Path, volume: &str, member: CopyMember) -> std::io::
 fn member_of_token(slug: &str, volume_key: &str, file_name: &str) -> Option<CopyMember> {
     let stem = file_name.strip_suffix(&format!(".{EXTENSION}"))?;
     let (volume, member) = stem.rsplit_once('.')?;
-    let member = [CopyMember::Database, CopyMember::Cache]
+    let member = CopyMember::ALL
         .into_iter()
         .find(|candidate| candidate.in_token_name() == member)?;
     // The volume name carries the project's identity, slug and key: the
@@ -196,6 +198,10 @@ pub fn remove_orphans(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
+    }
+    #[cfg(unix)]
+    if removed {
+        std::fs::File::open(directory(reference_dir))?.sync_all()?;
     }
     Ok(removed)
 }
