@@ -8,7 +8,9 @@ use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{CommandOutput, DEFAULT_MACHINE_NAME, Machine, PodmanError, PodmanPort, Result};
+use super::{
+    Channel, CommandOutput, DEFAULT_MACHINE_NAME, Machine, PodmanError, PodmanPort, Result,
+};
 use crate::infra::command::silent_async_cmd;
 
 /// Upper bound for the cheap probes (`--version`, `machine list`). Long
@@ -16,12 +18,14 @@ use crate::infra::command::silent_async_cmd;
 /// image and a unit start may pull one.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
-#[derive(Debug, Default, Clone, Copy)]
-pub struct PodmanCli;
+#[derive(Debug, Clone, Copy)]
+pub struct PodmanCli {
+    channel: Channel,
+}
 
 impl PodmanCli {
-    pub fn new() -> Self {
-        Self
+    pub fn new(channel: Channel) -> Self {
+        Self { channel }
     }
 
     fn command(args: &[&str]) -> Command {
@@ -94,19 +98,31 @@ impl PodmanPort for PodmanCli {
         Ok(())
     }
 
-    /// `podman machine ssh <default> -- <command>`.
-    ///
-    /// Podman joins `command` with spaces and the remote shell re-splits it,
-    /// so a word that must survive intact has to be shell-quoted by the caller.
-    async fn ssh(&self, command: &[&str], stdin: Option<&[u8]>) -> Result<CommandOutput> {
-        let mut args = vec!["machine", "ssh", DEFAULT_MACHINE_NAME, "--"];
-        args.extend_from_slice(command);
+    fn channel(&self) -> Channel {
+        self.channel
+    }
 
-        let mut cmd = Self::command(&args);
-        if stdin.is_some() {
-            cmd.stdin(Stdio::piped());
-        }
-        let mut child = cmd.spawn().map_err(spawn_error)?;
+    /// `podman machine ssh <default> -- <command>` over the Machine channel,
+    /// `sh -c '<command>'` over the local one.
+    ///
+    /// Both join `command` with spaces for a shell that re-splits it, so a
+    /// word that must survive intact has to be shell-quoted by the caller.
+    async fn ssh(&self, command: &[&str], stdin: Option<&[u8]>) -> Result<CommandOutput> {
+        let (program, args) = self.channel.invocation(command);
+        let mut cmd = silent_async_cmd(program);
+        cmd.args(&args)
+            .stdin(if stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|e| match self.channel {
+            Channel::Machine => spawn_error(e),
+            // A missing `sh` says nothing about Podman.
+            Channel::Local => PodmanError::Io(e),
+        })?;
         if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
             pipe.write_all(bytes).await?;
             pipe.shutdown().await?;
@@ -175,6 +191,86 @@ fn parse_machine_list(stdout: &str) -> Result<Vec<Machine>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn local_channel_runs_the_command_through_a_local_shell() {
+        let podman = PodmanCli::new(Channel::Local);
+        let output = podman.ssh(&["echo", "hello"], None).await.unwrap();
+        assert_eq!(output.code, Some(0));
+        assert_eq!(output.stdout, "hello\n");
+        assert_eq!(output.stderr, "");
+    }
+
+    #[tokio::test]
+    async fn local_channel_keeps_a_shell_quoted_word_intact() {
+        // The shell re-splits the joined command exactly as the Machine's
+        // does: the quoted word survives with its inner spaces, the unquoted
+        // ones are split and the operator is interpreted.
+        let podman = PodmanCli::new(Channel::Local);
+        let output = podman
+            .ssh(
+                &["printf", "'[%s]'", "'two  spaces'", "a", "b", "&&", "echo"],
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.stdout, "[two  spaces][a][b]\n");
+    }
+
+    #[tokio::test]
+    async fn local_channel_feeds_standard_input() {
+        let podman = PodmanCli::new(Channel::Local);
+        let output = podman
+            .ssh(&["sh"], Some(b"echo from-stdin\n"))
+            .await
+            .unwrap();
+        assert_eq!(output.stdout, "from-stdin\n");
+    }
+
+    #[tokio::test]
+    async fn local_channel_returns_the_exit_code_and_stderr_as_data() {
+        let podman = PodmanCli::new(Channel::Local);
+        let output = podman
+            .ssh(&["echo", "oops", ">&2", ";", "exit", "3"], None)
+            .await
+            .unwrap();
+        assert_eq!(output.code, Some(3));
+        assert_eq!(output.stdout, "");
+        assert_eq!(output.stderr, "oops\n");
+    }
+
+    #[test]
+    fn machine_channel_wraps_the_command_in_podman_machine_ssh() {
+        let (program, args) =
+            Channel::Machine.invocation(&["systemctl", "--user", "daemon-reload"]);
+        assert_eq!(program, "podman");
+        assert_eq!(
+            args,
+            [
+                "machine",
+                "ssh",
+                DEFAULT_MACHINE_NAME,
+                "--",
+                "systemctl",
+                "--user",
+                "daemon-reload"
+            ]
+        );
+    }
+
+    #[test]
+    fn local_channel_joins_the_command_for_sh() {
+        let (program, args) = Channel::Local.invocation(&["rm", "-f", "'a b'"]);
+        assert_eq!(program, "sh");
+        assert_eq!(args, ["-c", "rm -f 'a b'"]);
+    }
+
+    #[test]
+    fn only_linux_takes_the_local_channel() {
+        assert_eq!(Channel::for_os("linux"), Channel::Local);
+        assert_eq!(Channel::for_os("macos"), Channel::Machine);
+        assert_eq!(Channel::for_os("windows"), Channel::Machine);
+    }
 
     #[test]
     fn parses_version_line() {
