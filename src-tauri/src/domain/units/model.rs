@@ -109,6 +109,26 @@ impl EnvVar {
     }
 }
 
+/// The user a container's processes run as, by numeric ids so no image has
+/// to know a name. Displays as Podman's `uid:gid` form, the one `User=` and
+/// `podman run --user` both read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContainerUser {
+    pub uid: u32,
+    pub gid: u32,
+}
+
+impl ContainerUser {
+    /// Root of the container.
+    pub const ROOT: Self = Self { uid: 0, gid: 0 };
+}
+
+impl std::fmt::Display for ContainerUser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.uid, self.gid)
+    }
+}
+
 /// How systemd reacts when the container's main process exits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestartPolicy {
@@ -144,6 +164,8 @@ pub struct ContainerUnit {
     /// Command run in the container, replacing the image CMD (the args after
     /// the entrypoint). `None` keeps the image default.
     pub exec: Option<String>,
+    /// User the container runs as. `None` keeps the image default.
+    pub user: Option<ContainerUser>,
     pub environment: Vec<EnvVar>,
     /// Network Units this container joins, by Unit name (without the
     /// `.network` extension).
@@ -164,6 +186,7 @@ impl ContainerUnit {
             container_name: None,
             pod: None,
             exec: None,
+            user: None,
             environment: Vec::new(),
             networks: Vec::new(),
             ports: Vec::new(),

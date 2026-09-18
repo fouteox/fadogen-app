@@ -914,6 +914,7 @@ mod tests {
             octane: true,
             volume_key,
             host_gateway: Some("host.containers.internal"),
+            php_user: None,
             database: None,
             cache: None,
             typesense: false,
