@@ -37,24 +37,29 @@ pub async fn ensure(podman: &impl PodmanPort) -> Option<HostWarning> {
             return None;
         }
     };
-    let word = shell_quote(&user);
-    let warning = |stderr: String| {
-        log::warn!("[Linger] Linger of {user} not turned on: {stderr}");
+    let quoted_user = shell_quote(&user);
+    let logged_warning = |stderr: String| {
+        log::warn!("[Linger] Linger of {user} not known to be on: {stderr}");
         Some(HostWarning::LingerDisabled {
-            command: format!("sudo loginctl enable-linger {word}"),
+            command: format!("sudo loginctl enable-linger {quoted_user}"),
             stderr,
         })
     };
 
     // Written only when it reads as missing: an unreadable linger is not
     // known to be off, so it warns and writes nothing.
-    match run(podman, &["loginctl", "show-user", &word, "-p", "Linger"]).await {
+    match run(
+        podman,
+        &["loginctl", "show-user", &quoted_user, "-p", "Linger"],
+    )
+    .await
+    {
         Ok(output) => match read_linger(&output.stdout) {
             Some(true) => return None,
             Some(false) => {}
-            None => return warning(output.stdout.trim().to_string()),
+            None => return logged_warning(output.stdout.trim().to_string()),
         },
-        Err(detail) => return warning(detail),
+        Err(detail) => return logged_warning(detail),
     }
     // The form the bench measured: without an argument `loginctl` targets
     // the calling user, which polkit lets through as `set-self-linger`.
@@ -63,7 +68,7 @@ pub async fn ensure(podman: &impl PodmanPort) -> Option<HostWarning> {
             log::info!("[Linger] Linger of {user} turned on");
             None
         }
-        Err(detail) => warning(detail),
+        Err(detail) => logged_warning(detail),
     }
 }
 

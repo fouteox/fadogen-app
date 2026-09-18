@@ -20,14 +20,16 @@ use crate::domain::services::mode::units::UnitStatus;
     rename_all_fields = "camelCase"
 )]
 pub enum HostWarning {
-    /// The user's linger is off and the app could not turn it on: the pods
-    /// stop when the user logs out and only come back at the next login.
+    /// The user's linger is not known to be on: it reads as missing and the
+    /// app could not turn it on, or it could not be read at all. The pods
+    /// then stop when the user logs out and only come back at the next
+    /// login.
     LingerDisabled {
         /// The command that turns the linger on with the rights the app
         /// does not have, ready to paste in a terminal.
         command: String,
-        /// What the refused command said, trimmed. Nothing is assumed about
-        /// its wording.
+        /// What the command that failed said, trimmed. Nothing is assumed
+        /// about its wording.
         stderr: String,
     },
 }

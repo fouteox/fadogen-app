@@ -226,7 +226,7 @@
   "Extracting...": "Extraction...",
   "Fadogen Caddy image": "Image Fadogen Caddy",
   "Fadogen cannot tell which cache keys belong to this project: they stay on the side they are on, in both directions.": "Fadogen ne sait pas quelles clés de cache appartiennent à ce projet : elles restent du côté où elles sont, dans les deux sens.",
-  "Fadogen could not enable lingering for your user: your pods stop when you log out and only come back when you log in again. Enable it yourself:": "Fadogen n'a pas pu activer le linger de votre utilisateur : vos pods s'arrêtent à votre déconnexion et ne reviennent qu'à votre prochaine connexion. Activez-le vous-même :",
+  "Fadogen could not make sure lingering is on for your user: without it, your pods stop when you log out and only come back when you log in again. Turn it on yourself:": "Fadogen n'a pas pu s'assurer que le linger de votre utilisateur est actif : sans lui, vos pods s'arrêtent à votre déconnexion et ne reviennent qu'à votre prochaine connexion. Activez-le vous-même :",
   "Fadogen turns on lingering for your user, so your pods keep running after you log out and come back when this machine boots. It is a setting of your user account: it stays on after Fadogen is gone, until you run loginctl disable-linger.": "Fadogen active le linger de votre utilisateur, pour que vos pods continuent de tourner après votre déconnexion et reviennent au démarrage de cette machine. C'est un réglage de votre compte utilisateur : il reste actif après Fadogen, jusqu'à ce que vous lanciez loginctl disable-linger.",
   "Failed": "Échec",
   "Failed to complete setup": "Échec de la configuration",

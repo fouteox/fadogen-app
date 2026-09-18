@@ -50,9 +50,4 @@ describe("the linger announcement of a first switch", () => {
     expect(screen.getByText("Each mode keeps its own data")).toBeTruthy();
     expect(screen.queryByText(LINGER.en)).toBeNull();
   });
-
-  test("is not shown on the way back to the Native mode", async () => {
-    await renderDialog({ target: DEV_MODE.NATIVE, showDataNotice: true, announcesLinger: true });
-    expect(screen.queryByText(LINGER.en)).toBeNull();
-  });
 });
