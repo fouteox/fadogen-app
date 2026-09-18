@@ -371,6 +371,7 @@
   "Name": "Nom",
   "Native": "Natif",
   "Native and Container modes each keep their own databases and caches. Switching copies your project's database into the mode it moves to, then the two storages go their own way: what you write on one side never reaches the other, and switching back copies it again. The copy needs a native instance of your project's engine on the port its .env names; without one the member starts empty, and you run your migrations there.": "Les modes natif et conteneur gardent chacun leurs bases de données et leurs caches. La bascule copie la base de votre projet vers le mode où il arrive, puis les deux stockages divergent : ce que vous écrivez d'un côté ne rejoint jamais l'autre, et la bascule inverse recopie. La copie demande une instance native du moteur de votre projet sur le port que nomme son .env ; sans elle, le membre démarre vide et vous y lancez vos migrations.",
+  "network-online.target is {{state}} on this host: every pod waits for it and starts 90 seconds late, because nothing pulls it in at boot. Pull it in as root:": "network-online.target est dans l'état « {{state}} » sur cet hôte : chaque pod l'attend et démarre avec 90 secondes de retard, parce que rien ne tire cette cible au démarrage. Tirez-la en root :",
   "New Project": "Nouveau projet",
   "No editor found": "Aucun éditeur trouvé",
   "No FrankenPHP image exists for PHP {{version}}: it cannot be the default version in Container mode": "Aucune image FrankenPHP n’existe pour PHP {{version}} : elle ne peut pas être la version par défaut en mode Conteneur",

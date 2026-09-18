@@ -73,6 +73,9 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
         status
             .host_warnings
             .extend(state.linger_warning.read().await.clone());
+        status
+            .host_warnings
+            .extend(state.network_online_warning.read().await.clone());
     }
     // The newest live pull batch, whichever path emits it: a frontend that
     // mounted after the first progress event catches up through the polled
@@ -813,6 +816,9 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
         // when it is missing. A refusal never refuses the gesture: it stays
         // on the mode status as a warning.
         state.refresh_linger_warning().await;
+        // And the system target every pod waits on, only read: an inactive
+        // one delays the pods without refusing anything either.
+        state.refresh_network_online_warning().await;
         Ok(())
     }
 

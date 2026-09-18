@@ -32,6 +32,16 @@ pub enum HostWarning {
         /// about its wording.
         stderr: String,
     },
+    /// The system `network-online.target` is not active: the wait service
+    /// every generated service orders itself after loops on it for 90 s, so
+    /// every pod starts 90 s late until something pulls the target in.
+    NetworkOnlineInactive {
+        /// The commands that pull the target in with the rights the app
+        /// does not have, one per line, ready to paste in a terminal.
+        command: String,
+        /// What `systemctl is-active` answered, trimmed.
+        state: String,
+    },
 }
 
 /// Complete status information for the frontend.

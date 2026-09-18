@@ -119,6 +119,15 @@ export function hostWarningNotice(t: TFunction, warning: HostWarning): HostWarni
         command: warning.command,
         detail: warning.stderr === "" ? null : warning.stderr,
       };
+    case "networkOnlineInactive":
+      return {
+        message: t(
+          "network-online.target is {{state}} on this host: every pod waits for it and starts 90 seconds late, because nothing pulls it in at boot. Pull it in as root:",
+          { state: warning.state },
+        ),
+        command: warning.command,
+        detail: null,
+      };
   }
 }
 
