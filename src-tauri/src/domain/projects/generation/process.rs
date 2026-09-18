@@ -8,6 +8,35 @@ use std::process::{Command, Stdio};
 
 type Result<T> = crate::domain::projects::error::Result<T>;
 
+/// The process seam of the generation: every command a step builds goes
+/// through it, so an orchestration test replays scripted answers instead of
+/// starting a process.
+pub trait CommandRunner: Send + Sync {
+    /// Runs `cmd` to completion and returns its stdout. `step_name` names the
+    /// gesture in errors, and `emitter`, when given, receives the output lines.
+    fn run(
+        &self,
+        cmd: Command,
+        step_name: &str,
+        emitter: Option<&EventEmitter>,
+    ) -> impl Future<Output = Result<String>> + Send;
+}
+
+/// [`CommandRunner`] that spawns the real process.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SpawningCommands;
+
+impl CommandRunner for SpawningCommands {
+    async fn run(
+        &self,
+        cmd: Command,
+        step_name: &str,
+        emitter: Option<&EventEmitter>,
+    ) -> Result<String> {
+        run_command(cmd, step_name, emitter).await
+    }
+}
+
 /// Runs a command via spawn_blocking, returns stdout on success.
 /// When `emitter` is provided, streams stdout/stderr lines as `ProjectGenerationLog` events.
 pub async fn run_command(
