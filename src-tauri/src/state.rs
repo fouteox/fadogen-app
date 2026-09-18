@@ -61,6 +61,13 @@ impl ReconciliationError {
 
 pub use crate::domain::projects::model::{ProjectErrorScope, ProjectReconciliationError};
 impl AppState {
+    /// Runs the linger check of a host that runs the Engine itself and keeps
+    /// its outcome for the mode status, each check replacing the one before.
+    pub async fn refresh_linger_warning(&self) {
+        *self.linger_warning.write().await =
+            crate::domain::services::mode::linger::ensure(&self.podman).await;
+    }
+
     /// Persists a failure in the startup reconciliation slot,
     /// Startup-owned: the recovery path of every failure with no caller,
     /// or no direct same-state retry, to surface it, read by the

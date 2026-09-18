@@ -77,8 +77,8 @@ interface ModeSwitchDialogProps {
    */
   showDataNotice: boolean;
   /**
-   * Whether the notice also announces the linger, which `announcesLinger`
-   * decides: only a host that runs the Engine itself has one to turn on.
+   * Whether the notice also announces the linger the app turns on, decided
+   * by the function of the same name in `@/lib/podman`.
    */
   announcesLinger: boolean;
   busy: boolean;
@@ -144,7 +144,7 @@ export function ModeSwitchDialog({
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
 
-        {!toNative && announcesLinger && (
+        {announcesLinger && (
           <p className="text-sm text-muted-foreground">
             {t(
               "Fadogen turns on lingering for your user, so your pods keep running after you log out and come back when this machine boots. It is a setting of your user account: it stays on after Fadogen is gone, until you run loginctl disable-linger.",

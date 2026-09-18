@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { testI18n } from "@/test/render";
-import type { HostWarning } from "@/types";
+import { DEV_MODE, type HostWarning } from "@/types";
 import { announcesLinger, hostWarningNotice, shownMachineState } from "./podman";
 
 const LINGER: HostWarning = {
@@ -37,8 +37,8 @@ describe("the Machine state the dashboard shows", () => {
 
 describe("what a host warning says", () => {
   test.each([
-    ["en", "pods stop when you log out"],
-    ["fr", "pods s'arrêtent à votre déconnexion"],
+    ["en", "your pods stop when you log out"],
+    ["fr", "vos pods s'arrêtent à votre déconnexion"],
   ])("a refused linger names the consequence in %s", async (language, fragment) => {
     const i18n = await testI18n(language);
     const notice = hostWarningNotice(i18n.t.bind(i18n), LINGER);
@@ -61,18 +61,22 @@ describe("what a host warning says", () => {
 
 describe("announcing the linger before a first switch", () => {
   test("is owed on a host that runs the Engine itself, with the data notice", () => {
-    expect(announcesLinger({ hasMachine: false }, true)).toBe(true);
+    expect(announcesLinger({ hasMachine: false }, DEV_MODE.CONTAINER, true)).toBe(true);
   });
 
   test("is never owed on a host that has a Machine", () => {
-    expect(announcesLinger({ hasMachine: true }, true)).toBe(false);
+    expect(announcesLinger({ hasMachine: true }, DEV_MODE.CONTAINER, true)).toBe(false);
   });
 
   test("goes with the data notice, not with every later passage", () => {
-    expect(announcesLinger({ hasMachine: false }, false)).toBe(false);
+    expect(announcesLinger({ hasMachine: false }, DEV_MODE.CONTAINER, false)).toBe(false);
+  });
+
+  test("is never owed on the way back to the Native mode", () => {
+    expect(announcesLinger({ hasMachine: false }, DEV_MODE.NATIVE, true)).toBe(false);
   });
 
   test("is not owed before the first status lands", () => {
-    expect(announcesLinger(null, true)).toBe(false);
+    expect(announcesLinger(null, DEV_MODE.CONTAINER, true)).toBe(false);
   });
 });

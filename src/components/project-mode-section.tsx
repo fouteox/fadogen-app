@@ -172,7 +172,11 @@ export function ProjectModeSection({ project }: { project: Project }) {
         target={pending?.target ?? DEV_MODE.NATIVE}
         plan={pending?.plan ?? null}
         showDataNotice={showsDataNotice}
-        announcesLinger={announcesLinger(status, showsDataNotice)}
+        announcesLinger={announcesLinger(
+          status,
+          pending?.target ?? DEV_MODE.NATIVE,
+          showsDataNotice,
+        )}
         busy={modeMutation.isPending}
         onConfirm={(silenced) => void confirmPending(silenced)}
         onCancel={() => setPending(null)}

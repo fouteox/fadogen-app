@@ -812,8 +812,7 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
         // Last, the linger of a host that runs the Engine itself, turned on
         // when it is missing. A refusal never refuses the gesture: it stays
         // on the mode status as a warning.
-        *state.linger_warning.write().await =
-            crate::domain::services::mode::linger::ensure(&state.podman).await;
+        state.refresh_linger_warning().await;
         Ok(())
     }
 
