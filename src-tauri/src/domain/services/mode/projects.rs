@@ -4060,13 +4060,12 @@ mod tests {
         // On a Linux host the pod maps the host loopback with pasta and its
         // member is handed the mapped address, in the Machine the pod joins
         // the shared network and its member the name gvproxy resolves
-        // (ADR 0025). Linux gets both while its portal is still closed.
+        // (ADR 0025).
         let pod = plain_pod("alpha");
         let linux = Platform {
             os: "linux",
             arch: "x86_64",
         };
-        assert!(!linux.supports_container_mode());
         for (platform, network, gateway) in [
             (
                 linux,
