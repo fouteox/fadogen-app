@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use super::model::{
     CreateLaravelProjectRequest, CreateSymfonyProjectRequest, Database, TestingFramework,
 };
+use super::process::{CommandRunner, GenerationTooling, SpawningCommands};
 use super::steps::database::NativeDatabase;
 use super::steps::{
     database, env_config, env_sync, git_init, js_deps, migrations, packages, post_install, proxies,
@@ -192,54 +193,43 @@ pub fn emit_generation_progress(
     );
 }
 
-pub struct LaravelPipeline {
-    request: CreateLaravelProjectRequest,
-    emitter: EventEmitter,
-    service_ports: EnvServicePorts,
+pub struct LaravelPipeline<R: CommandRunner = SpawningCommands> {
+    /// The process seam every step runs its commands through.
+    pub runner: R,
+    /// The resolved tooling the steps build their commands from.
+    pub tooling: GenerationTooling,
+    pub request: CreateLaravelProjectRequest,
+    pub emitter: EventEmitter,
+    pub service_ports: EnvServicePorts,
     /// Offset for step numbering to account for pre-pipeline steps (bun, service installs, starts).
-    step_offset: u32,
+    pub step_offset: u32,
     /// The project's resolved `local_url`, used as the authoritative `APP_URL`.
-    app_url: String,
+    pub app_url: String,
     /// Container mode with a service-backed database: the pod member that
     /// will serve it is not running during generation, and the native
     /// datastores must stay stopped, `php artisan migrate` would fail and
     /// roll the whole creation back. SQLite migrates without any service
     /// and is never skipped (review of PR #63).
-    skip_service_migrations: bool,
+    pub skip_service_migrations: bool,
     /// The native database service observed running at the port the `.env`
     /// points at, when the project's database is service-backed and the app
     /// runs in Native mode. `None` keeps the creation step inert: in
     /// Container mode the pod bootstraps the database from the `.env`
     /// (ADR 0016), and an unobserved service must never be acted on.
-    native_database: Option<NativeDatabase>,
+    pub native_database: Option<NativeDatabase>,
+    /// The Bun version `packageManager` is pinned to, resolved by the caller
+    /// when the request selects Bun: the pipeline never reaches the network.
+    pub bun_version: Option<String>,
 }
 
 impl LaravelPipeline {
-    pub fn new(
-        request: CreateLaravelProjectRequest,
-        emitter: EventEmitter,
-        service_ports: EnvServicePorts,
-        step_offset: u32,
-        app_url: String,
-        skip_service_migrations: bool,
-        native_database: Option<NativeDatabase>,
-    ) -> Self {
-        Self {
-            request,
-            emitter,
-            service_ports,
-            step_offset,
-            app_url,
-            skip_service_migrations,
-            native_database,
-        }
-    }
-
     /// Computes the pipeline step count without constructing a full pipeline.
     pub fn step_count(request: &CreateLaravelProjectRequest) -> u32 {
         compute_active_steps(request).len() as u32
     }
+}
 
+impl<R: CommandRunner> LaravelPipeline<R> {
     /// Runs all pipeline steps. On failure, cleans up the project directory.
     pub async fn run(&self, parent_dir: &Path) -> Result<PathBuf> {
         log::info!(
@@ -288,13 +278,35 @@ impl LaravelPipeline {
     async fn run_step(&self, step: Step, parent_dir: &Path, project_path: &Path) -> Result<()> {
         match step {
             Step::CreatingProject => {
-                scaffold::scaffold(&self.request, parent_dir, &self.emitter).await
+                scaffold::scaffold(
+                    &self.runner,
+                    &self.tooling,
+                    &self.request,
+                    parent_dir,
+                    &self.emitter,
+                )
+                .await
             }
             Step::PostInstall => {
-                post_install::post_install(&self.request, project_path, &self.emitter).await
+                post_install::post_install(
+                    &self.runner,
+                    &self.tooling,
+                    &self.request,
+                    project_path,
+                    self.bun_version.as_deref(),
+                    &self.emitter,
+                )
+                .await
             }
             Step::InstallingJsDeps => {
-                js_deps::install_js_deps(&self.request, project_path, &self.emitter).await
+                js_deps::install_js_deps(
+                    &self.runner,
+                    &self.tooling,
+                    &self.request,
+                    project_path,
+                    &self.emitter,
+                )
+                .await
             }
             Step::ConfiguringEnvironment => {
                 env_config::configure_env(
@@ -306,8 +318,8 @@ impl LaravelPipeline {
                 .await?;
                 vite::configure_https(
                     project_path,
-                    &crate::infra::paths::server_cert_path()?,
-                    &crate::infra::paths::server_key_path()?,
+                    &self.tooling.server_cert,
+                    &self.tooling.server_key,
                 )
                 .await
             }
@@ -316,6 +328,7 @@ impl LaravelPipeline {
                     // The name matches the .env's DB_DATABASE by construction:
                     // both derive from the same app_url slug.
                     database::create_database(
+                        &self.runner,
                         target,
                         &env_config::database_name(&self.app_url),
                         &self.emitter,
@@ -343,7 +356,8 @@ impl LaravelPipeline {
                     Ok(())
                 } else {
                     migrations::run_migrations(
-                        &self.request.php_version,
+                        &self.runner,
+                        &self.tooling,
                         project_path,
                         &self.emitter,
                     )
@@ -351,10 +365,19 @@ impl LaravelPipeline {
                 }
             }
             Step::ConfiguringTests => {
-                testing::configure_testing(&self.request, project_path, &self.emitter).await
+                testing::configure_testing(
+                    &self.runner,
+                    &self.tooling,
+                    &self.request,
+                    project_path,
+                    &self.emitter,
+                )
+                .await
             }
             Step::InstallingPackages => {
                 packages::install_packages(
+                    &self.runner,
+                    &self.tooling,
                     &self.request,
                     &self.service_ports,
                     project_path,
@@ -365,7 +388,9 @@ impl LaravelPipeline {
             }
             Step::ConfiguringProxies => proxies::configure_trusted_proxies(project_path).await,
             Step::SyncingEnv => env_sync::sync_env_example(project_path).await,
-            Step::InitializingGit => git_init::git_init(project_path, &self.emitter).await,
+            Step::InitializingGit => {
+                git_init::git_init(&self.runner, project_path, &self.emitter).await
+            }
         }
     }
 
@@ -434,44 +459,32 @@ fn compute_symfony_active_steps(request: &CreateSymfonyProjectRequest) -> Vec<&'
         .collect()
 }
 
-pub struct SymfonyPipeline {
-    request: CreateSymfonyProjectRequest,
-    emitter: EventEmitter,
-    service_ports: EnvServicePorts,
+pub struct SymfonyPipeline<R: CommandRunner = SpawningCommands> {
+    /// The process seam every step runs its commands through.
+    pub runner: R,
+    /// The resolved tooling the steps build their commands from.
+    pub tooling: GenerationTooling,
+    pub request: CreateSymfonyProjectRequest,
+    pub emitter: EventEmitter,
+    pub service_ports: EnvServicePorts,
     /// Offset for step numbering to account for pre-pipeline steps (service installs, starts).
-    step_offset: u32,
+    pub step_offset: u32,
     /// The project's resolved `local_url`; its hostname slug names the database.
-    app_url: String,
+    pub app_url: String,
     /// Same fail-closed contract as [`LaravelPipeline::native_database`]:
     /// `None` keeps the creation step inert, in Container mode the pod
     /// bootstraps the database from the `.env` (ADR 0016).
-    native_database: Option<NativeDatabase>,
+    pub native_database: Option<NativeDatabase>,
 }
 
 impl SymfonyPipeline {
-    pub fn new(
-        request: CreateSymfonyProjectRequest,
-        emitter: EventEmitter,
-        service_ports: EnvServicePorts,
-        step_offset: u32,
-        app_url: String,
-        native_database: Option<NativeDatabase>,
-    ) -> Self {
-        Self {
-            request,
-            emitter,
-            service_ports,
-            step_offset,
-            app_url,
-            native_database,
-        }
-    }
-
     /// Computes the pipeline step count without constructing a full pipeline.
     pub fn step_count(request: &CreateSymfonyProjectRequest) -> u32 {
         compute_symfony_active_steps(request).len() as u32
     }
+}
 
+impl<R: CommandRunner> SymfonyPipeline<R> {
     /// Runs all pipeline steps. On failure, cleans up the project directory.
     pub async fn run(&self, parent_dir: &Path) -> Result<PathBuf> {
         log::info!(
@@ -525,7 +538,14 @@ impl SymfonyPipeline {
     ) -> Result<()> {
         match step {
             SymfonyStep::CreatingProject => {
-                scaffold::scaffold_symfony(&self.request, parent_dir, &self.emitter).await
+                scaffold::scaffold_symfony(
+                    &self.runner,
+                    &self.tooling,
+                    &self.request,
+                    parent_dir,
+                    &self.emitter,
+                )
+                .await
             }
             SymfonyStep::ConfiguringEnvironment => {
                 env_config::configure_symfony_env(
@@ -541,6 +561,7 @@ impl SymfonyPipeline {
                     // The name matches the DATABASE_URL's path by construction:
                     // both derive from the same app_url slug.
                     database::create_database(
+                        &self.runner,
                         target,
                         &env_config::database_name(&self.app_url),
                         &self.emitter,
@@ -562,7 +583,9 @@ impl SymfonyPipeline {
                 // generation break, same reason as the Laravel step.
                 proxies::configure_symfony_trusted_proxies(project_path).await
             }
-            SymfonyStep::InitializingGit => git_init::git_init(project_path, &self.emitter).await,
+            SymfonyStep::InitializingGit => {
+                git_init::git_init(&self.runner, project_path, &self.emitter).await
+            }
         }
     }
 
@@ -580,6 +603,10 @@ impl SymfonyPipeline {
 mod tests {
     use super::*;
     use crate::domain::projects::generation::model::*;
+    use crate::domain::projects::generation::process::GenerationTooling;
+    use crate::domain::projects::generation::scripted_commands::{
+        ScriptedCommands, command_failed, silent_emitter,
+    };
     use crate::domain::services::datastore::model::{ServiceType, ServiceVersion};
 
     fn base_request() -> CreateLaravelProjectRequest {
@@ -604,6 +631,307 @@ mod tests {
             s3_storage: false,
             outdated_datastore_choices: OutdatedDatastoreChoices::default(),
         }
+    }
+
+    fn test_tooling() -> GenerationTooling {
+        GenerationTooling {
+            php_cli: "/tools/php84/php-cli".into(),
+            php_ini_scan_dir: "/conf/php/8.4".into(),
+            composer_phar: "/tools/composer.phar".into(),
+            vp: Some("/tools/vp/bin/vp".into()),
+            server_cert: "/pki/server.crt".into(),
+            server_key: "/pki/server.key".into(),
+        }
+    }
+
+    fn native_pipeline(runner: ScriptedCommands) -> LaravelPipeline<ScriptedCommands> {
+        LaravelPipeline {
+            runner,
+            tooling: test_tooling(),
+            request: base_request(),
+            emitter: silent_emitter(),
+            service_ports: EnvServicePorts {
+                db_port: None,
+                db_server_version: None,
+                redis_port: None,
+                typesense_port: None,
+                garage_s3_port: None,
+            },
+            step_offset: 0,
+            app_url: "https://test.dev.localhost".into(),
+            skip_service_migrations: false,
+            native_database: None,
+            bun_version: Some("1.2.3".into()),
+        }
+    }
+
+    /// Lays down the files `composer create-project` leaves behind, the ones
+    /// the steps without a process read and edit.
+    fn seed_scaffolded_tree(project: &Path) {
+        std::fs::create_dir_all(project.join("bootstrap")).unwrap();
+        std::fs::create_dir_all(project.join("database")).unwrap();
+        std::fs::write(
+            project.join(".env"),
+            "APP_NAME=Laravel\nAPP_URL=http://localhost\n",
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("bootstrap").join("app.php"),
+            "<?php\nreturn Application::configure(basePath: dirname(__DIR__))\n    ->withMiddleware(function (Middleware $middleware): void {\n        //\n    })->create();\n",
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("package.json"),
+            "{\"devDependencies\": {\"laravel-vite-plugin\": \"^2.0\"}}\n",
+        )
+        .unwrap();
+    }
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(ToString::to_string).collect()
+    }
+
+    #[tokio::test]
+    async fn a_laravel_generation_runs_every_command_in_order_without_a_process() {
+        let parent = tempfile::tempdir().unwrap();
+        let project = parent.path().join("test");
+        seed_scaffolded_tree(&project);
+        let pipeline = native_pipeline(ScriptedCommands::new().oks(11));
+
+        let generated = pipeline.run(parent.path()).await.unwrap();
+
+        assert_eq!(generated, project);
+        let php = "/tools/php84/php-cli";
+        let composer = "/tools/composer.phar";
+        let pest = project.join("vendor").join("bin").join("pest");
+        let pest = pest.to_str().unwrap();
+        let expected: Vec<(&str, &str, Vec<String>, &Path)> = vec![
+            (
+                "scaffold",
+                php,
+                strings(&[
+                    composer,
+                    "create-project",
+                    "laravel/laravel:^12",
+                    "test",
+                    "--no-interaction",
+                    "--remove-vcs",
+                    "--prefer-dist",
+                    "--no-scripts",
+                ]),
+                parent.path(),
+            ),
+            (
+                "post-root-package-install",
+                php,
+                strings(&[composer, "run", "post-root-package-install"]),
+                &project,
+            ),
+            (
+                "key:generate",
+                php,
+                strings(&["artisan", "key:generate", "--ansi"]),
+                &project,
+            ),
+            (
+                "js-deps",
+                "/tools/vp/bin/vp",
+                strings(&["install"]),
+                &project,
+            ),
+            (
+                "migrations",
+                php,
+                strings(&["artisan", "migrate", "--force", "--no-interaction"]),
+                &project,
+            ),
+            (
+                "testing:remove-phpunit",
+                php,
+                strings(&[
+                    composer,
+                    "remove",
+                    "phpunit/phpunit",
+                    "--dev",
+                    "--no-interaction",
+                ]),
+                &project,
+            ),
+            (
+                "testing:install-pest",
+                php,
+                strings(&[
+                    composer,
+                    "require",
+                    "pestphp/pest",
+                    "pestphp/pest-plugin-laravel",
+                    "--dev",
+                    "--no-interaction",
+                ]),
+                &project,
+            ),
+            (
+                "testing:pest-init",
+                php,
+                strings(&[pest, "--init"]),
+                &project,
+            ),
+            ("git:init", "git", strings(&["init"]), &project),
+            ("git:add", "git", strings(&["add", "."]), &project),
+            (
+                "git:commit",
+                "git",
+                strings(&[
+                    "-c",
+                    "user.name=Fadogen",
+                    "-c",
+                    "user.email=fadogen@localhost",
+                    "commit",
+                    "-m",
+                    "Initial commit",
+                ]),
+                &project,
+            ),
+        ];
+        let calls = pipeline.runner.calls();
+        let recorded: Vec<(&str, &str, Vec<String>, &Path)> = calls
+            .iter()
+            .map(|call| {
+                (
+                    call.step.as_str(),
+                    call.program.as_str(),
+                    call.args.clone(),
+                    call.current_dir
+                        .as_deref()
+                        .expect("every command sets its directory"),
+                )
+            })
+            .collect();
+        assert_eq!(recorded, expected);
+
+        // Every PHP command loads the php.ini of the project's version.
+        for call in calls.iter().filter(|call| call.program == php) {
+            assert_eq!(
+                call.env("PHP_INI_SCAN_DIR"),
+                Some("/conf/php/8.4/"),
+                "{}",
+                call.step
+            );
+        }
+
+        // The Bun version resolved ahead of the pipeline pins the manager,
+        // and the Vite server gets the certificate the tooling names.
+        let package = std::fs::read_to_string(project.join("package.json")).unwrap();
+        assert!(
+            package.contains("\"packageManager\": \"bun@1.2.3\""),
+            "{package}"
+        );
+        let env = std::fs::read_to_string(project.join(".env")).unwrap();
+        assert!(
+            env.contains("VITE_DEV_SERVER_CERT='/pki/server.crt'"),
+            "{env}"
+        );
+        assert!(
+            env.contains("VITE_DEV_SERVER_KEY='/pki/server.key'"),
+            "{env}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_command_abandons_the_next_steps_and_removes_the_project() {
+        let parent = tempfile::tempdir().unwrap();
+        let project = parent.path().join("test");
+        seed_scaffolded_tree(&project);
+        let runner = ScriptedCommands::new()
+            .oks(3)
+            .result(Err(command_failed("js-deps", "vp: install failed")));
+        let pipeline = native_pipeline(runner);
+
+        let error = pipeline.run(parent.path()).await.unwrap_err();
+
+        assert!(matches!(
+            error,
+            crate::domain::projects::error::ProjectError::CommandFailed { ref command, .. }
+                if command == "js-deps"
+        ));
+        assert_eq!(
+            pipeline.runner.steps(),
+            [
+                "scaffold",
+                "post-root-package-install",
+                "key:generate",
+                "js-deps"
+            ]
+        );
+        assert!(
+            !project.exists(),
+            "the failed project's directory is removed"
+        );
+        assert!(
+            parent.path().exists(),
+            "the watched directory itself is kept"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_symfony_webapp_generation_requires_its_pack_inside_the_project() {
+        let parent = tempfile::tempdir().unwrap();
+        let project = parent.path().join("test");
+        std::fs::create_dir_all(project.join("config").join("packages")).unwrap();
+        std::fs::write(project.join(".env"), "APP_ENV=dev\n").unwrap();
+        let pipeline = SymfonyPipeline {
+            runner: ScriptedCommands::new().oks(5),
+            tooling: test_tooling(),
+            request: base_symfony_request(),
+            emitter: silent_emitter(),
+            service_ports: EnvServicePorts {
+                db_port: None,
+                db_server_version: None,
+                redis_port: None,
+                typesense_port: None,
+                garage_s3_port: None,
+            },
+            step_offset: 0,
+            app_url: "https://test.dev.localhost".into(),
+            native_database: None,
+        };
+
+        pipeline.run(parent.path()).await.unwrap();
+
+        let calls = pipeline.runner.calls();
+        assert_eq!(
+            pipeline.runner.steps(),
+            [
+                "scaffold",
+                "scaffold:webapp",
+                "git:init",
+                "git:add",
+                "git:commit"
+            ]
+        );
+        assert_eq!(
+            calls[0].args,
+            strings(&[
+                "/tools/composer.phar",
+                "create-project",
+                "symfony/skeleton",
+                "test",
+                "--no-interaction",
+                "--remove-vcs",
+                "--prefer-dist",
+            ])
+        );
+        assert_eq!(calls[0].current_dir.as_deref(), Some(parent.path()));
+        assert_eq!(
+            calls[1].args,
+            strings(&[
+                "/tools/composer.phar",
+                "require",
+                "webapp",
+                "--no-interaction"
+            ])
+        );
+        assert_eq!(calls[1].current_dir.as_deref(), Some(project.as_path()));
     }
 
     #[test]

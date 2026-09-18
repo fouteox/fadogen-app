@@ -1,4 +1,4 @@
-use crate::domain::projects::generation::process::{git_command, run_command};
+use crate::domain::projects::generation::process::{CommandRunner, git_command};
 use crate::shared::event_emitter::EventEmitter;
 use std::path::Path;
 use std::process::Command;
@@ -26,21 +26,85 @@ fn commit_command(project_path: &Path) -> Command {
     )
 }
 
-pub async fn git_init(project_path: &Path, emitter: &EventEmitter) -> Result<()> {
-    run_command(
-        git_command(project_path, &["init"]),
-        "git:init",
-        Some(emitter),
-    )
-    .await?;
-    run_command(
-        git_command(project_path, &["add", "."]),
-        "git:add",
-        Some(emitter),
-    )
-    .await?;
-    run_command(commit_command(project_path), "git:commit", Some(emitter)).await?;
+pub async fn git_init(
+    runner: &impl CommandRunner,
+    project_path: &Path,
+    emitter: &EventEmitter,
+) -> Result<()> {
+    runner
+        .run(
+            git_command(project_path, &["init"]),
+            "git:init",
+            Some(emitter),
+        )
+        .await?;
+    runner
+        .run(
+            git_command(project_path, &["add", "."]),
+            "git:add",
+            Some(emitter),
+        )
+        .await?;
+    runner
+        .run(commit_command(project_path), "git:commit", Some(emitter))
+        .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod orchestration_tests {
+    use super::*;
+    use crate::domain::projects::generation::scripted_commands::{
+        ScriptedCommands, command_failed, silent_emitter,
+    };
+    #[tokio::test]
+    async fn the_three_git_gestures_run_in_the_project_with_a_pinned_identity() {
+        let runner = ScriptedCommands::new().oks(3);
+        let project = Path::new("/projects/alpha");
+
+        git_init(&runner, project, &silent_emitter()).await.unwrap();
+
+        let calls = runner.calls();
+        assert_eq!(runner.steps(), ["git:init", "git:add", "git:commit"]);
+        for call in &calls {
+            assert_eq!(call.program, "git");
+            assert_eq!(call.current_dir.as_deref(), Some(project));
+            assert!(call.streamed);
+        }
+        assert_eq!(calls[0].args, ["init"]);
+        assert_eq!(calls[1].args, ["add", "."]);
+        assert_eq!(
+            calls[2].args,
+            [
+                "-c",
+                "user.name=Fadogen",
+                "-c",
+                "user.email=fadogen@localhost",
+                "commit",
+                "-m",
+                "Initial commit",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_first_refusal_abandons_the_remaining_gestures() {
+        let runner = ScriptedCommands::new().ok("").result(Err(command_failed(
+            "git:add",
+            "fatal: not a git repository",
+        )));
+
+        let error = git_init(&runner, Path::new("/projects/alpha"), &silent_emitter())
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            error,
+            crate::domain::projects::error::ProjectError::CommandFailed { ref command, .. }
+                if command == "git:add"
+        ));
+        assert_eq!(runner.steps(), ["git:init", "git:add"]);
+    }
 }
 
 #[cfg(all(test, unix))]

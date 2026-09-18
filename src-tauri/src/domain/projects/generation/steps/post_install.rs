@@ -1,7 +1,5 @@
 use crate::domain::projects::generation::model::{CreateLaravelProjectRequest, JsPackageManager};
-use crate::domain::projects::generation::process::{
-    artisan_command, composer_command, run_command,
-};
+use crate::domain::projects::generation::process::{CommandRunner, GenerationTooling};
 use crate::infra::http::fetch_json;
 use crate::shared::event_emitter::EventEmitter;
 use serde::Deserialize;
@@ -26,25 +24,22 @@ const ALL_LOCKFILES: &[&str] = &[
 ];
 
 pub async fn post_install(
+    runner: &impl CommandRunner,
+    tooling: &GenerationTooling,
     request: &CreateLaravelProjectRequest,
     project_path: &Path,
+    bun_version: Option<&str>,
     emitter: &EventEmitter,
 ) -> Result<()> {
     // Run post-root-package-install
-    let cmd = composer_command(
-        &request.php_version,
-        project_path,
-        &["run", "post-root-package-install"],
-    )?;
-    run_command(cmd, "post-root-package-install", Some(emitter)).await?;
+    let cmd = tooling.composer_command(project_path, &["run", "post-root-package-install"]);
+    runner
+        .run(cmd, "post-root-package-install", Some(emitter))
+        .await?;
 
     // Generate application key
-    let cmd = artisan_command(
-        &request.php_version,
-        project_path,
-        &["key:generate", "--ansi"],
-    )?;
-    run_command(cmd, "key:generate", Some(emitter)).await?;
+    let cmd = tooling.artisan_command(project_path, &["key:generate", "--ansi"]);
+    runner.run(cmd, "key:generate", Some(emitter)).await?;
 
     // Remove all JS lockfiles (the chosen package manager will create its own)
     for lockfile in ALL_LOCKFILES {
@@ -66,7 +61,14 @@ pub async fn post_install(
             tokio::fs::write(project_path.join(lockfile), "").await?;
         }
         None if matches!(request.js_package_manager, JsPackageManager::Bun) => {
-            let version = fetch_latest_bun_version().await?;
+            // Resolved ahead of the pipeline whenever the request selects
+            // Bun, so the generation itself never reaches the network.
+            let version = bun_version.ok_or_else(|| {
+                crate::domain::projects::error::ProjectError::GenerationFailed {
+                    step: "post-install".into(),
+                    detail: "The Bun version to pin was not resolved".into(),
+                }
+            })?;
             log::info!("[Generation] Pinning packageManager to bun@{}", version);
             set_package_manager_field(project_path, &format!("bun@{version}")).await?;
         }
@@ -76,7 +78,8 @@ pub async fn post_install(
     Ok(())
 }
 
-async fn fetch_latest_bun_version() -> Result<String> {
+/// The latest released Bun version, from the GitHub API.
+pub async fn fetch_latest_bun_version() -> Result<String> {
     let release: BunRelease = fetch_json(BUN_LATEST_RELEASE_URL, 30).await.map_err(|e| {
         crate::domain::projects::error::ProjectError::GenerationFailed {
             step: "post-install".into(),
