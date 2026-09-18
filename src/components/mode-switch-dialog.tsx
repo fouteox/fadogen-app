@@ -76,6 +76,11 @@ interface ModeSwitchDialogProps {
    * developer silenced it for every project (ADR 0025).
    */
   showDataNotice: boolean;
+  /**
+   * Whether the notice also announces the linger, which `announcesLinger`
+   * decides: only a host that runs the Engine itself has one to turn on.
+   */
+  announcesLinger: boolean;
   busy: boolean;
   /** `silenced` is the "do not show this again" box. */
   onConfirm: (silenced: boolean) => void;
@@ -99,6 +104,7 @@ export function ModeSwitchDialog({
   target,
   plan,
   showDataNotice,
+  announcesLinger,
   busy,
   onConfirm,
   onCancel,
@@ -137,6 +143,14 @@ export function ModeSwitchDialog({
           </DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
+
+        {!toNative && announcesLinger && (
+          <p className="text-sm text-muted-foreground">
+            {t(
+              "Fadogen turns on lingering for your user, so your pods keep running after you log out and come back when this machine boots. It is a setting of your user account: it stays on after Fadogen is gone, until you run loginctl disable-linger.",
+            )}
+          </p>
+        )}
 
         {!toNative && showDataNotice && acts && (
           <p className="text-sm text-muted-foreground">

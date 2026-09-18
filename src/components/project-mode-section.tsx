@@ -16,7 +16,7 @@ import * as api from "@/lib/api";
 import { containerModeNote } from "@/lib/container-mode";
 import { dataCopyPhaseLabel } from "@/lib/data-copy";
 import { isNativePlanEmpty } from "@/lib/native-plan";
-import { containerModeUnavailableReason } from "@/lib/podman";
+import { announcesLinger, containerModeUnavailableReason } from "@/lib/podman";
 import { getErrorMessage } from "@/lib/utils";
 import { useDataCopyStore } from "@/stores/data-copy";
 import type { NativeSwitchPlan } from "@/bindings";
@@ -172,6 +172,7 @@ export function ProjectModeSection({ project }: { project: Project }) {
         target={pending?.target ?? DEV_MODE.NATIVE}
         plan={pending?.plan ?? null}
         showDataNotice={showsDataNotice}
+        announcesLinger={announcesLinger(status, showsDataNotice)}
         busy={modeMutation.isPending}
         onConfirm={(silenced) => void confirmPending(silenced)}
         onCancel={() => setPending(null)}

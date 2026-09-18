@@ -225,6 +225,8 @@
   "Extracting...": "Extracting...",
   "Fadogen Caddy image": "Fadogen Caddy image",
   "Fadogen cannot tell which cache keys belong to this project: they stay on the side they are on, in both directions.": "Fadogen cannot tell which cache keys belong to this project: they stay on the side they are on, in both directions.",
+  "Fadogen could not enable lingering for your user: your pods stop when you log out and only come back when you log in again. Enable it yourself:": "Fadogen could not enable lingering for your user: your pods stop when you log out and only come back when you log in again. Enable it yourself:",
+  "Fadogen turns on lingering for your user, so your pods keep running after you log out and come back when this machine boots. It is a setting of your user account: it stays on after Fadogen is gone, until you run loginctl disable-linger.": "Fadogen turns on lingering for your user, so your pods keep running after you log out and come back when this machine boots. It is a setting of your user account: it stays on after Fadogen is gone, until you run loginctl disable-linger.",
   "Failed": "Failed",
   "Failed to complete setup": "Failed to complete setup",
   "Failed to connect GitHub": "Failed to connect GitHub",

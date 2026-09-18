@@ -5,6 +5,7 @@ import { useMachinePhase, useModeStatus } from "@/hooks/queries/use-mode";
 import {
   containerModeNextStep,
   containerModeUnavailableReason,
+  hostWarningNotice,
   isTransientMachineState,
   machineStateLabel,
   shownMachineState,
@@ -14,14 +15,15 @@ import {
  * Engine card: whether Podman makes the Container mode available, and when it
  * does not, why and what the developer can do about it. Fadogen never installs
  * Podman nor elevates privileges on their behalf. The Machine line follows
- * `shownMachineState`: a host that runs the Engine itself shows none.
+ * `shownMachineState`: a host that runs the Engine itself shows none, and is
+ * the only one that ever carries host warnings.
  */
 export function PodmanStatusCard() {
   const { t } = useTranslation();
   const status = useModeStatus();
   const machinePhase = useMachinePhase();
   if (status === null) return null;
-  const { podman, hasContainerProjects } = status;
+  const { podman, hasContainerProjects, hostWarnings } = status;
   const machine = shownMachineState(status, machinePhase);
   const reason = containerModeUnavailableReason(t, podman);
   const nextStep = containerModeNextStep(t, podman);
@@ -54,6 +56,22 @@ export function PodmanStatusCard() {
             )}
           </div>
         )}
+        {hostWarnings.map((warning) => {
+          const notice = hostWarningNotice(t, warning);
+          return (
+            <div key={warning.kind} className="mt-1 text-xs text-warning">
+              <div>{notice.message}</div>
+              {notice.command !== null && (
+                <code className="mt-1 block select-all font-mono text-foreground">
+                  {notice.command}
+                </code>
+              )}
+              {notice.detail !== null && (
+                <div className="mt-1 text-muted-foreground">{notice.detail}</div>
+              )}
+            </div>
+          );
+        })}
         {reason !== null && (
           <div className="mt-1 text-xs text-destructive">
             <div>{reason}</div>
