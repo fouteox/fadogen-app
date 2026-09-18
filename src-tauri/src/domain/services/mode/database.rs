@@ -265,7 +265,13 @@ pub async fn finish(
             }
             reconcile(podman, &format!("fadogen-{}-db", pod.slug), database)
                 .await
-                .map_err(|_| {
+                .map_err(|phase| {
+                    // The phase is one of a few fixed words and never the
+                    // client's own output, which can echo whole queries.
+                    log::warn!(
+                        "[Mode] Identity reconciliation of {} stopped: {phase}",
+                        pod.slug
+                    );
                     failure(
                         pod,
                         "database identity reconciliation failed; retry the project gesture",
