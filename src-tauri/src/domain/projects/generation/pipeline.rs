@@ -276,7 +276,8 @@ impl<R: CommandRunner> LaravelPipeline<R> {
                 scaffold::scaffold(&self.runner, &self.request, parent_dir, &self.emitter).await
             }
             Step::PostInstall => {
-                post_install::post_install(&self.request, project_path, &self.emitter).await
+                post_install::post_install(&self.runner, &self.request, project_path, &self.emitter)
+                    .await
             }
             Step::InstallingJsDeps => {
                 js_deps::install_js_deps(&self.request, project_path, &self.emitter).await

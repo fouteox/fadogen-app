@@ -1,6 +1,6 @@
 use crate::domain::projects::generation::model::{CreateLaravelProjectRequest, JsPackageManager};
 use crate::domain::projects::generation::process::{
-    artisan_command, composer_command, run_command,
+    CommandRunner, artisan_command, composer_command,
 };
 use crate::infra::http::fetch_json;
 use crate::shared::event_emitter::EventEmitter;
@@ -26,6 +26,7 @@ const ALL_LOCKFILES: &[&str] = &[
 ];
 
 pub async fn post_install(
+    runner: &impl CommandRunner,
     request: &CreateLaravelProjectRequest,
     project_path: &Path,
     emitter: &EventEmitter,
@@ -36,7 +37,9 @@ pub async fn post_install(
         project_path,
         &["run", "post-root-package-install"],
     )?;
-    run_command(cmd, "post-root-package-install", Some(emitter)).await?;
+    runner
+        .run(cmd, "post-root-package-install", Some(emitter))
+        .await?;
 
     // Generate application key
     let cmd = artisan_command(
@@ -44,7 +47,7 @@ pub async fn post_install(
         project_path,
         &["key:generate", "--ansi"],
     )?;
-    run_command(cmd, "key:generate", Some(emitter)).await?;
+    runner.run(cmd, "key:generate", Some(emitter)).await?;
 
     // Remove all JS lockfiles (the chosen package manager will create its own)
     for lockfile in ALL_LOCKFILES {
