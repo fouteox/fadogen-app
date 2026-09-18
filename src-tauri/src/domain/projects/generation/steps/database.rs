@@ -7,7 +7,7 @@
 //! check before `CREATE DATABASE` on PostgreSQL.
 
 use crate::domain::projects::error::ProjectError;
-use crate::domain::projects::generation::process::run_command;
+use crate::domain::projects::generation::process::CommandRunner;
 use crate::domain::services::datastore::model::ServiceType;
 use crate::infra::command::silent_cmd;
 use crate::shared::event_emitter::EventEmitter;
@@ -50,6 +50,7 @@ pub fn matching_running_database(
 
 /// Creates the database on the target service if it does not exist yet.
 pub async fn create_database(
+    runner: &impl CommandRunner,
     target: &NativeDatabase,
     database: &str,
     emitter: &EventEmitter,
@@ -60,24 +61,24 @@ pub async fn create_database(
         ServiceType::MariaDB => {
             let (executable, args) =
                 mysql_family_create_command("mariadb", &target.binary_dir, target.port, database);
-            run(executable, args, Some(emitter)).await?;
+            run(runner, executable, args, Some(emitter)).await?;
         }
         ServiceType::MySQL => {
             let (executable, args) =
                 mysql_family_create_command("mysql", &target.binary_dir, target.port, database);
-            run(executable, args, Some(emitter)).await?;
+            run(runner, executable, args, Some(emitter)).await?;
         }
         ServiceType::PostgreSQL => {
             let (executable, args) =
                 postgres_exists_command(&target.binary_dir, target.port, database);
-            let stdout = run(executable, args, None).await?;
+            let stdout = run(runner, executable, args, None).await?;
             if postgres_database_exists(&stdout) {
                 log::info!("[Generation] Database '{database}' already exists, nothing to create");
                 return Ok(());
             }
             let (executable, args) =
                 postgres_create_command(&target.binary_dir, target.port, database);
-            run(executable, args, Some(emitter)).await?;
+            run(runner, executable, args, Some(emitter)).await?;
         }
         ServiceType::Redis | ServiceType::Valkey => {
             return Err(ProjectError::GenerationFailed {
@@ -94,13 +95,14 @@ pub async fn create_database(
 }
 
 async fn run(
+    runner: &impl CommandRunner,
     executable: PathBuf,
     args: Vec<String>,
     emitter: Option<&EventEmitter>,
 ) -> Result<String> {
     let mut cmd = silent_cmd(&executable);
     cmd.args(&args);
-    run_command(cmd, STEP_NAME, emitter).await
+    runner.run(cmd, STEP_NAME, emitter).await
 }
 
 /// The database name is interpolated into SQL below, so it must be a bare
