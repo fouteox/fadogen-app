@@ -144,6 +144,16 @@ pub enum ProjectTarget {
 }
 
 impl ProjectTarget {
+    /// The gesture a freshly created project owes its mode: a project
+    /// created in Container mode is born switched on with the cache engine
+    /// its form chose, a native one owes nothing.
+    pub fn at_birth(mode: DevMode, born_cache: Option<CacheEngine>) -> Option<Self> {
+        match mode {
+            DevMode::Container => Some(Self::Born(born_cache)),
+            DevMode::Native => None,
+        }
+    }
+
     /// Whether this target leaves the project in the Container mode: what
     /// decides that the Engine and the Machine are made ready, and that the
     /// project's tunnel goes down.
@@ -1380,6 +1390,75 @@ mod tests {
                 .reference_dir
                 .join("fadogen-alpha.applied")
                 .is_file()
+        );
+    }
+
+    #[test]
+    fn only_a_project_created_in_container_mode_gets_a_birth_gesture() {
+        assert_eq!(
+            ProjectTarget::at_birth(DevMode::Container, Some(CacheEngine::Valkey)),
+            Some(ProjectTarget::Born(Some(CacheEngine::Valkey)))
+        );
+        assert_eq!(
+            ProjectTarget::at_birth(DevMode::Container, None),
+            Some(ProjectTarget::Born(None))
+        );
+        assert_eq!(
+            ProjectTarget::at_birth(DevMode::Native, Some(CacheEngine::Valkey)),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn the_birth_gesture_deposits_the_pod_switched_on_and_starts_it() {
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let alpha = create_project(&pool, "alpha", "8.4").await;
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php: present
+            .ssh_output(ok_ssh()) // batched deposit of the pod and its member
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()); // restart fadogen-alpha-pod.service
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+
+        switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
+            &alpha.id,
+            ProjectTarget::at_birth(DevMode::Container, None).expect("a birth gesture"),
+            &mut steps,
+        )
+        .await
+        .expect("the birth gesture succeeds");
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 4);
+        assert!(matches!(&calls[1], PodmanCall::Ssh { stdin: Some(_), .. }));
+        assert_eq!(
+            calls[3],
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "restart",
+                "fadogen-alpha-pod.service"
+            ])
+        );
+        let reference =
+            std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-alpha.pod")).unwrap();
+        assert!(reference.contains("[Install]\nWantedBy=default.target"));
+        assert!(
+            crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone())
+                .get_by_id(&alpha.id)
+                .await
+                .unwrap()
+                .container_born_on
         );
     }
 
