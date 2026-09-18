@@ -17,7 +17,7 @@ export function containerModeUnavailableReason(t: TFunction, podman: PodmanStatu
     case null:
       return null;
     case "platformUnsupported":
-      return t("Container mode is only available on macOS with Apple silicon");
+      return t("Container mode is only available on Linux and on macOS with Apple silicon");
     case "podmanNotInstalled":
       return t("Podman is not installed");
     case "podmanTooOld":
@@ -32,24 +32,41 @@ export function containerModeUnavailableReason(t: TFunction, podman: PodmanStatu
 
 /**
  * What the developer can do about an unavailable Container mode. Fadogen never
- * installs Podman nor elevates privileges: it only points the way.
+ * installs Podman nor elevates privileges: it only points the way, to Homebrew
+ * on a host that has a Machine and to the distribution's package manager on a
+ * host that runs the Engine itself.
  */
-export function containerModeNextStep(t: TFunction, podman: PodmanStatus): string | null {
+export function containerModeNextStep(
+  t: TFunction,
+  podman: PodmanStatus,
+  host: Pick<ModeStatus, "hasMachine">,
+): string | null {
+  const values = { minimum: podman.minimumVersion };
   switch (podman.unavailableReason) {
     case null:
       return null;
     case "platformUnsupported":
       return t("Only the native mode is available on this machine.");
     case "podmanNotInstalled":
-      return t(
-        "Install Podman {{minimum}} or later yourself (brew install podman, or the installer from podman.io), then come back here.",
-        { minimum: podman.minimumVersion },
-      );
+      return host.hasMachine
+        ? t(
+            "Install Podman {{minimum}} or later yourself (brew install podman, or the installer from podman.io), then come back here.",
+            values,
+          )
+        : t(
+            "Install Podman {{minimum}} or later yourself with the package manager of your distribution, then come back here.",
+            values,
+          );
     case "podmanTooOld":
-      return t(
-        "Update Podman to {{minimum}} or later yourself (brew upgrade podman, or the installer from podman.io), then come back here.",
-        { minimum: podman.minimumVersion },
-      );
+      return host.hasMachine
+        ? t(
+            "Update Podman to {{minimum}} or later yourself (brew upgrade podman, or the installer from podman.io), then come back here.",
+            values,
+          )
+        : t(
+            "Update Podman to {{minimum}} or later yourself with the package manager of your distribution, then come back here.",
+            values,
+          );
     case "probeFailed":
       return t("Check that `podman --version` works in a terminal, then come back here.");
   }

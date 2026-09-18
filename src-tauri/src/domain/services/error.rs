@@ -19,7 +19,7 @@ pub enum ServiceError {
     PodmanNotInstalled,
     #[error("Podman {version} is too old, {minimum} or later is required")]
     PodmanTooOld { version: String, minimum: String },
-    #[error("Container mode is only available on macOS with Apple silicon")]
+    #[error("Container mode is only available on Linux and on macOS with Apple silicon")]
     ContainerModeUnsupportedPlatform,
     #[error("Podman could not be probed: {0}")]
     PodmanProbeFailed(String),
