@@ -93,6 +93,7 @@ pub async fn get_mode_status(
         podman: podman_status,
         has_machine: podman.channel() == Channel::Machine,
         machine: host.and_then(HostState::machine),
+        host_warnings: Vec::new(),
         units,
         caddy_running,
         startup_reconciliation_error: None,

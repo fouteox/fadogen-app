@@ -829,6 +829,28 @@ export type GeneratedIdentity = {
 	mnemonic: string,
 };
 
+/**
+ *  Something about the host that leaves the Container mode working but
+ *  degraded, shown by the mode status until the host changes. Only a host
+ *  that runs the Engine itself ever carries one.
+ */
+export type HostWarning = 
+/**
+ *  The user's linger is off and the app could not turn it on: the pods
+ *  stop when the user logs out and only come back at the next login.
+ */
+{ kind: "lingerDisabled"; 
+/**
+ *  The command that turns the linger on with the rights the app
+ *  does not have, ready to paste in a terminal.
+ */
+command: string; 
+/**
+ *  What the refused command said, trimmed. Nothing is assumed about
+ *  its wording.
+ */
+stderr: string };
+
 export type Ide = "vscode" | "cursor" | "phpstorm";
 
 export type IdeInfo = {
@@ -1031,6 +1053,12 @@ export type ModeStatus = {
 	 *  host that has none.
 	 */
 	machine: MachineState | null,
+	/**
+	 *  What degrades the Container mode on this host, filled by the
+	 *  application layer from its state: the checks behind it run where the
+	 *  Engine is made ready and at launch, never at every poll.
+	 */
+	hostWarnings: HostWarning[],
 	/**
 	 *  State of Fadogen's Units, observed only with a container project on a
 	 *  ready host, a running Machine or a host that needs none, `None`
