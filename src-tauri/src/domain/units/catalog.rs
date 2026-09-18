@@ -6,7 +6,7 @@
 
 use super::model::{
     ContainerUnit, ContainerUser, EnvVar, InstallTarget, MountRelabel, NetworkUnit, PinnedImage,
-    PodUnit, PublishedPort, RestartPolicy, Unit, VolumeMount, VolumeUnit,
+    PodNetwork, PodUnit, PublishedPort, RestartPolicy, Unit, VolumeMount, VolumeUnit,
 };
 use super::quadlet::Quadlet;
 use crate::domain::services::mailpit::MAILPIT_SMTP_PORT;
@@ -374,6 +374,34 @@ pub struct SharedReverb {
     pub scheme: String,
 }
 
+/// What a project pod owes to the host it runs on, every field a fact of
+/// the platform and none of the project. Plain data like the rest of the
+/// spec: [`Platform::pod_host`](crate::domain::services::mode::engine::Platform::pod_host)
+/// resolves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PodHost {
+    /// Address the pod reaches the host loopback on
+    /// ([`Platform::host_gateway`](crate::domain::services::mode::engine::Platform::host_gateway)),
+    /// `None` on a platform with no measured gateway: the shared services
+    /// are native and the pod joins them there (ADR 0025).
+    pub gateway: Option<&'static str>,
+    /// Network of the pod
+    /// ([`pod_network`](crate::domain::services::mode::engine::pod_network)):
+    /// the shared network Unit, or the pod's own mapping to the host
+    /// loopback where Podman takes no bridge beside it.
+    pub network: PodNetwork,
+    /// User the PHP member runs as
+    /// ([`php_member_user`](crate::domain::services::mode::engine::php_member_user)),
+    /// `None` for the image default. The PHP member alone carries it: the
+    /// database and cache members keep their image's user on every platform.
+    pub php_user: Option<ContainerUser>,
+    /// SELinux relabel of the project tree's bind mount
+    /// ([`project_mount_relabel`](crate::domain::services::mode::engine::project_mount_relabel)),
+    /// `None` for a mount left unlabeled. The named volumes of the database
+    /// and cache members never carry it.
+    pub project_relabel: Option<MountRelabel>,
+}
+
 /// One project as the dynamic catalog needs it, all fields plain data so the
 /// caller resolves database state (default PHP version, allocated port) first.
 pub struct ProjectPodSpec<'a> {
@@ -407,21 +435,9 @@ pub struct ProjectPodSpec<'a> {
     /// project's volumes, and a later project reusing the slug must never
     /// mount them. Lowercase alphanumeric only; asserted like the slug.
     pub volume_key: &'a str,
-    /// Address the pod reaches the host loopback on
-    /// ([`Platform::host_gateway`](crate::domain::services::mode::engine::Platform::host_gateway)),
-    /// `None` on a platform with no measured gateway: the shared services
-    /// are native and the pod joins them there (ADR 0025).
-    pub host_gateway: Option<&'static str>,
-    /// User the PHP member runs as
-    /// ([`php_member_user`](crate::domain::services::mode::engine::php_member_user)),
-    /// `None` for the image default. The PHP member alone carries it: the
-    /// database and cache members keep their image's user on every platform.
-    pub php_user: Option<ContainerUser>,
-    /// SELinux relabel of the project tree's bind mount
-    /// ([`project_mount_relabel`](crate::domain::services::mode::engine::project_mount_relabel)),
-    /// `None` for a mount left unlabeled. The named volumes of the database
-    /// and cache members never carry it.
-    pub project_relabel: Option<MountRelabel>,
+    /// What the pod owes to the host it runs on
+    /// ([`Platform::pod_host`](crate::domain::services::mode::engine::Platform::pod_host)).
+    pub host: PodHost,
     /// Database member of the pod, derived from the project's `.env`
     /// (`DB_CONNECTION`); `None` for SQLite or no database at all.
     pub database: Option<&'a ProjectDatabase>,
@@ -568,13 +584,13 @@ pub fn file_belongs_to_project(slug: &str, file_name: &str) -> bool {
 /// The pod grouping one project's containers (ADR 0013): its generated
 /// service starts and stops the whole project.
 ///
-/// Network-facing directives live here, never on the members: the pod joins
-/// `fadogen.network` and publishes the project's allocated port to FrankenPHP's
-/// HTTP port on the host loopback (ADR 0014). A switched-on project gets an
-/// `[Install]` section so systemd brings the pod back at Machine boot; a
-/// switched-off one gets none, the section's presence in the deposited file
-/// is the desired state, `systemctl --user enable` being refused on
-/// Quadlet-generated services (ADR 0017).
+/// Network-facing directives live here, never on the members: the pod takes
+/// the network its host gives it and publishes the project's allocated port
+/// to FrankenPHP's HTTP port on the host loopback (ADR 0014). A switched-on
+/// project gets an `[Install]` section so systemd brings the pod back at
+/// Machine boot; a switched-off one gets none, the section's presence in the
+/// deposited file is the desired state, `systemctl --user enable` being
+/// refused on Quadlet-generated services (ADR 0017).
 pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
     assert_shell_safe_slug(spec.slug);
     assert_shell_safe_volume_key(spec.volume_key);
@@ -582,7 +598,7 @@ pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
     let mut unit = PodUnit::new(&name);
     unit.description = Some(format!("Fadogen project {}", spec.slug));
     unit.pod_name = Some(name);
-    unit.networks = vec![FADOGEN_NETWORK_UNIT.into()];
+    unit.networks = vec![spec.host.network.clone()];
     unit.ports = vec![PublishedPort::loopback_to(
         spec.container_port,
         FRANKENPHP_HTTP_PORT,
@@ -613,7 +629,7 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
     unit.description = Some(format!("Fadogen project {} PHP", spec.slug));
     unit.container_name = Some(name);
     unit.pod = Some(pod_name);
-    unit.user = spec.php_user;
+    unit.user = spec.host.php_user;
     let path = spec.path.display();
     unit.environment = vec![
         // The image is told the app lives outside /var/www/html, as its
@@ -631,10 +647,10 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
     ];
     // Mailpit is native only (ADR 0025): from a pod member, 127.0.0.1 is
     // the pod itself, so the shared SMTP is reached on the host gateway,
-    // where gvproxy presents the connection to the native binary as coming
-    // from the host loopback. A real environment variable overrides the
-    // project's .env value.
-    if let Some(gateway) = spec.host_gateway {
+    // where the native binary sees the connection come from the host
+    // loopback. A real environment variable overrides the project's .env
+    // value.
+    if let Some(gateway) = spec.host.gateway {
         unit.environment.extend([
             EnvVar::new("MAIL_HOST", gateway),
             EnvVar::new(
@@ -735,7 +751,7 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         ]);
     }
     let mut project = VolumeMount::host_path(spec.path, path.to_string());
-    project.relabel = spec.project_relabel;
+    project.relabel = spec.host.project_relabel;
     unit.volumes = vec![project];
     // Octane opt-in: Exec= replaces the image's classic-mode CMD with
     // octane:start on FrankenPHP, bound to the same unprivileged HTTP port
@@ -1125,12 +1141,25 @@ pub const RETIRED_UNITS: &[RetiredUnit] = &[RetiredUnit {
     service_name: "mailpit.service",
 }];
 
-/// Every Unit Fadogen deposits. Mailpit left the catalog with ADR 0025,
-/// the shared services are native and the pods join them on the host
-/// gateway, so the network, which isolates the pods from the user's other
-/// containers, is the whole static catalog.
-pub fn fadogen_units() -> Vec<Unit> {
-    vec![fadogen_network().into()]
+/// The network Unit behind `pod_network`, `None` for a pod network written
+/// as it is, which has no Unit to deliver.
+pub fn pod_network_unit(pod_network: &PodNetwork) -> Option<NetworkUnit> {
+    match pod_network {
+        PodNetwork::Unit(name) if name == FADOGEN_NETWORK_UNIT => Some(fadogen_network()),
+        PodNetwork::Unit(_) | PodNetwork::Verbatim(_) => None,
+    }
+}
+
+/// Every Unit Fadogen deposits beside the projects, given the network their
+/// pods take. Mailpit left the catalog with ADR 0025, the shared services
+/// are native and the pods join them on the host gateway, so the network
+/// Unit the pods join, which isolates them from the user's other containers,
+/// is the whole static catalog, and pods that join none leave it empty.
+pub fn fadogen_units(pod_network: &PodNetwork) -> Vec<Unit> {
+    pod_network_unit(pod_network)
+        .into_iter()
+        .map(Unit::from)
+        .collect()
 }
 
 /// Every Unit of one project: pod first so its members can reference it,
@@ -1172,7 +1201,10 @@ mod tests {
     fn no_retired_unit_is_still_delivered() {
         // A name in both lists would have the reconciliation remove what it
         // just deposited, once per launch.
-        let delivered: Vec<String> = fadogen_units().iter().map(Quadlet::file_name).collect();
+        let delivered: Vec<String> = fadogen_units(&spec().host.network)
+            .iter()
+            .map(Quadlet::file_name)
+            .collect();
         for retired in RETIRED_UNITS {
             assert!(
                 !delivered.contains(&retired.file_name.to_string()),
@@ -1188,8 +1220,19 @@ mod tests {
         // the pods reach it on the host gateway. Nothing else is shared
         // between projects, so the network, which isolates the pods from
         // the user's other containers, is all that is left.
-        let names: Vec<String> = fadogen_units().iter().map(Quadlet::file_name).collect();
+        let names: Vec<String> = fadogen_units(&spec().host.network)
+            .iter()
+            .map(Quadlet::file_name)
+            .collect();
         assert_eq!(names, ["fadogen.network"]);
+    }
+
+    #[test]
+    fn the_static_catalog_is_empty_where_the_pods_join_no_network_unit() {
+        // On a rootless Linux host every pod carries its own pasta mapping
+        // and Podman refuses a bridge beside it: `fadogen.network` would
+        // have no pod to isolate, so it is not delivered (ADR 0025).
+        assert!(fadogen_units(&linux_spec().host.network).is_empty());
     }
 
     #[test]
@@ -1262,9 +1305,12 @@ mod tests {
             enabled: true,
             octane: false,
             volume_key: "a1b2c3d4",
-            host_gateway: Some("host.containers.internal"),
-            php_user: None,
-            project_relabel: None,
+            host: PodHost {
+                gateway: Some("host.containers.internal"),
+                network: PodNetwork::Unit("fadogen".into()),
+                php_user: None,
+                project_relabel: None,
+            },
             database: None,
             cache: None,
             typesense: false,
@@ -1273,13 +1319,18 @@ mod tests {
         }
     }
 
-    /// The same project on a rootless Linux host, where the PHP member runs
-    /// as root of the container and mounts the project tree with the shared
-    /// relabel (ADR 0014).
+    /// The same project on a rootless Linux host, where the pod carries its
+    /// own pasta mapping to the host loopback (ADR 0025), and the PHP member
+    /// runs as root of the container and mounts the project tree with the
+    /// shared relabel (ADR 0014).
     fn linux_spec() -> ProjectPodSpec<'static> {
         ProjectPodSpec {
-            php_user: Some(ContainerUser::ROOT),
-            project_relabel: Some(MountRelabel::Shared),
+            host: PodHost {
+                gateway: Some("169.254.1.3"),
+                network: PodNetwork::Verbatim("pasta:--map-host-loopback,169.254.1.3".into()),
+                php_user: Some(ContainerUser::ROOT),
+                project_relabel: Some(MountRelabel::Shared),
+            },
             ..spec()
         }
     }
@@ -2310,7 +2361,10 @@ Restart=always
             scheme: "http".into(),
         };
         let gatewayless = ProjectPodSpec {
-            host_gateway: None,
+            host: PodHost {
+                gateway: None,
+                ..spec().host
+            },
             typesense: true,
             s3_endpoint: Some(&endpoint),
             reverb: Some(&reverb),
@@ -2367,11 +2421,12 @@ Restart=always
     }
 
     #[test]
-    fn linux_changes_the_user_and_the_project_mount_of_the_php_member_alone() {
+    fn linux_changes_the_user_the_project_mount_and_the_gateway_of_the_php_member_alone() {
         // Rootless, the default user namespace sends uid 33 to a sub-uid
         // that cannot write into the project tree, while root of the
         // container is the host user (ADR 0014). With the relabeled mount of
-        // the project, the user is all the platform changes in the member.
+        // the project and the address of the pasta mapping (ADR 0025), the
+        // user is all the platform changes in the member.
         let render = |spec: &ProjectPodSpec| {
             project_php(spec)
                 .expect("PHP 8.4 has a FrankenPHP image")
@@ -2386,6 +2441,8 @@ Restart=always
             added,
             [
                 "User=0:0",
+                "Environment=MAIL_HOST=169.254.1.3",
+                "Environment=MAILER_DSN=smtp://169.254.1.3:1025",
                 "Volume=/Users/dev/My Projects/myapp:/Users/dev/My Projects/myapp:z"
             ]
         );
@@ -2423,7 +2480,7 @@ Restart=always
         // both platforms, stateful members included.
         let database = mariadb();
         let cache = redis();
-        let mut units = fadogen_units();
+        let mut units = fadogen_units(&spec().host.network);
         for base in [spec(), linux_spec()] {
             let spec = ProjectPodSpec {
                 database: Some(&database),
@@ -2455,8 +2512,9 @@ Restart=always
     fn linux_leaves_the_user_namespace_and_the_stateful_members_alone() {
         // `UserNS=keep-id` on the pod would run every member in uid 33, and
         // was set aside for it (ADR 0014): no Unit names a user namespace,
-        // and the database and cache members render as they do on macOS,
-        // their named volumes carrying no relabel.
+        // the pod differs from the macOS one by its network alone, and the
+        // database and cache members render as they do on macOS, their named
+        // volumes carrying no relabel.
         let database = mariadb();
         let cache = redis();
         let with_members = |base: ProjectPodSpec<'static>| ProjectPodSpec {
@@ -2468,7 +2526,13 @@ Restart=always
         for unit in project_units(&linux).expect("PHP 8.4 has a FrankenPHP image") {
             assert!(!unit.render().contains("UserNS="), "{}", unit.file_name());
         }
-        assert_eq!(project_pod(&linux).render(), project_pod(&macos).render());
+        assert_eq!(
+            project_pod(&linux).render(),
+            project_pod(&macos).render().replace(
+                "Network=fadogen.network",
+                "Network=pasta:--map-host-loopback,169.254.1.3"
+            )
+        );
         let render =
             |(volume, member): (VolumeUnit, ContainerUnit)| (volume.render(), member.render());
         let linux_database = project_database(&linux).map(render).expect("a database");
@@ -2565,6 +2629,62 @@ PublishPort=127.0.0.1:20001:8080
 WantedBy=default.target
 ";
         assert_eq!(unit.render(), expected);
+    }
+
+    #[test]
+    fn project_pod_on_linux_carries_its_own_pasta_mapping() {
+        // Podman refuses pasta beside a bridge, so the pod joins no network
+        // Unit on a rootless Linux host: its `Network=` is the pasta mapping
+        // of the host loopback, written as it is, and pasta itself listens
+        // on the published port, on the host loopback only (ADR 0025).
+        let expected = "\
+# FadogenProject=a1b2c3d4
+[Unit]
+Description=Fadogen project myapp
+
+[Pod]
+PodName=fadogen-myapp
+Network=pasta:--map-host-loopback,169.254.1.3
+PublishPort=127.0.0.1:20001:8080
+
+[Install]
+WantedBy=default.target
+";
+        assert_eq!(project_pod(&linux_spec()).render(), expected);
+    }
+
+    #[test]
+    fn php_member_on_linux_joins_every_shared_service_on_the_pasta_address() {
+        // The address of the pasta mapping is the gateway the member is
+        // given: Mailpit for Laravel and for Symfony, Typesense, Garage and
+        // Reverb all move to it, each port left to the `.env` (ADR 0025).
+        let endpoint = SharedEndpoint {
+            scheme: "http".into(),
+            port: Some(3900),
+            path: String::new(),
+        };
+        let reverb = SharedReverb {
+            port: 8080,
+            scheme: "http".into(),
+        };
+        let spec = ProjectPodSpec {
+            typesense: true,
+            s3_endpoint: Some(&endpoint),
+            reverb: Some(&reverb),
+            ..linux_spec()
+        };
+        let unit = project_php(&spec).unwrap();
+        let value = |key: &str| {
+            unit.environment
+                .iter()
+                .find(|env| env.key == key)
+                .map(|env| env.value.as_str())
+        };
+        assert_eq!(value("MAIL_HOST"), Some("169.254.1.3"));
+        assert_eq!(value("MAILER_DSN"), Some("smtp://169.254.1.3:1025"));
+        assert_eq!(value("TYPESENSE_HOST"), Some("169.254.1.3"));
+        assert_eq!(value("AWS_ENDPOINT"), Some("http://169.254.1.3:3900"));
+        assert_eq!(value("REVERB_HOST"), Some("169.254.1.3"));
     }
 
     #[test]
@@ -2803,7 +2923,7 @@ WantedBy=default.target
         let mut spec = spec();
         spec.database = Some(&database);
         spec.cache = Some(&cache);
-        let mut units = fadogen_units();
+        let mut units = fadogen_units(&spec.host.network);
         units.extend(project_units(&spec).expect("PHP 8.4 has a FrankenPHP image"));
         for unit in units {
             let rendered = unit.render();
@@ -2819,7 +2939,7 @@ WantedBy=default.target
 
     #[test]
     fn delivered_units_only_use_podman_5_4_directives() {
-        for unit in fadogen_units() {
+        for unit in fadogen_units(&spec().host.network) {
             assert_podman_5_4_vocabulary(&unit);
         }
     }

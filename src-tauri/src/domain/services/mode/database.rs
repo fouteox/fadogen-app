@@ -799,6 +799,7 @@ mod tests {
 #[cfg(test)]
 mod image_tests {
     use super::*;
+    use crate::domain::services::mode::Platform;
     use crate::domain::units::catalog;
     use crate::infra::podman::{CommandOutput, Machine};
     use std::process::Stdio;
@@ -922,9 +923,7 @@ mod image_tests {
                 enabled: true,
                 octane: false,
                 volume_key: "test",
-                host_gateway: Some("host.containers.internal"),
-                php_user: None,
-                project_relabel: None,
+                host: Platform::MACOS_ARM64.pod_host(),
                 database: Some(&db),
                 cache: None,
                 typesense: false,

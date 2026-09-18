@@ -142,7 +142,7 @@ impl<'a> DataCopy<'a> {
 /// and never what preceded it.
 pub struct NativeReturnCopy {
     /// Where the member reaches the host loopback, settled at the read: a
-    /// platform that runs no pod has no member to read from either.
+    /// platform with no measured gateway has no way to the other side.
     gateway: &'static str,
     slug: String,
     volume_key: String,
@@ -2236,9 +2236,7 @@ mod image_tests {
             enabled: true,
             octane: false,
             volume_key: "test",
-            host_gateway: Some("host.containers.internal"),
-            php_user: None,
-            project_relabel: None,
+            host: Platform::MACOS_ARM64.pod_host(),
             database: Some(database),
             cache: None,
             typesense: false,
