@@ -10,10 +10,14 @@ endif
 # Where the disposable VM qualification writes its logs.
 VM_LOGS ?= /tmp/fadogen-deployment-qualification
 
+# The distribution of the Linux code bench, debian or fedora, and its logs.
+LINUX_BENCH_DISTRO ?= debian
+LINUX_BENCH_LOGS ?= /tmp/fadogen-linux-code-bench
+
 .DEFAULT_GOAL := help
 
 .PHONY: help verify check check-rust check-front test test-rust test-services test-front \
-	fixtures test-generation test-containers test-vm reset
+	fixtures test-generation test-containers test-vm test-linux-bench reset
 
 help:
 	@echo "make test              Every test that runs unattended on any machine"
@@ -24,6 +28,7 @@ help:
 	@echo "make test-generation   A Laravel project through the real Composer, needs the network"
 	@echo "make test-containers   Pinned database images, creates containers on this host"
 	@echo "make test-vm           Deployment through a disposable Tart VM, ~20 minutes"
+	@echo "make test-linux-bench  The Container mode code on a disposable Linux Tart VM, ~40 minutes"
 	@echo ""
 	@echo "make reset             Delete the dev application data"
 
@@ -83,6 +88,13 @@ test-containers:
 # Tart and macOS local network access. See docs/testing/deployment-tart.md.
 test-vm:
 	python3 scripts/testing/qualify-deployment-tart.py --output $(VM_LOGS)
+
+# Clones a disposable Debian or Fedora VM and drives the Container mode of the
+# crate on it, with the portal opened in the VM's copy of the tree alone. Needs
+# Tart and macOS local network access.
+# See docs/testing/container-mode-linux-code-bench.md.
+test-linux-bench:
+	bash scripts/testing/bench-linux-code.sh $(LINUX_BENCH_DISTRO) $(LINUX_BENCH_LOGS)
 
 reset:
 	rm -rf "$(DEV_DIR)/"

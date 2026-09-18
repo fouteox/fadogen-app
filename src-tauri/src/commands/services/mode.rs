@@ -872,6 +872,9 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
 }
 
 #[cfg(test)]
+mod linux_bench_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::projects::model::CreateProjectRequest;

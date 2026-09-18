@@ -40,6 +40,13 @@ pub(crate) fn init_test_identifier() {
     let _ = APP_IDENTIFIER.set("test.keychain".to_string());
 }
 
+/// Points the app data directory at `path` for a test that drives the app
+/// paths without a Tauri handle. The directory is set once per process.
+#[cfg(test)]
+pub(crate) fn init_test_app_data_dir(path: PathBuf) {
+    let _ = APP_DATA_DIR.set(path);
+}
+
 /// Converts version "8.4" to short form "84".
 pub fn version_short(version: &str) -> String {
     version.replace('.', "")

@@ -1,0 +1,33 @@
+#!/bin/bash
+# Usage: round-trip.sh <name>
+# Seeds the native side through Laravel, enters the Container mode, reads and
+# writes from the pod, returns to native and reads the native side again.
+set -u
+name=$1; shift
+export BENCH_NAME=$name
+. ~/bench-env.sh
+T=commands::services::mode::linux_bench_tests
+say() { printf '\n== %s\n' "$*"; }
+say "seed native"
+bash ~/artisan-native.sh $name migrate:fresh --force 2>&1 | grep -c DONE
+bash ~/artisan-native.sh $name tinker --execute 'Illuminate\Support\Facades\Schema::create("bench_rows", function ($t) { $t->id(); $t->string("label"); }); DB::table("bench_rows")->insert([["label"=>"native-1"],["label"=>"native-2"]]); Cache::put("bench-native-key", "seeded-natively", 7200); echo "rows=".DB::table("bench_rows")->count();' | grep '^rows='
+# Under SELinux the tree goes back to its home label, so the relabel read below is the app's own.
+if command -v restorecon >/dev/null; then restorecon -RF ~/Sites/$name; fi
+echo "label before: $(ls -Zd ~/Sites/$name)"
+say "enter"
+bench_test $T::linux_bench_enters_the_container_mode | grep '\[bench\] \(enter\|linger\|network\|log\)\|test result' | cut -c1-900 | tee /tmp/enter.out
+grep -q 'test result: ok' /tmp/enter.out || { echo 'ENTER FAILED, stopping before any return'; exit 1; }
+port=$(grep -o '127.0.0.1:[0-9]*:8080' ~/.config/containers/systemd/fadogen-$name.pod | cut -d: -f2)
+say "read from the pod, port $port"
+curl -s -m 10 http://127.0.0.1:$port/bench/read | grep '^{' | cut -c1-300 || echo 'no JSON answer'
+echo "label after: $(ls -Zd ~/Sites/$name)"
+say "write from the pod"
+curl -s -m 10 http://127.0.0.1:$port/bench/write/pod | grep '^{' | cut -c1-300 || echo 'no JSON answer'
+ls -ln ~/Sites/$name/storage/app/bench-pod.txt
+# A PHP-FPM left by the previous test process is not the app's to find (issue #209).
+pkill -o php-fpm || true
+say "return"
+bench_test $T::linux_bench_returns_to_native | grep '\[bench\] \(plan\|return\|log\)\|test result' | cut -c1-300
+say "read natively"
+bash ~/artisan-native.sh $name tinker --execute 'echo json_encode(["rows"=>DB::table("bench_rows")->orderBy("id")->pluck("label"), "native"=>Cache::get("bench-native-key"), "pod"=>Cache::get("bench-pod-key")]);' | grep '^{'
+ls ~/fadogen-bench/app/data-backups
