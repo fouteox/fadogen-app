@@ -42,9 +42,49 @@ La suite entière du crate, portail fermé, rend sur les deux distributions `121
 
 Le sens du retour au natif n'a pas été mesuré pour cette fenêtre : lu dans le code, tout membre qui ne lit pas `active` y passe par un `start` bloquant, ce qu'un test épingle. Un membre `activating` jusqu'à la borne de 90 s n'a pas été provoqué sur la VM, seuls les tests le jouent, horloge en pause.
 
+## Rejeu pour #207
+
+Rejeu du 2026-09-18 sur Debian 13 puis Fedora 42, sur la branche qui corrige [#207](https://github.com/fouteox/tauri-fadogen/issues/207), par `make test-linux-bench LINUX_BENCH_DISTRO=debian`, une VM jetable à 4 vCPU et 12 Gio. L'ajout de `/usr/sbin` au `PATH` est retiré de `bench-env.sh`, et aucun autre script du banc n'appelle `getcap`. Le seul `setcap` du pilote passe par `sudo`, dont le `secure_path` de Debian porte `/usr/sbin`, lu dans `/etc/sudoers` de la VM.
+
+Le correctif cherche `getcap` dans les entrées absolues du `PATH`, puis dans `/usr/sbin` et `/sbin`. La lecture rend un `Result` : un outil introuvable, ou un `getcap` qui se plaint sur stderr en sortant en 0 comme le fait celui de libcap, remonte sous son propre `kind` d'erreur, et seule une capacité lue comme absente renvoie encore vers la PKI.
+
+Relevé par la session SSH du pilote, `bench-env.sh` chargé, avant de relâcher la VM :
+
+```
+PATH=/home/admin/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/games
+getcap: not in the PATH
+/home/admin/fadogen-bench/app/bin/caddy cap_net_bind_service=ep
+```
+
+La passe de lancement après le reboot, sans ce `PATH` :
+
+```
+== launch pass after the reboot
+[bench] launch pass in 120.359792ms: None
+[bench] linger_warning=None
+[bench] network_online_warning=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1241 filtered out; finished in 0.18s
+ActiveEnterTimestamp=Fri 2026-09-18 18:37:15 UTC
+```
+
+Le reste du banc passe comme au [rejeu précédent](#rejeu-pour-203-et-204), pilote sorti en 0 : les trois entrées et retours, MariaDB 12, MySQL 9 et PostgreSQL 18, les services partagés et le proxy. La suite entière du crate rend `1221 passed; 1 failed`, le seul échec étant celui de `vp::watcher`, issue [#214](https://github.com/fouteox/tauri-fadogen/issues/214).
+
+Fedora 42 rejouée le même jour sur le même arbre, pilote sorti en 0. `getcap` y vit dans `/usr/bin`, donc dans le `PATH` : le rejeu prouve que la résolution ne casse pas le cas qui marchait.
+
+```
+== launch pass after the reboot
+[bench] launch pass in 94.247679ms: None
+[bench] linger_warning=None
+[bench] network_online_warning=None
+```
+
+La suite entière du crate y rend aussi `1221 passed; 1 failed`, le même échec de `vp::watcher`.
+
+Le même relevé fait par `tart exec … sudo -u admin` aurait menti : `sudo` impose son `secure_path`, qui porte `/usr/sbin`. Le `PATH` d'un utilisateur se lit par la session SSH.
+
 ## Ce qui contredit ou déplace l'existant
 
-À lire d'abord. Sept défauts, chacun devenu une issue du milestone, aucun corrigé par ce banc. [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204) le sont depuis, voir le [rejeu](#rejeu-pour-203-et-204), qui renverse aussi le diagnostic du second.
+À lire d'abord. Sept défauts, chacun devenu une issue du milestone, aucun corrigé par ce banc. [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204) le sont depuis, voir le [rejeu](#rejeu-pour-203-et-204), qui renverse aussi le diagnostic du second. [#207](https://github.com/fouteox/tauri-fadogen/issues/207) l'est aussi, voir son [rejeu](#rejeu-pour-207).
 
 - **La première bascule d'un projet qui porte une base échoue à chaque fois sur un hôte local.** `database::finish` lit l'état du membre base juste après le `restart` du pod, le trouve `activating` et le tient pour indéterminé. Reproduit sur les deux distributions, et le geste rejoué échoue de même tant que le défaut est là. Sous macOS l'aller-retour de `podman machine ssh` cachait la course. Issue [#203](https://github.com/fouteox/tauri-fadogen/issues/203).
 - **La copie sauvegarde le membre avant que son serveur réponde.** L'Unit lit `active` 0,6 s avant que MariaDB accepte une connexion, et la phase de sauvegarde tombe dans cette fenêtre : `the target could not be saved`. Issue [#204](https://github.com/fouteox/tauri-fadogen/issues/204).
@@ -88,7 +128,7 @@ Fedora rend la même sortie avec `version: Some("5.8.2")`. Le portail s'ouvre en
 >         self == Self::MACOS_ARM64 || self.os == "linux"
 ```
 
-Au banc de #192, deux autres correctifs locaux à la VM contournaient [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204) pour mesurer la suite : `workaround-activating.py` attendait que le membre base quitte `activating`, `workaround-ready.py` laissait cinq secondes avant la sauvegarde. Les deux défauts corrigés dans le code, ces scripts sont supprimés, et le [rejeu](#rejeu-pour-203-et-204) tourne sans eux : le portail reste le seul correctif local à la VM. Côté environnement, `/usr/sbin` rejoint le `PATH` pour [#207](https://github.com/fouteox/tauri-fadogen/issues/207), `libxcrypt-compat` est installé sous Fedora pour [#208](https://github.com/fouteox/tauri-fadogen/issues/208), et le Caddy épinglé reçoit `cap_net_bind_service` par `setcap`, ce que pose l'onboarding de l'app.
+Au banc de #192, deux autres correctifs locaux à la VM contournaient [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204) pour mesurer la suite : `workaround-activating.py` attendait que le membre base quitte `activating`, `workaround-ready.py` laissait cinq secondes avant la sauvegarde. Les deux défauts corrigés dans le code, ces scripts sont supprimés, et le [rejeu](#rejeu-pour-203-et-204) tourne sans eux : le portail reste le seul correctif local à la VM. Côté environnement, `libxcrypt-compat` est installé sous Fedora pour [#208](https://github.com/fouteox/tauri-fadogen/issues/208), et le Caddy épinglé reçoit `cap_net_bind_service` par `setcap`, ce que pose l'onboarding de l'app. Le `PATH` de `bench-env.sh` ne porte plus `/usr/sbin` : l'app résout `getcap` elle-même depuis [#207](https://github.com/fouteox/tauri-fadogen/issues/207), voir son [rejeu](#rejeu-pour-207).
 
 ## Banc
 
@@ -525,4 +565,5 @@ Zéro refus AVC sur toute la journée du banc, trois bascules, trois retours, la
 - Sans version PHP par défaut en base, le rendu du Caddyfile principal échoue, `PHP default version not set` : l'onboarding de l'app la pose, le banc aussi.
 - Le gestionnaire systemd de l'utilisateur naît avec la première session SSH, donc avant l'installation de `dbus-user-session`, et des étapes enchaînées ne le laissent jamais s'arrêter : `/run/user/1000/bus` n'existe pas, Podman avertit `The cgroupv2 manager is set to systemd but there is no systemd user session available`, et tout `podman exec` dans un conteneur né d'une Unit rend 126, `crun: write file …/cgroup.procs: Permission denied`. Le pilote lance `systemctl --user daemon-reload` puis `start dbus.socket` après les paquets. Le banc conduit à la main ne l'avait pas vu, ses pauses laissant le gestionnaire renaître.
 - `a || nohup b … </dev/null &` met en arrière-plan un sous-shell, que les redirections de `b` ne concernent pas et qui garde la session SSH ouverte. Écrire `a || { nohup b … </dev/null & }`. Payé vingt minutes sur `shared.sh`.
-- Debian 13 n'a ni `bc` ni `getcap` dans le `PATH` d'un utilisateur. Compter en millisecondes par `date +%s%N`.
+- `FADOGEN_LINUX_BENCH_HOLD` retient la VM à toute sortie du pilote, réussite comprise, le piège étant posé sur `EXIT` : supprimer le fichier pour finir un banc vert.
+- Debian 13 n'a ni `bc` ni `getcap` dans le `PATH` d'un utilisateur. Compter en millisecondes par `date +%s%N`, et appeler `/usr/sbin/getcap` par son chemin dans une mesure à la main. L'app, elle, le résout sans ce `PATH` depuis [#207](https://github.com/fouteox/tauri-fadogen/issues/207), et `sudo setcap` passe par le `secure_path` de sudo.
