@@ -2,6 +2,7 @@ import { z } from "zod/v4";
 import { formOptions } from "@tanstack/react-form";
 import type { TFunction } from "i18next";
 import type { OptionCardOption } from "@/components/composed/option-card";
+import { containerModeNote } from "@/lib/container-mode";
 
 // --- Enums ---
 
@@ -188,7 +189,7 @@ export function modeOptions(t: TFunction): OptionCardOption[] {
     {
       value: Mode.container,
       label: t("Container"),
-      description: t("Runs in its own Podman pod"),
+      description: `${t("Runs in its own Podman pod")}. ${containerModeNote(t)}`,
     },
   ];
 }

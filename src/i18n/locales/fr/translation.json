@@ -607,6 +607,7 @@
   "The gesture was superseded by a newer one; the latest state stands": "Le geste a été supplanté par un plus récent ; le dernier état prévaut",
   "The logs could not be read": "Les journaux n’ont pas pu être lus",
   "The member has been added to the team.": "Le membre a été ajouté à l'équipe.",
+  "The pod pins versions, it does not isolate the project's code from your machine.": "Le pod épingle les versions, il n'isole pas le code du projet de votre machine.",
   "The pod runs {{podService}} {{podMajor}} and the project comes back on {{nativeService}} {{nativeMajor}}: the keys of its cache stay in the pod.": "Le pod fait tourner {{podService}} {{podMajor}} et le projet revient sur {{nativeService}} {{nativeMajor}} : les clés de son cache restent dans le pod.",
   "The Podman Machine is unavailable: {{detail}}": "La Machine Podman est indisponible : {{detail}}",
   "The project with ID \"{{id}}\" was not found.": "Le projet avec l'ID \"{{id}}\" n'a pas été trouvé.",

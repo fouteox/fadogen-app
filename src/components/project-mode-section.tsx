@@ -13,6 +13,7 @@ import { ModeSwitchDialog } from "@/components/mode-switch-dialog";
 import { useModeStatus, useProjectMode } from "@/hooks/queries/use-mode";
 import { useSettings, useUpdateSettings } from "@/hooks/queries/use-settings";
 import * as api from "@/lib/api";
+import { containerModeNote } from "@/lib/container-mode";
 import { dataCopyPhaseLabel } from "@/lib/data-copy";
 import { isNativePlanEmpty } from "@/lib/native-plan";
 import { containerModeUnavailableReason } from "@/lib/podman";
@@ -135,6 +136,9 @@ export function ProjectModeSection({ project }: { project: Project }) {
                 ? t("Served from this project's pod")
                 : t("Served from the PHP-FPM of its version")}
             </p>
+            {project.mode === DEV_MODE.CONTAINER && (
+              <p className="text-xs text-muted-foreground">{containerModeNote(t)}</p>
+            )}
           </div>
           <div className="flex items-center gap-1">
             {isBusy && <Loader2 className="size-3 animate-spin" />}
