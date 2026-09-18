@@ -1918,12 +1918,12 @@ pub(crate) async fn blind_remove_identity(
             Err(e) => return Err(super::machine::unavailable(e)),
         }
     }
+    let dir = super::units::quadlet_dir(podman.channel());
     let targets: Vec<String> = names
         .iter()
         .map(|name| {
             format!(
-                "{}/{}",
-                super::units::QUADLET_DIR,
+                "{dir}/{}",
                 crate::domain::servers::provisioning::shell_quote(name)
             )
         })
