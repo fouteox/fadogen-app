@@ -9,6 +9,8 @@ mod native_services_tests;
 pub mod packages;
 pub mod post_install;
 pub mod proxies;
+#[cfg(test)]
+mod published_fixtures;
 pub mod scaffold;
 pub mod testing;
 pub mod vite;
