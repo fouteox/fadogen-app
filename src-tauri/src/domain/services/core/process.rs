@@ -212,7 +212,7 @@ impl StartupStderr {
     }
 
     /// The head copied so far.
-    pub fn captured(&self) -> String {
+    fn captured(&self) -> String {
         String::from_utf8_lossy(&self.capture.lock().head).into_owned()
     }
 
