@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use super::{CommandOutput, Machine, PodmanError, PodmanPort, Result};
+use super::{Channel, CommandOutput, Machine, PodmanError, PodmanPort, Result};
 
 /// One call made through the port, as recorded by [`ScriptedPodman`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,8 +33,8 @@ impl PodmanCall {
     }
 }
 
-#[derive(Default)]
 pub struct ScriptedPodman {
+    channel: Channel,
     versions: Mutex<VecDeque<Result<Option<String>>>>,
     machine_lists: Mutex<VecDeque<Result<Vec<Machine>>>>,
     inits: Mutex<VecDeque<Result<()>>>,
@@ -44,8 +44,22 @@ pub struct ScriptedPodman {
 }
 
 impl ScriptedPodman {
+    /// A fake on the Machine channel, the one every macOS scenario runs on.
     pub fn new() -> Self {
-        Self::default()
+        Self::on(Channel::Machine)
+    }
+
+    /// A fake on `channel`, for the scenarios the channel changes.
+    pub fn on(channel: Channel) -> Self {
+        Self {
+            channel,
+            versions: Mutex::default(),
+            machine_lists: Mutex::default(),
+            inits: Mutex::default(),
+            starts: Mutex::default(),
+            ssh_outputs: Mutex::default(),
+            calls: Mutex::default(),
+        }
     }
 
     /// Scripts the next `client_version` answer.
@@ -128,6 +142,10 @@ impl PodmanPort for ScriptedPodman {
     async fn start_default_machine(&self) -> Result<()> {
         self.record(PodmanCall::StartDefaultMachine);
         Self::next(&self.starts, "start_default_machine")
+    }
+
+    fn channel(&self) -> Channel {
+        self.channel
     }
 
     async fn ssh(&self, command: &[&str], stdin: Option<&[u8]>) -> Result<CommandOutput> {

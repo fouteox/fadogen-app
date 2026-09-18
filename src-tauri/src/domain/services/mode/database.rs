@@ -817,6 +817,9 @@ mod image_tests {
     }
 
     impl PodmanPort for DisposableDatabase {
+        fn channel(&self) -> crate::infra::podman::Channel {
+            crate::infra::podman::Channel::Machine
+        }
         async fn client_version(&self) -> crate::infra::podman::Result<Option<String>> {
             unreachable!()
         }

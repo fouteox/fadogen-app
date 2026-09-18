@@ -1039,6 +1039,9 @@ mod image_tests {
     /// Only the member is ever executed in, which is the copy's own rule;
     /// `is-active` answers for a container that really is running.
     impl PodmanPort for CacheBench {
+        fn channel(&self) -> crate::infra::podman::Channel {
+            crate::infra::podman::Channel::Machine
+        }
         async fn client_version(&self) -> crate::infra::podman::Result<Option<String>> {
             unreachable!()
         }
