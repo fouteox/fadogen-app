@@ -345,6 +345,7 @@ impl<R: CommandRunner> LaravelPipeline<R> {
             }
             Step::InstallingPackages => {
                 packages::install_packages(
+                    &self.runner,
                     &self.request,
                     &self.service_ports,
                     project_path,

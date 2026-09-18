@@ -39,7 +39,7 @@ impl CommandRunner for SpawningCommands {
 
 /// Runs a command via spawn_blocking, returns stdout on success.
 /// When `emitter` is provided, streams stdout/stderr lines as `ProjectGenerationLog` events.
-pub async fn run_command(
+async fn run_command(
     cmd: Command,
     step_name: &str,
     emitter: Option<&EventEmitter>,
