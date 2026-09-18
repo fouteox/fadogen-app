@@ -457,8 +457,10 @@ pub fn project_pod_file_name(slug: &str) -> String {
 }
 
 /// The member-container roles the catalog emits between the slug and the
-/// `.container` extension (`fadogen-<slug>-<role>.container`).
-const MEMBER_CONTAINER_ROLES: &[&str] = &["php", "db", "cache"];
+/// `.container` extension (`fadogen-<slug>-<role>.container`), in the order
+/// [`project_units`] deposits them, which is the order the project's own
+/// panel reads them in.
+pub const MEMBER_CONTAINER_ROLES: &[&str] = &["php", "db", "cache"];
 
 /// Whether `file_name` is a Unit file (or applied marker) this catalog and
 /// the mode layer could have produced for `slug`. Attribution by shape, not

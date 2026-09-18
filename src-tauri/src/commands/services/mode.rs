@@ -14,7 +14,7 @@ use crate::domain::services::mode::manager::{
 };
 use crate::domain::services::mode::model::{ModeStatus, ProjectSwitchSteps, UnitPaths};
 use crate::domain::services::mode::native_plan::{self, NativeSwitchPlan};
-use crate::domain::services::mode::projects::ProjectPod;
+use crate::domain::services::mode::projects::{ProjectPod, ProjectPodState};
 use crate::domain::services::mode::{data_copy, probe, projects, units};
 use crate::domain::services::php;
 use crate::error::Result;
@@ -99,31 +99,38 @@ pub async fn reconcile_containers(state: State<'_, AppState>) -> Result<()> {
     }
 }
 
-/// Journal of one Fadogen Unit service (e.g. `fadogen-network.service`, or a project
-/// pod's `fadogen-<slug>-pod.service`), most recent lines. The name is
-/// validated in the domain against the observable Units — the static
-/// catalog plus the deposited project pods —: it ends up on a remote shell
-/// command line, nothing user-supplied may reach it.
+/// Journal of one Fadogen Unit service (e.g. `fadogen-network.service`, a
+/// project pod's `fadogen-<slug>-pod.service` or one of its members'
+/// `fadogen-<slug>-php.service`), most recent lines. The name is validated
+/// in the domain against the observed services, the static catalog plus
+/// every deposited project pod and its members: it ends up on a remote
+/// shell command line, nothing user-supplied may reach it.
 #[tauri::command]
 #[specta::specta]
 pub async fn get_unit_logs(state: State<'_, AppState>, service: String) -> Result<Vec<String>> {
     let unit_paths = app_unit_paths()?;
     // Unreadable reference copies degrade to the static catalog, exactly
     // like the status observation: the static catalog's journal does not
-    // depend on the project references, only a project pod's does (review
+    // depend on the project references, only a project's Units do (review
     // of PR #63).
-    let observable = match observable_units(&unit_paths) {
-        Ok(observable) => observable.into_iter().map(|o| o.unit).collect(),
+    let allowed: Vec<String> = match observable_units(&unit_paths) {
+        Ok(observable) => observable
+            .into_iter()
+            .map(|observable| observable.service)
+            .collect(),
         Err(e) => {
-            log::warn!("[Mode] Deposited pods unreadable, static log allowlist only: {e}");
-            units::delivered_units()
+            log::warn!("[Mode] Deposited project Units unreadable, static log allowlist only: {e}");
+            units::service_names(&units::delivered_units())
         }
     };
-    Ok(units::unit_logs(&state.podman, &observable, &service).await?)
+    Ok(units::unit_logs(&state.podman, &allowed, &service).await?)
 }
 
-/// Whether the project is switched on: the `[Install]` section of its
-/// deposited pod file, read from the host reference copy (ADR 0017).
+/// What the project's deposited pod file records: whether it is switched
+/// on, which its `[Install]` section says (ADR 0017), and the identity the
+/// copy is pinned to, which every Unit of this project carries in the
+/// observation so the page can show its own pod and members.
+///
 /// `None` means THIS project never deposited a pod — no file, or a file
 /// pinned to another project's identity, as after a failed orphan cleanup
 /// when a new project reuses a deleted one's hostname. The distinction
@@ -134,8 +141,11 @@ pub async fn get_unit_logs(state: State<'_, AppState>, service: String) -> Resul
 pub async fn get_project_container_state(
     state: State<'_, AppState>,
     project_id: String,
-) -> Result<Option<bool>> {
-    Ok(projects::recorded_state(&state.db, &project_id, &paths::units_reference_dir()?).await?)
+) -> Result<Option<ProjectPodState>> {
+    Ok(
+        projects::recorded_pod_state(&state.db, &project_id, &paths::units_reference_dir()?)
+            .await?,
+    )
 }
 
 /// What a project's return to the Native mode needs on this machine

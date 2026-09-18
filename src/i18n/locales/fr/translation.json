@@ -76,6 +76,7 @@
   "Blob error: {{detail}}": "Erreur blob : {{detail}}",
   "Blue host port": "Port hôte blue",
   "Build output": "Sortie de build",
+  "Cache": "Cache",
   "Caches": "Caches",
   "Caddy Logs": "Logs Caddy",
   "Cancel": "Annuler",

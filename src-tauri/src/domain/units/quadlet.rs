@@ -216,7 +216,7 @@ impl Quadlet for ContainerUnit {
     }
 
     fn service_name(&self) -> String {
-        format!("{}.service", self.name)
+        container_service_name(&self.name)
     }
 
     fn render(&self) -> String {
@@ -289,7 +289,7 @@ impl Quadlet for PodUnit {
     }
 
     fn service_name(&self) -> String {
-        format!("{}-pod.service", self.name)
+        pod_service_name(&self.name)
     }
 
     fn render(&self) -> String {
@@ -385,11 +385,40 @@ impl Quadlet for Unit {
     }
 }
 
+/// The service the Quadlet generator derives from a container Unit name.
+/// Named on its own so the observation of a DEPOSITED `.container`, which
+/// needs a service and nothing else, no image and no environment, derives
+/// it by the very rule [`Quadlet::service_name`] uses.
+pub fn container_service_name(unit_name: &str) -> String {
+    format!("{unit_name}.service")
+}
+
+/// The service the Quadlet generator derives from a pod Unit name: the
+/// generator suffixes it, so a pod's service is never its file's stem.
+pub fn pod_service_name(unit_name: &str) -> String {
+    format!("{unit_name}-pod.service")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::domain::units::model::{EnvVar, PinnedImage, PublishedPort, VolumeMount};
     use std::net::{IpAddr, Ipv4Addr};
+
+    #[test]
+    fn a_unit_name_derives_the_same_service_as_its_model() {
+        // What observes a deposited file has only its name; the service it
+        // derives must be the one the model would have given.
+        let container: Unit =
+            ContainerUnit::new("fadogen-app-php", PinnedImage::new("img", "1")).into();
+        assert_eq!(
+            container_service_name("fadogen-app-php"),
+            container.service_name()
+        );
+        let pod: Unit = PodUnit::new("fadogen-app").into();
+        assert_eq!(pod_service_name("fadogen-app"), pod.service_name());
+    }
 
     fn image() -> PinnedImage {
         PinnedImage::new("docker.io/library/redis", "7.4.2")
