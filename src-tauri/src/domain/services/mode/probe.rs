@@ -236,11 +236,6 @@ mod tests {
 
             assert_eq!(probe_user(&podman), member, "{:?}", podman.channel());
         }
-        assert_eq!(
-            php_member_user(Channel::Local).map(|user| user.to_string()),
-            Some("0:0".to_string())
-        );
-        assert_eq!(php_member_user(Channel::Machine), None);
     }
 
     #[tokio::test]

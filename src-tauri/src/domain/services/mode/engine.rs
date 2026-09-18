@@ -371,6 +371,16 @@ mod tests {
     }
 
     #[test]
+    fn the_php_member_is_root_of_the_container_on_the_local_channel_alone() {
+        // Rootless on the host, only root of the container maps to the user
+        // who owns the project tree. The Machine keeps the image default,
+        // uid 33, proven on its virtiofs mount (ADR 0014).
+        assert_eq!(php_member_user(Channel::Local), Some(ContainerUser::ROOT));
+        assert_eq!(ContainerUser::ROOT.to_string(), "0:0");
+        assert_eq!(php_member_user(Channel::Machine), None);
+    }
+
+    #[test]
     fn only_macos_arm64_has_a_measured_host_gateway() {
         // ADR 0025: the gateway is a per-OS constant the app injects, and
         // only macOS is measured, the same address under libkrun and
