@@ -1,15 +1,14 @@
-import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { Play, Square, Loader2, RefreshCw, Terminal } from "lucide-react";
+import { Play, Square, Loader2, Terminal } from "lucide-react";
 import { ErrorBanner } from "@/components/error-banner";
 import { LogsViewer } from "@/components/logs-viewer";
-import { UnitLogsViewer, unitDisplayName } from "@/components/unit-logs-viewer";
+import { StatusIndicator } from "@/components/status-indicator";
+import { UnitsSection } from "@/components/units-section";
 import { modeQueries } from "@/lib/queries/mode";
 import { caddyQueries } from "@/lib/queries/caddy";
 import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
-import { Button } from "@/components/ui/button";
 import { useContainerStack, useImagePullProgress, useMachinePhase } from "@/hooks/queries/use-mode";
 import { useCaddy } from "@/hooks/queries/use-caddy";
 import {
@@ -19,7 +18,7 @@ import {
   machineStateLabel,
 } from "@/lib/podman";
 import { cn } from "@/lib/utils";
-import { CADDY_STATUS, type MachineState, type PodmanStatus, type UnitStatus } from "@/types";
+import { CADDY_STATUS, type MachineState, type PodmanStatus } from "@/types";
 
 export const Route = createFileRoute("/")({
   loader: ({ context: { queryClient } }) =>
@@ -148,79 +147,6 @@ function DashboardPage() {
   );
 }
 
-/**
- * Fadogen's own Units as systemd sees them in the Machine — the static
- * catalog, which belongs to no project — with their journal on demand (this
- * is where the Traefik logs used to live). A project's pod and members are
- * shown on that project's page, where the developer decides about them
- * (issue #139).
- */
-function UnitsSection({
-  units,
-  onReconcile,
-  isReconciling,
-}: {
-  units: UnitStatus[] | null;
-  onReconcile: () => void;
-  isReconciling: boolean;
-}) {
-  const { t } = useTranslation();
-  const [openLogsService, setOpenLogsService] = useState<string | null>(null);
-  // One observation carries every project's Units too, each tagged with the
-  // identity its deposited pod file records (ADR 0017): the ones carrying
-  // none are Fadogen's own.
-  const catalog = (units ?? []).filter((unit) => unit.project === null);
-
-  return (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-medium text-muted-foreground">{t("Units")}</h2>
-        {/* Replays the launch reconciliation and consumes the durable
-            Machine tokens on success: the retry the banner asks for
-            (ADR 0025). */}
-        <Button variant="outline" size="sm" onClick={onReconcile} disabled={isReconciling}>
-          {isReconciling ? (
-            <Loader2 className="size-3.5 animate-spin" />
-          ) : (
-            <RefreshCw className="size-3.5" />
-          )}
-          {t("Reconcile the containers")}
-        </Button>
-      </div>
-      <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
-        {catalog.map((unit) => (
-          <div
-            key={unit.name}
-            className="flex items-center gap-3 rounded-lg border border-border p-3"
-          >
-            {/* Nothing switches the catalog off, so an inactive Unit here
-                is a failure — the rule still reads the desired state, the
-                one thing that tells the two apart. */}
-            <StatusIndicator
-              status={unit.active ? "running" : "stopped"}
-              hasError={!unit.active && unit.desiredActive}
-            />
-            <div className="flex-1 min-w-0">
-              <div className="font-medium text-sm">{unitDisplayName(unit.name)}</div>
-              <div className="text-xs text-muted-foreground">
-                {unit.active ? t("Active") : t("Inactive")}
-              </div>
-            </div>
-            <GlassIconButton
-              onClick={() => setOpenLogsService(openLogsService === unit.name ? null : unit.name)}
-              title={t("Logs")}
-              className={cn("size-7", openLogsService === unit.name && "bg-accent")}
-            >
-              <Terminal className="size-4" />
-            </GlassIconButton>
-          </div>
-        ))}
-      </div>
-      {openLogsService && <UnitLogsViewer service={openLogsService} />}
-    </div>
-  );
-}
-
 interface StatusCardProps {
   title: string;
   status: "running" | "stopped" | "error";
@@ -300,20 +226,5 @@ function PodmanStatusCard({
         )}
       </div>
     </div>
-  );
-}
-
-function StatusIndicator({ status, hasError }: { status: string; hasError?: boolean }) {
-  return (
-    <span
-      className={cn(
-        "size-2.5 rounded-full",
-        hasError
-          ? "bg-destructive"
-          : status === "running"
-            ? "bg-success animate-pulse-indicator"
-            : "bg-muted-foreground/50",
-      )}
-    />
   );
 }
