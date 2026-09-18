@@ -61,13 +61,19 @@ pub fn capability_calls_for_pki_setup(read: &Result<bool, CapabilityReadError>) 
     matches!(read, Ok(false))
 }
 
+/// Whether the elevated PKI setup sets the capability. A failed read does:
+/// `setcap` is idempotent, and pkexec runs it under its own safe `PATH`.
+pub fn capability_needs_setting(read: &Result<bool, CapabilityReadError>) -> bool {
+    !matches!(read, Ok(true))
+}
+
 fn read_net_bind_capability_in(
     binary: &Path,
     path_var: Option<&OsStr>,
     fallback_dirs: &[PathBuf],
 ) -> Result<bool, CapabilityReadError> {
     let getcap =
-        resolve_tool(GETCAP, path_var, fallback_dirs).ok_or(CapabilityReadError::ToolNotFound)?;
+        resolve_getcap(path_var, fallback_dirs).ok_or(CapabilityReadError::ToolNotFound)?;
     let output = Command::new(&getcap)
         .arg(binary)
         .output()
@@ -90,25 +96,18 @@ fn read_net_bind_capability_in(
     Ok(false)
 }
 
-/// Finds `tool` in the directories of `path_var` first, then in `fallback_dirs`.
-fn resolve_tool(
-    tool: &str,
-    path_var: Option<&OsStr>,
-    fallback_dirs: &[PathBuf],
-) -> Option<PathBuf> {
-    path_var
+/// Finds `getcap` in the directories of `path_var` first, then in `fallback_dirs`.
+/// Relative and empty `PATH` entries are skipped, so the working directory
+/// never provides the tool.
+fn resolve_getcap(path_var: Option<&OsStr>, fallback_dirs: &[PathBuf]) -> Option<PathBuf> {
+    let dirs = path_var
         .into_iter()
         .flat_map(std::env::split_paths)
         .chain(fallback_dirs.iter().cloned())
-        .map(|dir| dir.join(tool))
-        .find(|candidate| is_executable_file(candidate))
-}
-
-#[cfg(unix)]
-fn is_executable_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    path.metadata()
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .filter(|dir| dir.is_absolute());
+    let search_path = std::env::join_paths(dirs).ok()?;
+    let cwd = std::env::current_dir().unwrap_or_default();
+    which::which_in(GETCAP, Some(search_path), cwd).ok()
 }
 
 #[cfg(all(test, unix))]
@@ -145,6 +144,12 @@ mod tests {
             Err(ServiceError::CapabilityUnreadable(detail)) if detail == "denied"
         ));
 
+        assert!(capability_needs_setting(&Ok(false)));
+        assert!(!capability_needs_setting(&Ok(true)));
+        assert!(capability_needs_setting(&Err(
+            CapabilityReadError::ToolNotFound
+        )));
+
         assert!(capability_calls_for_pki_setup(&Ok(false)));
         assert!(!capability_calls_for_pki_setup(&Ok(true)));
         assert!(!capability_calls_for_pki_setup(&Err(
@@ -158,8 +163,7 @@ mod tests {
         let sbin = tempfile::tempdir().unwrap();
         let tool = fake_getcap(sbin.path(), "", "");
 
-        let resolved = resolve_tool(
-            GETCAP,
+        let resolved = resolve_getcap(
             Some(user_bin.path().as_os_str()),
             &[sbin.path().to_path_buf()],
         );
@@ -174,8 +178,7 @@ mod tests {
         let from_path = fake_getcap(user_bin.path(), "", "");
         fake_getcap(sbin.path(), "", "");
 
-        let resolved = resolve_tool(
-            GETCAP,
+        let resolved = resolve_getcap(
             Some(user_bin.path().as_os_str()),
             &[sbin.path().to_path_buf()],
         );
@@ -189,10 +192,17 @@ mod tests {
         let tool = fake_getcap(sbin.path(), "", "");
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        assert_eq!(
-            resolve_tool(GETCAP, None, &[sbin.path().to_path_buf()]),
-            None
-        );
+        assert_eq!(resolve_getcap(None, &[sbin.path().to_path_buf()]), None);
+    }
+
+    #[test]
+    fn a_relative_path_entry_never_provides_the_tool() {
+        let cwd = std::env::current_dir().unwrap();
+        let here = tempfile::tempdir_in(&cwd).unwrap();
+        fake_getcap(here.path(), "", "");
+        let relative = here.path().strip_prefix(&cwd).unwrap();
+
+        assert_eq!(resolve_getcap(Some(relative.as_os_str()), &[]), None);
     }
 
     #[test]

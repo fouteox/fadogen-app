@@ -127,7 +127,9 @@ pub fn ensure_pki_ready(caddy_binary: &Path) -> Result<()> {
     let needs_trust = generated || !is_trusted(&cert_path)?;
 
     #[cfg(target_os = "linux")]
-    let needs_capability = !super::capabilities::read_net_bind_capability(caddy_binary)?;
+    let needs_capability = super::capabilities::capability_needs_setting(
+        &super::capabilities::read_net_bind_capability(caddy_binary),
+    );
     #[cfg(not(target_os = "linux"))]
     let needs_capability = false;
 
