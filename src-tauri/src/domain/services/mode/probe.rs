@@ -11,11 +11,13 @@
 //!
 //! The container writes as the user the PHP member runs as on the channel,
 //! so the verdict is the one the pod will live with: on a rootless Linux
-//! host the image default, uid 33, cannot write where the member can.
+//! host the image default, uid 33, cannot write where the member can. The
+//! mount carries the member's relabel for the same reason: under SELinux an
+//! unlabeled mount would refuse a project the pod reads.
 
 use std::path::Path;
 
-use super::engine::php_member_user;
+use super::engine::{php_member_user, project_mount_relabel};
 use super::machine;
 use crate::domain::servers::provisioning::shell_quote;
 use crate::domain::services::error::{Result, ServiceError};
@@ -66,8 +68,13 @@ async fn probe_with_token(
     // quoting but makes the --volume flag malformed, which podman itself
     // refuses: exactly the failure the probe exists to surface. tee as the
     // entrypoint takes the token on standard input, so no shell runs inside
-    // the container and nothing needs nested quoting.
-    let volume = shell_quote(&format!("{0}:{0}", path.display()));
+    // the container and nothing needs nested quoting. The mount carries the
+    // relabel the PHP member mounts the project with on this channel, read
+    // from the source the member Unit reads.
+    let options = project_mount_relabel(podman.channel())
+        .map(|relabel| format!(":{relabel}"))
+        .unwrap_or_default();
+    let volume = shell_quote(&format!("{0}:{0}{options}", path.display()));
     let file_name = format!("{PROBE_FILE_PREFIX}{token}");
     let target = shell_quote(&format!("{}/{file_name}", path.display()));
     let reference = image.reference();
@@ -235,6 +242,44 @@ mod tests {
             let _ = probe_with_token(&podman, dir.path(), &image(), TOKEN).await;
 
             assert_eq!(probe_user(&podman), member, "{:?}", podman.channel());
+        }
+    }
+
+    /// The `--volume` value of the recorded probe command.
+    fn probe_volume(podman: &ScriptedPodman) -> String {
+        let calls = podman.calls();
+        let [PodmanCall::Ssh { command, .. }] = calls.as_slice() else {
+            panic!("one probe command expected, got {calls:?}");
+        };
+        let at = command
+            .iter()
+            .position(|word| word == "--volume")
+            .expect("the probe mounts the project");
+        command[at + 1].clone()
+    }
+
+    #[tokio::test]
+    async fn the_probe_relabels_the_project_mount_on_the_local_channel_alone() {
+        // Under SELinux an unlabeled home directory is unreadable from a
+        // container, so the probe mounts the project as the member does,
+        // with the shared relabel. The Machine mounts through virtiofs, which
+        // takes no label (ADR 0014). The option stays inside the quoted word.
+        for (podman, options) in [
+            (ScriptedPodman::on(Channel::Local), ":z"),
+            (ScriptedPodman::new(), ""),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let podman = podman.ssh_output(ok_output());
+
+            let _ = probe_with_token(&podman, dir.path(), &image(), TOKEN).await;
+
+            let path = dir.path().display();
+            assert_eq!(
+                probe_volume(&podman),
+                format!("'{path}:{path}{options}'"),
+                "{:?}",
+                podman.channel()
+            );
         }
     }
 
