@@ -4,9 +4,47 @@ Banc du 2026-09-18 pour l'issue #192, neuvième ticket du milestone « Mode cont
 
 Chaque affirmation porte sa commande et sa sortie. Ce qui est lu et non mesuré est nommé comme tel, et chaque mesure du ticket est rendue passée, échouée ou non jouée dans le [tableau des mesures](#mesures).
 
+## Rejeu pour #203 et #204
+
+Rejeu du 2026-09-18, sur la branche qui corrige [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204), par `make test-linux-bench` d'un seul tenant, une VM jetable par distribution, 4 vCPU et 12 Gio, `rustc` étant tué à 6 Gio quand la suite entière du crate compile. Aucun contournement : le portail est le seul correctif local à la VM. Les mesures de #192 plus bas restent celles de leur jour, contournements compris.
+
+Le correctif est une attente partagée, `mode::member_wait::settled` : tant que le membre répond `activating`, `is-active` est relu toutes les 250 ms, dans la borne du `TimeoutStartSec` que son Unit écrit. `database::finish` l'appelle pour le membre base, et la copie vers le conteneur pour le membre où elle s'exécute, base ou cache.
+
+### La fenêtre réelle de #204
+
+Le corps de l'issue nommait le serveur du membre. La fenêtre est avant lui : `podman exec` part contre un conteneur qui n'existe pas encore. `exec-gap.sh`, depuis le `start` du pod, lance `echo 'exit 0' | podman exec -i fadogen-benchmaria-db sh -s` à côté de `systemctl --user is-active fadogen-benchmaria-db.service`.
+
+```
+# Debian 13, Podman 5.4.2
+315 ms unit=activating exec rc=125 Error: no container with name or ID "fadogen-benchmaria-db" found: no such container
+737 ms unit=activating exec rc=0
+# Fedora 42, Podman 5.8.2
+296 ms unit=activating exec rc=125 Error: no container with name or ID "fadogen-benchmaria-db" found: no such container
+390 ms unit=activating exec rc=125 Error: no container with name or ID "fadogen-benchmaria-db" found: no such container
+467 ms unit=activating exec rc=125 Error: no container with name or ID "fadogen-benchmaria-db" found: no such container
+810 ms unit=activating exec rc=0
+```
+
+Rejouée à la main trois fois sur Debian, mêmes lignes à 281, 286 et 296 ms puis `rc=0` vers 700 ms. L'`exec` porte avant que l'Unit lise `active` : attendre `active` est une condition sûre et un peu large, de l'ordre de 300 ms au vu de `ready-gap.sh`. Le serveur dans le membre reste l'affaire du `ready_loop` de chaque script.
+
+### Entrées et retours, sans contournement
+
+| Projet                                | Debian, entrée | Debian, retour | Fedora, entrée | Fedora, retour |
+| ------------------------------------- | -------------- | -------------- | -------------- | -------------- |
+| MariaDB 12 et Redis 8                 | 29,9 s         | 9,0 s          | 31,5 s         | 9,1 s          |
+| MySQL 9 et Valkey 9                   | 34,3 s         | 10,9 s         | 38,9 s         | 11,9 s         |
+| PostgreSQL 18 et Redis 8              | 19,1 s         | 7,4 s          | 27,1 s         | 10,2 s         |
+| MariaDB 12, réentrée, pod déjà déposé | 16,2 s         |                | 15,6 s         |                |
+
+Chaque geste rend `Ok(())`, tirage des images compris à la première entrée. Les trois projets rendent depuis le pod puis depuis le natif les lignes de [Copie des données](#copie-des-données-dans-les-deux-sens), la ligne et la clé écrites dans le pod revenues au natif. La réentrée est le cas de #204, qui rendait `the target could not be saved` en 738 ms : le reçu de la base y est tenu pour à jour d'après le code, les identifiants n'ayant pas changé, sans avoir été lu sur la VM. La passe de lancement après reboot rend `None` en 127 ms sous Debian et 103 ms sous Fedora, `AVC today: 0`.
+
+La suite entière du crate, portail fermé, rend sur les deux distributions `1213 passed; 1 failed; 20 ignored`. Le seul échec est `vp::watcher::tests::installing_a_version_by_hand_emits_one_env_changed_event`, `left: []` contre `["vp:env-changed"]`, étranger au mode conteneur.
+
+Le sens du retour au natif n'a pas été mesuré pour cette fenêtre : lu dans le code, tout membre qui ne lit pas `active` y passe par un `start` bloquant, ce qu'un test épingle. Un membre `activating` jusqu'à la borne de 90 s n'a pas été provoqué sur la VM, seuls les tests le jouent, horloge en pause.
+
 ## Ce qui contredit ou déplace l'existant
 
-À lire d'abord. Sept défauts, chacun devenu une issue du milestone, aucun corrigé ici.
+À lire d'abord. Sept défauts, chacun devenu une issue du milestone, aucun corrigé par ce banc. [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204) le sont depuis, voir le [rejeu](#rejeu-pour-203-et-204), qui renverse aussi le diagnostic du second.
 
 - **La première bascule d'un projet qui porte une base échoue à chaque fois sur un hôte local.** `database::finish` lit l'état du membre base juste après le `restart` du pod, le trouve `activating` et le tient pour indéterminé. Reproduit sur les deux distributions, et le geste rejoué échoue de même tant que le défaut est là. Sous macOS l'aller-retour de `podman machine ssh` cachait la course. Issue [#203](https://github.com/fouteox/tauri-fadogen/issues/203).
 - **La copie sauvegarde le membre avant que son serveur réponde.** L'Unit lit `active` 0,6 s avant que MariaDB accepte une connexion, et la phase de sauvegarde tombe dans cette fenêtre : `the target could not be saved`. Issue [#204](https://github.com/fouteox/tauri-fadogen/issues/204).
@@ -50,7 +88,7 @@ Fedora rend la même sortie avec `version: Some("5.8.2")`. Le portail s'ouvre en
 >         self == Self::MACOS_ARM64 || self.os == "linux"
 ```
 
-Deux autres correctifs locaux à la VM contournent [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204) pour que le banc mesure la suite : `workaround-activating.py` attend que le membre base quitte `activating`, `workaround-ready.py` laisse cinq secondes au serveur du membre avant la sauvegarde. Les défauts ont été mesurés sans eux, les allers-retours avec. Côté environnement, `/usr/sbin` rejoint le `PATH` pour [#207](https://github.com/fouteox/tauri-fadogen/issues/207), `libxcrypt-compat` est installé sous Fedora pour [#208](https://github.com/fouteox/tauri-fadogen/issues/208), et le Caddy épinglé reçoit `cap_net_bind_service` par `setcap`, ce que pose l'onboarding de l'app.
+Au banc de #192, deux autres correctifs locaux à la VM contournaient [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204) pour mesurer la suite : `workaround-activating.py` attendait que le membre base quitte `activating`, `workaround-ready.py` laissait cinq secondes avant la sauvegarde. Les deux défauts corrigés dans le code, ces scripts sont supprimés, et le [rejeu](#rejeu-pour-203-et-204) tourne sans eux : le portail reste le seul correctif local à la VM. Côté environnement, `/usr/sbin` rejoint le `PATH` pour [#207](https://github.com/fouteox/tauri-fadogen/issues/207), `libxcrypt-compat` est installé sous Fedora pour [#208](https://github.com/fouteox/tauri-fadogen/issues/208), et le Caddy épinglé reçoit `cap_net_bind_service` par `setcap`, ce que pose l'onboarding de l'app.
 
 ## Banc
 
@@ -61,7 +99,7 @@ Deux autres correctifs locaux à la VM contournent [#203](https://github.com/fou
 - Le côté natif est semé et relu par Laravel lui-même, `artisan` tournant dans un conteneur jetable qui joint les natifs par `pasta:--map-host-loopback,169.254.1.3`, sans relabel de l'arbre. Aucun format de clé n'est donc deviné : la clé semée se lit `benchmaria-database-benchmaria-cache-bench-native-key` dans la base logique 1, et une clé étrangère attend dans la base 0.
 - Compilation de la suite de tests du crate sur la VM : `1m58` à froid sous Debian, `2m07` sous Fedora, Rust 1.98.1.
 
-Le pilote `scripts/testing/bench-linux-code.sh` et les scripts de `scripts/testing/linux-code-bench/` sont ceux qui ont tourné sur les VM, l'enchaînement ayant été conduit à la main, étape par étape. Le pilote les consolide et n'a pas été rejoué d'un seul tenant : `make test-linux-bench` le lance.
+Le pilote `scripts/testing/bench-linux-code.sh` et les scripts de `scripts/testing/linux-code-bench/` sont ceux qui ont tourné sur les VM, l'enchaînement ayant été conduit à la main, étape par étape. Le pilote les consolide, et `make test-linux-bench` le lance : il a tourné d'un seul tenant au [rejeu](#rejeu-pour-203-et-204), sur les deux distributions. `FADOGEN_LINUX_BENCH_HOLD` nomme un fichier dont l'existence retient la VM avant sa suppression, pour mesurer à la main après un échec.
 
 ## Mesures
 
@@ -472,7 +510,6 @@ Zéro refus AVC sur toute la journée du banc, trois bascules, trois retours, la
 - Le refus du linger par une règle polkit durcie, et un poste de bureau sous NetworkManager : #194, avec Ubuntu 26.04 et x86_64.
 - Un démarrage à froid qui approcherait les 90 s.
 - L'interrupteur d'un projet sans quitter le mode, le balayage des orphelins à la suppression d'un projet, et Octane : hors de la liste du ticket.
-- Le pilote `bench-linux-code.sh` d'un seul tenant, voir [Banc](#banc).
 
 ## Pièges du banc
 
@@ -484,4 +521,6 @@ Zéro refus AVC sur toute la journée du banc, trois bascules, trois retours, la
 - Créer le projet par un conteneur monté en `:z` relabellise l'arbre avant la mesure du `:z` de l'app. Monter avec `--security-opt label=disable`, et rendre le label par `restorecon -RF`.
 - Après un échec de [#203](https://github.com/fouteox/tauri-fadogen/issues/203) ou de [#204](https://github.com/fouteox/tauri-fadogen/issues/204) le projet est déjà en conteneur : le geste suivant ne copie plus, et un retour au natif détruit la semence. Arrêter le script à l'échec de l'entrée.
 - Sans version PHP par défaut en base, le rendu du Caddyfile principal échoue, `PHP default version not set` : l'onboarding de l'app la pose, le banc aussi.
+- Le gestionnaire systemd de l'utilisateur naît avec la première session SSH, donc avant l'installation de `dbus-user-session`, et des étapes enchaînées ne le laissent jamais s'arrêter : `/run/user/1000/bus` n'existe pas, Podman avertit `The cgroupv2 manager is set to systemd but there is no systemd user session available`, et tout `podman exec` dans un conteneur né d'une Unit rend 126, `crun: write file …/cgroup.procs: Permission denied`. Le pilote lance `systemctl --user daemon-reload` puis `start dbus.socket` après les paquets. Le banc conduit à la main ne l'avait pas vu, ses pauses laissant le gestionnaire renaître.
+- `a || nohup b … </dev/null &` met en arrière-plan un sous-shell, que les redirections de `b` ne concernent pas et qui garde la session SSH ouverte. Écrire `a || { nohup b … </dev/null & }`. Payé vingt minutes sur `shared.sh`.
 - Debian 13 n'a ni `bc` ni `getcap` dans le `PATH` d'un utilisateur. Compter en millisecondes par `date +%s%N`.
