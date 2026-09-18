@@ -184,6 +184,10 @@ function UnitLogsButton({
           <Button
             variant="ghost"
             size="icon-xs"
+            // The tooltip is not a name: an icon-only button needs its own,
+            // or nothing reading by name — a screen reader, a test — can
+            // tell these rows apart.
+            aria-label={t("Logs")}
             className={cn(unit !== null && openService === unit.name && "bg-accent")}
             disabled={unit === null}
             onClick={() => unit !== null && onToggle(unit.name)}
