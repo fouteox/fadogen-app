@@ -154,6 +154,122 @@ pub fn graceful_stop(child: &mut Child, pid: u32) {
     let _ = child.try_wait();
 }
 
+/// What the dynamic loader writes before the library's name when it cannot
+/// start a program.
+const LOADER_PREFIX: &str = "error while loading shared libraries: ";
+
+/// What it writes after the name when the library is absent. Its other
+/// complaints, a wrong ELF class or a truncated file, are about a library it
+/// did find.
+const LOADER_NOT_FOUND: &str = ": cannot open shared object file";
+
+/// Names the shared library the dynamic loader could not find, from a
+/// process's error output.
+pub fn missing_shared_library(stderr: &str) -> Option<&str> {
+    stderr.lines().find_map(|line| {
+        let (_, rest) = line.split_once(LOADER_PREFIX)?;
+        let (library, _) = rest.split_once(LOADER_NOT_FOUND)?;
+        let library = library.trim();
+        (!library.is_empty()).then_some(library)
+    })
+}
+
+/// How much of the startup error output is kept. The loader's line is the
+/// first thing a program it refuses ever writes.
+const STARTUP_STDERR_CAP: usize = 8 * 1024;
+
+/// How long an exited child's error output is given to reach its reader. The
+/// pipe closes with the child, unless a process it left behind still holds it.
+const STARTUP_STDERR_DRAIN: std::time::Duration = std::time::Duration::from_millis(500);
+
+#[derive(Default)]
+struct Capture {
+    head: Vec<u8>,
+    tapped: bool,
+    closed: bool,
+    released: bool,
+}
+
+/// What a child wrote on its error output while it was starting.
+///
+/// The services hand their child's stderr to a logger thread, so
+/// [`wait_until_ready`] cannot read it. [`StartupStderr::tap`] sits between
+/// the pipe and that reader and keeps a copy of the head, until the startup
+/// is settled.
+#[derive(Clone, Default)]
+pub struct StartupStderr {
+    capture: Arc<parking_lot::Mutex<Capture>>,
+}
+
+impl StartupStderr {
+    /// Wraps `stream` for its reader, which sees the same bytes.
+    pub fn tap<R: Read>(&self, stream: R) -> TappedStderr<R> {
+        self.capture.lock().tapped = true;
+        TappedStderr {
+            stream,
+            capture: self.capture.clone(),
+        }
+    }
+
+    /// The head copied so far.
+    pub fn captured(&self) -> String {
+        String::from_utf8_lossy(&self.capture.lock().head).into_owned()
+    }
+
+    /// The head, once the reader has reached the end of the stream or
+    /// [`STARTUP_STDERR_DRAIN`] has passed. Without a tap there is nothing to
+    /// wait for.
+    async fn drained(&self) -> String {
+        let start = std::time::Instant::now();
+        loop {
+            {
+                let capture = self.capture.lock();
+                if !capture.tapped || capture.closed {
+                    break;
+                }
+            }
+            if start.elapsed() >= STARTUP_STDERR_DRAIN {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        self.captured()
+    }
+
+    /// Ends the copy and drops what it held.
+    fn release(&self) {
+        let mut capture = self.capture.lock();
+        capture.released = true;
+        capture.head = Vec::new();
+    }
+}
+
+/// A child's stderr, read through [`StartupStderr::tap`].
+pub struct TappedStderr<R> {
+    stream: R,
+    capture: Arc<parking_lot::Mutex<Capture>>,
+}
+
+impl<R: Read> Read for TappedStderr<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.stream.read(buf)?;
+        let mut capture = self.capture.lock();
+        if read == 0 {
+            capture.closed = true;
+        } else if !capture.released {
+            let room = STARTUP_STDERR_CAP.saturating_sub(capture.head.len());
+            capture.head.extend_from_slice(&buf[..read.min(room)]);
+        }
+        Ok(read)
+    }
+}
+
+impl<R> Drop for TappedStderr<R> {
+    fn drop(&mut self) {
+        self.capture.lock().closed = true;
+    }
+}
+
 /// Waits for a freshly-spawned child to become ready, failing fast if it dies.
 ///
 /// Polls `is_ready` until it returns `true`, while watching the child with
@@ -161,12 +277,33 @@ pub fn graceful_stop(child: &mut Child, pid: u32) {
 /// bind, missing dependency) is reported as a startup failure instead of being
 /// recorded as "running", closing the window where a dead process looks alive.
 ///
+/// A child the dynamic loader refused, its error output naming a shared
+/// library that cannot be opened, fails with
+/// [`ServiceError::MissingSharedLibrary`]. `stderr` is the tap its error
+/// output is read through, and the copy ends when this returns.
+///
 /// Returns an error if the child exits before becoming ready, if `is_ready`
 /// itself errors, or if `timeout` elapses while the child is still alive but not
 /// yet ready. The caller is responsible for stopping the child on error.
 pub async fn wait_until_ready<F>(
     child: &mut Child,
     label: &str,
+    stderr: &StartupStderr,
+    timeout: std::time::Duration,
+    is_ready: F,
+) -> Result<()>
+where
+    F: FnMut() -> Result<bool>,
+{
+    let outcome = watch_startup(child, label, stderr, timeout, is_ready).await;
+    stderr.release();
+    outcome
+}
+
+async fn watch_startup<F>(
+    child: &mut Child,
+    label: &str,
+    stderr: &StartupStderr,
     timeout: std::time::Duration,
     mut is_ready: F,
 ) -> Result<()>
@@ -179,6 +316,12 @@ where
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
+                if let Some(library) = missing_shared_library(&stderr.drained().await) {
+                    return Err(ServiceError::MissingSharedLibrary {
+                        service: label.to_string(),
+                        library: library.to_string(),
+                    });
+                }
                 return Err(ServiceError::InitFailed(format!(
                     "{label} exited during startup ({status})"
                 )));
@@ -317,9 +460,13 @@ mod tests {
             .spawn()
             .expect("spawn sh");
 
-        let result = wait_until_ready(&mut child, "test-service", Duration::from_secs(5), || {
-            Ok(false)
-        })
+        let result = wait_until_ready(
+            &mut child,
+            "test-service",
+            &StartupStderr::default(),
+            Duration::from_secs(5),
+            || Ok(false),
+        )
         .await;
 
         let err = result.expect_err("a process that exits must fail startup");
@@ -338,10 +485,16 @@ mod tests {
             .expect("spawn sleep");
 
         let mut polls = 0;
-        let result = wait_until_ready(&mut child, "test-service", Duration::from_secs(5), || {
-            polls += 1;
-            Ok(polls >= 2)
-        })
+        let result = wait_until_ready(
+            &mut child,
+            "test-service",
+            &StartupStderr::default(),
+            Duration::from_secs(5),
+            || {
+                polls += 1;
+                Ok(polls >= 2)
+            },
+        )
         .await;
 
         assert!(result.is_ok(), "expected ready, got {result:?}");
@@ -360,6 +513,7 @@ mod tests {
         let result = wait_until_ready(
             &mut child,
             "test-service",
+            &StartupStderr::default(),
             Duration::from_millis(300),
             || Ok(false),
         )
@@ -370,6 +524,115 @@ mod tests {
             err.to_string().contains("did not become ready"),
             "unexpected error: {err}"
         );
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// The line measured on Fedora 42 by issue 208, as PHP-FPM wrote it.
+    const LOADER_LINE: &str = "php-fpm: error while loading shared libraries: libcrypt.so.1: cannot open shared object file: No such file or directory";
+
+    #[test]
+    fn missing_shared_library_names_the_library_of_the_measured_line() {
+        assert_eq!(missing_shared_library(LOADER_LINE), Some("libcrypt.so.1"));
+    }
+
+    #[test]
+    fn missing_shared_library_finds_the_line_among_others() {
+        let stderr = format!("first line\n{LOADER_LINE}\nlast line\n");
+        assert_eq!(missing_shared_library(&stderr), Some("libcrypt.so.1"));
+    }
+
+    #[test]
+    fn missing_shared_library_reads_nothing_in_any_other_output() {
+        for stderr in [
+            "",
+            "[18-Sep-2026 10:00:00] ERROR: unable to bind listening socket for address '127.0.0.1:9084'",
+            "error while loading shared libraries",
+            // The loader found the library and refused it: nothing is missing.
+            "php-fpm: error while loading shared libraries: libcrypt.so.1: wrong ELF class: ELFCLASS32",
+        ] {
+            assert_eq!(missing_shared_library(stderr), None, "read from: {stderr}");
+        }
+    }
+
+    /// Spawns `sh -c script` with its error output read by a logger through
+    /// the tap, as the services do.
+    fn spawn_tapped(script: &str) -> (Child, StartupStderr) {
+        let mut child = Command::new("sh")
+            .args(["-c", script])
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn sh");
+        let stderr = StartupStderr::default();
+        let stream = child.stderr.take().expect("piped stderr");
+        spawn_output_logger(stderr.tap(stream), "[test stderr]", |_| false);
+        (child, stderr)
+    }
+
+    /// A service the dynamic loader refuses to start is reported by the name
+    /// of the library it misses, not by its exit status.
+    #[tokio::test]
+    async fn wait_until_ready_names_the_missing_shared_library() {
+        let (mut child, stderr) = spawn_tapped(&format!("echo '{LOADER_LINE}' >&2; exit 127"));
+
+        let result = wait_until_ready(
+            &mut child,
+            "PHP-FPM 8.4",
+            &stderr,
+            Duration::from_secs(5),
+            || Ok(false),
+        )
+        .await;
+
+        match result {
+            Err(ServiceError::MissingSharedLibrary { service, library }) => {
+                assert_eq!(service, "PHP-FPM 8.4");
+                assert_eq!(library, "libcrypt.so.1");
+            }
+            other => panic!("expected MissingSharedLibrary, got {other:?}"),
+        }
+    }
+
+    /// Any other startup death keeps the error it had.
+    #[tokio::test]
+    async fn wait_until_ready_keeps_its_error_for_any_other_death() {
+        let (mut child, stderr) = spawn_tapped("echo 'unable to bind' >&2; exit 127");
+
+        let result = wait_until_ready(
+            &mut child,
+            "PHP-FPM 8.4",
+            &stderr,
+            Duration::from_secs(5),
+            || Ok(false),
+        )
+        .await;
+
+        match result {
+            Err(ServiceError::InitFailed(detail)) => {
+                assert!(detail.contains("exited during startup"), "got: {detail}");
+            }
+            other => panic!("expected InitFailed, got {other:?}"),
+        }
+    }
+
+    /// The copy stops at readiness: a service that talks for days keeps none
+    /// of it here.
+    #[tokio::test]
+    async fn wait_until_ready_stops_copying_once_the_child_is_ready() {
+        let (mut child, stderr) = spawn_tapped("sleep 0.5; echo late >&2; sleep 30");
+
+        let result = wait_until_ready(
+            &mut child,
+            "test-service",
+            &stderr,
+            Duration::from_secs(5),
+            || Ok(true),
+        )
+        .await;
+        assert!(result.is_ok(), "expected ready, got {result:?}");
+
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(stderr.captured(), "");
         let _ = child.kill();
         let _ = child.wait();
     }

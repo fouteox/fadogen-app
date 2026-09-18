@@ -15,6 +15,10 @@ pub enum ServiceError {
     NotRunning(String),
     #[error("Service initialization failed: {0}")]
     InitFailed(String),
+    /// The dynamic loader refused to start the service: a shared library it
+    /// links against is absent from this system.
+    #[error("{service} cannot start: the shared library {library} is missing from this system")]
+    MissingSharedLibrary { service: String, library: String },
     #[error("Podman is not installed")]
     PodmanNotInstalled,
     #[error("Podman {version} is too old, {minimum} or later is required")]

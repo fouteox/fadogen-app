@@ -8,7 +8,7 @@ use super::config::ensure_configs;
 use super::model::{DISPLAY_NAME, RunningFpm};
 use crate::domain::services::core::port_check;
 use crate::domain::services::core::process::{
-    graceful_stop, spawn_output_logger, wait_until_ready,
+    StartupStderr, graceful_stop, spawn_output_logger, wait_until_ready,
 };
 use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::error::InfraError;
@@ -195,9 +195,10 @@ pub async fn start_fpm_internal(
     let pid_num = child.id();
     info!("[PHP-FPM {}] Started with PID {}", version, pid_num);
 
+    let startup_stderr = StartupStderr::default();
     if let Some(stderr) = child.stderr.take() {
         let prefix = format!("[PHP-FPM {} stderr]", version);
-        spawn_output_logger(stderr, &prefix, |line| {
+        spawn_output_logger(startup_stderr.tap(stderr), &prefix, |line| {
             line.contains("error") || line.contains("ERROR") || line.contains("Fatal")
         });
     }
@@ -212,12 +213,18 @@ pub async fn start_fpm_internal(
     // holder set is a soft positive (socket listening, owner unnamed, our child
     // confirmed alive, port was free before spawn).
     let label = format!("PHP-FPM {}", version);
-    if let Err(e) = wait_until_ready(&mut child, &label, FPM_READY_TIMEOUT, || {
-        Ok(match port_check::listening_socket_pids(port)? {
-            Some(pids) => pids.is_empty() || pids.contains(&pid_num),
-            None => false,
-        })
-    })
+    if let Err(e) = wait_until_ready(
+        &mut child,
+        &label,
+        &startup_stderr,
+        FPM_READY_TIMEOUT,
+        || {
+            Ok(match port_check::listening_socket_pids(port)? {
+                Some(pids) => pids.is_empty() || pids.contains(&pid_num),
+                None => false,
+            })
+        },
+    )
     .await
     {
         graceful_stop(&mut child, pid_num);
