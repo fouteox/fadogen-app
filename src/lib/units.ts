@@ -1,5 +1,5 @@
 import type { TFunction } from "i18next";
-import type { UnitRole } from "@/bindings";
+import type { UnitRole, UnitStatus } from "@/bindings";
 
 /**
  * What a Unit does for the project that deposited it, as the developer reads
@@ -18,4 +18,84 @@ export function unitRoleLabel(t: TFunction, role: UnitRole): string {
     case "cache":
       return t("Cache");
   }
+}
+
+/**
+ * How an observed Unit reads: running, failed, or off on purpose. The
+ * desired state is the one thing that tells a failure from a deliberate
+ * off, and a deliberate off must never be painted as a failure (review of
+ * PR #63).
+ */
+export type UnitTone = "active" | "failed" | "inactive";
+
+export function unitTone(unit: UnitStatus): UnitTone {
+  if (unit.active) return "active";
+  return unit.desiredActive ? "failed" : "inactive";
+}
+
+/** One member row of a project's panel: the Unit and the part it plays. */
+export interface ProjectUnitRow {
+  unit: UnitStatus;
+  role: UnitRole;
+}
+
+/** What a project's panel shows of the one global observation. */
+export interface ProjectUnitPanel {
+  /** The project's pod, `null` while nothing of it is observed. */
+  pod: UnitStatus | null;
+  /** The members the pod's service drives, in the observation's order. */
+  members: ProjectUnitRow[];
+  /**
+   * The Unit whose journal is open, `null` once it is no longer observed: a
+   * Machine that stops takes the rows away, and a panel left behind would
+   * turn into a read error instead of closing.
+   */
+  openUnit: UnitStatus | null;
+}
+
+/**
+ * The Units of one project, picked out of the one global observation by the
+ * identity its deposited copy is pinned to (ADR 0017), the pod told from
+ * its members by the role each Unit carries.
+ *
+ * `identity` is null when THIS project never deposited a pod — no copy, or
+ * one pinned to a deleted project's identity after a reused hostname: that
+ * ghost's still-running services and journals belong to the ghost, never
+ * presented as this project's (review of PR #63). `observed` is null while
+ * the Machine observes nothing, and an unobserved Unit has no state and no
+ * journal to offer.
+ */
+export function projectUnitPanel(
+  observed: UnitStatus[] | null,
+  identity: string | null,
+  openService: string | null,
+): ProjectUnitPanel {
+  const units =
+    identity === null ? [] : (observed ?? []).filter((unit) => unit.project?.identity === identity);
+
+  return {
+    pod: units.find((unit) => unit.project?.role === "pod") ?? null,
+    members: units.flatMap((unit) => {
+      const role = unit.project?.role;
+      return role === undefined || role === "pod" ? [] : [{ unit, role }];
+    }),
+    openUnit: units.find((unit) => unit.name === openService) ?? null,
+  };
+}
+
+/**
+ * Fadogen's own Units: the ones belonging to no project. That is all the
+ * dashboard section shows — after ADR 0025 the `fadogen` network alone — a
+ * project's pod and members going to its own page (issue #139).
+ */
+export function catalogUnits(observed: UnitStatus[] | null): UnitStatus[] {
+  return (observed ?? []).filter((unit) => unit.project === null);
+}
+
+/**
+ * Which journal a click leaves open: the one clicked, or none when it was
+ * already the open one. One panel at a time.
+ */
+export function toggleOpenService(open: string | null, service: string): string | null {
+  return open === service ? null : service;
 }
