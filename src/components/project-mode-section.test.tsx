@@ -50,7 +50,7 @@ function project(mode: DevMode): Project {
 
 afterEach(() => {
   // The mock runtime is global: left standing, it would answer the next
-  // test's commands (Tauri's own caution).
+  // test's commands, which Tauri's own documentation warns about.
   clearMocks();
 });
 
