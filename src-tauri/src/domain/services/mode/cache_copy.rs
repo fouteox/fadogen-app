@@ -101,6 +101,7 @@ impl<'a> CacheCopy<'a> {
         installed: &[ServiceVersion],
         direction: CopyDirection,
         backup_dir: &'a Path,
+        platform: Platform,
     ) -> Option<Self> {
         let cache = pod.cache.as_ref()?;
         let CachePrefixes::Known(prefixes) = &cache.prefixes else {
@@ -123,7 +124,7 @@ impl<'a> CacheCopy<'a> {
                 password: &cache.password,
                 prefixes,
             },
-            gateway: Platform::current().host_gateway()?,
+            gateway: platform.host_gateway()?,
             backup_dir,
             project_id: &pod.project_id,
         })
@@ -173,11 +174,10 @@ impl NativeReturnCache {
     /// or a native instance that is not that member's engine and major on
     /// the port the `.env` names, the rule of same version, which the
     /// plan has already warned about (ADR 0025).
-    pub fn read(inputs: &ProjectNativeInputs) -> Option<Self> {
-        let (Some(derived), Some(gateway)) = (
-            inputs.derived.cache.as_ref(),
-            Platform::current().host_gateway(),
-        ) else {
+    pub fn read(inputs: &ProjectNativeInputs, platform: Platform) -> Option<Self> {
+        let (Some(derived), Some(gateway)) =
+            (inputs.derived.cache.as_ref(), platform.host_gateway())
+        else {
             return None;
         };
         let CachePrefixes::Known(prefixes) = &derived.prefixes else {
