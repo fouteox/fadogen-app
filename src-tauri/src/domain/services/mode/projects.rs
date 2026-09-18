@@ -4165,6 +4165,59 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_marker_older_than_the_start_bound_recycles_only_a_running_pod() {
+        use crate::infra::podman::fake::{PodmanCall, ScriptedPodman};
+        // The marker a release without the start bound recorded: the same
+        // rendering, less the pod's `[Service]` section and the members'
+        // `TimeoutStartSec=` line. Nothing else differs.
+        let previous_marker = |pod: &ProjectPod| {
+            pod_configuration(pod)
+                .replace("\n[Service]\nTimeoutStartSec=90\n", "")
+                .replace("TimeoutStartSec=90\n", "")
+        };
+        let switched_off = || ProjectPod {
+            enabled: false,
+            ..plain_pod("bound")
+        };
+        for (pod, state, verb) in [
+            // A running pod is recycled onto the redeposited files, once.
+            (plain_pod("bound"), "active", Some("restart")),
+            // A pod stopped by hand stays down and reads the new files at
+            // its next start: the launch never starts a pod (ADR 0017).
+            (plain_pod("bound"), "inactive", None),
+            // A switched-off pod still running is recycled only if it still
+            // runs at the moment of the gesture, never revived.
+            (switched_off(), "active", Some("try-restart")),
+            (switched_off(), "inactive", None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let marker = previous_marker(&pod);
+            assert_ne!(marker, pod_configuration(&pod));
+            assert!(!marker.contains("TimeoutStartSec") && !marker.contains("\n\n\n"));
+            std::fs::write(applied_marker_path(dir.path(), &pod.slug), marker).unwrap();
+            assert_eq!(
+                pods_needing_reconciliation(std::slice::from_ref(&pod), dir.path()).len(),
+                1,
+                "the start bound alone makes the marker stale"
+            );
+
+            let podman = ScriptedPodman::new().ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                ..Default::default()
+            });
+            if let Some(gesture) = stale_gesture(&pod, state) {
+                gesture.drive(&podman, &pod).await.unwrap();
+            }
+
+            let expected: Vec<PodmanCall> = verb
+                .map(|verb| PodmanCall::ssh(&["systemctl", "--user", verb, &pod.pod_service()]))
+                .into_iter()
+                .collect();
+            assert_eq!(podman.calls(), expected, "{state}, enabled {}", pod.enabled);
+        }
+    }
+
     #[test]
     fn a_php_settings_change_reaches_reconciliation() {
         // A memory_limit raised in the settings changes the rendered PHP

@@ -315,12 +315,21 @@ impl Quadlet for PodUnit {
             pod.push("PublishPort", &publish_port(port));
         }
 
+        // The generator copies a `.pod` file's `[Service]` section into the
+        // generated service and writes no `TimeoutStartSec=` of its own
+        // (ConvertPod, pkg/systemd/quadlet/quadlet.go, Podman 5.4.0).
+        let mut service = Section::default();
+        if let Some(seconds) = self.start_timeout_seconds {
+            service.push("TimeoutStartSec", &seconds.to_string());
+        }
+
         let mut install = Section::default();
         install.push_opt("WantedBy", self.install.map(wanted_by));
 
         let rendered = render_file(&[
             ("[Unit]", &unit, Presence::WhenFilled),
             ("[Pod]", &pod, Presence::Always),
+            ("[Service]", &service, Presence::WhenFilled),
             ("[Install]", &install, Presence::WhenFilled),
         ]);
         // The owning project's persistent identity, as an inert comment
@@ -702,6 +711,17 @@ WantedBy=default.target
         assert_eq!(
             unit.render(),
             "[Pod]\nNetwork=fadogen.network\n\n[Install]\nWantedBy=default.target\n"
+        );
+    }
+
+    #[test]
+    fn pod_start_bound_renders_in_a_service_section_before_install() {
+        let mut unit = PodUnit::new("web");
+        unit.start_timeout_seconds = Some(90);
+        unit.install = Some(InstallTarget::Default);
+        assert_eq!(
+            unit.render(),
+            "[Pod]\n\n[Service]\nTimeoutStartSec=90\n\n[Install]\nWantedBy=default.target\n"
         );
     }
 
