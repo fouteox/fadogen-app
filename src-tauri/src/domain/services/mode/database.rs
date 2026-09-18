@@ -12,6 +12,8 @@ use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::units::catalog::{DatabaseEngine, ProjectDatabase};
 use crate::infra::podman::PodmanPort;
 
+use super::copy_due::CopyMember;
+use super::member_wait::{self, Settled, Unsettled};
 use super::projects::{self, ProjectPod};
 
 /// The two roles the reconciliation reserves, which the data copy borrows:
@@ -225,18 +227,30 @@ pub async fn finish(
             Err(e) => return Err(e.into()),
         };
         if previous.as_deref() != Some(expected.as_str()) {
-            let output = podman
-                .systemctl_user(&["is-active", &format!("fadogen-{}-db.service", pod.slug)])
-                .await
-                .map_err(|_| failure(pod, "database activity could not be observed"))?;
-            match output.stdout.trim() {
-                "inactive" if output.code == Some(3) => return Ok(()),
-                "failed" if output.code == Some(3) && !pod.enabled => return Ok(()),
-                "failed" if output.code == Some(3) => {
+            // The gesture drives the pod's service alone and its members
+            // start behind it: one still `activating` is waited for, within
+            // the start timeout its own Unit writes (issue #203).
+            let service = format!("fadogen-{}-db.service", pod.slug);
+            let bound = pod.member_start_timeout(CopyMember::Database);
+            match member_wait::settled(podman, &service, bound).await {
+                Ok(Settled::Inactive) => return Ok(()),
+                Ok(Settled::Failed) if !pod.enabled => return Ok(()),
+                Ok(Settled::Failed) => {
                     return Err(failure(pod, "database member failed before reconciliation"));
                 }
-                "active" if output.success() => {}
-                _ => return Err(failure(pod, "database activity is indeterminate")),
+                Ok(Settled::Active) => {}
+                Err(Unsettled::Unobserved) => {
+                    return Err(failure(pod, "database activity could not be observed"));
+                }
+                Err(Unsettled::TimedOut(bound)) => {
+                    return Err(failure(
+                        pod,
+                        &Unsettled::still_activating("database member", bound),
+                    ));
+                }
+                Err(Unsettled::Indeterminate) => {
+                    return Err(failure(pod, "database activity is indeterminate"));
+                }
             }
             // Retire the old assertion before changing server state. A
             // failed probe may follow successful ALTERs; preserving the old
@@ -248,7 +262,13 @@ pub async fn finish(
             }
             reconcile(podman, &format!("fadogen-{}-db", pod.slug), database)
                 .await
-                .map_err(|_| {
+                .map_err(|phase| {
+                    // The phase is one of a few fixed words and never the
+                    // client's own output, which can echo whole queries.
+                    log::warn!(
+                        "[Mode] Identity reconciliation of {} stopped: {phase}",
+                        pod.slug
+                    );
                     failure(
                         pod,
                         "database identity reconciliation failed; retry the project gesture",
@@ -727,6 +747,62 @@ mod tests {
         );
         assert_eq!(failed.calls().len(), 1, "never exec in a failed member");
         assert!(!projects::has_applied_marker(dir.path(), &pod.slug).unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_activating_member_is_waited_for_and_then_reconciled() {
+        // On a local host the member is still `activating` when the gesture
+        // reads it, no Machine round trip covering the window (issue #203).
+        let dir = tempfile::tempdir().unwrap();
+        let pod = pod(DatabaseEngine::MariaDb);
+        let podman = ScriptedPodman::new()
+            .ssh_output(output(3, "activating\n"))
+            .ssh_output(output(0, "active\n"))
+            .ssh_output(output(0, ""));
+        finish(&podman, dir.path(), &pod).await.unwrap();
+        assert_eq!(podman.calls().len(), 3, "two reads, then the identity SQL");
+        assert!(projects::has_applied_marker(dir.path(), &pod.slug).unwrap());
+        assert!(!needs_reconciliation(dir.path(), &pod));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_member_activating_past_its_start_timeout_names_the_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let pod = pod(DatabaseEngine::MariaDb);
+        let bound = pod.member_start_timeout(CopyMember::Database);
+        assert_eq!(
+            bound.as_secs(),
+            90,
+            "the bound is the member's TimeoutStartSec"
+        );
+        let mut podman = ScriptedPodman::new();
+        // One read every quarter of a second, and the one at the bound.
+        for _ in 0..=bound.as_secs() * 4 {
+            podman = podman.ssh_output(output(3, "activating\n"));
+        }
+        let before = tokio::time::Instant::now();
+        let error = finish(&podman, dir.path(), &pod).await.unwrap_err();
+        assert_eq!(before.elapsed(), bound);
+        let ServiceError::UnitFailed { detail, .. } = error else {
+            panic!("{error}");
+        };
+        assert_eq!(detail, "database member was still activating after 90 s");
+        assert!(!projects::has_applied_marker(dir.path(), &pod.slug).unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_member_that_fails_while_activating_keeps_its_own_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let pod = pod(DatabaseEngine::MariaDb);
+        let podman = ScriptedPodman::new()
+            .ssh_output(output(3, "activating\n"))
+            .ssh_output(output(3, "failed\n"));
+        let error = finish(&podman, dir.path(), &pod).await.unwrap_err();
+        let ServiceError::UnitFailed { detail, .. } = error else {
+            panic!("{error}");
+        };
+        assert_eq!(detail, "database member failed before reconciliation");
+        assert_eq!(podman.calls().len(), 2, "never exec in a failed member");
     }
 
     #[test]
