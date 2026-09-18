@@ -9,8 +9,8 @@
 use serde::Serialize;
 
 use crate::domain::services::error::{Result, ServiceError};
-use crate::domain::units::catalog::PodHost;
-use crate::domain::units::model::{ContainerUser, MountRelabel};
+use crate::domain::units::catalog::{FADOGEN_NETWORK_UNIT, PodHost};
+use crate::domain::units::model::{ContainerUser, MountRelabel, PodNetwork};
 use crate::infra::podman::{Channel, PodmanPort};
 
 /// Oldest Podman the Container mode accepts on the developer machine.
@@ -51,17 +51,23 @@ impl Platform {
     }
 
     /// The address a pod reaches the host loopback on, `None` on a platform
-    /// that runs no pod at all.
+    /// with no measured gateway.
     ///
     /// The shared services stay native and the pods join them through this
     /// gateway (ADR 0025). In the macOS Machine, `host.containers.internal`
-    /// resolves to gvproxy's host address under libkrun and applehv alike,
-    /// and the host sees every connection arrive from `127.0.0.1`: a
-    /// service bound to loopback only needs no change. Linux and Windows
-    /// open the Container mode and their own gateway together, each with
-    /// its own milestone and its own bench.
+    /// resolves to gvproxy's host address under libkrun and applehv alike.
+    /// On a rootless Linux host that name leads to the external address of
+    /// the host, which refuses its loopback services: the pod reaches the
+    /// address of its own pasta mapping instead ([`pod_network`]). Either
+    /// way the host sees every connection arrive from `127.0.0.1`, so a
+    /// service bound to loopback only needs no change. Independent of
+    /// [`Self::supports_container_mode`], like [`Self::podman_channel`].
+    /// Windows adds its own with its bench.
     pub fn host_gateway(self) -> Option<&'static str> {
-        self.supports_container_mode().then_some(MACOS_HOST_GATEWAY)
+        match self.podman_channel() {
+            Channel::Local => Some(PASTA_HOST_GATEWAY),
+            Channel::Machine => (self == Self::MACOS_ARM64).then_some(MACOS_HOST_GATEWAY),
+        }
     }
 
     /// What a project pod owes to this platform, each fact read from its
@@ -70,9 +76,27 @@ impl Platform {
         let channel = self.podman_channel();
         PodHost {
             gateway: self.host_gateway(),
+            network: pod_network(channel),
             php_user: php_member_user(channel),
             project_relabel: project_mount_relabel(channel),
         }
+    }
+}
+
+/// The network of a project pod over `channel`.
+///
+/// Over [`Channel::Local`] the pod carries its own pasta mapping of the host
+/// loopback, a value the Quadlet generator hands to `--network` as it is.
+/// Podman refuses pasta beside a bridge, so the pod joins no network Unit
+/// there, and it shares no segment with any other container (ADR 0025). Over
+/// [`Channel::Machine`] the pod joins the shared network Unit, which isolates
+/// it from the user's other containers.
+pub fn pod_network(channel: Channel) -> PodNetwork {
+    match channel {
+        Channel::Local => {
+            PodNetwork::Verbatim(format!("pasta:--map-host-loopback,{PASTA_HOST_GATEWAY}"))
+        }
+        Channel::Machine => PodNetwork::Unit(FADOGEN_NETWORK_UNIT.into()),
     }
 }
 
@@ -114,6 +138,11 @@ pub fn project_mount_relabel(channel: Channel) -> Option<MountRelabel> {
 /// The gateway address inside the macOS Machine, measured at the bench
 /// under both providers (ADR 0025).
 const MACOS_HOST_GATEWAY: &str = "host.containers.internal";
+
+/// The address a rootless pod maps the host loopback to with pasta, chosen
+/// by Fadogen in the link-local range and measured at the bench on Podman
+/// 5.4.2 and 5.8.2 (ADR 0025).
+const PASTA_HOST_GATEWAY: &str = "169.254.1.3";
 
 /// Why the Container mode cannot be entered, most fundamental blocker first:
 /// an unsupported platform masks everything else, a missing CLI masks its
@@ -424,16 +453,45 @@ mod tests {
     }
 
     #[test]
-    fn only_macos_arm64_has_a_measured_host_gateway() {
-        // ADR 0025: the gateway is a per-OS constant the app injects, and
-        // only macOS is measured, the same address under libkrun and
-        // applehv. Linux and Windows add theirs with their own milestones.
+    fn the_host_gateway_is_a_constant_per_os_whatever_the_portal_says() {
+        // ADR 0025: the gateway is a per-OS constant the app injects. The
+        // macOS Machine resolves its name under libkrun and applehv alike,
+        // a rootless Linux pod reaches the address of its own pasta mapping,
+        // and Windows adds its own with its bench.
         assert_eq!(
             Platform::MACOS_ARM64.host_gateway(),
             Some("host.containers.internal")
         );
-        for platform in [LINUX_X64, WINDOWS_X64, MACOS_X64] {
+        // Linux has its gateway while its portal is still closed.
+        assert!(!LINUX_X64.supports_container_mode());
+        assert_eq!(LINUX_X64.host_gateway(), Some("169.254.1.3"));
+        for platform in [WINDOWS_X64, MACOS_X64] {
             assert_eq!(platform.host_gateway(), None, "{platform:?}");
         }
+    }
+
+    #[test]
+    fn the_pod_carries_its_own_pasta_mapping_on_the_local_channel_alone() {
+        // Podman refuses pasta beside a bridge: over the local channel the
+        // pod maps the host loopback itself and joins no network Unit, in
+        // the Machine it joins the shared one (ADR 0025).
+        assert_eq!(
+            pod_network(Channel::Local),
+            PodNetwork::Verbatim("pasta:--map-host-loopback,169.254.1.3".into())
+        );
+        assert_eq!(
+            pod_network(Channel::Machine),
+            PodNetwork::Unit("fadogen".into())
+        );
+    }
+
+    #[test]
+    fn the_pasta_mapping_and_the_linux_gateway_name_one_address() {
+        // The member is handed the address the pod maps, never another.
+        let PodNetwork::Verbatim(mapping) = pod_network(Channel::Local) else {
+            panic!("the local channel maps the host loopback itself");
+        };
+        let gateway = LINUX_X64.host_gateway().expect("Linux has a gateway");
+        assert_eq!(mapping.rsplit(',').next(), Some(gateway));
     }
 }
