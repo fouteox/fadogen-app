@@ -90,8 +90,8 @@ test-vm:
 	python3 scripts/testing/qualify-deployment-tart.py --output $(VM_LOGS)
 
 # Clones a disposable Debian or Fedora VM and drives the Container mode of the
-# crate on it, with the portal opened in the VM's copy of the tree alone. Needs
-# Tart and macOS local network access.
+# crate on it, the tree running as the host sent it. Needs Tart and macOS local
+# network access.
 # See docs/testing/container-mode-linux-code-bench.md.
 test-linux-bench:
 	bash scripts/testing/bench-linux-code.sh $(LINUX_BENCH_DISTRO) $(LINUX_BENCH_LOGS)

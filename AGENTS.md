@@ -19,7 +19,7 @@ Le reste à faire et le scope différé vivent dans les GitHub Issues du dépôt
 
 `make test` lance tout ce qui tourne sans intervention : les tests Rust, les bancs des services
 natifs et les tests front. `make check` fait les gardes, formatage, lints et types, et `make verify`
-les deux. `make help` liste le reste, dont les bancs qui demandent Podman ou une VM Tart. Parmi eux, `make test-linux-bench` joue le code du mode conteneur sur une VM Linux jetable, le portail ouvert dans la seule copie de la VM : voir `docs/testing/container-mode-linux-code-bench.md`.
+les deux. `make help` liste le reste, dont les bancs qui demandent Podman ou une VM Tart. Parmi eux, `make test-linux-bench` joue le code du mode conteneur sur une VM Linux jetable, l'arbre tel que l'hôte l'envoie : voir `docs/testing/container-mode-linux-code-bench.md`.
 
 Rust, depuis `src-tauri/` : `cargo check`, `cargo test`, `cargo clippy`, `cargo fmt --check`.
 

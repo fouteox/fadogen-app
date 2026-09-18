@@ -10,8 +10,7 @@
 //!
 //! Each test is one gesture of the app and one process, sharing the app data
 //! directory and its database with the next, as two launches of the app
-//! would. Main keeps the portal closed to Linux, so the runner opens it in
-//! the VM's own copy of the tree between the first test and the others.
+//! would. The tree runs as the host sent it, with no fix local to the VM.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,8 +22,8 @@ use crate::domain::projects::model::CreateProjectRequest;
 use crate::domain::projects::repository::SqliteProjectRepository;
 use crate::domain::services::datastore::model::ServiceType;
 use crate::domain::services::datastore::repository as datastore_repository;
-use crate::domain::services::mode::engine::{self, ContainerModeBlocker};
-use crate::infra::podman::{Channel, PodmanPort};
+use crate::domain::services::mode::engine;
+use crate::infra::podman::Channel;
 use crate::shared::event_emitter::EventEmitter;
 
 /// The opt-in every test of this bench requires.
@@ -172,29 +171,16 @@ async fn print_mode_status(state: &AppState) {
 
 #[tokio::test]
 #[ignore = "requires the disposable Linux VM of the code bench"]
-async fn linux_bench_main_keeps_the_portal_closed() {
-    // Run on the untouched tree: a real Engine above the floor answers, and
-    // the platform alone refuses the Container mode.
+async fn linux_bench_detects_an_available_engine() {
+    // Run on the tree as the host sent it: a real Engine above the floor
+    // answers, and nothing blocks the Container mode on this platform.
     let state = bench_state().await;
     let status = engine::detect(&state.podman, Platform::current()).await;
     println!("[bench] detect {status:?}");
     assert!(status.installed);
-    assert!(!status.platform_supported);
-    assert_eq!(
-        status.unavailable_reason,
-        Some(ContainerModeBlocker::PlatformUnsupported)
-    );
-    let project = bench_project(&state).await;
-    let refused = apply_project_target(&state, &project.id, ProjectTarget::Container(true)).await;
-    println!("[bench] gesture on the closed portal: {refused:?}");
-    assert!(refused.is_err());
-    let listing = state
-        .podman
-        .ssh(&["ls", "-A", units::quadlet_dir(Channel::Local)], None)
-        .await
-        .expect("quadlet directory listing");
-    println!("[bench] quadlet directory after the refusal: {listing:?}");
-    assert!(listing.stdout.trim().is_empty());
+    assert!(status.platform_supported);
+    assert_eq!(status.unavailable_reason, None);
+    assert!(status.require_available().is_ok());
 }
 
 #[tokio::test]
