@@ -73,6 +73,28 @@ pub struct VolumeMount {
     /// Absolute path inside the container.
     pub target: String,
     pub read_only: bool,
+    /// SELinux relabel of the source, `None` to leave its labels alone.
+    pub relabel: Option<MountRelabel>,
+}
+
+/// The SELinux relabel Podman applies to the source of a mount before the
+/// container starts. Displays as the mount option Podman reads.
+///
+/// Shared is the only variant. The private label, Podman's `Z`, reserves the
+/// tree to the last container that mounted it, while several gestures mount
+/// the same project tree (ADR 0014): it has no spelling here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MountRelabel {
+    /// Podman's `z`: a label every container can read and write.
+    Shared,
+}
+
+impl std::fmt::Display for MountRelabel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Shared => f.write_str("z"),
+        }
+    }
 }
 
 impl VolumeMount {
@@ -81,6 +103,7 @@ impl VolumeMount {
             source: VolumeSource::HostPath(source.into()),
             target: target.into(),
             read_only: false,
+            relabel: None,
         }
     }
 
@@ -89,6 +112,7 @@ impl VolumeMount {
             source: VolumeSource::Unit(unit_name.into()),
             target: target.into(),
             read_only: false,
+            relabel: None,
         }
     }
 }
