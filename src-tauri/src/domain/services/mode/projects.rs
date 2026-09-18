@@ -726,6 +726,62 @@ pub fn pods_needing_reconciliation<'a>(
         .collect()
 }
 
+/// What a launch drives on a pod needing reconciliation that its observed
+/// state shows running or in flight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StaleGesture {
+    /// A switched-on pod is plainly restarted: reviving a failed one is the
+    /// point.
+    Restart,
+    /// The missing stop of a failed explicit OFF gesture: stopped, never
+    /// recycled.
+    Stop,
+    /// A switched-off pod's activity was a snapshot: `try-restart` recycles
+    /// it only if it still runs, never reviving it against its desired
+    /// state.
+    TryRestart,
+}
+
+impl StaleGesture {
+    /// Drives this gesture on the service of `pod`.
+    pub async fn drive(
+        self,
+        podman: &impl crate::infra::podman::PodmanPort,
+        pod: &ProjectPod,
+    ) -> Result<()> {
+        let service = pod.pod_service();
+        let services = std::slice::from_ref(&service);
+        match self {
+            Self::Restart => super::units::restart_services(podman, services).await,
+            Self::Stop => {
+                super::units::stop_units_tolerant(podman, std::slice::from_ref(&pod.pod_unit()))
+                    .await
+            }
+            Self::TryRestart => super::units::try_restart_services(podman, services).await,
+        }
+    }
+}
+
+/// The gesture a pod needing reconciliation gets from its observed systemd
+/// state, `None` when it gets none. Anything but a dead state is running or
+/// in flight: an `activating` cold boot may still finish from the old
+/// generated definition, so it is recycled too. An enabled pod that FAILED
+/// its systemd boot is restarted as well, the fresh deposit may be the fix,
+/// and marking it applied without a restart would strand it down for good. A
+/// stopped pod stays down: the app never starts a pod at launch (ADR 0017).
+pub fn stale_gesture(pod: &ProjectPod, state: &str) -> Option<StaleGesture> {
+    if state == "inactive" || (state == "failed" && !pod.enabled) {
+        return None;
+    }
+    Some(if pod.enabled {
+        StaleGesture::Restart
+    } else if pod.replayed_off {
+        StaleGesture::Stop
+    } else {
+        StaleGesture::TryRestart
+    })
+}
+
 /// Records that no container of `pod` runs on an older configuration: its
 /// start or restart succeeded after the deposit, or nothing runs at all (a
 /// switched-off pod always starts from the deposited files).
@@ -4082,6 +4138,31 @@ mod tests {
             pods_needing_reconciliation(std::slice::from_ref(&grown), reference_dir).len(),
             1
         );
+    }
+
+    #[test]
+    fn a_stale_pod_gets_its_gesture_from_its_observed_state() {
+        let pod = |enabled, replayed_off| ProjectPod {
+            enabled,
+            replayed_off,
+            ..plain_pod("stale")
+        };
+        for (enabled, replayed_off, state, expected) in [
+            (true, false, "active", Some(StaleGesture::Restart)),
+            (true, false, "activating", Some(StaleGesture::Restart)),
+            (true, false, "failed", Some(StaleGesture::Restart)),
+            (true, false, "inactive", None),
+            (false, false, "active", Some(StaleGesture::TryRestart)),
+            (false, true, "active", Some(StaleGesture::Stop)),
+            (false, false, "failed", None),
+            (false, false, "inactive", None),
+        ] {
+            assert_eq!(
+                stale_gesture(&pod(enabled, replayed_off), state),
+                expected,
+                "enabled {enabled}, replayed off {replayed_off}, {state}"
+            );
+        }
     }
 
     #[test]
