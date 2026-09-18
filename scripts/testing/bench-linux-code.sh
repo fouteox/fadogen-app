@@ -22,6 +22,12 @@ mkdir "$logs"
 name=fadogen-bench192-$distro-$(uuidgen | tr 'A-Z' 'a-z' | cut -c1-6)
 keys=$(mktemp -d)
 cleanup() {
+  # A bench that fails is measured by hand before its VM goes: the VM is held
+  # for as long as the file FADOGEN_LINUX_BENCH_HOLD names exists.
+  if [ -n "${FADOGEN_LINUX_BENCH_HOLD:-}" ] && [ -e "$FADOGEN_LINUX_BENCH_HOLD" ]; then
+    echo "Holding $name: ssh ${options[*]:-} admin@${ip:-}"
+    while [ -e "$FADOGEN_LINUX_BENCH_HOLD" ]; do sleep 5; done
+  fi
   tart stop "$name" >/dev/null 2>&1 || true
   tart delete "$name" >/dev/null 2>&1 || true
   rm -rf "$keys"
@@ -31,7 +37,8 @@ trap cleanup EXIT
 
 echo "Cloning disposable VM: $name"
 tart clone "$image" "$name"
-tart set "$name" --cpu 4 --memory 6144 --disk-size 40
+# rustc is killed at 6 GiB when the whole suite of the crate compiles.
+tart set "$name" --cpu 4 --memory 12288 --disk-size 40
 tart run --no-graphics "$name" >"$logs/tart-run.log" 2>&1 &
 until tart exec "$name" true 2>/dev/null; do sleep 2; done
 ip=$(tart ip --wait 120 "$name")
@@ -75,6 +82,10 @@ else
   vm 'sudo dnf -y -q upgrade podman netavark aardvark-dns passt crun conmon container-selinux && sudo dnf -y -q install gcc gcc-c++ make pkgconf-pkg-config openssl-devel webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel patchelf rsync jq git audit libcap sqlite libxcrypt-compat' >"$logs/packages.log" 2>&1
 fi
 vm 'curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal' >>"$logs/packages.log" 2>&1
+# The user manager started with the first SSH session, before dbus-user-session
+# was installed, and back-to-back steps never let it stop: without its bus Podman
+# cannot move an exec into a delegated scope, and crun is refused cgroup.procs.
+vm 'systemctl --user daemon-reload && systemctl --user start dbus.socket && test -S "$XDG_RUNTIME_DIR/bus"'
 
 rsync -a -e "ssh ${options[*]}" --exclude .git --exclude node_modules --exclude src-tauri/target \
   --exclude src-tauri/resources --exclude src-tauri/.fixtures --exclude dist "$repo/" "admin@$ip:fadogen/"
@@ -85,18 +96,16 @@ vm 'mkdir -p ~/fadogen/src-tauri/resources ~/Sites ~/fadogen-bench && cd ~/fadog
 php_image=docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1
 tests=commands::services::mode::linux_bench_tests
 step 'Laravel tree' "cd ~/Sites && podman run --rm --user 0:0 --security-opt label=disable -v \$HOME/Sites:\$HOME/Sites -w \$HOME/Sites $php_image composer create-project --no-interaction --quiet laravel/laravel benchmaria 2>&1 | tail -1; bash ~/project-setup.sh benchmaria mariadb 3306 6379"
-step 'main, untouched: the mode suites' '. ~/bench-env.sh; cd ~/fadogen/src-tauri && cargo test --locked --lib -- mode:: units:: podman:: 2>&1 | grep "^test result\|^    domain"'
+step 'portal closed: the whole suite of the crate' '. ~/bench-env.sh; cd ~/fadogen/src-tauri && cargo test --locked --lib >/tmp/suite.log 2>&1; grep "^test result\|^    [a-z_]*::\|panicked at" /tmp/suite.log; grep -A12 "^---- " /tmp/suite.log | cut -c1-400'
 step 'main, untouched: the portal stays closed' ". ~/bench-env.sh; bench_test $tests::linux_bench_main_keeps_the_portal_closed | grep 'bench\]\|test result'"
 step 'portal opened in the VM copy alone' 'bash ~/open-portal.sh'
-if [ "${FADOGEN_LINUX_BENCH_WORKAROUNDS:-1}" = 1 ]; then
-  step 'local workarounds of issues #203 and #204' 'python3 ~/workaround-activating.py && python3 ~/workaround-ready.py'
-fi
 step 'native services' 'bash ~/hold-natives.sh mariadb:12:3306,redis:8:6379,mysql:9:3307,valkey:9:6380,postgresql:18:5432'
 step 'MariaDB 12 and Redis 8' '~/fadogen-bench/app/bin/mariadb/12/bin/mariadb -h127.0.0.1 -uroot -e "CREATE DATABASE IF NOT EXISTS benchmaria"; bash ~/round-trip.sh benchmaria'
 step 'MySQL 9 and Valkey 9' 'bash ~/new-project.sh benchmysql mysql 3307 6380 && bash ~/round-trip.sh benchmysql'
 step 'PostgreSQL 18 and Redis 8' 'bash ~/new-project.sh benchpg pgsql 5432 6379 && bash ~/round-trip.sh benchpg'
 step 'pod left on for the reads' ". ~/bench-env.sh; pkill -o php-fpm; bench_test $tests::linux_bench_enters_the_container_mode | grep 'bench\] enter'; bench_test $tests::linux_bench_probes_the_project_write | grep 'bench\] probe'; bash ~/observe.sh benchmaria"
 step 'shared services and proxy' 'bash ~/shared.sh benchmaria; bash ~/proxy.sh benchmaria'
+step 'exec window of issue #204' 'bash ~/exec-gap.sh benchmaria'
 
 before=$(tart exec "$name" cat /proc/sys/kernel/random/boot_id)
 # The guest agent dies with the guest, so the call is left behind rather than waited on.
