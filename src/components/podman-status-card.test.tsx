@@ -1,0 +1,90 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { emit } from "@tauri-apps/api/event";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { modeKeys } from "@/lib/query-keys";
+import { renderWithProviders, testQueryClient } from "@/test/render";
+import { modeStatus } from "@/test/units";
+import type { MachineState, ModeStatus } from "@/types";
+import { PodmanStatusCard } from "./podman-status-card";
+
+afterEach(async () => {
+  // The card unlistens when it unmounts, one promise later, and that goes
+  // through the mocked event plugin: the tree comes down first, the mock
+  // after it.
+  cleanup();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  // The mock runtime is global: left standing, it would answer the next
+  // test's commands, which is Tauri's own caution.
+  clearMocks();
+});
+
+/** The status of a host that runs the Engine itself: Linux, no Machine. */
+function localHostStatus(): ModeStatus {
+  return { ...modeStatus([]), hasMachine: false, machine: null };
+}
+
+/**
+ * The card as the dashboard mounts it: the status seeded where the hook
+ * reads it, under a mocked IPC that answers the one command it could send
+ * and carries the Machine events.
+ */
+async function renderCard(status: ModeStatus) {
+  mockIPC((cmd) => (cmd === "get_mode_status" ? status : null), { shouldMockEvents: true });
+  const client = testQueryClient();
+  client.setQueryData(modeKeys.status(), status);
+  const { container } = await renderWithProviders(<PodmanStatusCard />, { client });
+  /** What a poll does under a mounted card. */
+  const observe = (next: ModeStatus) => client.setQueryData(modeKeys.status(), next);
+  const machineEvent = (state: MachineState) =>
+    act(() => emit("mode:machine-state-changed", { state }));
+  return { container, observe, machineEvent };
+}
+
+describe("the Machine line of the Engine card", () => {
+  test("says the state of the Machine on a host that has one", async () => {
+    await renderCard(modeStatus([]));
+    expect(screen.getByText("Machine running")).toBeTruthy();
+  });
+
+  test("follows a reconciliation phase on a host that has a Machine", async () => {
+    const { machineEvent } = await renderCard(modeStatus(null));
+    expect(screen.getByText("Machine stopped")).toBeTruthy();
+    await machineEvent("starting");
+    await waitFor(() => expect(screen.getByText("Machine starting…")).toBeTruthy());
+  });
+
+  test("is absent on a host without a Machine", async () => {
+    const { container } = await renderCard(localHostStatus());
+    expect(screen.getByText("Podman")).toBeTruthy();
+    expect(container.textContent).not.toContain("Machine");
+  });
+
+  test("stays absent on a host without a Machine when a poll lands", async () => {
+    const { container, observe } = await renderCard(modeStatus([]));
+    expect(screen.getByText("Machine running")).toBeTruthy();
+    observe(localHostStatus());
+    await waitFor(() => expect(container.textContent).not.toContain("Machine"));
+  });
+
+  test("stays absent on a host without a Machine whatever a Machine event claims", async () => {
+    const { container, observe, machineEvent } = await renderCard(localHostStatus());
+    await machineEvent("starting");
+    expect(container.textContent).not.toContain("Machine");
+    // The proof that the event had landed in this very tree, hidden and not
+    // lost: the same card shows that phase as soon as a status gives the
+    // host a Machine.
+    observe(modeStatus(null));
+    await waitFor(() => expect(screen.getByText("Machine starting…")).toBeTruthy());
+  });
+
+  test("never claims a missing Machine on a host without one", async () => {
+    const { container } = await renderCard({ ...localHostStatus(), hasContainerProjects: true });
+    expect(container.textContent).not.toContain("does not exist");
+  });
+
+  test("still claims a missing Machine where a container project needs one", async () => {
+    const { container } = await renderCard({ ...modeStatus(null), machine: "absent" });
+    expect(container.textContent).toContain("does not exist");
+  });
+});

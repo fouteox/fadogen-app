@@ -5,6 +5,7 @@
 //! Container switched on, and detects whether the Engine makes the Container
 //! mode available on this machine.
 
+pub mod boot;
 pub mod cache_copy;
 pub mod cache_prefixes;
 pub mod data_copy;

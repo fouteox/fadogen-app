@@ -521,19 +521,20 @@ async fn remove_orphans_recording(
 /// Waiting behind a running gesture is the point: the deletion then runs
 /// after it and removes anything it deposited.
 ///
-/// The Machine state is what decides, not a mode: there is no global mode
+/// The host state is what decides, not a mode: there is no global mode
 /// left (ADR 0025), and a Machine that is not running holds no port and
 /// hosts no pod, the next container reconciliation sweeps whatever
-/// survives. An unobservable Machine is swept anyway: the removal is
-/// idempotent, and skipping it would leave a deleted project's pod running.
+/// survives. A host without a Machine is always swept. An unobservable
+/// Machine is swept anyway: the removal is idempotent, and skipping it would
+/// leave a deleted project's pod running.
 async fn remove_orphans_serialized(
     podman: &crate::infra::podman::PodmanCli,
     pool: &sqlx::SqlitePool,
     mode_switch_lock: &tokio::sync::Mutex<()>,
 ) -> Result<()> {
-    use crate::domain::services::mode::machine::{self, MachineState};
+    use crate::domain::services::mode::machine;
     let _mode_guard = mode_switch_lock.lock().await;
-    if matches!(machine::observe(podman).await, Ok(state) if state != MachineState::Running) {
+    if matches!(machine::observe_host(podman).await, Ok(host) if !host.ready()) {
         return Ok(());
     }
     crate::domain::services::mode::projects::remove_orphan_project_units(

@@ -8,6 +8,12 @@
 //! Machine is started, a missing one is NOT created (creation only happens
 //! on an explicit switch) and the error stays visible on the dashboard.
 //!
+//! A host on [`Channel::Local`] has no Machine: the Engine runs on the host
+//! itself, which is always ready. Every entry point here then returns at
+//! once, without a `podman machine` command and without the machine-boot
+//! token, and the host's own boot, through the linger, is what brings the
+//! switched-on pods back.
+//!
 //! Every transition this module drives is emitted as a
 //! [`MACHINE_STATE_CHANGED`](events::MACHINE_STATE_CHANGED) event so the
 //! dashboard can show the progress of a creation or a start while it lasts.
@@ -15,7 +21,7 @@
 use serde::Serialize;
 
 use crate::domain::services::error::{Result, ServiceError};
-use crate::infra::podman::{self, DEFAULT_MACHINE_NAME, PodmanPort};
+use crate::infra::podman::{self, Channel, DEFAULT_MACHINE_NAME, PodmanPort};
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
 use crate::shared::events as typed_events;
@@ -40,7 +46,7 @@ pub enum MachineState {
 /// The Machine is identified by its name: the `Default` field of the list
 /// marks the default *connection*, not the Machine (Podman reports it false
 /// even for the only Machine on the host).
-pub async fn observe(podman: &impl PodmanPort) -> podman::Result<MachineState> {
+async fn observe(podman: &impl PodmanPort) -> podman::Result<MachineState> {
     let machines = podman.list_machines().await?;
     Ok(machines
         .iter()
@@ -56,6 +62,40 @@ pub async fn observe(podman: &impl PodmanPort) -> podman::Result<MachineState> {
         }))
 }
 
+/// Where the Engine lives, as far as readiness goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostState {
+    /// The Engine runs on the host itself: there is no Machine to list,
+    /// create, start or wait on, and the host is always ready.
+    NoMachine,
+    /// The Engine runs in the default Machine, observed in this state.
+    Machine(MachineState),
+}
+
+impl HostState {
+    /// Whether commands can run where the Engine lives.
+    pub fn ready(self) -> bool {
+        matches!(self, Self::NoMachine | Self::Machine(MachineState::Running))
+    }
+
+    /// The state of the Machine, `None` on a host that has none.
+    pub fn machine(self) -> Option<MachineState> {
+        match self {
+            Self::NoMachine => None,
+            Self::Machine(state) => Some(state),
+        }
+    }
+}
+
+/// Observes where the Engine lives: the default Machine through
+/// [`observe`], or nothing at all on a host that runs the Engine itself.
+pub async fn observe_host(podman: &impl PodmanPort) -> podman::Result<HostState> {
+    match podman.channel() {
+        Channel::Local => Ok(HostState::NoMachine),
+        Channel::Machine => observe(podman).await.map(HostState::Machine),
+    }
+}
+
 /// How long a switch waits for a Machine caught mid-transition (started or
 /// created by another actor) to reach Running, and how often it looks.
 const TRANSITION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
@@ -68,12 +108,17 @@ const TRANSITION_POLL: std::time::Duration = std::time::Duration::from_millis(50
 /// would fail those probes spuriously.
 ///
 /// `boot_token_dir` receives the machine-boot token before any boot is
-/// driven (see [`ensure_started_at_startup`]); `None` boots unprotected.
+/// driven, as `ensure_started_at_startup` explains; `None` boots unprotected.
+///
+/// A host without a Machine is ready as it is: nothing is driven.
 pub async fn reconcile_for_switch(
     podman: &impl PodmanPort,
     emitter: &EventEmitter,
     boot_token_dir: Option<&std::path::Path>,
 ) -> Result<()> {
+    if podman.channel() == Channel::Local {
+        return Ok(());
+    }
     match observe(podman).await.map_err(unavailable)? {
         MachineState::Running => Ok(()),
         MachineState::Starting | MachineState::Creating => {
@@ -160,11 +205,16 @@ async fn wait_until_running(
 /// pre-pull) would otherwise strand every enabled pod that missed its boot
 /// behind a running Machine and a current applied marker, with nothing ever
 /// replanning the gesture (issue #67). `None` boots unprotected.
-pub async fn ensure_started_at_startup(
+///
+/// A host without a Machine never booted anything for the app: `false`.
+async fn ensure_started_at_startup(
     podman: &impl PodmanPort,
     emitter: &EventEmitter,
     boot_token_dir: Option<&std::path::Path>,
 ) -> Result<bool> {
+    if podman.channel() == Channel::Local {
+        return Ok(false);
+    }
     match observe(podman).await.map_err(unavailable)? {
         MachineState::Running => Ok(false),
         // A transition another actor started: the deposit and the pod
@@ -182,6 +232,33 @@ pub async fn ensure_started_at_startup(
         }
         MachineState::Absent => Err(ServiceError::MachineAbsent),
     }
+}
+
+/// Whether the launch owes the switched-on pods the boot gestures of ADR
+/// 0017: the Machine booted during this launch, or a previous process wrote
+/// the machine-boot token and died before the gestures ran (issue #67). An
+/// unreadable token is honored as present: over-scheduling the benign
+/// gestures, `start` is a no-op on a running pod and the InvocationID
+/// arbitration preserves manual stops, rather than stranding a pod.
+///
+/// A host without a Machine owes nothing, and its token is not even read:
+/// the app never starts a pod of its own at launch there.
+pub async fn boot_owed_at_startup(
+    podman: &impl PodmanPort,
+    emitter: &EventEmitter,
+    boot_token_dir: Option<&std::path::Path>,
+) -> Result<bool> {
+    if podman.channel() == Channel::Local {
+        return Ok(false);
+    }
+    let owed = boot_token_dir.is_some_and(|dir| {
+        super::projects::machine_boot_pending(dir).unwrap_or_else(|e| {
+            log::error!("[Machine] Machine-boot token unreadable, honored as present: {e}");
+            true
+        })
+    });
+    let booted = ensure_started_at_startup(podman, emitter, boot_token_dir).await?;
+    Ok(booted || owed)
 }
 
 /// Starts the default Machine, bracketing the wait with state events. On
@@ -219,8 +296,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::infra::podman::Machine;
     use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
+    use crate::infra::podman::{Channel, Machine};
 
     fn machine(name: &str, running: bool, starting: bool) -> Machine {
         Machine {
@@ -566,6 +643,108 @@ mod tests {
         // No token either: a token left by a PREVIOUS launch's boot must
         // survive this observation untouched, and none must appear.
         assert!(!token_present(&tokens));
+    }
+
+    #[tokio::test]
+    async fn a_local_host_is_always_ready_and_never_lists_machines() {
+        // Nothing is scripted: a `podman machine list` would panic.
+        let podman = ScriptedPodman::on(Channel::Local);
+
+        let host = observe_host(&podman).await.unwrap();
+
+        assert_eq!(host, HostState::NoMachine);
+        assert!(host.ready());
+        assert_eq!(host.machine(), None);
+        assert!(podman.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_machine_host_is_ready_only_once_its_machine_runs() {
+        for (running, ready) in [(true, true), (false, false)] {
+            let podman = ScriptedPodman::new().machines(vec![default_machine(running, false)]);
+
+            let host = observe_host(&podman).await.unwrap();
+
+            assert_eq!(host.ready(), ready);
+            assert!(host.machine().is_some());
+            assert_eq!(podman.calls(), vec![PodmanCall::ListMachines]);
+        }
+    }
+
+    #[tokio::test]
+    async fn switch_drives_no_machine_on_a_local_host() {
+        let podman = ScriptedPodman::on(Channel::Local);
+        let (emitter, states) = recording_emitter();
+        let tokens = token_dir();
+
+        reconcile_for_switch(&podman, &emitter, Some(tokens.path()))
+            .await
+            .unwrap();
+
+        assert!(podman.calls().is_empty());
+        assert!(emitted(&states).is_empty());
+        assert!(!token_present(&tokens));
+    }
+
+    #[tokio::test]
+    async fn startup_drives_no_machine_on_a_local_host() {
+        let podman = ScriptedPodman::on(Channel::Local);
+        let (emitter, states) = recording_emitter();
+        let tokens = token_dir();
+
+        let booted = ensure_started_at_startup(&podman, &emitter, Some(tokens.path()))
+            .await
+            .unwrap();
+
+        // The host's own boot, through the linger, brought the switched-on
+        // pods back: the app owes them nothing.
+        assert!(!booted);
+        assert!(podman.calls().is_empty());
+        assert!(emitted(&states).is_empty());
+        assert!(!token_present(&tokens));
+    }
+
+    #[tokio::test]
+    async fn a_local_host_never_owes_a_boot_even_with_a_token_left_behind() {
+        let podman = ScriptedPodman::on(Channel::Local);
+        let (emitter, _states) = recording_emitter();
+        let tokens = token_dir();
+        super::super::projects::mark_machine_boot_pending(tokens.path()).unwrap();
+
+        let owed = boot_owed_at_startup(&podman, &emitter, Some(tokens.path()))
+            .await
+            .unwrap();
+
+        assert!(!owed);
+        assert!(podman.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_running_machine_still_owes_the_boot_a_token_records() {
+        let podman = ScriptedPodman::new().machines(vec![default_machine(true, false)]);
+        let (emitter, _states) = recording_emitter();
+        let tokens = token_dir();
+        super::super::projects::mark_machine_boot_pending(tokens.path()).unwrap();
+
+        let owed = boot_owed_at_startup(&podman, &emitter, Some(tokens.path()))
+            .await
+            .unwrap();
+
+        assert!(owed);
+        assert_eq!(podman.calls(), vec![PodmanCall::ListMachines]);
+    }
+
+    #[tokio::test]
+    async fn a_running_machine_without_a_token_owes_nothing() {
+        let podman = ScriptedPodman::new().machines(vec![default_machine(true, false)]);
+        let (emitter, _states) = recording_emitter();
+        let tokens = token_dir();
+
+        let owed = boot_owed_at_startup(&podman, &emitter, Some(tokens.path()))
+            .await
+            .unwrap();
+
+        assert!(!owed);
     }
 
     #[tokio::test]

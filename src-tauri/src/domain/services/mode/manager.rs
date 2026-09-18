@@ -8,13 +8,13 @@ use crate::domain::services::caddy::RunningCaddy;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::units::catalog::CacheEngine;
 use crate::domain::units::quadlet::Quadlet;
-use crate::infra::podman::PodmanPort;
+use crate::infra::podman::{Channel, PodmanPort};
 use crate::shared::event_emitter::EventEmitter;
 
 use super::data_copy;
 use super::engine::{self, Platform};
 use super::images;
-use super::machine::{self, MachineState};
+use super::machine::{self, HostState};
 use super::model::{ModeStatus, ProjectSwitchSteps, UnitPaths};
 use super::projects;
 use super::units;
@@ -46,12 +46,13 @@ pub async fn get_mode_status(
     let caddy_running = caddy_running.read().await.is_some();
 
     let podman_status = engine::detect(podman, platform).await;
-    // The Machine is only worth observing when the Engine makes the Container
+    // The host is only worth observing when the Engine makes the Container
     // mode available; a failed observation degrades to "unknown", it does not
-    // fail the whole status.
-    let machine = if podman_status.unavailable_reason.is_none() {
-        match machine::observe(podman).await {
-            Ok(state) => Some(state),
+    // fail the whole status. A host without a Machine is read off the
+    // channel alone, with no command at all.
+    let host = if podman_status.unavailable_reason.is_none() {
+        match machine::observe_host(podman).await {
+            Ok(host) => Some(host),
             Err(e) => {
                 log::warn!("[Mode] Machine observation failed: {e}");
                 None
@@ -61,14 +62,15 @@ pub async fn get_mode_status(
         None
     };
 
-    // The Units only run for a container project on a running Machine;
-    // anywhere else the ssh probe would only add noise and latency.
+    // The Units only run for a container project on a ready host, a running
+    // Machine or a host that needs none; anywhere else the probe would only
+    // add noise and latency.
     // Unresolvable host paths (`None`) degrade the same way: the rest of the
     // status does not depend on them. Unreadable reference copies degrade to
     // the static catalog: the project pods vanish from the panel, the rest
     // stays.
     let units = match unit_paths {
-        Some(paths) if has_container_projects && machine == Some(MachineState::Running) => {
+        Some(paths) if has_container_projects && host.is_some_and(HostState::ready) => {
             let observed = observable_units(paths).unwrap_or_else(|e| {
                 log::warn!(
                     "[Mode] Deposited project Units unreadable, observing the catalog alone: {e}"
@@ -89,7 +91,8 @@ pub async fn get_mode_status(
     Ok(ModeStatus {
         has_container_projects,
         podman: podman_status,
-        machine,
+        has_machine: podman.channel() == Channel::Machine,
+        machine: host.and_then(HostState::machine),
         units,
         caddy_running,
         startup_reconciliation_error: None,
@@ -1100,8 +1103,8 @@ mod tests {
 
     use super::*;
     use crate::domain::services::mode::machine::MachineState;
-    use crate::infra::podman::Machine;
     use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
+    use crate::infra::podman::{Channel, Machine};
     use crate::shared::event_emitter::EventEmit;
 
     fn running_default_machine() -> Vec<Machine> {
@@ -2082,6 +2085,136 @@ mod tests {
             repo.get_by_id(&alpha.id).await.unwrap().mode,
             DevMode::Native
         );
+    }
+
+    /// Steps whose runtime assurance is the real Machine reconciliation, so
+    /// the call journal of a whole gesture says what it asked of the Machine.
+    struct MachineReconcilingSteps<'a> {
+        podman: &'a ScriptedPodman,
+        emitter: &'a EventEmitter,
+        reference_dir: &'a std::path::Path,
+    }
+
+    impl ProjectSwitchSteps for MachineReconcilingSteps<'_> {
+        async fn ensure_container_runtime(&mut self) -> Result<()> {
+            machine::reconcile_for_switch(self.podman, self.emitter, Some(self.reference_dir)).await
+        }
+
+        async fn stop_project_tunnel(&mut self) {}
+
+        async fn ensure_project_fpm(&mut self, _php_version: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn probe_project_write(
+            &mut self,
+            _pod: &crate::domain::services::mode::projects::ProjectPod,
+        ) -> Result<()> {
+            Ok(())
+        }
+
+        async fn apply_project_proxy(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Moves a native project into the Container mode over `podman`, the
+    /// Machine reconciled for real.
+    async fn enter_the_container_mode(podman: &ScriptedPodman) -> (DevMode, bool) {
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let alpha = create_project(&pool, "alpha", "8.4").await;
+        claim_port(&pool, &alpha.id, 20777).await;
+        let repo = crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone());
+        repo.set_mode(&alpha.id, DevMode::Native)
+            .await
+            .expect("the project starts native");
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let handles = ModeHandles {
+            podman,
+            unit_paths: &unit_paths,
+            pool: &pool,
+            emitter: &emitter,
+            mode_switch_lock: &lock,
+        };
+        let mut steps = MachineReconcilingSteps {
+            podman,
+            emitter: &emitter,
+            reference_dir: &unit_paths.reference_dir,
+        };
+
+        switch_project(
+            &handles,
+            &alpha.id,
+            ProjectTarget::Container(true),
+            &mut steps,
+        )
+        .await
+        .expect("the gesture succeeds");
+
+        (
+            repo.get_by_id(&alpha.id).await.unwrap().mode,
+            projects::machine_boot_pending(&unit_paths.reference_dir).unwrap(),
+        )
+    }
+
+    fn machine_calls(podman: &ScriptedPodman) -> Vec<PodmanCall> {
+        podman
+            .calls()
+            .into_iter()
+            .filter(|call| {
+                matches!(
+                    call,
+                    PodmanCall::ListMachines
+                        | PodmanCall::InitDefaultMachine
+                        | PodmanCall::StartDefaultMachine
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn entering_the_container_mode_on_a_local_host_asks_nothing_of_a_machine() {
+        // No machine answer is scripted: any `podman machine` command of the
+        // gesture would panic.
+        let podman = ScriptedPodman::on(Channel::Local)
+            .ssh_output(ok_ssh()) // image exists php: present
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()); // restart the pod service
+
+        let (mode, boot_pending) = enter_the_container_mode(&podman).await;
+
+        assert_eq!(mode, DevMode::Container);
+        assert!(!boot_pending);
+        assert!(machine_calls(&podman).is_empty());
+    }
+
+    #[tokio::test]
+    async fn entering_the_container_mode_on_a_machine_host_still_boots_it() {
+        let podman = ScriptedPodman::new()
+            .machines(vec![Machine {
+                name: crate::infra::podman::DEFAULT_MACHINE_NAME.into(),
+                running: false,
+                starting: false,
+            }])
+            .start_result(Ok(()))
+            .ssh_output(ok_ssh()) // image exists php: present
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()); // restart the pod service
+
+        let (mode, boot_pending) = enter_the_container_mode(&podman).await;
+
+        assert_eq!(mode, DevMode::Container);
+        assert_eq!(
+            machine_calls(&podman),
+            vec![PodmanCall::ListMachines, PodmanCall::StartDefaultMachine]
+        );
+        // Still written before the boot and left for the launch that
+        // follows: a gesture that settles does not consume it here.
+        assert!(boot_pending);
     }
 
     #[tokio::test]
@@ -3467,6 +3600,7 @@ mod tests {
         .await
         .unwrap();
 
+        assert!(status.has_machine);
         assert_eq!(status.machine, Some(MachineState::Stopped));
         // Native mode, Machine not running: the Units are not probed at all.
         assert_eq!(status.units, None);
@@ -3474,6 +3608,54 @@ mod tests {
             podman.calls(),
             vec![PodmanCall::ClientVersion, PodmanCall::ListMachines]
         );
+    }
+
+    #[tokio::test]
+    async fn mode_status_on_a_local_host_says_no_machine_and_observes_the_units() {
+        // A local host has no Machine to list and is always ready: the
+        // Units are observed straight away. No machine list is scripted, so
+        // a `podman machine list` would panic.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        create_project(&pool, "alpha", "8.4").await;
+        let caddy_running = RwLock::new(None);
+        let podman = ScriptedPodman::on(Channel::Local)
+            .version(Some("6.0.2"))
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                stdout: "active\n".into(),
+                ..Default::default()
+            });
+
+        let status = get_mode_status(
+            &podman,
+            Platform::MACOS_ARM64,
+            Some(&unit_paths),
+            &caddy_running,
+            &pool,
+        )
+        .await
+        .unwrap();
+
+        assert!(!status.has_machine);
+        assert_eq!(status.machine, None);
+        assert_eq!(status.units.map(|units| units.len()), Some(1));
+        assert!(!podman.calls().contains(&PodmanCall::ListMachines));
+    }
+
+    #[tokio::test]
+    async fn mode_status_on_a_local_host_says_no_machine_even_without_an_engine() {
+        let (_dir, pool) = test_pool().await;
+        let caddy_running = RwLock::new(None);
+        let podman = ScriptedPodman::on(Channel::Local).version(None);
+
+        let status = get_mode_status(&podman, Platform::MACOS_ARM64, None, &caddy_running, &pool)
+            .await
+            .unwrap();
+
+        assert!(!status.has_machine);
+        assert_eq!(status.machine, None);
+        assert_eq!(podman.calls(), vec![PodmanCall::ClientVersion]);
     }
 
     #[tokio::test]

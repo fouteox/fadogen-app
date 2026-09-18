@@ -20,11 +20,16 @@ pub struct ModeStatus {
     pub has_container_projects: bool,
     /// State of the Engine and whether it makes the Container mode available.
     pub podman: PodmanStatus,
-    /// State of the default Machine, `None` when it could not be observed
-    /// (Engine unavailable, or the list itself failed).
+    /// Whether the Engine lives in a Machine on this host. `false` on a host
+    /// that runs the Engine itself: there is no Machine state to show.
+    pub has_machine: bool,
+    /// State of the default Machine. `None` when it could not be observed,
+    /// the Engine being unavailable or the list itself failing, and on a
+    /// host that has none.
     pub machine: Option<MachineState>,
     /// State of Fadogen's Units, observed only with a container project on a
-    /// running Machine, `None` otherwise.
+    /// ready host, a running Machine or a host that needs none, `None`
+    /// otherwise.
     pub units: Option<Vec<UnitStatus>>,
     /// Whether the Proxy local is running.
     pub caddy_running: bool,

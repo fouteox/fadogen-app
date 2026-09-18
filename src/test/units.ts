@@ -43,6 +43,7 @@ export function modeStatus(units: UnitStatus[] | null): ModeStatus {
       probeError: null,
       unavailableReason: null,
     },
+    hasMachine: true,
     machine: units === null ? "stopped" : "running",
     units,
     caddyRunning: true,
