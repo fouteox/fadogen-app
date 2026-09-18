@@ -303,6 +303,7 @@ impl<R: CommandRunner> LaravelPipeline<R> {
                     // The name matches the .env's DB_DATABASE by construction:
                     // both derive from the same app_url slug.
                     database::create_database(
+                        &self.runner,
                         target,
                         &env_config::database_name(&self.app_url),
                         &self.emitter,
@@ -519,6 +520,7 @@ impl<R: CommandRunner> SymfonyPipeline<R> {
                     // The name matches the DATABASE_URL's path by construction:
                     // both derive from the same app_url slug.
                     database::create_database(
+                        &self.runner,
                         target,
                         &env_config::database_name(&self.app_url),
                         &self.emitter,
