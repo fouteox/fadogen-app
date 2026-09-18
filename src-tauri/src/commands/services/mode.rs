@@ -926,6 +926,7 @@ mod tests {
             volume_key,
             host_gateway: Some("host.containers.internal"),
             php_user: None,
+            project_relabel: None,
             database: None,
             cache: None,
             typesense: false,

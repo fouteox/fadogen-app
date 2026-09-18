@@ -9,7 +9,7 @@
 use serde::Serialize;
 
 use crate::domain::services::error::{Result, ServiceError};
-use crate::domain::units::model::ContainerUser;
+use crate::domain::units::model::{ContainerUser, MountRelabel};
 use crate::infra::podman::{Channel, PodmanPort};
 
 /// Oldest Podman the Container mode accepts on the developer machine.
@@ -77,6 +77,24 @@ impl Platform {
 pub fn php_member_user(channel: Channel) -> Option<ContainerUser> {
     match channel {
         Channel::Local => Some(ContainerUser::ROOT),
+        Channel::Machine => None,
+    }
+}
+
+/// The SELinux relabel the bind mount of a project tree carries over
+/// `channel`, `None` for a mount left unlabeled. The member Unit and the
+/// write probe both read it here, so the probe can never test a mount the
+/// pod does not make.
+///
+/// Over [`Channel::Local`] the Engine runs on the host under the host's
+/// labels, and under SELinux a container reads nothing of an unlabeled home
+/// directory: the mount is relabeled shared, without detecting SELinux,
+/// Podman leaving the labels alone on a host that has none (ADR 0014). Over
+/// [`Channel::Machine`] the tree arrives through the virtiofs mount of the
+/// Machine, which takes no label.
+pub fn project_mount_relabel(channel: Channel) -> Option<MountRelabel> {
+    match channel {
+        Channel::Local => Some(MountRelabel::Shared),
         Channel::Machine => None,
     }
 }
@@ -378,6 +396,19 @@ mod tests {
         assert_eq!(php_member_user(Channel::Local), Some(ContainerUser::ROOT));
         assert_eq!(ContainerUser::ROOT.to_string(), "0:0");
         assert_eq!(php_member_user(Channel::Machine), None);
+    }
+
+    #[test]
+    fn the_project_mount_is_relabeled_shared_on_the_local_channel_alone() {
+        // On the host the Engine lives under SELinux where there is one,
+        // and the shared label is the one several containers can hold at
+        // once. The virtiofs mount of the Machine takes no label (ADR 0014).
+        assert_eq!(
+            project_mount_relabel(Channel::Local),
+            Some(MountRelabel::Shared)
+        );
+        assert_eq!(MountRelabel::Shared.to_string(), "z");
+        assert_eq!(project_mount_relabel(Channel::Machine), None);
     }
 
     #[test]

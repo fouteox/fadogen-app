@@ -22,7 +22,7 @@ use crate::domain::services::core::ports::{self as core_ports, ServicePorts};
 use crate::domain::services::datastore::model::ServiceVersion;
 use crate::domain::services::datastore::repository as datastore_repo;
 use crate::domain::services::error::{Result, ServiceError};
-use crate::domain::services::mode::engine::{Platform, php_member_user};
+use crate::domain::services::mode::engine::{Platform, php_member_user, project_mount_relabel};
 use crate::domain::services::mode::env_services;
 use crate::domain::services::mode::native_link::{
     cache_service_type, database_major, database_service_type, resolve_cache,
@@ -97,8 +97,8 @@ impl ProjectPod {
     }
 
     /// The emitter's view of this project on `platform`, which decides what
-    /// the pod owes to its host: the gateway to the shared services and the
-    /// user of the PHP member.
+    /// the pod owes to its host: the gateway to the shared services, the
+    /// user of the PHP member and the relabel of the project mount.
     fn spec_on(&self, platform: Platform) -> ProjectPodSpec<'_> {
         ProjectPodSpec {
             slug: &self.slug,
@@ -112,6 +112,7 @@ impl ProjectPod {
             volume_key: &self.volume_key,
             host_gateway: platform.host_gateway(),
             php_user: php_member_user(platform.podman_channel()),
+            project_relabel: project_mount_relabel(platform.podman_channel()),
             database: self.database.as_ref(),
             cache: self.cache.as_ref(),
             typesense: self.typesense,
@@ -3924,6 +3925,28 @@ mod tests {
         };
         assert!(render(linux).contains("\nUser=0:0\n"));
         assert!(!render(Platform::MACOS_ARM64).contains("User="));
+    }
+
+    #[test]
+    fn the_platform_decides_the_relabel_of_the_project_mount() {
+        // The mount takes its relabel from the source the write probe
+        // reads, keyed by the channel of the platform: shared on a Linux
+        // host, where SELinux may guard the home directory, none through
+        // the virtiofs mount of the Machine (ADR 0014).
+        let pod = plain_pod("alpha");
+        let linux = Platform {
+            os: "linux",
+            arch: "x86_64",
+        };
+        for platform in [linux, Platform::MACOS_ARM64] {
+            let member = catalog::project_php(&pod.spec_on(platform)).expect("PHP 8.4 image");
+            let relabels: Vec<_> = member.volumes.iter().map(|mount| mount.relabel).collect();
+            assert_eq!(
+                relabels,
+                [project_mount_relabel(platform.podman_channel())],
+                "{platform:?}"
+            );
+        }
     }
 
     #[test]

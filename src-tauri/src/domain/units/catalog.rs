@@ -5,8 +5,8 @@
 //! Definitions only; depositing and starting them is the orchestration's job.
 
 use super::model::{
-    ContainerUnit, ContainerUser, EnvVar, InstallTarget, NetworkUnit, PinnedImage, PodUnit,
-    PublishedPort, RestartPolicy, Unit, VolumeMount, VolumeUnit,
+    ContainerUnit, ContainerUser, EnvVar, InstallTarget, MountRelabel, NetworkUnit, PinnedImage,
+    PodUnit, PublishedPort, RestartPolicy, Unit, VolumeMount, VolumeUnit,
 };
 use super::quadlet::Quadlet;
 use crate::domain::services::mailpit::MAILPIT_SMTP_PORT;
@@ -417,6 +417,11 @@ pub struct ProjectPodSpec<'a> {
     /// `None` for the image default. The PHP member alone carries it: the
     /// database and cache members keep their image's user on every platform.
     pub php_user: Option<ContainerUser>,
+    /// SELinux relabel of the project tree's bind mount
+    /// ([`project_mount_relabel`](crate::domain::services::mode::engine::project_mount_relabel)),
+    /// `None` for a mount left unlabeled. The named volumes of the database
+    /// and cache members never carry it.
+    pub project_relabel: Option<MountRelabel>,
     /// Database member of the pod, derived from the project's `.env`
     /// (`DB_CONNECTION`); `None` for SQLite or no database at all.
     pub database: Option<&'a ProjectDatabase>,
@@ -729,7 +734,9 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
             EnvVar::new("REDIS_PASSWORD", &cache.password),
         ]);
     }
-    unit.volumes = vec![VolumeMount::host_path(spec.path, path.to_string())];
+    let mut project = VolumeMount::host_path(spec.path, path.to_string());
+    project.relabel = spec.project_relabel;
+    unit.volumes = vec![project];
     // Octane opt-in: Exec= replaces the image's classic-mode CMD with
     // octane:start on FrankenPHP, bound to the same unprivileged HTTP port
     // the pod publishes. Never --watch, the FrankenPHP watcher is blind on
@@ -1257,6 +1264,7 @@ mod tests {
             volume_key: "a1b2c3d4",
             host_gateway: Some("host.containers.internal"),
             php_user: None,
+            project_relabel: None,
             database: None,
             cache: None,
             typesense: false,
@@ -1266,10 +1274,12 @@ mod tests {
     }
 
     /// The same project on a rootless Linux host, where the PHP member runs
-    /// as root of the container (ADR 0014).
+    /// as root of the container and mounts the project tree with the shared
+    /// relabel (ADR 0014).
     fn linux_spec() -> ProjectPodSpec<'static> {
         ProjectPodSpec {
             php_user: Some(ContainerUser::ROOT),
+            project_relabel: Some(MountRelabel::Shared),
             ..spec()
         }
     }
@@ -2357,11 +2367,11 @@ Restart=always
     }
 
     #[test]
-    fn linux_php_member_runs_as_root_of_the_container() {
+    fn linux_changes_the_user_and_the_project_mount_of_the_php_member_alone() {
         // Rootless, the default user namespace sends uid 33 to a sub-uid
         // that cannot write into the project tree, while root of the
-        // container is the host user (ADR 0014). The user is the only line
-        // the platform adds to the member.
+        // container is the host user (ADR 0014). With the relabeled mount of
+        // the project, the user is all the platform changes in the member.
         let render = |spec: &ProjectPodSpec| {
             project_php(spec)
                 .expect("PHP 8.4 has a FrankenPHP image")
@@ -2372,15 +2382,81 @@ Restart=always
             .lines()
             .filter(|line| !macos.lines().any(|other| other == *line))
             .collect();
-        assert_eq!(added, ["User=0:0"]);
+        assert_eq!(
+            added,
+            [
+                "User=0:0",
+                "Volume=/Users/dev/My Projects/myapp:/Users/dev/My Projects/myapp:z"
+            ]
+        );
         assert!(!macos.contains("User="));
+    }
+
+    #[test]
+    fn linux_php_member_mounts_the_project_with_the_shared_relabel() {
+        // Under SELinux the pod reads nothing of an unlabeled home
+        // directory. The mount stays at the same path, and the Machine's
+        // virtiofs mount takes no label (ADR 0014).
+        let volume = |spec: &ProjectPodSpec| -> Vec<String> {
+            project_php(spec)
+                .expect("PHP 8.4 has a FrankenPHP image")
+                .render()
+                .lines()
+                .filter(|line| line.starts_with("Volume="))
+                .map(str::to_owned)
+                .collect()
+        };
+        assert_eq!(
+            volume(&linux_spec()),
+            ["Volume=/Users/dev/My Projects/myapp:/Users/dev/My Projects/myapp:z"]
+        );
+        assert_eq!(
+            volume(&spec()),
+            ["Volume=/Users/dev/My Projects/myapp:/Users/dev/My Projects/myapp"]
+        );
+    }
+
+    #[test]
+    fn no_unit_ever_relabels_a_mount_private() {
+        // `:Z` hands the tree to the last container that mounted it, and
+        // several gestures mount the same project (ADR 0014). Every Unit,
+        // both platforms, stateful members included.
+        let database = mariadb();
+        let cache = redis();
+        let mut units = fadogen_units();
+        for base in [spec(), linux_spec()] {
+            let spec = ProjectPodSpec {
+                database: Some(&database),
+                cache: Some(&cache),
+                ..base
+            };
+            units.extend(project_units(&spec).expect("PHP 8.4 has a FrankenPHP image"));
+        }
+        for unit in units {
+            let rendered = unit.render();
+            for line in rendered.lines().filter(|line| line.starts_with("Volume=")) {
+                // The last field is the option list unless it is the target,
+                // an absolute path.
+                let options = line
+                    .rsplit(':')
+                    .next()
+                    .filter(|last| !last.starts_with('/'))
+                    .unwrap_or_default();
+                assert!(
+                    !options.split(',').any(|option| option == "Z"),
+                    "{}: {line}",
+                    unit.file_name()
+                );
+            }
+        }
     }
 
     #[test]
     fn linux_leaves_the_user_namespace_and_the_stateful_members_alone() {
         // `UserNS=keep-id` on the pod would run every member in uid 33, and
         // was set aside for it (ADR 0014): no Unit names a user namespace,
-        // and the database and cache members render as they do on macOS.
+        // and the database and cache members render as they do on macOS,
+        // their named volumes carrying no relabel.
         let database = mariadb();
         let cache = redis();
         let with_members = |base: ProjectPodSpec<'static>| ProjectPodSpec {
@@ -2756,11 +2832,20 @@ WantedBy=default.target
         // volumes) are checked too.
         let database = mariadb();
         let cache = redis();
-        for enabled in [true, false] {
-            let mut spec = spec();
-            spec.enabled = enabled;
-            spec.database = Some(&database);
-            spec.cache = Some(&cache);
+        // Both platforms too: the Linux member adds its user, and its mount
+        // option `z` is in the `--volume` list of podman-run(1) at v5.4.0.
+        for (enabled, base) in [
+            (true, spec()),
+            (false, spec()),
+            (true, linux_spec()),
+            (false, linux_spec()),
+        ] {
+            let spec = ProjectPodSpec {
+                enabled,
+                database: Some(&database),
+                cache: Some(&cache),
+                ..base
+            };
             for unit in project_units(&spec).expect("PHP 8.4 has a FrankenPHP image") {
                 assert_podman_5_4_vocabulary(&unit);
             }
