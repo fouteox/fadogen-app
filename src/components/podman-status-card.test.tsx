@@ -96,6 +96,13 @@ describe("the host warnings of the Engine card", () => {
     stderr: "Could not enable linger: refused",
   };
 
+  const NETWORK_ONLINE: HostWarning = {
+    kind: "networkOnlineInactive",
+    command:
+      "sudo mkdir -p /etc/systemd/system/user@$(id -u).service.d\nsudo systemctl start network-online.target",
+    state: "inactive",
+  };
+
   test("shows none on a host whose checks passed", async () => {
     const { container } = await renderCard(localHostStatus());
     expect(container.textContent).not.toContain("loginctl");
@@ -114,5 +121,37 @@ describe("the host warnings of the Engine card", () => {
     await waitFor(() => expect(screen.getByText(LINGER.command)).toBeTruthy());
     observe(localHostStatus());
     await waitFor(() => expect(container.textContent).not.toContain("loginctl"));
+  });
+
+  test("says what an inactive network target costs and keeps the repair one command per line", async () => {
+    const { container } = await renderCard({
+      ...localHostStatus(),
+      hostWarnings: [NETWORK_ONLINE],
+    });
+    expect(screen.getByText(/starts 90 seconds late/)).toBeTruthy();
+    const code = container.querySelector("code");
+    expect(code?.textContent).toBe(NETWORK_ONLINE.command);
+    expect(code?.classList.contains("whitespace-pre-wrap")).toBe(true);
+  });
+
+  test("shows both warnings together, each with its own command", async () => {
+    const { container } = await renderCard({
+      ...localHostStatus(),
+      hostWarnings: [LINGER, NETWORK_ONLINE],
+    });
+    expect(screen.getByText(/pods stop when you log out/)).toBeTruthy();
+    expect(screen.getByText(/starts 90 seconds late/)).toBeTruthy();
+    const commands = [...container.querySelectorAll("code")].map((code) => code.textContent);
+    expect(commands).toEqual([LINGER.command, NETWORK_ONLINE.command]);
+  });
+
+  test("lets a poll clear one warning and leave the other", async () => {
+    const { container, observe } = await renderCard({
+      ...localHostStatus(),
+      hostWarnings: [LINGER, NETWORK_ONLINE],
+    });
+    observe({ ...localHostStatus(), hostWarnings: [NETWORK_ONLINE] });
+    await waitFor(() => expect(container.textContent).not.toContain("loginctl"));
+    expect(screen.getByText(/starts 90 seconds late/)).toBeTruthy();
   });
 });
