@@ -3,7 +3,7 @@
 //! Every image a Unit references is pinned to a full patch tag by the
 //! compiled catalog, so nothing here talks to a registry to decide anything:
 //! the Machine is asked which references it already holds, and the missing
-//! ones are pulled one by one with progress events — instead of letting the
+//! ones are pulled one by one with progress events, instead of letting the
 //! write probe or a `systemctl start` pull hundreds of megabytes implicitly,
 //! in silence, while the native services are already stopped (issue #49).
 //! The Units keep Quadlet's `Pull=missing` default as a safety net, harmless
@@ -19,7 +19,7 @@ use crate::shared::events as typed_events;
 use super::machine;
 
 /// The pinned images `units` reference, deduplicated in first-seen order:
-/// only containers carry an image — pods, networks and volumes reference
+/// only containers carry an image, pods, networks and volumes reference
 /// none.
 pub fn pinned_images(units: &[Unit]) -> Vec<PinnedImage> {
     let mut images: Vec<PinnedImage> = Vec::new();
@@ -36,11 +36,11 @@ pub fn pinned_images(units: &[Unit]) -> Vec<PinnedImage> {
 /// Makes every image of `images` present in the Machine: the already-present
 /// ones are left untouched (`podman image exists`), the missing ones are
 /// pulled one by one, each announced by a `mode:image-pull-progress` event;
-/// `mode:image-pull-complete` closes the batch — on failure too, so the UI
+/// `mode:image-pull-complete` closes the batch, on failure too, so the UI
 /// never keeps a stale progress display.
 /// Refuses a PHP version the catalog pins no FrankenPHP image for: in
 /// Container mode such a version cannot run, and a single unsupported row
-/// refuses the WHOLE bulk pod resolution — every persistence path
+/// refuses the WHOLE bulk pod resolution, every persistence path
 /// validates through this guard before committing, under the mode switch
 /// lock (review of PR #63). `name` is the project the version belongs to,
 /// named by the error.
@@ -67,12 +67,12 @@ pub fn require_frankenphp_image_for_default(version: &str) -> Result<()> {
 }
 
 /// The subset of `images` not actually present on the Machine (`podman
-/// image exists`), no pull and no event. The callers that cannot pull —
-/// under the mode switch lock — use it to tell an image a concurrent
+/// image exists`), no pull and no event. The callers that cannot pull,
+/// under the mode switch lock, use it to tell an image a concurrent
 /// gesture already ensured from one genuinely missing (review of PR #63).
 ///
 /// `podman image exists` reports through its exit code: 0 present, 1
-/// absent. Any other failure of the command is read as absent too — a pull
+/// absent. Any other failure of the command is read as absent too, a pull
 /// then either repairs it or surfaces the real story.
 pub async fn missing_images(
     podman: &impl PodmanPort,
@@ -257,7 +257,7 @@ mod tests {
 
     #[tokio::test]
     async fn present_images_are_not_pulled_and_emit_nothing() {
-        // Nothing to fetch: no pull, and no event either — the UI has no
+        // Nothing to fetch: no pull, and no event either, the UI has no
         // progress to show and no complete to wait for.
         let podman = ScriptedPodman::new()
             .ssh_output(ok_ssh())

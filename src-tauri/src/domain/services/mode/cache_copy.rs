@@ -39,7 +39,7 @@ use crate::shared::event_emitter::EventEmitter;
 /// phase: `/tmp` is the member's own, never the project's volume.
 const RESERVE_DIR: &str = "/tmp/fadogen-cache-reserve";
 
-/// The reserve's RDB file, under [`RESERVE_DIR`] — the backup itself.
+/// The reserve's RDB file, under [`RESERVE_DIR`], the backup itself.
 const RESERVE_RDB: &str = "reserve.rdb";
 
 /// The socket the reserve answers on. It publishes no port at all: a member
@@ -94,7 +94,7 @@ impl<'a> CacheCopy<'a> {
     /// nothing can cross: a project with no cache, a project whose keys
     /// carry no prefix of their own, a platform that runs no pod, or a
     /// native instance that is not the member's own engine and major on
-    /// the shared port — the rule of same version is what lets a logical
+    /// the shared port, the rule of same version is what lets a logical
     /// copy cross (ADR 0025), and the plan says so on the way back.
     pub fn of_pod(
         pod: &'a ProjectPod,
@@ -144,7 +144,7 @@ impl<'a> CacheCopy<'a> {
 }
 
 /// Where the target's backup file lives: one per member, keyed like its
-/// volume, so two projects — or one project's two engines — never collide.
+/// volume, so two projects, or one project's two engines, never collide.
 fn backup_path(copy: &CacheCopy<'_>) -> PathBuf {
     copy.backup_dir.join(format!(
         "{}.{}.rdb.gz",
@@ -171,7 +171,7 @@ impl NativeReturnCache {
     /// `None` when nothing can cross: a project with no cache, keys with
     /// no prefix of their own, a pod that never deposited a cache member,
     /// or a native instance that is not that member's engine and major on
-    /// the port the `.env` names — the rule of same version, which the
+    /// the port the `.env` names, the rule of same version, which the
     /// plan has already warned about (ADR 0025).
     pub fn read(inputs: &ProjectNativeInputs) -> Option<Self> {
         let (Some(derived), Some(gateway)) = (
@@ -253,7 +253,7 @@ fn server_program(engine: CacheEngine) -> &'static str {
 /// How a client addresses one side.
 ///
 /// The member is reached on the pod's own loopback, with the identity the
-/// project's `.env` names — the very one the member was started with — and
+/// project's `.env` names, the very one the member was started with, and
 /// the password travels in the environment, never on a command line the
 /// Machine's process list would show. The native instance is joined through
 /// the host gateway on the port the `.env` names, where Fadogen's own
@@ -371,7 +371,7 @@ fn batch_function(skip: &str, size: usize) -> String {
 /// Laravel's own configuration puts its cache on database 1
 /// (`REDIS_CACHE_DB`) and leaves its queues and sessions on 0, and another
 /// framework numbers them as it pleases. Walking one alone would carry half
-/// a project — and, on the way in, drop the other half.
+/// a project, and, on the way in, drop the other half.
 fn each_database(client: &str, body: &str) -> String {
     format!(
         "for db in $({client} INFO keyspace | sed -n 's/^db\\([0-9]*\\):.*/\\1/p' | tr -d \
@@ -431,7 +431,7 @@ fn clear(copy: &CacheCopy<'_>, client: &str) -> String {
 /// Copies the project's keys from one server to another, database by
 /// database and in batches, TTLs carried by `MIGRATE` itself. `COPY` leaves
 /// the source untouched and `REPLACE` overwrites a key the target already
-/// has; a refusal — the two engines disagreeing on an RDB payload, say —
+/// has; a refusal, the two engines disagreeing on an RDB payload, say,
 /// exits instead of passing for an empty copy.
 fn migrate(copy: &CacheCopy<'_>, from: &str, to: Side) -> String {
     let command = format!(
@@ -449,7 +449,7 @@ fn migrate(copy: &CacheCopy<'_>, from: &str, to: Side) -> String {
 
 /// Makes one server a replica of another until the full synchronization
 /// lands, then a master again. The trap is what keeps a member out of the
-/// read-only state a failure would otherwise leave it in — its project
+/// read-only state a failure would otherwise leave it in, its project
 /// would come back to a cache refusing every write.
 fn replicate(copy: &CacheCopy<'_>, replica: &str, of: Side) -> String {
     let member = &copy.member;
@@ -487,7 +487,7 @@ fn start_reserve(copy: &CacheCopy<'_>, backup: Option<&str>) -> String {
     if let Some(backup) = backup {
         // The heredoc's delimiter cannot appear in its body: the backup
         // reached the host through `decode_base64`, which refuses anything
-        // outside the base64 alphabet — and `FADOGEN_BACKUP` carries an
+        // outside the base64 alphabet, and `FADOGEN_BACKUP` carries an
         // underscore.
         script.push_str(&format!(
             "base64 -d <<'FADOGEN_BACKUP' | gzip -d > {RESERVE_DIR}/{RESERVE_RDB}\n{backup}\n\
@@ -497,7 +497,7 @@ fn start_reserve(copy: &CacheCopy<'_>, backup: Option<&str>) -> String {
     // The log file is what keeps the reserve off the channel the backup
     // travels on: a daemonized server with none writes its own startup
     // lines on standard output, which a backup phase has already handed to
-    // standard error — but this one is written before that phase ever runs
+    // standard error, but this one is written before that phase ever runs
     // it, and outlives it.
     script.push_str(&format!(
         "{} --port 0 --unixsocket {RESERVE_SOCKET} --dir {RESERVE_DIR} --dbfilename {RESERVE_RDB} \
@@ -538,8 +538,8 @@ fn cache_script(copy: &CacheCopy<'_>, phase: Phase, backup: Option<&str>) -> Str
             prune(copy, &reserve),
             stop_reserve(copy),
         ),
-        // The member takes the native instance whole — that is what a full
-        // synchronization is — then becomes a master again and keeps only
+        // The member takes the native instance whole, that is what a full
+        // synchronization is, then becomes a master again and keeps only
         // the project's keys.
         (Phase::Load, CopyDirection::ToContainer) => format!(
             "set -eu\n{ready_target}{}{}{}",
@@ -608,7 +608,7 @@ mod tests {
     /// The two programs a phase runs, standing in for the servers: they
     /// record every invocation and answer the least the scripts read, one
     /// logical database at a time. A phase is then run by a real
-    /// `/bin/sh`, which is what these scripts are written for — nothing
+    /// `/bin/sh`, which is what these scripts are written for, nothing
     /// here reaches a network.
     fn fake_servers(dir: &Path, keys: &[(u32, &str)]) -> PathBuf {
         let bin = dir.join("bin");
@@ -727,7 +727,7 @@ echo OK
         // The script is run by a real shell against servers that only
         // answer: the member replicates, comes back to a master, and
         // unlinks the keys of every other project the synchronization
-        // brought over — in every logical database, since the project's
+        // brought over, in every logical database, since the project's
         // own live in two of them.
         let dir = tempfile::tempdir().unwrap();
         let prefixes = prefixes();
@@ -1205,7 +1205,7 @@ mod image_tests {
     }
 
     /// The stand-in for the project's native instance: same engine and
-    /// major, started the way Fadogen starts the one it installs — no
+    /// major, started the way Fadogen starts the one it installs, no
     /// authentication, which is what its `.env` expects there.
     async fn start_native(bench: &CacheBench, engine: CacheEngine, major: &str, port: u16) {
         let mut command = tokio::process::Command::new("podman");

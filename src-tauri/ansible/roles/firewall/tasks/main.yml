@@ -41,7 +41,7 @@
 
 # Applied right here, not via a handler: a handler would only fire at the end
 # of the play, so a run failing between the render and the handlers would
-# leave the old rules loaded — and the next run, seeing the template
+# leave the old rules loaded, and the next run, seeing the template
 # unchanged, would never apply the rendered file. Applying immediately when
 # the render changed (or when the kernel has no `fadogen` table at all) closes
 # that window; a no-op otherwise.

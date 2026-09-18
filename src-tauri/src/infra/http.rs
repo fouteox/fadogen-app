@@ -52,7 +52,7 @@ pub async fn send_validated(
         return Err(InfraError::Download(if detail.is_empty() {
             format!("{context}: HTTP {status}")
         } else {
-            format!("{context}: HTTP {status} — {detail}")
+            format!("{context}: HTTP {status}, {detail}")
         }));
     }
     Ok(response)

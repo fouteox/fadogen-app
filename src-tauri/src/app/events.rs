@@ -1,9 +1,9 @@
 //! `tauri_specta::Event` implementations for the shared event payloads.
 //!
 //! The payload structs live in `shared::events` (consumed by the domain via the
-//! abstract `EventEmit` trait). The Tauri-specific binding — linking each struct
+//! abstract `EventEmit` trait). The Tauri-specific binding, linking each struct
 //! to its event-name constant for type-safe `events.xxx.listen()` on the
-//! TypeScript side — lives here in the app layer, so `shared` carries no Tauri
+//! TypeScript side, lives here in the app layer, so `shared` carries no Tauri
 //! dependency. Each `NAME` points at the existing constant; zero string literals.
 
 use crate::shared::constants::events;

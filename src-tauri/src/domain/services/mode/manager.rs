@@ -122,8 +122,8 @@ pub fn observable_units(unit_paths: &UnitPaths) -> Result<Vec<units::ObservableU
 /// Container switched on, and this gesture is the only way between them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectTarget {
-    /// Native: the pod is switched off — its deposited file and its volumes
-    /// are kept, so coming back is a gesture that switches it on again — the
+    /// Native: the pod is switched off, its deposited file and its volumes
+    /// are kept, so coming back is a gesture that switches it on again, the
     /// mode is persisted, the PHP-FPM of the project's version is started if
     /// it is not running, and the Proxy local renders the project to it.
     Native,
@@ -133,7 +133,7 @@ pub enum ProjectTarget {
     /// on, and carrying the cache engine the creation form chose. The `.env`
     /// only ever says `redis`, and a newborn project has neither a native
     /// instance nor a deposited member, so this is the one gesture that can
-    /// settle Valkey — the first deposit fixes it, and every later
+    /// settle Valkey, the first deposit fixes it, and every later
     /// resolution reads it back off that copy, which outranks the native
     /// instance (ADR 0025).
     Born(Option<CacheEngine>),
@@ -208,14 +208,14 @@ async fn project_mode(pool: &SqlitePool, project_id: &str) -> Result<DevMode> {
 
 /// Arbitrates a failure that struck while the gesture held NO lock (an
 /// image pull, a write probe): the lock is reacquired and the same decisions
-/// the locked path makes apply — a newer gesture supersedes this one (its
+/// the locked path makes apply, a newer gesture supersedes this one (its
 /// failure must not recreate a project error the newer success resolved), a
 /// reconciliation finds the project gone Native, and only otherwise does the
 /// original failure surface (review of PR #63).
 ///
 /// No birth flag is rolled back here, unlike the global-mode era: a gesture
 /// that fails before its mode write leaves the project in its previous mode,
-/// and the bulk resolution only ever births a pod for a CONTAINER project —
+/// and the bulk resolution only ever births a pod for a CONTAINER project,
 /// a stale intent on a native row drives nothing (ADR 0025).
 async fn arbitrate_unlocked_failure(
     pool: &SqlitePool,
@@ -257,20 +257,20 @@ async fn arbitrate_unlocked_failure(
 ///   mount (ADR 0014), the mode is persisted, the project's tunnel stops
 ///   (its Caddyfile is built for PHP-FPM only), and the pod is redeposited
 ///   with or without `[Install]` and started or stopped.
-/// - To Native: the pod is switched off — redeposited without `[Install]`,
-///   then stopped, its file and its volumes kept — and only THEN is the mode
+/// - To Native: the pod is switched off, redeposited without `[Install]`,
+///   then stopped, its file and its volumes kept, and only THEN is the mode
 ///   persisted, the PHP-FPM of the project's version started if it is not
 ///   running, and the Proxy local pointed at it. The Machine is never created
 ///   nor booted for this direction: a stop that cannot land leaves the
 ///   project a container project, reverted to its recorded ON state, which is
-///   what the launch reconciliation still reaches — a native row with a
+///   what the launch reconciliation still reaches, a native row with a
 ///   running pod would be reachable by nothing.
 ///
 /// Nothing stops for another project: the two modes run side by side, and a
 /// refused gesture refuses that project alone (ADR 0025).
 ///
 /// The mutations run under `mode_switch_lock`, but the lock is never held
-/// across the unbounded registry pull — another project's gesture must not
+/// across the unbounded registry pull, another project's gesture must not
 /// stay queued behind a slow download. The project's Caddyfile is
 /// re-reconciled from its settled mode and desired state either way, and a
 /// failure past the deposit completes the gesture before surfacing.
@@ -288,13 +288,13 @@ pub async fn switch_project(
         mode_switch_lock,
     } = handles;
     // The spec is always resolved UNDER the lock, but the pull of a missing
-    // image and the write probe run outside it — a Native switch gesture
+    // image and the write probe run outside it, a Native switch gesture
     // must not stay queued behind a slow registry. Both can take a while,
     // so the resolution is redone every time the lock is re-acquired: a PHP
     // version or .env change landing meanwhile must not be overwritten by a
     // stale spec, a project deleted meanwhile refuses the gesture instead
     // of resurrecting its freshly removed Units, and the probe only ever
-    // bind-mounts a path that was just re-validated — its mount would
+    // bind-mounts a path that was just re-validated, its mount would
     // resurrect a directory deleted during the pull (review of PR #63).
     // When the fresh spec needs other images, the gesture releases the lock
     // and pulls again; a spec that keeps moving gives up after a few
@@ -333,7 +333,7 @@ pub async fn switch_project(
         // Only the internal reconciliation yields to the project's mode: an
         // explicit target IS the mode decision, and a newer explicit gesture
         // is caught by the birth revision below. A reconciliation of a
-        // project that went Native meanwhile has no pod to redeposit — and
+        // project that went Native meanwhile has no pod to redeposit, and
         // must not undo the stop that native gesture just ran.
         if !target.is_explicit() && project_mode(pool, project_id).await? == DevMode::Native {
             return Ok(ProjectSwitch::NotInContainerMode);
@@ -364,7 +364,7 @@ pub async fn switch_project(
         };
         // An explicit gesture IS the desired-state decision (ADR 0017):
         // made durable in the row's birth flag FIRST, under the lock,
-        // before any resolution or remote mutation — a gesture failing
+        // before any resolution or remote mutation, a gesture failing
         // anywhere past this point (a birth gesture failing before any
         // copy lands included) leaves the bulk resolution birthing the
         // copy-less project exactly as the user asked, never from a stale
@@ -380,7 +380,7 @@ pub async fn switch_project(
                     // The birth revision IS the gesture revision: this
                     // gesture's write bumped it before releasing the lock,
                     // and finding another revision now means a NEWER
-                    // explicit gesture completed in between — even one
+                    // explicit gesture completed in between, even one
                     // that wrote the same boolean. This stale intent must
                     // not undo it (review of PR #63).
                     if projects::birth_state(pool, project_id).await?.1 != write.revision {
@@ -392,14 +392,14 @@ pub async fn switch_project(
         // The Engine and the default Machine are made ready on demand, by
         // the first project that needs them (ADR 0025): a refusal here
         // leaves the project running exactly as it did. The Native
-        // direction never gets here — it must not create, nor boot, a
+        // direction never gets here, it must not create, nor boot, a
         // Machine to switch a project away from it.
         if target.is_container() && !runtime_ready {
             steps.ensure_container_runtime().await?;
             runtime_ready = true;
         }
-        // A spec that cannot resolve — a missing tree, an unreadable .env,
-        // a PHP version without image — must never pin a running pod ON:
+        // A spec that cannot resolve, a missing tree, an unreadable .env,
+        // a PHP version without image, must never pin a running pod ON:
         // off falls back to the deposited identity alone, while on keeps
         // refusing with the resolution's own error (review of PR #63).
         let pod = match projects::resolve_project_pod(
@@ -451,7 +451,7 @@ pub async fn switch_project(
                                 // paths: the in-memory error dies with the
                                 // process while the durable flag already
                                 // reads OFF, so nothing else would remember
-                                // the possibly-running remote pod — the
+                                // the possibly-running remote pod, the
                                 // token routes the next resolution through
                                 // the replayed-OFF stop (review of PR #63).
                                 // A token that cannot be written is chained:
@@ -476,7 +476,7 @@ pub async fn switch_project(
                     }
                 }
                 // The project becomes native only once its pod is
-                // verifiably off — here, only when the degraded switch-off
+                // verifiably off, here, only when the degraded switch-off
                 // reported nothing wrong. It then renders to its PHP-FPM,
                 // which must be up before the proxy points at it.
                 if target == ProjectTarget::Native && first_failure.is_none() {
@@ -530,7 +530,7 @@ pub async fn switch_project(
                 drop(guard);
                 // The shared mount is probed with a spec resolved just
                 // before the lock dropped (ADR 0014): probing the pre-pull
-                // path would bind-mount — and resurrect — a directory
+                // path would bind-mount, and resurrect, a directory
                 // deleted during the pull (review of PR #63). Keyed on the
                 // resolved images, not a boolean: a PHP change landing
                 // while the lock was released re-resolves another image,
@@ -555,8 +555,8 @@ pub async fn switch_project(
         break (pod, guard);
     };
 
-    // Every refusal is behind us — the Engine, the Machine, the pre-pull and
-    // the write probe all passed — so the project becomes a container
+    // Every refusal is behind us, the Engine, the Machine, the pre-pull and
+    // the write probe all passed, so the project becomes a container
     // project now, before the deposit that renders it (ADR 0025). A failure
     // past this point completes the gesture and then surfaces.
     //
@@ -579,7 +579,7 @@ pub async fn switch_project(
 
     // A reference copy pinned to another project's identity under this
     // slug is the ghost of a failed orphan cleanup: depositing over it
-    // would adopt its still-running workload — the copy then identifies
+    // would adopt its still-running workload, the copy then identifies
     // THIS project, the sweeps stop classifying the pod as a ghost, and a
     // failed restart leaves the old workload serving under the new
     // project's name. The serialized orphan sweep runs first (the lock is
@@ -627,7 +627,7 @@ pub async fn switch_project(
     if deposit_skipped {
         // An ON deposit would land an ENABLED pod definition beside the
         // surviving stale member: skipping the immediate start is not
-        // enough — a Machine reboot would follow that definition and start
+        // enough, a Machine reboot would follow that definition and start
         // the replacement alongside the survivor on the same port. The
         // prior recorded rendering stays in place instead; the surfaced
         // failure plus the cleared marker below make the next gesture
@@ -688,9 +688,9 @@ pub async fn switch_project(
         Ok(())
     } else if !failed_units.is_empty() && (pod.enabled || !pod_recorded) {
         // Repair path: each unrecorded file is re-pinned to its surviving
-        // host copy — switching off with an unrecorded `.pod` then leaves
+        // host copy, switching off with an unrecorded `.pod` then leaves
         // the pod running exactly as its recorded ON state says, switching
-        // on starts nothing against a recorded OFF — or removed from the
+        // on starts nothing against a recorded OFF, or removed from the
         // Machine when no copy exists (a failed first deposit): an
         // untracked runnable Quadlet would escape the stop inventory, the
         // stale-member removal and the orphan sweep, all host-copy driven
@@ -703,7 +703,7 @@ pub async fn switch_project(
         repair_unrecorded_units(podman, unit_paths, &failed_units).await
     } else if !pod.enabled {
         // The OFF state IS recorded (the `.pod` advanced): a member whose
-        // copy failed is repaired first, and the stop still runs —
+        // copy failed is repaired first, and the stop still runs,
         // suppressing it would leave the pod active with OFF recorded, and
         // the next startup's try-restart would keep it alive for good
         // (review of PR #63).
@@ -718,7 +718,7 @@ pub async fn switch_project(
         match units::stop_units(podman, &[pod.pod_unit()]).await {
             Ok(()) => {
                 // A stale stop-pending token from an earlier failed OFF is
-                // resolved by this successful stop — and a token that
+                // resolved by this successful stop, and a token that
                 // cannot be consumed folds into the failure: left standing,
                 // it would later classify a manually started disabled pod
                 // as a replayed OFF and stop it (review of PR #63).
@@ -739,7 +739,7 @@ pub async fn switch_project(
                 // The OFF rendering landed but the pod kept running: a
                 // relaunch would read it as a manually started stale
                 // disabled pod, recycle it onto the OFF rendering and mark
-                // it applied — running forever against the recorded state.
+                // it applied, running forever against the recorded state.
                 // The desired state is reverted to ON so the running pod,
                 // the copy and the UI agree; the stop failure surfaces and
                 // the user retries (review of PR #63).
@@ -761,7 +761,7 @@ pub async fn switch_project(
                     );
                     // A lost Machine connection fails the stop AND the
                     // remote reversion together: at least the HOST copy is
-                    // restored to ON — the local write needs no Machine —
+                    // restored to ON, the local write needs no Machine,
                     // so the next launch re-resolves the project as ON and
                     // reconciles, instead of try-restarting a "disabled"
                     // active pod forever (review of PR #63).
@@ -772,7 +772,7 @@ pub async fn switch_project(
                     ) {
                         // BOTH reversions failed: copy and flag agree on
                         // OFF while the pod runs, and nothing else would
-                        // remember the missing stop — the durable token
+                        // remember the missing stop, the durable token
                         // routes the next bulk reconciliation through the
                         // replayed-OFF stop (review of PR #63).
                         log::warn!("[Mode] ON copy of {} not restored: {e}", pod.slug);
@@ -809,8 +809,8 @@ written: {e}",
     let gesture_ok = gesture.is_ok();
     match gesture {
         Ok(()) => {
-            // Only a pod whose every Unit verifiably landed — and whose
-            // stale members are actually gone — may be marked applied;
+            // Only a pod whose every Unit verifiably landed, and whose
+            // stale members are actually gone, may be marked applied;
             // anything else is retried by the next gesture. A failed write
             // SURFACES: reporting Applied would clear the pending error
             // while every later launch keeps restarting the healthy pod
@@ -866,7 +866,7 @@ written: {e}",
         // The marker outliving the failed gesture is its own failure: still
         // current after an app restart, a relaunch would treat the down pod
         // as previously applied and never retry the start. Chained into the
-        // surfaced error even when the gesture already failed — the caller
+        // surfaced error even when the gesture already failed, the caller
         // must know the retry is NOT durable across a relaunch (review of
         // PR #63).
         log::warn!("[Mode] Applied marker of {} not invalidated: {e}", pod.slug);
@@ -882,11 +882,11 @@ written: {e}",
 
     // The project becomes native only once its pod is verifiably off: its
     // deposited file and its volumes are kept, and a stop that could not land
-    // leaves it a CONTAINER project — where the launch reconciliation still
+    // leaves it a CONTAINER project, where the launch reconciliation still
     // reaches it, and where its reverted ON state, its running pod and the
     // Proxy local still agree (ADR 0025). The mode is therefore the last
     // thing this gesture writes, and it renders to its PHP-FPM from here, so
-    // the FPM must be up before the proxy points at it. Nothing stops — no
+    // the FPM must be up before the proxy points at it. Nothing stops, no
     // FPM ever stops for a mode, so this only ever adds the version this
     // project needs.
     if target == ProjectTarget::Native && pod_switched_off {
@@ -914,7 +914,7 @@ written: {e}",
 /// Repairs the Unit files of a pod whose rendering did not verifiably land
 /// under the current gesture: each one is re-pinned to its surviving host
 /// copy (the recorded state wins), or removed from the Machine when no copy
-/// exists — a failed first deposit must not leave an untracked runnable
+/// exists, a failed first deposit must not leave an untracked runnable
 /// Quadlet behind, invisible to the stop inventory, the stale-member
 /// removal and the orphan sweep (review of PR #63). Every file is
 /// attempted; the first failure surfaces.
@@ -987,15 +987,15 @@ async fn ensure_native_fpm(
 
 /// Switches off a project whose spec cannot resolve, from the deposited
 /// identity alone: the reference copy is redeposited with its `[Install]`
-/// section stripped — the section's absence IS the off state (ADR 0017) —
+/// section stripped, the section's absence IS the off state (ADR 0017),
 /// then the pod is stopped. Any failure re-pins the remote file to the
 /// surviving ON copy and completes without stopping (or after the failed
 /// stop): the recorded state, the proxy and the running pod must stay
-/// consistent — a stop completed over an unrecorded OFF would leave the
+/// consistent, a stop completed over an unrecorded OFF would leave the
 /// proxy routing to a stopped pod and a later startup redepositing ON
 /// without a start (review of PR #63). A project never deposited is off
 /// already: nothing runs for it, and `Ok(false)` tells the caller nothing
-/// was mutated — no startup snapshot needs superseding. The applied marker
+/// was mutated, no startup snapshot needs superseding. The applied marker
 /// is left as it is: the next resolution of the project (its tree back, or
 /// a deletion) settles it.
 async fn switch_off_deposited_pod(
@@ -1057,7 +1057,7 @@ async fn switch_off_deposited_pod(
         log::warn!("[Mode] Degraded stop of {stem} failed: re-pinned to the ON copy");
         if !repin_on().await {
             // Copy and flag agree on OFF while the pod runs: the token is
-            // the only memory of the missing stop — a failed write chains,
+            // the only memory of the missing stop, a failed write chains,
             // the retry not surviving a relaunch otherwise (review of
             // PR #63).
             if let Err(e) = projects::mark_stop_pending(&unit_paths.reference_dir, slug) {
@@ -1070,7 +1070,7 @@ async fn switch_off_deposited_pod(
         return Err(failure);
     }
     // The stale stop-pending token of an earlier failed OFF is resolved by
-    // this successful degraded stop — left standing, a bulk reconciliation
+    // this successful degraded stop, left standing, a bulk reconciliation
     // would later stop a manually started pod as a still-failed OFF; a
     // consumption failure propagates like the regular path (review of
     // PR #63).
@@ -1275,7 +1275,7 @@ mod tests {
     async fn switch_project_on_deposits_with_install_reloads_then_starts() {
         // Switching a project on IS the enablement gesture of ADR 0017:
         // redeposit the pod file WITH its [Install] section, daemon-reload,
-        // then explicitly start the pod's service — the reload never starts
+        // then explicitly start the pod's service, the reload never starts
         // anything. The reference copy then carries the desired state for
         // every later redeposit, and the Caddyfile follows it.
         let (_dir, pool) = test_pool().await;
@@ -1335,9 +1335,9 @@ mod tests {
             ])
         );
         // The images were ensured, then the write probe ran; the mutation
-        // superseded any in-flight startup snapshot — a pending startup
+        // superseded any in-flight startup snapshot, a pending startup
         // rollout must not redeposit its older desired state over this
-        // gesture (review of PR #63) — then the proxy followed the new
+        // gesture (review of PR #63), then the proxy followed the new
         // desired state.
         assert_eq!(
             steps.steps,
@@ -1387,7 +1387,7 @@ mod tests {
     async fn switch_project_on_sweeps_a_ghost_copy_before_depositing() {
         // A reference copy left under this slug by a failed orphan cleanup
         // carries ANOTHER identity: depositing over it would adopt the
-        // ghost's still-running workload — the copy would then identify
+        // ghost's still-running workload, the copy would then identify
         // THIS project and the sweeps would stop classifying the pod as a
         // ghost. The serialized orphan sweep runs first, and only then does
         // the gesture deposit its own rendering (review of PR #63).
@@ -1553,7 +1553,7 @@ mod tests {
     #[tokio::test]
     async fn switch_project_off_works_from_the_deposited_copy_when_the_tree_is_gone() {
         // A switched-on project whose directory was removed cannot be
-        // resolved (.env, probe) — but leaving it impossible to switch off
+        // resolved (.env, probe), but leaving it impossible to switch off
         // would keep its pod running and coming back at every Machine boot
         // until the project is deleted (review of PR #63). Off operates
         // from the deposited identity alone: the reference copy is
@@ -1625,7 +1625,7 @@ mod tests {
     async fn switch_project_removes_the_stale_member_units_before_the_redeposit() {
         // The .env dropped its database between gestures: the deposited
         // member files must be stopped and removed before the pod starts
-        // again, exactly like the mode switch and the startup rollout do —
+        // again, exactly like the mode switch and the startup rollout do,
         // or the dropped database would come back with the pod (review of
         // PR #63).
         let (_dir, pool) = test_pool().await;
@@ -1714,7 +1714,7 @@ mod tests {
     async fn switch_project_off_falls_back_when_the_spec_cannot_resolve() {
         // The tree is not the only way a spec refuses to resolve: an
         // unreadable .env (or a PHP version without image) must not pin a
-        // running pod on either — off falls back to the deposited identity
+        // running pod on either, off falls back to the deposited identity
         // on ANY resolution failure (review of PR #63).
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
@@ -1773,8 +1773,8 @@ mod tests {
         // No reference copy is NOT proof that nothing was deposited: a
         // first ON deposit can have landed remote Quadlets and lost the
         // Machine before any copy. The degraded OFF runs the
-        // identity-derived blind removal — tolerant stop, rm of every
-        // catalog shape, daemon-reload — so the remote ON pod cannot keep
+        // identity-derived blind removal, tolerant stop, rm of every
+        // catalog shape, daemon-reload, so the remote ON pod cannot keep
         // running or return at Machine boot (review of PR #63). Only the
         // proxy is re-reconciled afterwards.
         let (_dir, pool) = test_pool().await;
@@ -1932,7 +1932,7 @@ mod tests {
     #[tokio::test]
     async fn the_machine_is_made_ready_by_the_first_project_that_needs_it() {
         // The Engine and the Machine are assured on demand, by the gesture
-        // that moves a project INTO the Container mode — never by the one
+        // that moves a project INTO the Container mode, never by the one
         // that takes it out, which must not create nor boot a VM to switch
         // a project away from it (ADR 0025).
         let (_dir, pool) = test_pool().await;
@@ -2010,7 +2010,7 @@ mod tests {
         // land leaves the project a container project, reverted to its
         // recorded ON state: the running pod, the copy and the Proxy local
         // agree, and the launch reconciliation still reaches it. A native
-        // row with a running pod would be reachable by nothing — no
+        // row with a running pod would be reachable by nothing, no
         // reconciliation resolves a native project (ADR 0025).
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
@@ -2080,7 +2080,7 @@ mod tests {
     #[tokio::test]
     async fn the_return_to_native_touches_no_native_service_but_its_own_fpm() {
         // No native service stops for a mode (ADR 0025): the way back only
-        // switches the pod off — its deposited file and its volumes kept —
+        // switches the pod off, its deposited file and its volumes kept,
         // persists the mode, starts the PHP-FPM of the project's version if
         // it is not running, and points the Proxy local at it.
         let (_dir, pool) = test_pool().await;
@@ -2206,7 +2206,7 @@ mod tests {
     async fn entering_the_container_mode_copies_the_project_data_into_its_member() {
         // The data follows the project (ADR 0025): once the member is
         // active and its identity reconciled, the native instance is dumped
-        // into it — the member saved first, the native side only read.
+        // into it, the member saved first, the native side only read.
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = project_with_a_native_mariadb(&pool, "copied", "12", 3306).await;
@@ -2461,7 +2461,7 @@ mod tests {
         // The internal redeposit follows the project's mode (ADR 0025): a
         // project that went Native has no pod to reconcile, the Machine is
         // never touched, and no port is allocated behind the user's back.
-        // The refusal is data, not an error — read under the lock, so the
+        // The refusal is data, not an error, read under the lock, so the
         // caller stays atomic across a concurrent gesture and decides what
         // the refusal means (review of PR #63).
         let (_dir, pool) = test_pool().await;
@@ -2704,7 +2704,7 @@ mod tests {
     async fn switch_project_refuses_when_the_project_vanished_during_the_pull() {
         // The project can be deleted while the unlocked pull runs: the
         // re-resolution under the lock surfaces it, and nothing is
-        // deposited — the deletion cleanup must not be undone by a stale
+        // deposited, the deletion cleanup must not be undone by a stale
         // spec (review of PR #63).
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
@@ -2748,7 +2748,7 @@ mod tests {
         // the UI and the Caddy proxy disagree with the running pod, and
         // systemd would bring it back at the next Machine boot against the
         // recorded desired state (review of PR #63). The gesture must not
-        // start the pod — and re-pins the remote file to the surviving
+        // start the pod, and re-pins the remote file to the surviving
         // copy, so the state stays OFF everywhere.
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
@@ -2824,7 +2824,7 @@ mod tests {
     async fn switch_project_on_starts_instead_of_restarting_when_already_applied() {
         // The applied marker records the exact configuration the pod last
         // ran (or was stopped) with: when it is current, a restart would
-        // needlessly recycle a healthy pod — `start`, a no-op on an active
+        // needlessly recycle a healthy pod, `start`, a no-op on an active
         // service, is the right gesture (same rule as the mode switch).
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
@@ -2893,8 +2893,8 @@ mod tests {
     async fn switch_project_off_repins_the_surviving_copy_and_never_stops_on_a_failed_deposit() {
         // The pod file's OFF rendering did not verifiably land: the
         // surviving copy still says ON. Stopping anyway would leave the
-        // proxy routing to a stopped pod while the recorded state — read by
-        // the UI and by the next switch — says ON (review of PR #63): the
+        // proxy routing to a stopped pod while the recorded state, read by
+        // the UI and by the next switch, says ON (review of PR #63): the
         // gesture stops nothing, re-pins the remote file to the surviving
         // ON copy so every side stays consistent, and the failure surfaces
         // for the user to retry.
@@ -2984,7 +2984,7 @@ mod tests {
 
     #[tokio::test]
     async fn switch_project_off_still_stops_when_only_a_member_copy_fails() {
-        // The `.pod` OFF rendering IS recorded — only a member's host copy
+        // The `.pod` OFF rendering IS recorded, only a member's host copy
         // failed. Suppressing the stop would leave the pod running with OFF
         // recorded, and the next startup's try-restart would keep it alive
         // and mark it applied: the failed member is repaired first, then
@@ -3016,7 +3016,7 @@ mod tests {
             .ssh_output(ok_ssh()) // repair: stop the unrecorded member
             .ssh_output(ok_ssh()) // repair: rm its remote file
             .ssh_output(ok_ssh()) // repair: daemon-reload
-            .ssh_output(ok_ssh()); // stop fadogen-offmember-pod.service — still runs
+            .ssh_output(ok_ssh()); // stop fadogen-offmember-pod.service, still runs
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
         let mut steps = RecordingProjectSteps::default();
@@ -3070,7 +3070,7 @@ mod tests {
         let alpha = create_project(&pool, "stalefail", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
-        // A stale member deposited by a past .env — its identity-bearing
+        // A stale member deposited by a past .env, its identity-bearing
         // pod copy landed with it, or the family would read as an
         // identity-less residue and be swept instead (review of PR #63).
         std::fs::write(
@@ -3094,7 +3094,7 @@ mod tests {
                 code: Some(1),
                 stderr: "job canceled".into(),
                 ..Default::default()
-            }); // stop of the stale member fails: removal aborts — NO deposit, NO start
+            }); // stop of the stale member fails: removal aborts, NO deposit, NO start
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
         let mut steps = RecordingProjectSteps::default();
@@ -3142,7 +3142,7 @@ mod tests {
         // The OFF rendering landed but the running pod refused to stop:
         // leaving OFF recorded, a relaunch would read the still-active pod
         // as a manually started stale disabled one, recycle it onto the OFF
-        // rendering and mark it applied — running forever against the
+        // rendering and mark it applied, running forever against the
         // recorded state (review of PR #63). The desired state is reverted
         // to ON instead: the running pod, the copy and the UI agree again,
         // and the surfaced failure invites a retry.
@@ -3210,8 +3210,8 @@ mod tests {
     async fn switch_project_on_removes_a_member_whose_first_copy_never_landed() {
         // The member's remote file landed while its very first host copy
         // write failed: an untracked runnable `.container` that
-        // stale-member removal and the orphan sweep — both host-copy driven
-        // — could never see again (review of PR #63). The gesture starts
+        // stale-member removal and the orphan sweep, both host-copy driven
+        //, could never see again (review of PR #63). The gesture starts
         // nothing and removes the unrecorded member from the Machine; the
         // next gesture redeposits it whole.
         let (_dir, pool) = test_pool().await;
@@ -3292,7 +3292,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_enable_gesture_invalidates_the_stale_marker() {
         // The pod was OFF with a current marker; enabling it makes that
-        // marker stale, and a start that fails would leave it behind — the
+        // marker stale, and a start that fails would leave it behind, the
         // next launch would then see an enabled inactive pod WITH a marker,
         // skip the retry reserved for marker-less pods, and re-mark it
         // applied while it stays down for good (review of PR #63). A failed

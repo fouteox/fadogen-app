@@ -232,7 +232,7 @@ pub async fn update_version<S: VersionedRuntimeOps>(
     // Re-download over the existing install. Extraction only touches the version
     // directory after a successful download + checksum verification and
     // overwrites it in place, so a failed update (network, 5xx, bad checksum)
-    // leaves the previous working install intact — no destructive upfront
+    // leaves the previous working install intact, no destructive upfront
     // removal. `register_version` is an upsert, so no prior `unregister` either.
     emit_install_phase(
         emitter,

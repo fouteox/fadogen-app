@@ -308,7 +308,7 @@ async function setupPhp(): Promise<void> {
   const versionMeta = metadata[phpVersion];
   assertDefined(versionMeta, `PHP ${phpVersion} not found in metadata`);
   if (versionMeta.isEol) {
-    throw new Error(`PHP ${phpVersion} is end-of-life — bump PHP_VERSION`);
+    throw new Error(`PHP ${phpVersion} is end-of-life, bump PHP_VERSION`);
   }
 
   const archiveName = `php-${phpVersion}.${archiveExt}`;
@@ -342,7 +342,7 @@ async function setupComposer(): Promise<void> {
   const metadata = await fetchJson<ComposerMetadata>(`${BINARIES_URL}/metadata-composer.json`);
   if (metadata.latest !== COMPOSER_VERSION) {
     throw new Error(
-      `Composer: pinned ${COMPOSER_VERSION} but the server provides ${metadata.latest} — bump COMPOSER_VERSION`,
+      `Composer: pinned ${COMPOSER_VERSION} but the server provides ${metadata.latest}, bump COMPOSER_VERSION`,
     );
   }
   const url = `${BINARIES_URL}/${metadata.filename}`;

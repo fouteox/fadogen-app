@@ -20,7 +20,7 @@ use super::{crdt, crypto};
 #[serde(rename_all = "camelCase")]
 pub struct TeamBlobInner {
     /// Ed25519 signature (Base64) over [`signed_message`], made by the current team
-    /// data key — the key the control log's latest `RotateDataKey` establishes.
+    /// data key, the key the control log's latest `RotateDataKey` establishes.
     pub signature: String,
     /// Version counter, starting at 1. A write raises it, while adopting another branch may
     /// lower it, so it orders neither announcements, which the sequence of their provider
@@ -39,7 +39,7 @@ pub struct TeamBlobInner {
     /// cleanly rejected).
     #[serde(default)]
     pub control_log: Vec<ControlOp>,
-    /// Base64-encoded Loro snapshot bytes — the canonical, signed payload
+    /// Base64-encoded Loro snapshot bytes, the canonical, signed payload
     /// representation. The readable [`TeamPayload`] is hydrated from it on
     /// decrypt; conflict resolution is `LoroDoc::import` of the snapshot.
     pub raw_payload: String,
@@ -94,11 +94,11 @@ pub struct DecryptedTeam {
     /// role, not admin-envelope decryptability).
     pub is_admin: bool,
     /// Whether our age public key is a **member** at all in the control-plane fold.
-    /// `false` on a tombstone (we decrypt it but are absent from the fold) — the
+    /// `false` on a tombstone (we decrypt it but are absent from the fold), the
     /// authenticated eviction signal.
     pub is_member: bool,
     pub version: u64,
-    /// The current team data key (Base64 Ed25519 verifying key) the fold establishes —
+    /// The current team data key (Base64 Ed25519 verifying key) the fold establishes,
     /// the key that verified this blob's payload signature. Used by the listener merge
     /// to pick the side holding the authoritative signing key.
     pub team_verifying_key: String,
@@ -121,7 +121,7 @@ impl DecryptedTeam {
 
 /// The authenticated authority inputs of a team blob beyond the payload, plus the
 /// monotonic version. `signing_key` is the current team data key; its public half MUST
-/// equal the data key the `control_log` folds to ([`control::fold`]'s `data_key`) — the
+/// equal the data key the `control_log` folds to ([`control::fold`]'s `data_key`), the
 /// invariant the write path maintains (a `RotateDataKey` op is emitted with every new
 /// signing key) and that [`decrypt_team_blob`] relies on. Shared by [`create_team_blob`]
 /// and [`create_tombstone_blob`].
@@ -139,7 +139,7 @@ pub struct BlobAuthority<'a> {
 ///
 /// Beyond `version` and the payload `snapshot`, it binds the two security-critical
 /// fields that otherwise ride UNSIGNED in [`TeamBlobInner`]: the admin envelope and
-/// the control log. Binding `H(admin_envelope)` makes it tamper-evident — a member who
+/// the control log. Binding `H(admin_envelope)` makes it tamper-evident, a member who
 /// lacks the signing key can no longer blank it (which would lock every admin out of
 /// the signing key). Binding `H(control_log)` makes the op set tamper-evident as a
 /// whole (a member cannot add or drop ops under a valid team signature), complementing
@@ -236,7 +236,7 @@ pub fn create_team_blob(
 ///
 /// Unlike [`create_team_blob`], the outer AGE envelope is encrypted ONLY for the
 /// removed member (not the whole member list), and the payload carries no team
-/// secrets — just the post-removal member list, which no longer contains the
+/// secrets, just the post-removal member list, which no longer contains the
 /// removed member. Signed by the current data key and carrying the post-removal
 /// control log (which includes the `RemoveMember`), it lets the removed member
 /// authenticate their own eviction (decrypt + verify, then observe their absence from
@@ -308,13 +308,13 @@ fn decrypt_inner(content: &str, secret_key: &str) -> Result<TeamBlobInner> {
 }
 
 /// Decrypts a team blob, deriving ALL team authority from the genesis-anchored
-/// control-plane fold — the sole source of truth (closing defect #4).
+/// control-plane fold, the sole source of truth (closing defect #4).
 ///
 /// `trusted_genesis` is the pinned hash of the team's immutable genesis op (the
-/// control-plane TOFU anchor); it is MANDATORY (no fail-open — the eclipse defense's
+/// control-plane TOFU anchor); it is MANDATORY (no fail-open, the eclipse defense's
 /// counterpart of #5). The blob's genesis op must equal it, so a removed admin cannot
 /// re-root the control plane under a key we never trusted. From the fold then come: the
-/// current data key (the latest authorized `RotateDataKey` — the key that verifies the
+/// current data key (the latest authorized `RotateDataKey`, the key that verifies the
 /// payload signature; a removed admin holds the old shared key but not the surviving
 /// admins' individual identity keys, so cannot author one), `is_admin`/`is_member`
 /// (the signed role keyed by our age public key, not admin-envelope decryptability),
@@ -323,7 +323,7 @@ fn decrypt_inner(content: &str, secret_key: &str) -> Result<TeamBlobInner> {
 ///
 /// Honest target (§2): a peer that already pinned the genesis rejects a re-rooted
 /// forgery immediately; an eclipsed peer that transiently adopted a same-genesis
-/// forked branch re-converges on reconnect — the fold's remove-wins invalidates the
+/// forked branch re-converges on reconnect, the fold's remove-wins invalidates the
 /// removed admin's concurrent ops and the listener's fork-authority gate refuses the
 /// losing branch thereafter (`listener::fork_authority`).
 pub fn decrypt_team_blob(
@@ -354,7 +354,7 @@ pub fn decrypt_team_blob(
         .decode(&inner.raw_payload)
         .map_err(|e| TeamError::Crypto(format!("Invalid raw_payload base64: {e}")))?;
 
-    // The payload signature is verified against the folded data key — its authority.
+    // The payload signature is verified against the folded data key, its authority.
     let verifying_key = crypto::verifying_key_from_base64(data_key)?;
     let signed_data = signed_message(
         inner.version,
@@ -410,11 +410,11 @@ pub fn decrypt_team_blob(
 /// First-contact bootstrap of the genesis anchor: opens the (channel-authenticated)
 /// blob and returns the hash of its genesis op, to be pinned as `trusted_genesis`.
 ///
-/// Used only where trust comes from the transport, not a prior pin — the invitee
+/// Used only where trust comes from the transport, not a prior pin, the invitee
 /// reading an invite blob over the SAS-verified QUIC channel. Unlike
 /// [`decrypt_team_blob`] it does NOT verify the payload signature; the caller pins the
 /// returned hash and then calls `decrypt_team_blob` with it for the full verification.
-/// (Backup import does not use this — it trusts the `trusted_genesis_hash` already
+/// (Backup import does not use this, it trusts the `trusted_genesis_hash` already
 /// carried in the user's own backup.)
 pub fn peek_genesis(content: &str, secret_key: &str) -> Result<String> {
     let inner = decrypt_inner(content, secret_key)?;
@@ -476,7 +476,7 @@ mod tests {
         }
     }
 
-    /// Builds the signed Loro snapshot for a payload — the representation that
+    /// Builds the signed Loro snapshot for a payload, the representation that
     /// `create_team_blob` now signs in place of raw JSON.
     fn snap(payload: &TeamPayload) -> Vec<u8> {
         crdt::snapshot_from_payload(payload).unwrap()
@@ -499,7 +499,7 @@ mod tests {
 
     /// Builds a standard team blob signed by `sk` whose control log folds to `sk`'s
     /// verifying key (the data-key invariant the write path maintains), and returns it
-    /// with its genesis anchor — the `(blob, trusted_genesis)` pair decrypt needs.
+    /// with its genesis anchor, the `(blob, trusted_genesis)` pair decrypt needs.
     fn team_blob(
         members: &[TeamMember],
         payload: &TeamPayload,
@@ -524,7 +524,7 @@ mod tests {
     }
 
     /// Re-seals a (possibly tampered) inner structure into a blob for `recipients`
-    /// — i.e. what an attacker who can read the outer envelope would produce.
+    ///, i.e. what an attacker who can read the outer envelope would produce.
     fn reseal(inner: &TeamBlobInner, recipients: &[&str]) -> String {
         let inner_bytes = serde_json::to_vec(inner).unwrap();
         let outer = crypto::encrypt_for_recipients(&inner_bytes, recipients).unwrap();
@@ -866,7 +866,7 @@ mod tests {
     }
 
     /// The team signature binds `H(control_log)`, so a member cannot inject (or
-    /// drop) a control-plane op under a valid signature — even one that is itself
+    /// drop) a control-plane op under a valid signature, even one that is itself
     /// validly self-signed. This is the whole-set integrity that complements each
     /// op's own per-author signature.
     #[test]
@@ -920,7 +920,7 @@ mod tests {
 
     /// The current team data key is the one the control-plane fold establishes
     /// (`RotateDataKey`), so a blob whose control log carries NO data key has no
-    /// authority to verify the payload against — decrypt must refuse it.
+    /// authority to verify the payload against, decrypt must refuse it.
     #[test]
     fn decrypt_rejects_a_control_log_without_a_data_key() {
         use crate::domain::teams::control::op::ControlOpKind;
@@ -968,7 +968,7 @@ mod tests {
 
     /// The data key the fold establishes is the one the payload signature is verified
     /// against. A blob whose `RotateDataKey` names a different key than the one that
-    /// actually signed it is rejected — the signature fails against the folded key.
+    /// actually signed it is rejected, the signature fails against the folded key.
     #[test]
     fn decrypt_rejects_a_fold_data_key_that_disagrees_with_the_signing_key() {
         let admin_secret = crypto::test_helpers::generate_secret_key();
@@ -1005,7 +1005,7 @@ mod tests {
 
     /// C2 (#4 containment) at the decrypt boundary: a `RotateDataKey` authored by a
     /// NON-admin is rejected by the fold, so it never establishes a data key. The
-    /// attacker's forged rotation therefore has no authority and the blob is refused —
+    /// attacker's forged rotation therefore has no authority and the blob is refused,
     /// the decrypt-level manifestation of `fold::non_admin_rotate_data_key_is_rejected`.
     #[test]
     fn decrypt_rejects_a_data_key_forged_by_a_non_admin() {
@@ -1053,7 +1053,7 @@ mod tests {
             &m_id_sk,
         );
         let control_log = vec![genesis, add_m, forged];
-        // The shared genesis IS the pinned anchor — the attack is a same-genesis forged
+        // The shared genesis IS the pinned anchor, the attack is a same-genesis forged
         // op, not a re-root, so the anchor check passes and the fold must reject it.
         let anchor = control::test_support::genesis_hash(&control_log);
 
@@ -1086,7 +1086,7 @@ mod tests {
     /// `is_admin` is the fold's verdict, NOT admin-envelope decryptability. A blob whose
     /// data-plane member list marks M an admin (so M is an admin-envelope recipient and
     /// receives the signing key) while the CONTROL LOG folds M as a plain Member must
-    /// surface `is_admin == false` — the fold is authoritative.
+    /// surface `is_admin == false`, the fold is authoritative.
     #[test]
     fn decrypt_derives_is_admin_from_the_fold_not_the_envelope() {
         let admin_secret = crypto::test_helpers::generate_secret_key();
@@ -1106,7 +1106,7 @@ mod tests {
         let anchor = control::test_support::genesis_hash(&control_log);
 
         // DATA-PLANE member list: M is marked Admin, so M joins the admin envelope and
-        // receives the signing key — the divergence under test.
+        // receives the signing key, the divergence under test.
         let dataplane = vec![
             make_member(&admin_pk, "Admin", TeamRole::Admin),
             make_member(&m_pk, "M", TeamRole::Admin),
@@ -1140,10 +1140,10 @@ mod tests {
 
     // NOTE (#4 eclipse / anti-rollback): the historical `eclipse_4_…` RED test that
     // lived here asserted standalone-decrypt REJECTION of a removed admin's
-    // same-genesis forged rotation by a never-informed peer — which is impossible
+    // same-genesis forged rotation by a never-informed peer, which is impossible
     // (no peer can reject a removal it has no proof of; see ADR 0006/0007). It was
-    // retired in favor of the achievable — and now enforced
-    // — properties: containment for informed peers (`fold` remove-wins +
+    // retired in favor of the achievable, and now enforced
+    //, properties: containment for informed peers (`fold` remove-wins +
     // `decrypt_rejects_a_data_key_forged_by_a_non_admin` above) and RECOVERY for
     // eclipsed peers (`listener::eclipse_recovery_reconverges_onto_the_survivors_branch`,
     // the C1 regression test).

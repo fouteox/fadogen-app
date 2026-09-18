@@ -69,8 +69,8 @@ pub async fn check_port_async(port: u16) -> Result<Option<PortUser>> {
 /// Used as a startup-readiness probe: a freshly-spawned service is up once *our*
 /// process appears among the holders. The full `associated_pids` set is returned
 /// (not just the first) because a forking server shares its listening socket with
-/// children — php-fpm's master keeps the socket it created while pre-forking
-/// workers, and PostgreSQL's postmaster shares it with backends — so checking the
+/// children, php-fpm's master keeps the socket it created while pre-forking
+/// workers, and PostgreSQL's postmaster shares it with backends, so checking the
 /// whole set, which always includes the master/postmaster we spawned, avoids
 /// mistaking a worker's PID for "not ours".
 ///

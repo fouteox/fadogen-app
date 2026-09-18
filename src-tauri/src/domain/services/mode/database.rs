@@ -60,7 +60,7 @@ fn private_directory(path: &Path) -> std::io::Result<()> {
 /// becoming the next bootstrap value after an interrupted host write.
 /// The credential this member's volume was bootstrapped with, WITHOUT
 /// creating one: `None` says no member of that engine and major ever ran
-/// here. The readers that only address an existing server need this —
+/// here. The readers that only address an existing server need this,
 /// minting a fresh value would hand them a credential no server knows.
 pub fn recorded_administrator_password(
     reference_dir: &Path,

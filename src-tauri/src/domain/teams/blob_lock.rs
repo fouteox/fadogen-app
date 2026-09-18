@@ -11,7 +11,7 @@
 //! Acquiring [`lock`] for the entire read-modify-write makes those transitions
 //! strictly serial *per team*. A process-global lazy keyed registry keeps this
 //! reachable identically by the per-command `TeamService` and the deeply-spawned
-//! listener task, with no Tauri/`AppState` plumbing — the same `OnceLock` idiom
+//! listener task, with no Tauri/`AppState` plumbing, the same `OnceLock` idiom
 //! used elsewhere in `infra`, and the same `parking_lot::Mutex<HashMap<..>>`
 //! keyed-registry shape as the provisioning single-flight guard.
 
@@ -36,7 +36,7 @@ fn registry() -> &'static Registry {
 /// locks at once.
 pub async fn lock(team_id: &str) -> OwnedMutexGuard<()> {
     // Scope the synchronous registry guard to the get-or-insert so it is dropped
-    // before the `.await` — a `parking_lot` lock must never be held across one.
+    // before the `.await`, a `parking_lot` lock must never be held across one.
     let team_lock = {
         let mut map = registry().lock();
         map.entry(team_id.to_string()).or_default().clone()
@@ -49,7 +49,7 @@ pub async fn lock(team_id: &str) -> OwnedMutexGuard<()> {
 //
 // Forces the read→read→write→write interleaving without relying on timing, so
 // the lost-update regression test is deterministic. Compiled out of release
-// builds — zero production overhead. Kept as module-level `#[cfg(test)]` items
+// builds, zero production overhead. Kept as module-level `#[cfg(test)]` items
 // (not a submodule) to avoid trailing items after a test module.
 // ---------------------------------------------------------------------------
 

@@ -11,10 +11,10 @@
 ///
 /// # Variants
 ///
-/// ## Base — `singleton_repository!("table", "port_col")`
+/// ## Base, `singleton_repository!("table", "port_col")`
 /// Generates 5 functions. `get_config` and `register` must be written manually.
 ///
-/// ## Standard — `singleton_repository!("table", "port_col", ConfigType)`
+/// ## Standard, `singleton_repository!("table", "port_col", ConfigType)`
 /// Generates all 7 functions plus the internal Row struct. The `ConfigType` must have
 /// public fields `version: String`, `port: u16`, `auto_start: bool`, `installed_at: String`.
 macro_rules! singleton_repository {

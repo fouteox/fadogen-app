@@ -139,7 +139,7 @@ impl LinodeProvider {
     }
 
     /// Linode authorizes raw public keys at instance creation (`authorized_keys`),
-    /// so no registration call is needed — the key is inlined directly.
+    /// so no registration call is needed, the key is inlined directly.
     pub async fn register_ssh_key(
         &self,
         _token: &str,

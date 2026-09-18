@@ -1,6 +1,6 @@
 //! NSS (Network Security Services) certificate integration for Firefox and Chrome.
 //!
-//! Shared across macOS and Linux — certutil commands are identical on both platforms.
+//! Shared across macOS and Linux, certutil commands are identical on both platforms.
 
 use super::CA_NAME;
 use std::path::{Path, PathBuf};

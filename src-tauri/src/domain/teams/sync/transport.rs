@@ -160,7 +160,7 @@ pub async fn spawn_transport(
         .map_err(|e| TeamError::Sync(format!("Failed to bind endpoint: {}", e)))?;
 
     // Give the endpoint a brief window to connect to a relay, but don't let a
-    // slow or offline network stall the whole bootstrap — the connectivity
+    // slow or offline network stall the whole bootstrap, the connectivity
     // watcher reports the real state once it settles.
     if tokio::time::timeout(ONLINE_WAIT, endpoint.online())
         .await
@@ -227,7 +227,7 @@ mod tests {
     }
 
     /// `get_or_create_secret_key` must persist the generated key in the
-    /// keychain and return the exact same bytes on every subsequent call —
+    /// keychain and return the exact same bytes on every subsequent call,
     /// otherwise the endpoint identity would rotate on each app restart and
     /// peers couldn't recognize us across sessions.
     #[test]

@@ -59,7 +59,7 @@ impl ServiceRequirements {
     /// The same request as a Container-mode creation provisions it: the pod
     /// carries every datastore itself (ADR 0016), while the shared services
     /// stay native in either mode and a pod reaches them on the host
-    /// gateway (ADR 0025) — so those are installed and started exactly like
+    /// gateway (ADR 0025), so those are installed and started exactly like
     /// a native creation does, or the project's `.env` would name a server
     /// the machine does not run (issue #138).
     pub fn in_container_mode(mut self) -> Self {
@@ -125,7 +125,7 @@ pub struct PrePipelinePlan {
 }
 
 impl PrePipelinePlan {
-    /// The Container-mode plan: no native prerequisite ever runs — the pod
+    /// The Container-mode plan: no native prerequisite ever runs, the pod
     /// members provide every dependency (review of PR #63).
     pub fn empty() -> Self {
         Self {
@@ -184,7 +184,7 @@ pub fn build_pre_pipeline_plan(
                 });
             }
         } else {
-            // Installed — check for user choice on outdated services
+            // Installed, check for user choice on outdated services
             let user_choice = requirements
                 .outdated_choices
                 .datastores

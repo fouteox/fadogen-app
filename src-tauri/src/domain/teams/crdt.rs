@@ -13,12 +13,12 @@
 //! ```
 //!
 //! The signed blob carries the Loro *snapshot* bytes; merge is
-//! [`LoroDoc::import`], which is idempotent and convergent — replacing the
+//! [`LoroDoc::import`], which is idempotent and convergent, replacing the
 //! former hand-rolled three-way merge + hash tiebreaker. Records are keyed by a
 //! stable id (UUID / age public key), so two peers adding *different* records
 //! never collide, and editing *different* records never clobbers. Editing the
 //! same scalar field of the same record resolves by Loro's LWW (Lamport, then
-//! peer id) — deterministically and identically on every replica.
+//! peer id), deterministically and identically on every replica.
 
 use std::cmp::Ordering;
 use std::ops::ControlFlow;
@@ -44,7 +44,7 @@ const INTEGRATIONS: &str = "integrations";
 const MEMBERS: &str = "members";
 /// Root **counter** holding the monotonic rotation generation. A counter (not a
 /// scalar leaf) so concurrent removals on different devices ACCUMULATE instead of
-/// colliding under last-writer-wins — two simultaneous removals advance it by two,
+/// colliding under last-writer-wins, two simultaneous removals advance it by two,
 /// which is what makes a credential rotated between them re-expose on merge.
 const ROTATION_GENERATION: &str = "rotationGeneration";
 
@@ -82,13 +82,13 @@ const COMPACTION_CHANGE_WINDOW: usize = 256;
 /// op counter from the loaded snapshot, so if this device's stored snapshot ever
 /// regressed (e.g. a former admin, demoted, adopts a concurrent remote that
 /// lacks an op it once authored), re-authoring under the same id would re-mint a
-/// `(peer, counter)` pair already in use elsewhere — and Loro silently drops the
+/// `(peer, counter)` pair already in use elsewhere, and Loro silently drops the
 /// collision, causing undetectable divergence. A fresh random id per session
 /// makes that impossible (convergence is a CRDT guarantee independent of peer id;
 /// the op id only ever breaks LWW ties, deterministically, since it travels with
 /// the op). The cost is one extra version-vector entry per mutation; bounding the
 /// total snapshot is the job of shallow-snapshot compaction (a separate
-/// follow-up), and the op history — not the VV — dominates snapshot size anyway.
+/// follow-up), and the op history, not the VV, dominates snapshot size anyway.
 fn new_doc() -> LoroDoc {
     LoroDoc::new()
 }
@@ -130,7 +130,7 @@ pub enum MergeOutcome {
     /// has dropped (it branched at or below the local shallow root). Loro parks
     /// such ops as *pending* rather than applying them, so signing the doc now
     /// would silently lose the remote's edits. No merged snapshot is produced;
-    /// the caller must converge by adopting a deterministic winner instead — see
+    /// the caller must converge by adopting a deterministic winner instead, see
     /// the sync listener's reconcile.
     Incomplete,
 }
@@ -149,7 +149,7 @@ impl MergeOutcome {
 ///
 /// Import is commutative/idempotent, so a fully-applied result is independent of
 /// which side is the base. Only an admin (holder of the signing key) ever calls
-/// this and then re-signs the result — non-admins never produce unsigned state.
+/// this and then re-signs the result, non-admins never produce unsigned state.
 ///
 /// Returns [`MergeOutcome::Incomplete`] when the remote cannot be fully applied
 /// because the local doc is shallow and the remote depends on dropped history
@@ -162,7 +162,7 @@ pub fn merge(local_snapshot: &[u8], remote_snapshot: &[u8]) -> Result<MergeOutco
     // branched below our dropped history: Loro either errors with
     // `ImportUpdatesThatDependsOnOutdatedVersion` (the remote's deps predate our
     // shallow root) or parks the ops as `pending`. Either way the remote's edits
-    // cannot be applied, so we must NOT sign a merge that silently omits them —
+    // cannot be applied, so we must NOT sign a merge that silently omits them,
     // report `Incomplete` and let the caller re-onboard onto a deterministic winner.
     match doc.import(remote_snapshot) {
         Ok(status) if status.pending.is_some() => Ok(MergeOutcome::Incomplete),
@@ -242,16 +242,16 @@ pub fn is_shallow(snapshot: &[u8]) -> Result<bool> {
 ///
 /// `travel_change_ancestors` visits changes newest-first (by Lamport), so the
 /// first window-many are kept and every older change is dropped WHOLE into
-/// `drop_vv`. Dropping whole changes keeps the dropped set ancestor-closed — any
+/// `drop_vv`. Dropping whole changes keeps the dropped set ancestor-closed, any
 /// ancestor of a dropped change has a strictly lower Lamport, so it is even older
-/// and also dropped — so `drop_vv` is a downward-closed version and the shallow
+/// and also dropped, so `drop_vv` is a downward-closed version and the shallow
 /// export is valid. Counting in changes (not Lamport ops) makes the window a
 /// fixed number of MUTATIONS regardless of how many fields each one writes, and a
 /// single oversized commit can never collapse the root onto the head.
 ///
 /// Best-effort: if the retained changes span concurrent branches, the cut frontier
 /// is multi-headed and Loro re-roots at their common ancestor, retaining more than
-/// the window (the blob simply shrinks less — never a correctness issue). When
+/// the window (the blob simply shrinks less, never a correctness issue). When
 /// there is at most a window of history the cut is empty and the full history is
 /// kept (a harmless no-op).
 fn shallow_export(doc: &LoroDoc) -> Result<Vec<u8>> {
@@ -266,7 +266,7 @@ fn shallow_export(doc: &LoroDoc) -> Result<Vec<u8>> {
     .map_err(|e| TeamError::Crdt(format!("Loro change traversal failed: {e}")))?;
 
     if changes.len() <= COMPACTION_CHANGE_WINDOW {
-        // Not enough history to drop a full window — keep everything.
+        // Not enough history to drop a full window, keep everything.
         return export(doc);
     }
 
@@ -287,13 +287,13 @@ fn shallow_export(doc: &LoroDoc) -> Result<Vec<u8>> {
 /// blind `u64` version comparison).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Causality {
-    /// Identical histories — keep local, nothing to do.
+    /// Identical histories, keep local, nothing to do.
     Equal,
-    /// Remote is strictly contained in local — local already has every remote op.
+    /// Remote is strictly contained in local, local already has every remote op.
     RemoteContained,
-    /// Remote strictly dominates local — adopt it as-is (it has all our ops).
+    /// Remote strictly dominates local, adopt it as-is (it has all our ops).
     RemoteNewer,
-    /// Neither dominates — a genuine divergence requiring a merge.
+    /// Neither dominates, a genuine divergence requiring a merge.
     Concurrent,
 }
 
@@ -473,7 +473,7 @@ fn set_leaf(map: &LoroMap, key: &str, value: JsonValue) -> Result<()> {
 
 /// Serializes a record to its camelCase JSON object (matching the serde wire
 /// model used on read-back), dropping the derived [`DERIVED_ROTATION`] field so it
-/// is never persisted — the per-record status is recomputed from the generations
+/// is never persisted, the per-record status is recomputed from the generations
 /// at the IPC boundary.
 fn record_object<T: Serialize>(item: &T) -> Result<JsonMap<String, JsonValue>> {
     match serde_json::to_value(item)
@@ -678,7 +678,7 @@ mod tests {
     }
 
     /// The rotation GENERATIONS (the source of truth) survive a snapshot
-    /// round-trip — the team counter, the per-credential `rotated_generation`, plus
+    /// round-trip, the team counter, the per-credential `rotated_generation`, plus
     /// the server `rotation_in_progress` / `rotation_error` hints. The derived
     /// `rotation` status is intentionally NOT persisted (recomputed at the IPC
     /// boundary), so it stays `None` through the CRDT.
@@ -710,7 +710,7 @@ mod tests {
     }
 
     /// Concurrent removals on two branches ACCUMULATE the generation counter
-    /// (1 + 1 = 2) instead of colliding under LWW — the property that lets a
+    /// (1 + 1 = 2) instead of colliding under LWW, the property that lets a
     /// credential rotated between two concurrent removals re-expose on merge.
     #[test]
     fn concurrent_removals_accumulate_the_generation() {
@@ -789,7 +789,7 @@ mod tests {
     fn concurrent_different_adds_are_not_lost() {
         let base = snapshot_from_payload(&payload()).unwrap();
 
-        // Admin A adds s_a; admin B adds s_b — independently, from `base`.
+        // Admin A adds s_a; admin B adds s_b, independently, from `base`.
         let mut ta = hydrate(&base).unwrap();
         ta.servers.push(server("s_a", "From A"));
         let snap_a = apply_onto(&base, &ta).unwrap();
@@ -929,7 +929,7 @@ mod tests {
     }
 
     /// Import is idempotent: re-merging an already-contained snapshot is a no-op
-    /// in causal terms (termination — no version oscillation).
+    /// in causal terms (termination, no version oscillation).
     #[test]
     fn merge_is_idempotent_and_ordered() {
         let base = snapshot_from_payload(&payload()).unwrap();
@@ -971,7 +971,7 @@ mod tests {
 
     /// Builds a snapshot carrying a tall history: `n` sequential single-field
     /// mutations atop the base payload. Each `apply_onto` runs under a fresh random
-    /// peer id, so the changes never coalesce — the history grows by ~one change
+    /// peer id, so the changes never coalesce, the history grows by ~one change
     /// (one op) per mutation, enough to drive real shallow compaction.
     fn tall_history(n: usize) -> Vec<u8> {
         let mut snap = snapshot_from_payload(&payload()).unwrap();
@@ -984,8 +984,8 @@ mod tests {
     }
 
     /// Compaction is a LOSSLESS re-encoding of the current view: with enough
-    /// history it yields a shallow snapshot, yet every field — including the
-    /// rotation generation and per-credential `rotated_generation` — survives.
+    /// history it yields a shallow snapshot, yet every field, including the
+    /// rotation generation and per-credential `rotated_generation`, survives.
     #[test]
     fn compaction_preserves_the_full_current_view() {
         let mut p = payload();
@@ -1107,7 +1107,7 @@ mod tests {
     }
 
     /// A peer whose un-synced edit branched WITHIN the retained window still merges
-    /// cleanly into a compacted snapshot — the common case (a recently-synced
+    /// cleanly into a compacted snapshot, the common case (a recently-synced
     /// admin's concurrent edit). It must never fall back to re-onboard.
     #[test]
     fn merge_of_a_branch_within_the_window_is_complete() {
@@ -1148,7 +1148,7 @@ mod tests {
         let shared = tall_history(400);
 
         // One bulk mutation as the HEAD change: 15 servers (~28 leaves each) added
-        // in a SINGLE apply_onto — hundreds of ops, but ONE change.
+        // in a SINGLE apply_onto, hundreds of ops, but ONE change.
         let mut bulk = hydrate(&shared).unwrap();
         for i in 0..15 {
             bulk.servers.push(server(&format!("bulk-{i}"), "Bulk"));
@@ -1157,8 +1157,8 @@ mod tests {
         let shallow = compact(&with_bulk).unwrap();
         assert!(is_shallow(&shallow).unwrap());
 
-        // A peer that branched at `shared` — one change below the bulk head, well
-        // within the change window — still merges cleanly.
+        // A peer that branched at `shared`, one change below the bulk head, well
+        // within the change window, still merges cleanly.
         let mut rp = hydrate(&shared).unwrap();
         rp.servers.push(server("recent-remote", "Recent"));
         let remote = apply_onto(&shared, &rp).unwrap();
@@ -1168,8 +1168,8 @@ mod tests {
         );
     }
 
-    /// A peer staler than the retention window — its edit branched BELOW the
-    /// shallow root — can no longer be merged: Loro parks its ops as pending, so
+    /// A peer staler than the retention window, its edit branched BELOW the
+    /// shallow root, can no longer be merged: Loro parks its ops as pending, so
     /// `merge` reports `Incomplete` instead of silently dropping them. This is the
     /// signal that drives the listener's re-onboard fallback.
     #[test]

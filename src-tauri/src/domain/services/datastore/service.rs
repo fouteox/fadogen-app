@@ -1,4 +1,4 @@
-//! Datastore service layer — business logic and orchestration.
+//! Datastore service layer, business logic and orchestration.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -241,7 +241,7 @@ impl DatastoreService {
 
         // Signal completion only now: the row is registered and the final
         // running state is settled, so the frontend refetch reads a consistent
-        // service. The download pipeline cannot emit this — registration and
+        // service. The download pipeline cannot emit this, registration and
         // auto-start happen here, after it returns.
         emit_install_complete(emitter, &id);
 
@@ -362,7 +362,7 @@ impl DatastoreService {
 
         repository::unregister_service(&self.pool, id).await?;
 
-        // The service is gone — drop its log buffer so it does not leak across
+        // The service is gone, drop its log buffer so it does not leak across
         // install/remove cycles.
         self.logs.write().remove(id);
 

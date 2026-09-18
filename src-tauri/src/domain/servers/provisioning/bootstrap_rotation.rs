@@ -1,10 +1,10 @@
 //! Bootstrap (root) SSH-key rotation for an UNPROVISIONED cloud server after a
-//! member removal — credential-rotation Phase D.
+//! member removal, credential-rotation Phase D.
 //!
 //! A removed member decrypted the server's `initial_private_key`: the bootstrap
 //! key whose public half the provider injected into the VPS's root account. On a
 //! cloud server that was created but never finished provisioning, the host is not
-//! hardened yet — root login is on and port 22 is open — so that key is live root
+//! hardened yet, root login is on and port 22 is open, so that key is live root
 //! access. Phase B only regenerated the (undeployed) managed/admin keypairs of
 //! such a server in-blob; the bootstrap key, already authorized on the host, can
 //! only be revoked by rewriting root's `authorized_keys`. This module is that
@@ -12,7 +12,7 @@
 //!
 //! **The connection path differs from Phase B/C.** There is no `admin` user or
 //! tunnel yet, so we connect as **root directly on port 22** with the OLD
-//! bootstrap key — the very credential `provision()` uses for its first
+//! bootstrap key, the very credential `provision()` uses for its first
 //! connection. The anti-lockout order mirrors [`super::key_rotation`]: deploy the
 //! new root key *alongside* the old one → verify it authenticates → (the caller
 //! persists it into the blob) → purge the old key. Persisting between the two
@@ -46,12 +46,12 @@ pub struct RotatedBootstrap {
     pub public_openssh: String,
 }
 
-/// Step 1 — mints a fresh bootstrap keypair, appends its public half to root's
+/// Step 1, mints a fresh bootstrap keypair, appends its public half to root's
 /// `authorized_keys` (connecting as root with the server's current/OLD bootstrap
-/// key — our only access), and **verifies** the new key authenticates as root via
+/// key, our only access), and **verifies** the new key authenticates as root via
 /// a fresh reconnect.
 ///
-/// The deploy is additive, so the old key keeps working throughout — a failed
+/// The deploy is additive, so the old key keeps working throughout, a failed
 /// verification aborts before anything is removed, leaving the server reachable.
 /// Returns the new keypair for the caller to persist into the blob *before*
 /// calling [`purge_old_bootstrap_key`].
@@ -102,14 +102,14 @@ where
     })
 }
 
-/// Step 3 — removes the OLD bootstrap public key from root's `authorized_keys`
+/// Step 3, removes the OLD bootstrap public key from root's `authorized_keys`
 /// (connecting as root with the now-persisted NEW key), keeping the new key.
 ///
 /// `server` must already carry the rotated `initial_private_key` (the verified new
 /// key): the connection authenticates with it, and the established root session
 /// survives the change to its own `authorized_keys`. The old key is matched by its
 /// **key blob** so a provider-reformatted line is still removed, and only that key
-/// is removed (never a concurrent peer's new key) — the cross-device safety of
+/// is removed (never a concurrent peer's new key), the cross-device safety of
 /// Phase B's named purge.
 pub async fn purge_old_bootstrap_key<F>(
     pool: &SqlitePool,
@@ -161,7 +161,7 @@ fn root_username(server: &Server) -> String {
 
 /// Opens a **direct** SSH connection as the root user with `private_key`. An
 /// unprovisioned cloud server isn't hardened yet, so port 22 is open and root
-/// login is on — there is no `admin`/tunnel path to use here.
+/// login is on, there is no `admin`/tunnel path to use here.
 async fn connect_root(pool: &SqlitePool, server: &Server, private_key: &str) -> Result<SshClient> {
     let config = SshConfig {
         host: server.ip.clone(),
@@ -179,7 +179,7 @@ async fn connect_root(pool: &SqlitePool, server: &Server, private_key: &str) -> 
 }
 
 /// Opens a fresh root connection with `private_key` and confirms it lands on the
-/// root user — proving the freshly deployed key authenticates before the old one
+/// root user, proving the freshly deployed key authenticates before the old one
 /// is purged.
 async fn verify_root_key(
     pool: &SqlitePool,
@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn key_blob_extracts_the_base64_field() {
         assert_eq!(key_blob("ssh-ed25519 AAAABBBB").unwrap(), "AAAABBBB");
-        // A trailing comment is ignored — the blob is the authenticating part.
+        // A trailing comment is ignored, the blob is the authenticating part.
         assert_eq!(
             key_blob("ssh-ed25519 AAAABBBB user@host").unwrap(),
             "AAAABBBB"
@@ -264,7 +264,7 @@ mod tests {
         assert!(cmd.contains(">> \"$ak\""));
         // Targets root's own authorized_keys via $HOME (we connect as root).
         assert!(cmd.contains("$HOME/.ssh/authorized_keys"));
-        // Pure key management — never touches the firewall or hardening.
+        // Pure key management, never touches the firewall or hardening.
         for forbidden in [
             "firewall",
             "iptables",
@@ -278,14 +278,14 @@ mod tests {
     #[test]
     fn purge_root_key_cmd_removes_old_blob_and_asserts_the_new_key_survives() {
         let cmd = purge_root_key_cmd("OLDBLOB", "ssh-ed25519 NEWBLOB n@h");
-        // Removes lines whose key blob matches the OLD key, by field — robust to a
+        // Removes lines whose key blob matches the OLD key, by field, robust to a
         // provider-added comment or options prefix.
         assert!(cmd.contains("'b=OLDBLOB'"));
         assert!(cmd.contains("if ($i == b) next"));
         // Anti-lockout safety: the new key must still be present after the rewrite,
         // or the command fails (never silently empties authorized_keys).
         assert!(cmd.contains("grep -qxF 'ssh-ed25519 NEWBLOB n@h'"));
-        // Pure key management — never touches the firewall or hardening.
+        // Pure key management, never touches the firewall or hardening.
         for forbidden in [
             "firewall",
             "iptables",

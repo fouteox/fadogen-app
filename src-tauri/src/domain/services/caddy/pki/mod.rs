@@ -138,13 +138,13 @@ pub fn ensure_pki_ready(caddy_binary: &Path) -> Result<()> {
 
 /// Installs the CA cert into NSS databases (Firefox profiles, Chrome on Linux).
 ///
-/// On macOS, certutil is optional — logs a warning if missing and continues.
+/// On macOS, certutil is optional, logs a warning if missing and continues.
 /// On Linux, this is only called after the certutil check in `ensure_pki_ready`.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn install_to_nss_databases(cert_path: &Path) {
     if !nss::is_certutil_available() {
         log::warn!(
-            "[PKI] certutil not found — skipping NSS installation (Firefox may need manual trust)"
+            "[PKI] certutil not found, skipping NSS installation (Firefox may need manual trust)"
         );
         return;
     }

@@ -159,7 +159,7 @@ pub fn graceful_stop(child: &mut Child, pid: u32) {
 /// Polls `is_ready` until it returns `true`, while watching the child with
 /// `try_wait()`. A service that exits during startup (bad config, port it can't
 /// bind, missing dependency) is reported as a startup failure instead of being
-/// recorded as "running" — closing the window where a dead process looks alive.
+/// recorded as "running", closing the window where a dead process looks alive.
 ///
 /// Returns an error if the child exits before becoming ready, if `is_ready`
 /// itself errors, or if `timeout` elapses while the child is still alive but not
@@ -249,7 +249,7 @@ pub struct SpawnedProcess {
 /// The caller builds the `Command` with service-specific args and supplies
 /// `make` to wrap the [`SpawnedProcess`] into its concrete running-state type.
 /// The single-`Option` slot is checked and filled under one held write guard
-/// (no `.await` in between), so two concurrent starts can never both spawn — the
+/// (no `.await` in between), so two concurrent starts can never both spawn, the
 /// second observes the occupied slot and is rejected without spawning anything.
 pub async fn spawn_singleton<R: Send>(
     service: ServiceId,

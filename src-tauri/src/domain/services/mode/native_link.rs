@@ -2,8 +2,8 @@
 //!
 //! The native instance of a project is the installed service of the engine
 //! its `.env` names that listens on the port that `.env` names. It settles
-//! the major the project's pod member carries — and for the cache the
-//! engine — for a project that has never been deposited, which is a native
+//! the major the project's pod member carries, and for the cache the
+//! engine, for a project that has never been deposited, which is a native
 //! project entering a pod for the first time. A member already deposited
 //! carries its own major, and its own engine where the `.env` cannot name
 //! one: it holds the data, and its volume is keyed by what it runs
@@ -36,7 +36,7 @@ pub fn cache_service_type(engine: CacheEngine) -> ServiceType {
 
 /// The project's native instance among `services`: the installed service of
 /// one of `types` that listens on `port` (ADR 0025). The `.env` is the only
-/// source — it names an engine and a port, never a version — and the
+/// source, it names an engine and a port, never a version, and the
 /// installed services hold one row per engine and major.
 pub fn native_instance<'a>(
     services: &'a [ServiceVersion],
@@ -57,8 +57,8 @@ pub fn native_instance<'a>(
 /// one gesture. Then `deposited`, the engine and major read back from the
 /// member already deposited, the reference copy being the state itself
 /// (ADR 0017): that member holds the keys, so it decides. Then the
-/// project's native instance, whose flavour the `.env` cannot name — it
-/// only ever says `redis` — which settles a project that has no deposit at
+/// project's native instance, whose flavour the `.env` cannot name, it
+/// only ever says `redis`, which settles a project that has no deposit at
 /// all, the one case where a copy crosses. Redis otherwise.
 pub fn resolve_cache(
     services: &[ServiceVersion],
@@ -102,7 +102,7 @@ pub fn resolve_cache(
 /// `deposited` is the member already deposited, which holds the rows and
 /// whose volume is keyed by its major: it decides, so an instance of
 /// another major taking the `.env` port does not move the project's data
-/// directory. A deposit of another engine lends nothing — the `.env` names
+/// directory. A deposit of another engine lends nothing, the `.env` names
 /// the engine, and the major of one means nothing to the other.
 ///
 /// Then the project's native instance, which settles a project with no
@@ -158,7 +158,7 @@ mod tests {
         // The member holds the rows and its volume is keyed by its major,
         // so a native instance of another major taking the `.env` port does
         // not move it (ADR 0025). Without a deposit the instance decides,
-        // which is a native project entering a pod for the first time — the
+        // which is a native project entering a pod for the first time, the
         // one case where a copy crosses.
         let mariadb11 = [service(ServiceType::MariaDB, "11", 3306)];
         let deposited = (DatabaseEngine::MariaDb, "12".to_string());
@@ -208,7 +208,7 @@ mod tests {
             (CacheEngine::Redis, "7".to_string())
         );
         // Without a deposit the native instance decides, which is a native
-        // project entering a pod for the first time — the one case where a
+        // project entering a pod for the first time, the one case where a
         // copy crosses, and the one the rule of same version serves.
         let valkey = [service(ServiceType::Valkey, "9", 6379)];
         assert_eq!(
@@ -225,7 +225,7 @@ mod tests {
     fn the_birth_choice_settles_the_cache_engine_of_a_first_deposit() {
         // A container creation that chose Valkey has no deposited copy of
         // its own: the choice travels to the first deposit, which fixes it
-        // — every later resolution reads it back off that copy, on a
+        //, every later resolution reads it back off that copy, on a
         // machine that runs a native Redis on the project's `.env` port as
         // much as on one that runs nothing at all.
         let redis = [service(ServiceType::Redis, "8", 6379)];

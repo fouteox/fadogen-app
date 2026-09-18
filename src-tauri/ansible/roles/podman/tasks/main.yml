@@ -1,6 +1,6 @@
 ---
 # Rootless Podman for the deploy user, from distribution packages only
-# (Debian 13 — no third-party repository, no build, no podman-docker shim).
+# (Debian 13, no third-party repository, no build, no podman-docker shim).
 # Enforces the Podman >= 5.4 floor (ADR 0004) and sets up the per-user
 # plumbing (subuid/subgid ranges, linger, Quadlet directory) that lets deploy
 # run containers that start at boot and survive logout. Nothing newer than

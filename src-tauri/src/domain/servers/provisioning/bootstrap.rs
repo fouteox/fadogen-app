@@ -11,7 +11,7 @@ use crate::infra::ssh::{CommandOutput, SshClient};
 /// Idempotent shell script: installs `uv` + a pinned `ansible-core` (under
 /// `~/.local/bin`) and ensures a system Python is present. Ansible executes its
 /// modules with the target's Python even over a local connection, so `python3`
-/// (and `python3-apt` for the `apt` module) must exist — minimal images may lack
+/// (and `python3-apt` for the `apt` module) must exist, minimal images may lack
 /// them, while cloud images already ship them (no-op there).
 ///
 /// `ansible-core` is version-pinned for reproducible provisioning (collection and

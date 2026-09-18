@@ -1,7 +1,7 @@
 //! The logical copy of a project's data at its mode switch (ADR 0025).
 //!
-//! Each mode keeps its own storage — the shared native instances on one
-//! side, the pod's volumes on the other — and a switch carries the
+//! Each mode keeps its own storage, the shared native instances on one
+//! side, the pod's volumes on the other, and a switch carries the
 //! project's data across by dumping and reloading, never by sharing a
 //! directory nor by copying files. The dump absorbs the version gap the
 //! pinned images leave (ADR 0015), which is its whole reason to exist.
@@ -75,7 +75,7 @@ pub struct DatabaseMember<'a> {
     pub volume_key: &'a str,
     pub engine: DatabaseEngine,
     /// The major the member runs, which both sides share under the rule of
-    /// same version — the backup file is keyed by it, like the volume.
+    /// same version, the backup file is keyed by it, like the volume.
     pub major: &'a str,
     pub port: u16,
     pub database: &'a str,
@@ -102,7 +102,7 @@ impl<'a> DataCopy<'a> {
     /// The copy a resolved pod's database needs at its switch, `None` when
     /// nothing can cross: a project with no database, a platform that runs
     /// no pod, or no native instance of the member's own major listening on
-    /// the shared port — the rule of same version is what lets a logical
+    /// the shared port, the rule of same version is what lets a logical
     /// copy cross (ADR 0025). The caller says so instead of copying.
     pub fn of_pod(
         pod: &'a ProjectPod,
@@ -138,7 +138,7 @@ impl<'a> DataCopy<'a> {
 
 /// What a return to the Native mode needs, read once so the copy can point
 /// into it: the plan has already installed and rewritten, so this reads the
-/// state that plan settled — the `.env`'s port, the machine's instances —
+/// state that plan settled, the `.env`'s port, the machine's instances,
 /// and never what preceded it.
 pub struct NativeReturnCopy {
     /// Where the member reaches the host loopback, settled at the read: a
@@ -157,7 +157,7 @@ pub struct NativeReturnCopy {
 impl NativeReturnCopy {
     /// `None` when nothing can cross: a project with no database, a pod
     /// that never deposited a database member, or no native instance of
-    /// that member's own major on the port the `.env` names — the rule of
+    /// that member's own major on the port the `.env` names, the rule of
     /// same version, which the plan has already warned about (ADR 0025).
     pub fn read(inputs: &ProjectNativeInputs, reference_dir: &Path) -> Result<Option<Self>> {
         let (Some(derived), Some(gateway)) = (
@@ -183,7 +183,7 @@ impl NativeReturnCopy {
             return Ok(None);
         }
         // Read, never written: the administrator is bootstrapped with the
-        // member's volume, so no file means no member ever ran — and a
+        // member's volume, so no file means no member ever ran, and a
         // fresh one here would hand the copy a credential no server knows.
         let Some(administrator_password) = database::recorded_administrator_password(
             reference_dir,
@@ -234,9 +234,9 @@ impl NativeReturnCopy {
 ///
 /// `entering` is that first condition: a redeposit, or a switch-on of a
 /// project already in that mode, must never overwrite the volumes the
-/// members have been writing to. A project with nothing that can cross —
+/// members have been writing to. A project with nothing that can cross,
 /// no member, cache keys with no prefix of their own, or no native instance
-/// of a member's own engine and major on the shared port — switches without
+/// of a member's own engine and major on the shared port, switches without
 /// a copy, and says so.
 pub async fn copy_into_member(
     handles: &ModeHandles<'_, impl PodmanPort>,
@@ -318,7 +318,7 @@ impl ProjectCopy {
     /// Closes the gesture with one outcome. `switching` is whether this
     /// gesture is the one that carries the project across: a redeposit
     /// that had nothing to copy says nothing, where a project entering the
-    /// Container mode — or coming back from it — is told its data stayed
+    /// Container mode, or coming back from it, is told its data stayed
     /// where it was.
     fn close(
         self,
@@ -402,7 +402,7 @@ impl Phase {
 }
 
 /// Where the target's backup file lives: one per member, keyed like its
-/// volume, so two projects — or one project's two majors — never collide.
+/// volume, so two projects, or one project's two majors, never collide.
 fn backup_path(copy: &DataCopy<'_>) -> PathBuf {
     let member = &copy.member;
     let volume = catalog::member_volume_name(
@@ -482,9 +482,9 @@ impl MemberCopy<'_> {
     /// removes it.
     ///
     /// The project's mode cannot answer this. A copy into the container
-    /// fails with the project ALREADY in that mode — every refusal is
+    /// fails with the project ALREADY in that mode, every refusal is
     /// behind the mode write by the time a member exists to copy into
-    /// (review of PR #63) — so the retry ADR 0025 promises would otherwise
+    /// (review of PR #63), so the retry ADR 0025 promises would otherwise
     /// find nothing left to do.
     pub(super) fn is_due(&self) -> bool {
         self.backup.exists()
@@ -628,8 +628,8 @@ async fn run(
     Ok(output.stdout)
 }
 
-/// The backup travels base64-encoded — the transport reads standard output
-/// as text — and is stored as the gzip stream it wraps.
+/// The backup travels base64-encoded, the transport reads standard output
+/// as text, and is stored as the gzip stream it wraps.
 fn write_backup(path: &Path, encoded: &str) -> Result<()> {
     let bytes = decode_base64(encoded)?;
     if let Some(parent) = path.parent() {
@@ -733,10 +733,10 @@ fn mysql_ready(copy: &DataCopy<'_>, name: &str, side: Side) -> String {
 pub(super) const DUMP_RECEIPT: &str = "/tmp/fadogen-dump.rc";
 
 /// The backup travels on standard output, and the host decodes what comes
-/// back whole. Everything else a backup phase runs writes there too — psql
+/// back whole. Everything else a backup phase runs writes there too, psql
 /// acknowledges on standard output every statement it is handed, and those
 /// words, glued in front of the base64, shift its padding off a multiple of
-/// four — so the encoder is given a channel of its own and standard output
+/// four, so the encoder is given a channel of its own and standard output
 /// goes to standard error. Nothing is silenced by that: a client still says
 /// what it was handed, next to the errors it raises anyway.
 pub(super) const BACKUP_CHANNEL: &str = "exec 3>&1 1>&2\n";
@@ -756,7 +756,7 @@ fn dump_pipe(dump: &str, into: &str) -> String {
 }
 
 /// One SQL payload handed to a client, quoted whole before the shell ever
-/// sees it — exactly as the identity reconciliation does.
+/// sees it, exactly as the identity reconciliation does.
 ///
 /// The database name comes from the project's `.env`, which the developer
 /// does not always write themselves, and a name carrying a quote would
@@ -774,9 +774,9 @@ fn sql_statement(sql: &str, client: &str) -> String {
 /// are independent servers, each with a transaction history of its own, and
 /// a target refuses identifiers it has already executed: `@@GLOBAL.
 /// GTID_PURGED cannot be changed: the added gtid set must not overlap with
-/// @@GLOBAL.GTID_EXECUTED`. Unasked for, that kills the way back — the
+/// @@GLOBAL.GTID_EXECUTED`. Unasked for, that kills the way back, the
 /// member's dump carries what the first copy poured into it, which is the
-/// native side's own history — and the restore from the backup with it, the
+/// native side's own history, and the restore from the backup with it, the
 /// backup carrying the target's history too. MariaDB writes no GTIDs by
 /// default and `mariadb-dump` has no such option.
 fn mysql_gtid_option(engine: DatabaseEngine) -> &'static str {
@@ -802,7 +802,7 @@ fn mysql_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> Stri
     let target = mysql_client(copy, MysqlClient::Shell, Side::Target);
     let quoted = mysql_identifier(copy.member.database);
     let ready_target = mysql_ready(copy, "target_ready", Side::Target);
-    // A target with no database yet — a freshly installed native instance —
+    // A target with no database yet, a freshly installed native instance,
     // is saved as an empty one rather than refusing the switch.
     let ensure = sql_statement(
         &format!("CREATE DATABASE IF NOT EXISTS {quoted};\n"),
@@ -824,7 +824,7 @@ fn mysql_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> Stri
         ),
         // The heredoc's delimiter cannot appear in its body: the backup
         // reached the host through `decode_base64`, which refuses anything
-        // outside the base64 alphabet — and `FADOGEN_BACKUP` carries an
+        // outside the base64 alphabet, and `FADOGEN_BACKUP` carries an
         // underscore. A backup that could close the heredoc never became a
         // backup at all.
         Phase::Restore => format!(
@@ -846,8 +846,8 @@ fn mysql_identifier(value: &str) -> String {
 /// all trust` rule its HBA file opens with lets the volume's bootstrap
 /// superuser in whatever user `podman exec` lands on. The native instance is
 /// joined through the host gateway on the very port the project's `.env`
-/// names — gvproxy makes that connection arrive on the host's own loopback,
-/// which `initdb --auth-host=trust` trusts — as the passwordless superuser
+/// names, gvproxy makes that connection arrive on the host's own loopback,
+/// which `initdb --auth-host=trust` trusts, as the passwordless superuser
 /// Fadogen's installation leaves. Neither side asks for a password, so none
 /// travels.
 fn postgres_connection(copy: &DataCopy<'_>, side: Side) -> String {
@@ -897,8 +897,8 @@ fn postgres_admin(copy: &DataCopy<'_>, side: Side) -> String {
 /// The session role costs the member's load its superuser: a dump creating
 /// an untrusted extension, `pg_stat_statements` and the rest of contrib,
 /// fails here where the way back loads as a superuser and passes. That
-/// failure is clean — the target is reloaded from its backup and the error
-/// surfaces — but a project on one does not cross yet (#169). An extension the
+/// failure is clean, the target is reloaded from its backup and the error
+/// surfaces, but a project on one does not cross yet (#169). An extension the
 /// pinned image does not ship at all, PostGIS for one, is a different
 /// refusal, and no role would lift it (ADR 0015).
 fn postgres_load(copy: &DataCopy<'_>, side: Side) -> String {
@@ -926,7 +926,7 @@ fn postgres_dump(copy: &DataCopy<'_>, side: Side) -> String {
 /// Whether one side answers yet. Over TCP on both sides, never the socket:
 /// the socket already answers while the image runs the temporary bootstrap
 /// server of a fresh volume, which serves no network, and a copy must never
-/// act on that unfinished cluster — the identity reconciliation waits the
+/// act on that unfinished cluster, the identity reconciliation waits the
 /// same way for the same reason. `pg_isready` answers on reachability alone,
 /// so it carries no credential; it is pointed at the maintenance database
 /// because a probe without one has the server look for a database named
@@ -969,7 +969,7 @@ fn postgres_empty(database: &str, owner: &str) -> String {
 }
 
 /// The same database, created only when it is missing: a target that has
-/// none yet — a freshly installed native instance — is saved as an empty
+/// none yet, a freshly installed native instance, is saved as an empty
 /// one rather than refusing the switch.
 fn postgres_ensure(database: &str, owner: &str) -> String {
     format!(
@@ -1002,7 +1002,7 @@ fn postgres_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> S
         // again before the backup goes back in. The heredoc's delimiter
         // cannot appear in its body: the backup reached the host through
         // `decode_base64`, which refuses anything outside the base64
-        // alphabet — and `FADOGEN_BACKUP` carries an underscore.
+        // alphabet, and `FADOGEN_BACKUP` carries an underscore.
         Phase::Restore => format!(
             "set -eu\n{ready_target}{empty}base64 -d <<'FADOGEN_BACKUP' | gzip -d | {target}\n{}\n\
              FADOGEN_BACKUP\n",
@@ -1174,7 +1174,7 @@ mod tests {
 
         let calls = podman.calls();
         assert_eq!(calls.len(), 2);
-        // The backup reads the target — the member, over its own socket,
+        // The backup reads the target, the member, over its own socket,
         // the only way its root account is reachable.
         let backup = script(&calls[0]);
         assert!(backup.contains("mariadb-dump"));
@@ -1626,7 +1626,7 @@ mod tests {
         // Standard output is the channel the backup travels on, and the
         // host decodes what comes back whole. Both families run an
         // administrative client before the dump, and one that answers
-        // there — psql acknowledges every statement it is handed — glues
+        // there, psql acknowledges every statement it is handed, glues
         // its words in front of the base64, shifts the padding off a
         // multiple of four, and the switch fails on a backup nothing can
         // read. The stubbed clients hand their whole payload back, which is
@@ -2261,7 +2261,7 @@ mod image_tests {
     }
 
     /// The stand-in for the project's native instance: same engine and
-    /// major, initialized the way Fadogen initializes the one it installs —
+    /// major, initialized the way Fadogen initializes the one it installs,
     /// a passwordless superuser named `root`, trusted over the network the
     /// member reaches it on, as gvproxy makes the real one look local.
     async fn start_native(bench: &CopyBench, engine: DatabaseEngine, major: &str, port: u16) {

@@ -67,7 +67,7 @@ pub fn inject_trusted_proxies(content: &str) -> String {
         return content.to_string();
     }
 
-    // Case 1: ->withMiddleware(...) { ... } block exists — inject inside it
+    // Case 1: ->withMiddleware(...) { ... } block exists, inject inside it
     if let Some(pos) = content.find("->withMiddleware(")
         && let Some(brace_pos) = content[pos..].find('{')
     {

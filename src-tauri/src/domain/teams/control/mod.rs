@@ -1,13 +1,13 @@
-//! Control-plane authority for teams — the author-signed membership/rotation op-DAG.
+//! Control-plane authority for teams, the author-signed membership/rotation op-DAG.
 //!
 //! Separates the **control plane** (who is a member/admin, what the current data key
 //! is) from the **data plane** (the age + Loro secret payload, unchanged). Authority
 //! lives in a hash-linked DAG of operations, each signed by the acting member's
-//! individual signing identity — material a removed admin lacks — instead of the
+//! individual signing identity, material a removed admin lacks, instead of the
 //! data-plane key chain auto-certified by a shared key (ADR 0006).
 //!
 //! Phase status: **the SOLE source of team authority, with remove-wins fork resolution**
-//! (P2.4 — defect #4 closed to its honest target). The op log is carried in the blob
+//! (P2.4, defect #4 closed to its honest target). The op log is carried in the blob
 //! and bound by the team signature (`signed_message` hashes `H(control_log)`), merged
 //! across peers ([`fold::union`]), and populated with the genesis self-add and the
 //! lifecycle ops. Its parentless genesis op is the control-plane TOFU anchor, pinned
@@ -23,16 +23,16 @@
 //! branches with REMOVE-WINS (a removed member's concurrent ops are invalidated, with
 //! cascade; mutual removals resolve by author seniority); the listener derives
 //! eviction, the merge signing key, and the fork-authority gate
-//! (`listener::fork_authority`) from it — an eclipsed peer re-converges onto the
+//! (`listener::fork_authority`) from it, an eclipsed peer re-converges onto the
 //! survivor's branch on reconnect, so a capture is transient (§7, C1).
 //!
 //! The whole fold is now consumed by the non-test build: `decrypt_team_blob` and the
 //! listener drive [`fold::resolve`]/[`fold::genesis`]/[`fold::heads`]/[`fold::union`]
 //! and `ControlState::`{[`data_key`](fold::ControlState::data_key),
 //! [`member`](fold::ControlState::member)} for authority, while [`audit::audit_records`]
-//! consumes the attribution read paths — [`ControlState::members`](fold::ControlState::members),
+//! consumes the attribution read paths, [`ControlState::members`](fold::ControlState::members),
 //! [`member_count`](fold::ControlState::member_count), and the
-//! `Resolution::{applied, rejected, pending}` fields — to build the §C4 audit trail the
+//! `Resolution::{applied, rejected, pending}` fields, to build the §C4 audit trail the
 //! listener logs on every authority change.
 
 pub mod audit;
@@ -41,7 +41,7 @@ pub mod op;
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    //! Shared test fixtures for the control plane — building a realistic op log so
+    //! Shared test fixtures for the control plane, building a realistic op log so
     //! the fold-authoritative `decrypt_team_blob` (P2.3) can be exercised from the
     //! envelope and listener suites without each re-deriving the producer logic.
 
@@ -51,7 +51,7 @@ pub(crate) mod test_support {
     use crate::domain::teams::model::{TeamMember, TeamRole};
 
     /// Builds a realistic control log whose fold reproduces `members` (roles keyed by
-    /// age public key) and establishes `data_vk` as the current data key — the shape
+    /// age public key) and establishes `data_vk` as the current data key, the shape
     /// `decrypt_team_blob` requires after the authority cutover. The first admin is the
     /// founder (a self-signed parentless genesis under a fresh identity); the founder
     /// authors the remaining adds and the final `RotateDataKey`. Non-founder signing
@@ -101,7 +101,7 @@ pub(crate) mod test_support {
         log
     }
 
-    /// The hex genesis-op hash of a control log — the value a peer pins as
+    /// The hex genesis-op hash of a control log, the value a peer pins as
     /// `trusted_genesis` and that [`decrypt_team_blob`](crate::domain::teams::envelope::decrypt_team_blob)
     /// enforces. Panics if the log has no unique genesis (a test bug).
     pub(crate) fn genesis_hash(log: &[ControlOp]) -> String {

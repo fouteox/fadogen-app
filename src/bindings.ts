@@ -66,8 +66,8 @@ export const commands = {
 	/**
 	 *  Switches one project between the three states of ADR 0025: Native,
 	 *  Container switched off, Container switched on. Moving a project INTO the
-	 *  Container mode switches its pod on — that is what the developer asked
-	 *  for — and the interrupteur below is what turns it off again without
+	 *  Container mode switches its pod on, that is what the developer asked
+	 *  for, and the interrupteur below is what turns it off again without
 	 *  leaving the mode.
 	 * 
 	 *  `plan_accepted` is the developer's validation of the plan the other
@@ -80,7 +80,7 @@ export const commands = {
 	 *  Replays the launch reconciliation of the container workloads: the
 	 *  Machine, the deposited Units and the pods of every Container-mode
 	 *  project. It consumes the two durable Machine tokens when it settles
-	 *  without a failure — it replaces the global switch, which was the only
+	 *  without a failure, it replaces the global switch, which was the only
 	 *  gesture that cleared `inventory_unread` (ADR 0025).
 	 */
 	reconcileContainers: () => typedError<null, AppError>(__TAURI_INVOKE("reconcile_containers")),
@@ -99,7 +99,7 @@ export const commands = {
 	 *  copy is pinned to, which every Unit of this project carries in the
 	 *  observation so the page can show its own pod and members.
 	 * 
-	 *  `None` means THIS project never deposited a pod — no file, or a file
+	 *  `None` means THIS project never deposited a pod, no file, or a file
 	 *  pinned to another project's identity, as after a failed orphan cleanup
 	 *  when a new project reuses a deleted one's hostname. The distinction
 	 *  travels to the UI: a ghost's running service must not be presented as
@@ -267,7 +267,7 @@ export const commands = {
 	updateProject: (id: string, phpVersion: string | null) => typedError<Project, AppError>(__TAURI_INVOKE("update_project", { id, phpVersion })),
 	/**
 	 *  Sets the project's Octane opt-in (ADR 0014): the flag is persisted,
-	 *  then the recorded pod — if any, in Container mode — is redeposited so
+	 *  then the recorded pod, if any, in Container mode, is redeposited so
 	 *  its PHP member follows the flag (octane:start or the classic image
 	 *  CMD), and the native watcher is reconciled (ADR 0018). Outside
 	 *  Container mode, or before any deposit, the flag simply waits for the
@@ -355,14 +355,14 @@ export const commands = {
 	 *  the same provisioning events; cancellable via [`cancel_provisioning`].
 	 * 
 	 *  The server's status is set to `Provisioning` during the run and restored to
-	 *  `Ready` afterward (success or failure) — re-provisioning never undoes the
+	 *  `Ready` afterward (success or failure), re-provisioning never undoes the
 	 *  provisioned fact, so it never reverts to `Failed`.
 	 */
 	reprovisionServer: (serverId: string) => typedError<null, AppError>(__TAURI_INVOKE("reprovision_server", { serverId })),
 	/**  Cancels an in-flight provisioning run for `server_id`, if any. */
 	cancelProvisioning: (serverId: string) => typedError<null, AppError>(__TAURI_INVOKE("cancel_provisioning", { serverId })),
 	/**
-	 *  Configures a DNS provider on a provisioned server — **disabled until site
+	 *  Configures a DNS provider on a provisioned server, **disabled until site
 	 *  deployment**, which is what derives the provider from a linked domain and
 	 *  consumes the ACME DNS-01 resolver. The command stays declared so the
 	 *  bindings and the UI keep a stable surface, but it always refuses with the
@@ -372,7 +372,7 @@ export const commands = {
 	configureServerDnsProvider: (serverId: string, integrationId: string) => typedError<null, AppError>(__TAURI_INVOKE("configure_server_dns_provider", { serverId, integrationId })),
 	/**
 	 *  Retries the SSH-key rotation for a server that previously failed (or is still
-	 *  pending) — the manual counterpart to the automatic post-removal trigger.
+	 *  pending), the manual counterpart to the automatic post-removal trigger.
 	 */
 	retryServerRotation: (serverId: string) => typedError<null, AppError>(__TAURI_INVOKE("retry_server_rotation", { serverId })),
 	detectInstalledIdes: () => __TAURI_INVOKE<IdeInfo[]>("detect_installed_ides"),
@@ -892,7 +892,7 @@ export type Integration = {
 	createdAt: string,
 	/**
 	 *  The team rotation generation this token was last (re-)issued at. A token
-	 *  is exposed — held by some removed member — while this is behind the team's
+	 *  is exposed, held by some removed member, while this is behind the team's
 	 *  current generation. Set to the current generation when added and when the
 	 *  token is genuinely re-issued (see `update_integration`).
 	 */
@@ -1033,8 +1033,8 @@ export type ModeStatus = {
 	/**  Whether the Proxy local is running. */
 	caddyRunning: boolean,
 	/**
-	 *  Failure of the deferred startup reconciliation — the image pre-pull
-	 *  or the Unit rollout that follows it — filled by the application
+	 *  Failure of the deferred startup reconciliation, the image pre-pull
+	 *  or the Unit rollout that follows it, filled by the application
 	 *  layer from its state (the domain observer knows nothing about it):
 	 *  that path has no caller to surface it to, and the dashboard must
 	 *  say the release reconciliation is still pending. Serialized
@@ -1064,7 +1064,7 @@ export type NativeInstall = {
 export type NativePlanWarning = 
 /**
  *  The redis-protocol member the pod runs is not the one the project
- *  comes back to — another engine, another major, or both: the keys of
+ *  comes back to, another engine, another major, or both: the keys of
  *  its cache stay in the pod's volume, a copy only crossing between the
  *  same version (ADR 0025).
  * 
@@ -1077,7 +1077,7 @@ export type NativePlanWarning =
 /**
  *  The major the project's member runs has no binary on this platform:
  *  it comes back on the highest one served, `None` when the platform
- *  serves that engine no binary at all — in which case nothing is
+ *  serves that engine no binary at all, in which case nothing is
  *  installed. The rule of same version no longer holds either way, so
  *  the member's data stays in the pod.
  */
@@ -1093,7 +1093,7 @@ export type NativePlanWarning =
 /**
  *  A shared service the project uses has no binary on this platform: it
  *  runs as a member of the pod there, and does not come back native.
- *  This warns without blocking — the project itself still switches.
+ *  This warns without blocking, the project itself still switches.
  */
 { kind: "sharedServiceUnavailable"; service: SharedService } | 
 /**
@@ -1121,7 +1121,7 @@ export type OutdatedDatastoreChoices = {
 
 /**
  *  Peer node info for P2P bootstrap (serialized in the user blob).
- *  Only stores NodeIds — relay URLs are resolved at runtime via DNS discovery.
+ *  Only stores NodeIds, relay URLs are resolved at runtime via DNS discovery.
  */
 export type PeerBackup = {
 	nodeId: string,
@@ -1220,7 +1220,7 @@ export type Project = {
 	container_port: number | null,
 	/**
 	 *  Whether the project was created through Fadogen in Container mode:
-	 *  born switched on (ADR 0017). The intent lives in the row — a birth
+	 *  born switched on (ADR 0017). The intent lives in the row, a birth
 	 *  gesture failing before any reference copy lands must never silently
 	 *  degrade the project to the watched-directory OFF birth state
 	 *  (review of PR #63).
@@ -1387,7 +1387,7 @@ export type Server = {
 	/**  Sudo password (BLOB ONLY). */
 	sudoPassword: string | null,
 	/**
-	 *  Private key for the initial connection — the app bootstrap key injected
+	 *  Private key for the initial connection, the app bootstrap key injected
 	 *  at the provider (cloud). BLOB ONLY; cleared once provisioned.
 	 */
 	initialPrivateKey: string | null,
@@ -1413,7 +1413,7 @@ export type Server = {
 	 */
 	managedPublicKey: string | null,
 	/**
-	 *  Dedicated app-generated private key for the `admin` user — the key-only,
+	 *  Dedicated app-generated private key for the `admin` user, the key-only,
 	 *  passwordless-sudo management identity created on every server during
 	 *  provisioning. Used for privileged operations (closing the SSH port after
 	 *  a tunnel lockdown, future re-provisioning). Generated at creation, never
@@ -1460,7 +1460,7 @@ export type Server = {
 	rotationError?: string | null,
 	/**
 	 *  The public half of the bootstrap (root) key a not-yet-settled rotation must
-	 *  still purge from the cloud server's `authorized_keys` — the crash/retry
+	 *  still purge from the cloud server's `authorized_keys`, the crash/retry
 	 *  anchor of a bootstrap-key rotation (the analogue of
 	 *  [`ServerTunnel::previous_tunnel_id`]). `Some` only between persisting the new
 	 *  bootstrap key and settling the rotation. Since the persist overwrites
@@ -1472,7 +1472,7 @@ export type Server = {
 	previousInitialPublic?: string | null,
 	/**
 	 *  The public half of the `deploy` (managed) key a not-yet-settled SSH-key
-	 *  rotation must still purge from the host — the same crash/retry anchor as
+	 *  rotation must still purge from the host, the same crash/retry anchor as
 	 *  [`Self::previous_initial_public`], for a provisioned server's managed key
 	 *  (Phase B). `Some` only between persisting the new keypair and settling.
 	 *  Cleared on settle. BLOB ONLY.
@@ -1521,7 +1521,7 @@ export type ServerStatus = "created" | "waiting_for_ip" | "provisioning" | "read
 
 /**  Strategy for handling linked servers when deleting an integration. */
 export type ServerStrategy = 
-/**  No linked servers — just delete the integration. */
+/**  No linked servers, just delete the integration. */
 "none" | 
 /**  Delete linked servers (and best-effort remove from cloud provider). */
 "delete" | 
@@ -1554,7 +1554,7 @@ export type ServerTunnel = {
 	/**  DNS CNAME record id, materialized at provisioning (for teardown). */
 	dnsRecordId: string | null,
 	/**
-	 *  The tunnel id being replaced during a credential rotation — the crash
+	 *  The tunnel id being replaced during a credential rotation, the crash
 	 *  anchor of the tunnel-rotation cutover. `Some` only between persisting the
 	 *  freshly created replacement tunnel and settling the rotation; it lets a
 	 *  resuming admin tell it is mid-cutover and finish (or roll back) the swap
@@ -1601,7 +1601,7 @@ export type ServiceRunStatus = "not_installed" | "stopped" | "running";
  *  Runtime status of a service.
  * 
  *  Transient variants (`Requested`, `Downloading`, `Extracting`, `Initializing`) are never
- *  persisted — they are emitted during install/update and discarded once the operation completes.
+ *  persisted, they are emitted during install/update and discarded once the operation completes.
  */
 export type ServiceStatus = "stopped" | "running" | "error" | 
 /**  Operation accepted, validation in progress. */
@@ -1861,7 +1861,7 @@ export type TeamMember = {
 	/**  When the member was added (RFC3339). */
 	addedAt: string,
 	/**
-	 *  Base64 Ed25519 **signing-identity** public key — the member's control-plane
+	 *  Base64 Ed25519 **signing-identity** public key, the member's control-plane
 	 *  authority key, derived from their root identity
 	 *  ([`derive_signing_identity_seed`](crate::domain::identity::service::derive_signing_identity_seed))
 	 *  and pinned at invitation. Membership/rotation operations are signed by its
@@ -1887,7 +1887,7 @@ export type TeamPeerDisconnected = {
  * 
  *  Roles gate **write** access only (member management). They are **not** a
  *  confidentiality boundary: the outer blob envelope is sealed for *every* member,
- *  so any member — `Admin` or `Member` — cryptographically holds *all* team secrets
+ *  so any member, `Admin` or `Member`, cryptographically holds *all* team secrets
  *  (each server's admin SSH key ≈ root, tunnel tokens, cloud API tokens). A device
  *  compromise therefore exposes every credential regardless of role. The
  *  privilege-separation primitive is a *separate team*, not a lesser role.
@@ -1897,7 +1897,7 @@ export type TeamRole =
 "admin" | 
 /**
  *  Can use resources (deploy, view logs) but cannot manage members.
- *  Not a reduced-secret-access role — see the type-level note on blast radius.
+ *  Not a reduced-secret-access role, see the type-level note on blast radius.
  */
 "member";
 

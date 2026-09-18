@@ -17,7 +17,7 @@ use tauri::State;
 /// removes its proxy config, so deleting the project leaves neither a zombie
 /// tunnel nor an orphaned tunnel Caddyfile.
 ///
-/// No-op unless a tunnel is actually running for the project — a tunnel config
+/// No-op unless a tunnel is actually running for the project, a tunnel config
 /// file only exists while a tunnel is up, so skipping spares a needless Caddy
 /// reload (which matters when deleting a whole directory of projects at once).
 pub(crate) async fn teardown_project_tunnel(state: &AppState, project: &Project) {
@@ -59,7 +59,7 @@ pub async fn start_quick_tunnel(project_id: String, state: State<'_, AppState>) 
         )
         .await
         {
-            // The public URL would route to nothing — tear the tunnel back down
+            // The public URL would route to nothing, tear the tunnel back down
             // instead of returning a URL that does not work.
             manager::stop_tunnel_internal(emitter, &project_id, state.tunnels.clone()).await;
             manager::remove_tunnel_config(&project).await;
@@ -170,7 +170,7 @@ pub async fn set_sharing_password(
     };
 
     // If the tunnel is active, apply the new config FIRST so a failure aborts the
-    // whole operation — the persisted state and the running tunnel can never
+    // whole operation, the persisted state and the running tunnel can never
     // disagree, and the UI never reports a password it didn't actually enforce.
     // Snapshot the URL under a short read, then release the lock before any DB /
     // Caddy work (don't hold `state.tunnels` across the Caddy reload).
@@ -196,7 +196,7 @@ pub async fn set_sharing_password(
     // Persist only after the running tunnel (if any) accepted the new config. If
     // this DB write fails after a successful apply, the live tunnel briefly
     // enforces a password that wasn't persisted; it self-heals on the next tunnel
-    // restart (which re-applies from the persisted state) — an acceptable trade
+    // restart (which re-applies from the persisted state), an acceptable trade
     // for never persisting a password the tunnel rejected.
     repo.update_sharing_password(&project_id, password.as_deref(), password_hash.as_deref())
         .await?;

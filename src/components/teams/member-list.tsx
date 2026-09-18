@@ -206,7 +206,7 @@ function RoleDropdown({ currentRole, onRoleChange, disabled }: RoleDropdownProps
         </DropdownMenuItem>
         <p className="border-t mt-1 px-2 pt-2 pb-1 text-xs text-muted-foreground">
           {t(
-            "Roles only gate member management. Every member — Admin or Member — can decrypt all team secrets (server keys, tunnel and cloud tokens). Use a separate team to limit access.",
+            "Roles only gate member management. Every member, Admin or Member, can decrypt all team secrets (server keys, tunnel and cloud tokens). Use a separate team to limit access.",
           )}
         </p>
       </DropdownMenuContent>

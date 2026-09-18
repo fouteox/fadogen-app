@@ -4,11 +4,11 @@ import { SERVER_STATUS, type ServerStatus } from "@/types";
  * The UI-facing lifecycle phase of a server, derived from its persisted status
  * plus the local run signals. Drives which view the dedicated page renders:
  *
- * - `waiting-for-ip` — a cloud server whose provider has not assigned an IP yet.
- * - `provisioning`   — a run is in flight (or about to auto-start). Shows live
+ * - `waiting-for-ip`, a cloud server whose provider has not assigned an IP yet.
+ * - `provisioning`  , a run is in flight (or about to auto-start). Shows live
  *                      progress + logs.
- * - `failed`         — provisioning ended without completing. Offers a retry.
- * - `provisioned`    — fully provisioned and healthy. Shows the server overview.
+ * - `failed`        , provisioning ended without completing. Offers a retry.
+ * - `provisioned`   , fully provisioned and healthy. Shows the server overview.
  */
 export type ServerPhase = "waiting-for-ip" | "provisioning" | "failed" | "provisioned";
 
@@ -16,9 +16,9 @@ export type ServerPhase = "waiting-for-ip" | "provisioning" | "failed" | "provis
  * Why a server is in the `failed` phase, so the view can show an accurate
  * message without re-deriving the cause:
  *
- * - `interrupted` — an orphaned run left by an app quit/crash mid-provisioning.
- * - `error`       — a provision mutation errored this session (carries detail).
- * - `generic`     — a persisted `failed` status with no in-session error.
+ * - `interrupted`, an orphaned run left by an app quit/crash mid-provisioning.
+ * - `error`      , a provision mutation errored this session (carries detail).
+ * - `generic`    , a persisted `failed` status with no in-session error.
  */
 export type ProvisioningFailure = "interrupted" | "error" | "generic";
 
@@ -41,7 +41,7 @@ export interface ProvisioningSignals {
  * A `provisioning` status with no live run on this client (nothing started
  * here, no pending mutation, no buffered logs) is an orphan left by an app
  * quit/crash mid-run: the backend's run map is empty, so it can neither be
- * cancelled nor resumed — only restarted. Note an orphan implies the run was
+ * cancelled nor resumed, only restarted. Note an orphan implies the run was
  * never started here, so it can never coincide with an in-session mutation error.
  */
 function isOrphanedRun(s: ProvisioningSignals): boolean {
@@ -54,7 +54,7 @@ function isOrphanedRun(s: ProvisioningSignals): boolean {
  * mutation (covers the gap before the status flips). Excludes orphans.
  *
  * A mutation error means this client's run is over (failed), so it is never
- * active — even in the transient window where the status still reads
+ * active, even in the transient window where the status still reads
  * `provisioning` before the backend's `failed` broadcast lands. Without this,
  * a failed run would briefly show a useless Cancel button instead of Retry.
  */

@@ -80,7 +80,7 @@ export function useTauriQueryBridge() {
     // Pinned-image pre-pull progress (a project gesture and the startup
     // reconciliation, ADR 0015). Bridged here at the app root so a pull
     // already in flight when the dashboard mounts still shows its progress;
-    // the backend closes every batch — on failure too — so the store never
+    // the backend closes every batch, on failure too, so the store never
     // keeps a stale entry.
     unlisteners.push(
       events.modeImagePullProgress.listen(({ payload }) => {
@@ -135,7 +135,7 @@ export function useTauriQueryBridge() {
       events.serviceStatusChanged.listen(({ payload }) => {
         const { serviceId, status } = payload;
         if (isTransientStatus(status)) {
-          // Direct cache update — service may not be in DB yet (install) or may be Stopped (update)
+          // Direct cache update, service may not be in DB yet (install) or may be Stopped (update)
           patchServiceInDatastoreCache(queryClient, serviceId, (s) => ({ ...s, status }));
         } else {
           // Only the service lists carry per-service status; refetch just those
@@ -154,7 +154,7 @@ export function useTauriQueryBridge() {
     // Metadata loaded (PHP versions updated from remote). The datastore lists
     // only need refreshing for their update-available flags, so scope the
     // invalidation to the service lists and skip it entirely while an install
-    // is in flight — refetching would drop the optimistic install placeholder
+    // is in flight, refetching would drop the optimistic install placeholder
     // before its own status events resolve.
     unlisteners.push(
       events.metadataLoaded.listen(() => {
@@ -168,7 +168,7 @@ export function useTauriQueryBridge() {
       }),
     );
 
-    // Download progress (all services — PHP, Composer, Singletons, Datastores)
+    // Download progress (all services, PHP, Composer, Singletons, Datastores)
     unlisteners.push(
       events.serviceDownloadProgress.listen(({ payload }) => {
         useServiceOpsStore.getState().setDownloadProgress(payload.serviceId, payload.progress);

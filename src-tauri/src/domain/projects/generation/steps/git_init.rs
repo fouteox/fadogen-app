@@ -54,7 +54,7 @@ mod tests {
         std::fs::create_dir(&repo).unwrap();
 
         // A global config that forbids git from auto-deriving a `username@host`
-        // identity, so a commit without an explicit identity fails — exactly the
+        // identity, so a commit without an explicit identity fails, exactly the
         // situation (CI, containers, `useConfigOnly`) the inline `-c user.*` must
         // survive without aborting generation.
         let gitconfig = base.path().join("gitconfig");
