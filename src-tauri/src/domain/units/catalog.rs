@@ -5,8 +5,8 @@
 //! Definitions only; depositing and starting them is the orchestration's job.
 
 use super::model::{
-    ContainerUnit, EnvVar, InstallTarget, NetworkUnit, PinnedImage, PodUnit, PublishedPort,
-    RestartPolicy, Unit, VolumeMount, VolumeUnit,
+    ContainerUnit, ContainerUser, EnvVar, InstallTarget, NetworkUnit, PinnedImage, PodUnit,
+    PublishedPort, RestartPolicy, Unit, VolumeMount, VolumeUnit,
 };
 use super::quadlet::Quadlet;
 use crate::domain::services::mailpit::MAILPIT_SMTP_PORT;
@@ -412,6 +412,11 @@ pub struct ProjectPodSpec<'a> {
     /// `None` on a platform with no measured gateway: the shared services
     /// are native and the pod joins them there (ADR 0025).
     pub host_gateway: Option<&'static str>,
+    /// User the PHP member runs as
+    /// ([`php_member_user`](crate::domain::services::mode::engine::php_member_user)),
+    /// `None` for the image default. The PHP member alone carries it: the
+    /// database and cache members keep their image's user on every platform.
+    pub php_user: Option<ContainerUser>,
     /// Database member of the pod, derived from the project's `.env`
     /// (`DB_CONNECTION`); `None` for SQLite or no database at all.
     pub database: Option<&'a ProjectDatabase>,
@@ -603,6 +608,7 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
     unit.description = Some(format!("Fadogen project {} PHP", spec.slug));
     unit.container_name = Some(name);
     unit.pod = Some(pod_name);
+    unit.user = spec.php_user;
     let path = spec.path.display();
     unit.environment = vec![
         // The image is told the app lives outside /var/www/html, as its
@@ -1250,11 +1256,21 @@ mod tests {
             octane: false,
             volume_key: "a1b2c3d4",
             host_gateway: Some("host.containers.internal"),
+            php_user: None,
             database: None,
             cache: None,
             typesense: false,
             s3_endpoint: None,
             reverb: None,
+        }
+    }
+
+    /// The same project on a rootless Linux host, where the PHP member runs
+    /// as root of the container (ADR 0014).
+    fn linux_spec() -> ProjectPodSpec<'static> {
+        ProjectPodSpec {
+            php_user: Some(ContainerUser::ROOT),
+            ..spec()
         }
     }
 
@@ -2338,6 +2354,59 @@ Volume=/Users/dev/My Projects/myapp:/Users/dev/My Projects/myapp
 Restart=always
 ";
         assert_eq!(unit.render(), expected);
+    }
+
+    #[test]
+    fn linux_php_member_runs_as_root_of_the_container() {
+        // Rootless, the default user namespace sends uid 33 to a sub-uid
+        // that cannot write into the project tree, while root of the
+        // container is the host user (ADR 0014). The user is the only line
+        // the platform adds to the member.
+        let render = |spec: &ProjectPodSpec| {
+            project_php(spec)
+                .expect("PHP 8.4 has a FrankenPHP image")
+                .render()
+        };
+        let (macos, linux) = (render(&spec()), render(&linux_spec()));
+        let added: Vec<&str> = linux
+            .lines()
+            .filter(|line| !macos.lines().any(|other| other == *line))
+            .collect();
+        assert_eq!(added, ["User=0:0"]);
+        assert!(!macos.contains("User="));
+    }
+
+    #[test]
+    fn linux_leaves_the_user_namespace_and_the_stateful_members_alone() {
+        // `UserNS=keep-id` on the pod would run every member in uid 33, and
+        // was set aside for it (ADR 0014): no Unit names a user namespace,
+        // and the database and cache members render as they do on macOS.
+        let database = mariadb();
+        let cache = redis();
+        let with_members = |base: ProjectPodSpec<'static>| ProjectPodSpec {
+            database: Some(&database),
+            cache: Some(&cache),
+            ..base
+        };
+        let (macos, linux) = (with_members(spec()), with_members(linux_spec()));
+        for unit in project_units(&linux).expect("PHP 8.4 has a FrankenPHP image") {
+            assert!(!unit.render().contains("UserNS="), "{}", unit.file_name());
+        }
+        assert_eq!(project_pod(&linux).render(), project_pod(&macos).render());
+        let render =
+            |(volume, member): (VolumeUnit, ContainerUnit)| (volume.render(), member.render());
+        let linux_database = project_database(&linux).map(render).expect("a database");
+        assert_eq!(
+            Some(&linux_database),
+            project_database(&macos).map(render).as_ref()
+        );
+        let linux_cache = project_cache(&linux).map(render).expect("a cache");
+        assert_eq!(
+            Some(&linux_cache),
+            project_cache(&macos).map(render).as_ref()
+        );
+        assert!(!linux_database.1.contains("User="));
+        assert!(!linux_cache.1.contains("User="));
     }
 
     #[test]

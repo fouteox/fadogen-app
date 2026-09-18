@@ -923,6 +923,7 @@ mod image_tests {
                 octane: false,
                 volume_key: "test",
                 host_gateway: Some("host.containers.internal"),
+                php_user: None,
                 database: Some(&db),
                 cache: None,
                 typesense: false,
