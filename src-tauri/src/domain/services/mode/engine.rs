@@ -9,7 +9,7 @@
 use serde::Serialize;
 
 use crate::domain::services::error::{Result, ServiceError};
-use crate::infra::podman::PodmanPort;
+use crate::infra::podman::{Channel, PodmanPort};
 
 /// Oldest Podman the Container mode accepts on the developer machine.
 pub const MINIMUM_PODMAN_VERSION: (u64, u64) = (5, 4);
@@ -38,6 +38,14 @@ impl Platform {
     /// Only macOS on Apple silicon runs the Container mode.
     pub fn supports_container_mode(self) -> bool {
         self == Self::MACOS_ARM64
+    }
+
+    /// The channel the Podman port runs its commands over on this platform:
+    /// the host itself on Linux, the Machine elsewhere. Independent of
+    /// [`Self::supports_container_mode`], which opens a platform only once
+    /// its bench has passed.
+    pub fn podman_channel(self) -> Channel {
+        Channel::for_os(self.os)
     }
 
     /// The address a pod reaches the host loopback on, `None` on a platform
@@ -334,6 +342,14 @@ mod tests {
             Some(ContainerModeBlocker::PlatformUnsupported)
         );
         assert!(status.probe_error.is_some());
+    }
+
+    #[test]
+    fn linux_takes_the_local_channel_and_stays_closed_to_the_container_mode() {
+        assert_eq!(LINUX_X64.podman_channel(), Channel::Local);
+        assert!(!LINUX_X64.supports_container_mode());
+        assert_eq!(Platform::MACOS_ARM64.podman_channel(), Channel::Machine);
+        assert_eq!(MACOS_X64.podman_channel(), Channel::Machine);
     }
 
     #[test]

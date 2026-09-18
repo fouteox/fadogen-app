@@ -18,11 +18,38 @@ use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::units::catalog;
 use crate::domain::units::model::{NetworkUnit, Unit};
 use crate::domain::units::quadlet::Quadlet;
-use crate::infra::podman::{self, CommandOutput, PodmanPort};
+use crate::infra::podman::{self, Channel, CommandOutput, PodmanPort};
 
 /// Quadlet directory of the `core` user, on the VM disk (never the shared
-/// virtiofs mount). The `~` is expanded by the remote shell.
+/// virtiofs mount). The `~` is expanded by the Machine's shell. Production
+/// code reads [`quadlet_dir`], which picks the directory of the channel.
 pub const QUADLET_DIR: &str = "~/.config/containers/systemd";
+
+/// One deposited file as a word of a command run over `channel`: the
+/// channel's directory, then the shell-quoted file name.
+pub fn quadlet_target(channel: Channel, file_name: &str) -> String {
+    format!(
+        "{}/{}",
+        quadlet_dir(channel),
+        crate::domain::servers::provisioning::shell_quote(file_name)
+    )
+}
+
+/// Quadlet directory of the host user on Linux, expanded by the local shell.
+/// The generator reads `$XDG_CONFIG_HOME/containers/systemd` before
+/// `~/.config/containers/systemd`, so a moved `XDG_CONFIG_HOME` moves the
+/// deposit with it. The double quotes are part of the word: the expansion
+/// is never re-split, and a single-quoted file name appends to it as is.
+const LOCAL_QUADLET_DIR: &str = r#""${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd""#;
+
+/// The Quadlet directory as the shell of `channel` must read it. The
+/// Machine keeps its `~`: `XDG_CONFIG_HOME` was never measured in there.
+pub fn quadlet_dir(channel: Channel) -> &'static str {
+    match channel {
+        Channel::Machine => QUADLET_DIR,
+        Channel::Local => LOCAL_QUADLET_DIR,
+    }
+}
 
 /// How many journal lines a log read returns.
 const LOG_LINES: &str = "200";
@@ -714,12 +741,7 @@ async fn remove_deposited(
 
     let targets: Vec<String> = files
         .iter()
-        .map(|file| {
-            format!(
-                "{QUADLET_DIR}/{}",
-                crate::domain::servers::provisioning::shell_quote(file)
-            )
-        })
+        .map(|file| quadlet_target(podman.channel(), file))
         .collect();
     let mut command = vec!["rm", "-f"];
     command.extend(targets.iter().map(String::as_str));
@@ -910,22 +932,11 @@ async fn observe_service_states(
 pub async fn quadlet_dir_listing(
     podman: &impl PodmanPort,
 ) -> Result<std::collections::HashSet<String>> {
+    let dir = quadlet_dir(podman.channel());
     let output = require_success(
         "ls",
         podman
-            .ssh(
-                &[
-                    "test",
-                    "!",
-                    "-d",
-                    QUADLET_DIR,
-                    "||",
-                    "ls",
-                    "-1",
-                    QUADLET_DIR,
-                ],
-                None,
-            )
+            .ssh(&["test", "!", "-d", dir, "||", "ls", "-1", dir], None)
             .await,
     )?;
     Ok(output
@@ -984,24 +995,25 @@ fn deposit_heredoc_delimiter(files: &[(&str, &str)]) -> String {
 /// newline (`render_file` terminates every line); a content that did not
 /// would gain the one the heredoc grammar requires, a systemd-equivalent
 /// file.
-fn deposit_script(files: &[(&str, &str)]) -> String {
+fn deposit_script(dir: &str, files: &[(&str, &str)]) -> String {
     let delimiter = deposit_heredoc_delimiter(files);
-    let mut script = format!("set -e\numask 077\nmkdir -p {QUADLET_DIR}\n");
+    let mut script = format!("set -e\numask 077\nmkdir -p {dir}\n");
     for (file_name, content) in files {
         let quoted = crate::domain::servers::provisioning::shell_quote(file_name);
         let terminator = if content.ends_with('\n') { "" } else { "\n" };
         script.push_str(&format!(
-            "cat > {QUADLET_DIR}/{quoted} <<'{delimiter}'\n{content}{terminator}{delimiter}\n"
+            "cat > {dir}/{quoted} <<'{delimiter}'\n{content}{terminator}{delimiter}\n"
         ));
     }
     script
 }
 
-/// Writes every file of the batch in ONE `podman machine ssh` (issue #58):
-/// the script travels on standard input, no remote re-splitting touches
-/// the contents, and `sh` runs it. A non-zero exit fails the whole batch:
-/// `set -e` stopped at the first failing write, and which files landed
-/// before it is unknowable, so no file may be individually confirmed.
+/// Writes every file of the batch in ONE call of the port (issue #58):
+/// the script travels on standard input, no re-splitting touches the
+/// contents, and `sh` runs it, in the Machine or on the host. A non-zero
+/// exit fails the whole batch: `set -e` stopped at the first failing
+/// write, and which files landed before it is unknowable, so no file may
+/// be individually confirmed.
 ///
 /// The in-flight token brackets the remote write: written before the ssh
 ///, a write that cannot be recorded refuses the batch, or a killed
@@ -1021,7 +1033,7 @@ async fn deposit_files(
     std::fs::write(&token, b"").map_err(|e| {
         ServiceError::InitFailed(format!("the deposit token could not be written: {e}"))
     })?;
-    let script = deposit_script(files);
+    let script = deposit_script(quadlet_dir(podman.channel()), files);
     match podman.ssh(&["sh"], Some(script.as_bytes())).await {
         Ok(output) if output.success() => Ok(()),
         Ok(output) => Err(ServiceError::UnitFailed {
@@ -1125,6 +1137,205 @@ mod tests {
             stdout: stdout.to_string(),
             stderr: String::new(),
         }
+    }
+
+    /// The real local channel, confined to a scratch home: every command
+    /// first points `HOME` at it and sets or clears `XDG_CONFIG_HOME`, so
+    /// the shell that expands the Quadlet directory never sees the real
+    /// `~/.config`. The process environment itself is left alone.
+    struct ScratchHome {
+        cli: crate::infra::podman::PodmanCli,
+        home: std::path::PathBuf,
+        xdg_config_home: Option<std::path::PathBuf>,
+    }
+
+    impl ScratchHome {
+        fn new(home: &Path, xdg_config_home: Option<&Path>) -> Self {
+            Self {
+                cli: crate::infra::podman::PodmanCli::new(Channel::Local),
+                home: home.to_path_buf(),
+                xdg_config_home: xdg_config_home.map(Path::to_path_buf),
+            }
+        }
+    }
+
+    impl PodmanPort for ScratchHome {
+        fn channel(&self) -> Channel {
+            self.cli.channel()
+        }
+        async fn client_version(&self) -> podman::Result<Option<String>> {
+            unreachable!()
+        }
+        async fn list_machines(&self) -> podman::Result<Vec<podman::Machine>> {
+            unreachable!()
+        }
+        async fn init_default_machine(&self) -> podman::Result<()> {
+            unreachable!()
+        }
+        async fn start_default_machine(&self) -> podman::Result<()> {
+            unreachable!()
+        }
+        async fn ssh(
+            &self,
+            command: &[&str],
+            stdin: Option<&[u8]>,
+        ) -> podman::Result<CommandOutput> {
+            let quote = crate::domain::servers::provisioning::shell_quote;
+            let home = format!("HOME={}", quote(&self.home.to_string_lossy()));
+            let xdg = match &self.xdg_config_home {
+                Some(dir) => format!("export XDG_CONFIG_HOME={}", quote(&dir.to_string_lossy())),
+                None => "unset XDG_CONFIG_HOME".to_string(),
+            };
+            let mut confined = vec!["export", &home, ";", &xdg, ";"];
+            confined.extend_from_slice(command);
+            self.cli.ssh(&confined, stdin).await
+        }
+    }
+
+    #[test]
+    fn the_quadlet_dir_follows_the_channel() {
+        assert_eq!(
+            quadlet_dir(Channel::Machine),
+            "~/.config/containers/systemd"
+        );
+        assert_eq!(
+            quadlet_dir(Channel::Local),
+            r#""${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd""#
+        );
+    }
+
+    #[tokio::test]
+    async fn a_local_deposit_lands_under_the_home_config_without_xdg_config_home() {
+        // A home with a space: the directory is expanded inside double
+        // quotes, so the expansion is never re-split.
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("home dir");
+        std::fs::create_dir(&home).unwrap();
+        let reference = tempfile::tempdir().unwrap();
+        let podman = ScratchHome::new(&home, None);
+
+        deposit_files(
+            &podman,
+            &[
+                ("web.pod", "[Pod]\nPodName=web\n"),
+                ("web-php.container", "[Container]\nPod=web.pod\n"),
+            ],
+            reference.path(),
+        )
+        .await
+        .unwrap();
+
+        let dir = home.join(".config/containers/systemd");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("web.pod")).unwrap(),
+            "[Pod]\nPodName=web\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("web-php.container")).unwrap(),
+            "[Container]\nPod=web.pod\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_local_deposit_follows_xdg_config_home_when_it_is_set() {
+        // The generator reads `$XDG_CONFIG_HOME/containers/systemd` first:
+        // a user who moved it moved the directory the deposit must reach.
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("home");
+        let xdg = scratch.path().join("moved config");
+        std::fs::create_dir(&home).unwrap();
+        let reference = tempfile::tempdir().unwrap();
+        let podman = ScratchHome::new(&home, Some(&xdg));
+
+        deposit_files(&podman, &[("web.pod", "[Pod]\n")], reference.path())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(xdg.join("containers/systemd/web.pod")).unwrap(),
+            "[Pod]\n"
+        );
+        assert!(!home.join(".config").exists());
+    }
+
+    #[tokio::test]
+    async fn the_local_listing_and_removal_reach_the_deposited_files() {
+        let scratch = tempfile::tempdir().unwrap();
+        let reference = tempfile::tempdir().unwrap();
+        let podman = ScratchHome::new(scratch.path(), None);
+        assert!(quadlet_dir_listing(&podman).await.unwrap().is_empty());
+
+        deposit_files(
+            &podman,
+            &[
+                ("web.pod", "[Pod]\n"),
+                ("old name.container", "[Container]\n"),
+            ],
+            reference.path(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            quadlet_dir_listing(&podman).await.unwrap(),
+            ["web.pod", "old name.container"]
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        );
+
+        let target = quadlet_target(podman.channel(), "old name.container");
+        let removed = podman.ssh(&["rm", "-f", &target], None).await.unwrap();
+        assert!(removed.success(), "{}", removed.stderr);
+        assert_eq!(
+            quadlet_dir_listing(&podman).await.unwrap(),
+            std::iter::once("web.pod".to_string()).collect()
+        );
+    }
+
+    #[test]
+    fn a_quadlet_target_quotes_the_file_name_after_the_channel_dir() {
+        assert_eq!(
+            quadlet_target(Channel::Machine, "old name.pod"),
+            "~/.config/containers/systemd/'old name.pod'"
+        );
+        assert_eq!(
+            quadlet_target(Channel::Local, "old name.pod"),
+            r#""${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd"/'old name.pod'"#
+        );
+    }
+
+    #[tokio::test]
+    async fn the_local_channel_removes_a_retired_unit_from_the_local_quadlet_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("mailpit.container"), "[Container]\n").unwrap();
+        let podman = ScriptedPodman::on(Channel::Local)
+            .ssh_output(ok_output("")) // stop mailpit.service
+            .ssh_output(ok_output("")) // rm the deposited file
+            .ssh_output(ok_output("")); // daemon-reload
+
+        assert!(remove_retired_units(&podman, dir.path()).await.unwrap());
+
+        assert_eq!(
+            podman.calls()[1],
+            PodmanCall::ssh(&[
+                "rm",
+                "-f",
+                r#""${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd"/'mailpit.container'"#,
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn the_scripted_local_channel_sees_the_local_quadlet_dir() {
+        let podman = ScriptedPodman::on(Channel::Local).ssh_output(ok_output(""));
+        quadlet_dir_listing(&podman).await.unwrap();
+        let dir = r#""${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd""#;
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ssh(&[
+                "test", "!", "-d", dir, "||", "ls", "-1", dir
+            ])]
+        );
     }
 
     #[tokio::test]
