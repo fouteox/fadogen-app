@@ -1,11 +1,19 @@
 //! Podman boundary: the single port through which the application talks to
 //! the Engine.
 //!
-//! Everything Fadogen does with Podman (probing the CLI, listing / creating /
-//! starting the Machine, running commands inside the Machine over
-//! `podman machine ssh` with standard input, driving `systemctl --user` and
-//! reading `journalctl --user` through that same ssh path) goes through
-//! [`PodmanPort`]. [`cli::PodmanCli`] implements it on the real CLI;
+//! Everything Fadogen does with Podman goes through [`PodmanPort`]: probing
+//! the CLI, listing, creating and starting the Machine, and running commands
+//! where the Engine lives, standard input included. `systemctl --user`,
+//! `journalctl --user` and `podman exec` all ride that last path.
+//!
+//! Where the Engine lives depends on the platform, and [`Channel`] names the
+//! two answers. On macOS it is the Machine, reached over `podman machine
+//! ssh`. On Linux there is no Machine: rootless Podman and the user's systemd
+//! are the host's own, and the same command runs through a local `sh -c`.
+//! Both ends are a shell that re-splits the joined command, so a caller
+//! quotes its words once, for either channel.
+//!
+//! [`cli::PodmanCli`] implements the port on the real CLI;
 //! [`fake::ScriptedPodman`] replays scripted answers and records every call
 //! so orchestration can be tested without a virtual machine.
 
@@ -28,6 +36,44 @@ pub use cli::PodmanCli;
 /// Machine (Podman reports it false even for the only Machine on the host).
 pub const DEFAULT_MACHINE_NAME: &str = "podman-machine-default";
 
+/// How a command of the port reaches the Engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Channel {
+    /// `podman machine ssh <default> -- <command>`: podman joins the command
+    /// with spaces and the Machine's shell re-splits it.
+    Machine,
+    /// `sh -c '<command joined with spaces>'` on the host itself: the local
+    /// shell re-splits it the same way.
+    Local,
+}
+
+impl Channel {
+    /// The channel of the host running `os`, a value of
+    /// `std::env::consts::OS`. Only Linux runs the Engine on the host.
+    pub fn for_os(os: &str) -> Self {
+        if os == "linux" {
+            Self::Local
+        } else {
+            Self::Machine
+        }
+    }
+
+    /// The program and arguments that carry `command` over this channel.
+    fn invocation(self, command: &[&str]) -> (&'static str, Vec<String>) {
+        match self {
+            Self::Machine => (
+                "podman",
+                ["machine", "ssh", DEFAULT_MACHINE_NAME, "--"]
+                    .iter()
+                    .chain(command)
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
+            Self::Local => ("sh", vec!["-c".to_string(), command.join(" ")]),
+        }
+    }
+}
+
 /// A Podman Machine as listed by `podman machine list`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Machine {
@@ -36,7 +82,7 @@ pub struct Machine {
     pub starting: bool,
 }
 
-/// Captured output of a command run inside the Machine over ssh.
+/// Captured output of a command run over the port's [`Channel`].
 ///
 /// Non-zero exit codes are data, not errors: `systemctl --user is-active`
 /// reports state through its exit code, so the caller decides what a given
@@ -56,7 +102,7 @@ impl CommandOutput {
 }
 
 /// Failures of the Podman boundary itself, as opposed to the outcome of a
-/// command run inside the Machine (see [`CommandOutput`]).
+/// command run over the channel (see [`CommandOutput`]).
 #[derive(Debug, Error)]
 pub enum PodmanError {
     /// The `podman` executable is not on the PATH.
@@ -97,29 +143,37 @@ pub trait PodmanPort: Send + Sync {
     /// Starts the default Machine (`podman machine start`).
     async fn start_default_machine(&self) -> Result<()>;
 
-    /// Runs `command` inside the default Machine through `podman machine
-    /// ssh`, feeding `stdin` to it when given. `command` is the argument
-    /// vector handed to podman, which joins it for the remote shell.
+    /// The channel [`Self::ssh`] runs its commands over. The domain reads it
+    /// to pick what differs between the two ends, the Quadlet directory
+    /// first.
+    fn channel(&self) -> Channel;
+
+    /// Runs `command` where the Engine lives, feeding `stdin` to it when
+    /// given. Over [`Channel::Machine`] that is the default Machine, through
+    /// `podman machine ssh`. Over [`Channel::Local`] it is the host, through
+    /// `sh -c`, and despite the method's name no ssh is involved. Either way
+    /// `command` is joined with spaces and a shell re-splits it, so a word
+    /// that must survive intact has to be shell-quoted by the caller.
     async fn ssh(&self, command: &[&str], stdin: Option<&[u8]>) -> Result<CommandOutput>;
 
-    /// `systemctl --user <args>` inside the default Machine, over [`Self::ssh`].
+    /// `systemctl --user <args>` where the Engine lives, over [`Self::ssh`].
     async fn systemctl_user(&self, args: &[&str]) -> Result<CommandOutput> {
         let command = prefixed(&["systemctl", "--user"], args);
         self.ssh(&command, None).await
     }
 
-    /// `journalctl --user <args>` inside the default Machine, over [`Self::ssh`].
+    /// `journalctl --user <args>` where the Engine lives, over [`Self::ssh`].
     async fn journalctl_user(&self, args: &[&str]) -> Result<CommandOutput> {
         let command = prefixed(&["journalctl", "--user"], args);
         self.ssh(&command, None).await
     }
 
-    /// `podman exec <container> <command>` inside the default Machine, over
+    /// `podman exec <container> <command>` where the Engine lives, over
     /// [`Self::ssh`]: runs a command inside a running container without
-    /// publishing anything out of its pod (ADR 0018). Podman joins the argv
-    /// and the remote shell re-splits it, so any word that must survive
-    /// intact has to be shell-quoted by the caller.
-    /// Executes with stdin, keeping credentials and SQL out of the SSH argv.
+    /// publishing anything out of its pod (ADR 0018). The channel's shell
+    /// re-splits the joined argv, so any word that must survive intact has
+    /// to be shell-quoted by the caller.
+    /// Executes with stdin, keeping credentials and SQL out of the argv.
     async fn exec_with_input(
         &self,
         container: &str,
@@ -135,7 +189,7 @@ pub trait PodmanPort: Send + Sync {
         self.ssh(&argv, None).await
     }
 
-    /// The driver options of the network `name` inside the default Machine,
+    /// The driver options of the network `name` where the Engine lives,
     /// read by `podman network inspect` over [`Self::ssh`]: `None` when no
     /// such network exists, an empty map when it was created without any
     /// option.
