@@ -44,7 +44,7 @@ Le sens du retour au natif n'a pas été mesuré pour cette fenêtre : lu dans l
 
 ## Rejeu pour #207
 
-Rejeu du 2026-09-18 sur Debian 13, sur la branche qui corrige [#207](https://github.com/fouteox/tauri-fadogen/issues/207), par `make test-linux-bench LINUX_BENCH_DISTRO=debian`, une VM jetable à 4 vCPU et 12 Gio. L'ajout de `/usr/sbin` au `PATH` est retiré de `bench-env.sh`, et aucun autre script du banc n'appelle `getcap`. Le seul `setcap` du pilote passe par `sudo`, dont le `secure_path` de Debian porte `/usr/sbin`, lu dans `/etc/sudoers` de la VM.
+Rejeu du 2026-09-18 sur Debian 13 puis Fedora 42, sur la branche qui corrige [#207](https://github.com/fouteox/tauri-fadogen/issues/207), par `make test-linux-bench LINUX_BENCH_DISTRO=debian`, une VM jetable à 4 vCPU et 12 Gio. L'ajout de `/usr/sbin` au `PATH` est retiré de `bench-env.sh`, et aucun autre script du banc n'appelle `getcap`. Le seul `setcap` du pilote passe par `sudo`, dont le `secure_path` de Debian porte `/usr/sbin`, lu dans `/etc/sudoers` de la VM.
 
 Le correctif cherche `getcap` dans les entrées absolues du `PATH`, puis dans `/usr/sbin` et `/sbin`. La lecture rend un `Result` : un outil introuvable, ou un `getcap` qui se plaint sur stderr en sortant en 0 comme le fait celui de libcap, remonte sous son propre `kind` d'erreur, et seule une capacité lue comme absente renvoie encore vers la PKI.
 
@@ -68,6 +68,17 @@ ActiveEnterTimestamp=Fri 2026-09-18 18:37:15 UTC
 ```
 
 Le reste du banc passe comme au [rejeu précédent](#rejeu-pour-203-et-204), pilote sorti en 0 : les trois entrées et retours, MariaDB 12, MySQL 9 et PostgreSQL 18, les services partagés et le proxy. La suite entière du crate rend `1221 passed; 1 failed`, le seul échec étant celui de `vp::watcher`, issue [#214](https://github.com/fouteox/tauri-fadogen/issues/214).
+
+Fedora 42 rejouée le même jour sur le même arbre, pilote sorti en 0. `getcap` y vit dans `/usr/bin`, donc dans le `PATH` : le rejeu prouve que la résolution ne casse pas le cas qui marchait.
+
+```
+== launch pass after the reboot
+[bench] launch pass in 94.247679ms: None
+[bench] linger_warning=None
+[bench] network_online_warning=None
+```
+
+La suite entière du crate y rend aussi `1221 passed; 1 failed`, le même échec de `vp::watcher`.
 
 Le même relevé fait par `tart exec … sudo -u admin` aurait menti : `sudo` impose son `secure_path`, qui porte `/usr/sbin`. Le `PATH` d'un utilisateur se lit par la session SSH.
 
