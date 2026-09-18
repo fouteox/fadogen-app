@@ -1,6 +1,4 @@
 . ~/.cargo/env
-# getcap lives in /usr/sbin, which the PATH of a Debian user leaves out (issue #207).
-export PATH=$PATH:/usr/sbin
 export CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 export FADOGEN_DISPOSABLE_LINUX_BENCH=1
 export FADOGEN_LINUX_BENCH_DATA=$HOME/fadogen-bench/app
