@@ -9,8 +9,8 @@
 use std::net::IpAddr;
 
 use super::model::{
-    ContainerUnit, EnvVar, InstallTarget, NetworkUnit, PodUnit, PublishedPort, RestartPolicy, Unit,
-    VolumeMount, VolumeSource, VolumeUnit,
+    ContainerUnit, EnvVar, InstallTarget, NetworkUnit, PodNetwork, PodUnit, PublishedPort,
+    RestartPolicy, Unit, VolumeMount, VolumeSource, VolumeUnit,
 };
 
 /// A Unit that Quadlet can read from a file.
@@ -186,6 +186,16 @@ fn publish_port(port: &PublishedPort) -> String {
     }
 }
 
+/// The `Network=` value of a pod. The generator resolves a name ending in
+/// `.network` or `.container` to the Unit of that file and passes any other
+/// value on to `podman pod create --network` as it is.
+fn pod_network(network: &PodNetwork) -> String {
+    match network {
+        PodNetwork::Unit(name) => format!("{name}.network"),
+        PodNetwork::Verbatim(value) => value.clone(),
+    }
+}
+
 fn volume(mount: &VolumeMount) -> String {
     let source = match &mount.source {
         // Quadlet reads `Volume=` as one raw value (no word splitting), so a
@@ -310,7 +320,7 @@ impl Quadlet for PodUnit {
         let mut pod = Section::default();
         pod.push_opt("PodName", self.pod_name.as_deref());
         for network in &self.networks {
-            pod.push("Network", &format!("{network}.network"));
+            pod.push("Network", &pod_network(network));
         }
         for port in &self.ports {
             pod.push("PublishPort", &publish_port(port));
@@ -687,11 +697,26 @@ WantedBy=default.target
         // Networks attach at the pod level like ports, and the [Install]
         // section is what `systemctl --user enable` consumes (ADR 0017).
         let mut unit = PodUnit::new("web");
-        unit.networks = vec!["fadogen".into()];
+        unit.networks = vec![PodNetwork::Unit("fadogen".into())];
         unit.install = Some(InstallTarget::Default);
         assert_eq!(
             unit.render(),
             "[Pod]\nNetwork=fadogen.network\n\n[Install]\nWantedBy=default.target\n"
+        );
+    }
+
+    #[test]
+    fn a_pod_network_written_as_is_takes_no_unit_suffix() {
+        // The generator only resolves a name ending in `.network` or
+        // `.container` and hands any other value to `--network` untouched,
+        // which is how a pod carries its own pasta mapping (ADR 0025).
+        let mut unit = PodUnit::new("web");
+        unit.networks = vec![PodNetwork::Verbatim(
+            "pasta:--map-host-loopback,169.254.1.3".into(),
+        )];
+        assert_eq!(
+            unit.render(),
+            "[Pod]\nNetwork=pasta:--map-host-loopback,169.254.1.3\n"
         );
     }
 

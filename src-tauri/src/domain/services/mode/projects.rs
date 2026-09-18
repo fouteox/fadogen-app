@@ -22,7 +22,7 @@ use crate::domain::services::core::ports::{self as core_ports, ServicePorts};
 use crate::domain::services::datastore::model::ServiceVersion;
 use crate::domain::services::datastore::repository as datastore_repo;
 use crate::domain::services::error::{Result, ServiceError};
-use crate::domain::services::mode::engine::{Platform, php_member_user, project_mount_relabel};
+use crate::domain::services::mode::engine::Platform;
 use crate::domain::services::mode::env_services;
 use crate::domain::services::mode::native_link::{
     cache_service_type, database_major, database_service_type, resolve_cache,
@@ -110,9 +110,7 @@ impl ProjectPod {
             enabled: self.enabled,
             octane: self.octane,
             volume_key: &self.volume_key,
-            host_gateway: platform.host_gateway(),
-            php_user: php_member_user(platform.podman_channel()),
-            project_relabel: project_mount_relabel(platform.podman_channel()),
+            host: platform.pod_host(),
             database: self.database.as_ref(),
             cache: self.cache.as_ref(),
             typesense: self.typesense,
@@ -2187,6 +2185,7 @@ mod tests {
     use crate::domain::projects::container_port::CONTAINER_PORT_RANGE;
     use crate::domain::projects::model::CreateProjectRequest;
     use crate::domain::services::datastore::model::ServiceType;
+    use crate::domain::services::mode::engine::{php_member_user, project_mount_relabel};
     use crate::domain::units::catalog::{CacheEngine, CachePrefixes, DatabaseEngine};
     use sqlx::sqlite::SqlitePoolOptions;
 
@@ -3944,6 +3943,55 @@ mod tests {
             assert_eq!(
                 relabels,
                 [project_mount_relabel(platform.podman_channel())],
+                "{platform:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_platform_decides_the_network_of_the_pod_and_the_gateway_of_its_member() {
+        // On a Linux host the pod maps the host loopback with pasta and its
+        // member is handed the mapped address, in the Machine the pod joins
+        // the shared network and its member the name gvproxy resolves
+        // (ADR 0025). Linux gets both while its portal is still closed.
+        let pod = plain_pod("alpha");
+        let linux = Platform {
+            os: "linux",
+            arch: "x86_64",
+        };
+        assert!(!linux.supports_container_mode());
+        for (platform, network, gateway) in [
+            (
+                linux,
+                "\nNetwork=pasta:--map-host-loopback,169.254.1.3\n",
+                "169.254.1.3",
+            ),
+            (
+                Platform::MACOS_ARM64,
+                "\nNetwork=fadogen.network\n",
+                "host.containers.internal",
+            ),
+        ] {
+            let spec = pod.spec_on(platform);
+            let rendered = catalog::project_pod(&spec).render();
+            assert!(rendered.contains(network), "{platform:?}: {rendered}");
+            assert_eq!(rendered.matches("Network=").count(), 1, "{platform:?}");
+            assert!(
+                rendered.contains("\nPublishPort=127.0.0.1:20001:8080\n"),
+                "{platform:?}: {rendered}"
+            );
+            let member = catalog::project_php(&spec).expect("PHP 8.4 image");
+            let value = |key: &str| {
+                member
+                    .environment
+                    .iter()
+                    .find(|env| env.key == key)
+                    .map(|env| env.value.clone())
+            };
+            assert_eq!(value("MAIL_HOST").as_deref(), Some(gateway), "{platform:?}");
+            assert_eq!(
+                value("MAILER_DSN"),
+                Some(format!("smtp://{gateway}:1025")),
                 "{platform:?}"
             );
         }

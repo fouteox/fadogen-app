@@ -266,6 +266,17 @@ impl VolumeUnit {
     }
 }
 
+/// One `Network=` value of a pod.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PodNetwork {
+    /// A network declared by a [`NetworkUnit`] of the same batch, by Unit
+    /// name (without the `.network` extension).
+    Unit(String),
+    /// A value in the format of `podman pod create --network`, written as
+    /// it is: a network mode and its options, never the name of a Unit.
+    Verbatim(String),
+}
+
 /// A pod Unit, rendered as `<name>.pod`, grouping a project's containers
 /// (ADR 0013). Its generated service starts and stops the whole project.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -278,10 +289,9 @@ pub struct PodUnit {
     /// Ports published by the pod. Members share the pod's network namespace,
     /// so publishing happens here, never on the member containers (ADR 0013).
     pub ports: Vec<PublishedPort>,
-    /// Network Units the pod joins, by Unit name (without the `.network`
-    /// extension). Same namespace sharing: networks attach here, never on
-    /// the members.
-    pub networks: Vec<String>,
+    /// Networks of the pod. Same namespace sharing: networks attach here,
+    /// never on the members.
+    pub networks: Vec<PodNetwork>,
     /// Install target of the pod's service; the project switch enables it so
     /// systemd brings the pod back at Machine boot (ADR 0017).
     pub install: Option<InstallTarget>,
