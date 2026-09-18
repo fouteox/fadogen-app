@@ -1185,6 +1185,7 @@ mod image_tests {
             volume_key: "test",
             host_gateway: Some("host.containers.internal"),
             php_user: None,
+            project_relabel: None,
             database: None,
             cache: Some(cache),
             typesense: false,
