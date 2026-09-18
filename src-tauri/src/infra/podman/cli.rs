@@ -28,8 +28,9 @@ impl PodmanCli {
         Self { channel }
     }
 
-    fn command(args: &[&str]) -> Command {
-        let mut cmd = silent_async_cmd("podman");
+    /// `program <args>` with captured output and no standard input.
+    fn command<S: AsRef<std::ffi::OsStr>>(program: &str, args: &[S]) -> Command {
+        let mut cmd = silent_async_cmd(program);
         cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -40,7 +41,7 @@ impl PodmanCli {
     /// Runs `podman <args>` to completion and returns its raw output, mapping
     /// a missing executable to [`PodmanError::NotInstalled`].
     async fn run(args: &[&str], timeout: Option<Duration>) -> Result<CommandOutput> {
-        let output = Self::command(args).output();
+        let output = Self::command("podman", args).output();
         let output = match timeout {
             Some(limit) => {
                 tokio::time::timeout(limit, output)
@@ -109,15 +110,10 @@ impl PodmanPort for PodmanCli {
     /// word that must survive intact has to be shell-quoted by the caller.
     async fn ssh(&self, command: &[&str], stdin: Option<&[u8]>) -> Result<CommandOutput> {
         let (program, args) = self.channel.invocation(command);
-        let mut cmd = silent_async_cmd(program);
-        cmd.args(&args)
-            .stdin(if stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let mut cmd = Self::command(program, &args);
+        if stdin.is_some() {
+            cmd.stdin(Stdio::piped());
+        }
         let mut child = cmd.spawn().map_err(|e| match self.channel {
             Channel::Machine => spawn_error(e),
             // A missing `sh` says nothing about Podman.

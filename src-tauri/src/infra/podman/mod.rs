@@ -151,10 +151,9 @@ pub trait PodmanPort: Send + Sync {
     /// Runs `command` where the Engine lives, feeding `stdin` to it when
     /// given. Over [`Channel::Machine`] that is the default Machine, through
     /// `podman machine ssh`. Over [`Channel::Local`] it is the host, through
-    /// `sh -c`, and no ssh is involved: the method keeps the name of its
-    /// first channel. Either way `command` is joined with spaces and a shell
-    /// re-splits it, so a word that must survive intact has to be
-    /// shell-quoted by the caller.
+    /// `sh -c`, and despite the method's name no ssh is involved. Either way
+    /// `command` is joined with spaces and a shell re-splits it, so a word
+    /// that must survive intact has to be shell-quoted by the caller.
     async fn ssh(&self, command: &[&str], stdin: Option<&[u8]>) -> Result<CommandOutput>;
 
     /// `systemctl --user <args>` where the Engine lives, over [`Self::ssh`].

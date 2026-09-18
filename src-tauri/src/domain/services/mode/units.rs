@@ -25,6 +25,16 @@ use crate::infra::podman::{self, Channel, CommandOutput, PodmanPort};
 /// code reads [`quadlet_dir`], which picks the directory of the channel.
 pub const QUADLET_DIR: &str = "~/.config/containers/systemd";
 
+/// One deposited file as a word of a command run over `channel`: the
+/// channel's directory, then the shell-quoted file name.
+pub fn quadlet_target(channel: Channel, file_name: &str) -> String {
+    format!(
+        "{}/{}",
+        quadlet_dir(channel),
+        crate::domain::servers::provisioning::shell_quote(file_name)
+    )
+}
+
 /// Quadlet directory of the host user on Linux, expanded by the local shell.
 /// The generator reads `$XDG_CONFIG_HOME/containers/systemd` before
 /// `~/.config/containers/systemd`, so a moved `XDG_CONFIG_HOME` moves the
@@ -729,15 +739,9 @@ async fn remove_deposited(
     }
     stop_service_names(podman, services, StopTolerance::AcceptNotLoaded).await?;
 
-    let dir = quadlet_dir(podman.channel());
     let targets: Vec<String> = files
         .iter()
-        .map(|file| {
-            format!(
-                "{dir}/{}",
-                crate::domain::servers::provisioning::shell_quote(file)
-            )
-        })
+        .map(|file| quadlet_target(podman.channel(), file))
         .collect();
     let mut command = vec!["rm", "-f"];
     command.extend(targets.iter().map(String::as_str));
@@ -1006,9 +1010,10 @@ fn deposit_script(dir: &str, files: &[(&str, &str)]) -> String {
 
 /// Writes every file of the batch in ONE call of the port (issue #58):
 /// the script travels on standard input, no re-splitting touches the
-/// contents, and `sh` runs it, in the Machine or on the host. A non-zero exit fails the whole batch:
-/// `set -e` stopped at the first failing write, and which files landed
-/// before it is unknowable, so no file may be individually confirmed.
+/// contents, and `sh` runs it, in the Machine or on the host. A non-zero
+/// exit fails the whole batch: `set -e` stopped at the first failing
+/// write, and which files landed before it is unknowable, so no file may
+/// be individually confirmed.
 ///
 /// The in-flight token brackets the remote write: written before the ssh
 ///, a write that cannot be recorded refuses the batch, or a killed
@@ -1278,12 +1283,45 @@ mod tests {
                 .collect()
         );
 
-        let target = format!("{}/'old name.container'", quadlet_dir(podman.channel()));
+        let target = quadlet_target(podman.channel(), "old name.container");
         let removed = podman.ssh(&["rm", "-f", &target], None).await.unwrap();
         assert!(removed.success(), "{}", removed.stderr);
         assert_eq!(
             quadlet_dir_listing(&podman).await.unwrap(),
             std::iter::once("web.pod".to_string()).collect()
+        );
+    }
+
+    #[test]
+    fn a_quadlet_target_quotes_the_file_name_after_the_channel_dir() {
+        assert_eq!(
+            quadlet_target(Channel::Machine, "old name.pod"),
+            "~/.config/containers/systemd/'old name.pod'"
+        );
+        assert_eq!(
+            quadlet_target(Channel::Local, "old name.pod"),
+            r#""${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd"/'old name.pod'"#
+        );
+    }
+
+    #[tokio::test]
+    async fn the_local_channel_removes_a_retired_unit_from_the_local_quadlet_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("mailpit.container"), "[Container]\n").unwrap();
+        let podman = ScriptedPodman::on(Channel::Local)
+            .ssh_output(ok_output("")) // stop mailpit.service
+            .ssh_output(ok_output("")) // rm the deposited file
+            .ssh_output(ok_output("")); // daemon-reload
+
+        assert!(remove_retired_units(&podman, dir.path()).await.unwrap());
+
+        assert_eq!(
+            podman.calls()[1],
+            PodmanCall::ssh(&[
+                "rm",
+                "-f",
+                r#""${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd"/'mailpit.container'"#,
+            ])
         );
     }
 

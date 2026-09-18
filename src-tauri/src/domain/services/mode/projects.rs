@@ -1918,15 +1918,9 @@ pub(crate) async fn blind_remove_identity(
             Err(e) => return Err(super::machine::unavailable(e)),
         }
     }
-    let dir = super::units::quadlet_dir(podman.channel());
     let targets: Vec<String> = names
         .iter()
-        .map(|name| {
-            format!(
-                "{dir}/{}",
-                crate::domain::servers::provisioning::shell_quote(name)
-            )
-        })
+        .map(|name| super::units::quadlet_target(podman.channel(), name))
         .collect();
     let mut command = vec!["rm", "-f"];
     command.extend(targets.iter().map(String::as_str));
@@ -2148,6 +2142,38 @@ pub fn deposited_pod_services(reference_dir: &Path) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_local_channel_blindly_removes_from_the_local_quadlet_dir() {
+        use crate::infra::podman::Channel;
+        use crate::infra::podman::fake::{PodmanCall, ScriptedPodman};
+        let dir = tempfile::tempdir().unwrap();
+        let done = || crate::infra::podman::CommandOutput {
+            code: Some(0),
+            ..Default::default()
+        };
+        let podman = ScriptedPodman::on(Channel::Local)
+            .ssh_output(done()) // rm the volume file
+            .ssh_output(done()); // daemon-reload
+
+        blind_remove_identity(
+            &podman,
+            dir.path(),
+            "ghost",
+            &["fadogen-ghost-db.volume".to_string()],
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            podman.calls()[0],
+            PodmanCall::ssh(&[
+                "rm",
+                "-f",
+                r#""${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd"/'fadogen-ghost-db.volume'"#,
+            ])
+        );
+    }
     use crate::domain::projects::container_port::CONTAINER_PORT_RANGE;
     use crate::domain::projects::model::CreateProjectRequest;
     use crate::domain::services::datastore::model::ServiceType;
