@@ -2,6 +2,8 @@
 
 Banc du 2026-09-18 pour l'issue #147, qui ouvre le milestone « Mode conteneur Linux ». Question : que demande le portage du mode conteneur vers un Linux rootless, sans Machine, avec le Podman et le systemd utilisateur de l'hôte ? Aucune ligne de `src-tauri/src/` n'a changé : tout ce qui suit est joué à la main, avec des fichiers Quadlet écrits pour le banc.
 
+Depuis le 2026-09-18 et #193, le mode conteneur est ouvert à Linux dans le code. Les distributions qualifiées, ce qui reste non mesuré et le prérequis de Fedora 42 sont tenus dans [la note du banc du code](container-mode-linux-code-bench.md#ouverture-du-portail-par-193). La section [Non mesuré](#non-mesuré) plus bas reste celle du jour de ce banc.
+
 Chaque affirmation porte sa commande et sa sortie, ou sa source. Ce qui est lu et non mesuré est nommé comme tel.
 
 ## Ce qui contredit ou déplace l'existant

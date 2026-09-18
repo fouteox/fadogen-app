@@ -4,9 +4,56 @@ Banc du 2026-09-18 pour l'issue #192, neuvième ticket du milestone « Mode cont
 
 Chaque affirmation porte sa commande et sa sortie. Ce qui est lu et non mesuré est nommé comme tel, et chaque mesure du ticket est rendue passée, échouée ou non jouée dans le [tableau des mesures](#mesures).
 
+## Ouverture du portail par #193
+
+Le 2026-09-18, [#193](https://github.com/fouteox/tauri-fadogen/issues/193) ouvre `supports_container_mode` à Linux dans le code, x86_64 comme aarch64, sans liste de distributions ni garde d'architecture. Le plancher Podman 5.4 et la sonde d'écriture sont les gardes d'un hôte que personne n'a mesuré, et un pod qui ne démarre pas attrape un pasta refusé. Windows et macOS Intel restent refusés. Le banc ne porte plus aucun correctif local à la VM : `open-portal.sh` et son étape sont supprimés, et l'arbre tourne tel que l'hôte l'envoie.
+
+Distributions qualifiées, par ce banc et par celui de [#147](container-mode-linux-rootless.md), toutes deux en arm64 sur VM Tart :
+
+| Distribution | Podman | Sécurité | Particularité                                  |
+| ------------ | ------ | -------- | ---------------------------------------------- |
+| Debian 13    | 5.4.2  | aucune   | le plancher, `getcap` hors du `PATH`           |
+| Fedora 42    | 5.8.2  | SELinux  | prérequis `libxcrypt-compat` pour le PHP natif |
+
+Non mesuré, et ouvert quand même :
+
+- x86_64, les deux VM étant arm64.
+- Ubuntu 26.04 avec AppArmor, faute d'image Tart : rien ne dit qu'AppArmor laisse passer le montage et pasta.
+- Un poste de bureau : qui tire `network-online.target` sous NetworkManager, et une règle polkit durcie pour le linger. Suivi par [#194](https://github.com/fouteox/tauri-fadogen/issues/194).
+
+Prérequis de Fedora 42 : le paquet `libxcrypt-compat`, par `sudo dnf install libxcrypt-compat`. Le PHP-FPM natif publié pour `linux-arm64` cherche `libcrypt.so.1`, que Fedora ne livre plus par défaut, et ne démarre pas sans lui. Le défaut frappe le PHP natif que le portail soit ouvert ou fermé, et le retour au natif d'un projet conteneur le rencontre. Il tombe quand le build de PHP suivi par [#208](https://github.com/fouteox/tauri-fadogen/issues/208) et fadogen/binaries#19 est corrigé.
+
+L'étape qui prouvait le portail fermé, `linux_bench_main_keeps_the_portal_closed`, est remplacée par sa preuve inverse, `linux_bench_detects_an_available_engine` : sur l'arbre intact, un vrai Moteur au-dessus du plancher répond et plus rien ne bloque. Le geste réel qui suivait le refus n'a plus d'objet, les entrées du banc le jouant sur les trois projets.
+
+Rejeu du 2026-09-18 sur l'arbre du commit `9538d2ff`, par `make test-linux-bench LINUX_BENCH_DISTRO=debian` puis `fedora`, une VM jetable à la fois, 4 vCPU et 12 Gio, pilote sorti en 0 les deux fois. L'arbre part de l'hôte par `rsync` et tourne tel quel.
+
+```
+# Debian 13
+== the Engine is detected available
+[bench] detect PodmanStatus { installed: true, version: Some("5.4.2"), minimum_version: "5.4", platform_supported: true, probe_error: None, unavailable_reason: None }
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1243 filtered out; finished in 0.76s
+# Fedora 42
+[bench] detect PodmanStatus { installed: true, version: Some("5.8.2"), minimum_version: "5.4", platform_supported: true, probe_error: None, unavailable_reason: None }
+```
+
+| Geste                              | Debian 13 | Fedora 42 |
+| ---------------------------------- | --------- | --------- |
+| Entrée, MariaDB 12 et Redis 8      | 28,6 s    | 33,3 s    |
+| Retour au natif                    | 7,8 s     | 9,0 s     |
+| Entrée, MySQL 9 et Valkey 9        | 35,8 s    | 38,8 s    |
+| Retour au natif                    | 9,9 s     | 11,0 s    |
+| Entrée, PostgreSQL 18 et Redis 8   | 17,9 s    | 25,7 s    |
+| Retour au natif                    | 8,4 s     | 10,9 s    |
+| Réentrée de MariaDB 12             | 16,0 s    | 16,4 s    |
+| Passe de lancement après le reboot | 115 ms    | 111 ms    |
+
+Chaque geste rend `Ok(())`, tirage des images compris à la première entrée, et la passe de lancement rend `None`, `linger_warning=None` et `network_online_warning=None`. La sonde d'écriture passe sur l'arbre du projet et refuse l'arbre de root, par `Permission denied` sous Debian et par le `lsetxattr` du relabel sous Fedora, qui rend `AVC today: 0`. La suite entière du crate rend sur les deux distributions `1223 passed; 1 failed; 20 ignored`, le seul échec étant celui de `vp::watcher`, issue [#214](https://github.com/fouteox/tauri-fadogen/issues/214).
+
+Décisions portées par les défauts que le banc a ouverts : [#203](https://github.com/fouteox/tauri-fadogen/issues/203) à [#207](https://github.com/fouteox/tauri-fadogen/issues/207) sont corrigées et fermées, [#208](https://github.com/fouteox/tauri-fadogen/issues/208) et [#209](https://github.com/fouteox/tauri-fadogen/issues/209) sont triées `ready-for-agent` et ne bloquent pas l'ouverture, [#214](https://github.com/fouteox/tauri-fadogen/issues/214), l'échec de `vp::watcher` sous Linux, est encore `needs-triage` et étrangère au mode conteneur.
+
 ## Rejeu pour #203 et #204
 
-Rejeu du 2026-09-18, sur la branche qui corrige [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204), par `make test-linux-bench` d'un seul tenant, une VM jetable par distribution, 4 vCPU et 12 Gio, `rustc` étant tué à 6 Gio quand la suite entière du crate compile. Aucun contournement : le portail est le seul correctif local à la VM. Les mesures de #192 plus bas restent celles de leur jour, contournements compris.
+Rejeu du 2026-09-18, sur la branche qui corrige [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204), par `make test-linux-bench` d'un seul tenant, une VM jetable par distribution, 4 vCPU et 12 Gio, `rustc` étant tué à 6 Gio quand la suite entière du crate compile. Aucun contournement : à cette date le portail était le seul correctif local à la VM, et [#193](#ouverture-du-portail-par-193) l'a retiré depuis. Les mesures de #192 plus bas restent celles de leur jour, contournements compris.
 
 Le correctif est une attente partagée, `mode::member_wait::settled` : tant que le membre répond `activating`, `is-active` est relu toutes les 250 ms, dans la borne du `TimeoutStartSec` que son Unit écrit. `database::finish` l'appelle pour le membre base, et la copie vers le conteneur pour le membre où elle s'exécute, base ou cache.
 
@@ -110,7 +157,7 @@ Natifs réels : `https://binaries.fadogen.app/metadata-services-linux-arm64.json
 
 ## Le portail
 
-`supports_container_mode` reste fermé à Linux dans main, et cette PR n'y touche pas. La preuve est jouée sur l'arbre intact, avant toute ouverture, par `linux_bench_main_keeps_the_portal_closed` : un vrai Moteur au-dessus du plancher répond, la plateforme seule refuse, et le geste réel ne dépose rien.
+Au banc de #192, `supports_container_mode` restait fermé à Linux dans main. Depuis [#193](#ouverture-du-portail-par-193) il est ouvert dans le code, et ce qui suit est l'état de ce jour-là. La preuve était jouée sur l'arbre intact, avant toute ouverture, par `linux_bench_main_keeps_the_portal_closed` : un vrai Moteur au-dessus du plancher répond, la plateforme seule refuse, et le geste réel ne dépose rien.
 
 ```
 [bench] detect PodmanStatus { installed: true, version: Some("5.4.2"), minimum_version: "5.4", platform_supported: false, probe_error: None, unavailable_reason: Some(PlatformUnsupported) }
@@ -119,7 +166,7 @@ Natifs réels : `https://binaries.fadogen.app/metadata-services-linux-arm64.json
 test result: ok. 1 passed
 ```
 
-Fedora rend la même sortie avec `version: Some("5.8.2")`. Le portail s'ouvre ensuite par `open-portal.sh`, un `sed` sur la copie du dépôt dans la VM, qui vérifie qu'une seule ligne a bougé. Cette copie part de l'hôte par `rsync` et n'y revient jamais, et la VM est supprimée.
+Fedora rend la même sortie avec `version: Some("5.8.2")`. Le portail s'ouvrait ensuite par `open-portal.sh`, un `sed` sur la copie du dépôt dans la VM, qui vérifiait qu'une seule ligne avait bougé. Cette copie partait de l'hôte par `rsync` et n'y revenait jamais, et la VM était supprimée.
 
 ```
 42c42
@@ -128,7 +175,7 @@ Fedora rend la même sortie avec `version: Some("5.8.2")`. Le portail s'ouvre en
 >         self == Self::MACOS_ARM64 || self.os == "linux"
 ```
 
-Au banc de #192, deux autres correctifs locaux à la VM contournaient [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204) pour mesurer la suite : `workaround-activating.py` attendait que le membre base quitte `activating`, `workaround-ready.py` laissait cinq secondes avant la sauvegarde. Les deux défauts corrigés dans le code, ces scripts sont supprimés, et le [rejeu](#rejeu-pour-203-et-204) tourne sans eux : le portail reste le seul correctif local à la VM. Côté environnement, `libxcrypt-compat` est installé sous Fedora pour [#208](https://github.com/fouteox/tauri-fadogen/issues/208), et le Caddy épinglé reçoit `cap_net_bind_service` par `setcap`, ce que pose l'onboarding de l'app. Le `PATH` de `bench-env.sh` ne porte plus `/usr/sbin` : l'app résout `getcap` elle-même depuis [#207](https://github.com/fouteox/tauri-fadogen/issues/207), voir son [rejeu](#rejeu-pour-207).
+Au banc de #192, deux autres correctifs locaux à la VM contournaient [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204) pour mesurer la suite : `workaround-activating.py` attendait que le membre base quitte `activating`, `workaround-ready.py` laissait cinq secondes avant la sauvegarde. Les deux défauts corrigés dans le code, ces scripts sont supprimés, et le [rejeu](#rejeu-pour-203-et-204) tourne sans eux. Le portail, dernier correctif local à la VM, est parti avec [#193](#ouverture-du-portail-par-193) : le banc n'en porte plus aucun. Côté environnement, `libxcrypt-compat` est installé sous Fedora pour [#208](https://github.com/fouteox/tauri-fadogen/issues/208), et le Caddy épinglé reçoit `cap_net_bind_service` par `setcap`, ce que pose l'onboarding de l'app. Le `PATH` de `bench-env.sh` ne porte plus `/usr/sbin` : l'app résout `getcap` elle-même depuis [#207](https://github.com/fouteox/tauri-fadogen/issues/207), voir son [rejeu](#rejeu-pour-207).
 
 ## Banc
 
