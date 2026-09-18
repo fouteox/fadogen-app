@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use crate::domain::servers::provisioning::shell_quote;
 use crate::domain::services::datastore::model::ServiceVersion;
 use crate::domain::services::error::Result;
+use crate::domain::services::mode::copy_due::CopyMember;
 use crate::domain::services::mode::data_copy::{
     self, BACKUP_CHANNEL, CopyDirection, MemberCopy, Phase, Side, ready_loop,
 };
@@ -85,6 +86,10 @@ pub struct CacheCopy<'a> {
     pub gateway: &'a str,
     /// Where the target's backup lives for the length of the gesture.
     pub backup_dir: &'a Path,
+    /// How long the member may take to start, which bounds the wait of a
+    /// copy into the container. `None` on the way back, where the gesture
+    /// starts the member itself.
+    pub member_start_timeout: Option<std::time::Duration>,
     /// The project this member belongs to, which the progress events name.
     pub project_id: &'a str,
 }
@@ -126,6 +131,7 @@ impl<'a> CacheCopy<'a> {
             },
             gateway: platform.host_gateway()?,
             backup_dir,
+            member_start_timeout: Some(pod.member_start_timeout(CopyMember::Cache)),
             project_id: &pod.project_id,
         })
     }
@@ -138,6 +144,7 @@ impl<'a> CacheCopy<'a> {
             service: format!("{container}.service"),
             container,
             backup: backup_path(self),
+            start_timeout: self.member_start_timeout,
             name: self.member.slug,
             project_id: self.project_id,
         }
@@ -216,6 +223,7 @@ impl NativeReturnCache {
             },
             gateway: self.gateway,
             backup_dir,
+            member_start_timeout: None,
             project_id: &self.project_id,
         }
     }
@@ -584,6 +592,11 @@ mod tests {
         vec!["app-database-".to_string(), "app_horizon:".to_string()]
     }
 
+    /// The start timeout a project member's Unit writes, as a copy into the
+    /// container is handed it.
+    const MEMBER_START_TIMEOUT: Option<std::time::Duration> =
+        Some(std::time::Duration::from_secs(90));
+
     fn member(prefixes: &[String]) -> CacheMember<'_> {
         CacheMember {
             slug: "app",
@@ -601,7 +614,52 @@ mod tests {
             member: member(prefixes),
             gateway: "host.containers.internal",
             backup_dir: dir,
+            member_start_timeout: MEMBER_START_TIMEOUT,
             project_id: "ab123456",
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_copy_into_the_container_waits_for_a_cache_member_still_activating() {
+        // The cache member has a service of its own, which no identity
+        // reconciliation ever reads: its copy is the only one to wait for
+        // it (issue #204).
+        use crate::infra::podman::CommandOutput;
+        use crate::infra::podman::fake::{PodmanCall, ScriptedPodman};
+        let answer = |code: i32, stdout: &str| CommandOutput {
+            code: Some(code),
+            stdout: stdout.into(),
+            stderr: String::new(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let prefixes = prefixes();
+        let podman = ScriptedPodman::new()
+            .ssh_output(answer(3, "activating\n"))
+            .ssh_output(answer(0, "active\n"))
+            .ssh_output(answer(0, "H4sIAAAAAAAAA+3BMQ==\n"))
+            .ssh_output(answer(0, ""));
+        let emitter: EventEmitter = std::sync::Arc::new(|_: &str, _: serde_json::Value| {});
+
+        copy_cache(
+            &podman,
+            &copy(CopyDirection::ToContainer, &prefixes, dir.path()),
+            &emitter,
+        )
+        .await
+        .expect("the copy waits, then passes");
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 4, "two reads, the save, the load");
+        for read in &calls[..2] {
+            assert_eq!(
+                read,
+                &PodmanCall::ssh(&[
+                    "systemctl",
+                    "--user",
+                    "is-active",
+                    "fadogen-app-cache.service"
+                ])
+            );
         }
     }
 
@@ -1011,6 +1069,11 @@ mod image_tests {
     use crate::domain::units::catalog::ProjectCache;
     use crate::infra::podman::{CommandOutput, Machine};
 
+    /// The start timeout a project member's Unit writes, as a copy into the
+    /// container is handed it.
+    const MEMBER_START_TIMEOUT: Option<std::time::Duration> =
+        Some(std::time::Duration::from_secs(90));
+
     /// The two servers and the network that joins them, removed whatever
     /// the test does.
     struct CacheBench {
@@ -1321,6 +1384,7 @@ mod image_tests {
             },
             gateway: &bench.native,
             backup_dir: &backups,
+            member_start_timeout: MEMBER_START_TIMEOUT,
             project_id: "test",
         };
         copy_cache(&bench, &into_pod, &silent_emitter())

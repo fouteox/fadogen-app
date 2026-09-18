@@ -2514,6 +2514,7 @@ mod tests {
                 stderr: String::new(),
             }) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(0),
                 stdout: "H4sIAAAAAAAAA+3BMQ==\n".into(),
@@ -2541,8 +2542,9 @@ mod tests {
         .expect("the gesture succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 9, "{calls:?}");
-        calls[7..]
+        // The read of the member the copy runs in precedes its scripts.
+        assert_eq!(calls.len(), 10, "{calls:?}");
+        calls[8..]
             .iter()
             .map(|call| match call {
                 PodmanCall::Ssh {
@@ -2668,6 +2670,7 @@ mod tests {
                 stderr: String::new(),
             }) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(0),
                 stdout: "H4sIAAAAAAAAA+3BMQ==\n".into(),
@@ -2694,7 +2697,7 @@ mod tests {
         .await
         .expect("the retry succeeds");
 
-        assert_eq!(podman.calls().len(), 9);
+        assert_eq!(podman.calls().len(), 10);
         assert!(
             std::fs::read_dir(&unit_paths.data_backup_dir)
                 .is_ok_and(|mut entries| entries.next().is_none()),
@@ -2725,6 +2728,7 @@ mod tests {
                 stderr: String::new(),
             }) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(0),
                 stdout: "H4sIAAAAAAAAA+3BMQ==\n".into(),
@@ -2760,7 +2764,7 @@ mod tests {
         .expect_err("the copy's failure surfaces");
         assert!(failure.to_string().contains("copied"), "{failure}");
 
-        assert_eq!(podman.calls().len(), 10);
+        assert_eq!(podman.calls().len(), 11);
         assert_eq!(
             project_mode(&pool, &project.id).await.unwrap(),
             DevMode::Container
@@ -2768,7 +2772,7 @@ mod tests {
         // Save, empty, reload, THEN render: the proxy follows a gesture
         // whose copy is settled, failure included (ADR 0025).
         assert_eq!(steps.steps.last(), Some(&PStep::ApplyProxy));
-        assert_eq!(steps.calls_before_the_proxy, Some(10));
+        assert_eq!(steps.calls_before_the_proxy, Some(11));
     }
 
     /// One gesture on `project_id`, on a fixed platform: a test never
@@ -2846,11 +2850,9 @@ mod tests {
             .ssh_output(ok_ssh()) // batched deposit
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // restart the pod service
-            .ssh_output(crate::infra::podman::CommandOutput {
-                code: Some(0),
-                stdout: "activating\n".into(),
-                stderr: String::new(),
-            }); // the member's activity is indeterminate
+            // An `activating` member is waited for since issue #203: the
+            // reconciliation fails here on a state the wait does not know.
+            .ssh_output(member_is("deactivating"));
         let failure = gesture(
             &podman,
             pool,
@@ -2914,6 +2916,7 @@ mod tests {
             .ssh_output(ok_ssh()) // restart the pod service
             .ssh_output(active()) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(saved()) // the member is saved
             .ssh_output(ok_ssh()); // the native data is loaded into it
         gesture(
@@ -2970,21 +2973,95 @@ mod tests {
         assert!(copy_due_of(&unit_paths, "paused", &project.id).database);
     }
 
+    /// What `is-active` answers for a member in `state`.
+    fn member_is(state: &str) -> crate::infra::podman::CommandOutput {
+        crate::infra::podman::CommandOutput {
+            code: Some(3),
+            stdout: format!("{state}\n"),
+            stderr: String::new(),
+        }
+    }
+
+    /// The start of an entry with a MariaDB member, up to the restart of
+    /// the pod service: what follows is the member's own activity.
+    fn entry_up_to_the_restart() -> ScriptedPodman {
+        ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php
+            .ssh_output(ok_ssh()) // image exists mariadb
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // restart the pod service
+    }
+
     #[tokio::test]
-    async fn a_member_whose_copy_landed_is_never_copied_over_by_the_retry_of_the_other() {
-        // One token per member: the database landed and the pod has been
-        // writing to it since, so the retry the cache is owed must not
-        // carry the native database over it again.
+    async fn a_copy_owed_to_a_database_member_waits_for_it_when_the_receipt_is_current() {
+        // The receipt of the first gesture is current, so the second one
+        // skips the reconciliation and nobody has read the member when its
+        // copy starts: the copy is what waits for it (issue #204).
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
-        let project = project_with_a_native_mariadb(&pool, "halfway", "12", 3306).await;
+        let project = project_with_a_native_mariadb(&pool, "replayed", "12", 3306).await;
         claim_port(&pool, &project.id, 20777).await;
-        let env = std::path::Path::new(&project.path).join(".env");
+
+        let first = entry_up_to_the_restart()
+            .ssh_output(active()) // is-active for the identity reconciliation
+            .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(active()) // the copy reads the member it runs in
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(1),
+                stdout: String::new(),
+                stderr: String::new(),
+            }); // the member cannot be saved
+        gesture(
+            &first,
+            &pool,
+            &unit_paths,
+            &project.id,
+            ProjectTarget::Container(true),
+        )
+        .await
+        .expect_err("the copy's failure surfaces");
+        assert!(copy_due_of(&unit_paths, "replayed", &project.id).database);
+
+        let second = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php
+            .ssh_output(ok_ssh()) // image exists mariadb
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // start the pod service
+            .ssh_output(member_is("activating"))
+            .ssh_output(active()) // the member settled
+            .ssh_output(saved()) // the member is saved
+            .ssh_output(ok_ssh()); // the native data is loaded into it
+        gesture(
+            &second,
+            &pool,
+            &unit_paths,
+            &project.id,
+            ProjectTarget::Container(true),
+        )
+        .await
+        .expect("the copy waits, then passes");
+
+        let scripts = scripts_run_in(&second, "'fadogen-replayed-db'");
+        assert_eq!(scripts.len(), 2, "save, load, no identity SQL: {scripts:?}");
+        assert_eq!(
+            copy_due_of(&unit_paths, "replayed", &project.id),
+            copy_due::CopyDue::default()
+        );
+    }
+
+    /// Gives the project at `path` a Redis cache of its own keys, with the
+    /// native instance of the same major its copy crosses from.
+    async fn give_a_native_redis(pool: &SqlitePool, path: &str, app_name: &str) {
+        let env = std::path::Path::new(path).join(".env");
         let mut content = std::fs::read_to_string(&env).unwrap();
-        content.push_str("APP_NAME=halfway\nCACHE_STORE=redis\nREDIS_PORT=6379\n");
+        content.push_str(&format!(
+            "APP_NAME={app_name}\nCACHE_STORE=redis\nREDIS_PORT=6379\n"
+        ));
         std::fs::write(&env, content).unwrap();
         crate::domain::services::datastore::repository::register_service(
-            &pool,
+            pool,
             &crate::domain::services::datastore::model::ServiceVersion::new(
                 crate::domain::services::datastore::model::ServiceType::Redis,
                 "8",
@@ -2995,6 +3072,18 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_copy_owed_to_a_cache_member_waits_for_it_when_the_receipt_is_current() {
+        // The cache member has a service of its own that no reconciliation
+        // reads, whatever the receipt says: its copy waits for it too
+        // (issue #204).
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_with_a_native_mariadb(&pool, "cached", "12", 3306).await;
+        claim_port(&pool, &project.id, 20777).await;
+        give_a_native_redis(&pool, &project.path, "cached").await;
 
         let first = ScriptedPodman::new()
             .ssh_output(ok_ssh()) // image exists php
@@ -3005,8 +3094,81 @@ mod tests {
             .ssh_output(ok_ssh()) // restart the pod service
             .ssh_output(active()) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(active()) // the copy reads the database member
             .ssh_output(saved()) // the database member is saved
             .ssh_output(ok_ssh()) // the native database is loaded into it
+            .ssh_output(member_is("failed")); // the cache member did not start
+        let failure = gesture(
+            &first,
+            &pool,
+            &unit_paths,
+            &project.id,
+            ProjectTarget::Container(true),
+        )
+        .await
+        .expect_err("the cache's failure surfaces");
+        assert!(
+            failure.to_string().contains("the member failed to start"),
+            "{failure}"
+        );
+        assert!(
+            scripts_run_in(&first, "'fadogen-cached-cache'").is_empty(),
+            "no phase runs in a member that did not start"
+        );
+        assert!(copy_due_of(&unit_paths, "cached", &project.id).cache);
+
+        let second = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php
+            .ssh_output(ok_ssh()) // image exists mariadb
+            .ssh_output(ok_ssh()) // image exists redis
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // start the pod service
+            .ssh_output(member_is("activating"))
+            .ssh_output(active()) // the cache member settled
+            .ssh_output(saved()) // the cache member is saved
+            .ssh_output(ok_ssh()); // the native keys are loaded into it
+        gesture(
+            &second,
+            &pool,
+            &unit_paths,
+            &project.id,
+            ProjectTarget::Container(true),
+        )
+        .await
+        .expect("the copy waits, then passes");
+
+        assert_eq!(scripts_run_in(&second, "'fadogen-cached-cache'").len(), 2);
+        assert_eq!(
+            copy_due_of(&unit_paths, "cached", &project.id),
+            copy_due::CopyDue::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_member_whose_copy_landed_is_never_copied_over_by_the_retry_of_the_other() {
+        // One token per member: the database landed and the pod has been
+        // writing to it since, so the retry the cache is owed must not
+        // carry the native database over it again.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_with_a_native_mariadb(&pool, "halfway", "12", 3306).await;
+        claim_port(&pool, &project.id, 20777).await;
+        give_a_native_redis(&pool, &project.path, "halfway").await;
+
+        let first = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php
+            .ssh_output(ok_ssh()) // image exists mariadb
+            .ssh_output(ok_ssh()) // image exists redis
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // restart the pod service
+            .ssh_output(active()) // is-active for the identity reconciliation
+            .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(active()) // the copy reads the member it runs in
+            .ssh_output(saved()) // the database member is saved
+            .ssh_output(ok_ssh()) // the native database is loaded into it
+            .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(1),
                 stdout: String::new(),
@@ -3041,6 +3203,7 @@ mod tests {
             .ssh_output(ok_ssh()) // batched deposit
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // start the pod service
+            .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(saved()) // the cache member is saved
             .ssh_output(ok_ssh()); // the native keys are loaded into it
         gesture(
