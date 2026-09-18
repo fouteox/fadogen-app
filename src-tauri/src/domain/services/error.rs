@@ -86,6 +86,13 @@ pub enum ServiceError {
     ConfigGeneration(String),
     #[error("PKI error: {0}")]
     Pki(String),
+    /// The two capability variants are never constructed on non-Linux platforms.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[error("getcap was not found, the port-binding capability of Caddy could not be read")]
+    CapabilityToolNotFound,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[error("The port-binding capability of Caddy could not be read: {0}")]
+    CapabilityUnreadable(String),
     #[error("Invalid input: {0}")]
     InvalidInput(String),
     #[error("{service} version {version} not found")]
