@@ -309,7 +309,7 @@ impl ErrorInfo for ServiceError {
             ),
             Self::CopyDueTokenNotWritten { name, detail } => (
                 "copyDueTokenNotWritten",
-                "The copy-due token of {{name}} could not be written, nothing was changed: {{detail}}",
+                "The copy-due token of {{name}} could not be written, the project keeps its mode: {{detail}}",
                 ErrorArgs::NameDetail {
                     name: name.clone(),
                     detail: detail.clone(),

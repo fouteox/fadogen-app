@@ -124,7 +124,7 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       });
     case "copyDueTokenNotWritten":
       return i18n.t(
-        "The copy-due token of {{name}} could not be written, nothing was changed: {{detail}}",
+        "The copy-due token of {{name}} could not be written, the project keeps its mode: {{detail}}",
         {
           name: interp(args.name),
           detail: interp(args.detail),

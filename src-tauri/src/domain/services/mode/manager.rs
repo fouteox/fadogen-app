@@ -1022,7 +1022,7 @@ fn forget_copy_due(reference_dir: &std::path::Path, slug: &str, project_id: &str
     let Some(volume_key) = projects::volume_key(project_id) else {
         return;
     };
-    for member in [copy_due::CopyMember::Database, copy_due::CopyMember::Cache] {
+    for member in copy_due::CopyMember::ALL {
         if let Err(e) = copy_due::clear(reference_dir, slug, &volume_key, member) {
             log::warn!("[Mode] Copy-due token of {slug} not consumed: {e}");
         }
@@ -2935,6 +2935,39 @@ mod tests {
             copy_due::CopyDue::default(),
             "the landed copy consumed the token"
         );
+    }
+
+    #[tokio::test]
+    async fn a_project_switched_off_keeps_what_it_is_owed_until_it_is_switched_on() {
+        // A stopped pod has no member to copy into: the gesture that
+        // switches it off runs no copy, and the token outlives it.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_with_a_native_mariadb(&pool, "paused", "12", 3306).await;
+        claim_port(&pool, &project.id, 20777).await;
+        enter_and_fail_the_reconciliation(&pool, &unit_paths, &project.id).await;
+
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // batched deposit without [Install]
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // stop the pod service
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(3),
+                stdout: "inactive\n".into(),
+                stderr: String::new(),
+            }); // is-active for the identity reconciliation
+        gesture(
+            &podman,
+            &pool,
+            &unit_paths,
+            &project.id,
+            ProjectTarget::Container(false),
+        )
+        .await
+        .expect("the project is switched off");
+
+        assert!(scripts_run_in(&podman, "'fadogen-paused-db'").is_empty());
+        assert!(copy_due_of(&unit_paths, "paused", &project.id).database);
     }
 
     #[tokio::test]
