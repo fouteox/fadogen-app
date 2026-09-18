@@ -55,14 +55,8 @@ pub async fn git_init(
 mod orchestration_tests {
     use super::*;
     use crate::domain::projects::generation::scripted_commands::{
-        ScriptedCommands, command_failed,
+        ScriptedCommands, command_failed, silent_emitter,
     };
-    use std::sync::Arc;
-
-    fn silent_emitter() -> EventEmitter {
-        Arc::new(|_: &str, _: serde_json::Value| {})
-    }
-
     #[tokio::test]
     async fn the_three_git_gestures_run_in_the_project_with_a_pinned_identity() {
         let runner = ScriptedCommands::new().oks(3);
