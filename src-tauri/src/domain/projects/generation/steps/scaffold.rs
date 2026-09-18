@@ -1,7 +1,7 @@
 use crate::domain::projects::generation::model::{
     CreateLaravelProjectRequest, CreateSymfonyProjectRequest,
 };
-use crate::domain::projects::generation::process::{composer_command, run_command};
+use crate::domain::projects::generation::process::{CommandRunner, composer_command};
 use crate::shared::event_emitter::EventEmitter;
 use std::path::Path;
 
@@ -25,6 +25,7 @@ pub fn build_scaffold_args<'a>(package: &'a str, project_name: &'a str, dev: boo
 }
 
 pub async fn scaffold(
+    runner: &impl CommandRunner,
     request: &CreateLaravelProjectRequest,
     parent_dir: &Path,
     emitter: &EventEmitter,
@@ -32,7 +33,7 @@ pub async fn scaffold(
     let (package, dev) = request.resolve_composer_package();
     let args = build_scaffold_args(package, &request.project_name, dev);
     let cmd = composer_command(&request.php_version, parent_dir, &args)?;
-    run_command(cmd, "scaffold", Some(emitter)).await?;
+    runner.run(cmd, "scaffold", Some(emitter)).await?;
     Ok(())
 }
 
@@ -55,13 +56,14 @@ pub fn build_symfony_scaffold_args(project_name: &str) -> Vec<&str> {
 }
 
 pub async fn scaffold_symfony(
+    runner: &impl CommandRunner,
     request: &CreateSymfonyProjectRequest,
     parent_dir: &Path,
     emitter: &EventEmitter,
 ) -> Result<()> {
     let args = build_symfony_scaffold_args(&request.project_name);
     let cmd = composer_command(&request.php_version, parent_dir, &args)?;
-    run_command(cmd, "scaffold", Some(emitter)).await?;
+    runner.run(cmd, "scaffold", Some(emitter)).await?;
 
     // Per the Symfony setup docs, a traditional web application is the bare
     // skeleton plus the `webapp` pack, installed as a second Composer gesture
@@ -73,7 +75,7 @@ pub async fn scaffold_symfony(
             &project_path,
             &["require", "webapp", "--no-interaction"],
         )?;
-        run_command(cmd, "scaffold:webapp", Some(emitter)).await?;
+        runner.run(cmd, "scaffold:webapp", Some(emitter)).await?;
     }
     Ok(())
 }
