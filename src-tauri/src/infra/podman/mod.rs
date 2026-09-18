@@ -13,6 +13,9 @@ pub mod cli;
 #[cfg(test)]
 pub mod fake;
 
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
 use thiserror::Error;
 
 pub use cli::PodmanCli;
@@ -131,6 +134,47 @@ pub trait PodmanPort: Send + Sync {
         let argv = prefixed(&["podman", "exec", container], command);
         self.ssh(&argv, None).await
     }
+
+    /// The driver options of the network `name` inside the default Machine
+    /// (`podman network inspect`, over [`Self::ssh`]), `None` when no such
+    /// network exists. A network created without any option reads as an
+    /// empty map.
+    async fn network_options(&self, name: &str) -> Result<Option<BTreeMap<String, String>>> {
+        let output = self
+            .ssh(&["podman", "network", "inspect", name], None)
+            .await?;
+        if !output.success() {
+            if output.stderr.contains(NETWORK_NOT_FOUND) {
+                return Ok(None);
+            }
+            return Err(PodmanError::CommandFailed {
+                command: format!("network inspect {name}"),
+                code: output.code,
+                stderr: output.stderr.trim().to_string(),
+            });
+        }
+        parse_network_options(&output.stdout)
+    }
+}
+
+/// How `podman network inspect` names a network that does not exist: the
+/// text of libnetwork's `ErrNoSuchNetwork`, unchanged between the common
+/// v0.62.0 of Podman 5.4 and the v0.68.1 of Podman 6.0.2.
+const NETWORK_NOT_FOUND: &str = "network not found";
+
+/// The one field read of libnetwork's `Network` type. Podman leaves the key
+/// out when the map is empty.
+#[derive(Deserialize)]
+struct NetworkInspectEntry {
+    #[serde(default)]
+    options: BTreeMap<String, String>,
+}
+
+/// Parses the JSON array `podman network inspect <name>` prints on success.
+fn parse_network_options(stdout: &str) -> Result<Option<BTreeMap<String, String>>> {
+    let entries: Vec<NetworkInspectEntry> = serde_json::from_str(stdout)
+        .map_err(|e| PodmanError::UnexpectedOutput(format!("{e}: {}", stdout.trim())))?;
+    Ok(entries.into_iter().next().map(|entry| entry.options))
 }
 
 fn prefixed<'a>(prefix: &[&'a str], args: &[&'a str]) -> Vec<&'a str> {
