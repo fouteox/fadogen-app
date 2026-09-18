@@ -300,6 +300,9 @@ pub struct PodUnit {
     /// Networks of the pod. Same namespace sharing: networks attach here,
     /// never on the members.
     pub networks: Vec<PodNetwork>,
+    /// Seconds systemd waits for the pod's service to start before failing
+    /// it, `TimeoutStartSec=`. `None` leaves the default of the distribution.
+    pub start_timeout_seconds: Option<u32>,
     /// Install target of the pod's service; the project switch enables it so
     /// systemd brings the pod back at Machine boot (ADR 0017).
     pub install: Option<InstallTarget>,
@@ -318,6 +321,7 @@ impl PodUnit {
             pod_name: None,
             ports: Vec::new(),
             networks: Vec::new(),
+            start_timeout_seconds: None,
             install: None,
             identity: None,
         }
