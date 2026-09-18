@@ -48,6 +48,18 @@ const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 /// The step name [`super::js_deps::install_js_deps`] runs its command under.
 const JS_DEPS_STEP: &str = "js-deps";
+/// The step names of [`super::post_install::post_install`], in its order.
+const POST_ROOT_PACKAGE_INSTALL_STEP: &str = "post-root-package-install";
+const KEY_GENERATE_STEP: &str = "key:generate";
+
+/// Lockfiles planted in the scaffolded project before the post-install, the
+/// way a starter kit ships its own: `laravel/laravel` carries none, and the
+/// removal would otherwise have nothing to remove.
+const STRAY_LOCKFILES: [&str; 2] = ["package-lock.json", "yarn.lock"];
+
+/// Inherited variables no child may see: they would hand Composer the
+/// machine's credentials and git the machine's configuration.
+const WITHHELD_PREFIXES: [&str; 2] = ["COMPOSER_", "GIT_"];
 
 /// One command the pipeline handed to the runner, as it was about to leave.
 struct Launched {
@@ -76,6 +88,14 @@ struct ConfinedCommands {
 
 impl ConfinedCommands {
     fn confine(&self, cmd: &mut Command) {
+        for (name, _) in std::env::vars_os() {
+            if WITHHELD_PREFIXES
+                .iter()
+                .any(|prefix| name.to_string_lossy().starts_with(prefix))
+            {
+                cmd.env_remove(&name);
+            }
+        }
         cmd.env("PATH", SYSTEM_PATH)
             .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", self.home.join(".config"))
@@ -84,7 +104,28 @@ impl ConfinedCommands {
             .env("COMPOSER_CACHE_DIR", &self.composer_cache);
     }
 
-    fn launched(&self, step: &str) -> Vec<Vec<String>> {
+    /// The step names, in the order their commands were handed over.
+    fn steps(&self) -> Vec<String> {
+        self.launched
+            .lock()
+            .expect("the launch record")
+            .iter()
+            .map(|launched| launched.step.clone())
+            .collect()
+    }
+
+    /// The directory each command was to run in, with the step it belongs to.
+    fn working_dirs(&self) -> Vec<(String, Option<PathBuf>)> {
+        self.launched
+            .lock()
+            .expect("the launch record")
+            .iter()
+            .map(|launched| (launched.step.clone(), launched.cwd.clone()))
+            .collect()
+    }
+
+    /// The arguments of every command handed over under `step`.
+    fn args_of(&self, step: &str) -> Vec<Vec<String>> {
         self.launched
             .lock()
             .expect("the launch record")
@@ -113,6 +154,12 @@ impl CommandRunner for ConfinedCommands {
                     .collect(),
                 cwd: cmd.get_current_dir().map(Path::to_path_buf),
             });
+        if step_name == POST_ROOT_PACKAGE_INSTALL_STEP {
+            let project = cmd.get_current_dir().expect("the project directory");
+            for lockfile in STRAY_LOCKFILES {
+                std::fs::write(project.join(lockfile), "{}").expect("a stray lockfile");
+            }
+        }
         if step_name == JS_DEPS_STEP {
             return Ok(String::new());
         }
@@ -165,7 +212,8 @@ async fn disposable_tooling(root: &Path) -> GenerationTooling {
     let composer = published_composer().await;
 
     let bin = root.join("bin");
-    let php_ini_scan_dir = root.join("config").join("php").join("php84");
+    let php_ini_scan_dir =
+        crate::infra::paths::php_config_dir_in(&root.join("config").join("php"), PHP_VERSION);
     std::fs::create_dir_all(&bin).expect("the bin directory");
     std::fs::create_dir_all(&php_ini_scan_dir).expect("the PHP config directory");
     let composer_phar = bin.join("composer.phar");
@@ -264,7 +312,7 @@ async fn a_laravel_project_generated_by_the_real_toolchain_migrates_on_what_was_
     assert_eq!(project, parent_dir.join(PROJECT_NAME));
 
     // The scaffold left with the arguments the app builds, after the phar.
-    let scaffolds = pipeline.runner.launched("scaffold");
+    let scaffolds = pipeline.runner.args_of("scaffold");
     let [scaffold] = scaffolds.as_slice() else {
         panic!("exactly one scaffold must leave: {scaffolds:?}");
     };
@@ -290,6 +338,17 @@ async fn a_laravel_project_generated_by_the_real_toolchain_migrates_on_what_was_
 
     // `post-root-package-install` copies the .env and `key:generate` fills it,
     // in that order: reversed, there is no file to write the key into.
+    let steps = pipeline.runner.steps();
+    let position = |step: &str| {
+        steps
+            .iter()
+            .position(|launched| launched == step)
+            .unwrap_or_else(|| panic!("{step} must have been launched: {steps:?}"))
+    };
+    assert!(
+        position(POST_ROOT_PACKAGE_INSTALL_STEP) < position(KEY_GENERATE_STEP),
+        "the .env must be copied before the key is generated: {steps:?}"
+    );
     let app_key = value("APP_KEY");
     assert!(
         app_key
@@ -323,8 +382,8 @@ async fn a_laravel_project_generated_by_the_real_toolchain_migrates_on_what_was_
         "the SQLite database must sit where the .env default points"
     );
 
-    // The scaffold ships no lockfile the chosen manager did not ask for, and
-    // the manager the request names is the one package.json pins.
+    // The lockfiles planted before the post-install are gone with every other
+    // one, and the manager the request names is the one package.json pins.
     for lockfile in [
         "package-lock.json",
         "pnpm-lock.yaml",
@@ -343,27 +402,17 @@ async fn a_laravel_project_generated_by_the_real_toolchain_migrates_on_what_was_
     .expect("a JSON package.json");
     assert_eq!(package["packageManager"], format!("bun@{BUN_VERSION}"));
     assert_eq!(
-        pipeline.runner.launched(JS_DEPS_STEP),
+        pipeline.runner.args_of(JS_DEPS_STEP),
         [["install"]],
         "the JavaScript install must be asked for exactly once"
     );
 
     // Every command ran inside the bench, and Composer kept its home there.
-    for launched in pipeline
-        .runner
-        .launched
-        .lock()
-        .expect("the launch record")
-        .iter()
-    {
-        let cwd = launched
-            .cwd
-            .as_deref()
-            .expect("every command sets its directory");
+    for (step, cwd) in pipeline.runner.working_dirs() {
+        let cwd = cwd.expect("every command sets its directory");
         assert!(
             cwd.starts_with(dir.path()),
-            "{} ran outside the bench, in {cwd:?}",
-            launched.step
+            "{step} ran outside the bench, in {cwd:?}"
         );
     }
     assert!(
@@ -371,10 +420,7 @@ async fn a_laravel_project_generated_by_the_real_toolchain_migrates_on_what_was_
         "Composer must have used the home the bench gave it"
     );
     assert!(
-        fixture_cache()
-            .join("composer-cache")
-            .join("files")
-            .is_dir(),
+        pipeline.runner.composer_cache.join("files").is_dir(),
         "Composer must have cached its downloads under the fixture cache"
     );
 }
