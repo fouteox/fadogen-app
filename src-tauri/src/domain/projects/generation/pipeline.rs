@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use super::model::{
     CreateLaravelProjectRequest, CreateSymfonyProjectRequest, Database, TestingFramework,
 };
+use super::process::{CommandRunner, SpawningCommands};
 use super::steps::database::NativeDatabase;
 use super::steps::{
     database, env_config, env_sync, git_init, js_deps, migrations, packages, post_install, proxies,
@@ -192,54 +193,38 @@ pub fn emit_generation_progress(
     );
 }
 
-pub struct LaravelPipeline {
-    request: CreateLaravelProjectRequest,
-    emitter: EventEmitter,
-    service_ports: EnvServicePorts,
+pub struct LaravelPipeline<R: CommandRunner = SpawningCommands> {
+    /// The process seam every step runs its commands through.
+    pub runner: R,
+    pub request: CreateLaravelProjectRequest,
+    pub emitter: EventEmitter,
+    pub service_ports: EnvServicePorts,
     /// Offset for step numbering to account for pre-pipeline steps (bun, service installs, starts).
-    step_offset: u32,
+    pub step_offset: u32,
     /// The project's resolved `local_url`, used as the authoritative `APP_URL`.
-    app_url: String,
+    pub app_url: String,
     /// Container mode with a service-backed database: the pod member that
     /// will serve it is not running during generation, and the native
     /// datastores must stay stopped, `php artisan migrate` would fail and
     /// roll the whole creation back. SQLite migrates without any service
     /// and is never skipped (review of PR #63).
-    skip_service_migrations: bool,
+    pub skip_service_migrations: bool,
     /// The native database service observed running at the port the `.env`
     /// points at, when the project's database is service-backed and the app
     /// runs in Native mode. `None` keeps the creation step inert: in
     /// Container mode the pod bootstraps the database from the `.env`
     /// (ADR 0016), and an unobserved service must never be acted on.
-    native_database: Option<NativeDatabase>,
+    pub native_database: Option<NativeDatabase>,
 }
 
 impl LaravelPipeline {
-    pub fn new(
-        request: CreateLaravelProjectRequest,
-        emitter: EventEmitter,
-        service_ports: EnvServicePorts,
-        step_offset: u32,
-        app_url: String,
-        skip_service_migrations: bool,
-        native_database: Option<NativeDatabase>,
-    ) -> Self {
-        Self {
-            request,
-            emitter,
-            service_ports,
-            step_offset,
-            app_url,
-            skip_service_migrations,
-            native_database,
-        }
-    }
-
     /// Computes the pipeline step count without constructing a full pipeline.
     pub fn step_count(request: &CreateLaravelProjectRequest) -> u32 {
         compute_active_steps(request).len() as u32
     }
+}
 
+impl<R: CommandRunner> LaravelPipeline<R> {
     /// Runs all pipeline steps. On failure, cleans up the project directory.
     pub async fn run(&self, parent_dir: &Path) -> Result<PathBuf> {
         log::info!(
@@ -365,7 +350,9 @@ impl LaravelPipeline {
             }
             Step::ConfiguringProxies => proxies::configure_trusted_proxies(project_path).await,
             Step::SyncingEnv => env_sync::sync_env_example(project_path).await,
-            Step::InitializingGit => git_init::git_init(project_path, &self.emitter).await,
+            Step::InitializingGit => {
+                git_init::git_init(&self.runner, project_path, &self.emitter).await
+            }
         }
     }
 
@@ -434,44 +421,30 @@ fn compute_symfony_active_steps(request: &CreateSymfonyProjectRequest) -> Vec<&'
         .collect()
 }
 
-pub struct SymfonyPipeline {
-    request: CreateSymfonyProjectRequest,
-    emitter: EventEmitter,
-    service_ports: EnvServicePorts,
+pub struct SymfonyPipeline<R: CommandRunner = SpawningCommands> {
+    /// The process seam every step runs its commands through.
+    pub runner: R,
+    pub request: CreateSymfonyProjectRequest,
+    pub emitter: EventEmitter,
+    pub service_ports: EnvServicePorts,
     /// Offset for step numbering to account for pre-pipeline steps (service installs, starts).
-    step_offset: u32,
+    pub step_offset: u32,
     /// The project's resolved `local_url`; its hostname slug names the database.
-    app_url: String,
+    pub app_url: String,
     /// Same fail-closed contract as [`LaravelPipeline::native_database`]:
     /// `None` keeps the creation step inert, in Container mode the pod
     /// bootstraps the database from the `.env` (ADR 0016).
-    native_database: Option<NativeDatabase>,
+    pub native_database: Option<NativeDatabase>,
 }
 
 impl SymfonyPipeline {
-    pub fn new(
-        request: CreateSymfonyProjectRequest,
-        emitter: EventEmitter,
-        service_ports: EnvServicePorts,
-        step_offset: u32,
-        app_url: String,
-        native_database: Option<NativeDatabase>,
-    ) -> Self {
-        Self {
-            request,
-            emitter,
-            service_ports,
-            step_offset,
-            app_url,
-            native_database,
-        }
-    }
-
     /// Computes the pipeline step count without constructing a full pipeline.
     pub fn step_count(request: &CreateSymfonyProjectRequest) -> u32 {
         compute_symfony_active_steps(request).len() as u32
     }
+}
 
+impl<R: CommandRunner> SymfonyPipeline<R> {
     /// Runs all pipeline steps. On failure, cleans up the project directory.
     pub async fn run(&self, parent_dir: &Path) -> Result<PathBuf> {
         log::info!(
@@ -562,7 +535,9 @@ impl SymfonyPipeline {
                 // generation break, same reason as the Laravel step.
                 proxies::configure_symfony_trusted_proxies(project_path).await
             }
-            SymfonyStep::InitializingGit => git_init::git_init(project_path, &self.emitter).await,
+            SymfonyStep::InitializingGit => {
+                git_init::git_init(&self.runner, project_path, &self.emitter).await
+            }
         }
     }
 

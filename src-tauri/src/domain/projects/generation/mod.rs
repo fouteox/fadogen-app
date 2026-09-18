@@ -3,6 +3,8 @@ pub mod model;
 pub mod pipeline;
 pub mod prerequisites;
 pub mod process;
+#[cfg(test)]
+pub mod scripted_commands;
 mod steps;
 
 pub use model::{CreateLaravelProjectRequest, CreateSymfonyProjectRequest};

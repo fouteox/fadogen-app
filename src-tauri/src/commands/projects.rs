@@ -6,6 +6,7 @@ use crate::domain::projects::error::ProjectError;
 use crate::domain::projects::generation::prerequisites::{
     PrePipelinePlan, ServiceStatusSnapshot, build_pre_pipeline_plan,
 };
+use crate::domain::projects::generation::process::SpawningCommands;
 use crate::domain::projects::generation::{
     CreateLaravelProjectRequest, CreateSymfonyProjectRequest, LaravelPipeline, SymfonyPipeline,
     emit_generation_progress, resolve_env_service_ports,
@@ -614,15 +615,16 @@ async fn create_laravel_project_inner(
     // (review of PR #63).
     let skip_service_migrations = container_creation
         && request.database != crate::domain::projects::generation::model::Database::Sqlite;
-    let pipeline = LaravelPipeline::new(
-        request.clone(),
-        state.emitter.clone(),
+    let pipeline = LaravelPipeline {
+        runner: SpawningCommands,
+        request: request.clone(),
+        emitter: state.emitter.clone(),
         service_ports,
-        pre_pipeline_steps,
-        project.local_url.clone(),
+        step_offset: pre_pipeline_steps,
+        app_url: project.local_url.clone(),
         skip_service_migrations,
         native_database,
-    );
+    };
 
     // Run the generation pipeline
     if let Err(e) = pipeline.run(&parent_dir).await {
@@ -801,14 +803,15 @@ async fn create_symfony_project_inner(
         })
         .await?;
 
-    let pipeline = SymfonyPipeline::new(
-        request.clone(),
-        state.emitter.clone(),
+    let pipeline = SymfonyPipeline {
+        runner: SpawningCommands,
+        request: request.clone(),
+        emitter: state.emitter.clone(),
         service_ports,
-        pre_pipeline_steps,
-        project.local_url.clone(),
+        step_offset: pre_pipeline_steps,
+        app_url: project.local_url.clone(),
         native_database,
-    );
+    };
 
     // Run the generation pipeline
     if let Err(e) = pipeline.run(&parent_dir).await {
