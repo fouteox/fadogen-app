@@ -3,7 +3,7 @@
 use super::model::{RunningService, ServiceStatus, ServiceType, ServiceVersion};
 use super::ports;
 use crate::domain::services::core::port_check;
-use crate::domain::services::core::process::{graceful_stop, wait_until_ready};
+use crate::domain::services::core::process::{StartupStderr, graceful_stop, wait_until_ready};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::singleton::MAX_LOG_LINES;
 use crate::infra::{command::silent_cmd, paths, pid};
@@ -129,9 +129,11 @@ pub async fn start_service(
     let process_pid = child.id();
 
     let event_name = events::datastore_log(id);
+    let startup_stderr = StartupStderr::default();
     setup_log_streaming(
         emitter.clone(),
         &mut child,
+        &startup_stderr,
         &event_name,
         id.clone(),
         service_logs,
@@ -148,7 +150,7 @@ pub async fn start_service(
     // soft positive, since our child is confirmed alive and the port was free
     // before spawn.
     let label = format!("{} {}", service_type.display_name(), major);
-    if let Err(e) = wait_until_ready(&mut child, &label, READY_TIMEOUT, || {
+    if let Err(e) = wait_until_ready(&mut child, &label, &startup_stderr, READY_TIMEOUT, || {
         Ok(match port_check::listening_socket_pids(port)? {
             Some(pids) => pids.is_empty() || pids.contains(&process_pid),
             None => false,
@@ -440,6 +442,7 @@ fn build_command(
 fn setup_log_streaming(
     emitter: EventEmitter,
     child: &mut std::process::Child,
+    startup_stderr: &StartupStderr,
     event_name: &str,
     service_id: String,
     service_logs: Arc<parking_lot::RwLock<HashMap<String, VecDeque<String>>>>,
@@ -448,6 +451,7 @@ fn setup_log_streaming(
     service_logs.write().entry(service_id.clone()).or_default();
 
     if let Some(stderr) = child.stderr.take() {
+        let stderr = startup_stderr.tap(stderr);
         let emitter_clone = emitter.clone();
         let event_name = event_name.to_string();
         let id = service_id.clone();
