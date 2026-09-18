@@ -22,7 +22,7 @@ use crate::domain::services::core::ports::{self as core_ports, ServicePorts};
 use crate::domain::services::datastore::model::ServiceVersion;
 use crate::domain::services::datastore::repository as datastore_repo;
 use crate::domain::services::error::{Result, ServiceError};
-use crate::domain::services::mode::engine::Platform;
+use crate::domain::services::mode::engine::{Platform, php_member_user};
 use crate::domain::services::mode::env_services;
 use crate::domain::services::mode::native_link::{
     cache_service_type, database_major, database_service_type, resolve_cache,
@@ -90,8 +90,16 @@ pub struct ProjectPod {
 }
 
 impl ProjectPod {
-    /// The emitter's view of this project.
+    /// The emitter's view of this project, on the platform this binary
+    /// runs on.
     pub fn spec(&self) -> ProjectPodSpec<'_> {
+        self.spec_on(Platform::current())
+    }
+
+    /// The emitter's view of this project on `platform`, which decides what
+    /// the pod owes to its host: the gateway to the shared services and the
+    /// user of the PHP member.
+    fn spec_on(&self, platform: Platform) -> ProjectPodSpec<'_> {
         ProjectPodSpec {
             slug: &self.slug,
             path: &self.path,
@@ -102,7 +110,8 @@ impl ProjectPod {
             enabled: self.enabled,
             octane: self.octane,
             volume_key: &self.volume_key,
-            host_gateway: Platform::current().host_gateway(),
+            host_gateway: platform.host_gateway(),
+            php_user: php_member_user(platform.podman_channel()),
             database: self.database.as_ref(),
             cache: self.cache.as_ref(),
             typesense: self.typesense,
@@ -3888,6 +3897,33 @@ mod tests {
             s3_endpoint: None,
             reverb: None,
         }
+    }
+
+    #[test]
+    fn the_platform_decides_the_user_of_the_php_member() {
+        // The member takes its user from the source the write probe reads,
+        // keyed by the channel of the platform: root of the container on a
+        // rootless Linux host, the image default in the Machine (ADR 0014).
+        let pod = plain_pod("alpha");
+        let linux = Platform {
+            os: "linux",
+            arch: "x86_64",
+        };
+        for platform in [linux, Platform::MACOS_ARM64] {
+            let member = catalog::project_php(&pod.spec_on(platform)).expect("PHP 8.4 image");
+            assert_eq!(
+                member.user,
+                php_member_user(platform.podman_channel()),
+                "{platform:?}"
+            );
+        }
+        let render = |platform| {
+            catalog::project_php(&pod.spec_on(platform))
+                .expect("PHP 8.4 image")
+                .render()
+        };
+        assert!(render(linux).contains("\nUser=0:0\n"));
+        assert!(!render(Platform::MACOS_ARM64).contains("User="));
     }
 
     #[test]

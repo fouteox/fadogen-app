@@ -895,6 +895,17 @@ mod tests {
         (dir, AppState::new(pool, emitter))
     }
 
+    #[tokio::test]
+    async fn the_app_runs_podman_over_the_channel_the_pod_specs_are_built_for() {
+        // The write probe reads the user of the PHP member off the channel
+        // of this handle, and the pod spec off the channel of the current
+        // platform: one channel behind both keeps the probe and the member
+        // under the same user (ADR 0014).
+        use crate::infra::podman::PodmanPort;
+        let (_dir, state) = test_state().await;
+        assert_eq!(state.podman.channel(), Platform::current().podman_channel());
+    }
+
     /// Writes the reference copy of alpha's pod file, `enabled` deciding
     /// the recorded desired state ([`Install`] present or not, ADR 0017).
     fn write_pod_copy(
@@ -914,6 +925,7 @@ mod tests {
             octane: true,
             volume_key,
             host_gateway: Some("host.containers.internal"),
+            php_user: None,
             database: None,
             cache: None,
             typesense: false,
