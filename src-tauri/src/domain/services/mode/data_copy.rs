@@ -617,7 +617,11 @@ pub(super) async fn run_member_copy(
 /// Waits for the member a copy into the container runs in, which nothing
 /// else is known to have read.
 async fn wait_for_member(podman: &impl PodmanPort, copy: &MemberCopy<'_>) -> Result<()> {
-    let bound = copy.start_timeout.unwrap_or_default();
+    // Only the way back is built without a bound. A copy into the container
+    // that carries none is refused rather than left to wait for nothing.
+    let Some(bound) = copy.start_timeout else {
+        return Err(copy.failure("the copy was given no bound to wait for its member within"));
+    };
     match member_wait::settled(podman, &copy.service, bound).await {
         Ok(Settled::Active) => Ok(()),
         Ok(Settled::Inactive) => Err(copy.failure("the member is not running")),
@@ -625,10 +629,9 @@ async fn wait_for_member(podman: &impl PodmanPort, copy: &MemberCopy<'_>) -> Res
         Err(Unsettled::Unobserved) => {
             Err(copy.failure("the member's activity could not be observed"))
         }
-        Err(Unsettled::TimedOut(bound)) => Err(copy.failure(&format!(
-            "the member was still activating after {} s",
-            bound.as_secs()
-        ))),
+        Err(Unsettled::TimedOut(bound)) => {
+            Err(copy.failure(&Unsettled::still_activating("the member", bound)))
+        }
         Err(Unsettled::Indeterminate) => {
             Err(copy.failure("the member's activity is indeterminate"))
         }
@@ -1338,6 +1341,22 @@ mod tests {
             assert_eq!(said, detail);
             assert_eq!(podman.calls().len(), reads, "no exec followed the reads");
         }
+    }
+
+    #[tokio::test]
+    async fn a_copy_into_the_container_built_without_a_bound_is_refused() {
+        // Nothing scripted: a read or a phase would panic on its first call.
+        let dir = tempfile::tempdir().unwrap();
+        let podman = ScriptedPodman::new();
+        let copy = DataCopy {
+            member_start_timeout: None,
+            ..into_the_container(dir.path())
+        };
+        let failure = copy_database(&podman, &copy, &silent_emitter())
+            .await
+            .expect_err("the copy is refused");
+        assert!(failure.to_string().contains("no bound"), "{failure}");
+        assert!(podman.calls().is_empty());
     }
 
     #[tokio::test]

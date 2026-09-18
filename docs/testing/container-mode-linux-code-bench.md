@@ -103,6 +103,8 @@ Le pilote `scripts/testing/bench-linux-code.sh` et les scripts de `scripts/testi
 
 ## Mesures
 
+Le tableau est celui du banc de #192. Ses lignes « sans contournement » et « avec contournement » disent l'état de ce jour-là : au [rejeu](#rejeu-pour-203-et-204), le démarrage du pod, la réconciliation de la base et les quatre copies passent sans aucun contournement, sur les deux distributions.
+
 | Mesure du ticket                                    | Debian 13                                                                               | Fedora 42                                                                               |
 | --------------------------------------------------- | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | Dépôt par le canal local, retour au `daemon-reload` | passée                                                                                  | passée                                                                                  |
