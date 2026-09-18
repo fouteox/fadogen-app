@@ -256,13 +256,22 @@ pub fn php_binary_path(version: &str, binary_type: &str) -> Result<PathBuf> {
 
 /// Creates a PHP CLI Command with PHP_INI_SCAN_DIR configured for correct php.ini loading.
 pub fn php_command(version: &str) -> Result<std::process::Command> {
-    let binary = php_binary_path(version, "cli")?;
-    let config_dir = php_config_dir(version)?;
+    Ok(php_command_at(
+        &php_binary_path(version, "cli")?,
+        &php_config_dir(version)?,
+    ))
+}
 
+/// The PHP CLI Command of an explicit binary and config directory: the
+/// generation receives both resolved, and [`php_command`] derives them from
+/// the app paths, one environment, no drift.
+pub fn php_command_at(
+    binary: &std::path::Path,
+    config_dir: &std::path::Path,
+) -> std::process::Command {
     let mut cmd = super::command::silent_cmd(binary);
     cmd.env("PHP_INI_SCAN_DIR", format!("{}/", config_dir.display()));
-
-    Ok(cmd)
+    cmd
 }
 
 /// Returns the extensions directory for a PHP version.

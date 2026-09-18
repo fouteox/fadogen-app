@@ -1,12 +1,13 @@
 use crate::domain::projects::generation::model::{CreateLaravelProjectRequest, TestingFramework};
-use crate::domain::projects::generation::process::{composer_command, run_command};
-use crate::infra::paths;
+use crate::domain::projects::generation::process::{CommandRunner, GenerationTooling};
 use crate::shared::event_emitter::EventEmitter;
 use std::path::Path;
 
 type Result<T> = crate::domain::projects::error::Result<T>;
 
 pub async fn configure_testing(
+    runner: &impl CommandRunner,
+    tooling: &GenerationTooling,
     request: &CreateLaravelProjectRequest,
     project_path: &Path,
     emitter: &EventEmitter,
@@ -15,19 +16,17 @@ pub async fn configure_testing(
         return Ok(());
     }
 
-    let php = &request.php_version;
-
     // Remove phpunit
-    let cmd = composer_command(
-        php,
+    let cmd = tooling.composer_command(
         project_path,
         &["remove", "phpunit/phpunit", "--dev", "--no-interaction"],
-    )?;
-    run_command(cmd, "testing:remove-phpunit", Some(emitter)).await?;
+    );
+    runner
+        .run(cmd, "testing:remove-phpunit", Some(emitter))
+        .await?;
 
     // Install pest
-    let cmd = composer_command(
-        php,
+    let cmd = tooling.composer_command(
         project_path,
         &[
             "require",
@@ -36,19 +35,19 @@ pub async fn configure_testing(
             "--dev",
             "--no-interaction",
         ],
-    )?;
-    run_command(cmd, "testing:install-pest", Some(emitter)).await?;
+    );
+    runner
+        .run(cmd, "testing:install-pest", Some(emitter))
+        .await?;
 
     // pest --init
     let pest_bin = project_path.join("vendor").join("bin").join("pest");
-    let mut cmd = paths::php_command(php)?;
-    cmd.arg(&pest_bin).arg("--init").current_dir(project_path);
-    run_command(cmd, "testing:pest-init", Some(emitter)).await?;
+    let cmd = tooling.php_command(project_path, &[pest_bin.as_os_str(), "--init".as_ref()]);
+    runner.run(cmd, "testing:pest-init", Some(emitter)).await?;
 
     if request.has_starter_kit() {
         // Install drift for starter kit test migration
-        let cmd = composer_command(
-            php,
+        let cmd = tooling.composer_command(
             project_path,
             &[
                 "require",
@@ -56,17 +55,17 @@ pub async fn configure_testing(
                 "--dev",
                 "--no-interaction",
             ],
-        )?;
-        run_command(cmd, "testing:install-drift", Some(emitter)).await?;
+        );
+        runner
+            .run(cmd, "testing:install-drift", Some(emitter))
+            .await?;
 
         // Run drift
-        let mut cmd = paths::php_command(php)?;
-        cmd.arg(&pest_bin).arg("--drift").current_dir(project_path);
-        run_command(cmd, "testing:drift", Some(emitter)).await?;
+        let cmd = tooling.php_command(project_path, &[pest_bin.as_os_str(), "--drift".as_ref()]);
+        runner.run(cmd, "testing:drift", Some(emitter)).await?;
 
         // Remove drift
-        let cmd = composer_command(
-            php,
+        let cmd = tooling.composer_command(
             project_path,
             &[
                 "remove",
@@ -74,8 +73,10 @@ pub async fn configure_testing(
                 "--dev",
                 "--no-interaction",
             ],
-        )?;
-        run_command(cmd, "testing:remove-drift", Some(emitter)).await?;
+        );
+        runner
+            .run(cmd, "testing:remove-drift", Some(emitter))
+            .await?;
     } else {
         // Remove example tests
         for test_file in &[
