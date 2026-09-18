@@ -28,8 +28,8 @@ pub struct ModeStatus {
     pub units: Option<Vec<UnitStatus>>,
     /// Whether the Proxy local is running.
     pub caddy_running: bool,
-    /// Failure of the deferred startup reconciliation — the image pre-pull
-    /// or the Unit rollout that follows it — filled by the application
+    /// Failure of the deferred startup reconciliation, the image pre-pull
+    /// or the Unit rollout that follows it, filled by the application
     /// layer from its state (the domain observer knows nothing about it):
     /// that path has no caller to surface it to, and the dashboard must
     /// say the release reconciliation is still pending. Serialized
@@ -95,7 +95,7 @@ pub trait ProjectSwitchSteps {
 
     /// The gesture's ghost guard ran the GLOBAL orphan sweep and it
     /// succeeded: every pending tombstone was consumed, so a stale
-    /// Cleanup-owned reconciliation error is resolved — the application
+    /// Cleanup-owned reconciliation error is resolved, the application
     /// layer clears it here, or the dashboard would keep reporting a
     /// cleanup that already completed (review of PR #63).
     async fn orphan_sweep_completed(&mut self) {}

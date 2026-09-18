@@ -1,5 +1,5 @@
 //! Cloudflare tunnel-token rotation for a provisioned, tunneled server after a
-//! member removal — the tunnel counterpart of [`super::key_rotation`].
+//! member removal, the tunnel counterpart of [`super::key_rotation`].
 //!
 //! A removed member already decrypted the server's `tunnel_token` (the connector
 //! credential). With it they can register a connector to that tunnel and route
@@ -11,7 +11,7 @@
 //! **Why this is harder than SSH-key rotation.** On a tunneled server the public
 //! SSH port is CLOSED; the only way in is `connect_via` through the tunnel. The
 //! connector is a rootless Unit under `deploy` (ADR 0005) whose token lives in a
-//! podman secret: the swap replaces the secret and restarts the Unit — the
+//! podman secret: the swap replaces the secret and restarts the Unit, the
 //! instant the old connector stops, the session the swap rides on collapses. So
 //! the swap is launched **detached** from the SSH session (a transient
 //! `systemd-run` unit, a PID-1 child immune to the session teardown) with an
@@ -47,24 +47,24 @@ const CONNECT_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// A step in the anti-lockout tunnel-rotation cutover, ordered so the old tunnel
 /// is only ever destroyed after a fresh `connect_via` through the **new** tunnel
-/// has succeeded — and every connector-disrupting step is issued while the server
+/// has succeeded, and every connector-disrupting step is issued while the server
 /// is still reachable. Extracted as data so the safety-critical ordering is
 /// unit-testable without any network I/O (mirrors
 /// [`super::service::FirstRunStep`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TunnelRotationStep {
-    /// Create a replacement tunnel (new id + connector token) via the CF API —
+    /// Create a replacement tunnel (new id + connector token) via the CF API,
     /// additive, the old tunnel keeps serving.
     CreateNewTunnel,
     /// Persist the new id/token into the blob, capturing the old ones as
-    /// `previous_*` — the crash anchor that makes a resumed cutover deterministic.
+    /// `previous_*`, the crash anchor that makes a resumed cutover deterministic.
     PersistNewTunnel,
     /// Swap the on-target connector to the new token (detached, rollback-on-fail).
     SwapConnector,
     /// Confirm the new connector registered at the edge (CF connections API),
     /// **before** moving any traffic to it.
     AwaitNewConnector,
-    /// Repoint the stable hostname's DNS CNAME at the new tunnel — the
+    /// Repoint the stable hostname's DNS CNAME at the new tunnel, the
     /// security-critical cutover.
     RepointDns,
     /// Prove privileged access works through the new tunnel (fresh `connect_via`).
@@ -109,12 +109,12 @@ const CONNECTOR_UNIT: &str = "cloudflared.service";
 /// restart stops the old connector. A swap replaces the deploy user's podman
 /// secret in place (fed through stdin) and restarts the Unit as `deploy`; the
 /// restart recreates the container, which re-reads the env secret, and blocks
-/// until the Unit is active — with `Notify=true` that means the Cloudflare
+/// until the Unit is active, with `Notify=true` that means the Cloudflare
 /// connection is up, so the blocking restart doubles as the success check (an
 /// invalid token leaves the start job failed, never "active" idle). A
 /// non-blocking `flock` serializes concurrent swaps (a second one bails rather
 /// than interleaving), and the in-script rollback guarantees the host always
-/// ends with exactly one live connector — new on success, old on failure. The
+/// ends with exactly one live connector, new on success, old on failure. The
 /// tokens are read from 0600 files (referenced by absolute path, since the unit
 /// runs with no fixed cwd), never passed on this script's argv.
 fn swap_script(
@@ -155,7 +155,7 @@ fn swap_script(
     )
 }
 
-/// Launches the detached connector swap and returns as soon as it is enqueued —
+/// Launches the detached connector swap and returns as soon as it is enqueued,
 /// the session then dies when the old connector stops (expected).
 ///
 /// Connects as `admin` over the **current** (old) tunnel, stages the new/old
@@ -335,7 +335,7 @@ mod tests {
     /// itself follows a confirmed-live new connector and the DNS cutover. The
     /// orchestration short-circuits on the first error, so asserting the plan order
     /// asserts that a failed verify never reaches `DeleteOldTunnel` (and the caller
-    /// settles the generation only after the whole plan succeeds — so a settle
+    /// settles the generation only after the whole plan succeeds, so a settle
     /// implies a verified cutover). Mirrors `first_run_hardening_is_always_last`.
     #[test]
     fn delete_old_tunnel_is_last_and_follows_verification() {
@@ -363,7 +363,7 @@ mod tests {
         assert!(pos(VerifyNewTunnel) < pos(DeleteOldTunnel));
     }
 
-    /// The secret name exists in two worlds — this swap script and the Ansible
+    /// The secret name exists in two worlds, this swap script and the Ansible
     /// role that creates the secret at provisioning. A drift would make every
     /// rotation swap fail (and roll back), so the sync is enforced here rather
     /// than trusted to a comment.
@@ -397,7 +397,7 @@ mod tests {
     }
 
     /// The script swaps to the new token and, on failure, rolls back to the old
-    /// one — guaranteeing exactly one live connector either way. A swap in the
+    /// one, guaranteeing exactly one live connector either way. A swap in the
     /// Unit world replaces the deploy user's podman secret and restarts the
     /// connector Unit; `Notify=true` makes the blocking restart the success
     /// check (the Unit is only active once the Cloudflare connection is up).

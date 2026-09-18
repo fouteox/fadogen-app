@@ -1,4 +1,4 @@
-//! Vite+ service — subprocess wrappers around the `vp` CLI.
+//! Vite+ service, subprocess wrappers around the `vp` CLI.
 
 use std::ffi::OsString;
 use std::path::PathBuf;

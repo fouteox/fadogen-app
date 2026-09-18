@@ -237,7 +237,7 @@ impl ServiceVersionInfo {
 /// Runtime status of a service.
 ///
 /// Transient variants (`Requested`, `Downloading`, `Extracting`, `Initializing`) are never
-/// persisted — they are emitted during install/update and discarded once the operation completes.
+/// persisted, they are emitted during install/update and discarded once the operation completes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceStatus {
@@ -326,7 +326,7 @@ impl ServiceType {
                     Self::Redis | Self::Valkey => unreachable!(),
                 };
                 // No DB_DATABASE here: the database is per-project, derived
-                // from the project's hostname slug at creation — a service
+                // from the project's hostname slug at creation, a service
                 // has no database of its own to advertise.
                 vec![
                     ("DB_CONNECTION".into(), connection.into()),

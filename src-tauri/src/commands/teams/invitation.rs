@@ -100,7 +100,7 @@ pub async fn confirm_invitation(
     // Phase 1: validate without removing. The expected SAS was computed by the
     // invite handler from THIS connection's QUIC channel binding, so comparing
     // against it (not a recomputation) ties the human-verified code to the
-    // authenticated channel — a man-in-the-middle's channel yields a different SAS.
+    // authenticated channel, a man-in-the-middle's channel yields a different SAS.
     {
         let map = pending.read().await;
         let invitation = map
@@ -261,7 +261,7 @@ pub async fn join_team(
             // First-contact TOFU: the blob arrived over the SAS-authenticated QUIC
             // channel, so derive its genesis op hash and pin it as the control-plane
             // anchor ([`peek_genesis`]), then FULLY verify the blob against that anchor
-            // (mandatory — a blob we cannot authenticate must not be joined). Its version
+            // (mandatory, a blob we cannot authenticate must not be joined). Its version
             // seeds the sync tracker.
             let genesis_hash = envelope::peek_genesis(&blob, &secret_key)?;
             let blob_version =

@@ -23,7 +23,7 @@ export function useModeStatus(): ModeStatus | null {
 /**
  * Mode status polled while the component stays mounted: a surface showing
  * observed unit state outside the dashboard (the project page's pod
- * indicator) needs its own polling — no event is emitted when a pod dies,
+ * indicator) needs its own polling, no event is emitted when a pod dies,
  * restarts or is driven from inside the Machine, only the poll sees it.
  */
 export function usePolledModeStatus(): ModeStatus | null {
@@ -60,7 +60,7 @@ export function useMachinePhase(): MachineState | null {
  * startup reconciliation drives (ADR 0015), or null outside a pull batch. The
  * events are bridged into the store at the app root (use-tauri-query-bridge),
  * so a pull already in flight when this component mounts still shows; the
- * backend closes every batch — on failure too — so the display never
+ * backend closes every batch, on failure too, so the display never
  * outlives the pull.
  */
 export function useImagePullProgress(): ImagePullProgress | null {

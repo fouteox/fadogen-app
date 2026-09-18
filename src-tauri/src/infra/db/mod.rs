@@ -1,4 +1,4 @@
-//! Database access layer — pool initialization and migrations.
+//! Database access layer, pool initialization and migrations.
 
 mod pool;
 

@@ -57,7 +57,7 @@ export function RoleSelector({ value, onChange, disabled }: RoleSelectorProps) {
       </div>
       <p className="text-xs text-muted-foreground">
         {t(
-          "Roles only gate member management. Every member — Admin or Member — can decrypt all team secrets (server keys, tunnel and cloud tokens). Use a separate team to limit access.",
+          "Roles only gate member management. Every member, Admin or Member, can decrypt all team secrets (server keys, tunnel and cloud tokens). Use a separate team to limit access.",
         )}
       </p>
     </div>

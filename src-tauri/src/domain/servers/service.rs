@@ -340,7 +340,7 @@ impl ServerService {
 
     /// Records a successful provisioning: marks the managed user (so future
     /// operations connect via the already-stored managed key as `deploy`) and
-    /// clears the now-dead first-connection secrets — hardening disables password
+    /// clears the now-dead first-connection secrets, hardening disables password
     /// auth and root SSH, so neither the password, the cloud bootstrap key, nor
     /// the sudo password can reach the server anymore (the privileged `admin`
     /// identity is key-only, passwordless sudo). Clearing `sudo_password` here is
@@ -374,7 +374,7 @@ impl ServerService {
                 // ops use the managed key as `deploy`; privileged break-glass is
                 // the provider/host console. `sudo_password` is dropped too: the
                 // privileged `admin` user is key-only with passwordless sudo, so
-                // the app never needs it again — and dropping it keeps a later
+                // the app never needs it again, and dropping it keeps a later
                 // removal from re-exposing it (Phase D).
                 server.password = None;
                 server.sudo_password = None;
@@ -474,7 +474,7 @@ impl ServerService {
     /// **unprovisioned server whose tunnel is materialized** (its live connector
     /// token must be torn down), and an **unprovisioned cloud server whose
     /// bootstrap key is still exposed** (its root key must be rotated against the
-    /// host — only once it has an IP to reach). An unprovisioned server with
+    /// host, only once it has an IP to reach). An unprovisioned server with
     /// nothing deployed on a host/edge (a manual server, or a cloud one already
     /// hardened) is rotated in-blob at removal/merge and never appears here, and a
     /// server mid-provisioning is skipped so the task never races the run.
@@ -549,8 +549,8 @@ impl ServerService {
     /// safe: the server only ever drops the old key once the blob already holds a
     /// working new one, so management is never locked out. It also **anchors** the
     /// old public keys it must still purge (`old_managed_public`/`old_admin_public`),
-    /// so an interrupted purge is recovered — and never orphans a removed member's
-    /// old keys — on a retry, which must not re-derive "old" from the now-rotated
+    /// so an interrupted purge is recovered, and never orphans a removed member's
+    /// old keys, on a retry, which must not re-derive "old" from the now-rotated
     /// keys. The generation is not advanced yet. Returns the blob update.
     pub async fn persist_rotated_keys(
         &self,
@@ -579,7 +579,7 @@ impl ServerService {
     /// host next). Like [`Self::persist_rotated_keys`], persisting *before* the
     /// purge is what keeps a crash safe: the blob only ever drops the old root key
     /// once it already holds a working new one, so `provision()` (which reads
-    /// `initial_private_key`) and the purge step always have a connectable key —
+    /// `initial_private_key`) and the purge step always have a connectable key,
     /// never a lockout. The generation is not advanced yet. Returns the blob update.
     pub async fn persist_rotated_bootstrap(
         &self,
@@ -590,7 +590,7 @@ impl ServerService {
     ) -> Result<BlobUpdate> {
         self.update_server(team_id, server_id, |server| {
             // Anchor the public half of the key this run must still purge BEFORE
-            // overwriting the private key — otherwise the original key would be
+            // overwriting the private key, otherwise the original key would be
             // unrecoverable on a retry and an interrupted purge would orphan a
             // removed member's root key on the host forever. Cleared on settle.
             server.previous_initial_public = Some(old_public_key);
@@ -604,7 +604,7 @@ impl ServerService {
     /// Best-effort provider-side cleanup after a bootstrap-key rotation: registers
     /// the new bootstrap public key at the cloud provider, swaps the server's
     /// `provider_ssh_key_id` to it, then deletes the old registered key. A no-op
-    /// (returns `None`) for a server with no registered key — a manual server, or
+    /// (returns `None`) for a server with no registered key, a manual server, or
     /// Linode, which inlines the raw key at creation rather than registering it.
     /// Failures are non-fatal and surface as `Err` for the caller to log: the
     /// host-side rotation already revoked the old root key, which is the actual
@@ -652,7 +652,7 @@ impl ServerService {
     /// / error hints. Returns `(needs_rerun, blob_update)`: `needs_rerun` is true
     /// when a member removal advanced the team generation *during* the rotation, so
     /// the just-deployed keys are already exposed to the newly removed member and a
-    /// fresh rotation must run — the generation comparison replaces an explicit
+    /// fresh rotation must run, the generation comparison replaces an explicit
     /// compare-and-set.
     pub async fn complete_rotation(
         &self,
@@ -697,7 +697,7 @@ impl ServerService {
     }
 
     /// Applies `mutate` to the server `server_id` under the admin blob lock and
-    /// returns the blob update — the shared body of the rotation-state setters.
+    /// returns the blob update, the shared body of the rotation-state setters.
     async fn update_server(
         &self,
         team_id: &str,
@@ -825,7 +825,7 @@ impl ServerService {
     }
 
     /// Resolves the Cloudflare credentials that own a server's tunnel (via the
-    /// tunnel's `integration_id`) — the token a tunnel rotation needs. Errors if
+    /// tunnel's `integration_id`), the token a tunnel rotation needs. Errors if
     /// the server has no tunnel or the credentials can't be parsed, so a missing
     /// or invalid Cloudflare token fails the rotation cleanly (retry once the token
     /// is re-pasted) instead of panicking.
@@ -852,7 +852,7 @@ impl ServerService {
         Self::cloudflare_creds(&decrypted.payload, &tunnel.integration_id)
     }
 
-    /// Persists a freshly created replacement tunnel into the blob — the **crash
+    /// Persists a freshly created replacement tunnel into the blob, the **crash
     /// anchor** of a tunnel-token rotation: the current (old) `tunnel_id`/
     /// `tunnel_token` are captured into `previous_*`, the new ones take their place,
     /// `dns_record_id` is kept (the same record is repointed in place), and the
@@ -881,7 +881,7 @@ impl ServerService {
 
     /// Tears down a server's materialized tunnel (the CF tunnel **and** its DNS
     /// record), clears the materialized ids/token from the blob, and **settles the
-    /// server** to the current generation — all of the blob mutation atomically
+    /// server** to the current generation, all of the blob mutation atomically
     /// under one lock. The desired tunnel config is kept so the next provisioning
     /// re-materializes a fresh tunnel born at the current generation. Used to rotate
     /// the exposed token of an **unprovisioned** tunneled server (no host to
@@ -951,7 +951,7 @@ impl ServerService {
     }
 
     /// Tears down a server's materialized tunnel at Cloudflare (the tunnel **and**
-    /// its DNS record) and clears the materialized ids/token in the blob — but does
+    /// its DNS record) and clears the materialized ids/token in the blob, but does
     /// **not** settle the generation, unlike [`Self::dematerialize_tunnel`]. Used by
     /// the bootstrap-rotation path for a half-provisioned **cloud** server that
     /// also materialized a tunnel: the bootstrap key and the tunnel token are torn
@@ -1235,7 +1235,7 @@ mod tunnel_rotation_tests {
             "the exposed provisioned tunneled server is listed for rotation"
         );
 
-        // Persist the replacement tunnel — captures the old as the crash anchor and
+        // Persist the replacement tunnel, captures the old as the crash anchor and
         // does NOT advance the generation (the cutover isn't done).
         service
             .persist_rotated_tunnel(
@@ -1388,9 +1388,9 @@ mod tunnel_rotation_tests {
     /// `persist_rotated_bootstrap` records the new bootstrap private key AND anchors
     /// the old public key to purge, without advancing the generation: the server
     /// stays exposed (and listed) until the purge + settle run. The settle then both
-    /// catches the server up AND clears the purge anchor — so a retry never orphans
+    /// catches the server up AND clears the purge anchor, so a retry never orphans
     /// the removed member's original root key, and a settled server carries no
-    /// anchor. [Phase D — purge anchor]
+    /// anchor. [Phase D, purge anchor]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn persist_rotated_bootstrap_anchors_old_key_then_settle_clears_it() {
         let (_dir, pool, team_id, secret) = setup().await;
@@ -1455,7 +1455,7 @@ mod tunnel_rotation_tests {
     /// must still purge) without advancing the generation; the settle then clears
     /// the anchors. So an interrupted SSH purge never orphans a removed member's
     /// keys on a retry, and a settled server carries no anchor. [Phase B purge
-    /// anchor — the identical defect the Phase D review surfaced]
+    /// anchor, the identical defect the Phase D review surfaced]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn persist_rotated_keys_anchors_old_keys_then_settle_clears_them() {
         let (_dir, pool, team_id, secret) = setup().await;

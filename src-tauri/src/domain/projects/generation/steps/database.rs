@@ -104,7 +104,7 @@ async fn run(
 }
 
 /// The database name is interpolated into SQL below, so it must be a bare
-/// identifier ([a-z0-9_], non-empty) — the charset `database_name` guarantees.
+/// identifier ([a-z0-9_], non-empty), the charset `database_name` guarantees.
 /// A violation is a programming error, refused before any gesture runs.
 fn ensure_bare_identifier(name: &str) -> Result<()> {
     let valid = !name.is_empty()

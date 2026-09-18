@@ -5,14 +5,14 @@
 //!
 //! ## Backends
 //!
-//! - **macOS** — `apple-native-keyring-store` with the `keychain` (login)
+//! - **macOS**, `apple-native-keyring-store` with the `keychain` (login)
 //!   module. The `protected` module is intentionally *not* used: Fadogen is
 //!   distributed as a notarized DMG signed with a Developer ID certificate,
 //!   not through the Mac App Store with a provisioning profile, so the
 //!   protected-data store's entitlement requirements don't apply.
-//! - **Windows** — `windows-native-keyring-store` (Windows Credential
+//! - **Windows**, `windows-native-keyring-store` (Windows Credential
 //!   Manager).
-//! - **Linux** — `dbus-secret-service-keyring-store` with the `crypto-rust`
+//! - **Linux**, `dbus-secret-service-keyring-store` with the `crypto-rust`
 //!   feature, so the Secret Service session encryption is pure Rust and the
 //!   build doesn't need OpenSSL system headers, matching the rest of the
 //!   project's pure-Rust crypto stack.
@@ -93,7 +93,7 @@ fn ensure_loaded() -> Result<()> {
         }
     }
 
-    // Slow path: first access — read from keychain.
+    // Slow path: first access, read from keychain.
     let mut guard = CACHE.write();
     // Double-check after acquiring write lock.
     if guard.is_some() {

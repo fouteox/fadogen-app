@@ -107,7 +107,7 @@ mod tests {
     #[test]
     fn the_next_free_port_walks_up_from_the_engine_default() {
         // The default when nothing holds it, the first port above it
-        // otherwise — every installed service counts, whatever its engine:
+        // otherwise, every installed service counts, whatever its engine:
         // MySQL and MariaDB both default to 3306.
         assert_eq!(next_free_port(3306, &[]), 3306);
         assert_eq!(next_free_port(3306, &[3306]), 3307);

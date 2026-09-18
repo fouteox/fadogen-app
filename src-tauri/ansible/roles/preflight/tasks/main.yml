@@ -30,8 +30,8 @@
   when: preflight_docker.rc == 0
 
 # The connector now runs as a rootless Unit under deploy (ADR 0005). A host
-# cloudflared — the binary, its systemd service or the Cloudflare apt
-# repository — marks a server provisioned by the old host-service stack; same
+# cloudflared, the binary, its systemd service or the Cloudflare apt
+# repository, marks a server provisioned by the old host-service stack; same
 # clean-cutover rule as Docker.
 - name: Detect a legacy host cloudflared install
   ansible.builtin.shell: >-

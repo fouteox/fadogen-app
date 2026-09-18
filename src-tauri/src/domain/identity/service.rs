@@ -160,14 +160,14 @@ pub fn derive_personal_topic_id(private_key: &str) -> Result<[u8; 32]> {
 /// private key.
 ///
 /// The age key is itself mnemonic-derived, so this signing identity is equally
-/// restorable on any device from the recovery phrase — without persisting an extra
+/// restorable on any device from the recovery phrase, without persisting an extra
 /// secret. The HKDF `info` label domain-separates it from the age key and from
 /// [`derive_personal_topic_id`], so the three secrets are cryptographically
 /// independent even though they share one root.
 ///
 /// This is the per-member authority key of the team control-plane: membership and
 /// rotation operations are signed by it (ADR 0006). It
-/// signs only — the age key keeps all encryption duties.
+/// signs only, the age key keeps all encryption duties.
 pub fn derive_signing_identity_seed(private_key: &str) -> Result<[u8; 32]> {
     // Fail closed on anything that is not a real age identity.
     private_key

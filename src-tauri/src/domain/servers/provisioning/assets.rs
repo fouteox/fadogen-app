@@ -56,7 +56,7 @@ mod tests {
     #[test]
     fn bundle_carries_no_host_cloudflared_install() {
         // cloudflared is a rootless Unit under deploy (ADR 0005): the apt-repo
-        // host service must never ship again — no Cloudflare package repository,
+        // host service must never ship again, no Cloudflare package repository,
         // no `cloudflared service install`. Scanned at content level so a stray
         // task in any role or playbook fails the build, not just a known path.
         for file in bundle() {

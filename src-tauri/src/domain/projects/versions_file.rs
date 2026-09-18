@@ -138,7 +138,7 @@ pub fn write_tool_versions_file(project_path: &Path, php_version: &str) -> Resul
 ///
 /// Used after resetting project versions (e.g., when a PHP version is removed).
 /// Returns the updated projects for event emission, plus the per-project
-/// file-write failures — swallowed, a stale file would keep steering the
+/// file-write failures, swallowed, a stale file would keep steering the
 /// shell integration to a removed version while the already-default row
 /// makes every later repair skip it (review of PR #63).
 pub async fn sync_tool_versions_for_projects(

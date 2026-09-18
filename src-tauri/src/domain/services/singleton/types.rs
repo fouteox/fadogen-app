@@ -19,7 +19,7 @@ pub enum ServiceRunStatus {
 
 /// A singleton service a project can require during creation.
 ///
-/// Only these singletons are installable as a project prerequisite — unlike the
+/// Only these singletons are installable as a project prerequisite, unlike the
 /// broader `core::ServiceId` (which also covers infrastructure like Caddy and
 /// Mailpit), so dispatch over this enum is exhaustive with no "unknown" arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

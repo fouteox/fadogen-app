@@ -1,4 +1,4 @@
-# Local qualification — 2026-09-12
+# Local qualification, 2026-09-12
 
 The user explicitly accepted qualification without hosted CI for this work.
 The checks below ran locally before publication on `codex/local-validation`.

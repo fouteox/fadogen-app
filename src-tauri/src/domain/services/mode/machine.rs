@@ -149,13 +149,13 @@ async fn wait_until_running(
 /// by the app, or a transition waited on). A recreated VM boots with no
 /// Quadlet files, so systemd started nothing at that boot and a plain
 /// daemon-reload after the redeposit never will: starting the switched-on
-/// pods then falls back to the caller — the boot semantics ADR 0017
+/// pods then falls back to the caller, the boot semantics ADR 0017
 /// delegates to systemd, exercised by the app for this one launch. `false`
 /// means the Machine was already running: systemd already decided which
 /// pods run, and the app starts none of them.
 ///
 /// `boot_token_dir` receives the machine-boot token before any boot is
-/// driven — the durable half of the returned flag: a kill between the boot
+/// driven, the durable half of the returned flag: a kill between the boot
 /// and the caller's pod boot gestures (a window spanning the whole image
 /// pre-pull) would otherwise strand every enabled pod that missed its boot
 /// behind a running Machine and a current applied marker, with nothing ever
@@ -305,7 +305,7 @@ mod tests {
         );
         assert_eq!(emitted(&states), vec!["creating", "starting", "running"]);
         // The created Machine boots with no Quadlet files: the switch's
-        // start gestures are owed until they run — a kill before them must
+        // start gestures are owed until they run, a kill before them must
         // leave the token for the next launch (issue #67).
         assert!(token_present(&tokens));
     }
@@ -472,7 +472,7 @@ mod tests {
             .unwrap();
 
         // The app itself booted the Machine: the caller may start the
-        // switched-on pods after the redeposit — a recreated VM has no
+        // switched-on pods after the redeposit, a recreated VM has no
         // Quadlet files at boot, so systemd started nothing (ADR 0017's
         // boot semantics, delegated back to the app for this one launch).
         assert!(booted);
@@ -482,7 +482,7 @@ mod tests {
         );
         assert_eq!(emitted(&states), vec!["starting", "running"]);
         // The durable half of the returned flag: a kill between this boot
-        // and the pod boot gestures — the whole image pre-pull — must leave
+        // and the pod boot gestures, the whole image pre-pull, must leave
         // the token for the next launch to honor (issue #67).
         assert!(token_present(&tokens));
     }
@@ -559,7 +559,7 @@ mod tests {
             .unwrap();
 
         // Already running: no boot happened this launch, systemd already
-        // decided which pods run — the app starts none of them (ADR 0017).
+        // decided which pods run, the app starts none of them (ADR 0017).
         assert!(!booted);
         assert_eq!(podman.calls(), vec![PodmanCall::ListMachines]);
         assert!(emitted(&states).is_empty());
@@ -571,7 +571,7 @@ mod tests {
     #[tokio::test]
     async fn a_boot_without_a_token_dir_stays_unprotected_but_boots() {
         // The reference dir can be unresolvable at startup: the boot must
-        // not be blocked by the token layer — the window merely stays open,
+        // not be blocked by the token layer, the window merely stays open,
         // the pre-token behavior.
         let podman = ScriptedPodman::new()
             .machines(vec![default_machine(false, false)])

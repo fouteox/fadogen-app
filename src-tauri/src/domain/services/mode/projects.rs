@@ -68,8 +68,8 @@ pub struct ProjectPod {
     pub octane: bool,
     /// Whether this OFF resolution replays a failed explicit OFF gesture:
     /// the durable flag said OFF while the surviving copy still said ON.
-    /// The bulk paths must then STOP an active pod — the missing half of
-    /// the original gesture — where an ordinary switched-off pod observed
+    /// The bulk paths must then STOP an active pod, the missing half of
+    /// the original gesture, where an ordinary switched-off pod observed
     /// active is only try-restarted (review of PR #63).
     pub replayed_off: bool,
     /// Persistent identity of the project's data volumes, derived from its
@@ -233,7 +233,7 @@ async fn resolve_listed_project(
 
     // A copy-less project with a recorded born-on intent IS a pending first
     // deposit: its birth gesture failed before any copy landed and the
-    // in-memory error died with the process — the rollout must deposit it,
+    // in-memory error died with the process, the rollout must deposit it,
     // not skip it (review of PR #63). A copy-less project with a
     // stop-pending token is a degraded OFF whose blind removal failed: its
     // remote pod can still be running and enabled, and the rollout must
@@ -242,7 +242,7 @@ async fn resolve_listed_project(
         return Ok(None);
     }
     // First deposit: a project created through Fadogen in Container mode is
-    // born switched on — the intent lives in the row and survives any failed
+    // born switched on, the intent lives in the row and survives any failed
     // birth gesture (review of PR #63). A copy DIVERGING from the flag after
     // at least one explicit gesture means the latest gesture failed past its
     // durable intent (the flag is written first, the copy only advances on
@@ -266,7 +266,7 @@ async fn resolve_listed_project(
             // of PR #63).
             (enabled, recorded && !enabled)
         }
-        // Copy and flag agree — but a stop-pending token remembers an OFF
+        // Copy and flag agree, but a stop-pending token remembers an OFF
         // whose stop (and both reversions) failed: this pass must still
         // finish that stop (review of PR #63).
         Some(recorded) => (recorded, !recorded && stop_pending),
@@ -352,7 +352,7 @@ pub async fn native_plan_inputs(
 /// Resolves one project into its pod spec, the desired state forced to
 /// `enabled`: the toggle IS the desired-state gesture (ADR 0017), so the
 /// reference copy is not consulted. Unlike the bulk resolution, a missing
-/// tree is an error — the gesture targets that very project, and skipping it
+/// tree is an error, the gesture targets that very project, and skipping it
 /// would silently do nothing.
 pub async fn resolve_project_pod(
     pool: &SqlitePool,
@@ -461,7 +461,7 @@ async fn resolve_pod(
     let php_version = resolve_php_version(pool, project, &mut shared.default_php).await?;
     // The user's native PHP settings travel into the container's PHP_*
     // variables (issue #56). A missing php.ini resolves to the defaults; an
-    // unreadable one refuses the resolution — depositing defaults over the
+    // unreadable one refuses the resolution, depositing defaults over the
     // user's real settings would silently drop them.
     let php_settings = php_config::parse_php_config_in(php_settings_root, &php_version)?;
     let Some(image) = catalog::frankenphp_image(&php_version) else {
@@ -640,7 +640,7 @@ fn deposited_cache_member(
 
 /// The database engine and major the project's already deposited member
 /// records, read exactly like the cache's: an unreadable copy is an error,
-/// never "not deposited" — the major it names is what decides whether the
+/// never "not deposited", the major it names is what decides whether the
 /// project's data can cross at its switch (ADR 0025).
 pub(crate) fn deposited_database_member(
     reference_dir: &Path,
@@ -670,7 +670,7 @@ fn resolve_webroot(project_path: &Path) -> PathBuf {
 
 /// The short persistent identity a project's data volumes are keyed by: the
 /// first eight alphanumeric characters of its database id, lowercased.
-/// `None` when the id yields nothing usable — database content is data, and
+/// `None` when the id yields nothing usable, database content is data, and
 /// an unusable id must surface instead of reaching the emitter's assertion.
 pub(crate) fn volume_key(id: &str) -> Option<String> {
     let key: String = id
@@ -683,7 +683,7 @@ pub(crate) fn volume_key(id: &str) -> Option<String> {
 }
 
 /// Host file recording the configuration a project's pod was last known to
-/// run — or to be stopped — with: the applied marker. Deliberately separate
+/// run, or to be stopped, with: the applied marker. Deliberately separate
 /// from the deposited reference copies: those advancing only means the
 /// files landed and systemd re-read them, not that the running containers
 /// reloaded them.
@@ -702,7 +702,7 @@ fn pod_configuration(pod: &ProjectPod) -> String {
 
 /// The pods that may still run on an outdated configuration: their applied
 /// marker is absent or records another rendering. The caller restarts the
-/// running ones — `systemctl start` on an active service reloads nothing —
+/// running ones, `systemctl start` on an active service reloads nothing,
 /// and [`mark_applied`] is what ends the retry: an observation or restart
 /// failure leaves the marker behind, so the next launch tries again.
 pub fn pods_needing_reconciliation<'a>(
@@ -730,11 +730,11 @@ pub fn mark_applied(reference_dir: &Path, pod: &ProjectPod) -> std::io::Result<(
 
 /// Whether an applied marker exists for `slug`, whatever it records: an
 /// enabled pod observed inactive WITHOUT one has no successful gesture on
-/// record — its start failed at a switch or a launch — and the startup may
+/// record, its start failed at a switch or a launch, and the startup may
 /// retry it, where a pod stopped by hand keeps its marker (review of
 /// PR #63).
 /// Whether a prior gesture verifiably recorded this pod as applied: the
-/// marker must be READABLE — an unreadable one is indeterminate, and
+/// marker must be READABLE, an unreadable one is indeterminate, and
 /// classifying it as a prior success would skip the failed-start fallback
 /// and overwrite it as current without ever starting the pod (review of
 /// PR #63).
@@ -748,7 +748,7 @@ pub fn has_applied_marker(reference_dir: &Path, slug: &str) -> std::io::Result<b
 
 /// Drops the applied marker of `slug`, so the next launch sees the pod as
 /// pending reconciliation again: the invalidation a failed boot-time
-/// gesture leaves behind — without it, a current marker would read as
+/// gesture leaves behind, without it, a current marker would read as
 /// applied while the enabled pod stays down for good (review of PR #63).
 /// An absent marker is a no-op.
 pub fn clear_applied_marker(reference_dir: &Path, slug: &str) -> std::io::Result<()> {
@@ -758,7 +758,7 @@ pub fn clear_applied_marker(reference_dir: &Path, slug: &str) -> std::io::Result
         // A marker that cannot be removed is OVERWRITTEN with a value no
         // rendering ever matches: a failed gesture returning with the
         // stale marker still current would exclude the pod from every
-        // later launch's reconciliation for good — the in-memory error
+        // later launch's reconciliation for good, the in-memory error
         // dies with the process (review of PR #63).
         Err(remove_error) => {
             match std::fs::write(applied_marker_path(reference_dir, slug), "#stale") {
@@ -785,10 +785,10 @@ pub fn stale_member_units(pods: &[ProjectPod], reference_dir: &Path) -> Vec<Unit
 /// Reads the project's dotenv cascade and derives its stateful services
 /// (issue #48). Symfony's `loadEnv` order: `.env`, `.env.local` (skipped
 /// when `APP_ENV` is `test`), `.env.<env>`, `.env.<env>.local`, later files
-/// overriding — which the last-wins parsing reproduces by concatenation,
+/// overriding, which the last-wins parsing reproduces by concatenation,
 /// `APP_ENV` re-read after `.env.local` exactly like `loadEnv`. A Laravel
 /// project simply has none of the override files. A missing file
-/// contributes nothing; any other read failure surfaces — a silently
+/// contributes nothing; any other read failure surfaces, a silently
 /// dropped member would deposit a pod whose app has no database.
 fn derive_services_from_env(path: &Path, name: &str) -> Result<env_services::DerivedServices> {
     let read_optional = |file_name: &str| -> Result<Option<String>> {
@@ -851,7 +851,7 @@ fn derive_services_from_env(path: &Path, name: &str) -> Result<env_services::Der
 }
 
 /// Whether the project is a Symfony application: its composer.json requires
-/// symfony/framework-bundle or symfony/runtime. Best-effort — an unreadable
+/// symfony/framework-bundle or symfony/runtime. Best-effort, an unreadable
 /// or unparsable composer.json reads as not Symfony.
 fn is_symfony_project(path: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(path.join("composer.json")) else {
@@ -884,7 +884,7 @@ async fn shared_service_ports<'a>(
 }
 
 /// Which pods a move of this shared native service's port reaches, as a
-/// predicate over the resolved pods — `None` when no pod can follow the
+/// predicate over the resolved pods, `None` when no pod can follow the
 /// service at all, so the caller skips resolving them.
 ///
 /// Only Reverb is followed: a project's `.env` addresses it through the
@@ -948,7 +948,7 @@ pub fn slug_from_local_url(project: &Project) -> Result<String> {
 
 /// The state the reference copy records for `project_id`, arbitrated by
 /// its identity: `None` when never deposited (or held by a ghost). The
-/// reconciliation gestures that follow the RECORDED state — a PHP update —
+/// reconciliation gestures that follow the RECORDED state, a PHP update,
 /// read it here, under the caller's lock (review of PR #63).
 pub async fn recorded_state(
     pool: &SqlitePool,
@@ -1004,7 +1004,7 @@ pub async fn recorded_pod_state(
 
 /// The current birth flag and its revision. The revision doubles as the
 /// gesture revision: a value differing from a gesture's own write proves a
-/// NEWER explicit gesture completed while the lock was released — even one
+/// NEWER explicit gesture completed while the lock was released, even one
 /// writing the same boolean (review of PR #63).
 pub async fn birth_state(pool: &SqlitePool, project_id: &str) -> Result<(bool, i64)> {
     SqliteProjectRepository::new(pool.clone())
@@ -1016,7 +1016,7 @@ pub async fn birth_state(pool: &SqlitePool, project_id: &str) -> Result<(bool, i
 /// Arbitrates a recorded copy state against the durable birth flag: the
 /// flag is written FIRST by every explicit gesture and the copy only
 /// advances on success, so a divergence after at least one gesture means
-/// the latest gesture failed past its durable intent — honored over the
+/// the latest gesture failed past its durable intent, honored over the
 /// surviving opposite-valued copy. At revision zero the copy stays
 /// authoritative: a bulk birth writes copies without touching the flag
 /// (review of PR #63).
@@ -1030,14 +1030,14 @@ pub fn arbitrate_desired(recorded: bool, flag: bool, revision: i64) -> bool {
 
 /// Persists the project's birth flag from an explicit gesture: the flag
 /// governs how the bulk resolution births a COPY-LESS project, and an
-/// explicit gesture is the freshest statement of that intent — made
+/// explicit gesture is the freshest statement of that intent, made
 /// durable under the mode switch lock before any remote mutation, so a
 /// gesture failing anywhere past this point still leaves the copy-less
 /// project resolving exactly as the user asked, never from a stale
 /// creation-time snapshot (review of PR #63).
 pub struct BirthWrite {
     /// The revision THIS write produced: a later read showing another
-    /// revision proves a newer explicit gesture wrote in between — a
+    /// revision proves a newer explicit gesture wrote in between, a
     /// boolean alone cannot tell two same-valued gestures apart (review
     /// of PR #63).
     pub revision: i64,
@@ -1068,7 +1068,7 @@ pub async fn project_slug(pool: &SqlitePool, project_id: &str) -> Result<String>
 
 /// The deposited pod rendering without its `[Install]` section: the
 /// switch-off of a project whose tree is gone cannot re-render the spec, so
-/// the deposited identity itself is stripped (ADR 0017 — the section's
+/// the deposited identity itself is stripped (ADR 0017, the section's
 /// absence IS the off state). The blank line separating the section is
 /// dropped with it.
 pub fn strip_install_section(content: &str) -> String {
@@ -1100,8 +1100,8 @@ pub fn strip_install_section(content: &str) -> String {
 
 /// Whether a project's pod is switched on: its deposited reference copy
 /// exists, records this very project's identity, and carries the
-/// `[Install]` section (ADR 0017). A project never deposited — or a ghost
-/// copy left by a deleted project whose slug this one reuses — reads as
+/// `[Install]` section (ADR 0017). A project never deposited, or a ghost
+/// copy left by a deleted project whose slug this one reuses, reads as
 /// off: nothing runs for THIS project.
 pub fn project_is_switched_on(reference_dir: &Path, slug: &str, volume_key: &str) -> Result<bool> {
     Ok(desired_state(reference_dir, slug, volume_key)?.unwrap_or(false))
@@ -1117,8 +1117,8 @@ fn recorded_identity(content: &str) -> Option<&str> {
 
 /// Host-side token recording that a launch could not read the pre-deposit
 /// Quadlet inventory. The boot-participation information for that launch is
-/// lost for good — the next launch reads a complete, post-deposit inventory
-/// — so the pending reconciliation error is re-persisted at every later
+/// lost for good, the next launch reads a complete, post-deposit inventory
+///, so the pending reconciliation error is re-persisted at every later
 /// launch until a full Container switch clears the token: its explicit
 /// start gestures repair any pod the lost boot left down, without the app
 /// ever restarting a manually stopped pod on its own (ADR 0017, review of
@@ -1157,7 +1157,7 @@ pub fn clear_inventory_unread(reference_dir: &Path) -> std::io::Result<()> {
 
 /// Whether catalog-shaped files of `slug`'s family exist in the reference
 /// dir with NO identity-bearing `.pod` copy beside them: member or volume
-/// copies left by a failed partial deposit cannot prove their owner — a
+/// copies left by a failed partial deposit cannot prove their owner, a
 /// deleted project's residue under a reused hostname would otherwise be
 /// preserved by the sweep and adopted by the next deposit (review of
 /// PR #63). Reclaimed conservatively: a living project's own partial
@@ -1194,7 +1194,7 @@ fn identityless_family(reference_dir: &Path, slug: &str) -> Result<bool> {
 /// Host-side token recording that an explicit OFF gesture deposited OFF
 /// but could not stop the pod, and BOTH ON reversions failed too: the copy
 /// and the flag then agree on OFF, so nothing else remembers the missing
-/// stop — the next bulk reconciliation would try-restart the running pod
+/// stop, the next bulk reconciliation would try-restart the running pod
 /// and mark it applied. The token routes it through the replayed-OFF stop
 /// instead, and is consumed by that successful stop (review of PR #63).
 fn stop_pending_file_name(slug: &str) -> String {
@@ -1230,8 +1230,8 @@ pub fn clear_stop_pending(reference_dir: &Path, slug: &str) -> std::io::Result<(
 /// A pass that ended with a failure keeps BOTH: a stale token only
 /// re-schedules idempotent gestures at the next launch, where a consumed
 /// one would strand a pod the failure left down (issue #67). A pass that
-/// settled cleanly consumes the machine-boot token — every owed boot
-/// gesture ran, was legitimately skipped or left its pod visibly pending —
+/// settled cleanly consumes the machine-boot token, every owed boot
+/// gesture ran, was legitimately skipped or left its pod visibly pending,
 /// and, when it was the user's own "Reconcile the containers" gesture, the
 /// inventory-unread token too: that gesture is exactly what the token asks
 /// for, where a launch can only publish it.
@@ -1263,12 +1263,12 @@ pub fn settle_machine_tokens(
 /// run yet: it is written BEFORE the Machine is driven and consumed only
 /// after the startup rollout drove every owed gesture, or by a full
 /// Container switch whose explicit start gestures repair everything. A kill
-/// between the boot and the gestures — a window spanning the whole image
-/// pre-pull — would otherwise leave the next launch a running Machine
+/// between the boot and the gestures, a window spanning the whole image
+/// pre-pull, would otherwise leave the next launch a running Machine
 /// (machine_booted false), a complete Quadlet listing and current applied
 /// markers: no gesture is replanned and an enabled pod that missed its boot
 /// stays down for good (issue #67). A launch finding the token treats the
-/// Machine as app-booted; a stale token is benign — `start` is a no-op on a
+/// Machine as app-booted; a stale token is benign, `start` is a no-op on a
 /// running pod and the InvocationID arbitration preserves manual stops.
 const MACHINE_BOOT_PENDING: &str = "machine-boot.pending";
 
@@ -1278,7 +1278,7 @@ pub fn mark_machine_boot_pending(reference_dir: &Path) -> std::io::Result<()> {
 }
 
 /// An indeterminate read is reported as such: the caller treats it as a
-/// present token — over-scheduling the benign boot gestures rather than
+/// present token, over-scheduling the benign boot gestures rather than
 /// stranding a pod that missed its boot.
 pub fn machine_boot_pending(reference_dir: &Path) -> std::io::Result<bool> {
     match std::fs::metadata(reference_dir.join(MACHINE_BOOT_PENDING)) {
@@ -1297,7 +1297,7 @@ pub fn clear_machine_boot_pending(reference_dir: &Path) -> std::io::Result<()> {
 }
 
 /// Whether the reference copy under this slug is pinned to ANOTHER
-/// project's identity — the ghost a failed orphan cleanup left behind,
+/// project's identity, the ghost a failed orphan cleanup left behind,
 /// whose freed hostname a new project reuses. A per-project gesture must
 /// not deposit over it: overwriting the copy would adopt the ghost's
 /// still-running workload as this project's (review of PR #63). No copy at
@@ -1307,7 +1307,7 @@ pub fn foreign_identity_copy(reference_dir: &Path, slug: &str, volume_key: &str)
     match std::fs::read_to_string(&file) {
         Ok(content) => Ok(recorded_identity(&content) != Some(volume_key)),
         // No pod copy: family files without their identity bearer are a
-        // partial-deposit residue that cannot prove its owner — treated as
+        // partial-deposit residue that cannot prove its owner, treated as
         // foreign so the sweep reclaims it before any deposit (review of
         // PR #63).
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -1322,7 +1322,7 @@ pub fn foreign_identity_copy(reference_dir: &Path, slug: &str, volume_key: &str)
 
 /// Reads the desired state from the host reference copy of the pod file:
 /// the presence of its `[Install]` section (ADR 0017). `None` when no
-/// reference copy exists — the project was never deposited — or when the
+/// reference copy exists, the project was never deposited, or when the
 /// copy records another identity: a deleted project's ghost copy must not
 /// hand its desired state to a project reusing the freed slug (review of
 /// PR #63). Any other read failure propagates: the copy is the source of
@@ -1348,7 +1348,7 @@ fn desired_state(reference_dir: &Path, slug: &str, volume_key: &str) -> Result<O
 /// Whether a Unit file stem read from the reference dir may travel to the
 /// remote shell: Fadogen only ever writes lowercase alphanumeric plus hyphens,
 /// and service names derived from a stem end up unquoted on `systemctl`
-/// command lines — a foreign file must be ignored, never forwarded.
+/// command lines, a foreign file must be ignored, never forwarded.
 fn is_shell_safe_stem(stem: &str) -> bool {
     !stem.is_empty()
         && stem
@@ -1360,7 +1360,7 @@ fn is_shell_safe_stem(stem: &str) -> bool {
 /// the Unit files to remove, and the host-side applied markers to clean.
 pub struct OrphanUnits {
     /// Units in removal order, per slug: pod first, then volumes, then
-    /// containers — the removal stops in reverse, members before their pod.
+    /// containers, the removal stops in reverse, members before their pod.
     pub units: Vec<Unit>,
     /// Applied-marker files of the orphan slugs (host-side only, nothing is
     /// deposited under these names).
@@ -1371,8 +1371,8 @@ pub struct OrphanUnits {
 /// keeps its pod running, holding its published port and coming back at
 /// every Machine boot, and its ghost reference copy would hand its desired
 /// state to a future project reusing the slug (ADR 0017). The orphan slugs
-/// derive from the reference `.pod` stems — a deleted project's volume_key
-/// is no longer in the database — and every file is attributed by the
+/// derive from the reference `.pod` stems, a deleted project's volume_key
+/// is no longer in the database, and every file is attributed by the
 /// shapes the catalog emits ([`catalog::file_belongs_to_project`]): a plain
 /// prefix match would swallow the files of a living `app-db` under a
 /// deleted `app` (review of PR #59), and a longest-slug rule would swallow
@@ -1382,8 +1382,8 @@ pub struct OrphanUnits {
 /// `living` maps each living slug to its volume key, and the deposited
 /// `.pod`'s `# FadogenProject=` line arbitrates a reused slug: a living slug
 /// whose deposited pod records ANOTHER identity holds a deleted project's
-/// ghost family — pod, containers, marker, and the volumes whose file name
-/// carries a foreign key — which is removed so the living project can
+/// ghost family, pod, containers, marker, and the volumes whose file name
+/// carries a foreign key, which is removed so the living project can
 /// deposit its own files (review of PR #63). A file the living identity
 /// actually owns is never removed. Only Unit files and markers are listed:
 /// the named volumes in the Machine survive their project, the purge stays
@@ -1422,7 +1422,7 @@ pub fn orphan_project_units(
         }
     }
 
-    // Every catalog-shaped file names a slug — not only the `.pod` copies:
+    // Every catalog-shaped file names a slug, not only the `.pod` copies:
     // a partial deposit can leave member copies behind with no pod file at
     // all, and a scan keyed on pods alone would report a clean sweep while
     // those members survive in the Machine and the reference dir for good
@@ -1440,7 +1440,7 @@ pub fn orphan_project_units(
     // The living slugs whose deposited `.pod` records another identity: a
     // deleted project's ghost still holding a reused slug. Its whole file
     // family is reclaimed below. An unreadable copy aborts the sweep
-    // instead — classifying it either way guesses: non-ghost would let the
+    // instead, classifying it either way guesses: non-ghost would let the
     // sweep report success and a switch then adopt an unremoved ghost
     // under the living identity, ghost would tear down what may be the
     // living project's own pod (review of PR #63).
@@ -1455,7 +1455,7 @@ pub fn orphan_project_units(
                 }
             }
             // No pod copy: a family without its identity bearer cannot
-            // prove its owner — reclaimed conservatively, a living
+            // prove its owner, reclaimed conservatively, a living
             // project's own partial residue is redeposited whole by its
             // next rollout anyway (review of PR #63).
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -1583,7 +1583,7 @@ pub fn orphan_project_units(
 
 /// The living slugs whose deposited `.pod` still records ANOTHER identity:
 /// a deleted project's ghost holding a reused slug. After a FAILED orphan
-/// removal, the switch must neither redeposit nor drive these slugs — the
+/// removal, the switch must neither redeposit nor drive these slugs, the
 /// new rendering would take over the ghost's identity file while the ghost
 /// pod may still run, and later sweeps could then never stop it (review of
 /// PR #63). An unreadable copy reads as not ghost-held, like the sweep's
@@ -1614,7 +1614,7 @@ pub async fn ghost_held_living_slugs(
                 }
             }
             // No pod copy: an identity-less family is held conservatively,
-            // exactly like the sweep classifies it — and so is a slug
+            // exactly like the sweep classifies it, and so is a slug
             // whose deletion tombstone names ANOTHER identity: the old
             // project's residue may exist only remotely, invisible to
             // every host-file check, and depositing over it before the
@@ -1627,7 +1627,7 @@ pub async fn ghost_held_living_slugs(
                     ghost_held.insert(slug);
                 }
             }
-            // Unreadable: held conservatively — a gesture must not deposit
+            // Unreadable: held conservatively, a gesture must not deposit
             // over a copy whose identity cannot be established (review of
             // PR #63).
             Err(_) => {
@@ -1641,7 +1641,7 @@ pub async fn ghost_held_living_slugs(
 /// Removes the deposited Units of every project no longer in the database:
 /// stop, rm, daemon-reload through [`super::units::remove_units`] (reference
 /// copies included), then the host-side applied markers. Living slugs come
-/// from the whole database — a project whose tree is missing is skipped by
+/// from the whole database, a project whose tree is missing is skipped by
 /// the resolution but NOT deleted, and its Units must survive. A project
 /// row whose local URL is unusable aborts the removal instead: guessing its
 /// slug wrong could tear down a living project's pod.
@@ -1652,8 +1652,8 @@ pub async fn ghost_held_living_slugs(
 /// The deletion tombstone of `slug`: written at every project deletion,
 /// whatever the active mode, and consumed by the next Container sweep. A
 /// first deposit can land remote Quadlets and lose the Machine before ANY
-/// host reference copy is written; once the row is gone — possibly while
-/// Native mode was active — only this durable identity can make that
+/// host reference copy is written; once the row is gone, possibly while
+/// Native mode was active, only this durable identity can make that
 /// residue discoverable (review of PR #63). The `.tombstone` extension
 /// keeps it out of every Unit-file scan.
 fn tombstone_file_name(slug: &str) -> String {
@@ -1662,7 +1662,7 @@ fn tombstone_file_name(slug: &str) -> String {
 
 /// Serializes every tombstone read-modify-write: a deletion appending a
 /// reused slug's new identity can otherwise interleave with the sweep's
-/// consumption, whose stale snapshot would then overwrite — and lose — the
+/// consumption, whose stale snapshot would then overwrite, and lose, the
 /// freshly appended key, the residue's only durable identity (review of
 /// PR #63). Both critical sections are fully synchronous, so a plain mutex
 /// is never held across an await.
@@ -1672,7 +1672,7 @@ static TOMBSTONE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// tombstone already standing for the slug is MERGED, never overwritten: a
 /// reused hostname deleted again must not erase the first deletion's
 /// identity, whose keyed volume Quadlets would then stay undiscoverable
-/// forever — one identity per line (review of PR #63).
+/// forever, one identity per line (review of PR #63).
 pub fn write_deletion_tombstone(
     reference_dir: &Path,
     slug: &str,
@@ -1697,7 +1697,7 @@ pub fn write_deletion_tombstone(
         keys.push(volume_key.to_string());
     }
     // Atomic: a truncate-then-write could lose every pending identity if
-    // the process dies in between — the token is those identities' only
+    // the process dies in between, the token is those identities' only
     // durable trace (review of PR #63).
     super::units::write_atomically(&path, &keys.join("\n"))
 }
@@ -1731,8 +1731,8 @@ fn deletion_tombstones(reference_dir: &Path) -> Result<Vec<(String, String)>> {
         else {
             continue;
         };
-        // A tombstone that cannot be read — or whose identity is malformed
-        // — may be the only evidence of another identity's remote residue:
+        // A tombstone that cannot be read, or whose identity is malformed
+        //, may be the only evidence of another identity's remote residue:
         // the sweep fails closed instead of silently reporting a clean run
         // the per-project guard would then trust (review of PR #63).
         let content = std::fs::read_to_string(entry.path())
@@ -1761,8 +1761,8 @@ fn deletion_tombstones(reference_dir: &Path) -> Result<Vec<(String, String)>> {
 }
 
 /// Whether a deletion tombstone stands under `slug` with ANOTHER identity:
-/// a deleted project's residue may exist only remotely — no host reference
-/// family for [`foreign_identity_copy`] to see — and a per-project deposit
+/// a deleted project's residue may exist only remotely, no host reference
+/// family for [`foreign_identity_copy`] to see, and a per-project deposit
 /// over that slug must run the sweep first, so the tombstone pass reclaims
 /// the old family before the new one lands (review of PR #63).
 pub fn has_differing_tombstone(reference_dir: &Path, slug: &str, volume_key: &str) -> bool {
@@ -1772,7 +1772,7 @@ pub fn has_differing_tombstone(reference_dir: &Path, slug: &str, volume_key: &st
         // An unreadable tombstone may be the ONLY remaining evidence that
         // the remote workload belongs to another identity: failing open
         // would deposit over the possibly running ghost. Conservatively
-        // differing — the guard then runs the sweep, whose own reads
+        // differing, the guard then runs the sweep, whose own reads
         // surface the real story (review of PR #63).
         Err(_) => true,
     }
@@ -1781,7 +1781,7 @@ pub fn has_differing_tombstone(reference_dir: &Path, slug: &str, volume_key: &st
 /// Consumes ONE identity from a slug's tombstone, removing the file once
 /// no identity remains. Fallible: a token that cannot be consumed would
 /// repeat the blind removal at every later sweep and recreate the banner
-/// whenever the Machine is unavailable — the sweep must not report a
+/// whenever the Machine is unavailable, the sweep must not report a
 /// completed run over it (review of PR #63).
 fn clear_deletion_tombstone_key(reference_dir: &Path, slug: &str, volume_key: &str) -> Result<()> {
     let _guard = TOMBSTONE_LOCK
@@ -1820,7 +1820,7 @@ fn clear_deletion_tombstone_key(reference_dir: &Path, slug: &str, volume_key: &s
 /// The blind, identity-driven half of the orphan sweep: every pending
 /// deletion tombstone whose slug no living project claims has every file
 /// name the catalog can have emitted for its identity stopped and removed
-/// remotely, host homonyms and marker included — then the tombstone is
+/// remotely, host homonyms and marker included, then the tombstone is
 /// consumed. A living slug's tombstone is dropped: the reused hostname is
 /// governed by the identity checks instead (review of PR #63).
 async fn remove_tombstoned_residue(
@@ -1852,7 +1852,7 @@ async fn remove_tombstoned_residue(
     for (slug, tombstone_key) in &tombstones {
         // A reused hostname: the tombstone still names the OLD identity's
         // residue. With the living project's own pod copy deposited, the
-        // homonymous remote files are the living project's — only the old
+        // homonymous remote files are the living project's, only the old
         // identity's volumes remain removable by name; with no such copy,
         // any homonymous remote residue is the old project's, removed
         // whole (review of PR #63). A tombstone matching the living
@@ -1860,9 +1860,9 @@ async fn remove_tombstoned_residue(
         let names = match living.get(slug) {
             Some(living_key) if living_key == tombstone_key => {
                 // The identity still lives: this tombstone was written by
-                // a deletion that has not committed yet — the write
+                // a deletion that has not committed yet, the write
                 // precedes the row removal, and deletions do not hold the
-                // mode switch lock — or by one that failed right after.
+                // mode switch lock, or by one that failed right after.
                 // Erased here, a rollout resolved before the row vanished
                 // could still deposit the project, fail past its remote
                 // writes, and leave residue with no row, copy or tombstone
@@ -1893,11 +1893,11 @@ async fn remove_tombstoned_residue(
 
 /// Blindly stops and removes the given catalog-shaped file `names` of
 /// `slug`, remotely and in the host reference dir: the identity-derived
-/// removal for residue no host file can name — a deleted project's
+/// removal for residue no host file can name, a deleted project's
 /// tombstone, or a degraded switch-off whose reference copy never landed
 /// (review of PR #63). The pod service is stopped only when the whole
 /// family goes (the `.pod` name is present): a volumes-only pass must not
-/// stop — nor unmark — a living project's homonymous pod.
+/// stop, nor unmark, a living project's homonymous pod.
 pub(crate) async fn blind_remove_identity(
     podman: &impl crate::infra::podman::PodmanPort,
     reference_dir: &Path,
@@ -2019,7 +2019,7 @@ pub fn write_pod_copy(reference_dir: &Path, slug: &str, identity: &str, switched
 /// identity that project's `.pod` copy records (ADR 0017) and the desired
 /// state its `[Install]` section says.
 ///
-/// Derived from the host reference copies alone — no database, no PHP
+/// Derived from the host reference copies alone, no database, no PHP
 /// resolution, and never `podman quadlet list`, which only exists from
 /// Podman 5.6 while the floor is 5.4 (issue #146), so a broken database
 /// row can never hide a running pod. A deleted project's still-deposited
@@ -2395,7 +2395,7 @@ mod tests {
     async fn a_ghost_copy_of_a_reused_slug_never_hands_over_its_desired_state() {
         // A project deleted in Native mode leaves its reference files until
         // the next Container reconciliation; a new project reusing the
-        // freed hostname must not inherit the ghost's [Install] — the
+        // freed hostname must not inherit the ghost's [Install], the
         // deposited file pins the project identity (# FadogenProject=<key>),
         // and a copy carrying another identity (or none) reads as
         // never-deposited: the birth rule applies (review of PR #63).
@@ -2429,7 +2429,7 @@ mod tests {
             "the ghost's [Install] belongs to the ghost"
         );
 
-        // Its own birth gesture is what births it — on, and from its own
+        // Its own birth gesture is what births it, on, and from its own
         // intent alone.
         SqliteProjectRepository::new(pool.clone())
             .set_container_born_on(&reborn.id, true)
@@ -2446,7 +2446,7 @@ mod tests {
     async fn orphan_removal_reclaims_a_living_slug_held_by_a_ghost_identity() {
         // The ghost files of a deleted project whose slug a living project
         // reuses: same names, other identity. The `.pod` identity line
-        // arbitrates — a living slug whose deposited pod carries another
+        // arbitrates, a living slug whose deposited pod carries another
         // key loses the whole file family to the orphan removal, and the
         // living project deposits its own files afterwards (review of
         // PR #63).
@@ -2505,7 +2505,7 @@ mod tests {
     #[tokio::test]
     async fn blind_removal_reclaims_remote_residue_without_any_host_file() {
         // A first deposit stranded remote Quadlets before ANY host
-        // reference copy was written, then the project was deleted — its
+        // reference copy was written, then the project was deleted, its
         // deletion tombstone is the only trace: every catalog shape for
         // that identity is stopped and removed remotely, and the tombstone
         // is consumed (review of PR #63).
@@ -2575,7 +2575,7 @@ mod tests {
         // `.pod`, and a NEW project reuses the hostname: without the
         // identity bearer the family cannot prove its owner, and
         // preserving it would let the next deposit adopt the old workload.
-        // Reclaimed conservatively — a living project's own partial
+        // Reclaimed conservatively, a living project's own partial
         // residue is redeposited whole by its next rollout (review of
         // PR #63).
         let (_dir, pool, reference_dir) = setup().await;
@@ -2663,8 +2663,8 @@ mod tests {
     #[tokio::test]
     async fn a_first_deposit_follows_the_durable_birth_flag_alone() {
         // No reference copy: first deposit. The durable flag IS the intent
-        // a gesture recorded — a project the gesture switched OFF is
-        // resolved off, one it switched ON is resolved on — and a project
+        // a gesture recorded, a project the gesture switched OFF is
+        // resolved off, one it switched ON is resolved on, and a project
         // no gesture ever touched is not resolved at all: the app never
         // births a pod by itself (ADR 0017, ADR 0025).
         let (_dir, pool, reference_dir) = setup().await;
@@ -2842,7 +2842,7 @@ mod tests {
             .unwrap();
         create_project(&pool, "myapp", "8.4", None).await;
         // A directory under the pod file's name: readable as a path, not as
-        // a file — any error but NotFound must surface.
+        // a file, any error but NotFound must surface.
         std::fs::create_dir(reference_dir.join("fadogen-myapp.pod")).unwrap();
 
         let resolved = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
@@ -2879,7 +2879,7 @@ mod tests {
         // The "Reconcile the containers" action replaces the global switch,
         // the only gesture that ever cleared the inventory-unread token: it
         // consumes both durable Machine tokens when the pass settles
-        // without a failure, and keeps both after one — a stale token only
+        // without a failure, and keeps both after one, a stale token only
         // re-schedules idempotent gestures, where a consumed one would
         // strand a pod the failure left down (issue #67, ADR 0025).
         let dir = tempfile::tempdir().expect("temp dir");
@@ -3090,7 +3090,7 @@ mod tests {
     fn orphan_units_derive_from_the_pod_stems_and_the_emitted_shapes() {
         // A deleted project's volume_key is no longer in the database: the
         // orphan slugs derive from the reference `.pod` stems, and every
-        // file is attributed by the shapes the catalog actually emits —
+        // file is attributed by the shapes the catalog actually emits,
         // a plain `fadogen-app-` prefix match would swallow the files of the
         // living `app-db` project (review of PR #59).
         let dir = tempfile::tempdir().unwrap();
@@ -3117,7 +3117,7 @@ mod tests {
 
         let orphans = orphan_project_units(reference_dir, &living).unwrap();
 
-        // Removal order per slug: pod first, then volumes, then containers —
+        // Removal order per slug: pod first, then volumes, then containers,
         // the removal stops in reverse, members before their pod.
         let names: Vec<String> = orphans.units.iter().map(Quadlet::file_name).collect();
         assert_eq!(
@@ -3140,8 +3140,8 @@ mod tests {
         // not a file of the deleted `app-php` project: a longest-slug prefix
         // rule would attribute it to the longer orphan and tear the living
         // project down (review of PR #63). Attribution follows the shapes
-        // the catalog emits — a `.pod` carries the bare slug, a member
-        // carries a known role, a volume a key and an engine — and a file a
+        // the catalog emits, a `.pod` carries the bare slug, a member
+        // carries a known role, a volume a key and an engine, and a file a
         // living slug can own is never removed.
         let dir = tempfile::tempdir().unwrap();
         let reference_dir = dir.path();
@@ -3179,9 +3179,9 @@ mod tests {
     async fn orphan_removal_stops_removes_the_files_and_cleans_the_markers() {
         // A project deleted while its Units were deposited leaves a pod that
         // keeps running, holds its published port and comes back at every
-        // Machine boot: the reconciliation removes the orphan files — the
+        // Machine boot: the reconciliation removes the orphan files, the
         // named volumes in the Machine survive, only the Unit files go
-        // (ADR 0017) — and the host-side applied marker with them.
+        // (ADR 0017), and the host-side applied marker with them.
         let (_dir, pool, reference_dir) = setup().await;
         for (name, content) in [
             ("fadogen-ghost.pod", "[Pod]\n"),
@@ -3458,8 +3458,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_shared_native_services_of_an_env_travel_into_the_pod() {
-        // Typesense and Garage keep the port their `.env` carries — the
-        // generation wrote the native one — so the resolution only has to
+        // Typesense and Garage keep the port their `.env` carries, the
+        // generation wrote the native one, so the resolution only has to
         // carry what the derivation found.
         let (_dir, pool, reference_dir) = setup().await;
         php_repo::set_default_php_version(&pool, "8.4")
@@ -3492,7 +3492,7 @@ mod tests {
         // Only recreating a container propagates a pinned variable, so the
         // question a port move raises is whether the pods still run the
         // current rendering. Reverb's port is read from the installed
-        // service, so moving it does change it — which is what
+        // service, so moving it does change it, which is what
         // [`port_change_reaches_pods`] answers for the gesture.
         let (_dir, pool, reference_dir) = setup().await;
         php_repo::set_default_php_version(&pool, "8.4")
@@ -3545,7 +3545,7 @@ mod tests {
     async fn the_cache_member_follows_the_native_instance_that_listens_on_its_own_port() {
         // The .env only ever says `redis` and a port. The project's native
         // instance is the installed cache that listens on THAT port, and its
-        // flavour and its major become the member's (ADR 0025) — another
+        // flavour and its major become the member's (ADR 0025), another
         // instance on another port belongs to another project.
         let (_dir, pool, reference_dir) = setup().await;
         php_repo::set_default_php_version(&pool, "8.4")
@@ -3579,8 +3579,8 @@ mod tests {
     #[tokio::test]
     async fn a_deposited_cache_member_keeps_its_engine_against_a_native_instance() {
         // Second rank of the order, right behind the birth gesture: the
-        // engine is the one read back from the member already deposited —
-        // the reference copy IS the state (ADR 0017) — and a native
+        // engine is the one read back from the member already deposited,
+        // the reference copy IS the state (ADR 0017), and a native
         // instance of the other flavour that starts listening on the
         // project's own port does not take it back (ADR 0025).
         let (_dir, pool, reference_dir) = setup().await;
@@ -3864,7 +3864,7 @@ mod tests {
     fn the_machine_boot_token_can_be_marked_probed_and_cleared() {
         // The token records that the app booted (or waited on) the Machine
         // and the boot gestures owed to that boot may not have run: a kill
-        // between the boot and the gestures — the whole image pre-pull —
+        // between the boot and the gestures, the whole image pre-pull,
         // would otherwise strand every enabled pod that missed its boot
         // behind a current applied marker (issue #67). Clearing an absent
         // token is a no-op; marking creates the reference dir if needed.
@@ -3884,7 +3884,7 @@ mod tests {
     #[test]
     fn reconciliation_follows_the_applied_marker() {
         // The applied marker records the configuration the pod was last
-        // known to run (or to be stopped) with — separate from the
+        // known to run (or to be stopped) with, separate from the
         // deposited reference copies, whose advancing only means the files
         // landed, not that the running containers reloaded them. A pod
         // without a marker, or whose marker records another configuration,
@@ -3926,7 +3926,7 @@ mod tests {
         // A memory_limit raised in the settings changes the rendered PHP
         // member, so the existing redeposit path catches it: the applied
         // marker records the old rendering and the pod reads as pending
-        // again — no dedicated wiring (issue #56).
+        // again, no dedicated wiring (issue #56).
         let dir = tempfile::tempdir().unwrap();
         let reference_dir = dir.path();
         let pod = plain_pod("phpcfg");
@@ -4004,7 +4004,7 @@ mod tests {
     #[tokio::test]
     async fn the_symfony_dotenv_cascade_overrides_the_base_file() {
         // Symfony's loadEnv layers .env.local and .env.<APP_ENV>[.local]
-        // over .env, later files winning — what the app reads natively.
+        // over .env, later files winning, what the app reads natively.
         // A Laravel project simply has none of the override files.
         let (_dir, pool, reference_dir) = setup().await;
         php_repo::set_default_php_version(&pool, "8.4")

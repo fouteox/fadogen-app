@@ -5,8 +5,8 @@ interface ImagePullState {
   /**
    * Latest progress of every ACTIVE pre-pull batch (mode switch or startup
    * reconciliation, ADR 0015), keyed by batch identity. Batches can
-   * overlap — the startup pull runs outside the mode switch lock, a switch
-   * can start its own — and each one's completion removes only its own
+   * overlap, the startup pull runs outside the mode switch lock, a switch
+   * can start its own, and each one's completion removes only its own
    * entry: a single displayed slot would go blank for the rest of an
    * overlapping download. Buffered globally (the bridge listens at the app
    * root) so a pull already in flight when the dashboard mounts still
@@ -46,7 +46,7 @@ export const useImagePullStore = create<ImagePullState>()((set) => ({
 }));
 
 /**
- * The progress shown to the user: the most recent active batch — batch
+ * The progress shown to the user: the most recent active batch, batch
  * identities come from a monotonic counter, and numeric keys iterate in
  * ascending order.
  */
@@ -59,7 +59,7 @@ export function selectDisplayedProgress(
 /**
  * Merges the event-backed store with the batch the polled mode status
  * reports: a pull can start before the app-root listeners mount (Tauri
- * events are not replayed), and only the backend mirror knows that batch —
+ * events are not replayed), and only the backend mirror knows that batch,
  * but a batch the store saw complete is never resurrected by a stale poll.
  * The newest batch wins: identities come from a monotonic counter.
  */

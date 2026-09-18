@@ -33,7 +33,7 @@ async fn wait_for_dns_propagation(hostname: &str, max_attempts: u32, interval_ms
         {
             Ok(r) => r,
             Err(e) => {
-                warn!("[DNS] Failed to build Cloudflare resolver: {e} — skipping DNS wait");
+                warn!("[DNS] Failed to build Cloudflare resolver: {e}, skipping DNS wait");
                 return;
             }
         };
@@ -48,7 +48,7 @@ async fn wait_for_dns_propagation(hostname: &str, max_attempts: u32, interval_ms
         }
     }
     warn!(
-        "[DNS] {hostname} did not resolve after {max_attempts} attempts (~{}ms) — proceeding anyway",
+        "[DNS] {hostname} did not resolve after {max_attempts} attempts (~{}ms), proceeding anyway",
         max_attempts as u64 * interval_ms
     );
 }
@@ -56,7 +56,7 @@ async fn wait_for_dns_propagation(hostname: &str, max_attempts: u32, interval_ms
 /// Waits for the tunnel to be HTTP-reachable.
 ///
 /// Sends GET requests to `https://{hostname}/` and considers any HTTP response
-/// (2xx, 3xx, 4xx, 5xx) as success — only connection errors count as failure.
+/// (2xx, 3xx, 4xx, 5xx) as success, only connection errors count as failure.
 async fn wait_for_http_reachable(hostname: &str, max_attempts: u32, interval_ms: u64) {
     let url = format!("https://{hostname}/");
 
@@ -93,7 +93,7 @@ async fn wait_for_http_reachable(hostname: &str, max_attempts: u32, interval_ms:
     }
 
     warn!(
-        "[Tunnel] {hostname} not HTTP-reachable after {max_attempts} attempts — proceeding anyway"
+        "[Tunnel] {hostname} not HTTP-reachable after {max_attempts} attempts, proceeding anyway"
     );
 }
 

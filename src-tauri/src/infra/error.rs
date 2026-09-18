@@ -25,7 +25,7 @@ pub enum InfraError {
 
     /// The server answered 404. Distinct from every other download failure:
     /// a metadata file this platform does not have answers 404, while an
-    /// offline machine answers nothing — and the two mean opposite things
+    /// offline machine answers nothing, and the two mean opposite things
     /// (ADR 0025).
     #[error("Not found: {0}")]
     NotFound(String),

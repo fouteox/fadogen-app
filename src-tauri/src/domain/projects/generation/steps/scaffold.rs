@@ -41,7 +41,7 @@ pub async fn scaffold(
 /// Unlike the Laravel scaffold, `--no-scripts` must NOT be passed: Flex
 /// applies its recipes (the `.env`, `config/`, `symfony.lock`) from
 /// Composer's script events (`POST_CREATE_PROJECT_CMD`, `POST_UPDATE_CMD`),
-/// which `--no-scripts` suppresses — the project would come out without any
+/// which `--no-scripts` suppresses, the project would come out without any
 /// configuration.
 pub fn build_symfony_scaffold_args(project_name: &str) -> Vec<&str> {
     vec![

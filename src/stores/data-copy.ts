@@ -7,7 +7,7 @@ interface DataCopyState {
    * by project. A logical dump does not announce its size, so the backend
    * names what it is doing instead of counting bytes. Buffered globally
    * (the bridge listens at the app root), and the backend closes every
-   * copy — on failure too — so the store never keeps a stale entry.
+   * copy, on failure too, so the store never keeps a stale entry.
    */
   phases: Record<string, DataCopyPhase>;
 

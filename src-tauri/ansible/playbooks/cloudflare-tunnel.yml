@@ -3,8 +3,8 @@
 # deploy user (ADR 0005), replacing the former apt-installed host service.
 #
 # Imports the podman role first: on the first provisioning run this playbook
-# executes before provision-server.yml — the connector must be proven from the
-# outside before hardening closes the public SSH port — so the rootless runtime
+# executes before provision-server.yml, the connector must be proven from the
+# outside before hardening closes the public SSH port, so the rootless runtime
 # the Unit needs (Podman, subids, linger, Quadlet directory) is guaranteed
 # here. Both roles are idempotent, so the later provision-server run is a no-op.
 
@@ -14,7 +14,7 @@
   gather_facts: true
 
   # Required variables (passed via extra-vars from the provisioning service):
-  # - tunnel_token: connector token (SENSITIVE — staged via the 0600 vars file)
+  # - tunnel_token: connector token (SENSITIVE, staged via the 0600 vars file)
   # - cloudflared_image_tag: pinned connector image tag, piloted by the app
   # - fadogen_target_user: the deploy user (created by prepare-ssh.yml)
   # Optional:

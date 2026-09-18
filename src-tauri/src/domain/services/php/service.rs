@@ -1,4 +1,4 @@
-//! PHP service layer — business logic and orchestration.
+//! PHP service layer, business logic and orchestration.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -397,8 +397,8 @@ impl RuntimeRemoval for PhpService {
 }
 
 impl PhpService {
-    /// The default the removal would migrate to if `version` — the current
-    /// default — were removed: the greatest remaining installed version,
+    /// The default the removal would migrate to if `version`, the current
+    /// default, were removed: the greatest remaining installed version,
     /// mirroring [`Self::pick_new_default`] but computed WITHOUT removing
     /// anything, so the Container guard can validate the successor before
     /// the destructive removal (review of PR #63).

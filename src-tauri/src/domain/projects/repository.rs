@@ -133,7 +133,7 @@ impl SqliteProjectRepository {
     /// Updates a project's PHP version.
     /// Sets whether the project is born switched on in Container mode: the
     /// birth intent follows the FINAL serialized mode decision, in both
-    /// directions — it can differ from the pre-pipeline snapshot the row
+    /// directions, it can differ from the pre-pipeline snapshot the row
     /// was created with (review of PR #63).
     pub async fn set_container_born_on(&self, id: &str, born_on: bool) -> Result<i64> {
         let revision: i64 = sqlx::query_scalar(
@@ -297,7 +297,7 @@ impl SqliteProjectRepository {
     /// Atomically claims a published container port for a project (ADR 0014).
     /// The guarded UPDATE persists in one statement and returns false when
     /// the claim loses: either another project already holds the port, or
-    /// the project itself already holds one — the first claim is final, a
+    /// the project itself already holds one, the first claim is final, a
     /// concurrent same-project allocation must never move it.
     pub async fn try_claim_container_port(&self, id: &str, port: u16) -> Result<bool> {
         let now = crate::infra::now_rfc3339();

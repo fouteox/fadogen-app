@@ -139,7 +139,7 @@ async fn published_service_builds_land_in_the_fixture_cache() {
 /// The credentials a generated project announces have to be the ones the shared
 /// Reverb serves, and nothing in this repository starts that server with them:
 /// they travel with the published archive, in the `.env` its own Laravel
-/// application reads. Typesense and Garage need no equivalent — the app passes
+/// application reads. Typesense and Garage need no equivalent, the app passes
 /// their key on the command line, so the repository is already the authority.
 ///
 /// This reads that file out of the published build and holds the constants to

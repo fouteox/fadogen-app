@@ -1,4 +1,4 @@
-# Fadogen server firewall — managed by Ansible, never edited by hand.
+# Fadogen server firewall, managed by Ansible, never edited by hand.
 # Applied atomically: the table is declared (a no-op when present), deleted,
 # then redefined, all in one `nft -f` transaction. Only this table is touched;
 # netavark keeps its own tables and no chain here hooks FORWARD, so rootless

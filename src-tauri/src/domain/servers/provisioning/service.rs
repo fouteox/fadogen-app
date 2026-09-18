@@ -27,8 +27,8 @@ const CLOUDFLARE_TUNNEL_PLAYBOOK: &str = "playbooks/cloudflare-tunnel.yml";
 /// Pinned tag of the `cloudflare/cloudflared` connector image deployed as a
 /// rootless Unit on tunneled servers (ADR 0005): never `latest`, no AutoUpdate,
 /// no replica. Proven end to end by spike #15. Updating the fleet is a
-/// deliberate act: bump this constant, ship the app, re-provision — each switch
-/// costs ~90–96 s of tunnel SSH outage, and an unpullable tag leaves the Unit
+/// deliberate act: bump this constant, ship the app, re-provision, each switch
+/// costs ~90-96 s of tunnel SSH outage, and an unpullable tag leaves the Unit
 /// retrying with the access down, so rolling back means reverting this tag and
 /// re-provisioning again.
 const CLOUDFLARED_IMAGE_TAG: &str = "2026.8.2";
@@ -37,13 +37,13 @@ const CLOUDFLARED_IMAGE_TAG: &str = "2026.8.2";
 const BECOME_FILE: &str = ".become-pass";
 
 /// The dedicated non-root user the app always creates and manages. Not
-/// configurable — every provisioned server is managed through `deploy`, whose
+/// configurable, every provisioned server is managed through `deploy`, whose
 /// only capabilities are rootless Podman and its own systemd user instance.
 pub const MANAGED_USER: &str = "deploy";
 
 /// The dedicated privileged automation user (key-only, passwordless sudo, never
 /// root) created on every server. Used for privileged operations the
-/// unprivileged `deploy` user cannot perform — closing the SSH port behind a
+/// unprivileged `deploy` user cannot perform, closing the SSH port behind a
 /// tunnel, and re-provisioning.
 pub const ADMIN_USER: &str = "admin";
 
@@ -54,7 +54,7 @@ const INITIAL_CONNECT_DEADLINE: Duration = Duration::from_secs(180);
 /// Keep retrying the tunnel verification for this long: a freshly created CNAME
 /// and connector take a moment to register at Cloudflare's edge, and after a
 /// deferred connector restart (re-provisioning with a new image tag) the access
-/// is down for the measured ~90–96 s of edge re-registration, pull included.
+/// is down for the measured ~90-96 s of edge re-registration, pull included.
 const TUNNEL_VERIFY_DEADLINE: Duration = Duration::from_secs(180);
 
 /// Delay between connection/verification attempts.
@@ -62,7 +62,7 @@ const CONNECT_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// How long a tunneled re-provisioning waits before verifying the tunnel. The
 /// connector role's deferred restart fires ~15 s after its play (the transient
-/// unit's grace sleep in `roles/cloudflared/tasks/main.yml` — keep this well
+/// unit's grace sleep in `roles/cloudflared/tasks/main.yml`, keep this well
 /// above it): holding verification past that window guarantees a success can
 /// only come from the connector carrying the new configuration, never from the
 /// old one answering just before the swap.
@@ -74,7 +74,7 @@ const DEFERRED_RESTART_SETTLE: Duration = Duration::from_secs(30);
 /// Connect with the server's **initial** credentials (the first connection),
 /// install the Ansible runtime + Galaxy roles, then **always** create the
 /// dedicated `deploy` user and deploy the server's managed public key. User
-/// creation runs via `sudo` — a no-op when connected as root, and using the
+/// creation runs via `sudo`, a no-op when connected as root, and using the
 /// sudo password (or passwordless sudo) otherwise.
 ///
 /// The managed user is verified reachable by the managed key *before* hardening
@@ -127,7 +127,7 @@ where
     transfer::upload_files(&ssh, REMOTE_ROOT, &assets::bundle()).await?;
 
     // Provide the sudo password (if any) via a 0600 file so it never appears in
-    // argv — used both by the `apt` step in bootstrap and by the playbooks.
+    // argv, used both by the `apt` step in bootstrap and by the playbooks.
     // `None` means root or passwordless sudo.
     let become_file = match server.sudo_password.as_deref() {
         Some(password) => {
@@ -166,9 +166,9 @@ where
     };
 
     // Drive the first run from an explicit, ordered plan. The ordering is
-    // safety-critical — every reachability check must run *before* hardening
+    // safety-critical, every reachability check must run *before* hardening
     // disables root/password login and (with a tunnel) closes the public SSH
-    // port — so it lives in [`first_run_steps`] and is unit-tested in isolation.
+    // port, so it lives in [`first_run_steps`] and is unit-tested in isolation.
     // The loop short-circuits on the first error, so a failed check aborts before
     // `Harden` ever runs, leaving the server reachable for a retry. The `?`s
     // return from this block (not the function), so the sudo-password file is
@@ -220,7 +220,7 @@ where
                 }
                 FirstRunStep::Harden => {
                     // Harden the server; with a tunnel, this also closes the public
-                    // SSH port (the established session survives — ESTABLISHED,RELATED
+                    // SSH port (the established session survives, ESTABLISHED,RELATED
                     // is accepted).
                     runner::run_playbook(&ssh, &provision, &cancel, &mut on_event).await?;
                 }
@@ -242,8 +242,8 @@ where
     result.map(|()| MANAGED_USER.to_string())
 }
 
-/// A step in the first-run provisioning sequence, ordered so hardening — which
-/// disables root/password login and, with a tunnel, closes the public SSH port —
+/// A step in the first-run provisioning sequence, ordered so hardening, which
+/// disables root/password login and, with a tunnel, closes the public SSH port,
 /// only runs after every reachability check has passed. Extracted as data so this
 /// safety-critical ordering is unit-testable without any network I/O.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,9 +262,9 @@ enum FirstRunStep {
     Harden,
 }
 
-/// Builds the ordered first-run step sequence. `Harden` is always last — after
+/// Builds the ordered first-run step sequence. `Harden` is always last, after
 /// both reachability checks and, with a tunnel, after the connector is installed
-/// and verified — so a broken key or tunnel aborts the run before access is ever
+/// and verified, so a broken key or tunnel aborts the run before access is ever
 /// restricted, never locking the server out.
 fn first_run_steps(has_tunnel: bool) -> Vec<FirstRunStep> {
     let mut steps = vec![
@@ -326,7 +326,7 @@ fn provisioning_vars(
 /// Re-runs the provisioning playbooks against an already-provisioned `server`,
 /// connecting as the privileged `admin` identity (directly, or through the
 /// Cloudflare tunnel when the public port is closed) instead of the initial
-/// credentials — which `mark_provisioned` wiped once hardening disabled root and
+/// credentials, which `mark_provisioned` wiped once hardening disabled root and
 /// password auth. Re-deploys the deploy/admin users and keys, re-applies
 /// hardening, the nftables firewall and the rootless Podman setup, and
 /// reconciles the tunnel connector Unit (if any). Every playbook is idempotent.
@@ -334,8 +334,8 @@ fn provisioning_vars(
 /// On a tunneled server the run rides through the connector it manages, so the
 /// connector playbook runs in deferred mode: a needed restart (an image-tag
 /// update) is scheduled as a detached transient unit after the run, and the
-/// tunnel is then re-verified out-of-band — through the ~90 s edge re-registration
-/// the spike measured — before this returns.
+/// tunnel is then re-verified out-of-band, through the ~90 s edge re-registration
+/// the spike measured, before this returns.
 pub async fn reprovision<F>(
     pool: &SqlitePool,
     server: Server,
@@ -390,9 +390,9 @@ where
     // A deferred restart may be about to replace the connector; prove the tunnel
     // serves before declaring the re-provisioning done. Verification only starts
     // once the deferred-restart window has passed, so a success can never be the
-    // old connector answering just before the swap kills it — after the window,
+    // old connector answering just before the swap kills it, after the window,
     // whatever answers carries the new configuration. The verify deadline then
-    // absorbs the measured ~90–96 s edge re-registration.
+    // absorbs the measured ~90-96 s edge re-registration.
     if let Some(t) = tunnel {
         let admin_private = server.admin_private_key.as_deref().ok_or_else(|| {
             ServerError::Validation("server has no admin private key".to_string())
@@ -418,7 +418,7 @@ where
 /// Ordered playbooks for re-provisioning. On a tunneled server the connector
 /// playbook is always **last**: it may schedule a detached connector restart
 /// (deferred mode) that severs the tunnel the whole run rides on, so nothing may
-/// run after it. `PROVISION_PLAYBOOK` — which re-closes the public SSH port —
+/// run after it. `PROVISION_PLAYBOOK`, which re-closes the public SSH port,
 /// still executes under the established admin session, which survives it
 /// (ESTABLISHED,RELATED), exactly as on the first run. Extracted so the ordering
 /// is unit-testable.
@@ -434,7 +434,7 @@ fn reprovision_playbooks(has_tunnel: bool) -> Vec<&'static str> {
 /// ACME again (with site deployment) must have the global ACME email set, so
 /// refuse with a clear error rather than silently drop the requirement. A
 /// server with no DNS providers needs no email. Until site deployment lands,
-/// no server can register a provider, so this never fires in practice — it is
+/// no server can register a provider, so this never fires in practice, it is
 /// kept for the future ACME/DNS-01 flow.
 fn require_acme_for_existing_dns(dns_providers: &[String], acme_email: Option<&str>) -> Result<()> {
     if !dns_providers.is_empty() && acme_email.is_none_or(str::is_empty) {
@@ -473,7 +473,7 @@ where
                     return Err(e.into());
                 }
                 on_event(ProvisioningEvent::Progress(format!(
-                    "Server not ready yet — retrying SSH connection (attempt {attempt})…"
+                    "Server not ready yet, retrying SSH connection (attempt {attempt})…"
                 )));
                 tokio::select! {
                     () = cancel.cancelled() => {
@@ -701,7 +701,7 @@ async fn verify_root_access(ssh: &SshClient, sudo_password: Option<&str>) -> Res
 
     let Some(password) = sudo_password else {
         return Err(ServerError::Validation(
-            "sudo requires a password — provide a sudo password or enable passwordless sudo"
+            "sudo requires a password: provide a sudo password or enable passwordless sudo"
                 .to_string(),
         ));
     };
@@ -820,7 +820,7 @@ mod tests {
         // Safety invariant: hardening disables root/password login and (with a
         // tunnel) closes the public SSH port. The provisioning loop runs these
         // steps in order and short-circuits on the first error, so every check
-        // sitting *before* `Harden` is a gate — if it fails, `Harden` is never
+        // sitting *before* `Harden` is a gate, if it fails, `Harden` is never
         // reached and the server stays reachable for a retry. Asserting the plan
         // ordering therefore asserts the anti-lockout guarantee for both shapes.
         let position = |steps: &[FirstRunStep], target: FirstRunStep| {
@@ -879,7 +879,7 @@ mod tests {
         );
         // A tunneled re-provisioning rides through the connector it manages: an
         // image-tag update is applied by a detached restart that severs that very
-        // session, so the connector playbook must be the last thing the run does —
+        // session, so the connector playbook must be the last thing the run does,
         // any playbook after it would be killed mid-run. The port-closing
         // PROVISION_PLAYBOOK still runs under the established session (which
         // survives it via ESTABLISHED,RELATED), as on the first run.

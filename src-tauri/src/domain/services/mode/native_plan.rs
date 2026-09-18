@@ -2,7 +2,7 @@
 //!
 //! A project that runs in a pod carries its database and its cache there.
 //! Coming back native needs the same engine at the same major, listening
-//! where the project's `.env` says — the rule of same version that lets the
+//! where the project's `.env` says, the rule of same version that lets the
 //! logical copy cross. This module answers what is missing, from the
 //! metadata the current platform serves, and never from its name: a case
 //! fires where the metadata has no entry, which today happens on Windows
@@ -26,7 +26,7 @@ use crate::domain::units::catalog::{CacheEngine, CachePrefixes, DatabaseEngine};
 /// Everything the plan is computed from, read once by the command layer:
 /// the project's `.env` derivation, the installed native services, the
 /// database and cache members already deposited, and what the current
-/// platform's metadata offers. Pure input — the plan itself reaches
+/// platform's metadata offers. Pure input, the plan itself reaches
 /// nothing.
 pub struct NativePlanInputs<'a> {
     /// The stateful services the project's `.env` asks for.
@@ -34,8 +34,8 @@ pub struct NativePlanInputs<'a> {
     /// Every installed native service, one row per engine and major.
     pub installed: &'a [ServiceVersion],
     /// The engine and major the project's deposited database member records
-    /// (ADR 0017). That member holds the data, so it — not an instance that
-    /// happens to listen on the `.env` port — is the major the project comes
+    /// (ADR 0017). That member holds the data, so it, not an instance that
+    /// happens to listen on the `.env` port, is the major the project comes
     /// back on: the copy only crosses between the same version (ADR 0025).
     pub deposited_database: Option<(DatabaseEngine, String)>,
     /// The engine and major the project's deposited cache member records
@@ -93,7 +93,7 @@ pub struct EnvWrite {
 )]
 pub enum NativePlanWarning {
     /// The redis-protocol member the pod runs is not the one the project
-    /// comes back to — another engine, another major, or both: the keys of
+    /// comes back to, another engine, another major, or both: the keys of
     /// its cache stay in the pod's volume, a copy only crossing between the
     /// same version (ADR 0025).
     ///
@@ -109,7 +109,7 @@ pub enum NativePlanWarning {
     },
     /// The major the project's member runs has no binary on this platform:
     /// it comes back on the highest one served, `None` when the platform
-    /// serves that engine no binary at all — in which case nothing is
+    /// serves that engine no binary at all, in which case nothing is
     /// installed. The rule of same version no longer holds either way, so
     /// the member's data stays in the pod.
     MemberMajorUnavailable {
@@ -125,7 +125,7 @@ pub enum NativePlanWarning {
     CachePrefixesUnknown,
     /// A shared service the project uses has no binary on this platform: it
     /// runs as a member of the pod there, and does not come back native.
-    /// This warns without blocking — the project itself still switches.
+    /// This warns without blocking, the project itself still switches.
     SharedServiceUnavailable { service: SharedService },
     /// The member comes back on a port the `.env` cannot be moved to: a
     /// Messenger transport DSN carries it, and rebuilding that DSN would
@@ -152,7 +152,7 @@ impl NativeSwitchPlan {
 
     /// Refuses the switch while the developer has not validated a plan that
     /// has something to say: nothing installs and nothing is written to the
-    /// `.env` without that validation, warnings included — they are what
+    /// `.env` without that validation, warnings included, they are what
     /// the developer decides with (ADR 0025).
     pub fn require_consent(&self, accepted: bool) -> Result<()> {
         if accepted || self.is_empty() {
@@ -208,7 +208,7 @@ struct MemberPlan {
 /// Where a member of `service_type` at `major` comes back, among the
 /// installed services, following the three cases of ADR 0025: an instance
 /// of that major on `env_port` asks for nothing, one listening elsewhere
-/// moves the project's address, and none at all installs — on `env_port`
+/// moves the project's address, and none at all installs, on `env_port`
 /// when it is free, on the next free port otherwise.
 fn plan_member(
     installed: &[ServiceVersion],
@@ -264,7 +264,7 @@ struct MemberRequest<'a> {
 
 /// The `.env` write that moves a member to `port`, in the shape the key
 /// carrying that port takes: the split key on its own, or the whole URL
-/// rebuilt around the new port — which is what the creation writes and what
+/// rebuilt around the new port, which is what the creation writes and what
 /// the PHP member is pinned to, both on 127.0.0.1.
 ///
 /// `None` when the key cannot be rewritten without dropping what the
@@ -350,7 +350,7 @@ pub fn build_plan(inputs: &NativePlanInputs<'_>) -> NativeSwitchPlan {
                 service_type,
                 // The deposited member is the data: its own major is what
                 // the project must come back on, and only a project with
-                // no member yet falls back to its native instance — the
+                // no member yet falls back to its native instance, the
                 // same answer the pod resolution reads (ADR 0025).
                 major: native_link::database_major(
                     inputs.installed,
@@ -367,7 +367,7 @@ pub fn build_plan(inputs: &NativePlanInputs<'_>) -> NativeSwitchPlan {
     }
     if let Some(cache) = &inputs.derived.cache {
         // No birth choice here: a project coming back native was born long
-        // ago, and its engine is settled by its deposit — by its native
+        // ago, and its engine is settled by its deposit, by its native
         // instance only when it has none.
         let (engine, major) = native_link::resolve_cache(
             inputs.installed,
@@ -631,7 +631,7 @@ mod tests {
         // The platform serves no binary for the major the member runs: the
         // project comes back on the highest one served, the rule of same
         // version no longer holds, and the plan says the data stays in the
-        // pod — the same sentence a cache gets.
+        // pod, the same sentence a cache gets.
         let derived = laravel("DB_CONNECTION=mariadb\nDB_PORT=3306\n");
         let plan = build_plan(&NativePlanInputs {
             derived: &derived,
@@ -1074,7 +1074,7 @@ mod tests {
     #[test]
     fn an_env_port_another_major_holds_installs_beside_it_and_moves_the_env() {
         // MariaDB 10 is the project's native instance, so its member runs
-        // 10 — but this platform stopped serving 10, so the project comes
+        // 10, but this platform stopped serving 10, so the project comes
         // back on 11, which cannot take the port 10 already holds.
         let derived = laravel("DB_CONNECTION=mariadb\nDB_PORT=3306\n");
         let installed = [service(ServiceType::MariaDB, "10", 3306)];
@@ -1145,7 +1145,7 @@ mod tests {
         // The prefix of a project's keys is the only thing that tells them
         // from another project's inside an instance both modes share: a
         // configuration giving them none carries none of them, and the
-        // plan says so at every passage — it is shown going out as much as
+        // plan says so at every passage, it is shown going out as much as
         // coming back (ADR 0025).
         let installed = [service(ServiceType::Redis, "8", 6379)];
         let metadata = macos_metadata();

@@ -155,7 +155,7 @@ Python tests inject the object/metadata crash boundary and exercise input
 validation, the predecessor limit against the request bound, collision handling
 and redacted command diagnostics.
 
-## Results — 2026-09-12
+## Results, 2026-09-12
 
 The full local controller passed in a disposable Debian 13 arm64 VM. The real
 SSH/HTTPS deployment scenario served **17,576 requests with zero failures** and

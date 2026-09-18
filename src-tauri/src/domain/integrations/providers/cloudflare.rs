@@ -33,14 +33,14 @@ fn cf_req(
 /// Cloudflare exposes no permission-introspection endpoint (`tokens/verify`
 /// returns only the token's status, never its scopes), so we probe with
 /// read/list calls: each confirms the corresponding permission **group** is
-/// granted — which catches the common setup mistake (a group left out entirely).
+/// granted, which catches the common setup mistake (a group left out entirely).
 /// It can't distinguish Read from Edit (only an actual write could), so the
 /// in-app guide spells out the Edit level.
 pub async fn validate(creds: &IntegrationCredentials) -> Result<IntegrationCredentials> {
     let token = creds.as_bearer_token()?;
     let client = api_client()?;
 
-    // Resolves the account — also confirms the token is valid and reaches it.
+    // Resolves the account, also confirms the token is valid and reaches it.
     let account_id = first_account_id(&client, token).await?;
 
     // Account · Cloudflare One Connector: cloudflared (tunnel create/manage).
@@ -52,10 +52,10 @@ pub async fn validate(creds: &IntegrationCredentials) -> Result<IntegrationCrede
     )
     .await?;
 
-    // Zone · Zone : Read (list domains) — list_zones performs the GET /zones probe.
+    // Zone · Zone : Read (list domains), list_zones performs the GET /zones probe.
     let zones = list_zones(creds).await?;
 
-    // Zone · DNS : Edit (proxied CNAME) — probed against a concrete zone.
+    // Zone · DNS : Edit (proxied CNAME), probed against a concrete zone.
     if let Some(zone) = zones.first() {
         probe_permission(
             &client,
@@ -226,7 +226,7 @@ pub async fn list_zones(creds: &IntegrationCredentials) -> Result<Vec<Cloudflare
 /// Sets up a Cloudflare tunnel for SSH access to a server plus a proxied CNAME
 /// pointing at it, returning the ids/token to persist. Creates the tunnel,
 /// points its ingress at the host sshd (see [`SSH_INGRESS_SERVICE`]), fetches
-/// the connector token, then creates the DNS record — rolling the tunnel back
+/// the connector token, then creates the DNS record, rolling the tunnel back
 /// if any step after creation fails, so a retry starts clean.
 pub async fn setup_tunnel_for_server(
     creds: &IntegrationCredentials,
@@ -308,7 +308,7 @@ pub async fn create_replacement_tunnel(
     }
     .await;
 
-    // Only roll back a tunnel this call created — never one reused from a prior
+    // Only roll back a tunnel this call created, never one reused from a prior
     // attempt (it may already carry a live connector).
     if result.is_err() && freshly_created {
         let _ = delete_tunnel(&client, &account_id, &tunnel_id, token).await;
@@ -318,7 +318,7 @@ pub async fn create_replacement_tunnel(
 
 /// Repoints the tunnel SSH hostname's DNS CNAME at `new_tunnel_id` in place (same
 /// record id, same hostname), so `ssh.<zone>` resolves to the new tunnel. An
-/// idempotent `PATCH` — the security-critical cutover of a tunnel rotation, with
+/// idempotent `PATCH`, the security-critical cutover of a tunnel rotation, with
 /// no NXDOMAIN window that a delete+recreate would open.
 pub async fn repoint_tunnel_dns(
     creds: &IntegrationCredentials,
@@ -342,7 +342,7 @@ pub async fn repoint_tunnel_dns(
 }
 
 /// Whether `tunnel_id` currently has at least one live connector connection at the
-/// edge — the out-of-band proof a freshly swapped connector has registered, used
+/// edge, the out-of-band proof a freshly swapped connector has registered, used
 /// to gate the DNS cutover (never point the hostname at an empty tunnel).
 pub async fn tunnel_has_active_connection(
     creds: &IntegrationCredentials,
@@ -366,7 +366,7 @@ pub async fn tunnel_has_active_connection(
         .any(|conn| conn.is_pending_reconnect != Some(true)))
 }
 
-/// Deletes a tunnel by id (cascade), tolerating a 404 — used to invalidate the old
+/// Deletes a tunnel by id (cascade), tolerating a 404, used to invalidate the old
 /// connector token after a verified rotation cutover, and idempotent on resume.
 pub async fn delete_tunnel_by_id(creds: &IntegrationCredentials, tunnel_id: &str) -> Result<()> {
     let token = creds.as_bearer_token()?;
@@ -408,7 +408,7 @@ async fn create_tunnel(
 
 /// Ingress service the tunnel's SSH hostname routes to. The connector runs as a
 /// rootless container Unit on the server (ADR 0005), where `localhost` is the
-/// container itself — `host.containers.internal` reaches the host's sshd through
+/// container itself, `host.containers.internal` reaches the host's sshd through
 /// pasta (the default since Podman 5.3, with sshd listening on all interfaces,
 /// as Debian ships it). Proven end to end by spike #15.
 const SSH_INGRESS_SERVICE: &str = "ssh://host.containers.internal:22";
@@ -499,7 +499,7 @@ async fn create_proxied_cname(
     Ok(record.id)
 }
 
-/// Returns the id of a non-deleted tunnel with exactly this name, if one exists —
+/// Returns the id of a non-deleted tunnel with exactly this name, if one exists,
 /// lets a retried rotation reuse the (generation-stamped) tunnel it already
 /// created instead of minting a duplicate.
 async fn find_tunnel_by_name(
@@ -622,7 +622,7 @@ mod tests {
     #[test]
     fn ingress_targets_the_host_sshd_through_the_container_boundary() {
         // The connector runs as a rootless container Unit on the server, where
-        // `localhost` is the container itself — the ingress must aim at the host
+        // `localhost` is the container itself, the ingress must aim at the host
         // sshd via `host.containers.internal` (pasta's host alias, spike #15).
         let config = ssh_ingress_config("ssh.example.com");
         let rules = config["config"]["ingress"].as_array().unwrap();
@@ -673,7 +673,7 @@ mod tests {
 
     /// Liveness is read from the NESTED per-connector `conns[]` (snake_case
     /// `is_pending_reconnect`); a tunnel whose only connections are disconnected
-    /// `pending_reconnect` ghosts is NOT live — the gate that stops a DNS repoint
+    /// `pending_reconnect` ghosts is NOT live, the gate that stops a DNS repoint
     /// onto a connector-less tunnel. (A top-level/camelCase shape would silently
     /// decode every connection to `None` and treat any non-empty list as live.)
     fn live(json: &str) -> bool {

@@ -113,7 +113,7 @@ pub fn generate_signing_keypair() -> Result<(ed25519_dalek::SigningKey, ed25519_
     Ok((signing_key, verifying_key))
 }
 
-/// Builds an Ed25519 signing keypair from a 32-byte seed — e.g. the per-member
+/// Builds an Ed25519 signing keypair from a 32-byte seed, e.g. the per-member
 /// signing identity from
 /// [`identity::derive_signing_identity_seed`](crate::domain::identity::service::derive_signing_identity_seed).
 /// Deterministic: the same seed always yields the same keypair.

@@ -62,8 +62,8 @@ pub(super) async fn api_delete(token: &str, url: String, context: &str) -> Resul
 
 /// One page of a provider's paginated list endpoint.
 ///
-/// Providers expose the "next page" differently — DigitalOcean returns its full
-/// URL, Hetzner and Linode a page number, Vultr a cursor — so each response type
+/// Providers expose the "next page" differently, DigitalOcean returns its full
+/// URL, Hetzner and Linode a page number, Vultr a cursor, so each response type
 /// builds the next URL itself from the endpoint `base` and the initial `query`
 /// (which carries any filters plus a large `per_page`).
 pub(super) trait ListPage<T> {
@@ -150,7 +150,7 @@ macro_rules! forward_to_provider {
     };
 }
 
-/// Enum dispatch for cloud providers (no dyn trait — async methods).
+/// Enum dispatch for cloud providers (no dyn trait, async methods).
 pub enum CloudProviderImpl {
     DigitalOcean(digitalocean::DigitalOceanProvider),
     Hetzner(hetzner::HetznerProvider),
@@ -276,7 +276,7 @@ mod tests {
     #[test]
     fn pick_newest_debian_keeps_the_earliest_candidate_on_equal_majors() {
         // Hetzner lists newest-first (sort=created:desc): with several images
-        // of the same major, the first — the most recent — must win.
+        // of the same major, the first, the most recent, must win.
         let picked = pick_newest_debian(vec![(13, "debian-13-new"), (13, "debian-13-old")]);
         assert_eq!(picked, Some("debian-13-new"));
     }

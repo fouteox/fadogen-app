@@ -137,7 +137,7 @@ async fn import_and_restore(
     }
 
     // Reconcile the GitHub token to match the imported (authoritative) blob: store
-    // it when present, clear it when absent — so importing a backup that no longer
+    // it when present, clear it when absent, so importing a backup that no longer
     // has a token actually removes a stale local one, instead of only ever adding
     // (the same Store/Delete logic the device-to-device sync uses).
     crate::domain::teams::sync::personal::reconcile_github_token(&blob.github_token).await;

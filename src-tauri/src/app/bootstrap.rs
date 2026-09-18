@@ -70,7 +70,7 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
     let emitter = state.emitter.clone();
     let project_service = state.projects.service.clone();
 
-    // Task 1: Heavy init — extract binaries, setup shell, cleanup, start services
+    // Task 1: Heavy init, extract binaries, setup shell, cleanup, start services
     {
         let emitter = emitter.clone();
         let app_handle = app.handle().clone();
