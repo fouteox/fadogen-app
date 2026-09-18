@@ -24,6 +24,7 @@ use crate::domain::services::datastore::model::{ServiceType, ServiceVersion};
 use crate::domain::services::datastore::repository as datastore_repo;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mode::cache_copy::{CacheCopy, NativeReturnCache, copy_cache};
+use crate::domain::services::mode::copy_due::{self, CopyMember};
 use crate::domain::services::mode::database::{self, MysqlClient};
 use crate::domain::services::mode::engine::Platform;
 use crate::domain::services::mode::manager::ModeHandles;
@@ -238,10 +239,11 @@ impl NativeReturnCopy {
 ///
 /// `entering` is that first condition: a redeposit, or a switch-on of a
 /// project already in that mode, must never overwrite the volumes the
-/// members have been writing to. A project with nothing that can cross,
-/// no member, cache keys with no prefix of their own, or no native instance
-/// of a member's own engine and major on the shared port, switches without
-/// a copy, and says so.
+/// members have been writing to. A copy is due when the gesture enters,
+/// when the member's copy-due token stands, or when its backup does. A
+/// project with nothing that can cross, no member, cache keys with no
+/// prefix of their own, or no native instance of a member's own engine and
+/// major on the shared port, switches without a copy, and says so.
 pub async fn copy_into_member(
     handles: &ModeHandles<'_, impl PodmanPort>,
     pod: &ProjectPod,
@@ -266,16 +268,48 @@ pub async fn copy_into_member(
         backups,
         handles.platform,
     );
+    // The token a failed entry left is what says a member is still owed
+    // its data, where no backup was ever taken (issue #205). Read per
+    // member: a member whose copy landed has been written to since, and the
+    // retry the other one is owed must not copy over it.
+    let reference_dir = &unit_paths.reference_dir;
+    let owed = copy_due::of_project(reference_dir, &pod.slug, &pod.volume_key)?;
     let mut project = ProjectCopy::default();
-    if let Some(copy) = &database
-        && (entering || copy.member_copy().is_due())
-    {
-        project.record(copy_database(handles.podman, copy, handles.emitter).await);
-    }
-    if let Some(copy) = &cache
-        && (entering || copy.member_copy().is_due())
-    {
-        project.record(copy_cache(handles.podman, copy, handles.emitter).await);
+    let database_settled = match &database {
+        Some(copy) if entering || owed.database || copy.member_copy().is_due() => {
+            let outcome = copy_database(handles.podman, copy, handles.emitter).await;
+            let landed = outcome.is_ok();
+            project.record(outcome);
+            landed
+        }
+        // Nothing of this member can cross, or nothing is owed to it.
+        _ => true,
+    };
+    let cache_settled = match &cache {
+        Some(copy) if entering || owed.cache || copy.member_copy().is_due() => {
+            let outcome = copy_cache(handles.podman, copy, handles.emitter).await;
+            let landed = outcome.is_ok();
+            project.record(outcome);
+            landed
+        }
+        _ => true,
+    };
+    // A token is consumed once its member's copy has landed, or once it is
+    // settled that nothing of that member crosses. One that cannot be
+    // consumed surfaces: left standing, it would make the next gesture copy
+    // the native data over what the member has written since.
+    for (member, settled) in [
+        (CopyMember::Database, database_settled),
+        (CopyMember::Cache, cache_settled),
+    ] {
+        if settled
+            && let Err(e) = copy_due::clear(reference_dir, &pod.slug, &pod.volume_key, member)
+        {
+            project.record(Err(ServiceError::InitFailed(format!(
+                "the copy-due token of {} could not be consumed: {e}",
+                pod.slug
+            ))));
+        }
     }
     project.close(handles.emitter, &pod.project_id, &pod.slug, entering)
 }
@@ -300,10 +334,23 @@ pub async fn copy_back_to_native(
     let database = NativeReturnCopy::read(&inputs, &unit_paths.reference_dir, platform)?;
     let cache = NativeReturnCache::read(&inputs, platform);
     let mut project = ProjectCopy::default();
-    if let Some(read) = &database {
+    // A member whose copy-due token stands was never filled: the native
+    // instance is still the only truth of its data, and copying the member
+    // back would destroy it. It comes back without a copy, which the plan
+    // announced, and the switch consumes the token once the project is
+    // native (ADR 0025).
+    for member in CopyMember::ALL {
+        if inputs.copy_due.of(member) {
+            log::info!(
+                "[Mode] {member:?} member of {} never received its data, it comes back without a copy",
+                inputs.slug
+            );
+        }
+    }
+    if let Some(read) = database.as_ref().filter(|_| !inputs.copy_due.database) {
         project.record(copy_database(podman, &read.copy(backups), emitter).await);
     }
-    if let Some(read) = &cache {
+    if let Some(read) = cache.as_ref().filter(|_| !inputs.copy_due.cache) {
         project.record(copy_cache(podman, &read.copy(backups), emitter).await);
     }
     project.close(emitter, project_id, &inputs.slug, true)
@@ -494,9 +541,11 @@ pub(super) struct MemberCopy<'a> {
 }
 
 impl MemberCopy<'_> {
-    /// Whether this copy still owes the project its data: the backup a
-    /// failed gesture could not consume is what says so, and a landed copy
-    /// removes it.
+    /// Whether this copy still owes the project its data, as far as its
+    /// backup says: the backup a failed gesture could not consume is what
+    /// says so, and a landed copy removes it. A gesture that failed before
+    /// any backup is remembered by the member's copy-due token instead,
+    /// which the gesture reads beside this (issue #205).
     ///
     /// The project's mode cannot answer this. A copy into the container
     /// fails with the project ALREADY in that mode, every refusal is
@@ -1455,6 +1504,7 @@ mod tests {
             installed,
             deposited_database: Some((engine, major.into())),
             deposited_cache: None,
+            copy_due: Default::default(),
         }
     }
 

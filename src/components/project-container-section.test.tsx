@@ -4,10 +4,25 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { modeKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { IDENTITY, fullProject, modeStatus, projectUnit as unit } from "@/test/units";
-import { DEV_MODE, type AppError, type DevMode, type UnitStatus } from "@/types";
+import {
+  DEV_MODE,
+  type AppError,
+  type CopyDue,
+  type DevMode,
+  type ProjectPodState,
+  type UnitStatus,
+} from "@/types";
 import { ProjectContainerSection } from "./project-container-section";
 
 const PROJECT_ID = "11112222-3333-4444-5555-666677778888";
+
+/** Every copy landed: what a settled project's recorded state carries. */
+const NOTHING_OWED: CopyDue = { database: false, cache: false };
+
+/** The recorded state of this project's pod, typed by the generated type. */
+function recordedState(state: Partial<ProjectPodState> = {}): ProjectPodState {
+  return { switchedOn: true, identity: IDENTITY, copyDue: NOTHING_OWED, ...state };
+}
 
 afterEach(() => {
   // The mock runtime is global: left standing, it would answer the next
@@ -23,14 +38,14 @@ afterEach(() => {
  */
 async function renderSection({
   units = null,
-  recorded = { switchedOn: true, identity: IDENTITY },
+  recorded = recordedState(),
   mode = DEV_MODE.CONTAINER,
   language = "en",
   logs = [],
   stateFailure = null,
 }: {
   units?: UnitStatus[] | null;
-  recorded?: { switchedOn: boolean; identity: string } | null;
+  recorded?: ProjectPodState | null;
   mode?: DevMode;
   language?: string;
   logs?: string[];
@@ -72,7 +87,10 @@ async function renderSection({
    *  the cache and its subscribers follow. */
   const observe = (next: UnitStatus[] | null) =>
     client.setQueryData(modeKeys.status(), modeStatus(next));
-  return { container, observe, commands };
+  /** What the refetch after a gesture does: a new recorded state lands. */
+  const record = (next: ProjectPodState | null) =>
+    client.setQueryData(modeKeys.projectContainerState(PROJECT_ID), next);
+  return { container, observe, record, commands };
 }
 
 /** The log buttons of the section, in row order: pod first, then members. */
@@ -155,7 +173,7 @@ describe("how a project's page paints its Units", () => {
         unit("fadogen-app-php.service", "php", IDENTITY, off),
         unit("fadogen-app-cache.service", "cache", IDENTITY, off),
       ],
-      recorded: { switchedOn: false, identity: IDENTITY },
+      recorded: recordedState({ switchedOn: false }),
     });
     expect(container.querySelectorAll('[data-tone="failed"]')).toHaveLength(0);
     expect(container.querySelectorAll('[data-tone="inactive"]')).toHaveLength(3);
@@ -254,7 +272,7 @@ describe("switching the project's pod", () => {
   test("a click switches a stopped project back on", async () => {
     const { commands } = await renderSection({
       units: fullProject(),
-      recorded: { switchedOn: false, identity: IDENTITY },
+      recorded: recordedState({ switchedOn: false }),
     });
 
     fireEvent.click(screen.getAllByRole("switch")[0]!);
@@ -297,5 +315,64 @@ describe("switching the project's pod", () => {
 
     await waitFor(() => expect(screen.getByText("unreadable pod reference copy")).toBeTruthy());
     expect(screen.getAllByRole("switch")[0]?.getAttribute("data-disabled")).toBe("");
+  });
+});
+
+describe("a project whose data never reached its pod", () => {
+  const OWED = /Not copied into the pod yet/;
+
+  test.each([
+    ["en", /Not copied into the pod yet: Database, Cache\./, "Copy now"],
+    ["fr", /Pas encore copié dans le pod : Base de données, Cache\./, "Copier maintenant"],
+  ])("names in %s the members that are owed it", async (language, text, action) => {
+    await renderSection({
+      units: fullProject(),
+      recorded: recordedState({ copyDue: { database: true, cache: true } }),
+      language,
+    });
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.getByRole("button", { name: action })).toBeTruthy();
+  });
+
+  test("names the one member whose copy did not land", async () => {
+    await renderSection({
+      units: fullProject(),
+      recorded: recordedState({ copyDue: { database: false, cache: true } }),
+    });
+    expect(screen.getByText(/Not copied into the pod yet: Cache\./)).toBeTruthy();
+  });
+
+  test("the replay is the gesture that switches the pod on, which copies", async () => {
+    const { commands } = await renderSection({
+      units: fullProject(),
+      recorded: recordedState({ copyDue: { database: true, cache: false } }),
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy now" }));
+
+    await waitFor(() =>
+      expect(commands).toContainEqual({
+        cmd: "set_project_container_state",
+        args: { projectId: PROJECT_ID, enabled: true },
+      }),
+    );
+  });
+
+  test("says nothing of a project whose copies landed", async () => {
+    await renderSection({ units: fullProject() });
+    expect(screen.queryByText(OWED)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy now" })).toBeNull();
+  });
+
+  test("goes away once the replayed copy has consumed the token", async () => {
+    const { record } = await renderSection({
+      units: fullProject(),
+      recorded: recordedState({ copyDue: { database: true, cache: false } }),
+    });
+    expect(screen.getByText(OWED)).toBeTruthy();
+
+    record(recordedState());
+
+    await waitFor(() => expect(screen.queryByText(OWED)).toBeNull());
   });
 });
