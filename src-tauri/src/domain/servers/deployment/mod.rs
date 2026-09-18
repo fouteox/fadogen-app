@@ -2,6 +2,7 @@
 
 use super::error::{Result, ServerError};
 use crate::domain::units::model::{ContainerUnit, PinnedImage, PublishedPort, RestartPolicy};
+use crate::domain::units::quadlet::Quadlet;
 use serde::{Deserialize, Serialize};
 
 pub mod secrets;
@@ -94,9 +95,11 @@ impl SiteRequest {
                 ports: vec![PublishedPort::loopback_to(port, self.container_port)],
                 volumes: vec![],
                 restart: Some(RestartPolicy::Always),
+                start_timeout_seconds: Some(300),
+                stop_timeout_seconds: Some(90),
                 install: None,
             };
-            let rendered = unit.render_with_timeouts(Some(300), Some(90)).replacen(
+            let rendered = unit.render().replacen(
                 &format!("Image={}:FADOGEN_TAG\n", self.repository),
                 "Image=FADOGEN_IMAGE_REFERENCE\n",
                 1,
