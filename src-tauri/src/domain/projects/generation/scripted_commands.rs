@@ -29,6 +29,16 @@ pub struct RecordedCommand {
     pub streamed: bool,
 }
 
+impl RecordedCommand {
+    /// The value the command sets for `key`, when it sets one.
+    pub fn env(&self, key: &str) -> Option<&str> {
+        self.envs
+            .iter()
+            .find(|(name, _)| name == key)
+            .and_then(|(_, value)| value.as_deref())
+    }
+}
+
 #[derive(Default)]
 pub struct ScriptedCommands {
     answers: Mutex<VecDeque<Result<String>>>,

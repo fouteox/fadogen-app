@@ -1,7 +1,7 @@
 use crate::domain::projects::generation::model::{
     CreateLaravelProjectRequest, CreateSymfonyProjectRequest,
 };
-use crate::domain::projects::generation::process::{CommandRunner, composer_command};
+use crate::domain::projects::generation::process::{CommandRunner, GenerationTooling};
 use crate::shared::event_emitter::EventEmitter;
 use std::path::Path;
 
@@ -26,13 +26,14 @@ pub fn build_scaffold_args<'a>(package: &'a str, project_name: &'a str, dev: boo
 
 pub async fn scaffold(
     runner: &impl CommandRunner,
+    tooling: &GenerationTooling,
     request: &CreateLaravelProjectRequest,
     parent_dir: &Path,
     emitter: &EventEmitter,
 ) -> Result<()> {
     let (package, dev) = request.resolve_composer_package();
     let args = build_scaffold_args(package, &request.project_name, dev);
-    let cmd = composer_command(&request.php_version, parent_dir, &args)?;
+    let cmd = tooling.composer_command(parent_dir, &args);
     runner.run(cmd, "scaffold", Some(emitter)).await?;
     Ok(())
 }
@@ -57,12 +58,13 @@ pub fn build_symfony_scaffold_args(project_name: &str) -> Vec<&str> {
 
 pub async fn scaffold_symfony(
     runner: &impl CommandRunner,
+    tooling: &GenerationTooling,
     request: &CreateSymfonyProjectRequest,
     parent_dir: &Path,
     emitter: &EventEmitter,
 ) -> Result<()> {
     let args = build_symfony_scaffold_args(&request.project_name);
-    let cmd = composer_command(&request.php_version, parent_dir, &args)?;
+    let cmd = tooling.composer_command(parent_dir, &args);
     runner.run(cmd, "scaffold", Some(emitter)).await?;
 
     // Per the Symfony setup docs, a traditional web application is the bare
@@ -70,11 +72,8 @@ pub async fn scaffold_symfony(
     // inside the project (scripts on, so the pack's recipes apply too).
     if request.project_type.installs_webapp_pack() {
         let project_path = parent_dir.join(&request.project_name);
-        let cmd = composer_command(
-            &request.php_version,
-            &project_path,
-            &["require", "webapp", "--no-interaction"],
-        )?;
+        let cmd =
+            tooling.composer_command(&project_path, &["require", "webapp", "--no-interaction"]);
         runner.run(cmd, "scaffold:webapp", Some(emitter)).await?;
     }
     Ok(())

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use super::model::{
     CreateLaravelProjectRequest, CreateSymfonyProjectRequest, Database, TestingFramework,
 };
-use super::process::{CommandRunner, SpawningCommands};
+use super::process::{CommandRunner, GenerationTooling, SpawningCommands};
 use super::steps::database::NativeDatabase;
 use super::steps::{
     database, env_config, env_sync, git_init, js_deps, migrations, packages, post_install, proxies,
@@ -196,6 +196,8 @@ pub fn emit_generation_progress(
 pub struct LaravelPipeline<R: CommandRunner = SpawningCommands> {
     /// The process seam every step runs its commands through.
     pub runner: R,
+    /// The resolved tooling the steps build their commands from.
+    pub tooling: GenerationTooling,
     pub request: CreateLaravelProjectRequest,
     pub emitter: EventEmitter,
     pub service_ports: EnvServicePorts,
@@ -215,6 +217,9 @@ pub struct LaravelPipeline<R: CommandRunner = SpawningCommands> {
     /// Container mode the pod bootstraps the database from the `.env`
     /// (ADR 0016), and an unobserved service must never be acted on.
     pub native_database: Option<NativeDatabase>,
+    /// The Bun version `packageManager` is pinned to, resolved by the caller
+    /// when the request selects Bun: the pipeline never reaches the network.
+    pub bun_version: Option<String>,
 }
 
 impl LaravelPipeline {
@@ -273,15 +278,35 @@ impl<R: CommandRunner> LaravelPipeline<R> {
     async fn run_step(&self, step: Step, parent_dir: &Path, project_path: &Path) -> Result<()> {
         match step {
             Step::CreatingProject => {
-                scaffold::scaffold(&self.runner, &self.request, parent_dir, &self.emitter).await
+                scaffold::scaffold(
+                    &self.runner,
+                    &self.tooling,
+                    &self.request,
+                    parent_dir,
+                    &self.emitter,
+                )
+                .await
             }
             Step::PostInstall => {
-                post_install::post_install(&self.runner, &self.request, project_path, &self.emitter)
-                    .await
+                post_install::post_install(
+                    &self.runner,
+                    &self.tooling,
+                    &self.request,
+                    project_path,
+                    self.bun_version.as_deref(),
+                    &self.emitter,
+                )
+                .await
             }
             Step::InstallingJsDeps => {
-                js_deps::install_js_deps(&self.runner, &self.request, project_path, &self.emitter)
-                    .await
+                js_deps::install_js_deps(
+                    &self.runner,
+                    &self.tooling,
+                    &self.request,
+                    project_path,
+                    &self.emitter,
+                )
+                .await
             }
             Step::ConfiguringEnvironment => {
                 env_config::configure_env(
@@ -293,8 +318,8 @@ impl<R: CommandRunner> LaravelPipeline<R> {
                 .await?;
                 vite::configure_https(
                     project_path,
-                    &crate::infra::paths::server_cert_path()?,
-                    &crate::infra::paths::server_key_path()?,
+                    &self.tooling.server_cert,
+                    &self.tooling.server_key,
                 )
                 .await
             }
@@ -332,7 +357,7 @@ impl<R: CommandRunner> LaravelPipeline<R> {
                 } else {
                     migrations::run_migrations(
                         &self.runner,
-                        &self.request.php_version,
+                        &self.tooling,
                         project_path,
                         &self.emitter,
                     )
@@ -340,12 +365,19 @@ impl<R: CommandRunner> LaravelPipeline<R> {
                 }
             }
             Step::ConfiguringTests => {
-                testing::configure_testing(&self.runner, &self.request, project_path, &self.emitter)
-                    .await
+                testing::configure_testing(
+                    &self.runner,
+                    &self.tooling,
+                    &self.request,
+                    project_path,
+                    &self.emitter,
+                )
+                .await
             }
             Step::InstallingPackages => {
                 packages::install_packages(
                     &self.runner,
+                    &self.tooling,
                     &self.request,
                     &self.service_ports,
                     project_path,
@@ -430,6 +462,8 @@ fn compute_symfony_active_steps(request: &CreateSymfonyProjectRequest) -> Vec<&'
 pub struct SymfonyPipeline<R: CommandRunner = SpawningCommands> {
     /// The process seam every step runs its commands through.
     pub runner: R,
+    /// The resolved tooling the steps build their commands from.
+    pub tooling: GenerationTooling,
     pub request: CreateSymfonyProjectRequest,
     pub emitter: EventEmitter,
     pub service_ports: EnvServicePorts,
@@ -504,8 +538,14 @@ impl<R: CommandRunner> SymfonyPipeline<R> {
     ) -> Result<()> {
         match step {
             SymfonyStep::CreatingProject => {
-                scaffold::scaffold_symfony(&self.runner, &self.request, parent_dir, &self.emitter)
-                    .await
+                scaffold::scaffold_symfony(
+                    &self.runner,
+                    &self.tooling,
+                    &self.request,
+                    parent_dir,
+                    &self.emitter,
+                )
+                .await
             }
             SymfonyStep::ConfiguringEnvironment => {
                 env_config::configure_symfony_env(
@@ -563,6 +603,8 @@ impl<R: CommandRunner> SymfonyPipeline<R> {
 mod tests {
     use super::*;
     use crate::domain::projects::generation::model::*;
+    use crate::domain::projects::generation::process::GenerationTooling;
+    use crate::domain::projects::generation::scripted_commands::ScriptedCommands;
     use crate::domain::services::datastore::model::{ServiceType, ServiceVersion};
 
     fn base_request() -> CreateLaravelProjectRequest {
@@ -587,6 +629,205 @@ mod tests {
             s3_storage: false,
             outdated_datastore_choices: OutdatedDatastoreChoices::default(),
         }
+    }
+
+    fn silent_emitter() -> EventEmitter {
+        std::sync::Arc::new(|_: &str, _: serde_json::Value| {})
+    }
+
+    fn test_tooling() -> GenerationTooling {
+        GenerationTooling {
+            php_cli: "/tools/php84/php-cli".into(),
+            php_ini_scan_dir: "/conf/php/8.4".into(),
+            composer_phar: "/tools/composer.phar".into(),
+            vp: Some("/tools/vp/bin/vp".into()),
+            server_cert: "/pki/server.crt".into(),
+            server_key: "/pki/server.key".into(),
+        }
+    }
+
+    fn native_pipeline(runner: ScriptedCommands) -> LaravelPipeline<ScriptedCommands> {
+        LaravelPipeline {
+            runner,
+            tooling: test_tooling(),
+            request: base_request(),
+            emitter: silent_emitter(),
+            service_ports: EnvServicePorts {
+                db_port: None,
+                db_server_version: None,
+                redis_port: None,
+                typesense_port: None,
+                garage_s3_port: None,
+            },
+            step_offset: 0,
+            app_url: "https://test.dev.localhost".into(),
+            skip_service_migrations: false,
+            native_database: None,
+            bun_version: Some("1.2.3".into()),
+        }
+    }
+
+    /// Lays down the files `composer create-project` leaves behind, the ones
+    /// the steps without a process read and edit.
+    fn seed_scaffolded_tree(project: &Path) {
+        std::fs::create_dir_all(project.join("bootstrap")).unwrap();
+        std::fs::create_dir_all(project.join("database")).unwrap();
+        std::fs::write(
+            project.join(".env"),
+            "APP_NAME=Laravel\nAPP_URL=http://localhost\n",
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("bootstrap").join("app.php"),
+            "<?php\nreturn Application::configure(basePath: dirname(__DIR__))\n    ->withMiddleware(function (Middleware $middleware): void {\n        //\n    })->create();\n",
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("package.json"),
+            "{\"devDependencies\": {\"laravel-vite-plugin\": \"^2.0\"}}\n",
+        )
+        .unwrap();
+    }
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(ToString::to_string).collect()
+    }
+
+    #[tokio::test]
+    async fn a_laravel_generation_runs_every_command_in_order_without_a_process() {
+        let parent = tempfile::tempdir().unwrap();
+        let project = parent.path().join("test");
+        seed_scaffolded_tree(&project);
+        let pipeline = native_pipeline(ScriptedCommands::new().oks(11));
+
+        let generated = pipeline.run(parent.path()).await.unwrap();
+
+        assert_eq!(generated, project);
+        let php = "/tools/php84/php-cli";
+        let composer = "/tools/composer.phar";
+        let pest = project.join("vendor").join("bin").join("pest");
+        let pest = pest.to_str().unwrap();
+        let expected: Vec<(&str, &str, Vec<String>, &Path)> = vec![
+            (
+                "scaffold",
+                php,
+                strings(&[
+                    composer,
+                    "create-project",
+                    "laravel/laravel:^12",
+                    "test",
+                    "--no-interaction",
+                    "--remove-vcs",
+                    "--prefer-dist",
+                    "--no-scripts",
+                ]),
+                parent.path(),
+            ),
+            (
+                "post-root-package-install",
+                php,
+                strings(&[composer, "run", "post-root-package-install"]),
+                &project,
+            ),
+            (
+                "key:generate",
+                php,
+                strings(&["artisan", "key:generate", "--ansi"]),
+                &project,
+            ),
+            (
+                "js-deps",
+                "/tools/vp/bin/vp",
+                strings(&["install"]),
+                &project,
+            ),
+            (
+                "migrations",
+                php,
+                strings(&["artisan", "migrate", "--force", "--no-interaction"]),
+                &project,
+            ),
+            (
+                "testing:remove-phpunit",
+                php,
+                strings(&[
+                    composer,
+                    "remove",
+                    "phpunit/phpunit",
+                    "--dev",
+                    "--no-interaction",
+                ]),
+                &project,
+            ),
+            (
+                "testing:install-pest",
+                php,
+                strings(&[
+                    composer,
+                    "require",
+                    "pestphp/pest",
+                    "pestphp/pest-plugin-laravel",
+                    "--dev",
+                    "--no-interaction",
+                ]),
+                &project,
+            ),
+            (
+                "testing:pest-init",
+                php,
+                strings(&[pest, "--init"]),
+                &project,
+            ),
+            ("git:init", "git", strings(&["init"]), &project),
+            ("git:add", "git", strings(&["add", "."]), &project),
+            (
+                "git:commit",
+                "git",
+                strings(&[
+                    "-c",
+                    "user.name=Fadogen",
+                    "-c",
+                    "user.email=fadogen@localhost",
+                    "commit",
+                    "-m",
+                    "Initial commit",
+                ]),
+                &project,
+            ),
+        ];
+        let calls = pipeline.runner.calls();
+        let recorded: Vec<(&str, &str, Vec<String>, &Path)> = calls
+            .iter()
+            .map(|call| {
+                (
+                    call.step.as_str(),
+                    call.program.as_str(),
+                    call.args.clone(),
+                    call.current_dir
+                        .as_deref()
+                        .expect("every command sets its directory"),
+                )
+            })
+            .collect();
+        assert_eq!(recorded, expected);
+
+        // Every PHP command loads the php.ini of the project's version.
+        for call in calls.iter().filter(|call| call.program == php) {
+            assert_eq!(
+                call.env("PHP_INI_SCAN_DIR"),
+                Some("/conf/php/8.4/"),
+                "{}",
+                call.step
+            );
+        }
+
+        // The Bun version resolved ahead of the pipeline pins the manager,
+        // and the Vite server gets the certificate the tooling names.
+        let package = std::fs::read_to_string(project.join("package.json")).unwrap();
+        assert!(
+            package.contains("\"packageManager\": \"bun@1.2.3\""),
+            "{package}"
+        );
     }
 
     #[test]
