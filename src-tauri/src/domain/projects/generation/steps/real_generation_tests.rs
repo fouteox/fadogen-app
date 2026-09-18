@@ -41,6 +41,11 @@ const APP_URL: &str = "https://qualification.dev.localhost";
 /// the generation: nothing here asks the network which Bun is the latest.
 const BUN_VERSION: &str = "1.4.2";
 
+/// The search path of every child: the system directories, where `git` and
+/// `unzip` live on macOS and on the CI runner alike. The inherited one names
+/// the user's own tools, which Composer walks when it looks for an executable.
+const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
 /// The step name [`super::js_deps::install_js_deps`] runs its command under.
 const JS_DEPS_STEP: &str = "js-deps";
 
@@ -53,8 +58,9 @@ struct Launched {
 
 /// The real process runner, with every child confined to the bench.
 ///
-/// It hands each command to [`SpawningCommands`] after pointing the child's
-/// home, Composer's home and the temporary files at the bench's own directory,
+/// It hands each command to [`SpawningCommands`] after narrowing the child's
+/// search path to the system and pointing its home, Composer's home and the
+/// temporary files at the bench's own directory,
 /// and Composer's download cache at the fixture cache, so a second run pays no
 /// network for the packages. It also keeps what it launched, so the bench can
 /// hold the scaffold to the arguments the app builds.
@@ -70,7 +76,8 @@ struct ConfinedCommands {
 
 impl ConfinedCommands {
     fn confine(&self, cmd: &mut Command) {
-        cmd.env("HOME", &self.home)
+        cmd.env("PATH", SYSTEM_PATH)
+            .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", self.home.join(".config"))
             .env("TMPDIR", self.home.join("tmp"))
             .env("COMPOSER_HOME", self.home.join("composer"))
@@ -338,7 +345,7 @@ async fn a_laravel_project_generated_by_the_real_toolchain_migrates_on_what_was_
     assert_eq!(
         pipeline.runner.launched(JS_DEPS_STEP),
         [["install"]],
-        "the JavaScript install must be asked for once, after the pin"
+        "the JavaScript install must be asked for exactly once"
     );
 
     // Every command ran inside the bench, and Composer kept its home there.
