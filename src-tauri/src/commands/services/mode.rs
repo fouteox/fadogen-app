@@ -219,6 +219,7 @@ async fn native_switch_plan(
         installed: &inputs.installed,
         deposited_database: inputs.deposited_database.clone(),
         deposited_cache: inputs.deposited_cache.clone(),
+        copy_due: inputs.copy_due,
         metadata: &metadata,
         typesense_available,
         garage_available,

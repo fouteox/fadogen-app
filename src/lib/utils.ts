@@ -122,6 +122,14 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
         name: interp(args.name),
         detail: interp(args.detail),
       });
+    case "copyDueTokenNotWritten":
+      return i18n.t(
+        "The copy-due token of {{name}} could not be written, nothing was changed: {{detail}}",
+        {
+          name: interp(args.name),
+          detail: interp(args.detail),
+        },
+      );
     case "writeProbeFailed":
       return i18n.t(
         "A container could not write through the shared mount at {{path}}: {{detail}}",

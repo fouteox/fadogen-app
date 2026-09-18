@@ -57,6 +57,11 @@ function warningText(warning: NativePlanWarning, t: TFunction): string {
         "{{service}} has no native build on this system: it runs in the project's pod and does not come back.",
         { service: sharedServiceLabel(warning.service) },
       );
+    case "memberNeverFilled":
+      return t(
+        "The data of {{service}} never reached the pod: the project comes back without copying it, and the native side keeps what it holds. Anything written in the pod since stays in its volume.",
+        { service: serviceLabel(warning.service) },
+      );
     case "portNotWritable":
       return t(
         "{{service}} comes back on port {{port}}, which your .env only names in a Messenger transport DSN: move it there yourself.",

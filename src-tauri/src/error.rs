@@ -307,6 +307,14 @@ impl ErrorInfo for ServiceError {
                     detail: detail.clone(),
                 },
             ),
+            Self::CopyDueTokenNotWritten { name, detail } => (
+                "copyDueTokenNotWritten",
+                "The copy-due token of {{name}} could not be written, nothing was changed: {{detail}}",
+                ErrorArgs::NameDetail {
+                    name: name.clone(),
+                    detail: detail.clone(),
+                },
+            ),
             Self::WriteProbeFailed { path, detail } => (
                 "writeProbeFailed",
                 "A container could not write through the shared mount at {{path}}: {{detail}}",
