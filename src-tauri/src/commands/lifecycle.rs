@@ -8,9 +8,11 @@
 use crate::AppState;
 use crate::domain::projects::DevMode;
 use crate::domain::services::error::ServiceError;
+use crate::domain::services::mode::boot::BootGesture;
 use crate::domain::services::php::repository as php_repo;
 use crate::domain::services::{caddy, datastore, garage, mailpit, mode, php, reverb, typesense};
 use crate::error::AppError;
+use crate::infra::podman::PodmanPort;
 use crate::shared::event_emitter::EventEmitter;
 use log::{error, info};
 use std::collections::{HashMap, VecDeque};
@@ -278,24 +280,12 @@ pub(crate) async fn reconcile_container_workloads(
     // image pre-pull. Without it the next launch sees a running Machine
     // (machine_booted false), a complete listing and current applied
     // markers: no gesture is replanned and a pod that missed its boot stays
-    // down for good (issue #67). An unreadable token is honored as present:
-    // over-scheduling the benign gestures, `start` is a no-op on a running
-    // pod, the InvocationID arbitration preserves manual stops, rather
-    // than stranding a pod. Unresolvable unit paths skip the token layer;
-    // the boot proceeds unprotected and the rollout below reports the same
-    // path failure anyway.
+    // down for good (issue #67). Unresolvable unit paths skip the token
+    // layer; the boot proceeds unprotected and the rollout below reports
+    // the same path failure anyway. A host without a Machine owes nothing:
+    // nothing is read, listed or started there.
     let unit_paths = crate::commands::services::mode::app_unit_paths();
-    let boot_owed = match &unit_paths {
-        Ok(paths) => match mode::projects::machine_boot_pending(&paths.reference_dir) {
-            Ok(owed) => owed,
-            Err(e) => {
-                error!("[Startup] Machine-boot token unreadable, honored as present: {e}");
-                true
-            }
-        },
-        Err(_) => false,
-    };
-    let machine_booted = match mode::machine::ensure_started_at_startup(
+    let machine_booted = match mode::machine::boot_owed_at_startup(
         &state.podman,
         &state.emitter,
         unit_paths
@@ -305,7 +295,7 @@ pub(crate) async fn reconcile_container_workloads(
     )
     .await
     {
-        Ok(booted) => booted || boot_owed,
+        Ok(owed) => owed,
         Err(e) => {
             error!("[Startup] Machine not ready: {e}");
             return Some(e);
@@ -785,72 +775,29 @@ launch; reconcile the containers from the dashboard"
                     let boot_pending: std::collections::HashMap<String, BootGesture> =
                         match &remote_listing {
                             Some(remote) => {
-                                use crate::domain::units::quadlet::Quadlet;
-                                // Every pod declares Network=fadogen.network: a
-                                // boot without the shared network file could
-                                // not bring ANY pod up, however complete the
-                                // pod's own files were (review of PR #63).
-                                let network_missing = !remote.contains(
-                                    &crate::domain::units::catalog::fadogen_network().file_name(),
+                                // A Machine that booted during this launch,
+                                // or a recreated one whose directory holds
+                                // no Fadogen file, booted with nothing to
+                                // start: ADR 0017's boot exception, planned
+                                // by `mode::boot::plan`, which owes nothing
+                                // on a host without a Machine.
+                                let mode::boot::BootPlan {
+                                    virgin_machine,
+                                    gestures: mut pending,
+                                    incomplete,
+                                } = mode::boot::plan(
+                                    state.podman.channel(),
+                                    machine_booted,
+                                    remote,
+                                    &resolved,
                                 );
-                                // A directory holding NO Fadogen Quadlet at all
-                                // is a recreated Machine: its boot ran with
-                                // nothing to start, and ADR 0017's boot
-                                // exception restarts every enabled pod after
-                                // the redeposit. The WHOLE Fadogen inventory,
-                                // static catalog and project Units alike,
-                                // must be absent: a directory that kept,
-                                // say, mailpit.container but lost the
-                                // network and project files is damaged, not
-                                // virgin, and a merely incomplete directory
-                                // on a Machine the app did not boot proves
-                                // nothing, the missing file may postdate a
-                                // deliberate stop, and reviving the pod
-                                // would override the manual stop (review of
-                                // PR #63).
-                                let static_names: std::collections::HashSet<String> =
-                                    mode::units::delivered_units()
-                                        .iter()
-                                        .map(Quadlet::file_name)
-                                        .collect();
-                                // Judged from the LISTING, not the expected
-                                // current set: a stale member, an orphan
-                                // residue or the Units of a project skipped
-                                // by the resolution are Fadogen files too, and
-                                // their presence proves a populated, not
-                                // virgin, directory (review of PR #63).
-                                let virgin = remote.iter().all(|file| {
-                                    !static_names.contains(file)
-                                        && crate::domain::units::catalog::project_slug_of_file(file)
-                                            .is_none()
-                                });
-                                if virgin
+                                if virgin_machine
                                     && let Err(error) = mode::database::invalidate_receipts(
                                         &unit_paths.reference_dir,
                                     )
                                 {
                                     let failure = publish_failure(state, error.to_string()).await;
                                     return Some(failure);
-                                }
-                                let mut pending: std::collections::HashMap<String, BootGesture> =
-                                    std::collections::HashMap::new();
-                                let mut stopped_or_running: Vec<&mode::projects::ProjectPod> =
-                                    Vec::new();
-                                for pod in resolved.iter().filter(|pod| pod.enabled) {
-                                    let incomplete = network_missing
-                                        || pod
-                                            .units()
-                                            .iter()
-                                            .any(|unit| !remote.contains(&unit.file_name()));
-                                    if incomplete {
-                                        if machine_booted || virgin {
-                                            pending.insert(pod.slug.clone(), BootGesture::Restart);
-                                        } else {
-                                            stopped_or_running.push(pod);
-                                        }
-                                    } else if machine_booted {
-                                        pending.insert(pod.slug.clone(), BootGesture::Start);
-                                    }
                                 }
                                 // Incomplete pods on an already-running,
                                 // non-virgin Machine: only one actually
@@ -860,8 +807,8 @@ launch; reconcile the containers from the dashboard"
                                 // wait for its next start (review of
                                 // PR #63). An unobservable state schedules
                                 // nothing and persists instead.
-                                if !stopped_or_running.is_empty() {
-                                    let pod_units: Vec<_> = stopped_or_running
+                                if !incomplete.is_empty() {
+                                    let pod_units: Vec<_> = incomplete
                                         .iter()
                                         .map(|pod| mode::projects::ProjectPod::pod_unit(pod))
                                         .collect();
@@ -872,9 +819,7 @@ launch; reconcile the containers from the dashboard"
                                     .await
                                     {
                                         Ok(states) => {
-                                            for (pod, pod_state) in
-                                                stopped_or_running.iter().zip(states)
-                                            {
+                                            for (pod, pod_state) in incomplete.iter().zip(states) {
                                                 if pod_needs_restart(pod, &pod_state) {
                                                     pending.insert(
                                                         pod.slug.clone(),
@@ -1450,22 +1395,7 @@ pulled; its reconciliation is deferred",
                                         pod.slug
                                     );
                                 } else {
-                                    let outcome = match gesture {
-                                        BootGesture::Start => {
-                                            mode::units::start_services(
-                                                &state.podman,
-                                                std::slice::from_ref(&pod.pod_service()),
-                                            )
-                                            .await
-                                        }
-                                        BootGesture::Restart => {
-                                            mode::units::restart_services(
-                                                &state.podman,
-                                                std::slice::from_ref(&pod.pod_service()),
-                                            )
-                                            .await
-                                        }
-                                    };
+                                    let outcome = gesture.drive(&state.podman, pod).await;
                                     if let Err(e) = outcome {
                                         error!(
                                             "[Startup] Pod {} not started after the boot: {e}",
@@ -1708,22 +1638,7 @@ pulled; its reconciliation is deferred",
                                 continue;
                             }
                         }
-                        let outcome = match gesture {
-                            BootGesture::Start => {
-                                mode::units::start_services(
-                                    &state.podman,
-                                    std::slice::from_ref(&pod.pod_service()),
-                                )
-                                .await
-                            }
-                            BootGesture::Restart => {
-                                mode::units::restart_services(
-                                    &state.podman,
-                                    std::slice::from_ref(&pod.pod_service()),
-                                )
-                                .await
-                            }
-                        };
+                        let outcome = gesture.drive(&state.podman, pod).await;
                         match outcome {
                             Ok(()) => {
                                 // Repaired: a pending gesture failure for
@@ -1874,17 +1789,6 @@ async fn record_refusals(state: &AppState, refused: &[(String, ServiceError)]) {
             .record_project_reconciliation_error(project_id, &app_error)
             .await;
     }
-}
-
-/// The launch-time boot gesture a pod gets when it could not participate in
-/// the Machine boot (ADR 0017's delegated boot semantics, exercised once by
-/// the app): a plain `start` for a complete pod on a Machine the app itself
-/// booted, a `restart` when any of its Unit files was missing from the
-/// pre-deposit remote inventory, its service may be active but incomplete,
-/// and `start` would reload nothing (review of PR #63).
-enum BootGesture {
-    Start,
-    Restart,
 }
 
 /// Whether a pod needing reconciliation gets the restart gesture, from its
