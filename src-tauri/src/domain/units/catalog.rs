@@ -374,6 +374,29 @@ pub struct SharedReverb {
     pub scheme: String,
 }
 
+/// What a project pod owes to the host it runs on, every field a fact of
+/// the platform and none of the project. Plain data like the rest of the
+/// spec: [`Platform::pod_host`](crate::domain::services::mode::engine::Platform::pod_host)
+/// resolves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PodHost {
+    /// Address the pod reaches the host loopback on
+    /// ([`Platform::host_gateway`](crate::domain::services::mode::engine::Platform::host_gateway)),
+    /// `None` on a platform with no measured gateway: the shared services
+    /// are native and the pod joins them there (ADR 0025).
+    pub gateway: Option<&'static str>,
+    /// User the PHP member runs as
+    /// ([`php_member_user`](crate::domain::services::mode::engine::php_member_user)),
+    /// `None` for the image default. The PHP member alone carries it: the
+    /// database and cache members keep their image's user on every platform.
+    pub php_user: Option<ContainerUser>,
+    /// SELinux relabel of the project tree's bind mount
+    /// ([`project_mount_relabel`](crate::domain::services::mode::engine::project_mount_relabel)),
+    /// `None` for a mount left unlabeled. The named volumes of the database
+    /// and cache members never carry it.
+    pub project_relabel: Option<MountRelabel>,
+}
+
 /// One project as the dynamic catalog needs it, all fields plain data so the
 /// caller resolves database state (default PHP version, allocated port) first.
 pub struct ProjectPodSpec<'a> {
@@ -407,21 +430,9 @@ pub struct ProjectPodSpec<'a> {
     /// project's volumes, and a later project reusing the slug must never
     /// mount them. Lowercase alphanumeric only; asserted like the slug.
     pub volume_key: &'a str,
-    /// Address the pod reaches the host loopback on
-    /// ([`Platform::host_gateway`](crate::domain::services::mode::engine::Platform::host_gateway)),
-    /// `None` on a platform with no measured gateway: the shared services
-    /// are native and the pod joins them there (ADR 0025).
-    pub host_gateway: Option<&'static str>,
-    /// User the PHP member runs as
-    /// ([`php_member_user`](crate::domain::services::mode::engine::php_member_user)),
-    /// `None` for the image default. The PHP member alone carries it: the
-    /// database and cache members keep their image's user on every platform.
-    pub php_user: Option<ContainerUser>,
-    /// SELinux relabel of the project tree's bind mount
-    /// ([`project_mount_relabel`](crate::domain::services::mode::engine::project_mount_relabel)),
-    /// `None` for a mount left unlabeled. The named volumes of the database
-    /// and cache members never carry it.
-    pub project_relabel: Option<MountRelabel>,
+    /// What the pod owes to the host it runs on
+    /// ([`Platform::pod_host`](crate::domain::services::mode::engine::Platform::pod_host)).
+    pub host: PodHost,
     /// Database member of the pod, derived from the project's `.env`
     /// (`DB_CONNECTION`); `None` for SQLite or no database at all.
     pub database: Option<&'a ProjectDatabase>,
@@ -613,7 +624,7 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
     unit.description = Some(format!("Fadogen project {} PHP", spec.slug));
     unit.container_name = Some(name);
     unit.pod = Some(pod_name);
-    unit.user = spec.php_user;
+    unit.user = spec.host.php_user;
     let path = spec.path.display();
     unit.environment = vec![
         // The image is told the app lives outside /var/www/html, as its
@@ -634,7 +645,7 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
     // where gvproxy presents the connection to the native binary as coming
     // from the host loopback. A real environment variable overrides the
     // project's .env value.
-    if let Some(gateway) = spec.host_gateway {
+    if let Some(gateway) = spec.host.gateway {
         unit.environment.extend([
             EnvVar::new("MAIL_HOST", gateway),
             EnvVar::new(
@@ -735,7 +746,7 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         ]);
     }
     let mut project = VolumeMount::host_path(spec.path, path.to_string());
-    project.relabel = spec.project_relabel;
+    project.relabel = spec.host.project_relabel;
     unit.volumes = vec![project];
     // Octane opt-in: Exec= replaces the image's classic-mode CMD with
     // octane:start on FrankenPHP, bound to the same unprivileged HTTP port
@@ -1262,9 +1273,11 @@ mod tests {
             enabled: true,
             octane: false,
             volume_key: "a1b2c3d4",
-            host_gateway: Some("host.containers.internal"),
-            php_user: None,
-            project_relabel: None,
+            host: PodHost {
+                gateway: Some("host.containers.internal"),
+                php_user: None,
+                project_relabel: None,
+            },
             database: None,
             cache: None,
             typesense: false,
@@ -1278,8 +1291,11 @@ mod tests {
     /// relabel (ADR 0014).
     fn linux_spec() -> ProjectPodSpec<'static> {
         ProjectPodSpec {
-            php_user: Some(ContainerUser::ROOT),
-            project_relabel: Some(MountRelabel::Shared),
+            host: PodHost {
+                php_user: Some(ContainerUser::ROOT),
+                project_relabel: Some(MountRelabel::Shared),
+                ..spec().host
+            },
             ..spec()
         }
     }
@@ -2310,7 +2326,10 @@ Restart=always
             scheme: "http".into(),
         };
         let gatewayless = ProjectPodSpec {
-            host_gateway: None,
+            host: PodHost {
+                gateway: None,
+                ..spec().host
+            },
             typesense: true,
             s3_endpoint: Some(&endpoint),
             reverb: Some(&reverb),

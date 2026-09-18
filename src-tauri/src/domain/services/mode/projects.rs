@@ -22,7 +22,7 @@ use crate::domain::services::core::ports::{self as core_ports, ServicePorts};
 use crate::domain::services::datastore::model::ServiceVersion;
 use crate::domain::services::datastore::repository as datastore_repo;
 use crate::domain::services::error::{Result, ServiceError};
-use crate::domain::services::mode::engine::{Platform, php_member_user, project_mount_relabel};
+use crate::domain::services::mode::engine::Platform;
 use crate::domain::services::mode::env_services;
 use crate::domain::services::mode::native_link::{
     cache_service_type, database_major, database_service_type, resolve_cache,
@@ -110,9 +110,7 @@ impl ProjectPod {
             enabled: self.enabled,
             octane: self.octane,
             volume_key: &self.volume_key,
-            host_gateway: platform.host_gateway(),
-            php_user: php_member_user(platform.podman_channel()),
-            project_relabel: project_mount_relabel(platform.podman_channel()),
+            host: platform.pod_host(),
             database: self.database.as_ref(),
             cache: self.cache.as_ref(),
             typesense: self.typesense,
@@ -2187,6 +2185,7 @@ mod tests {
     use crate::domain::projects::container_port::CONTAINER_PORT_RANGE;
     use crate::domain::projects::model::CreateProjectRequest;
     use crate::domain::services::datastore::model::ServiceType;
+    use crate::domain::services::mode::engine::{php_member_user, project_mount_relabel};
     use crate::domain::units::catalog::{CacheEngine, CachePrefixes, DatabaseEngine};
     use sqlx::sqlite::SqlitePoolOptions;
 
