@@ -330,6 +330,7 @@ impl<R: CommandRunner> LaravelPipeline<R> {
                     Ok(())
                 } else {
                     migrations::run_migrations(
+                        &self.runner,
                         &self.request.php_version,
                         project_path,
                         &self.emitter,
