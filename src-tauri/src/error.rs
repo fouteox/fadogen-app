@@ -227,7 +227,7 @@ impl ErrorInfo for ServiceError {
             ),
             Self::ContainerModeUnsupportedPlatform => (
                 "containerModeUnsupportedPlatform",
-                "Container mode is only available on macOS with Apple silicon",
+                "Container mode is only available on Linux and on macOS with Apple silicon",
                 ErrorArgs::None {},
             ),
             Self::PodmanProbeFailed(d) => (

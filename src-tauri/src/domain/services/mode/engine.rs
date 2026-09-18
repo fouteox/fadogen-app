@@ -2,9 +2,9 @@
 //!
 //! The Engine is a system dependency Fadogen never installs, downloads or
 //! elevates privileges for. Detection goes through the Podman boundary only
-//! (`podman --version`) and the rest is pure: the platform gate (macOS on
-//! Apple silicon) and the version floor (Podman 5.4, the same floor as the
-//! servers, ADR 0004).
+//! (`podman --version`) and the rest is pure: the platform gate, macOS on
+//! Apple silicon and Linux, and the version floor, Podman 5.4 as on the
+//! servers (ADR 0004).
 
 use serde::Serialize;
 
@@ -37,15 +37,18 @@ impl Platform {
         }
     }
 
-    /// Only macOS on Apple silicon runs the Container mode.
+    /// macOS on Apple silicon and Linux run the Container mode. Linux takes
+    /// neither a list of distributions nor an architecture guard: the
+    /// version floor and the write probe guard a host no bench measured
+    /// (ADR 0025).
     pub fn supports_container_mode(self) -> bool {
-        self == Self::MACOS_ARM64
+        self == Self::MACOS_ARM64 || self.os == "linux"
     }
 
     /// The channel the Podman port runs its commands over on this platform:
     /// the host itself on Linux, the Machine elsewhere. Independent of
-    /// [`Self::supports_container_mode`], which opens a platform only once
-    /// its bench has passed.
+    /// [`Self::supports_container_mode`]: a platform has its channel before
+    /// the Container mode opens to it.
     pub fn podman_channel(self) -> Channel {
         Channel::for_os(self.os)
     }
@@ -278,6 +281,10 @@ mod tests {
         os: "linux",
         arch: "x86_64",
     };
+    const LINUX_ARM64: Platform = Platform {
+        os: "linux",
+        arch: "aarch64",
+    };
     const WINDOWS_X64: Platform = Platform {
         os: "windows",
         arch: "x86_64",
@@ -298,8 +305,34 @@ mod tests {
     }
 
     #[test]
+    fn linux_runs_the_container_mode_on_either_architecture() {
+        // No list of distributions and no architecture guard: the version
+        // floor and the write probe are the guards of an unmeasured host.
+        for platform in [LINUX_X64, LINUX_ARM64] {
+            assert!(platform.supports_container_mode(), "{platform:?}");
+            let status = evaluate(platform, &Probe::Found("5.4.2".into()));
+            assert_eq!(status.unavailable_reason, None, "{platform:?}");
+            assert!(status.platform_supported);
+            assert!(status.require_available().is_ok());
+        }
+    }
+
+    #[test]
+    fn linux_under_the_floor_is_too_old_rather_than_unsupported() {
+        for platform in [LINUX_X64, LINUX_ARM64] {
+            let status = evaluate(platform, &Probe::Found("5.3.2".into()));
+            assert_eq!(
+                status.unavailable_reason,
+                Some(ContainerModeBlocker::PodmanTooOld),
+                "{platform:?}"
+            );
+            assert!(status.platform_supported);
+        }
+    }
+
+    #[test]
     fn unsupported_platforms_block_even_with_podman_installed() {
-        for platform in [LINUX_X64, WINDOWS_X64, MACOS_X64] {
+        for platform in [WINDOWS_X64, MACOS_X64] {
             let status = evaluate(platform, &Probe::Found("6.0.2".into()));
             assert_eq!(
                 status.unavailable_reason,
@@ -413,7 +446,7 @@ mod tests {
     #[tokio::test]
     async fn detect_keeps_platform_as_the_blocker_when_the_probe_fails_elsewhere() {
         let podman = ScriptedPodman::new().version_result(Err(command_failed("--version", "boom")));
-        let status = detect(&podman, LINUX_X64).await;
+        let status = detect(&podman, WINDOWS_X64).await;
         assert_eq!(
             status.unavailable_reason,
             Some(ContainerModeBlocker::PlatformUnsupported)
@@ -422,9 +455,9 @@ mod tests {
     }
 
     #[test]
-    fn linux_takes_the_local_channel_and_stays_closed_to_the_container_mode() {
+    fn linux_takes_the_local_channel_and_the_others_the_machine() {
         assert_eq!(LINUX_X64.podman_channel(), Channel::Local);
-        assert!(!LINUX_X64.supports_container_mode());
+        assert_eq!(LINUX_ARM64.podman_channel(), Channel::Local);
         assert_eq!(Platform::MACOS_ARM64.podman_channel(), Channel::Machine);
         assert_eq!(MACOS_X64.podman_channel(), Channel::Machine);
     }
@@ -453,7 +486,7 @@ mod tests {
     }
 
     #[test]
-    fn the_host_gateway_is_a_constant_per_os_whatever_the_portal_says() {
+    fn the_host_gateway_is_a_constant_per_os() {
         // ADR 0025: the gateway is a per-OS constant the app injects. The
         // macOS Machine resolves its name under libkrun and applehv alike,
         // a rootless Linux pod reaches the address of its own pasta mapping,
@@ -462,9 +495,9 @@ mod tests {
             Platform::MACOS_ARM64.host_gateway(),
             Some("host.containers.internal")
         );
-        // Linux has its gateway while its portal is still closed.
-        assert!(!LINUX_X64.supports_container_mode());
-        assert_eq!(LINUX_X64.host_gateway(), Some("169.254.1.3"));
+        for platform in [LINUX_X64, LINUX_ARM64] {
+            assert_eq!(platform.host_gateway(), Some("169.254.1.3"), "{platform:?}");
+        }
         for platform in [WINDOWS_X64, MACOS_X64] {
             assert_eq!(platform.host_gateway(), None, "{platform:?}");
         }

@@ -37,11 +37,11 @@ _Avoid_ : VM Docker, machine dédiée, machine Fadogen
 ### Conteneurs
 
 **Unit** :
-Fichier Quadlet généré par Fadogen qui décrit un conteneur, un pod, un réseau ou un volume et que systemd exécute, en local dans la Machine comme sur un serveur.
+Fichier Quadlet généré par Fadogen qui décrit un conteneur, un pod, un réseau ou un volume et que systemd exécute, en local comme sur un serveur : dans la Machine sous macOS, sur l'hôte sous Linux.
 _Avoid_ : service compose, stack, spec de conteneur
 
 **Projet allumé** :
-Projet en mode conteneur dont le pod doit tourner ; l'état, choisi par interrupteur, survit à la fermeture de l'app et au reboot de la Machine.
+Projet en mode conteneur dont le pod doit tourner ; l'état, choisi par interrupteur, survit à la fermeture de l'app et au reboot de la Machine, ou de l'hôte sous Linux.
 _Avoid_ : projet ouvert, projet actif, projet démarré
 
 **Instance native d'un projet** :

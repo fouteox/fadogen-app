@@ -96,9 +96,8 @@ vm 'mkdir -p ~/fadogen/src-tauri/resources ~/Sites ~/fadogen-bench && cd ~/fadog
 php_image=docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1
 tests=commands::services::mode::linux_bench_tests
 step 'Laravel tree' "cd ~/Sites && podman run --rm --user 0:0 --security-opt label=disable -v \$HOME/Sites:\$HOME/Sites -w \$HOME/Sites $php_image composer create-project --no-interaction --quiet laravel/laravel benchmaria 2>&1 | tail -1; bash ~/project-setup.sh benchmaria mariadb 3306 6379"
-step 'portal closed: the whole suite of the crate' '. ~/bench-env.sh; cd ~/fadogen/src-tauri && cargo test --locked --lib >/tmp/suite.log 2>&1; grep "^test result\|^    [a-z_]*::\|panicked at" /tmp/suite.log; grep -A12 "^---- " /tmp/suite.log | cut -c1-400'
-step 'main, untouched: the portal stays closed' ". ~/bench-env.sh; bench_test $tests::linux_bench_main_keeps_the_portal_closed | grep 'bench\]\|test result'"
-step 'portal opened in the VM copy alone' 'bash ~/open-portal.sh'
+step 'the whole suite of the crate' '. ~/bench-env.sh; cd ~/fadogen/src-tauri && cargo test --locked --lib >/tmp/suite.log 2>&1; grep "^test result\|^    [a-z_]*::\|panicked at" /tmp/suite.log; grep -A12 "^---- " /tmp/suite.log | cut -c1-400'
+step 'the Engine is detected available' ". ~/bench-env.sh; bench_test $tests::linux_bench_detects_an_available_engine | grep 'bench\]\|test result'"
 step 'native services' 'bash ~/hold-natives.sh mariadb:12:3306,redis:8:6379,mysql:9:3307,valkey:9:6380,postgresql:18:5432'
 step 'MariaDB 12 and Redis 8' '~/fadogen-bench/app/bin/mariadb/12/bin/mariadb -h127.0.0.1 -uroot -e "CREATE DATABASE IF NOT EXISTS benchmaria"; bash ~/round-trip.sh benchmaria'
 step 'MySQL 9 and Valkey 9' 'bash ~/new-project.sh benchmysql mysql 3307 6380 && bash ~/round-trip.sh benchmysql'

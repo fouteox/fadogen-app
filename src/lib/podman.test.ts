@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { testI18n } from "@/test/render";
-import { DEV_MODE, type HostWarning } from "@/types";
-import { announcesLinger, hostWarningNotice, shownMachineState } from "./podman";
+import { DEV_MODE, type HostWarning, type PodmanStatus } from "@/types";
+import {
+  announcesLinger,
+  containerModeNextStep,
+  hostWarningNotice,
+  shownMachineState,
+} from "./podman";
 
 const LINGER: HostWarning = {
   kind: "lingerDisabled",
@@ -102,5 +107,40 @@ describe("announcing the linger before a first switch", () => {
 
   test("is not owed before the first status lands", () => {
     expect(announcesLinger(null, DEV_MODE.CONTAINER, true)).toBe(false);
+  });
+});
+
+describe("the next step of an unavailable Engine", () => {
+  const engine = (unavailableReason: PodmanStatus["unavailableReason"]): PodmanStatus => ({
+    installed: unavailableReason !== "podmanNotInstalled",
+    version: unavailableReason === "podmanTooOld" ? "5.3.2" : null,
+    minimumVersion: "5.4",
+    platformSupported: true,
+    probeError: null,
+    unavailableReason,
+  });
+
+  test("names Homebrew on a host that has a Machine", async () => {
+    const { t } = await testI18n("en");
+    for (const reason of ["podmanNotInstalled", "podmanTooOld"] as const) {
+      const step = containerModeNextStep(t, engine(reason), { hasMachine: true });
+      expect(step).toContain("brew");
+      expect(step).toContain("5.4");
+    }
+  });
+
+  test("names the package manager of the distribution on a host that runs the Engine itself", async () => {
+    const { t } = await testI18n("en");
+    for (const reason of ["podmanNotInstalled", "podmanTooOld"] as const) {
+      const step = containerModeNextStep(t, engine(reason), { hasMachine: false });
+      expect(step).not.toContain("brew");
+      expect(step).toContain("package manager of your distribution");
+      expect(step).toContain("5.4");
+    }
+  });
+
+  test("is absent when the Engine is available", async () => {
+    const { t } = await testI18n("en");
+    expect(containerModeNextStep(t, engine(null), { hasMachine: false })).toBeNull();
   });
 });
