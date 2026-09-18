@@ -13,7 +13,7 @@ VM_LOGS ?= /tmp/fadogen-deployment-qualification
 .DEFAULT_GOAL := help
 
 .PHONY: help verify check check-rust check-front test test-rust test-services test-front \
-	fixtures test-containers test-vm reset
+	fixtures test-generation test-containers test-vm reset
 
 help:
 	@echo "make test              Every test that runs unattended on any machine"
@@ -21,6 +21,7 @@ help:
 	@echo "make check             Formatting, lints and type checks"
 	@echo "make verify            check + test, what CI runs"
 	@echo ""
+	@echo "make test-generation   A Laravel project through the real Composer, needs the network"
 	@echo "make test-containers   Pinned database images, creates containers on this host"
 	@echo "make test-vm           Deployment through a disposable Tart VM, ~20 minutes"
 	@echo ""
@@ -48,6 +49,13 @@ test-front:
 fixtures:
 	cd src-tauri && FADOGEN_SERVICE_FIXTURES=1 \
 		cargo test --locked --lib published_service_builds_land_in_the_fixture_cache -- --ignored --nocapture
+
+# Runs the app's own Laravel pipeline against the published PHP and Composer,
+# in a temporary directory. `make test` leaves it out because it needs the
+# network on every run. See docs/testing/real-generation.md.
+test-generation:
+	cd src-tauri && FADOGEN_DISPOSABLE_GENERATION_TESTS=1 \
+		cargo test --locked --lib real_generation_tests -- --ignored --nocapture
 
 check: check-rust check-front
 

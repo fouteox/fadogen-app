@@ -320,16 +320,19 @@ jobs:
       # ubuntu-24.04, hence the fixed platform pair; were that to change, the
       # key would simply stop matching and the binaries would be fetched
       # again, which costs seconds. Reverb is a Laravel application rather
-      # than a binary, so it publishes one build for every platform.
+      # than a binary, so it publishes one build for every platform, and so
+      # does Composer, a phar. PHP and Composer serve the generation bench
+      # further down, which also keeps Composer's download cache in there.
       - name: Resolve published service versions
         if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
         id: service-fixtures
         run: |
           key=$({
-            for service in typesense garage; do
+            for service in typesense garage php; do
               curl -fsSL "https://binaries.fadogen.app/metadata-$service-linux-x86_64.json"
             done
             curl -fsSL "https://binaries.fadogen.app/metadata-reverb.json"
+            curl -fsSL "https://binaries.fadogen.app/metadata-composer.json"
           } | sha256sum | cut -d' ' -f1)
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
@@ -358,6 +361,21 @@ jobs:
         # Garage racing a Typesense startup can exceed the ten seconds its own
         # readiness wait allows.
         run: cargo test --locked --lib native_services_tests -- --ignored --nocapture --test-threads=1
+
+      # The orchestration tests replay scripted answers, so nothing above says
+      # whether Composer accepts the scaffold arguments or whether Laravel
+      # migrates on the .env the generation wrote. This bench runs the app's
+      # own Laravel pipeline against the published PHP and Composer, in a
+      # temporary directory, with every child given a home under it. The
+      # JavaScript install is answered without starting vp, which this job
+      # never installs.
+      - name: Qualify the generation against the real Composer and Laravel
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        timeout-minutes: 10
+        working-directory: src-tauri
+        env:
+          FADOGEN_DISPOSABLE_GENERATION_TESTS: "1"
+        run: cargo test --locked --lib real_generation_tests -- --ignored --nocapture
 
       # Only the disposable hosted runner executes real database images. No
       # ports are published and the tests remove their containers, volumes
