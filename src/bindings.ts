@@ -88,16 +88,16 @@ export const commands = {
 	 *  Journal of one Fadogen Unit service (e.g. `fadogen-network.service`, a
 	 *  project pod's `fadogen-<slug>-pod.service` or one of its members'
 	 *  `fadogen-<slug>-php.service`), most recent lines. The name is validated
-	 *  in the domain against the observed services — the static catalog plus
-	 *  every deposited project pod and its members —: it ends up on a remote
+	 *  in the domain against the observed services, the static catalog plus
+	 *  every deposited project pod and its members: it ends up on a remote
 	 *  shell command line, nothing user-supplied may reach it.
 	 */
 	getUnitLogs: (service: string) => typedError<string[], AppError>(__TAURI_INVOKE("get_unit_logs", { service })),
 	/**
-	 *  What the project's deposited pod file records: whether it is switched on
-	 *  — its `[Install]` section (ADR 0017) — and the identity the copy is
-	 *  pinned to, which every Unit of this project carries in the observation
-	 *  so the page can show its own pod and members.
+	 *  What the project's deposited pod file records: whether it is switched
+	 *  on, which its `[Install]` section says (ADR 0017), and the identity the
+	 *  copy is pinned to, which every Unit of this project carries in the
+	 *  observation so the page can show its own pod and members.
 	 * 
 	 *  `None` means THIS project never deposited a pod — no file, or a file
 	 *  pinned to another project's identity, as after a failed orphan cleanup
@@ -1950,9 +1950,9 @@ export type UnitStatus = {
 	/**
 	 *  Whether this Unit is MEANT to run: always true for the static
 	 *  catalog, and the `[Install]` presence of the deposited pod file for
-	 *  a project's pod and its members — a watcher-born or user-disabled
-	 *  pod is expected inactive, and the dashboard must not paint its
-	 *  normal off state as a failure (review of PR #63).
+	 *  a project's pod and its members. A watcher-born or user-disabled pod
+	 *  is expected inactive, and the dashboard must not paint its normal
+	 *  off state as a failure (review of PR #63).
 	 */
 	desiredActive: boolean,
 	/**

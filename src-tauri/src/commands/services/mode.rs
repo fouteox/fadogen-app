@@ -102,8 +102,8 @@ pub async fn reconcile_containers(state: State<'_, AppState>) -> Result<()> {
 /// Journal of one Fadogen Unit service (e.g. `fadogen-network.service`, a
 /// project pod's `fadogen-<slug>-pod.service` or one of its members'
 /// `fadogen-<slug>-php.service`), most recent lines. The name is validated
-/// in the domain against the observed services — the static catalog plus
-/// every deposited project pod and its members —: it ends up on a remote
+/// in the domain against the observed services, the static catalog plus
+/// every deposited project pod and its members: it ends up on a remote
 /// shell command line, nothing user-supplied may reach it.
 #[tauri::command]
 #[specta::specta]
@@ -126,10 +126,10 @@ pub async fn get_unit_logs(state: State<'_, AppState>, service: String) -> Resul
     Ok(units::unit_logs(&state.podman, &allowed, &service).await?)
 }
 
-/// What the project's deposited pod file records: whether it is switched on
-/// — its `[Install]` section (ADR 0017) — and the identity the copy is
-/// pinned to, which every Unit of this project carries in the observation
-/// so the page can show its own pod and members.
+/// What the project's deposited pod file records: whether it is switched
+/// on, which its `[Install]` section says (ADR 0017), and the identity the
+/// copy is pinned to, which every Unit of this project carries in the
+/// observation so the page can show its own pod and members.
 ///
 /// `None` means THIS project never deposited a pod — no file, or a file
 /// pinned to another project's identity, as after a failed orphan cleanup

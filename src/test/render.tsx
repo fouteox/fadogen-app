@@ -22,7 +22,7 @@ export async function testI18n(language = "en"): Promise<I18n> {
 /**
  * A query client for a MOUNTED tree: its data is seeded and kept fresh by
  * `staleTime: Infinity`, so the first paint needs no fetch, and its
- * observers stay active — a query cut by `enabled: false` stops following
+ * observers stay active. A query cut by `enabled: false` stops following
  * the cache, and a later write would never reach the tree.
  */
 export function testQueryClient(): QueryClient {

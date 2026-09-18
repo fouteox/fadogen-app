@@ -973,8 +973,8 @@ pub struct ProjectPodState {
 }
 
 /// What a project's page reads of its own deposit: whether its pod is
-/// switched on, and the identity its Units carry in the global observation
-/// — the page picks them out of that one list by this very value, so the
+/// switched on, and the identity its Units carry in the global observation.
+/// The page picks them out of that one list by this very value, so the
 /// arbitration of a reused slug stays where the copy is read (ADR 0017).
 /// `None` means THIS project never deposited: no copy, or one pinned to
 /// another identity.
@@ -2021,7 +2021,7 @@ pub fn write_pod_copy(reference_dir: &Path, slug: &str, identity: &str, switched
 ///
 /// Derived from the host reference copies alone — no database, no PHP
 /// resolution, and never `podman quadlet list`, which only exists from
-/// Podman 5.6 while the floor is 5.4 (issue #146) — so a broken database
+/// Podman 5.6 while the floor is 5.4 (issue #146), so a broken database
 /// row can never hide a running pod. A deleted project's still-deposited
 /// pod is observed the same way, under the dead identity its copy records:
 /// no panel claims that identity any more, so the pod shows nowhere, but it
@@ -2030,8 +2030,8 @@ pub fn write_pod_copy(reference_dir: &Path, slug: &str, identity: &str, switched
 /// A copy that cannot name its owner is ISOLATED: an unreadable `.pod`, or
 /// one carrying no identity line, drops itself and its members from the
 /// observation with a warning, where failing the whole read would blind the
-/// dashboard to — and refuse the logs of — every other, healthy project
-/// until the one damaged file is repaired (review of PR #63).
+/// dashboard to every other, healthy project, and refuse their logs, until
+/// the one damaged file is repaired (review of PR #63).
 ///
 /// A member is only ever claimed by the pod whose name it extends, and only
 /// under a role this catalog emits: the living `app` project's
@@ -2099,9 +2099,9 @@ pub fn deposited_project_units(reference_dir: &Path) -> Result<Vec<super::units:
                 role,
             })
         };
-        // The deposited file itself says whether THIS pod is meant to run
-        // — no identity arbitration here: a ghost pod that still runs is
-        // exactly what the observation must show.
+        // The deposited file itself says whether THIS pod is meant to
+        // run. No identity arbitration here: a ghost pod that still runs
+        // is exactly what the observation must show.
         let desired_active = content.lines().any(|line| line.trim() == "[Install]");
         observable.push(super::units::ObservableUnit {
             service: quadlet::pod_service_name(stem),
@@ -3020,7 +3020,7 @@ mod tests {
     #[test]
     fn a_member_is_claimed_by_the_pod_whose_name_it_extends() {
         // `fadogen-app-php.container` is the living `app` project's PHP
-        // member, never a file of an `app-php` project — whose own PHP
+        // member, never a file of an `app-php` project, whose own PHP
         // member is `fadogen-app-php-php.container` (review of PR #63).
         let dir = tempfile::tempdir().unwrap();
         let reference_dir = dir.path();
@@ -3068,7 +3068,7 @@ mod tests {
         // Fadogen only ever writes shell-safe names, but the reference dir is a
         // plain directory: a foreign file must not put its name on a remote
         // command line (`systemctl stop <name>` travels unquoted). It is
-        // ignored everywhere — the observation and the orphan removal.
+        // ignored everywhere, by the observation and the orphan removal.
         let dir = tempfile::tempdir().unwrap();
         let reference_dir = dir.path();
         write_pod_copy(reference_dir, "evil name", "a1b2c3d4", true);

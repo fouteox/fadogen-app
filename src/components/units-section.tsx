@@ -10,8 +10,8 @@ import { cn } from "@/lib/utils";
 import type { UnitStatus } from "@/types";
 
 /**
- * Fadogen's own Units as systemd sees them in the Machine — the static
- * catalog, which belongs to no project — with their journal on demand (this
+ * Fadogen's own Units as systemd sees them in the Machine, the static
+ * catalog that belongs to no project, with their journal on demand (this
  * is where the Traefik logs used to live). A project's pod and members are
  * shown on that project's page, where the developer decides about them
  * (issue #139).
@@ -56,7 +56,7 @@ export function UnitsSection({
             className="flex items-center gap-3 rounded-lg border border-border p-3"
           >
             {/* Nothing switches the catalog off, so an inactive Unit here
-                is a failure — the tone still reads the desired state, the
+                is a failure. The tone still reads the desired state, the
                 one thing that tells the two apart. */}
             <StatusIndicator tone={unitTone(unit)} />
             <div className="flex-1 min-w-0">

@@ -3,7 +3,7 @@ import { cn } from "@/lib/utils";
 
 /**
  * The dot every status card and Unit row carries. The tone is the caller's
- * reading of the thing observed — running, failed, or off — and it travels
+ * reading of the thing observed, running or failed or off, and it travels
  * as `data-tone` so what a panel means is readable without going through
  * the classes that paint it.
  */

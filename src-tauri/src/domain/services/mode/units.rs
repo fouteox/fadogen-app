@@ -37,9 +37,9 @@ pub struct UnitStatus {
     pub active: bool,
     /// Whether this Unit is MEANT to run: always true for the static
     /// catalog, and the `[Install]` presence of the deposited pod file for
-    /// a project's pod and its members — a watcher-born or user-disabled
-    /// pod is expected inactive, and the dashboard must not paint its
-    /// normal off state as a failure (review of PR #63).
+    /// a project's pod and its members. A watcher-born or user-disabled pod
+    /// is expected inactive, and the dashboard must not paint its normal
+    /// off state as a failure (review of PR #63).
     pub desired_active: bool,
     /// The project this Unit belongs to, `None` being the static catalog,
     /// which belongs to none: that is what the dashboard section shows,
@@ -96,7 +96,7 @@ pub fn delivered_units() -> Vec<Unit> {
 }
 
 /// The static catalog as a dashboard observes it: it belongs to no project,
-/// and it is always meant to run — nothing switches it off.
+/// and it is always meant to run, nothing switching it off.
 pub fn catalog_observables() -> Vec<ObservableUnit> {
     delivered_units()
         .iter()
@@ -838,7 +838,7 @@ pub async fn quadlet_dir_listing(
 }
 
 /// Journal of one Unit service, most recent lines. Only a service of
-/// `allowed` is readable — the observed services, nothing more: the name
+/// `allowed` is readable, the observed services and nothing more: the name
 /// ends up on a remote shell command line, nothing user-supplied may reach
 /// it. The list grows with the observation (a pod's members came with
 /// issue #139); the comparison stays an exact match.
@@ -2221,7 +2221,7 @@ mod tests {
     async fn observe_reads_one_is_active_line_per_service_project_units_included() {
         // The web pod is deliberately switched off: its inactive answer is
         // a normal state, not a failure, and the status carries that
-        // through — for the pod and for the member its service drives — so
+        // through, for the pod and for the member its service drives, so
         // the dashboard never paints it destructive (review of PR #63).
         // Each answer keeps the project its service belongs to, the
         // catalog keeping none.

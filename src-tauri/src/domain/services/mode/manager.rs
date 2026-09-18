@@ -104,9 +104,9 @@ pub async fn get_mode_status(
 /// shown exactly where it belongs and its journal is reachable exactly when
 /// it is observed.
 ///
-/// Each entry carries whether it is MEANT to run — always for the catalog,
-/// the `[Install]` presence of the deposited pod file for a project — so a
-/// deliberately switched-off pod is painted as normal instead of failed
+/// Each entry carries whether it is MEANT to run, always for the catalog
+/// and the `[Install]` presence of the deposited pod file for a project, so
+/// a deliberately switched-off pod is painted as normal instead of failed
 /// (review of PR #63). See [`projects::deposited_project_units`] for how
 /// the reference copies alone answer all of this.
 pub fn observable_units(unit_paths: &UnitPaths) -> Result<Vec<units::ObservableUnit>> {
@@ -3437,7 +3437,7 @@ mod tests {
 
     #[tokio::test]
     async fn mode_status_observes_the_deposited_project_units_too() {
-        // A failed project pod — or a failed member of a healthy pod — must
+        // A failed project pod, or a failed member of a healthy pod, must
         // be visible: the observation covers the static catalog AND every
         // deposited project Unit, derived from the host reference copies
         // with no database resolution, so a deleted project's still
@@ -3494,9 +3494,9 @@ mod tests {
                     desired_active: true,
                     project: None,
                 },
-                // The deposited pod carries no [Install]: expected off, and
-                // the dashboard must not paint it — nor the member its
-                // service drives — as failed.
+                // The deposited pod carries no [Install]: expected off, so
+                // neither it nor the member its service drives may be
+                // painted as failed.
                 units::UnitStatus {
                     name: "fadogen-alpha-pod.service".into(),
                     active: false,
@@ -3522,8 +3522,8 @@ mod tests {
     #[test]
     fn observable_units_attribute_every_deposited_unit_to_its_project() {
         // The same list feeds the dashboard observation and the log
-        // allowlist: the catalog belongs to no project — it is all the
-        // dashboard section keeps — while a pod AND its members carry the
+        // allowlist: the catalog belongs to no project, and is all the
+        // dashboard section keeps, while a pod AND its members carry the
         // identity the deposited `.pod` records, which is how a project's
         // own page picks its Units out of one global observation
         // (ADR 0017). Pod first, then the members in catalog order.
@@ -3585,10 +3585,10 @@ mod tests {
     fn a_deposited_unit_no_pod_copy_can_attribute_is_not_observed() {
         // Only the `.pod` copy names the owning project: a member left
         // behind by a partial deposit, and a pod whose copy carries no
-        // identity line, belong to nobody — attributing them to the
-        // catalog would show a project's container in the dashboard
-        // section the catalog owns. Each is ISOLATED, like an unreadable
-        // copy: the healthy projects stay observed (review of PR #63).
+        // identity line, belong to nobody. Attributing them to the catalog
+        // would show a project's container in the dashboard section the
+        // catalog owns. Each is ISOLATED, like an unreadable copy: the
+        // healthy projects stay observed (review of PR #63).
         let (_unit_dir, unit_paths) = test_unit_paths();
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         std::fs::write(
