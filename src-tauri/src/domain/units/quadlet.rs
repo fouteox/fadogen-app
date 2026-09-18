@@ -241,17 +241,6 @@ impl Quadlet for ContainerUnit {
     }
 
     fn render(&self) -> String {
-        self.render_with_timeouts(None, None)
-    }
-}
-
-impl ContainerUnit {
-    /// Render explicit systemd lifecycle bounds without changing the Unit topology.
-    pub fn render_with_timeouts(
-        &self,
-        start_seconds: Option<u32>,
-        stop_seconds: Option<u32>,
-    ) -> String {
         // A pod member shares the pod's network namespace: Podman rejects
         // `--publish` and `--network` on such a container, so ports and
         // networks belong on the pod Unit (ADR 0013).
@@ -286,10 +275,10 @@ impl ContainerUnit {
 
         let mut service = Section::default();
         service.push_opt("Restart", self.restart.map(restart));
-        if let Some(seconds) = start_seconds {
+        if let Some(seconds) = self.start_timeout_seconds {
             service.push("TimeoutStartSec", &seconds.to_string());
         }
-        if let Some(seconds) = stop_seconds {
+        if let Some(seconds) = self.stop_timeout_seconds {
             service.push("TimeoutStopSec", &seconds.to_string());
         }
 
@@ -326,12 +315,21 @@ impl Quadlet for PodUnit {
             pod.push("PublishPort", &publish_port(port));
         }
 
+        // The generator copies a `.pod` file's `[Service]` section into the
+        // generated service and writes no `TimeoutStartSec=` of its own
+        // (ConvertPod, pkg/systemd/quadlet/quadlet.go, Podman 5.4.0).
+        let mut service = Section::default();
+        if let Some(seconds) = self.start_timeout_seconds {
+            service.push("TimeoutStartSec", &seconds.to_string());
+        }
+
         let mut install = Section::default();
         install.push_opt("WantedBy", self.install.map(wanted_by));
 
         let rendered = render_file(&[
             ("[Unit]", &unit, Presence::WhenFilled),
             ("[Pod]", &pod, Presence::Always),
+            ("[Service]", &service, Presence::WhenFilled),
             ("[Install]", &install, Presence::WhenFilled),
         ]);
         // The owning project's persistent identity, as an inert comment
@@ -573,6 +571,17 @@ WantedBy=default.target
     }
 
     #[test]
+    fn container_lifecycle_bounds_render_in_the_service_section() {
+        let mut unit = ContainerUnit::new("cache", image());
+        unit.start_timeout_seconds = Some(300);
+        unit.stop_timeout_seconds = Some(90);
+        assert!(
+            unit.render()
+                .ends_with("\n[Service]\nTimeoutStartSec=300\nTimeoutStopSec=90\n")
+        );
+    }
+
+    #[test]
     fn loopback_port_can_map_a_host_port_to_a_different_container_port() {
         let mut unit = ContainerUnit::new("web", image());
         unit.ports = vec![PublishedPort::loopback_to(8080, 80)];
@@ -702,6 +711,17 @@ WantedBy=default.target
         assert_eq!(
             unit.render(),
             "[Pod]\nNetwork=fadogen.network\n\n[Install]\nWantedBy=default.target\n"
+        );
+    }
+
+    #[test]
+    fn pod_start_bound_renders_in_a_service_section_before_install() {
+        let mut unit = PodUnit::new("web");
+        unit.start_timeout_seconds = Some(90);
+        unit.install = Some(InstallTarget::Default);
+        assert_eq!(
+            unit.render(),
+            "[Pod]\n\n[Service]\nTimeoutStartSec=90\n\n[Install]\nWantedBy=default.target\n"
         );
     }
 
