@@ -71,11 +71,11 @@ pub async fn get_mode_status(
     // stays.
     let units = match unit_paths {
         Some(paths) if has_container_projects && host.is_some_and(HostState::ready) => {
-            let observed = observable_units(paths).unwrap_or_else(|e| {
+            let observed = observable_units(paths, podman.channel()).unwrap_or_else(|e| {
                 log::warn!(
                     "[Mode] Deposited project Units unreadable, observing the catalog alone: {e}"
                 );
-                units::catalog_observables()
+                units::catalog_observables(podman.channel())
             });
             match units::observe_units(podman, &observed).await {
                 Ok(list) => Some(list),
@@ -113,8 +113,11 @@ pub async fn get_mode_status(
 /// a deliberately switched-off pod is painted as normal instead of failed
 /// (review of PR #63). See [`projects::deposited_project_units`] for how
 /// the reference copies alone answer all of this.
-pub fn observable_units(unit_paths: &UnitPaths) -> Result<Vec<units::ObservableUnit>> {
-    let mut observable = units::catalog_observables();
+pub fn observable_units(
+    unit_paths: &UnitPaths,
+    channel: Channel,
+) -> Result<Vec<units::ObservableUnit>> {
+    let mut observable = units::catalog_observables(channel);
     observable.extend(projects::deposited_project_units(
         &unit_paths.reference_dir,
     )?);
@@ -207,6 +210,9 @@ pub struct ModeHandles<'a, P: PodmanPort> {
     pub pool: &'a SqlitePool,
     pub emitter: &'a EventEmitter,
     pub mode_switch_lock: &'a tokio::sync::Mutex<()>,
+    /// The platform the gesture runs on: where a copy reaches the host
+    /// loopback from its member.
+    pub platform: Platform,
 }
 
 /// The mode persisted on a project's row, read under the mode switch lock.
@@ -300,6 +306,7 @@ pub async fn switch_project(
         pool,
         emitter,
         mode_switch_lock,
+        ..
     } = handles;
     // The spec is always resolved UNDER the lock, but the pull of a missing
     // image and the write probe run outside it, a Native switch gesture
@@ -1108,6 +1115,11 @@ mod tests {
     use crate::infra::podman::{Channel, Machine};
     use crate::shared::event_emitter::EventEmit;
 
+    const LINUX_X64: Platform = Platform {
+        os: "linux",
+        arch: "x86_64",
+    };
+
     fn running_default_machine() -> Vec<Machine> {
         vec![Machine {
             name: crate::infra::podman::DEFAULT_MACHINE_NAME.into(),
@@ -1312,6 +1324,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::Container(true),
@@ -1435,6 +1448,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::at_birth(DevMode::Container, None).expect("a birth gesture"),
@@ -1504,6 +1518,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::Container(true),
@@ -1591,6 +1606,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::Container(false),
@@ -1669,6 +1685,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &ghosted.id,
             ProjectTarget::Container(false),
@@ -1755,6 +1772,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::Container(true),
@@ -1829,6 +1847,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &envless.id,
             ProjectTarget::Container(false),
@@ -1883,6 +1902,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &ghost.id,
             ProjectTarget::Container(false),
@@ -1951,6 +1971,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &ghost.id,
             ProjectTarget::Container(false),
@@ -1998,6 +2019,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &treeless.id,
             ProjectTarget::Container(true),
@@ -2041,6 +2063,7 @@ mod tests {
             pool: &pool,
             emitter: &emitter,
             mode_switch_lock: &lock,
+            platform: Platform::MACOS_ARM64,
         };
 
         switch_project(
@@ -2071,6 +2094,7 @@ mod tests {
             pool: &pool,
             emitter: &emitter,
             mode_switch_lock: &lock,
+            platform: Platform::MACOS_ARM64,
         };
         let mut steps = RecordingProjectSteps::default();
         switch_project(&handles, &alpha.id, ProjectTarget::Native, &mut steps)
@@ -2138,6 +2162,7 @@ mod tests {
             pool: &pool,
             emitter: &emitter,
             mode_switch_lock: &lock,
+            platform: Platform::MACOS_ARM64,
         };
         let mut steps = MachineReconcilingSteps {
             podman,
@@ -2260,6 +2285,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::Native,
@@ -2325,6 +2351,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::Native,
@@ -2416,16 +2443,15 @@ mod tests {
         project
     }
 
-    #[tokio::test]
-    async fn entering_the_container_mode_copies_the_project_data_into_its_member() {
-        // The data follows the project (ADR 0025): once the member is
-        // active and its identity reconciled, the native instance is dumped
-        // into it, the member saved first, the native side only read.
+    /// Brings a project with a native MariaDB into the Container mode over
+    /// `channel` on `platform`, and returns the two scripts of its copy:
+    /// the save of the member, then the load of the native data.
+    async fn copy_scripts_of_entering(channel: Channel, platform: Platform) -> Vec<String> {
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = project_with_a_native_mariadb(&pool, "copied", "12", 3306).await;
         claim_port(&pool, &alpha.id, 20777).await;
-        let podman = ScriptedPodman::new()
+        let podman = ScriptedPodman::on(channel)
             .ssh_output(ok_ssh()) // image exists php
             .ssh_output(ok_ssh()) // image exists mariadb
             .ssh_output(ok_ssh()) // batched deposit
@@ -2454,6 +2480,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform,
             },
             &alpha.id,
             ProjectTarget::Container(true),
@@ -2464,7 +2491,7 @@ mod tests {
 
         let calls = podman.calls();
         assert_eq!(calls.len(), 9, "{calls:?}");
-        let scripts: Vec<String> = calls[7..]
+        calls[7..]
             .iter()
             .map(|call| match call {
                 PodmanCall::Ssh {
@@ -2479,10 +2506,30 @@ mod tests {
                 }
                 other => panic!("expected a copy script, got {other:?}"),
             })
-            .collect();
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn entering_the_container_mode_copies_the_project_data_into_its_member() {
+        // The data follows the project (ADR 0025): once the member is
+        // active and its identity reconciled, the native instance is dumped
+        // into it, the member saved first, the native side only read.
+        let scripts = copy_scripts_of_entering(Channel::Machine, Platform::MACOS_ARM64).await;
+
         assert!(scripts[0].contains("mariadb-dump"));
         assert!(scripts[1].contains("DROP DATABASE IF EXISTS `copied`"));
         assert!(scripts[1].contains("-h 'host.containers.internal'"));
+    }
+
+    #[tokio::test]
+    async fn the_copy_of_a_linux_host_reaches_the_native_side_through_the_pasta_gateway() {
+        // On a rootless Linux host `host.containers.internal` leads to the
+        // external address, which refuses the loopback services: the copy
+        // reads the native instance on the pod's own pasta mapping.
+        let scripts = copy_scripts_of_entering(Channel::Local, LINUX_X64).await;
+
+        assert!(scripts[1].contains("-h '169.254.1.3'"), "{}", scripts[1]);
+        assert!(!scripts[1].contains("host.containers.internal"));
     }
 
     #[tokio::test]
@@ -2522,6 +2569,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &project.id,
             ProjectTarget::Container(true),
@@ -2586,6 +2634,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &project.id,
             ProjectTarget::Container(true),
@@ -2650,6 +2699,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &project.id,
             ProjectTarget::Container(true),
@@ -2697,6 +2747,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::ContainerRecorded,
@@ -2742,6 +2793,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::Container(true),
@@ -2780,6 +2832,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::Container(true),
@@ -2877,6 +2930,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::Container(true),
@@ -2941,6 +2995,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::Container(true),
@@ -2998,6 +3053,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::Container(true),
@@ -3064,6 +3120,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::Container(true),
@@ -3078,6 +3135,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::Container(true),
@@ -3156,6 +3214,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::Container(false),
@@ -3242,6 +3301,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::Container(false),
@@ -3320,6 +3380,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::Container(true),
@@ -3394,6 +3455,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::Container(false),
@@ -3460,6 +3522,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::Container(true),
@@ -3550,6 +3613,7 @@ mod tests {
                 pool: &pool,
                 emitter: &emitter,
                 mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
             ProjectTarget::Container(true),
@@ -3616,9 +3680,13 @@ mod tests {
         // A local host has no Machine to list and is always ready: the
         // Units are observed straight away. No machine list is scripted, so
         // a `podman machine list` would panic.
+        // The pods of a local host carry their own network, so the static
+        // catalog is empty there and only the deposited pod is asked about.
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         create_project(&pool, "alpha", "8.4").await;
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        projects::write_pod_copy(&unit_paths.reference_dir, "alpha", "a1b2c3d4", true);
         let caddy_running = RwLock::new(None);
         let podman = ScriptedPodman::on(Channel::Local)
             .version(Some("6.0.2"))
@@ -3640,7 +3708,13 @@ mod tests {
 
         assert!(!status.has_machine);
         assert_eq!(status.machine, None);
-        assert_eq!(status.units.map(|units| units.len()), Some(1));
+        let names: Vec<String> = status
+            .units
+            .expect("the Units are observed")
+            .into_iter()
+            .map(|unit| unit.name)
+            .collect();
+        assert_eq!(names, ["fadogen-alpha-pod.service"]);
         assert!(!podman.calls().contains(&PodmanCall::ListMachines));
     }
 
@@ -3803,7 +3877,7 @@ mod tests {
             .unwrap();
         }
 
-        let units = observable_units(&unit_paths).unwrap();
+        let units = observable_units(&unit_paths, Channel::Machine).unwrap();
 
         assert_eq!(
             units::observed(&units),
@@ -3813,6 +3887,31 @@ mod tests {
                 ("fadogen-alpha-php.service", Some("a1b2c3d4"), true),
                 ("fadogen-alpha-db.service", Some("a1b2c3d4"), true),
                 ("fadogen-alpha-cache.service", Some("a1b2c3d4"), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_local_host_observes_no_shared_network_beside_its_project_units() {
+        // Over a local channel the pods join no network Unit (ADR 0025):
+        // the observation, and the log allowlist it feeds, hold the
+        // project Units alone.
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        projects::write_pod_copy(&unit_paths.reference_dir, "alpha", "a1b2c3d4", true);
+        std::fs::write(
+            unit_paths.reference_dir.join("fadogen-alpha-php.container"),
+            "[Container]\n",
+        )
+        .unwrap();
+
+        let units = observable_units(&unit_paths, Channel::Local).unwrap();
+
+        assert_eq!(
+            units::observed(&units),
+            [
+                ("fadogen-alpha-pod.service", Some("a1b2c3d4"), true),
+                ("fadogen-alpha-php.service", Some("a1b2c3d4"), true),
             ]
         );
     }
@@ -3832,7 +3931,7 @@ mod tests {
         )
         .unwrap();
 
-        let units = observable_units(&unit_paths).unwrap();
+        let units = observable_units(&unit_paths, Channel::Machine).unwrap();
 
         assert_eq!(
             units::observed(&units),
@@ -3868,7 +3967,7 @@ mod tests {
         .unwrap();
         projects::write_pod_copy(&unit_paths.reference_dir, "alpha", "a1b2c3d4", true);
 
-        let units = observable_units(&unit_paths).unwrap();
+        let units = observable_units(&unit_paths, Channel::Machine).unwrap();
 
         assert_eq!(
             units::observed(&units),
