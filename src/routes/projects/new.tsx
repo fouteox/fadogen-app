@@ -239,7 +239,7 @@ function NewProjectPage() {
 
   const handleSubmit = useCallback(
     ({ value }: { value: ProjectCreationFormValues }) => {
-      // Only check for outdated datastores — the backend handles everything else
+      // Only check for outdated datastores, the backend handles everything else
       const requiredDatastores = getRequiredServiceTypes(value);
       const outdated = findOutdatedDatastores(
         requiredDatastores,

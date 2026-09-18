@@ -50,7 +50,7 @@ pub struct TeamSyncInfo {
 
 /// Ed25519 data key for signing the next team blob (resolved once, then used to sign
 /// both the blob and, on removal, the tombstone). `verifying_key` is the new data key
-/// when rotating — it is also the `RotateDataKey` target carried into the control log.
+/// when rotating, it is also the `RotateDataKey` target carried into the control log.
 struct SigningMaterial {
     signing_key: ed25519_dalek::SigningKey,
     verifying_key: ed25519_dalek::VerifyingKey,
@@ -232,7 +232,7 @@ impl TeamService {
 
     /// Lists all teams with their data. A team whose blob cannot be decrypted
     /// (e.g. a corrupt or pre-CRDT legacy blob) is skipped with a warning rather
-    /// than failing the whole listing — mirroring [`Self::get_all_with_topic`]. A
+    /// than failing the whole listing, mirroring [`Self::get_all_with_topic`]. A
     /// soft-evicted team is hidden too: its retained blob still decrypts (we never
     /// adopted the tombstone), but the user has been removed, so it must not surface as
     /// active while it waits out the recovery window.
@@ -346,7 +346,7 @@ impl TeamService {
     /// Saves a team received via an invitation (invitee side). `genesis_hash` pins the
     /// control-plane TOFU anchor (the founder's genesis op, derived by the caller from
     /// the authenticated invite blob via [`envelope::peek_genesis`]); it is the sole,
-    /// mandatory anchor — without it the team could not be authenticated.
+    /// mandatory anchor, without it the team could not be authenticated.
     pub async fn save_joined_team(
         &self,
         team_id: &str,
@@ -412,19 +412,19 @@ impl TeamService {
 
     /// Records a member removal in the credential-rotation state.
     ///
-    /// Every removed member (admin **or** plain member — the outer blob envelope
+    /// Every removed member (admin **or** plain member, the outer blob envelope
     /// decrypts for all members) has already read every secret in the blob, and
     /// the signing-key rotation only revokes future *blob* access. So each removal
     /// advances the team's
     /// [rotation generation](envelope::TeamPayload::rotation_generation): every
     /// credential whose own `rotated_generation` is now behind it becomes
-    /// **exposed** (derived at the IPC boundary), demanding re-rotation —
+    /// **exposed** (derived at the IPC boundary), demanding re-rotation,
     /// provisioned servers over SSH, integration tokens manually. Unprovisioned
     /// servers, whose minted keypairs are not deployed anywhere yet, are
     /// regenerated in place here (no SSH).
     ///
-    /// A credential added concurrently by an offline admin — absent from this
-    /// view — needs no special handling here: once the blobs merge it is simply
+    /// A credential added concurrently by an offline admin, absent from this
+    /// view, needs no special handling here: once the blobs merge it is simply
     /// behind the (now higher) generation and therefore exposed, and if it is an
     /// unprovisioned server [`Self::regenerate_exposed_unprovisioned_servers`]
     /// (run on every merge) regenerates it.
@@ -440,13 +440,13 @@ impl TeamService {
     /// the regenerated keys can never diverge from the ones provisioning is
     /// deploying to the host.
     ///
-    /// A server whose exposed secrets are already deployed on a live host/edge —
+    /// A server whose exposed secrets are already deployed on a live host/edge,
     /// a **materialized tunnel** (connector token) or a **cloud bootstrap key**
-    /// (`initial_private_key`, authorized in the VPS's root account) — has its
+    /// (`initial_private_key`, authorized in the VPS's root account), has its
     /// regenerated managed/admin keypairs written here but is **not settled**: the
     /// live secret can only be revoked over the network, so the server stays
     /// exposed for the background task (`servers_needing_rotation`). The bootstrap
-    /// key itself is never regenerated in-blob — it is rotated against the host.
+    /// key itself is never regenerated in-blob, it is rotated against the host.
     pub(crate) fn regenerate_exposed_unprovisioned_servers(
         payload: &mut envelope::TeamPayload,
     ) -> Result<()> {
@@ -565,7 +565,7 @@ impl TeamService {
     ///
     /// Mirrors the last-admin and rotation discipline of [`Self::update_member_role`]
     /// and [`Self::remove_member`]: demoting an admin folds to a `ChangeRole→Member`
-    /// the control plane's last-admin guard rejects, so it is guarded here too — the
+    /// the control plane's last-admin guard rejects, so it is guarded here too, the
     /// team can never be left admin-less and the control log can never diverge from
     /// the payload. A demotion additionally rotates the team signing key, invalidating
     /// the one the demoted admin still holds.
@@ -573,7 +573,7 @@ impl TeamService {
     /// A member's age public key is deliberately **not** mutable here. `signing_identity`
     /// is HKDF-derived from the member's own age *private* key, which an admin never
     /// holds, so an admin-driven re-key could only ever carry the *old* signing identity
-    /// — the re-keyed member would then fail the fold's authority check ([`control`]).
+    ///, the re-keyed member would then fail the fold's authority check ([`control`]).
     /// Replacing a lost or compromised key is done through [`Self::remove_member`] plus a
     /// fresh invitation, the only path that pins the new `signing_identity` at join.
     pub async fn update_member(
@@ -662,7 +662,7 @@ impl TeamService {
     /// SQL-level CAS to lean on.
     ///
     /// The returned guard MUST stay bound (as `_guard`) until the rebuild/persist
-    /// completes — dropping it early reopens the race window.
+    /// completes, dropping it early reopens the race window.
     async fn lock_and_load_admin(
         &self,
         team_id: &str,
@@ -775,11 +775,11 @@ impl TeamService {
     }
 
     /// Creates a fresh data key + initial blob (version 1).
-    /// Returns `(blob_content, genesis_hash)` — the genesis hash being the pinned
+    /// Returns `(blob_content, genesis_hash)`, the genesis hash being the pinned
     /// control-plane TOFU anchor for the new team.
     ///
     /// The control log is seeded with the **genesis** op (the founder self-adds as
-    /// admin, signed by their individual `creator_signing_key` — the TOFU anchor of
+    /// admin, signed by their individual `creator_signing_key`, the TOFU anchor of
     /// the control plane, design §5.1) immediately followed by a `RotateDataKey`
     /// establishing the freshly minted team data key. Both are produced via the same
     /// [`Self::extend_control_log`] assembly point as every later mutation (the
@@ -824,7 +824,7 @@ impl TeamService {
     /// The control plane's single op-production point. Given the existing `base` log
     /// and the member set before/after a mutation, it derives the membership ops
     /// (`AddMember`/`RemoveMember`/`ChangeRole`, [`Self::membership_diff`]) plus an
-    /// optional `RotateDataKey`, and appends each — extending the log's current heads,
+    /// optional `RotateDataKey`, and appends each, extending the log's current heads,
     /// signed by `author_sk` (the acting member's control-plane identity). Deriving
     /// the ops from the member-set diff keeps every mutation (and the genesis) on one
     /// code path. The genesis falls out naturally: `old = []` → a single parentless
@@ -939,7 +939,7 @@ impl TeamService {
     /// Resolves the data key for the next blob, rotating it when `rotate_key` is set
     /// (an admin was removed or demoted, so the old signing key must be invalidated).
     /// A rotation mints a fresh keypair whose verifying key the caller emits as a
-    /// `RotateDataKey` control op — its authority, no longer a key-chain certificate.
+    /// `RotateDataKey` control op, its authority, no longer a key-chain certificate.
     fn resolve_signing_material(
         decrypted: &envelope::DecryptedTeam,
         rotate_key: bool,
@@ -968,7 +968,7 @@ impl TeamService {
     /// peers merge the result against their own concurrent edits.
     ///
     /// Once the carried-forward history outgrows the retention threshold the
-    /// snapshot is compacted ([`crdt::compact_if_oversized`]) before signing —
+    /// snapshot is compacted ([`crdt::compact_if_oversized`]) before signing,
     /// bounding the otherwise-unbounded blob growth of a long-lived team. The
     /// compacted snapshot keeps the same version, so this mutation's version bump
     /// still propagates it to peers (they adopt and shrink); only a peer staler
@@ -1154,7 +1154,7 @@ impl TeamService {
             .map_err(|e| TeamError::Identity(e.to_string()))
     }
 
-    /// The control-plane signing keypair derived from an age private key — the
+    /// The control-plane signing keypair derived from an age private key, the
     /// mnemonic-restorable per-member identity (HKDF seed via
     /// [`identity::service::derive_signing_identity_seed`], then the Ed25519 builder),
     /// so it follows the user across devices. The single derivation point for the
@@ -1399,7 +1399,7 @@ mod rotation_tests {
 
     /// A NEW removal re-exposes an already-settled credential: the generation only
     /// ever grows, so a freshly-rotated (`Done`) credential a removed member may
-    /// have synced is rotated again — there is no LWW "re-flag" that can no-op.
+    /// have synced is rotated again, there is no LWW "re-flag" that can no-op.
     /// [scenario #2]
     #[test]
     fn a_new_removal_re_exposes_a_settled_credential() {
@@ -1461,7 +1461,7 @@ mod rotation_tests {
 
         // SSH keys are still regenerated (the removed member decrypted them too)…
         assert!(p.servers[0].admin_private_key != old_key);
-        // …but the server is NOT settled — its materialized tunnel token is still
+        // …but the server is NOT settled, its materialized tunnel token is still
         // live and the background task must tear it down first.
         assert!(
             p.servers[0].is_exposed(1),
@@ -1476,7 +1476,7 @@ mod rotation_tests {
     /// still present: that key can only be revoked over the network by the
     /// background task, so the server stays exposed for it. The bootstrap key
     /// itself is preserved in-blob (provisioning needs it / the network rotation
-    /// reads it). [Phase D — residual #6 bootstrap]
+    /// reads it). [Phase D, residual #6 bootstrap]
     #[test]
     fn reconcile_does_not_settle_an_exposed_bootstrap_server() {
         let mut p = payload(vec![]);
@@ -1506,11 +1506,11 @@ mod rotation_tests {
         assert_eq!(p.servers[0].rotated_generation, 0);
     }
 
-    /// A manual unprovisioned server (no bootstrap key — agent or password auth)
+    /// A manual unprovisioned server (no bootstrap key, agent or password auth)
     /// has nothing deployed on a host, so the reconcile regenerates its
     /// managed/admin keys AND settles it in-blob: there is no live SSH key to
     /// revoke over the network. (Its `password`/`sudo_password`, if any, are the
-    /// user's own credential — a documented Phase D residual, not auto-rotated.)
+    /// user's own credential, a documented Phase D residual, not auto-rotated.)
     #[test]
     fn reconcile_settles_a_manual_unprovisioned_server() {
         let mut p = payload(vec![]);
@@ -1550,7 +1550,7 @@ mod rotation_tests {
     }
 
     /// A server born at the current generation (added by a remaining admin AFTER
-    /// the removal) is never falsely rotated — exposure is the generation
+    /// the removal) is never falsely rotated, exposure is the generation
     /// comparison, not a window flag, so it is independent of the merge path.
     /// [scenario #10]
     #[test]
@@ -1636,8 +1636,8 @@ mod rotation_tests {
     }
 
     /// Two CONCURRENT removals each regenerate an unprovisioned server's keys; the
-    /// generation counter accumulates to 2 on merge, so the server — rotated at
-    /// generation 1 — re-exposes and a fresh key (one neither concurrent removal
+    /// generation counter accumulates to 2 on merge, so the server, rotated at
+    /// generation 1, re-exposes and a fresh key (one neither concurrent removal
     /// produced) is minted, cutting off a member removed by the *other* removal.
     /// [scenario #7]
     #[test]
@@ -1808,7 +1808,7 @@ mod rotation_tests {
     /// D3 wiring: once the carried-forward history outgrows the threshold,
     /// `build_and_persist_blob` compacts the snapshot before signing. The stored
     /// blob becomes shallow yet still decrypts to the exact current view and
-    /// generation — proving a compacted snapshot signs and round-trips losslessly
+    /// generation, proving a compacted snapshot signs and round-trips losslessly
     /// through the envelope on the real service seam.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn oversized_history_is_compacted_on_persist() {
@@ -1886,8 +1886,8 @@ mod rotation_tests {
     }
 
     /// PARITY (the P2.1b gate): the control log produced by the REAL write path folds
-    /// to exactly the data-plane member set — same public keys, roles, and pinned
-    /// signing identities — so the P2 cutover can swap the authority source (key chain
+    /// to exactly the data-plane member set, same public keys, roles, and pinned
+    /// signing identities, so the P2 cutover can swap the authority source (key chain
     /// + payload → the fold) without changing the resolved membership. Exercises the
     /// whole producer surface: genesis, `AddMember`, `ChangeRole`, and an admin
     /// `RemoveMember` (which also emits a `RotateDataKey`).
@@ -2045,7 +2045,7 @@ mod rotation_tests {
 
     /// The control-plane TOFU anchor (`trusted_genesis_hash`) is pinned at team
     /// creation and equals the hash of the genesis op carried in the blob's control
-    /// log — the immutable root a peer authenticates remote frames against.
+    /// log, the immutable root a peer authenticates remote frames against.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn genesis_anchor_is_pinned_at_create() {
         use crate::domain::teams::control;
@@ -2075,7 +2075,7 @@ mod rotation_tests {
 
     /// At creation the control log carries a `RotateDataKey` right after the genesis,
     /// so the fold's `data_key()` equals the team verifying key from the very first
-    /// blob — making the control plane the single source of truth for the key that
+    /// blob, making the control plane the single source of truth for the key that
     /// signs the payload (the P2.3 authority cutover).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn create_seeds_the_initial_data_key_into_the_control_log() {
@@ -2210,7 +2210,7 @@ mod rotation_tests {
     /// and the current-team resolution WITHOUT deleting the row, keeps its recovery
     /// timestamp monotone (a re-sent forged eviction can't push the purge deadline),
     /// `clear_evicted` reinstates it, and `evicted_before` selects only teams past a
-    /// given cutoff — the purge sweep's input.
+    /// given cutoff, the purge sweep's input.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn soft_eviction_hides_recovers_and_purges_by_grace() {
         use crate::domain::teams::repository::TeamRepository;
@@ -2327,7 +2327,7 @@ mod lost_update_tests {
     /// even though both commands return `Ok`.
     ///
     /// The `blob_lock` test seam parks task A right after its read so the
-    /// interleaving is deterministic — the final-state assertion, not timing,
+    /// interleaving is deterministic, the final-state assertion, not timing,
     /// decides pass/fail. RED before the per-team lock, GREEN after.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_mutate_as_admin_does_not_lose_an_update() {

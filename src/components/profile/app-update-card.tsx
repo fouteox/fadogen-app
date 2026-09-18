@@ -92,7 +92,7 @@ export function AppUpdateCard() {
           <div className="space-y-2">
             <p className="text-sm">
               {availableVersion &&
-                t("Update ready — version {{version}}", { version: availableVersion })}
+                t("Update ready: version {{version}}", { version: availableVersion })}
             </p>
             <Button onClick={install}>
               <RotateCcw className="mr-2 size-4" />

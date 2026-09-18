@@ -5,7 +5,7 @@ import type { ServiceKey } from "@/lib/create-singleton-route";
 // Compile-time guard: `ServiceKey` must admit only real singleton services and
 // exclude the `all` key-array and the parameterized `logs` factory. With the
 // previous `keyof typeof singletonServiceKeys` definition, both `"all"` and
-// `"logs"` were assignable here, so this assignment would have type-checked —
+// `"logs"` were assignable here, so this assignment would have type-checked,
 // making the test red against the old, over-wide type.
 type AssertExcludes<T, Excluded> = Excluded extends T ? never : true;
 const _excludesAll: AssertExcludes<ServiceKey, "all"> = true;

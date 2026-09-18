@@ -121,7 +121,7 @@ pub async fn start_tunnel_internal(
         }
 
         // The process exited: signal the async supervisor to reconcile. The reader
-        // thread deliberately does NOT emit Idle itself — it cannot remove the map
+        // thread deliberately does NOT emit Idle itself, it cannot remove the map
         // entry, reap the child, or clean up the PID file and proxy config, so
         // doing so would leave a zombie tunnel still reported as Running.
         let _ = exit_tx.send(());
@@ -245,7 +245,7 @@ pub async fn stop_tunnel_internal(
 /// Reconciles a tunnel that exited on its own (cloudflared crashed or was killed
 /// out-of-band). Mirrors [`stop_tunnel_internal`]: removes the map entry, reaps
 /// the child, deletes the PID file, and emits `Idle`. Returns `true` if the
-/// tunnel was still registered — an unexpected exit now cleaned up — or `false`
+/// tunnel was still registered, an unexpected exit now cleaned up, or `false`
 /// if it had already been stopped deliberately (nothing to do).
 pub async fn reconcile_exited_tunnel(
     emitter: &EventEmitter,
@@ -268,7 +268,7 @@ pub async fn reconcile_exited_tunnel(
     };
 
     warn!(
-        "[Cloudflared] Tunnel for project {} exited unexpectedly — cleaning up",
+        "[Cloudflared] Tunnel for project {} exited unexpectedly, cleaning up",
         project_id
     );
 

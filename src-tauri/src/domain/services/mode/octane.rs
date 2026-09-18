@@ -2,8 +2,8 @@
 //!
 //! Octane's own `--watch` drives a watcher inside the container, blind on a
 //! bind mount: the pod starts Octane without it, and Fadogen watches the
-//! project tree natively on the Mac instead — recursive, filtered on the
-//! project's `octane.watch` paths, debounced — and drives a graceful
+//! project tree natively on the Mac instead, recursive, filtered on the
+//! project's `octane.watch` paths, debounced, and drives a graceful
 //! `php artisan octane:reload` inside the PHP member through the exec
 //! capability of [`PodmanPort`]. The pod's admin port 2019 is never
 //! published; the reload rides the existing `podman machine ssh` channel.
@@ -41,7 +41,7 @@ pub const OCTANE_DEFAULT_WATCH: &[&str] = &[
 
 /// The paths the watcher filters on: the `'watch'` array of the project's
 /// `config/octane.php` when it can be read, the Octane defaults otherwise
-/// (missing file, unreadable file, no parseable entries) — exactly the list
+/// (missing file, unreadable file, no parseable entries), exactly the list
 /// Octane's own `--watch` would use.
 pub fn octane_watch_paths(project_path: &Path) -> Vec<String> {
     let defaults = || {
@@ -86,7 +86,7 @@ fn parse_watch_entries(config: &str) -> Option<Vec<String>> {
 
 /// Whether the project declares laravel/octane in its `composer.json`
 /// (`require` or `require-dev`): the toggle refuses to enable Octane
-/// without it — `octane:start` would restart-loop the PHP member (review
+/// without it, `octane:start` would restart-loop the PHP member (review
 /// of PR #64). Same best-effort read as the Symfony detection; a missing
 /// or unreadable manifest reads as absent, refusing conservatively.
 pub fn octane_dependency_declared(project_path: &Path) -> bool {
@@ -166,8 +166,8 @@ fn glob_match(pattern: &str, path: &str) -> bool {
 /// Gracefully reloads the Octane workers of the project's PHP member:
 /// `php artisan octane:reload` through the exec capability, ~120 ms
 /// round-trip, the reload itself riding the admin API of the Caddy local to
-/// the pod (port 2019, never published). artisan is addressed absolutely —
-/// the container starts in the image workdir, not the mounted tree — and
+/// the pod (port 2019, never published). artisan is addressed absolutely,
+/// the container starts in the image workdir, not the mounted tree, and
 /// shell-quoted: the remote shell re-splits the joined argv.
 pub async fn reload_octane(
     podman: &impl PodmanPort,
@@ -193,7 +193,7 @@ pub async fn reload_octane(
 /// The reload gesture a watcher drives, wired by the caller over its
 /// concrete Podman handle (the same shape as the discovery watcher's
 /// `DeletedProjectCleanup`): the trait's futures carry no `Send` guarantee,
-/// while the spawned loop needs one — the closure over a concrete type does.
+/// while the spawned loop needs one, the closure over a concrete type does.
 pub type OctaneReload = Arc<
     dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>>
         + Send
@@ -258,7 +258,7 @@ pub fn start_octane_watcher(
         };
         // The watch list itself changed: the filter refreshes BEFORE the
         // relevance check, so a save under a newly added path reloads from
-        // this very batch on — no gesture needed to rebuild the watcher
+        // this very batch on, no gesture needed to rebuild the watcher
         // (review of PR #64).
         if events
             .iter()

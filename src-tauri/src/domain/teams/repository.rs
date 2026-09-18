@@ -127,7 +127,7 @@ impl TeamRepository {
         Ok(())
     }
 
-    /// Clears the soft-eviction marker — the team is active again (recovered onto an
+    /// Clears the soft-eviction marker, the team is active again (recovered onto an
     /// authenticated branch that lists us). A no-op on a team that was not evicted.
     pub async fn clear_evicted(&self, id: &str) -> Result<()> {
         sqlx::query("UPDATE teams SET evicted_at = NULL WHERE id = ?")
@@ -147,7 +147,7 @@ impl TeamRepository {
         Ok(evicted.unwrap_or(false))
     }
 
-    /// The IDs of teams soft-evicted strictly before `cutoff` (RFC3339) — the ones whose
+    /// The IDs of teams soft-evicted strictly before `cutoff` (RFC3339), the ones whose
     /// recovery grace window has elapsed and that the caller should hard-purge (delete +
     /// cancel their gossip subscription).
     pub async fn evicted_before(&self, cutoff: &str) -> Result<Vec<String>> {
@@ -384,7 +384,7 @@ impl TeamRepository {
 
     /// Applies a remote blob: persists it as the new encrypted state. The genesis
     /// anchor is immutable (pinned at join), and servers/integrations live inside the
-    /// blob — the single source of truth — so there is no relational mirror to update.
+    /// blob, the single source of truth, so there is no relational mirror to update.
     pub async fn apply_remote_blob(&self, team_id: &str, blob_content: &str) -> Result<()> {
         self.write_blob(team_id, blob_content).await
     }

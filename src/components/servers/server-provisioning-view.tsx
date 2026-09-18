@@ -59,7 +59,7 @@ export function ServerProvisioningView({
     <div className="flex min-h-0 flex-1 flex-col gap-4 pt-2">
       <SummaryLine server={server} />
 
-      {/* Live progress is shown only for an actually-active run — never to a
+      {/* Live progress is shown only for an actually-active run, never to a
           member idly viewing a not-yet-provisioned server, who has no run. */}
       {canCancel && (
         <p className="text-muted-foreground truncate text-sm" aria-live="polite">

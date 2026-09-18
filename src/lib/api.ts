@@ -54,7 +54,7 @@ export const getComposerInfo = (checkUpdates: boolean | null = false) =>
   commands.getComposerInfo(checkUpdates).then(unwrap);
 export const updateComposer = () => commands.updateComposer().then(unwrap);
 
-// Vite+ (vp) — Node.js and package-manager version management
+// Vite+ (vp), Node.js and package-manager version management
 export const installVp = () => commands.installVp().then(unwrap);
 export const upgradeVp = () => commands.upgradeVp().then(unwrap);
 export const removeVp = () => commands.removeVp().then(unwrap);

@@ -27,7 +27,7 @@ pub async fn generate_age_key(state: State<'_, AppState>) -> Result<GeneratedIde
     let identity = service::generate_identity()?;
     service::save_private_key_async(&identity.private_key).await?;
 
-    // Account creation: version starts at 1 — this device is the first device on this account.
+    // Account creation: version starts at 1, this device is the first device on this account.
     if let Err(e) =
         crate::domain::settings::repository::set_personal_blob_version(&state.db, 1).await
     {

@@ -85,7 +85,7 @@
         cloudflared_needs_restart: "{{ (cloudflared_secret is changed) or (cloudflared_unit is changed) }}"
 
     # Direct mode (first provisioning run, session on the still-open public SSH
-    # port): start — or restart, to apply a new tag or token — and block until
+    # port): start, or restart, to apply a new tag or token, and block until
     # active. Notify=true makes that the proof the Cloudflare connection is
     # established; the app then verifies the tunnel from the outside before
     # hardening closes the port.
@@ -98,7 +98,7 @@
 
     # Deferred mode (re-provisioning through the tunnel itself): the connector
     # is carrying this very session, so it is only ensured running here (a
-    # no-op on a healthy server — being connected through the tunnel implies it
+    # no-op on a healthy server, being connected through the tunnel implies it
     # runs)…
     - name: Ensure the connector Unit is running
       ansible.builtin.systemd_service:

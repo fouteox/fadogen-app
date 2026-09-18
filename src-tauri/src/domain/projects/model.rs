@@ -12,7 +12,7 @@ pub const RESERVED_HOSTNAMES: &[&str] =
 /// The name becomes a directory under the watched directory and a positional
 /// argument to `composer create-project`, so it must never enable path
 /// traversal (`/`, `..`) or argument injection (a leading `-`). Mirrors the
-/// frontend `sanitizeProjectName` invariants — the command is the trust
+/// frontend `sanitizeProjectName` invariants, the command is the trust
 /// boundary, so the backend cannot rely on the frontend having sanitized.
 pub fn validate_project_name(name: &str) -> Result<()> {
     if name.is_empty() {
@@ -127,7 +127,7 @@ pub struct Project {
     /// then reused for life; `None` until then.
     pub container_port: Option<u16>,
     /// Whether the project was created through Fadogen in Container mode:
-    /// born switched on (ADR 0017). The intent lives in the row — a birth
+    /// born switched on (ADR 0017). The intent lives in the row, a birth
     /// gesture failing before any reference copy lands must never silently
     /// degrade the project to the watched-directory OFF birth state
     /// (review of PR #63).
@@ -187,12 +187,12 @@ pub enum ProjectErrorScope {
     /// A watcher-driven project deletion that could not complete: the row
     /// survives while its directory is gone, and only the deletion
     /// actually finishing (the row pruned, or the startup catch-up
-    /// replaying it) resolves it — no pod gesture or mode switch does.
+    /// replaying it) resolves it, no pod gesture or mode switch does.
     /// Surfaced in every mode (review of PR #63).
     DeletionReplay,
     /// A PHP repair that could not unpin a project from an uninstalled
     /// version (row reset or `.tool-versions` rewrite): no pod gesture or
-    /// mode switch retries that write — cleared only by the repair
+    /// mode switch retries that write, cleared only by the repair
     /// completing for this project (a later launch's replay, a successful
     /// version change on its page) or the project's deletion. Surfaced in
     /// every mode: the shell shim misresolves in both (review of PR #63).

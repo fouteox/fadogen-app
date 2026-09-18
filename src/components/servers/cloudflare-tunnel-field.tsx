@@ -64,7 +64,7 @@ export const TunnelFieldGroup = withFieldGroup({
             <Label htmlFor="tunnel-enabled">{t("Cloudflare tunnel")}</Label>
             <p className="text-muted-foreground text-xs">
               {t(
-                "Zero-trust SSH access. Closes all public ports — the server is reached only through the tunnel.",
+                "Zero-trust SSH access. Closes all public ports: the server is reached only through the tunnel.",
               )}
             </p>
           </div>

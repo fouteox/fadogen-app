@@ -118,7 +118,7 @@ impl ProjectService {
 
         // The tombstone is the deletion's fallible precondition: staged
         // BEFORE any teardown, so a refused deletion leaves the project
-        // fully operational — Caddyfile included. The Caddyfile itself
+        // fully operational, Caddyfile included. The Caddyfile itself
         // only goes AFTER the row commit: a busy database would otherwise
         // leave a visible project without its HTTPS route (review of
         // PR #63).
@@ -127,7 +127,7 @@ impl ProjectService {
         self.project_repo.delete(id).await?;
         // Removed AGAIN after the row committed: a container gesture
         // holding the mode switch lock can re-reconcile this project's
-        // Caddyfile between the first removal and the commit — the row
+        // Caddyfile between the first removal and the commit, the row
         // still existed for it. With the row gone, nothing recreates the
         // file after this pass (review of PR #63).
         if let Err(e) = caddy::remove_project_caddyfile(&project) {
@@ -462,9 +462,9 @@ pub async fn on_projects_registered_batch(
 /// Records the project's deletion tombstone, whatever the active mode,
 /// BEFORE the row is deleted: only this durable identity can make a
 /// reference-less remote residue discoverable by the next Container sweep
-/// — a first deposit can strand remote Quadlets before ANY host copy
+///, a first deposit can strand remote Quadlets before ANY host copy
 /// lands, and the deletion may run in Native mode. A failed write refuses
-/// the deletion: the row survives as the retryable identity — deleting it
+/// the deletion: the row survives as the retryable identity, deleting it
 /// anyway would leave the residue undiscoverable forever (review of
 /// PR #63). Only an unusable identity is tolerated: a corrupted row must
 /// stay deletable, and it never deposited anything nameable anyway.

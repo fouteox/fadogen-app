@@ -36,7 +36,7 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
     // Validation and persistence run under the mode switch lock, exactly
     // like a project's own version change: every default-version project
     // resolves its pod image from this setting, and a container project on
-    // the default without a FrankenPHP image would refuse its resolution —
+    // the default without a FrankenPHP image would refuse its resolution,
     // refused before anything is persisted (review of PR #63).
     let mut deferred_failure: Option<crate::error::AppError> = None;
     // Raised only when the RECOVERY itself failed (the marker rewrite
@@ -134,7 +134,7 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
         Some(failure) => {
             // Durable: the database half committed, the frontend hides the
             // same-value action, and the mutation error dies with a
-            // remount — the slot keeps the unrepaired marker (or pod)
+            // remount, the slot keeps the unrepaired marker (or pod)
             // failure visible in every mode (review of PR #63). An
             // unrepaired mutation is tagged apart: mode switches and
             // image-ready retries clear the Startup-owned slot without
@@ -145,7 +145,7 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
                     .record_php_mutation_reconciliation_error(&failure)
                     .await;
             } else {
-                // This mutation completed end-to-end — but an older PHP
+                // This mutation completed end-to-end, but an older PHP
                 // debt may name rows a broken removal left pinned, which
                 // this mutation never touched: the FULL repair is rerun,
                 // and only its sound completion clears the pending
@@ -188,7 +188,7 @@ async fn record_tool_version_file_failures(state: &crate::AppState, failures: &[
 /// Re-runs the pod gesture (`desired: None`) for every project on the
 /// default PHP version: a deposited default-version pod keeps serving its
 /// old image until redeposited. The first failure is persisted in the
-/// dashboard's reconciliation slot before surfacing — the mutation that
+/// dashboard's reconciliation slot before surfacing, the mutation that
 /// changed the default is already committed and the frontend hides any
 /// same-value retry action, so the same-mode retry is the recovery path
 /// (review of PR #63).
@@ -247,7 +247,7 @@ async fn reconcile_default_version_projects(state: &State<'_, AppState>) -> Resu
                 );
                 // Recorded under the affected project, like every other
                 // per-project rollout failure: its own toggle, internal
-                // retry or deletion clears it — the global slot is
+                // retry or deletion clears it, the global slot is
                 // reserved for the enumeration failure above (review of
                 // PR #63).
                 state
@@ -259,7 +259,7 @@ async fn reconcile_default_version_projects(state: &State<'_, AppState>) -> Resu
     }
     // One neutral completion event for the whole loop: an arbitration can
     // have flipped recorded copies with no pull involved, and the cached
-    // per-project switch states must refetch — a FAILED gesture can have
+    // per-project switch states must refetch, a FAILED gesture can have
     // deposited the new state before its service or proxy step broke, so
     // failures refresh too (review of PR #63).
     if any_applied || first_failure.is_some() {
@@ -323,7 +323,7 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
     // Validation and removal run under the mode switch lock, like the
     // default change: removing the current default migrates it to the
     // greatest remaining installed version, and a container project on the
-    // default needs that successor to carry a FrankenPHP image — validated
+    // default needs that successor to carry a FrankenPHP image, validated
     // BEFORE the destructive removal, or that project would refuse its
     // resolution for good (review of PR #63).
     let mut deferred_failure: Option<crate::error::AppError> = None;
@@ -359,7 +359,7 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
             Err(failure) => {
                 // The default migration can have committed to SQLite
                 // before the marker (or native orchestration) failed:
-                // detected by re-reading the persisted default — the
+                // detected by re-reading the persisted default, the
                 // default-version pods are reconciled below anyway, then
                 // the original failure surfaces; retrying the removal
                 // could not repair them, the version being already
@@ -375,7 +375,7 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
                 // The failure can also predate the row resets: projects
                 // still pinned to the removed version would be filtered
                 // out by the default-only reconciliation below while
-                // pointing at an uninstalled version — completed here,
+                // pointing at an uninstalled version, completed here,
                 // .tool-versions and events included (review of PR #63).
                 let repo = crate::domain::projects::repository::SqliteProjectRepository::new(
                     state.db.clone(),
@@ -536,7 +536,7 @@ be reset: {e}"
     match deferred_failure {
         Some(failure) => {
             // Durable, like the default change: the removal committed and
-            // no retry of it can repair the marker or the pinned rows —
+            // no retry of it can repair the marker or the pinned rows,
             // the slot keeps the failure visible past the mutation state,
             // tagged apart when the mutation itself stayed half-committed
             // so mode switches and image-ready retries cannot clear it
@@ -609,7 +609,7 @@ pub async fn open_php_config_dir(version: String) -> Result<()> {
 /// default change or removal loses the in-memory debt, while `php.default`
 /// (read by the shell shim) can still name the old or removed binary and
 /// rows can stay pinned to an uninstalled version. The database is the
-/// truth — the marker is rewritten from it unconditionally (idempotent),
+/// truth, the marker is rewritten from it unconditionally (idempotent),
 /// and rows pinned to a version no longer installed are reset to the
 /// default; what still fails is reconstructed as the same debt the
 /// original mutation recorded (review of PR #63).
@@ -618,7 +618,7 @@ pub(crate) async fn repair_php_default_state(state: &crate::AppState) {
     use crate::domain::services::php::repository as php_repo;
 
     // Whether every half of the repair verifiably completed: only then may
-    // the pending PhpMutation debt be cleared — a mutation rewriting the
+    // the pending PhpMutation debt be cleared, a mutation rewriting the
     // marker alone says nothing about rows a broken removal left pinned
     // (review of PR #63).
     let mut sound = true;
@@ -643,7 +643,7 @@ pub(crate) async fn repair_php_default_state(state: &crate::AppState) {
             }
         }
         // The POSITIVELY identified fresh-install case: the default was
-        // never registered (empty setting) — nothing to derive the marker
+        // never registered (empty setting), nothing to derive the marker
         // from, the extraction path writes it. Only this absence stays
         // silent.
         Err(crate::domain::services::error::ServiceError::InvalidInput(detail)) => {
@@ -671,7 +671,7 @@ pub(crate) async fn repair_php_default_state(state: &crate::AppState) {
     // A removal interrupted between its commit and the pinned-row reset
     // leaves rows on a version that is no longer installed: completed
     // here, per-project failures reconstructed for what still resists. An
-    // unreadable input keeps the debt PENDING in the durable slot — a
+    // unreadable input keeps the debt PENDING in the durable slot, a
     // silently skipped repair would report a clean startup while rows and
     // `.tool-versions` files still name the removed version (review of
     // PR #63).
@@ -717,7 +717,7 @@ pub(crate) async fn repair_php_default_state(state: &crate::AppState) {
         // removed version through the shell integration (review of
         // PR #63). A missing tree writes nothing and does not fail.
         // PhpRepair-scoped: only this repair completing (or the page's own
-        // successful version change, or the deletion) clears it — a pod
+        // successful version change, or the deletion) clears it, a pod
         // gesture retries neither write (review of PR #63).
         if let Err(e) = crate::domain::projects::versions_file::write_tool_versions_file(
             std::path::Path::new(&project.path),
@@ -777,8 +777,8 @@ pub(crate) async fn repair_php_default_state(state: &crate::AppState) {
             }
         }
     }
-    // Every half of the repair completed: the pending PhpMutation debt —
-    // this launch's own records included — is verifiably repaid (review of
+    // Every half of the repair completed: the pending PhpMutation debt,
+    // this launch's own records included, is verifiably repaid (review of
     // PR #63).
     if sound {
         state.clear_php_mutation_reconciliation_error().await;

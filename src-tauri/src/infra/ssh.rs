@@ -5,8 +5,8 @@
 //! SFTP. It deliberately exposes no `russh` types so callers stay decoupled
 //! from the underlying implementation.
 //!
-//! Higher-level concerns — assembling output into lines, parsing Ansible
-//! progress, orchestrating a provisioning run — live in the `provisioning`
+//! Higher-level concerns, assembling output into lines, parsing Ansible
+//! progress, orchestrating a provisioning run, live in the `provisioning`
 //! domain module that consumes this client.
 
 use std::path::Path;
@@ -64,7 +64,7 @@ pub struct SshConfig {
     pub auth: SshAuth,
     /// Expected server host-key fingerprint (`SHA256:...`) for trust-on-first-use
     /// verification. `Some` rejects the connection if the server presents a
-    /// different key (MITM protection on reconnects); `None` is first contact —
+    /// different key (MITM protection on reconnects); `None` is first contact,
     /// the key is accepted and captured (read back via
     /// [`SshClient::host_key_fingerprint`]) so the caller can pin it.
     pub expected_host_key: Option<String>,
@@ -197,8 +197,8 @@ pub enum SshChunk {
 /// Trust-on-first-use host-key verifier.
 ///
 /// Captures the server's host-key fingerprint during the handshake. On first
-/// contact (`expected` is `None`) it accepts any key — provisioning targets are
-/// freshly created VPS whose host keys are unknown ahead of time — and the
+/// contact (`expected` is `None`) it accepts any key, provisioning targets are
+/// freshly created VPS whose host keys are unknown ahead of time, and the
 /// caller pins the captured fingerprint. On later connections (`expected` is
 /// `Some`) it accepts only the pinned key, so a changed host key (a possible
 /// MITM) fails the handshake.
@@ -465,8 +465,8 @@ impl SessionChannel {
                     ChannelMsg::ExitStatus { exit_status } => exit_code = Some(exit_status as i32),
                     // A process killed by a signal (OOM killer, operator kill, crash)
                     // carries no exit status. Map it to a non-zero code (128 + signal,
-                    // the POSIX convention) so a signaled remote command — e.g. an
-                    // interrupted ansible-playbook — is never mistaken for success.
+                    // the POSIX convention) so a signaled remote command, e.g. an
+                    // interrupted ansible-playbook, is never mistaken for success.
                     ChannelMsg::ExitSignal { signal_name, .. } => {
                         signal_code = Some(signal_exit_code(&signal_name));
                     }
@@ -670,8 +670,8 @@ mod tests {
 }
 
 /// Transport tests against a real, in-process `russh` SSH server on loopback.
-/// They exercise [`SshClient`] over an actual SSH connection — auth acceptance
-/// and rejection, exec exit-code propagation, and SFTP uploads — without any
+/// They exercise [`SshClient`] over an actual SSH connection, auth acceptance
+/// and rejection, exec exit-code propagation, and SFTP uploads, without any
 /// external host.
 #[cfg(test)]
 mod transport_tests {
@@ -1159,7 +1159,7 @@ mod transport_tests {
             .expect("the pinned host key is accepted");
         within(ssh.disconnect()).await.expect("disconnect");
 
-        // Pinned to a different key: rejected — a changed host key is a possible MITM.
+        // Pinned to a different key: rejected, a changed host key is a possible MITM.
         let result = within(SshClient::connect(tofu_config(
             port,
             Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string()),

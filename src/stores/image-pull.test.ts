@@ -25,7 +25,7 @@ test("a backend batch unknown to the store is displayed", () => {
 
 test("a pre-mount backend batch survives an unrelated batch's lifecycle", () => {
   // Batch A (pre-mount) still pulls while batch B lives and completes in
-  // the store: A must stay visible through the backend mirror — a global
+  // the store: A must stay visible through the backend mirror, a global
   // authority flag would hide it after B's first event.
   const { setProgress, clearBatch } = useImagePullStore.getState();
   setProgress(pull(2, "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1"));
@@ -63,7 +63,7 @@ test("the newest batch is displayed while several run", () => {
 test("a completed overlapping batch does not hide the one still pulling", () => {
   // Batch A (a slow startup pull) is overlapped by batch B (a switch): B
   // completes first. A single displayed slot would go blank for the rest
-  // of A's download — A emits no further progress for its only image.
+  // of A's download, A emits no further progress for its only image.
   const { setProgress, clearBatch } = useImagePullStore.getState();
   setProgress(pull(1, "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1"));
   setProgress(pull(2, IMAGE));

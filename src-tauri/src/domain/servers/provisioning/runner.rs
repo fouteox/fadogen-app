@@ -31,7 +31,7 @@ pub struct PlaybookRun<'a> {
 ///
 /// Returns an error summarizing the `PLAY RECAP` failures when the run exits
 /// non-zero, or a cancellation error if `cancel` is triggered mid-run. On
-/// cancel the remote run is actively terminated — dropping the SSH channel does
+/// cancel the remote run is actively terminated, dropping the SSH channel does
 /// not kill a non-PTY remote process, so it would otherwise keep running.
 pub async fn run_playbook<F>(
     ssh: &SshClient,
@@ -216,7 +216,7 @@ mod tests {
     fn build_command_references_extra_vars_file_not_argv() {
         // Variables (which may carry secrets) must be referenced from the staged
         // file, never serialized onto the argv. The file lives in `remote_root`
-        // (the run's cwd after `cd`), so it is referenced by name — a path that
+        // (the run's cwd after `cd`), so it is referenced by name, a path that
         // repeats `remote_root` would re-resolve against the cwd and double the
         // prefix.
         let command = build_command(

@@ -45,7 +45,7 @@ pub struct WatcherWiring {
     pub deleted_cleanup: DeletedProjectCleanup,
     /// The per-project reconciliation failures: a deletion the watcher
     /// cannot perform (a refused tombstone) has no caller and no replayed
-    /// event. Recorded under the PROJECT — the global sweep slot is
+    /// event. Recorded under the PROJECT, the global sweep slot is
     /// cleared by retries that cannot delete the row, while this entry
     /// survives until the row is actually gone (pruned by the deletion
     /// sweep) and the startup catch-up replays the deletion (review of
@@ -89,7 +89,7 @@ pub fn start_directory_watcher(
 
 /// Records a deletion the watcher could not perform: the filesystem event
 /// is one-shot, so without a durable signal the stale row would keep its
-/// identity living — and its deposited pod running — with no dashboard
+/// identity living, and its deposited pod running, with no dashboard
 /// recovery. The startup catch-up retries the deletion (review of PR #63).
 async fn record_failed_watcher_deletion(
     wiring: &WatcherWiring,
@@ -102,7 +102,7 @@ async fn record_failed_watcher_deletion(
             project.name
         ))
         .into();
-    // DeletionReplay-scoped: surfaced in EVERY mode — a Native watcher
+    // DeletionReplay-scoped: surfaced in EVERY mode, a Native watcher
     // removal failing has no pod retry, and the Container-only filter
     // would hide the stale row until a relaunch replays the deletion
     // (review of PR #63).
@@ -206,7 +206,7 @@ async fn handle_fs_event(wiring: &WatcherWiring, watched_dir_id: &str, event: Ev
                 match service.delete_project(&project.id).await {
                     Ok(()) => {}
                     // Already gone: an explicit or bootstrap deletion won
-                    // the race — completion, not failure (review of
+                    // the race, completion, not failure (review of
                     // PR #63).
                     Err(ProjectError::NotFound(_)) => continue,
                     Err(e) => {
@@ -361,7 +361,7 @@ pub async fn restore_watchers_on_startup(
     }
 
     // Scan for projects created while app was closed
-    // Catch-up for deletions the watcher missed — the app was closed, or a
+    // Catch-up for deletions the watcher missed, the app was closed, or a
     // past deletion was refused (a tombstone that could not be written) and
     // its one-shot event is gone: a watched row whose directory no longer
     // exists is deleted now, exactly like a live removal (review of
@@ -414,7 +414,7 @@ pub async fn restore_watchers_on_startup(
                     );
                 }
                 // Already gone: the bootstrap's own missing-project pass
-                // runs concurrently and can win the race — completion, not
+                // runs concurrently and can win the race, completion, not
                 // failure (review of PR #63).
                 Err(crate::domain::projects::error::ProjectError::NotFound(_)) => {}
                 Err(e) => {

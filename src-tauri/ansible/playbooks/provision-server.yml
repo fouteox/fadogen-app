@@ -1,7 +1,7 @@
 ---
 # Fadogen VPS provisioning playbook: security hardening, the declarative nftables
 # firewall and the rootless Podman runtime for the deploy user. No proxy, no
-# Unit and no HTTP port is set up here — those arrive with site deployment.
+# Unit and no HTTP port is set up here. Those arrive with site deployment.
 
 - name: Provision VPS Server
   hosts: all
@@ -17,7 +17,7 @@
     security_ssh_port: 22
     security_ssh_password_authentication: "no"
     # Root SSH fully disabled (CIS-strict). The deploy account's only
-    # capabilities are rootless Podman and its own systemd user instance — no
+    # capabilities are rootless Podman and its own systemd user instance, no
     # privileged group, no sudo. Privileged automation goes through the
     # dedicated key-only admin user; break-glass is the provider/host console.
     security_ssh_permit_root_login: "no"

@@ -104,9 +104,9 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
   const regionOptions = regions.map((r) => ({ value: r.slug, label: r.displayName }));
   const sizeOptions = filteredSizes.map((s) => ({
     value: s.slug,
-    label: `${s.displayName} — ${s.specs.vcpus} vCPU, ${Math.round(
+    label: `${s.displayName}, ${s.specs.vcpus} vCPU, ${Math.round(
       s.specs.memoryMb / 1024,
-    )}GB RAM, ${s.specs.diskGb}GB — $${s.priceMonthly.toFixed(2)}/mo`,
+    )}GB RAM, ${s.specs.diskGb}GB, $${s.priceMonthly.toFixed(2)}/mo`,
   }));
 
   // Auto-select when only one VPS integration.

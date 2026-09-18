@@ -17,7 +17,7 @@ type Result<T> = crate::domain::projects::error::Result<T>;
 
 /// A single pipeline step. The ordered list [`STEP_ORDER`] together with
 /// [`Step::is_active`] is the one source of truth for which steps run, in what
-/// order, and how many — both the progress count and the executor derive from
+/// order, and how many, both the progress count and the executor derive from
 /// them, so they cannot drift out of sync.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -99,7 +99,7 @@ pub struct EnvServicePorts {
     pub db_server_version: Option<String>,
     pub redis_port: Option<u16>,
     /// Port of the installed Typesense. `None` when it is not installed, and
-    /// also when its configuration could not be read — `fetch_service_ports`
+    /// also when its configuration could not be read, `fetch_service_ports`
     /// logs that failure rather than raising it, so the `.env` falls back to
     /// the service's default port.
     pub typesense_port: Option<u16>,
@@ -111,7 +111,7 @@ pub struct EnvServicePorts {
 /// Selects the installed database service the pre-pipeline plan targets:
 /// the user's explicit outdated choice when one names this type (`Start`
 /// keeps a specific installed service, `Install` targets the new major),
-/// otherwise the highest installed major — the same service
+/// otherwise the highest installed major, the same service
 /// [`super::prerequisites::build_pre_pipeline_plan`] starts. A plain
 /// first-match would pick the oldest installed major and point the `.env`
 /// at a service the plan never started.
@@ -202,7 +202,7 @@ pub struct LaravelPipeline {
     app_url: String,
     /// Container mode with a service-backed database: the pod member that
     /// will serve it is not running during generation, and the native
-    /// datastores must stay stopped — `php artisan migrate` would fail and
+    /// datastores must stay stopped, `php artisan migrate` would fail and
     /// roll the whole creation back. SQLite migrates without any service
     /// and is never skipped (review of PR #63).
     skip_service_migrations: bool,
@@ -324,7 +324,7 @@ impl LaravelPipeline {
                 } else {
                     // Container mode, or the native service was not observed
                     // running: no gesture on a state the pipeline has not
-                    // observed — the pod (ADR 0016) or the user handles it.
+                    // observed, the pod (ADR 0016) or the user handles it.
                     log::info!(
                         "[Projects] Database creation skipped: no running native database service"
                     );
@@ -443,7 +443,7 @@ pub struct SymfonyPipeline {
     /// The project's resolved `local_url`; its hostname slug names the database.
     app_url: String,
     /// Same fail-closed contract as [`LaravelPipeline::native_database`]:
-    /// `None` keeps the creation step inert — in Container mode the pod
+    /// `None` keeps the creation step inert, in Container mode the pod
     /// bootstraps the database from the `.env` (ADR 0016).
     native_database: Option<NativeDatabase>,
 }
@@ -549,7 +549,7 @@ impl SymfonyPipeline {
                 } else {
                     // Container mode, or the native service was not observed
                     // running: no gesture on a state the pipeline has not
-                    // observed — the pod (ADR 0016) or the user handles it.
+                    // observed, the pod (ADR 0016) or the user handles it.
                     log::info!(
                         "[Projects] Database creation skipped: no running native database service"
                     );
@@ -559,7 +559,7 @@ impl SymfonyPipeline {
             SymfonyStep::ConfiguringProxies => {
                 // Behind the Container reverse proxy the app receives plain
                 // HTTP: without trusted proxies, HTTPS detection and URL
-                // generation break — same reason as the Laravel step.
+                // generation break, same reason as the Laravel step.
                 proxies::configure_symfony_trusted_proxies(project_path).await
             }
             SymfonyStep::InitializingGit => git_init::git_init(project_path, &self.emitter).await,

@@ -81,7 +81,7 @@ pub struct NativeTargets<'a> {
 ///
 /// The phpinfo block is always rendered: the default PHP-FPM runs whatever
 /// the projects' modes are (ADR 0025), and the projects directory is
-/// imported in every case — each project's own file decides whether it is a
+/// imported in every case, each project's own file decides whether it is a
 /// `php_fastcgi` or a `reverse_proxy`.
 pub fn generate_main_caddyfile(
     default_php_version: &str,
@@ -126,7 +126,7 @@ pub fn generate_main_caddyfile(
 /// import, phpinfo); both are always rendered (ADR 0025).
 ///
 /// Filesystem paths (`cert`/`key`/`phpinfo_dir`) are emitted as backtick-quoted
-/// tokens after `escape_caddy_value`, so Windows backslashes survive verbatim —
+/// tokens after `escape_caddy_value`, so Windows backslashes survive verbatim,
 /// inside double quotes Caddy would treat them as escape sequences.
 fn build_main_caddyfile_content(
     cert: &str,
@@ -183,7 +183,7 @@ http://*.dev.localhost {{
 }
 
 /// The Native mode blocks: the phpinfo page served through the default
-/// PHP-FPM. The project import is shared by both modes — in Container mode
+/// PHP-FPM. The project import is shared by both modes, in Container mode
 /// the project files carry reverse proxy blocks to the pods (ADR 0014).
 fn build_native_blocks(native: &NativeTargets<'_>) -> String {
     format!(
@@ -264,7 +264,7 @@ fn effective_php_version<'a>(project: &'a Project, default: &'a str) -> &'a str 
 /// Sanitizes a value before interpolating it into generated Caddyfile text.
 ///
 /// Paths are emitted as backtick-quoted tokens (`root * ` `` `{path}` ``), inside
-/// which Caddy treats every character literally — so backslashes (Windows paths)
+/// which Caddy treats every character literally, so backslashes (Windows paths)
 /// and double quotes are preserved as-is and the only character that could close
 /// the token is a backtick. Names appear in `#` comments where a newline would
 /// start a directive line. We therefore strip ASCII control characters and
@@ -323,7 +323,7 @@ https://{hostname}.dev.localhost {{
 
 /// Generates Caddyfile content for a project in Container mode: a pure
 /// reverse proxy to the pod's published loopback port (ADR 0014). The web
-/// tier lives in the pod, so no php_fastcgi, no file_server — and no
+/// tier lives in the pod, so no php_fastcgi, no file_server, and no
 /// Vite/HMR handling: HMR never traverses the domain (ADR 0018).
 fn generate_container_project_caddyfile_content(project: &Project, container_port: u16) -> String {
     let hostname = project_hostname_slug(project);
@@ -360,7 +360,7 @@ pub struct ProjectProxyTargets {
 
 /// The Caddyfile content a project should carry, `None` when the project
 /// should have no Caddyfile at all: a container project without a published
-/// port has no pod, and a switched-off pod is stopped — in both cases the
+/// port has no pod, and a switched-off pod is stopped, in both cases the
 /// hostname falls back to the 404 page instead of proxying into the void.
 pub fn project_caddyfile_content(
     project: &Project,
@@ -505,7 +505,7 @@ mod tests {
 
     #[test]
     fn strips_control_characters() {
-        // Newlines/CR/tab must not survive — in a `#` comment a newline would
+        // Newlines/CR/tab must not survive, in a `#` comment a newline would
         // start a fresh directive line.
         let escaped = escape_caddy_value("a\nb\rc\td");
         assert!(!escaped.contains('\n'));

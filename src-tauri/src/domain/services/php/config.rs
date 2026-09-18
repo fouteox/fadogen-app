@@ -167,7 +167,7 @@ pub fn ensure_configs(version: &str) -> Result<()> {
 
 /// The effective value of a php.ini directive as PHP reads it: the content
 /// of a double- or single-quoted string, or the raw value with any inline
-/// `;` comment cut off. Deliberately minimal — this module only reads size
+/// `;` comment cut off. Deliberately minimal, this module only reads size
 /// directives, never strings with embedded semicolons or escapes.
 fn ini_effective_value(raw: &str) -> &str {
     let trimmed = raw.trim();
@@ -195,8 +195,8 @@ fn is_scoped_section(header: &str) -> bool {
 
 /// Parses a size value with optional suffix (K, M, G) to megabytes.
 ///
-/// Returns `None` for empty, unparseable, or non-positive values — notably PHP's
-/// `-1` ("unlimited"), which this app's fixed-MB model cannot represent — so the
+/// Returns `None` for empty, unparseable, or non-positive values, notably PHP's
+/// `-1` ("unlimited"), which this app's fixed-MB model cannot represent, so the
 /// caller falls back to a sane default instead of silently collapsing to `0`
 /// (which would later be written back as a service-breaking `0M`).
 fn parse_size_to_mb(value: &str) -> Option<u32> {
@@ -239,10 +239,10 @@ pub fn parse_php_config(version: &str) -> Result<PhpConfig> {
 ///
 /// Native PHP is launched with `PHP_INI_SCAN_DIR` pointing at the version's
 /// config directory, so its effective configuration is EVERY `.ini` file
-/// there in alphabetical order, later files overriding earlier ones —
+/// there in alphabetical order, later files overriding earlier ones,
 /// php.ini is just one of them. The parse reads the same set. A missing
 /// directory resolves to the defaults; an unreadable directory or file is
-/// an error — `Path::exists()`-style probing would swallow a permission
+/// an error, `Path::exists()`-style probing would swallow a permission
 /// error and pass the defaults off as the user's settings.
 pub fn parse_php_config_in(root: &std::path::Path, version: &str) -> Result<PhpConfig> {
     let config_dir = paths::php_config_dir_in(root, version);
@@ -425,7 +425,7 @@ mod tests {
     #[test]
     fn parse_size_rejects_unlimited_and_garbage() {
         // PHP's "-1" (unlimited) and unparseable/zero values must NOT collapse to
-        // 0 — that would later be written back as a service-breaking `0M`.
+        // 0, that would later be written back as a service-breaking `0M`.
         assert_eq!(parse_size_to_mb("-1"), None);
         assert_ne!(parse_size_to_mb("-1"), Some(0));
         assert_eq!(parse_size_to_mb("garbage"), None);
@@ -474,7 +474,7 @@ mod tests {
     fn quoted_values_and_inline_comments_parse_like_php_does() {
         // php.ini is explicitly hand-editable: PHP accepts
         // `memory_limit="512M"` and `upload_max_filesize=128M ; note`, so
-        // the parse must too — falling back to the defaults would silently
+        // the parse must too, falling back to the defaults would silently
         // change valid native limits at the switch.
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -528,7 +528,7 @@ mod tests {
         // Native PHP is launched with PHP_INI_SCAN_DIR pointing at the
         // version's config directory (`paths::php_command`, the FPM
         // manager): it loads EVERY .ini file there in alphabetical order,
-        // later files overriding earlier ones — php.ini is just one of
+        // later files overriding earlier ones, php.ini is just one of
         // them. The parse must read the same effective configuration, or
         // a native zz-overrides.ini limit would silently revert to the
         // base value at the switch.

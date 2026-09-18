@@ -11,7 +11,7 @@ use crate::domain::units::catalog::CachePrefixes;
 
 /// The prefixes a Laravel project's keys carry, from the `.env` keys that
 /// name them. `named` answers `None` for a key the file does not name at
-/// all — which is what lets a default apply — and `Some("")` for one it
+/// all, which is what lets a default apply, and `Some("")` for one it
 /// names null or empty, a prefix Laravel then leaves off the keys.
 ///
 /// `config/database.php` prefixes the whole Redis connection with
@@ -20,17 +20,17 @@ use crate::domain::units::catalog::CachePrefixes;
 /// the keys on disk carry whichever spelling wrote them, so both are this
 /// project's. `config/horizon.php` gives Horizon its own connection under
 /// `HORIZON_PREFIX`, whose default is `Str::slug(APP_NAME, '_').'_horizon:'`
-/// in every Horizon release — a project without Horizon simply has no key
+/// in every Horizon release, a project without Horizon simply has no key
 /// there.
 ///
 /// `CACHE_PREFIX` is NOT one of them: the client prefixes every command
 /// with the connection's prefix, so a cache key reads
 /// `laravel-database-laravel-cache-…` and the connection prefix already
-/// covers it — in the logical database that connection selects, which is
+/// covers it, in the logical database that connection selects, which is
 /// the one the copy finds it in.
 ///
-/// A connection prefix the `.env` empties — a literal empty value, or the
-/// `null` sentinel Laravel reads as one — leaves every key of the project
+/// A connection prefix the `.env` empties, a literal empty value, or the
+/// `null` sentinel Laravel reads as one, leaves every key of the project
 /// at the root of an instance every project shares, queues included, with
 /// nothing to tell them apart: none of them crosses then.
 pub fn laravel(named: &impl Fn(&str) -> Option<String>) -> CachePrefixes {
@@ -57,8 +57,8 @@ pub fn laravel(named: &impl Fn(&str) -> Option<String>) -> CachePrefixes {
 }
 
 /// Whether this name is one the transliteration below spells the way
-/// Laravel's own does. A name outside the two Latin blocks — a Cyrillic or
-/// a Han one, which Laravel spells out in ASCII and this table does not —
+/// Laravel's own does. A name outside the two Latin blocks, a Cyrillic or
+/// a Han one, which Laravel spells out in ASCII and this table does not,
 /// would derive a prefix matching no key at all: the copy would carry
 /// nothing while reporting that it copied, and the way into the pod would
 /// prune the whole instance it had just replicated. The project is told its
@@ -227,7 +227,7 @@ mod tests {
     fn a_name_this_app_cannot_spell_leaves_the_prefixes_unknown() {
         // Laravel transliterates the whole of Unicode; this table covers
         // the two Latin blocks. A name outside them would derive a prefix
-        // matching no key at all — the copy would carry nothing while
+        // matching no key at all, the copy would carry nothing while
         // reporting that it copied, and the way into the pod would prune
         // the very instance it had just replicated.
         assert_eq!(

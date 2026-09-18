@@ -1,4 +1,4 @@
-# Qualification live du mode par projet — 2026-09-17
+# Qualification live du mode par projet, 2026-09-17
 
 Trois tranches qualifiées ensemble sur `feat/141-native-switch-plan` : #137, le mode par projet ; #140, le lien au natif et les images par major ; #141, le plan de retour au natif. Les deux premières étaient dans `main` sans avoir jamais tourné en réel.
 

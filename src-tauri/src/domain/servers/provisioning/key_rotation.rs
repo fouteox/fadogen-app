@@ -8,15 +8,15 @@
 //!
 //! Rotation is split into two steps with a blob write in between, driven by the
 //! command layer:
-//! 1. [`deploy_new_keys`] — mint fresh keypairs, deploy them *alongside* the old
+//! 1. [`deploy_new_keys`], mint fresh keypairs, deploy them *alongside* the old
 //!    ones (connecting with the OLD admin key), and verify they authenticate.
 //! 2. the command persists the verified new keys into the blob.
-//! 3. [`purge_old_keys`] — rewrite `authorized_keys` exclusively to the new keys
+//! 3. [`purge_old_keys`], rewrite `authorized_keys` exclusively to the new keys
 //!    (connecting with the now-persisted NEW admin key).
 //!
 //! Persisting the new keys *between* the two steps is what makes a crash safe:
 //! the old key is only ever removed from the server once the blob already holds a
-//! working new key, so a device that dies mid-rotation is never locked out — the
+//! working new key, so a device that dies mid-rotation is never locked out, the
 //! resume picks the server back up with a key that still authenticates.
 
 use std::collections::BTreeMap;
@@ -44,12 +44,12 @@ pub struct RotatedKeys {
     pub admin_public_key: String,
 }
 
-/// Step 1 — mints fresh `deploy` + `admin` keypairs, deploys them **alongside**
+/// Step 1, mints fresh `deploy` + `admin` keypairs, deploys them **alongside**
 /// the old ones (connecting with the server's current/OLD admin key, our only
 /// access), and **verifies** both new keys authenticate via a fresh reconnect
 /// (direct or through the tunnel).
 ///
-/// The deploy is additive, so the old key keeps working throughout — a failed
+/// The deploy is additive, so the old key keeps working throughout, a failed
 /// verification (the admin key is our re-entry path) aborts before anything is
 /// removed, leaving the server reachable. Returns the new keypairs for the caller
 /// to persist into the blob *before* calling [`purge_old_keys`].
@@ -105,7 +105,7 @@ where
     })
 }
 
-/// Step 3 — removes the SPECIFIC old keys (`old_managed_public` /
+/// Step 3, removes the SPECIFIC old keys (`old_managed_public` /
 /// `old_admin_public`) from `authorized_keys`, after re-ensuring `server`'s (now
 /// NEW, already-persisted) public keys are present.
 ///
@@ -117,7 +117,7 @@ where
 /// Removing only the named old keys (rather than rewriting the file wholesale) is
 /// what keeps concurrent rotations by two admins safe: each leaves the other's
 /// freshly-added new key in place, so the key the blob converges on always stays
-/// authorized — no device is ever locked out.
+/// authorized, no device is ever locked out.
 pub async fn purge_old_keys<F>(
     pool: &SqlitePool,
     server: &Server,
@@ -194,7 +194,7 @@ fn rotate_vars(
 }
 
 /// Opens a fresh connection as `username` with `private_key` (direct or via the
-/// tunnel) and confirms it lands on that user — proving the freshly deployed key
+/// tunnel) and confirms it lands on that user, proving the freshly deployed key
 /// authenticates before the old one is purged.
 async fn verify_key(
     pool: &SqlitePool,

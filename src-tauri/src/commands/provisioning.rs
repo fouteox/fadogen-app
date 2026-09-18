@@ -207,7 +207,7 @@ pub async fn provision_server(server_id: String, state: State<'_, AppState>) -> 
     synchronized.and(broadcast_and_notify(&state, &team_id, Some(blob_update)).await)
 }
 
-/// Configures a DNS provider on a provisioned server — **disabled until site
+/// Configures a DNS provider on a provisioned server, **disabled until site
 /// deployment**, which is what derives the provider from a linked domain and
 /// consumes the ACME DNS-01 resolver. The command stays declared so the
 /// bindings and the UI keep a stable surface, but it always refuses with the
@@ -230,7 +230,7 @@ pub async fn configure_server_dns_provider(
 /// the same provisioning events; cancellable via [`cancel_provisioning`].
 ///
 /// The server's status is set to `Provisioning` during the run and restored to
-/// `Ready` afterward (success or failure) — re-provisioning never undoes the
+/// `Ready` afterward (success or failure), re-provisioning never undoes the
 /// provisioned fact, so it never reverts to `Failed`.
 #[tauri::command]
 #[specta::specta]
@@ -241,7 +241,7 @@ pub async fn reprovision_server(server_id: String, state: State<'_, AppState>) -
     let server = service.get_server(&team_id, &server_id).await?;
     if server.managed_username.is_none() {
         return Err(ServerError::InvalidInput(
-            "Server is not provisioned yet — provision it first".to_string(),
+            "Server is not provisioned yet. Provision it first".to_string(),
         )
         .into());
     }
@@ -361,7 +361,7 @@ pub(crate) async fn resume_team_rotations(app: AppHandle, team_id: String) {
 }
 
 /// Resumes pending SSH-key rotations across every team the current identity
-/// administers — for the device that picks the work back up after a restart (or
+/// administers, for the device that picks the work back up after a restart (or
 /// the first admin online after the one that started it went away). A non-admin
 /// holds no signing key and cannot rotate, so its teams are skipped.
 pub(crate) async fn resume_pending_rotations(app: AppHandle) {
@@ -639,7 +639,7 @@ async fn rotate_server_inner(
         // Cloud server created but not yet provisioned (has_exposed_bootstrap):
         // root is still reachable directly on port 22 (the host isn't hardened
         // until provisioning completes). If a half-finished provisioning also
-        // materialized a tunnel, tear that down first (without settling — the
+        // materialized a tunnel, tear that down first (without settling, the
         // bootstrap and tunnel settle together below, with the same re-run
         // semantics, so a removal advancing the generation mid-rotation re-runs the
         // whole thing instead of marking the server settled while a just-removed
@@ -685,7 +685,7 @@ async fn rotate_server_inner(
     // connector. Hence the phase order flips by reachability:
     //  - fresh: SSH first (reachable via the current tunnel/direct), then the tunnel.
     //  - resume mid-cutover: reconcile the tunnel first (restores reachability), THEN
-    //    SSH — which also revokes any key a removal exposed since the cutover began.
+    //    SSH, which also revokes any key a removal exposed since the cutover began.
     // Either way the generation is settled only AFTER both the SSH purge and the
     // tunnel cutover succeed, so a settle never advances past a still-live key.
     let mid_tunnel_cutover = server
@@ -734,7 +734,7 @@ async fn rotate_server_inner(
         return Some(target_generation);
     }
 
-    // Settle by advancing the server to the generation this run targeted — the
+    // Settle by advancing the server to the generation this run targeted, the
     // single point that advances the generation, reached only after BOTH the SSH
     // purge and (if tunneled) the tunnel cutover succeeded. If a removal advanced
     // the team generation while we rotated, the just-rotated credentials are already
@@ -746,7 +746,7 @@ async fn rotate_server_inner(
 
 /// Runs the SSH-key rotation phase for a provisioned server: deploy the fresh
 /// `deploy`+`admin` keypairs alongside the old ones and verify them, persist them
-/// to the blob (the crash-safe point — done *before* the purge), then purge the
+/// to the blob (the crash-safe point, done *before* the purge), then purge the
 /// old keys. Re-reads the server itself rather than taking it as an argument, so it
 /// works the same whether it runs first (fresh path) or after the tunnel reconcile
 /// (resume path). Errors propagate to the caller, which records the failure; the
@@ -766,8 +766,8 @@ where
 
     // Resume cleanup. A prior run that persisted new keys but was interrupted
     // before (or during) its purge left crash anchors: the public halves of the
-    // keys it still owes the host a removal of. Purge those FIRST — connecting with
-    // the current (already-deployed, verified) admin key — so a retry can never
+    // keys it still owes the host a removal of. Purge those FIRST, connecting with
+    // the current (already-deployed, verified) admin key, so a retry can never
     // orphan a removed member's old keys (they must never be re-derived from the
     // now-rotated keys). Only once they are gone is the anchor overwritten by the
     // fresh rotation below; a failure here aborts before that overwrite, so the
@@ -795,7 +795,7 @@ where
     let keys =
         provisioning::key_rotation::deploy_new_keys(&state.db, &server, cancel, on_event).await?;
 
-    // Persist the verified new keys — and anchor the keys they must purge — BEFORE
+    // Persist the verified new keys, and anchor the keys they must purge, BEFORE
     // the purge, so a crash leaves the blob holding a key that still authenticates
     // (no lockout) and a retry still knows which old keys to remove (no orphan).
     let blob_update = service
@@ -822,10 +822,10 @@ where
     .await
 }
 
-/// Rotates the **bootstrap (root) key** of an unprovisioned cloud server — Phase D.
+/// Rotates the **bootstrap (root) key** of an unprovisioned cloud server, Phase D.
 /// Connects as root directly on port 22 (the host isn't hardened yet) with the OLD
 /// bootstrap key, deploys a fresh root key alongside it and verifies it, persists
-/// it to the blob (the crash-safe point — done *before* the purge, so `provision()`
+/// it to the blob (the crash-safe point, done *before* the purge, so `provision()`
 /// and the purge always have a connectable key), purges the old root key, then
 /// cleans up the provider-side registered key (best-effort). Re-reads the server
 /// itself so it works the same whether it runs alone or after a tunnel teardown.
@@ -846,8 +846,8 @@ where
 
     // Resume cleanup. A prior run that persisted a new key but was interrupted
     // before (or during) its purge left a crash anchor: the public half of the key
-    // it still owes the host a removal of. Purge that key FIRST — connecting with
-    // the current (already-deployed, verified) key — so a retry can never orphan a
+    // it still owes the host a removal of. Purge that key FIRST, connecting with
+    // the current (already-deployed, verified) key, so a retry can never orphan a
     // removed member's old root key (it must never be re-derived from the now-
     // rotated `initial_private_key`). Only once it is gone is the anchor overwritten
     // by the fresh rotation below; a failure here aborts before that overwrite, so
@@ -876,7 +876,7 @@ where
     )
     .await?;
 
-    // Persist the verified new key — and anchor the key it must purge — BEFORE the
+    // Persist the verified new key, and anchor the key it must purge, BEFORE the
     // purge, so a crash leaves the blob holding a connectable key (no lockout) and a
     // retry still knows which old key to remove (no orphan).
     let blob_update = service
@@ -901,7 +901,7 @@ where
     .await?;
 
     // Best-effort provider hygiene: register the new key, swap provider_ssh_key_id,
-    // delete the old registered key. Non-fatal — the host is already secured.
+    // delete the old registered key. Non-fatal, the host is already secured.
     match service
         .rotate_provider_bootstrap_key(team_id, server_id, &new.public_openssh)
         .await
@@ -918,7 +918,7 @@ where
 }
 
 /// Advances a server to `target_generation` (clearing the in-progress/error hints
-/// and the tunnel crash-anchor) and broadcasts it — the single settle point shared
+/// and the tunnel crash-anchor) and broadcasts it, the single settle point shared
 /// by the provisioned and the unprovisioned (tunnel / bootstrap) rotation paths. A
 /// member removal that advanced the team generation during the rotation is left to
 /// the caller, which re-reads the generation once the slot is released.
@@ -1077,7 +1077,7 @@ where
         use tunnel_rotation::TunnelRotationStep as Step;
         match step {
             Step::CreateNewTunnel => {
-                // Additive — the old tunnel keeps serving until the cutover.
+                // Additive, the old tunnel keeps serving until the cutover.
                 on_event(ProvisioningEvent::Progress(
                     "Creating the replacement Cloudflare tunnel…".to_string(),
                 ));
@@ -1171,7 +1171,7 @@ fn replacement_ref(
 
 /// Best-effort deletion of a rotated-out tunnel, guarded against ever deleting
 /// what is now the live tunnel (a concurrent merge could converge `tunnel_id` back
-/// onto `old_id`). A failure never un-settles the rotation — once DNS points at the
+/// onto `old_id`). A failure never un-settles the rotation, once DNS points at the
 /// new tunnel, no traffic reaches the old one, so a lingering old tunnel is
 /// security-neutral until it is reaped.
 async fn best_effort_delete_old_tunnel(
@@ -1217,7 +1217,7 @@ async fn mark_rotation_failed(
 }
 
 /// Retries the SSH-key rotation for a server that previously failed (or is still
-/// pending) — the manual counterpart to the automatic post-removal trigger.
+/// pending), the manual counterpart to the automatic post-removal trigger.
 #[tauri::command]
 #[specta::specta]
 pub async fn retry_server_rotation(
@@ -1345,7 +1345,7 @@ mod tests {
             ProvisioningGuard::register(&runs, "server-1").expect("run should register");
 
         // Cancelling via the stored token (as `cancel_provisioning` does) cancels
-        // the token handed to the runner — they share one cancellation source.
+        // the token handed to the runner, they share one cancellation source.
         runs.lock()
             .get("server-1")
             .expect("token stored")

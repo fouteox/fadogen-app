@@ -1,9 +1,9 @@
-//! Control-plane attribution trail — every membership/rotation op attributed to its
+//! Control-plane attribution trail, every membership/rotation op attributed to its
 //! signing author (ADR 0006).
 //!
 //! Every membership/rotation op is signed by the acting admin's individual identity,
 //! so a fold [`Resolution`] can be turned into a per-op audit trail: who authored each
-//! op that took effect, and — the security-relevant half — who authored an op the fold
+//! op that took effect, and, the security-relevant half, who authored an op the fold
 //! rejected (a forged or superseded op that lost the remove-wins fork). The sync listener
 //! emits these records when a received frame changes our authority, giving an operator
 //! a tamper-evident account of control-plane changes the shared-key key chain could
@@ -28,7 +28,7 @@ pub enum AuditRecord {
     },
     /// An op buffered because part of its ancestry is not yet in the log.
     Pending { op: OpHash, author: String },
-    /// The membership the fold resolved to — a compact end-state summary.
+    /// The membership the fold resolved to, a compact end-state summary.
     Resolved { members: usize, admins: usize },
 }
 
@@ -105,7 +105,7 @@ mod tests {
             &founder_sk,
         );
 
-        // An outsider (never admitted) forges a rotation — the fold rejects it as
+        // An outsider (never admitted) forges a rotation, the fold rejects it as
         // Unauthorized, and the trail must attribute it to the outsider's identity.
         let (evil_sk, evil_vk) = crypto::generate_signing_keypair().unwrap();
         let evil_id = crypto::verifying_key_to_base64(&evil_vk);

@@ -22,7 +22,7 @@ REVERB_SCHEME=https`,
     portLabel: t("Port"),
     emptyTitle: t("Laravel Reverb"),
     emptyDescription: t(
-      "A WebSocket server for real-time communication. Installing via Fadogen provides a shared instance with automatic HTTPS — no need to run artisan commands per project.",
+      "A WebSocket server for real-time communication. Installing via Fadogen provides a shared instance with automatic HTTPS, no need to run artisan commands per project.",
     ),
     removeDescription: t("Are you sure you want to remove Reverb? This action cannot be undone."),
   }),

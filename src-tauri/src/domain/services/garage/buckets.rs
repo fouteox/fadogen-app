@@ -8,7 +8,7 @@ use log::{debug, info};
 use std::process::Output;
 
 /// Creates the project's bucket unless it already exists, then grants the
-/// Fadogen key read, write and owner rights on it — the key imported at
+/// Fadogen key read, write and owner rights on it, the key imported at
 /// cluster initialization, which is the one the project's `.env` carries.
 ///
 /// Garage has no idempotent form of `bucket create`: a name that already

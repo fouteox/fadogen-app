@@ -801,7 +801,7 @@ async fn reconcile_locked(
             } else {
                 log::debug!(
                     "[Sync] Ignoring a removal frame for team {} (we are still a member \
-                     in the unioned control log — replayed/stale)",
+                     in the unioned control log, replayed/stale)",
                     ctx.team_id
                 );
             }
@@ -831,7 +831,7 @@ async fn reconcile_locked(
         envelope::decrypt_team_blob(&local_blob, ctx.secret_key, &trusted_genesis)?;
 
     // The decision (fork-authority gate composed with the CRDT causality) is a pure
-    // function so the COMPOSITION — the gate runs BEFORE `crdt::compare` — is testable;
+    // function so the COMPOSITION, the gate runs BEFORE `crdt::compare`, is testable;
     // here we only execute the chosen action's I/O.
     let action = decide_reconcile(ctx.team_id, &decrypted_local, &decrypted_remote)?;
     if matches!(
@@ -854,7 +854,7 @@ async fn reconcile_locked(
         }
         ReconcileAction::AdminMerge => {
             // Only an admin holds the signing key, so only an admin may sign the merge
-            // and rebroadcast it — the convergence driver. Returns whether to re-push
+            // and rebroadcast it, the convergence driver. Returns whether to re-push
             // (true only when we win an unmergeable gap).
             apply_admin_merge(ctx, &msg.blob, &decrypted_local, &decrypted_remote).await?
         }
@@ -868,7 +868,7 @@ async fn reconcile_locked(
 }
 
 /// What [`reconcile_locked`] should do with an authenticated remote frame, once the
-/// pure decision has been made — separated from the I/O so the decision logic is
+/// pure decision has been made, separated from the I/O so the decision logic is
 /// unit-testable end to end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReconcileAction {
@@ -887,7 +887,7 @@ enum ReconcileAction {
 
 /// The pure reconcile decision between two AUTHENTICATED decrypted views (no I/O).
 ///
-/// SECURITY: the control-plane fork-authority gate (§5.3/§7 — defect #4's C1/C3) is
+/// SECURITY: the control-plane fork-authority gate (§5.3/§7, defect #4's C1/C3) is
 /// decided BEFORE the data-plane `crdt::compare`, on the fold of the UNION of the two
 /// control logs. A forged or stale branch can carry an arbitrarily newer version
 /// vector, so a frame whose authority lost the fork must never reach the CRDT
@@ -915,14 +915,14 @@ fn decide_reconcile(
             return Ok(ReconcileAction::KeepQuiet);
         }
         ForkAuthority::LocalSuperseded => {
-            // §7 recovery: our branch lost the fork — an eclipsed peer receiving the
+            // §7 recovery: our branch lost the fork, an eclipsed peer receiving the
             // survivor's branch, or a peer that missed a rotation.
             return Ok(ReconcileAction::ConvergeOntoRemote);
         }
         ForkAuthority::Aligned => {}
     }
 
-    // The CRDT version vectors decide — the u64 version no longer gates merges.
+    // The CRDT version vectors decide, the u64 version no longer gates merges.
     Ok(match crdt::compare(&local.snapshot, &remote.snapshot)? {
         // Identical histories: keep ours, nothing to converge.
         Causality::Equal => ReconcileAction::KeepQuiet,
@@ -930,7 +930,7 @@ fn decide_reconcile(
         Causality::RemoteContained => ReconcileAction::KeepAndRepush,
         // Remote dominates the data plane. When its log also carries every local
         // control op, adopt it verbatim; otherwise converge without dropping ours
-        // (union + re-sign when we hold the key — the P2.1a adopt-verbatim gap).
+        // (union + re-sign when we hold the key, the P2.1a adopt-verbatim gap).
         Causality::RemoteNewer => {
             if remote_log_covers(local, remote) {
                 ReconcileAction::AdoptRemote
@@ -963,7 +963,7 @@ enum RemoteFrame {
     /// decrypted blob so the caller can run the §9 anti-replay guard (re-fold against
     /// our local log) before actually evicting.
     SelfAbsent(Box<envelope::DecryptedTeam>),
-    /// Authenticated and version-consistent — proceed with apply/merge.
+    /// Authenticated and version-consistent, proceed with apply/merge.
     Accept(Box<envelope::DecryptedTeam>),
 }
 
@@ -971,7 +971,7 @@ enum RemoteFrame {
 ///
 /// `decrypt_team_blob` has already enforced the genesis anchor and the payload
 /// signature, so an `Err` is unauthenticated (forged, re-rooted, or simply not
-/// addressed to us) and is ignored — a remote peer can never trigger local deletion
+/// addressed to us) and is ignored, a remote peer can never trigger local deletion
 /// with an unauthenticated message. `SelfAbsent` is returned when the authenticated
 /// blob's control-plane fold no longer lists our age public key; whether that is a
 /// genuine eviction or a replayed stale removal is decided by the caller against our
@@ -1002,18 +1002,18 @@ fn classify_remote_frame(
 /// The control-plane authority verdict between our persisted local blob and an
 /// authenticated remote frame, decided by folding the UNION of the two control logs
 /// (§5.3 remove-wins fork resolution). Comparing each side's signing data key
-/// against the union's establishes which branch — if any — lost the fork: a removed
+/// against the union's establishes which branch, if any, lost the fork: a removed
 /// admin's forged branch folds to a superseded key once the survivor's removal is in
 /// view, however new its version vector claims to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ForkAuthority {
-    /// Both sides sign with the data key the union folds to — same authority branch;
+    /// Both sides sign with the data key the union folds to, same authority branch;
     /// the data-plane CRDT decides.
     Aligned,
     /// The remote's data key lost the fork (a stale peer, or a removed admin's
     /// forgery): never adopt; re-push ours so the stale peer recovers.
     RemoteStale,
-    /// OUR data key lost the fork while the remote's holds it — we are the eclipsed
+    /// OUR data key lost the fork while the remote's holds it, we are the eclipsed
     /// or stale side: converge onto the remote branch (§7 recovery).
     LocalSuperseded,
     /// Neither side signs with the union's data key (or the union folds to none):
@@ -1045,7 +1045,7 @@ fn fork_authority(
 /// Emits the control-plane attribution trail (§C4, phase P3) for a remote frame that
 /// changes our authority: an info line per applied op with the identity that authored
 /// it and the resolved membership summary, plus a WARN line per op the union fold
-/// rejected — a forged or superseded op that lost the §5.3 fork, the security-relevant
+/// rejected, a forged or superseded op that lost the §5.3 fork, the security-relevant
 /// half of the trail. Runs only on the state-changing reconcile actions, so it does not
 /// narrate every gossip heartbeat.
 fn emit_control_audit(
@@ -1076,7 +1076,7 @@ fn emit_control_audit(
     }
 }
 
-/// Whether the remote log already carries every local control op (by id) — the case
+/// Whether the remote log already carries every local control op (by id), the case
 /// where a verbatim adoption drops nothing from the control plane.
 fn remote_log_covers(local: &envelope::DecryptedTeam, remote: &envelope::DecryptedTeam) -> bool {
     let remote_ids: std::collections::BTreeSet<_> = remote
@@ -1090,7 +1090,7 @@ fn remote_log_covers(local: &envelope::DecryptedTeam, remote: &envelope::Decrypt
         .all(|op| remote_ids.contains(&op.id()))
 }
 
-/// Aligns the data-plane member list with the folded control plane — the authority.
+/// Aligns the data-plane member list with the folded control plane, the authority.
 /// Under a conflicting fork the CRDT union can resurrect an entry the fold rejects
 /// (a member admitted by a struck op, or one whose removal only the other branch
 /// carries); since this list selects the age RECIPIENTS of the blob, it must never
@@ -1113,7 +1113,7 @@ fn align_members_with_fold(members: &mut Vec<TeamMember>, authority: &control::f
 /// local and the remote control logs. A replayed stale `RemoveMember` is out-voted by a
 /// causally-later `AddMember` in the local log (so a re-added member is not re-evicted),
 /// while a genuine removal we have not yet applied still resolves to absent. With no
-/// local log there is nothing to merge — the frame stands on its own.
+/// local log there is nothing to merge, the frame stands on its own.
 fn evicted_after_union(
     local_log: &[control::op::ControlOp],
     remote_log: &[control::op::ControlOp],
@@ -1136,7 +1136,7 @@ async fn persist_and_emit(
     ctx.team_repo.apply_remote_blob(ctx.team_id, blob).await?;
     // Recovery choke point: reaching here means we hold an authenticated blob in which
     // we are a member (only member frames get persisted). If we were soft-evicted by an
-    // eclipse-forged tombstone, the survivor's branch has now reinstated us — clear the
+    // eclipse-forged tombstone, the survivor's branch has now reinstated us, clear the
     // marker so the team leaves the evicted state.
     if let Err(e) = ctx.team_repo.clear_evicted(ctx.team_id).await {
         log::warn!(
@@ -1173,10 +1173,10 @@ async fn adopt_remote(
 /// Converges onto the remote's authority branch (§7 recovery, and the log-preserving
 /// replacement of a plain adoption). When we hold the signing key for the data key
 /// the UNIONED control log folds to, we merge: the signed result carries the union
-/// of both logs and our concurrent data edits, and re-broadcasts — healing the whole
+/// of both logs and our concurrent data edits, and re-broadcasts, healing the whole
 /// topic. Otherwise we adopt the authenticated remote verbatim: its log carries the
 /// authoritative branch (including any removal that invalidated ours), so from then
-/// on [`fork_authority`] rejects every replay or extension of the losing branch —
+/// on [`fork_authority`] rejects every replay or extension of the losing branch,
 /// the property that makes an eclipse capture transient (#4 C1).
 async fn converge_onto_remote(
     ctx: &HandlerCtx<'_>,
@@ -1201,7 +1201,7 @@ async fn converge_onto_remote(
 /// control log folds to (`merged_data_key`), held by whichever side established it.
 ///
 /// Because the merged blob carries that same unioned log, signing with this key makes
-/// the blob self-consistent BY CONSTRUCTION — every peer folds the same log to the same
+/// the blob self-consistent BY CONSTRUCTION, every peer folds the same log to the same
 /// data key and verifies the signature against it (this is what lets concurrent dual
 /// rotations converge instead of bricking, and removes the P2.3a parity-disagreement
 /// hazard). Errors if we hold neither side's matching key (we then drop the frame rather
@@ -1223,7 +1223,7 @@ fn merge_signing_material<'a>(
     ))
 }
 
-/// Builds the signed, merged team blob from two divergent decrypted views — the
+/// Builds the signed, merged team blob from two divergent decrypted views, the
 /// pure (no-I/O) core of [`apply_admin_merge`], so the merge logic is unit-testable.
 ///
 /// Steps: CRDT union of the two snapshots → open-window rotation reconciliation → fold
@@ -1231,7 +1231,7 @@ fn merge_signing_material<'a>(
 /// the data key that union folds to. The reconcile runs here on purpose: a concurrent
 /// merge is exactly where a credential created concurrently with a removal reappears (a
 /// member removed on one device, a server/integration added on another), and the
-/// merging admin is the one positioned to rotate it — see
+/// merging admin is the one positioned to rotate it, see
 /// [`TeamService::regenerate_exposed_unprovisioned_servers`]. Signing with the unioned
 /// log's folded data key makes the merged blob decrypt for every peer (including under
 /// a concurrent dual rotation); `None` when a shallow-history gap makes a lossless merge
@@ -1265,7 +1265,7 @@ fn build_merged_blob(
     )?))
 }
 
-/// The folded authority of the UNION of two divergent control logs — the single
+/// The folded authority of the UNION of two divergent control logs, the single
 /// source every seal path (admin merge, remove-wins) derives its data key, recipient
 /// clamp, and re-signing key from. The `union → resolve → data_key` pipeline used to
 /// be copied verbatim into both seal functions; computing it ONCE and threading it
@@ -1297,7 +1297,7 @@ fn seal_union_authority(
 /// Seals a reconciled payload into a signed team blob against a shared
 /// [`UnionAuthority`]: regenerates exposed unprovisioned-server credentials, folds the
 /// payload back onto `base_snapshot`, and signs with the data key the unioned control
-/// log folds to (held by whichever side established it — [`merge_signing_material`]).
+/// log folds to (held by whichever side established it, [`merge_signing_material`]).
 ///
 /// The recipient list must ALREADY be clamped to `authority.state` by the caller: the
 /// two seal paths clamp at different points (the admin merge once up front; remove-wins
@@ -1338,7 +1338,7 @@ fn seal_blob(
 /// site-secret record is preserved; that is the job of [`build_winner_blob`], run
 /// by the winner before it re-signs, and of [`build_loser_blob`].
 ///
-/// Order: higher **rotation generation** first (more removals — keep the larger
+/// Order: higher **rotation generation** first (more removals, keep the larger
 /// revocation state), then the higher signed **version**, then a content **hash**
 /// as a final symmetric tiebreak. Returns whether the REMOTE should win.
 fn unmergeable_winner_is_remote(
@@ -1366,7 +1366,7 @@ fn unmergeable_winner_is_remote(
 ///
 /// The merge is signed with the data key the unioned control log folds to (see
 /// [`merge_signing_material`]): re-signing with a stale key would silently revert a
-/// concurrent rotation — and a rotation on member removal is what revokes a removed
+/// concurrent rotation, and a rotation on member removal is what revokes a removed
 /// admin, so reverting it would let them regain trust.
 async fn apply_admin_merge(
     ctx: &HandlerCtx<'_>,
@@ -1391,7 +1391,7 @@ async fn apply_admin_merge(
 }
 
 /// Persists a signed blob as our new local state and announces it to the topic so
-/// peers converge. A non-blocking send with no jitter — safe under the blob lock, and
+/// peers converge. A non-blocking send with no jitter, safe under the blob lock, and
 /// peers fetch the blob outside theirs. Announcement failures are logged, not
 /// propagated: the persist already succeeded, and a peer's re-push (or ours on the
 /// next event) retries delivery.
@@ -1608,8 +1608,8 @@ fn build_loser_blob(
     )?))
 }
 
-/// The recovery grace window (days): a soft-evicted team is retained — blob AND gossip
-/// subscription — this long before it is hard-purged, so an eclipse-forged eviction
+/// The recovery grace window (days): a soft-evicted team is retained, blob AND gossip
+/// subscription, this long before it is hard-purged, so an eclipse-forged eviction
 /// stays recoverable from the survivor's branch.
 pub(crate) const EVICTION_GRACE_DAYS: i64 = 14;
 
@@ -1624,11 +1624,11 @@ pub(crate) fn eviction_purge_cutoff() -> String {
 ///
 /// This is a **soft** eviction. A removed admin who kept the old data key can forge a
 /// tombstone that removes an eclipsed victim; the victim cannot tell it apart from a
-/// genuine removal (§2 — inherent). A hard delete here made that forgery a PERMANENT
+/// genuine removal (§2, inherent). A hard delete here made that forgery a PERMANENT
 /// partition: the victim dropped its blob and unsubscribed, so the survivor's
 /// legitimate branch (which strikes the forged removal via remove-wins, its author
 /// being the removed admin) could never reach it again. Instead we keep the blob (it
-/// still lists us — we never adopted the tombstone) and the subscription, and only mark
+/// still lists us, we never adopted the tombstone) and the subscription, and only mark
 /// the team evicted; recovery clears the mark ([`persist_and_emit`]), and a genuine
 /// eviction that never recovers is hard-purged once the grace window elapses.
 async fn handle_eviction(ctx: &HandlerCtx<'_>) -> crate::domain::teams::error::Result<()> {
@@ -1637,7 +1637,7 @@ async fn handle_eviction(ctx: &HandlerCtx<'_>) -> crate::domain::teams::error::R
     // tombstone again.
     ctx.team_repo.mark_evicted(ctx.team_id, &now).await?;
     log::info!(
-        "[Sync] Soft-evicted from team {} — retaining blob + subscription for the \
+        "[Sync] Soft-evicted from team {}, retaining blob + subscription for the \
          {}-day recovery window",
         ctx.team_id,
         EVICTION_GRACE_DAYS
@@ -1657,7 +1657,7 @@ async fn handle_eviction(ctx: &HandlerCtx<'_>) -> crate::domain::teams::error::R
 
 /// Hard-deletes teams soft-evicted longer than [`EVICTION_GRACE_DAYS`]: the recovery
 /// window elapsed, so we drop the blob, the version tracker, and the gossip
-/// subscription. Best-effort — a failure is logged and retried on the next sweep (this
+/// subscription. Best-effort, a failure is logged and retried on the next sweep (this
 /// runs on every eviction, and [`TeamRepository::evicted_before`] is also swept at
 /// startup before re-subscription).
 async fn purge_expired_evictions(ctx: &HandlerCtx<'_>) {
@@ -1678,7 +1678,7 @@ async fn purge_expired_evictions(ctx: &HandlerCtx<'_>) {
         if let Some(handle) = ctx.topics.write().await.remove(&id) {
             handle.cancel.cancel();
         }
-        log::info!("[Sync] Purged team {} — eviction grace window elapsed", id);
+        log::info!("[Sync] Purged team {}, eviction grace window elapsed", id);
     }
 }
 
@@ -1871,7 +1871,7 @@ mod tests {
 
     /// SECURITY: an undecryptable frame is fully attacker-controlled (its `blob`
     /// and `version` are outside the signed envelope) and must NEVER trigger
-    /// eviction — otherwise a forged message deletes the whole team.
+    /// eviction, otherwise a forged message deletes the whole team.
     #[test]
     fn undecryptable_frame_is_ignored_never_evicts() {
         let forged = Err(TeamError::Crypto("not even valid json".into()));
@@ -2084,7 +2084,7 @@ mod tests {
     }
 
     /// A merge is signed with the secret for the data key the unioned control log folds
-    /// to, held by whichever side established it — so the merged blob verifies for every
+    /// to, held by whichever side established it, so the merged blob verifies for every
     /// peer. If we hold neither matching key the merge errors (the frame is dropped, not
     /// signed unverifiably).
     #[test]
@@ -2132,9 +2132,9 @@ mod tests {
             username: Some("root".to_string()),
             port: Some(22),
             // A manual server (no provider): agent/password auth, never a stored
-            // bootstrap key — so the merge-time reconcile regenerates its in-blob
+            // bootstrap key, so the merge-time reconcile regenerates its in-blob
             // keypairs AND settles it (nothing is deployed on a host to rotate over
-            // the network, unlike a cloud server's bootstrap key — Phase D).
+            // the network, unlike a cloud server's bootstrap key, Phase D).
             password: Some("pw".to_string()),
             sudo_password: None,
             initial_private_key: None,
@@ -2264,7 +2264,7 @@ mod tests {
     }
 
     /// With equal generation and version, the winner falls back to the snapshot
-    /// hash — still deterministic and symmetric, so two peers converge on the same
+    /// hash, still deterministic and symmetric, so two peers converge on the same
     /// winner and never oscillate.
     #[test]
     fn unmergeable_winner_breaks_ties_symmetrically() {
@@ -2278,7 +2278,7 @@ mod tests {
         assert_ne!(
             unmergeable_winner_is_remote(&a, &b),
             unmergeable_winner_is_remote(&b, &a),
-            "exactly one side wins, and both peers agree — no oscillation"
+            "exactly one side wins, and both peers agree: no oscillation"
         );
     }
 
@@ -2352,7 +2352,7 @@ mod tests {
 
         assert!(
             build_merged_blob(&local_dt, &stale_dt).unwrap().is_none(),
-            "a shallow gap is unmergeable — the admin path re-onboards instead"
+            "a shallow gap is unmergeable, the admin path re-onboards instead"
         );
     }
 
@@ -2367,7 +2367,7 @@ mod tests {
 
         use crate::domain::teams::control::op::{ControlOp, ControlOpKind};
 
-        // Real admin age key — build_merged_blob seals the outer envelope for it.
+        // Real admin age key, build_merged_blob seals the outer envelope for it.
         let admin_secret = crypto::test_helpers::generate_secret_key();
         let admin_pk = crypto::test_helpers::get_public_key(&admin_secret);
         let (id_sk, id_vk) = crypto::signing_keypair_from_seed(&[5u8; 32]);
@@ -2501,14 +2501,14 @@ mod tests {
     }
 
     // =========================================================================
-    // FORK AUTHORITY / ECLIPSE RECOVERY (#4 — the C1 regression tests)
+    // FORK AUTHORITY / ECLIPSE RECOVERY (#4, the C1 regression tests)
     // =========================================================================
 
     /// The full eclipse scenario, materialized once: a v1 team (founder A1, admin A2,
     /// a victim), the survivor's legit branch (A2 removes A1 and rotates to K2), and
     /// the removed founder's SAME-GENESIS forged branch (evil rotation + an accomplice
     /// admitted as admin), plus an extension of the forged branch (the attacker keeps
-    /// signing). All blobs are real and decryptable — the forged ones verify standalone
+    /// signing). All blobs are real and decryptable, the forged ones verify standalone
     /// by construction (§2: a never-informed peer cannot reject them).
     struct EclipseFixture {
         anchor: String,
@@ -2644,7 +2644,7 @@ mod tests {
                 .unwrap();
 
         // Forged branch (same genesis): the removed founder rotates to a key they
-        // control and admits an accomplice as admin — both valid in the pre-removal
+        // control and admits an accomplice as admin, both valid in the pre-removal
         // causal context their branch forks from.
         let rot_evil = rotate(&a1_id_sk, &evil_vk, control::fold::heads(&v1_log));
         let add_acc = add(
@@ -2723,13 +2723,13 @@ mod tests {
         assert_eq!(fork_authority(&junk_a, &junk_b), ForkAuthority::Unresolved);
     }
 
-    /// THE #4 (eclipse / anti-rollback) regression test — C1, reframed from the
+    /// THE #4 (eclipse / anti-rollback) regression test, C1, reframed from the
     /// retired standalone-decrypt `eclipse_4` test (§2: a never-informed peer CANNOT
     /// reject the forged branch; what must hold is RECOVERY). A victim eclipsed onto
     /// the removed founder's forged branch, upon receiving the survivor's branch,
     /// re-converges onto it: remove-wins invalidates the attacker's post-removal ops,
     /// the re-injected admin and his accomplice disappear, the data key is the
-    /// survivor's — and once recovered, no replay or extension of the forged branch
+    /// survivor's, and once recovered, no replay or extension of the forged branch
     /// is ever adopted again. The capture is transient, not permanent.
     #[test]
     fn eclipse_recovery_reconverges_onto_the_survivors_branch() {
@@ -2737,7 +2737,7 @@ mod tests {
         let view =
             |blob: &str| envelope::decrypt_team_blob(blob, &fx.victim_secret, &fx.anchor).unwrap();
 
-        // §2 — the inherent window: the forged same-genesis blob decrypts and
+        // §2, the inherent window: the forged same-genesis blob decrypts and
         // verifies standalone for the never-informed victim, and the gate lets the
         // victim follow the only branch it knows.
         let v1 = view(&fx.blob_v1);
@@ -2746,7 +2746,7 @@ mod tests {
         assert_eq!(
             fork_authority(&v1, &evil),
             ForkAuthority::LocalSuperseded,
-            "the eclipse window is open — the victim transiently adopts the forgery"
+            "the eclipse window is open, the victim transiently adopts the forgery"
         );
 
         // RECOVERY (§7): the survivor's branch arrives; the union folds with
@@ -2788,8 +2788,8 @@ mod tests {
     }
 
     /// An eclipsed ADMIN recovers through the signed merge: [`build_merged_blob`]
-    /// unions the two logs, signs with the surviving branch's key, and — because the
-    /// data-plane member list drives the age RECIPIENTS — must align that list with
+    /// unions the two logs, signs with the surviving branch's key, and, because the
+    /// data-plane member list drives the age RECIPIENTS, must align that list with
     /// the folded authority: the removed founder and his forged accomplice are
     /// excluded from the merged blob and can no longer decrypt it.
     #[test]
@@ -2801,7 +2801,7 @@ mod tests {
         let local = view(&fx.evil_blob);
         assert!(
             local.team_signing_key.is_some(),
-            "the eclipsed admin holds the forged branch's key — realism check"
+            "the eclipsed admin holds the forged branch's key: realism check"
         );
         let remote = view(&fx.legit_blob);
 
@@ -3159,9 +3159,9 @@ mod tests {
         );
     }
 
-    /// #6 — CONFIDENTIALITY fail-closed on the shallow-gap path: a member the folded
+    /// #6, CONFIDENTIALITY fail-closed on the shallow-gap path: a member the folded
     /// control plane REJECTS but BOTH data planes still list (a CRDT-resurrected entry)
-    /// must be clamped out of the sealed blob's age recipients — even though the retain
+    /// must be clamped out of the sealed blob's age recipients, even though the retain
     /// step drops no one (both sides agree on the member list). Before the fix the
     /// `dropped == 0` early-return ran BEFORE the fold clamp, so `build_winner_blob`
     /// returned `None` and the caller re-pushed a local blob that still encrypted for the
@@ -3178,7 +3178,7 @@ mod tests {
         let (vk_sk, vk) = crypto::generate_signing_keypair().unwrap();
         let vk_b64 = crypto::verifying_key_to_base64(&vk);
 
-        // Control log: A founds + rotates to vk, admits GHOST, then removes GHOST — so
+        // Control log: A founds + rotates to vk, admits GHOST, then removes GHOST, so
         // the fold lists ONLY A, with data key vk.
         let g = add_op(&admin_pk, &a_id, TeamRole::Admin, vec![], &a_id_sk);
         let rot0 = op(
@@ -3345,12 +3345,12 @@ mod tests {
         }
     }
 
-    /// #4 — the composition runs the fork-authority GATE before `crdt::compare`. The
+    /// #4, the composition runs the fork-authority GATE before `crdt::compare`. The
     /// eclipse fixture materializes a real fork: the eclipsed victim's forged branch
     /// (`evil`) LOST to the survivor's (`legit`), so regardless of the data-plane
     /// causality the decision must be to converge onto the survivor (never adopt the
-    /// forgery, never re-push the loser as authoritative). And the reverse — a stale
-    /// frame carrying the losing branch — is kept-and-re-pushed, not adopted.
+    /// forgery, never re-push the loser as authoritative). And the reverse, a stale
+    /// frame carrying the losing branch, is kept-and-re-pushed, not adopted.
     #[test]
     fn decide_reconcile_gates_fork_authority_before_crdt() {
         let fx = eclipse_fixture(TeamRole::Member);
@@ -3380,7 +3380,7 @@ mod tests {
         );
     }
 
-    /// #5 — an ALIGNED fork whose remote data plane is causally newer but does NOT
+    /// #5, an ALIGNED fork whose remote data plane is causally newer but does NOT
     /// carry every local control op must CONVERGE (union + re-sign), never adopt
     /// verbatim: adopting would silently drop the local-only op (here a `RemoveMember`).
     /// When the remote log does cover ours, the verbatim adoption is safe.
@@ -3464,7 +3464,7 @@ mod tests {
         );
     }
 
-    /// #11 — a REALISTIC `Unresolved` (not the synthetic junk-key state): two peers each
+    /// #11, a REALISTIC `Unresolved` (not the synthetic junk-key state): two peers each
     /// hold a self-consistent branch whose data-key rotation the OTHER branch's
     /// concurrent removal strikes, so the union folds back to the shared base key that
     /// NEITHER blob signs with. The fail-closed arm keeps ours and does nothing.
@@ -3556,7 +3556,7 @@ mod tests {
         );
 
         // The union strikes BOTH rotations (each author removed concurrently), folding
-        // to vk0 — neither branch's signing key.
+        // to vk0, neither branch's signing key.
         let union = control::fold::union(&local_log, &remote_log);
         assert_eq!(
             control::fold::resolve(&union).state.data_key(),
@@ -3569,13 +3569,13 @@ mod tests {
         assert_eq!(
             decide_reconcile("t", &local, &remote).unwrap(),
             ReconcileAction::KeepQuiet,
-            "an unresolved fork fails closed — keep ours, adopt/re-push nothing"
+            "an unresolved fork fails closed: keep ours, adopt/re-push nothing"
         );
     }
 
-    /// #12 — convergence/termination: once two admins have each signed a merge of the
+    /// #12, convergence/termination: once two admins have each signed a merge of the
     /// same concurrent divergence, the two merged views are same-authority (Aligned)
-    /// and the pair reaches a fixed point — `decide_reconcile` of a merged view against
+    /// and the pair reaches a fixed point, `decide_reconcile` of a merged view against
     /// itself is `KeepQuiet`, so there is no perpetual re-push (live-lock) between them.
     #[test]
     fn decide_reconcile_reaches_a_fixed_point_after_a_merge() {
@@ -3647,7 +3647,7 @@ mod tests {
         let remote = mk(rp, remote_snap);
 
         // Both admins merge the SAME divergence (order-swapped). Both merged blobs carry
-        // the same authority and converge — never a perpetual RemoteStale re-push.
+        // the same authority and converge, never a perpetual RemoteStale re-push.
         let (merged_lr, _) = build_merged_blob(&local, &remote).unwrap().unwrap();
         let (merged_rl, _) = build_merged_blob(&remote, &local).unwrap().unwrap();
         let view_lr = envelope::decrypt_team_blob(&merged_lr, &admin_secret, &anchor).unwrap();
@@ -3658,7 +3658,7 @@ mod tests {
             ForkAuthority::Aligned,
             "the two independently-signed merges share one authority"
         );
-        // A merged view against itself is a fixed point — no re-push, no oscillation.
+        // A merged view against itself is a fixed point, no re-push, no oscillation.
         assert_eq!(
             decide_reconcile("t", &view_lr, &view_lr).unwrap(),
             ReconcileAction::KeepQuiet

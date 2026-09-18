@@ -26,7 +26,7 @@
   "A newer version of {{service}} is available": "A newer version of {{service}} is available",
   "A project in Container mode cannot open a local tunnel; tunnels will come with the projects in containers": "A project in Container mode cannot open a local tunnel; tunnels will come with the projects in containers",
   "A project with this name already exists in the selected directory.": "A project with this name already exists in the selected directory.",
-  "A WebSocket server for real-time communication. Installing via Fadogen provides a shared instance with automatic HTTPS — no need to run artisan commands per project.": "A WebSocket server for real-time communication. Installing via Fadogen provides a shared instance with automatic HTTPS — no need to run artisan commands per project.",
+  "A WebSocket server for real-time communication. Installing via Fadogen provides a shared instance with automatic HTTPS, no need to run artisan commands per project.": "A WebSocket server for real-time communication. Installing via Fadogen provides a shared instance with automatic HTTPS, no need to run artisan commands per project.",
   "Access Key": "Access Key",
   "ACME email": "ACME email",
   "Active": "Active",
@@ -490,7 +490,7 @@
   "Retry removal": "Retry removal",
   "Reverb": "Reverb",
   "Role": "Role",
-  "Roles only gate member management. Every member — Admin or Member — can decrypt all team secrets (server keys, tunnel and cloud tokens). Use a separate team to limit access.": "Roles only gate member management. Every member — Admin or Member — can decrypt all team secrets (server keys, tunnel and cloud tokens). Use a separate team to limit access.",
+  "Roles only gate member management. Every member, Admin or Member, can decrypt all team secrets (server keys, tunnel and cloud tokens). Use a separate team to limit access.": "Roles only gate member management. Every member, Admin or Member, can decrypt all team secrets (server keys, tunnel and cloud tokens). Use a separate team to limit access.",
   "Rollback": "Rollback",
   "Rotate again": "Rotate again",
   "Rotate token": "Rotate token",
@@ -639,7 +639,7 @@
   "Units": "Units",
   "Update": "Update",
   "Update Podman to {{minimum}} or later yourself (brew upgrade podman, or the installer from podman.io), then come back here.": "Update Podman to {{minimum}} or later yourself (brew upgrade podman, or the installer from podman.io), then come back here.",
-  "Update ready — version {{version}}": "Update ready — version {{version}}",
+  "Update ready: version {{version}}": "Update ready: version {{version}}",
   "Update your {{provider}} credentials.": "Update your {{provider}} credentials.",
   "Updating...": "Updating...",
   "Use installed": "Use installed",
@@ -681,5 +681,5 @@
   "Your personal GitHub token is configured": "Your personal GitHub token is configured",
   "Your recovery phrase": "Your recovery phrase",
   "Your verification code": "Your verification code",
-  "Zero-trust SSH access. Closes all public ports — the server is reached only through the tunnel.": "Zero-trust SSH access. Closes all public ports — the server is reached only through the tunnel."
+  "Zero-trust SSH access. Closes all public ports: the server is reached only through the tunnel.": "Zero-trust SSH access. Closes all public ports: the server is reached only through the tunnel."
 }

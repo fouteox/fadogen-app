@@ -29,7 +29,7 @@ pub enum AuthMethod {
 #[derive(Debug, Clone, Copy, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ServerStrategy {
-    /// No linked servers — just delete the integration.
+    /// No linked servers, just delete the integration.
     None,
     /// Delete linked servers (and best-effort remove from cloud provider).
     Delete,
@@ -130,7 +130,7 @@ impl IntegrationType {
     }
 
     /// Returns the lego DNS provider code for this integration's authoritative
-    /// DNS, for the ACME DNS-01 challenge — or `None` if it doesn't host DNS.
+    /// DNS, for the ACME DNS-01 challenge, or `None` if it doesn't host DNS.
     /// lego reads the API token from the environment variable matching the
     /// code. Consumed by the future site deployment flow; already the source
     /// of the DNS capability above.

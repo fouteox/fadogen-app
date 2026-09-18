@@ -85,7 +85,7 @@
     # Privileged automation identity: key-only, passwordless sudo, never root.
     # Standard Ansible automation-user pattern, kept separate from the
     # unprivileged deploy account. The app uses it for privileged operations
-    # the deploy user cannot perform — closing the SSH port behind a Cloudflare
+    # the deploy user cannot perform, closing the SSH port behind a Cloudflare
     # tunnel, and re-provisioning an already-provisioned server.
     - name: Create admin user
       user:

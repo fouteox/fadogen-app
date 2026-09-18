@@ -70,7 +70,7 @@ pub async fn get_installed_php_versions(pool: &SqlitePool) -> Result<Vec<String>
 
 /// All PHP versions needed for FPM: the NATIVE projects' versions (with
 /// "default" resolved) plus the default version. A container project runs
-/// PHP in its pod, so it adds no FPM — and no FPM ever stops for a mode
+/// PHP in its pod, so it adds no FPM, and no FPM ever stops for a mode
 /// (ADR 0025): this set only ever grows a version, it never takes one away
 /// from a running FPM.
 pub async fn get_php_versions_for_fpm(pool: &SqlitePool) -> Result<Vec<String>> {

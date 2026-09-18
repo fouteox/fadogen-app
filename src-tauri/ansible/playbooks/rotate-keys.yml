@@ -14,7 +14,7 @@
 # The purge removes only the explicitly-named old keys rather than rewriting
 # authorized_keys wholesale: if two admins rotate the same server concurrently,
 # each leaves the other's freshly-added new key in place, so the key the team blob
-# converges on is always still authorized — no lockout.
+# converges on is always still authorized, no lockout.
 #
 # Connected as the key-only, passwordless-sudo `admin` user (no become password).
 

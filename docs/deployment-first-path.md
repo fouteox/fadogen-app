@@ -143,6 +143,6 @@ Current primary-source checks: [Podman Quadlet](https://docs.podman.io/en/v5.4.2
 [Podman socket activation](https://github.com/containers/podman/blob/main/docs/tutorials/socket_activation.md),
 [Caddy reverse proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)
 and [Caddy configuration API](https://caddyserver.com/docs/api).
-The retained crash-consistency decisions follow ADR 0019–0023 and the repository's
+The retained crash-consistency decisions follow ADR 0019-0023 and the repository's
 measured blue/green and rootless TLS prototypes; those historic measurements are
 not a live validation of this implementation.
