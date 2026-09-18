@@ -273,6 +273,10 @@ pub(crate) async fn reconcile_container_workloads(
         error!("[Startup] Container mode unavailable: {e}");
         return Some(e);
     }
+    // The linger of a host that runs the Engine itself is read again at
+    // every pass, which only gets here with a container project: the user
+    // can turn it off behind the app, and the warning follows what is read.
+    *state.linger_warning.write().await = mode::linger::ensure(&state.podman).await;
     // The machine-boot token is read BEFORE the Machine is driven: written
     // by any launch or switch that booted (or waited on) the Machine and
     // consumed only after the owed pod boot gestures ran, it is the only

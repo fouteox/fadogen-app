@@ -66,6 +66,14 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
             .min_by(|a, b| a.0.cmp(b.0))
             .map(|(_, e)| e.value.clone());
     }
+    // The host checks run where the Engine is made ready and at launch, and
+    // leave their outcome in the state. A warning about pods only means
+    // something while a project runs in one.
+    if status.has_container_projects {
+        status
+            .host_warnings
+            .extend(state.linger_warning.read().await.clone());
+    }
     // The newest live pull batch, whichever path emits it: a frontend that
     // mounted after the first progress event catches up through the polled
     // status (batch identities come from a monotonic counter).
@@ -800,7 +808,13 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
             &state.emitter,
             Some(&unit_paths),
         )
-        .await
+        .await?;
+        // Last, the linger of a host that runs the Engine itself, turned on
+        // when it is missing. A refusal never refuses the gesture: it stays
+        // on the mode status as a warning.
+        *state.linger_warning.write().await =
+            crate::domain::services::mode::linger::ensure(&state.podman).await;
+        Ok(())
     }
 
     async fn probe_project_write(&mut self, pod: &ProjectPod) -> ServiceResult<()> {

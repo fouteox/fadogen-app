@@ -45,6 +45,7 @@ export function modeStatus(units: UnitStatus[] | null): ModeStatus {
     },
     hasMachine: true,
     machine: units === null ? "stopped" : "running",
+    hostWarnings: [],
     units,
     caddyRunning: true,
     startupReconciliationError: null,

@@ -237,6 +237,11 @@ pub struct AppState {
     /// by) the startup reconciliation, see
     /// [`Self::record_php_mutation_reconciliation_error`].
     pub php_mutation_error: Arc<RwLock<Option<serde_json::Value>>>,
+    /// The linger the app could not turn on, as the last check left it: the
+    /// first project entering the Container mode and every launch that has
+    /// a container project write it, the polled mode status reads it. Each
+    /// host check owns its slot, so one never displaces another.
+    pub linger_warning: Arc<RwLock<Option<crate::domain::services::mode::model::HostWarning>>>,
     /// Latest `mode:image-pull-progress` payload of every batch still
     /// running, keyed by batch identity and mirrored by the decorated
     /// emitter below: a pull can start before the frontend mounts its
@@ -362,6 +367,7 @@ impl AppState {
             startup_reconciliation_error: Arc::new(RwLock::new(None)),
             project_reconciliation_errors: Arc::new(RwLock::new(HashMap::new())),
             php_mutation_error: Arc::new(RwLock::new(None)),
+            linger_warning: Arc::new(RwLock::new(None)),
             image_pull_live,
         }
     }
