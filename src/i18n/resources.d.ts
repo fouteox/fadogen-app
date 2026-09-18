@@ -585,6 +585,7 @@ export default interface Resources {
     "The gesture was superseded by a newer one; the latest state stands": "The gesture was superseded by a newer one; the latest state stands",
     "The logs could not be read": "The logs could not be read",
     "The member has been added to the team.": "The member has been added to the team.",
+    "The pod pins versions, it does not isolate the project's code from your machine.": "The pod pins versions, it does not isolate the project's code from your machine.",
     "The pod runs {{podService}} {{podMajor}} and the project comes back on {{nativeService}} {{nativeMajor}}: the keys of its cache stay in the pod.": "The pod runs {{podService}} {{podMajor}} and the project comes back on {{nativeService}} {{nativeMajor}}: the keys of its cache stay in the pod.",
     "The project with ID \"{{id}}\" was not found.": "The project with ID \"{{id}}\" was not found.",
     "The switch state could not be read": "The switch state could not be read",
