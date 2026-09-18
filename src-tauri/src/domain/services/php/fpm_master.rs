@@ -13,16 +13,16 @@ const FPM_PROCESS_NAME: &str = "php-fpm";
 
 /// One row of a [`ProcessTable`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProcessEntry {
-    pub parent: Option<u32>,
-    pub name: String,
+pub(super) struct ProcessEntry {
+    pub(super) parent: Option<u32>,
+    pub(super) name: String,
 }
 
 /// Snapshot of the running processes, keyed by PID.
-pub type ProcessTable = HashMap<u32, ProcessEntry>;
+pub(super) type ProcessTable = HashMap<u32, ProcessEntry>;
 
 /// Reads the live process table.
-pub fn snapshot() -> ProcessTable {
+pub(super) fn snapshot() -> ProcessTable {
     let mut sys = System::new();
     sys.refresh_processes(ProcessesToUpdate::All, true);
     sys.processes()
@@ -42,7 +42,7 @@ pub fn snapshot() -> ProcessTable {
 /// Walks up from `pid` while the parent is itself a `php-fpm`, and returns
 /// the last process of that chain. The walk stops at the first parent that is
 /// not one, so nothing the app did not launch is ever returned.
-pub fn resolve_master(table: &ProcessTable, pid: u32) -> u32 {
+pub(super) fn resolve_master(table: &ProcessTable, pid: u32) -> u32 {
     let mut visited = HashSet::from([pid]);
     let mut current = pid;
     while let Some(parent) = table.get(&current).and_then(|entry| entry.parent)
@@ -82,6 +82,7 @@ mod tests {
             .get(&std::process::id())
             .expect("the test process is in the live table");
         let parent = me.parent.expect("the test process has a parent");
+        assert!(!me.name.is_empty());
         assert!(table.contains_key(&parent));
     }
 
