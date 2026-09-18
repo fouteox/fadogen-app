@@ -3,7 +3,7 @@ use crate::domain::projects::generation::env_editor::update_env_file;
 use crate::domain::projects::generation::model::{CreateLaravelProjectRequest, QueueService};
 use crate::domain::projects::generation::pipeline::EnvServicePorts;
 use crate::domain::projects::generation::process::{
-    artisan_command, composer_command, js_command, run_command,
+    CommandRunner, artisan_command, composer_command, js_command,
 };
 use crate::domain::projects::generation::steps::env_config;
 use crate::domain::services::caddy::shared_service_host;
@@ -36,6 +36,7 @@ async fn update_project_env(
 }
 
 pub async fn install_packages(
+    runner: &impl CommandRunner,
     request: &CreateLaravelProjectRequest,
     ports: &EnvServicePorts,
     project_path: &Path,
@@ -43,29 +44,38 @@ pub async fn install_packages(
     emitter: &EventEmitter,
 ) -> Result<()> {
     if request.queue_service == QueueService::Horizon {
-        install_horizon(&request.php_version, project_path, emitter).await?;
+        install_horizon(runner, &request.php_version, project_path, emitter).await?;
     }
 
     if request.reverb {
-        install_reverb(request, project_path, emitter).await?;
+        install_reverb(runner, request, project_path, emitter).await?;
     }
 
     if request.octane {
-        install_octane(&request.php_version, project_path, emitter).await?;
+        install_octane(runner, &request.php_version, project_path, emitter).await?;
     }
 
     if request.scout {
-        install_scout(request, ports, project_path, emitter).await?;
+        install_scout(runner, request, ports, project_path, emitter).await?;
     }
 
     if request.s3_storage {
-        install_s3_storage(&request.php_version, ports, project_path, app_url, emitter).await?;
+        install_s3_storage(
+            runner,
+            &request.php_version,
+            ports,
+            project_path,
+            app_url,
+            emitter,
+        )
+        .await?;
     }
 
     Ok(())
 }
 
 async fn install_horizon(
+    runner: &impl CommandRunner,
     php_version: &str,
     project_path: &Path,
     emitter: &EventEmitter,
@@ -75,18 +85,21 @@ async fn install_horizon(
         project_path,
         &["require", "laravel/horizon", "--no-interaction"],
     )?;
-    run_command(cmd, "packages:horizon", Some(emitter)).await?;
+    runner.run(cmd, "packages:horizon", Some(emitter)).await?;
 
     let cmd = artisan_command(
         php_version,
         project_path,
         &["horizon:install", "--no-interaction"],
     )?;
-    run_command(cmd, "packages:horizon-install", Some(emitter)).await?;
+    runner
+        .run(cmd, "packages:horizon-install", Some(emitter))
+        .await?;
     Ok(())
 }
 
 async fn install_reverb(
+    runner: &impl CommandRunner,
     request: &CreateLaravelProjectRequest,
     project_path: &Path,
     emitter: &EventEmitter,
@@ -101,7 +114,7 @@ async fn install_reverb(
             "--no-interaction",
         ],
     )?;
-    run_command(cmd, "packages:reverb", Some(emitter)).await?;
+    runner.run(cmd, "packages:reverb", Some(emitter)).await?;
 
     update_project_env(project_path, &reverb_env_values(), "packages:reverb-env").await?;
 
@@ -112,13 +125,14 @@ async fn install_reverb(
             project_path,
             &["add", "laravel-echo", "pusher-js"],
         )?;
-        run_command(cmd, "packages:reverb-js", Some(emitter)).await?;
+        runner.run(cmd, "packages:reverb-js", Some(emitter)).await?;
     }
 
     Ok(())
 }
 
 async fn install_octane(
+    runner: &impl CommandRunner,
     php_version: &str,
     project_path: &Path,
     emitter: &EventEmitter,
@@ -128,14 +142,16 @@ async fn install_octane(
         project_path,
         &["require", "laravel/octane", "--no-interaction"],
     )?;
-    run_command(cmd, "packages:octane", Some(emitter)).await?;
+    runner.run(cmd, "packages:octane", Some(emitter)).await?;
 
     let cmd = artisan_command(
         php_version,
         project_path,
         &["octane:install", "--server=frankenphp", "--no-interaction"],
     )?;
-    run_command(cmd, "packages:octane-install", Some(emitter)).await?;
+    runner
+        .run(cmd, "packages:octane-install", Some(emitter))
+        .await?;
     Ok(())
 }
 
@@ -217,6 +233,7 @@ pub(super) fn scout_env_values(
 }
 
 async fn install_scout(
+    runner: &impl CommandRunner,
     request: &CreateLaravelProjectRequest,
     ports: &EnvServicePorts,
     project_path: &Path,
@@ -229,7 +246,7 @@ async fn install_scout(
         project_path,
         &["require", "laravel/scout", "--no-interaction"],
     )?;
-    run_command(cmd, "packages:scout", Some(emitter)).await?;
+    runner.run(cmd, "packages:scout", Some(emitter)).await?;
 
     let cmd = artisan_command(
         php,
@@ -239,7 +256,9 @@ async fn install_scout(
             "--provider=Laravel\\Scout\\ScoutServiceProvider",
         ],
     )?;
-    run_command(cmd, "packages:scout-publish", Some(emitter)).await?;
+    runner
+        .run(cmd, "packages:scout-publish", Some(emitter))
+        .await?;
 
     let values = scout_env_values(
         request.queue_service != QueueService::None,
@@ -251,6 +270,7 @@ async fn install_scout(
 }
 
 async fn install_s3_storage(
+    runner: &impl CommandRunner,
     php_version: &str,
     ports: &EnvServicePorts,
     project_path: &Path,
@@ -268,7 +288,7 @@ async fn install_s3_storage(
             "--no-interaction",
         ],
     )?;
-    run_command(cmd, "packages:s3", Some(emitter)).await?;
+    runner.run(cmd, "packages:s3", Some(emitter)).await?;
 
     // The project's storage exists before its .env points at it. The native
     // Garage is installed and started by the pre-pipeline plan, and the key
