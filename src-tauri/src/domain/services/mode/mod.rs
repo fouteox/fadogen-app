@@ -13,6 +13,7 @@ pub mod database;
 pub mod engine;
 pub mod env_services;
 pub mod images;
+pub mod linger;
 pub mod machine;
 pub mod manager;
 pub mod model;

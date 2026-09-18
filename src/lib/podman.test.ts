@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { shownMachineState } from "./podman";
+import { testI18n } from "@/test/render";
+import { DEV_MODE, type HostWarning } from "@/types";
+import { announcesLinger, hostWarningNotice, shownMachineState } from "./podman";
+
+const LINGER: HostWarning = {
+  kind: "lingerDisabled",
+  command: "sudo loginctl enable-linger 'admin'",
+  stderr: "Could not enable linger: refused",
+};
 
 describe("the Machine state the dashboard shows", () => {
   test("is the polled state on a host that has a Machine", () => {
@@ -24,5 +32,51 @@ describe("the Machine state the dashboard shows", () => {
 
   test("is nothing before the first status lands", () => {
     expect(shownMachineState(null, "starting")).toBeNull();
+  });
+});
+
+describe("what a host warning says", () => {
+  test.each([
+    ["en", "your pods stop when you log out"],
+    ["fr", "vos pods s'arrêtent à votre déconnexion"],
+  ])("a refused linger names the consequence in %s", async (language, fragment) => {
+    const i18n = await testI18n(language);
+    const notice = hostWarningNotice(i18n.t.bind(i18n), LINGER);
+    expect(notice.message).toContain(fragment);
+  });
+
+  test("a refused linger carries the command to run and what the refusal said", async () => {
+    const i18n = await testI18n("en");
+    const notice = hostWarningNotice(i18n.t.bind(i18n), LINGER);
+    expect(notice.command).toBe(LINGER.command);
+    expect(notice.detail).toBe(LINGER.stderr);
+  });
+
+  test("a refusal that said nothing shows no detail", async () => {
+    const i18n = await testI18n("en");
+    const notice = hostWarningNotice(i18n.t.bind(i18n), { ...LINGER, stderr: "" });
+    expect(notice.detail).toBeNull();
+  });
+});
+
+describe("announcing the linger before a first switch", () => {
+  test("is owed on a host that runs the Engine itself, with the data notice", () => {
+    expect(announcesLinger({ hasMachine: false }, DEV_MODE.CONTAINER, true)).toBe(true);
+  });
+
+  test("is never owed on a host that has a Machine", () => {
+    expect(announcesLinger({ hasMachine: true }, DEV_MODE.CONTAINER, true)).toBe(false);
+  });
+
+  test("goes with the data notice, not with every later passage", () => {
+    expect(announcesLinger({ hasMachine: false }, DEV_MODE.CONTAINER, false)).toBe(false);
+  });
+
+  test("is never owed on the way back to the Native mode", () => {
+    expect(announcesLinger({ hasMachine: false }, DEV_MODE.NATIVE, true)).toBe(false);
+  });
+
+  test("is not owed before the first status lands", () => {
+    expect(announcesLinger(null, DEV_MODE.CONTAINER, true)).toBe(false);
   });
 });

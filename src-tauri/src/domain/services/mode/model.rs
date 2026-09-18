@@ -10,6 +10,30 @@ use crate::domain::services::mode::machine::MachineState;
 use crate::domain::services::mode::projects::ProjectPod;
 use crate::domain::services::mode::units::UnitStatus;
 
+/// Something about the host that leaves the Container mode working but
+/// degraded, shown by the mode status until the host changes. Only a host
+/// that runs the Engine itself ever carries one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum HostWarning {
+    /// The user's linger is not known to be on: it reads as missing and the
+    /// app could not turn it on, or it could not be read at all. The pods
+    /// then stop when the user logs out and only come back at the next
+    /// login.
+    LingerDisabled {
+        /// The command that turns the linger on with the rights the app
+        /// does not have, ready to paste in a terminal.
+        command: String,
+        /// What the command that failed said, trimmed. Nothing is assumed
+        /// about its wording.
+        stderr: String,
+    },
+}
+
 /// Complete status information for the frontend.
 #[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +51,10 @@ pub struct ModeStatus {
     /// the Engine being unavailable or the list itself failing, and on a
     /// host that has none.
     pub machine: Option<MachineState>,
+    /// What degrades the Container mode on this host, filled by the
+    /// application layer from its state: the checks behind it run where the
+    /// Engine is made ready and at launch, never at every poll.
+    pub host_warnings: Vec<HostWarning>,
     /// State of Fadogen's Units, observed only with a container project on a
     /// ready host, a running Machine or a host that needs none, `None`
     /// otherwise.
