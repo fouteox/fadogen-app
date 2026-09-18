@@ -70,14 +70,10 @@ pub async fn get_mode_status(
     let units = match unit_paths {
         Some(paths) if has_container_projects && machine == Some(MachineState::Running) => {
             let observed = observable_units(paths).unwrap_or_else(|e| {
-                log::warn!("[Mode] Deposited pods unreadable, observing the catalog alone: {e}");
-                units::delivered_units()
-                    .into_iter()
-                    .map(|unit| units::ObservableUnit {
-                        unit,
-                        desired_active: true,
-                    })
-                    .collect()
+                log::warn!(
+                    "[Mode] Deposited project Units unreadable, observing the catalog alone: {e}"
+                );
+                units::catalog_observables()
             });
             match units::observe_units(podman, &observed).await {
                 Ok(list) => Some(list),
@@ -101,46 +97,23 @@ pub async fn get_mode_status(
     })
 }
 
-/// Every Unit the dashboard observes and whose journal is readable: the
-/// static catalog plus the deposited project pods, derived from the host
-/// reference copies alone — no database resolution, so a deleted project's
-/// still-deposited pod stays visible and its logs reachable. Member files
-/// are not listed: the pod's service drives them. Each Unit carries whether
-/// it is MEANT to run — always for the catalog, the `[Install]` presence of
-/// the deposited file for a pod — so the dashboard can paint a deliberately
-/// switched-off pod as normal instead of failed (review of PR #63).
+/// Every service an observation panel shows and whose journal is readable:
+/// the static catalog, which belongs to no project, then each project's pod
+/// and members, carrying that project's identity. One list feeds the
+/// dashboard, every project's panel and the log allowlist, so a Unit is
+/// shown exactly where it belongs and its journal is reachable exactly when
+/// it is observed.
+///
+/// Each entry carries whether it is MEANT to run, always for the catalog
+/// and the `[Install]` presence of the deposited pod file for a project, so
+/// a deliberately switched-off pod is painted as normal instead of failed
+/// (review of PR #63). See [`projects::deposited_project_units`] for how
+/// the reference copies alone answer all of this.
 pub fn observable_units(unit_paths: &UnitPaths) -> Result<Vec<units::ObservableUnit>> {
-    let mut observable: Vec<units::ObservableUnit> = units::delivered_units()
-        .into_iter()
-        .map(|unit| units::ObservableUnit {
-            unit,
-            desired_active: true,
-        })
-        .collect();
-    for unit in projects::deposited_pod_units(&unit_paths.reference_dir)? {
-        // The deposited file itself says whether THIS pod is meant to run
-        // — no identity arbitration here: a ghost pod that still runs is
-        // exactly what the observation must show. An unreadable copy is
-        // ISOLATED: only that pod drops from the observation (with a
-        // warning), where failing the whole read would blind the dashboard
-        // to — and refuse the logs of — every other, healthy project until
-        // the one damaged file is repaired (review of PR #63).
-        let file = unit_paths.reference_dir.join(unit.file_name());
-        let desired_active = match std::fs::read_to_string(&file) {
-            Ok(content) => content.lines().any(|line| line.trim() == "[Install]"),
-            Err(e) => {
-                log::warn!(
-                    "[Mode] Pod reference copy {} unreadable, its pod is not observed: {e}",
-                    file.display()
-                );
-                continue;
-            }
-        };
-        observable.push(units::ObservableUnit {
-            unit,
-            desired_active,
-        });
-    }
+    let mut observable = units::catalog_observables();
+    observable.extend(projects::deposited_project_units(
+        &unit_paths.reference_dir,
+    )?);
     Ok(observable)
 }
 
@@ -3457,26 +3430,25 @@ mod tests {
                 name: "fadogen-network.service".into(),
                 active: true,
                 desired_active: true,
+                project: None,
             }])
         );
     }
 
     #[tokio::test]
-    async fn mode_status_observes_the_deposited_project_pods_too() {
-        // A failed project pod must be visible on the dashboard: the
-        // observation covers the static catalog AND the deposited pods,
-        // derived from the host reference copies — no database resolution,
-        // so a deleted project's still-deposited pod shows too. Member
-        // files are not observed: the pod's service drives them.
+    async fn mode_status_observes_the_deposited_project_units_too() {
+        // A failed project pod, or a failed member of a healthy pod, must
+        // be visible: the observation covers the static catalog AND every
+        // deposited project Unit, derived from the host reference copies
+        // with no database resolution, so a deleted project's still
+        // deposited pod shows too. Each answer carries its owning project,
+        // which is what sends it to that project's page instead of the
+        // dashboard's catalog section.
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         create_project(&pool, "alpha", "8.4").await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
-        std::fs::write(
-            unit_paths.reference_dir.join("fadogen-alpha.pod"),
-            "[Pod]\n",
-        )
-        .unwrap();
+        projects::write_pod_copy(&unit_paths.reference_dir, "alpha", "a1b2c3d4", false);
         std::fs::write(
             unit_paths.reference_dir.join("fadogen-alpha-php.container"),
             "[Container]\n",
@@ -3488,7 +3460,7 @@ mod tests {
             .machines(running_default_machine())
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(3),
-                stdout: "active\nfailed\n".into(),
+                stdout: "active\nfailed\nfailed\n".into(),
                 ..Default::default()
             });
 
@@ -3510,6 +3482,7 @@ mod tests {
                 "is-active",
                 "fadogen-network.service",
                 "fadogen-alpha-pod.service",
+                "fadogen-alpha-php.service",
             ])
         );
         assert_eq!(
@@ -3519,40 +3492,127 @@ mod tests {
                     name: "fadogen-network.service".into(),
                     active: true,
                     desired_active: true,
+                    project: None,
                 },
-                // The deposited pod carries no [Install]: expected off, and
-                // the dashboard must not paint it as failed.
+                // The deposited pod carries no [Install]: expected off, so
+                // neither it nor the member its service drives may be
+                // painted as failed.
                 units::UnitStatus {
                     name: "fadogen-alpha-pod.service".into(),
                     active: false,
                     desired_active: false,
+                    project: Some(units::ProjectUnit {
+                        identity: "a1b2c3d4".into(),
+                        role: units::UnitRole::Pod,
+                    }),
+                },
+                units::UnitStatus {
+                    name: "fadogen-alpha-php.service".into(),
+                    active: false,
+                    desired_active: false,
+                    project: Some(units::ProjectUnit {
+                        identity: "a1b2c3d4".into(),
+                        role: units::UnitRole::Php,
+                    }),
                 },
             ])
         );
     }
 
     #[test]
-    fn observable_units_extend_the_catalog_with_the_deposited_pods() {
+    fn observable_units_attribute_every_deposited_unit_to_its_project() {
         // The same list feeds the dashboard observation and the log
-        // allowlist: a project pod's journal is readable exactly when its
-        // pod is deposited.
+        // allowlist: the catalog belongs to no project, and is all the
+        // dashboard section keeps, while a pod AND its members carry the
+        // identity the deposited `.pod` records, which is how a project's
+        // own page picks its Units out of one global observation
+        // (ADR 0017). Pod first, then the members in catalog order.
         let (_unit_dir, unit_paths) = test_unit_paths();
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        projects::write_pod_copy(&unit_paths.reference_dir, "alpha", "a1b2c3d4", true);
+        for role in ["db", "php", "cache"] {
+            std::fs::write(
+                unit_paths
+                    .reference_dir
+                    .join(format!("fadogen-alpha-{role}.container")),
+                "[Container]\n",
+            )
+            .unwrap();
+        }
+
+        let units = observable_units(&unit_paths).unwrap();
+
+        assert_eq!(
+            units::observed(&units),
+            [
+                ("fadogen-network.service", None, true),
+                ("fadogen-alpha-pod.service", Some("a1b2c3d4"), true),
+                ("fadogen-alpha-php.service", Some("a1b2c3d4"), true),
+                ("fadogen-alpha-db.service", Some("a1b2c3d4"), true),
+                ("fadogen-alpha-cache.service", Some("a1b2c3d4"), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_members_of_a_switched_off_pod_are_expected_inactive_too() {
+        // A pod deposited without its [Install] is off on purpose, and its
+        // members are driven by its service alone: painting them as failed
+        // would turn a deliberate switch-off into three red dots (review
+        // of PR #63).
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        projects::write_pod_copy(&unit_paths.reference_dir, "alpha", "a1b2c3d4", false);
         std::fs::write(
-            unit_paths.reference_dir.join("fadogen-alpha.pod"),
-            "[Pod]\n",
+            unit_paths.reference_dir.join("fadogen-alpha-php.container"),
+            "[Container]\n",
         )
         .unwrap();
 
         let units = observable_units(&unit_paths).unwrap();
 
-        let names: Vec<String> = units
-            .iter()
-            .map(|observable| observable.unit.service_name())
-            .collect();
         assert_eq!(
-            names,
-            ["fadogen-network.service", "fadogen-alpha-pod.service",]
+            units::observed(&units),
+            [
+                ("fadogen-network.service", None, true),
+                ("fadogen-alpha-pod.service", Some("a1b2c3d4"), false),
+                ("fadogen-alpha-php.service", Some("a1b2c3d4"), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_deposited_unit_no_pod_copy_can_attribute_is_not_observed() {
+        // Only the `.pod` copy names the owning project: a member left
+        // behind by a partial deposit, and a pod whose copy carries no
+        // identity line, belong to nobody. Attributing them to the catalog
+        // would show a project's container in the dashboard section the
+        // catalog owns. Each is ISOLATED, like an unreadable copy: the
+        // healthy projects stay observed (review of PR #63).
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        std::fs::write(
+            unit_paths
+                .reference_dir
+                .join("fadogen-orphan-php.container"),
+            "[Container]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            unit_paths.reference_dir.join("fadogen-nameless.pod"),
+            "[Pod]\n",
+        )
+        .unwrap();
+        projects::write_pod_copy(&unit_paths.reference_dir, "alpha", "a1b2c3d4", true);
+
+        let units = observable_units(&unit_paths).unwrap();
+
+        assert_eq!(
+            units::observed(&units),
+            [
+                ("fadogen-network.service", None, true),
+                ("fadogen-alpha-pod.service", Some("a1b2c3d4"), true),
+            ]
         );
     }
 

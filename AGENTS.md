@@ -33,6 +33,38 @@ Une seule exception, l'**amorçage des dépendances en CI** : les workflows GitH
 
 Florian lance lui-même le serveur de développement et les builds. L'agent ne lance jamais `vp dev`, `vp run tauri dev`, `vp run tauri build` ni leurs équivalents.
 
+## Tests du front
+
+Tout ce qu'un rendu ou un comportement demanderait de vérifier à l'œil doit être un test. Deux
+couches, dans cet ordre.
+
+Les états dérivés descendent en fonctions pures dans `src/lib/`, testées en `bun:test` comme les
+autres modules de ce dossier : quelles lignes s'affichent, quel panneau se ferme, quel ton porte un
+indicateur.
+
+Le reste se monte avec Testing Library et happy-dom, enregistrés par les preloads que `bunfig.toml`
+déclare. Un composant dans un fichier de route n'est pas importable : le déplacer dans
+`src/components/` fait partie du travail de test. Les aides communes vivent dans `src/test/`,
+`renderWithProviders` et `testQueryClient` en tête.
+
+Le montage d'un arbre vivant suit trois règles, chacune mesurée :
+
+- `mockIPC` de `@tauri-apps/api/mocks` répond à chaque commande, et `clearMocks` en `afterEach` :
+  rien ne doit atteindre un vrai backend, et un mock resté debout répondrait au test suivant.
+- Le `QueryClient` prend `staleTime: Infinity` et ses données semées par `setQueryData`. Ne jamais
+  couper les queries par `enabled: false` sous un arbre monté : une query désactivée ne suit plus
+  le cache, donc une écriture ultérieure n'atteint jamais l'arbre, et un test qui simule un tour de
+  polling passe au vert sans rien prouver. Sous un rendu statique, où rien n'a à atteindre l'arbre
+  après coup, `enabled: false` reste correct.
+- Une mise à jour qui ne vient pas d'un gestionnaire d'événement, écriture dans le cache ou mutation
+  résolue, s'attend par `waitFor`, jamais par une assertion synchrone qui passerait avant elle.
+
+Trois pièges attrapés. `toContain("disabled")` est un faux ami, le mot vivant dans les classes
+Tailwind : viser l'attribut rendu. Un faux objet de type généré doit être complet, donc typé par le
+type généré lui-même. Et un `rerender` qui reçoit le même élément React ne re-rend rien.
+
+Le bout en bout est exclu sous macOS, Apple ne publiant aucun WebDriver pour WKWebView.
+
 ## Fichiers générés
 
 `src/bindings.ts` (tauri-specta) et `src/routeTree.gen.ts` (TanStack Router) sont produits par l'outillage au démarrage de l'app. Ils convergent d'eux-mêmes et toute édition manuelle est écrasée : laisser le générateur faire.

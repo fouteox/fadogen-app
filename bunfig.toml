@@ -1,0 +1,5 @@
+[test]
+# The DOM globals first, then what needs them: @testing-library/react binds
+# to `document` at import time, so registering happy-dom in a later preload
+# would come too late (Bun's testing-library guide).
+preload = ["./test/happy-dom.ts", "./test/testing-library.ts"]

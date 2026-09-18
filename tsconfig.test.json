@@ -12,7 +12,10 @@
     // the rest) resolve as usual.
     "types": ["bun"]
   },
-  "include": ["src/**/*.test.ts", "src/**/*.test.tsx"],
+  // The `test/` preload files belong here too: they import from `bun:test`,
+  // which only this project's `types` declares, and the root project would
+  // reject them.
+  "include": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/test/**/*", "test/*.ts"],
   // The root project excludes these very files, and `exclude` is inherited
   // through `extends`: without this override the include above would match
   // nothing and the project would type-check an empty file set — green, and
