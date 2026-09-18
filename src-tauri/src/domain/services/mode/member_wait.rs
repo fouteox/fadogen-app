@@ -33,6 +33,14 @@ pub(super) enum Unsettled {
     Indeterminate,
 }
 
+impl Unsettled {
+    /// What a wait that ran out says of `subject`, in the words both of its
+    /// callers surface.
+    pub(super) fn still_activating(subject: &str, bound: Duration) -> String {
+        format!("{subject} was still activating after {} s", bound.as_secs())
+    }
+}
+
 /// Rereads `service` until it leaves `activating`, for `bound` at most.
 pub(super) async fn settled(
     podman: &impl PodmanPort,

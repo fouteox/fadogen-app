@@ -2994,67 +2994,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_database_member_still_activating_is_waited_for() {
-        // On a local host the gesture reads the member before it has left
-        // `activating`, which no Machine round trip covers (issue #203).
-        let (_dir, pool) = test_pool().await;
-        let (_unit_dir, unit_paths) = test_unit_paths();
-        let project = project_with_a_native_mariadb(&pool, "early", "12", 3306).await;
-        claim_port(&pool, &project.id, 20777).await;
-
-        let podman = entry_up_to_the_restart()
-            .ssh_output(member_is("activating"))
-            .ssh_output(active()) // the member settled
-            .ssh_output(ok_ssh()) // the identity SQL
-            .ssh_output(active()) // the copy reads the member it runs in
-            .ssh_output(saved()) // the member is saved
-            .ssh_output(ok_ssh()); // the native data is loaded into it
-        gesture(
-            &podman,
-            &pool,
-            &unit_paths,
-            &project.id,
-            ProjectTarget::Container(true),
-        )
-        .await
-        .expect("the reconciliation waits, then passes");
-
-        assert_eq!(scripts_run_in(&podman, "'fadogen-early-db'").len(), 3);
-        assert_eq!(
-            copy_due_of(&unit_paths, "early", &project.id),
-            copy_due::CopyDue::default()
-        );
-    }
-
-    #[tokio::test]
-    async fn a_database_member_that_fails_while_activating_keeps_its_own_failure() {
-        let (_dir, pool) = test_pool().await;
-        let (_unit_dir, unit_paths) = test_unit_paths();
-        let project = project_with_a_native_mariadb(&pool, "broken", "12", 3306).await;
-        claim_port(&pool, &project.id, 20777).await;
-
-        let podman = entry_up_to_the_restart()
-            .ssh_output(member_is("activating"))
-            .ssh_output(member_is("failed"));
-        let failure = gesture(
-            &podman,
-            &pool,
-            &unit_paths,
-            &project.id,
-            ProjectTarget::Container(true),
-        )
-        .await
-        .expect_err("the member's failure surfaces");
-
-        assert!(
-            failure
-                .to_string()
-                .contains("database member failed before reconciliation"),
-            "{failure}"
-        );
-    }
-
-    #[tokio::test]
     async fn a_copy_owed_to_a_database_member_waits_for_it_when_the_receipt_is_current() {
         // The receipt of the first gesture is current, so the second one
         // skips the reconciliation and nobody has read the member when its

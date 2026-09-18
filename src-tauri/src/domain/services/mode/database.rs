@@ -245,10 +245,7 @@ pub async fn finish(
                 Err(Unsettled::TimedOut(bound)) => {
                     return Err(failure(
                         pod,
-                        &format!(
-                            "database member was still activating after {} s",
-                            bound.as_secs()
-                        ),
+                        &Unsettled::still_activating("database member", bound),
                     ));
                 }
                 Err(Unsettled::Indeterminate) => {
