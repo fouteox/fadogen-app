@@ -1,22 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createInstance } from "i18next";
 import { I18nextProvider } from "react-i18next";
 import { renderToStaticMarkup } from "react-dom/server";
+import { testI18n } from "@/test/render";
 import type { ServiceVersionInfo } from "@/types";
-import en from "@/i18n/locales/en/translation.json";
-import fr from "@/i18n/locales/fr/translation.json";
 import { ServiceRow } from "./service-row";
 
 async function renderService(overrides: Partial<ServiceVersionInfo> = {}, language = "en") {
-  const i18n = createInstance();
-  await i18n.init({
-    lng: language,
-    fallbackLng: "en",
-    keySeparator: false,
-    nsSeparator: false,
-    resources: { en: { translation: en }, fr: { translation: fr } },
-  });
+  const i18n = await testI18n(language);
+  // Static markup, so nothing has to reach this tree after the render: a
+  // disabled query is safe here, where it would not be under a mounted one.
   const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } });
   const service: ServiceVersionInfo = {
     id: "mariadb-11",

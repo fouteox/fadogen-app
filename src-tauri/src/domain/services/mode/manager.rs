@@ -70,7 +70,9 @@ pub async fn get_mode_status(
     let units = match unit_paths {
         Some(paths) if has_container_projects && machine == Some(MachineState::Running) => {
             let observed = observable_units(paths).unwrap_or_else(|e| {
-                log::warn!("[Mode] Deposited pods unreadable, observing the catalog alone: {e}");
+                log::warn!(
+                    "[Mode] Deposited project Units unreadable, observing the catalog alone: {e}"
+                );
                 units::catalog_observables()
             });
             match units::observe_units(podman, &observed).await {

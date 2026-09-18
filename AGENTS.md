@@ -42,23 +42,26 @@ Les états dérivés descendent en fonctions pures dans `src/lib/`, testées en 
 autres modules de ce dossier : quelles lignes s'affichent, quel panneau se ferme, quel ton porte un
 indicateur.
 
-Le reste se rend avec Testing Library et happy-dom, enregistré par les preloads que `bunfig.toml`
+Le reste se monte avec Testing Library et happy-dom, enregistrés par les preloads que `bunfig.toml`
 déclare. Un composant dans un fichier de route n'est pas importable : le déplacer dans
-`src/components/` fait partie du travail de test.
+`src/components/` fait partie du travail de test. Les aides communes vivent dans `src/test/`,
+`renderWithProviders` et `testQueryClient` en tête.
 
-Le montage d'un composant qui lit des données suit trois règles, chacune mesurée :
+Le montage d'un arbre vivant suit trois règles, chacune mesurée :
 
 - `mockIPC` de `@tauri-apps/api/mocks` répond à chaque commande, et `clearMocks` en `afterEach` :
   rien ne doit atteindre un vrai backend, et un mock resté debout répondrait au test suivant.
 - Le `QueryClient` prend `staleTime: Infinity` et ses données semées par `setQueryData`. Ne jamais
-  couper les queries par `enabled: false` : une query désactivée ne suit plus le cache, donc une
-  écriture ultérieure n'atteint jamais l'arbre, et un test qui simule un tour de polling passe au
-  vert sans rien prouver.
-- Une mise à jour venue d'ailleurs qu'un gestionnaire d'événement — une écriture dans le cache, une
-  mutation — s'attend par `waitFor`, jamais par une assertion synchrone qui passerait avant elle.
+  couper les queries par `enabled: false` sous un arbre monté : une query désactivée ne suit plus
+  le cache, donc une écriture ultérieure n'atteint jamais l'arbre, et un test qui simule un tour de
+  polling passe au vert sans rien prouver. Sous un rendu statique, où rien n'a à atteindre l'arbre
+  après coup, `enabled: false` reste correct.
+- Une mise à jour qui ne vient pas d'un gestionnaire d'événement, écriture dans le cache ou mutation
+  résolue, s'attend par `waitFor`, jamais par une assertion synchrone qui passerait avant elle.
 
-Deux pièges attrapés : `toContain("disabled")` est un faux ami, le mot vivant dans les classes
-Tailwind, il faut viser l'attribut rendu ; et un faux objet de type généré doit être complet.
+Trois pièges attrapés. `toContain("disabled")` est un faux ami, le mot vivant dans les classes
+Tailwind : viser l'attribut rendu. Un faux objet de type généré doit être complet, donc typé par le
+type généré lui-même. Et un `rerender` qui reçoit le même élément React ne re-rend rien.
 
 Le bout en bout est exclu sous macOS, Apple ne publiant aucun WebDriver pour WKWebView.
 

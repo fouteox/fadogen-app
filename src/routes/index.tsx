@@ -118,7 +118,7 @@ function DashboardPage() {
           <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
             <StatusCard
               title="Caddy"
-              status={caddyStatus === CADDY_STATUS.RUNNING ? "running" : "stopped"}
+              running={caddyStatus === CADDY_STATUS.RUNNING}
               hasError={!!caddyError}
             />
             {status && (
@@ -149,20 +149,20 @@ function DashboardPage() {
 
 interface StatusCardProps {
   title: string;
-  status: "running" | "stopped" | "error";
+  running: boolean;
   hasError?: boolean;
 }
 
-function StatusCard({ title, status, hasError }: StatusCardProps) {
+function StatusCard({ title, running, hasError }: StatusCardProps) {
   const { t } = useTranslation();
 
   return (
     <div className="flex items-center gap-3 rounded-lg border border-border p-3">
-      <StatusIndicator status={status} hasError={hasError} />
+      <StatusIndicator tone={hasError ? "failed" : running ? "active" : "inactive"} />
       <div className="flex-1">
         <div className="font-medium text-sm">{title}</div>
         <div className="text-xs text-muted-foreground">
-          {hasError ? t("Error") : status === "running" ? t("Running") : t("Stopped")}
+          {hasError ? t("Error") : running ? t("Running") : t("Stopped")}
         </div>
       </div>
     </div>
@@ -198,10 +198,7 @@ function PodmanStatusCard({
 
   return (
     <div className="flex items-start gap-3 rounded-lg border border-border p-3">
-      <StatusIndicator
-        status={reason === null ? "running" : "stopped"}
-        hasError={reason !== null}
-      />
+      <StatusIndicator tone={reason === null ? "active" : "failed"} />
       <div className="flex-1 min-w-0">
         <div className="font-medium text-sm">Podman</div>
         <div className="text-xs text-muted-foreground">{detail}</div>

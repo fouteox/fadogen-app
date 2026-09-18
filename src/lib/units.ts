@@ -1,5 +1,5 @@
 import type { TFunction } from "i18next";
-import type { UnitRole, UnitStatus } from "@/bindings";
+import type { UnitRole, UnitStatus } from "@/types";
 
 /**
  * What a Unit does for the project that deposited it, as the developer reads
@@ -31,6 +31,18 @@ export type UnitTone = "active" | "failed" | "inactive";
 export function unitTone(unit: UnitStatus): UnitTone {
   if (unit.active) return "active";
   return unit.desiredActive ? "failed" : "inactive";
+}
+
+/**
+ * How a pod member reads, which its pod decides. A member cannot run
+ * without its pod: while the pod is down — switched off, or enabled and not
+ * started yet — the member being down is explained by the pod's own row,
+ * and reddening the three members beside it would only repeat that louder.
+ * A member down under a RUNNING pod is the failure worth naming.
+ */
+export function memberTone(member: UnitStatus, pod: UnitStatus | null): UnitTone {
+  if (pod?.active !== true) return member.active ? "active" : "inactive";
+  return unitTone(member);
 }
 
 /** One member row of a project's panel: the Unit and the part it plays. */

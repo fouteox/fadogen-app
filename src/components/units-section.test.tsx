@@ -1,33 +1,19 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createInstance } from "i18next";
-import { I18nextProvider } from "react-i18next";
 import { modeKeys } from "@/lib/query-keys";
-import type { UnitRole, UnitStatus } from "@/types";
-import en from "@/i18n/locales/en/translation.json";
-import fr from "@/i18n/locales/fr/translation.json";
+import { renderWithProviders, testQueryClient } from "@/test/render";
+import { catalogUnit, projectUnit } from "@/test/units";
+import type { UnitStatus } from "@/types";
 import { UnitsSection } from "./units-section";
 
 afterEach(() => {
   clearMocks();
 });
 
-/** A Unit of the static catalog: it belongs to no project. */
-function catalogUnit(name: string, overrides: Partial<UnitStatus> = {}): UnitStatus {
-  return { name, active: true, desiredActive: true, project: null, ...overrides };
-}
-
-/** One observed Unit of a project, which belongs on that project's page. */
-function projectUnit(name: string, role: UnitRole): UnitStatus {
-  return { name, active: true, desiredActive: true, project: { identity: "a1b2c3d4", role } };
-}
-
 /**
- * The section as the dashboard mounts it: the journals are seeded into the
- * query cache and `staleTime: Infinity` keeps them fresh, so nothing is
- * fetched, and the mocked IPC answers anything that still would.
+ * The section as the dashboard mounts it: the journals seeded where the
+ * hook reads them, under a mocked IPC so nothing can reach a real backend.
  */
 async function renderSection({
   units,
@@ -41,28 +27,17 @@ async function renderSection({
   onReconcile?: () => void;
 }) {
   mockIPC(() => null);
-  const i18n = createInstance();
-  await i18n.init({
-    lng: language,
-    fallbackLng: "en",
-    keySeparator: false,
-    nsSeparator: false,
-    resources: { en: { translation: en }, fr: { translation: fr } },
-  });
-  const client = new QueryClient({
-    defaultOptions: { queries: { staleTime: Infinity, retry: false } },
-  });
+  const client = testQueryClient();
   for (const observed of units ?? []) {
     client.setQueryData(modeKeys.unitLogs(observed.name), logs);
   }
-  const { container } = render(
-    <I18nextProvider i18n={i18n}>
-      <QueryClientProvider client={client}>
-        <UnitsSection units={units} onReconcile={onReconcile} isReconciling={false} />
-      </QueryClientProvider>
-    </I18nextProvider>,
+  const section = (shown: UnitStatus[] | null) => (
+    <UnitsSection units={shown} onReconcile={onReconcile} isReconciling={false} />
   );
-  return { container };
+  const { container, rerender } = await renderWithProviders(section(units), { language, client });
+  /** What a poll does: the dashboard hands the section a new observation. */
+  const observe = (next: UnitStatus[] | null) => rerender(section(next));
+  return { container, observe };
 }
 
 describe("the Units the dashboard shows", () => {
@@ -112,7 +87,7 @@ describe("the Units the dashboard shows", () => {
 describe("how the dashboard paints the catalog", () => {
   test("a running Unit pulses", async () => {
     const { container } = await renderSection({ units: [catalogUnit("fadogen-network.service")] });
-    expect(container.querySelectorAll(".animate-pulse-indicator")).toHaveLength(1);
+    expect(container.querySelectorAll('[data-tone="active"]')).toHaveLength(1);
     expect(screen.getByText("Active")).toBeTruthy();
   });
 
@@ -120,7 +95,7 @@ describe("how the dashboard paints the catalog", () => {
     const { container } = await renderSection({
       units: [catalogUnit("fadogen-network.service", { active: false })],
     });
-    expect(container.querySelectorAll(".bg-destructive")).toHaveLength(1);
+    expect(container.querySelectorAll('[data-tone="failed"]')).toHaveLength(1);
     expect(screen.getByText("Inactive")).toBeTruthy();
   });
 });
@@ -145,6 +120,18 @@ describe("opening a journal from the dashboard", () => {
     fireEvent.click(logs);
     expect(screen.getByRole("heading", { name: "fadogen-network Logs" })).toBeTruthy();
     fireEvent.click(logs);
+
+    expect(screen.queryByRole("heading", { name: "fadogen-network Logs" })).toBeNull();
+  });
+
+  test("an open journal closes when its Unit stops being observed", async () => {
+    // The Machine stops under an open panel: the cards go, and the panel
+    // must go with them instead of polling a journal nothing can read.
+    const { observe } = await renderSection({ units: [catalogUnit("fadogen-network.service")] });
+    fireEvent.click(screen.getByRole("button", { name: "Logs" }));
+    expect(screen.getByRole("heading", { name: "fadogen-network Logs" })).toBeTruthy();
+
+    observe(null);
 
     expect(screen.queryByRole("heading", { name: "fadogen-network Logs" })).toBeNull();
   });
