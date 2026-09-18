@@ -604,7 +604,9 @@ mod tests {
     use super::*;
     use crate::domain::projects::generation::model::*;
     use crate::domain::projects::generation::process::GenerationTooling;
-    use crate::domain::projects::generation::scripted_commands::ScriptedCommands;
+    use crate::domain::projects::generation::scripted_commands::{
+        ScriptedCommands, command_failed,
+    };
     use crate::domain::services::datastore::model::{ServiceType, ServiceVersion};
 
     fn base_request() -> CreateLaravelProjectRequest {
@@ -827,6 +829,42 @@ mod tests {
         assert!(
             package.contains("\"packageManager\": \"bun@1.2.3\""),
             "{package}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_command_abandons_the_next_steps_and_removes_the_project() {
+        let parent = tempfile::tempdir().unwrap();
+        let project = parent.path().join("test");
+        seed_scaffolded_tree(&project);
+        let runner = ScriptedCommands::new()
+            .oks(3)
+            .result(Err(command_failed("js-deps", "vp: install failed")));
+        let pipeline = native_pipeline(runner);
+
+        let error = pipeline.run(parent.path()).await.unwrap_err();
+
+        assert!(matches!(
+            error,
+            crate::domain::projects::error::ProjectError::CommandFailed { ref command, .. }
+                if command == "js-deps"
+        ));
+        assert_eq!(
+            pipeline.runner.steps(),
+            [
+                "scaffold",
+                "post-root-package-install",
+                "key:generate",
+                "js-deps"
+            ]
+        );
+        assert!(
+            !project.exists(),
+            "the failed project's directory is removed"
+        );
+        assert!(
+            parent.path().exists(),
+            "the watched directory itself is kept"
         );
     }
 
