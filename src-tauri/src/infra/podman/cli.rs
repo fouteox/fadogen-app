@@ -229,9 +229,9 @@ mod tests {
 
     #[test]
     fn parses_machine_list_as_shaped_by_podman_5_4() {
-        // Written from the `ListReporter` of Podman 5.4.0
-        // (`pkg/domain/entities/machine.go` at tag v5.4.0), not captured on
-        // a live 5.4: the 6.0.2 fields minus `Swap`, under applehv, the
+        // Written from the `ListReporter` of Podman 5.4.0, in
+        // `pkg/domain/entities/machine.go` at tag v5.4.0, not captured on a
+        // live 5.4: the 6.0.2 fields minus `Swap`, under applehv, the
         // default macOS provider of the 5.x line.
         let json = r#"[
     {

@@ -135,10 +135,10 @@ pub trait PodmanPort: Send + Sync {
         self.ssh(&argv, None).await
     }
 
-    /// The driver options of the network `name` inside the default Machine
-    /// (`podman network inspect`, over [`Self::ssh`]), `None` when no such
-    /// network exists. A network created without any option reads as an
-    /// empty map.
+    /// The driver options of the network `name` inside the default Machine,
+    /// read by `podman network inspect` over [`Self::ssh`]: `None` when no
+    /// such network exists, an empty map when it was created without any
+    /// option.
     async fn network_options(&self, name: &str) -> Result<Option<BTreeMap<String, String>>> {
         let output = self
             .ssh(&["podman", "network", "inspect", name], None)
