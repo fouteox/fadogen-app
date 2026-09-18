@@ -6,10 +6,17 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { UnitLogsViewer } from "@/components/unit-logs-viewer";
-import { useProjectContainerState } from "@/hooks/queries/use-mode";
-import { usePolledModeStatus } from "@/hooks/queries/use-mode";
+import { usePolledModeStatus, useProjectContainerState } from "@/hooks/queries/use-mode";
 import { useSetProjectOctane } from "@/hooks/queries/use-projects";
-import { projectUnitPanel, toggleOpenService, unitRoleLabel, unitTone } from "@/lib/units";
+import { StatusIndicator } from "@/components/status-indicator";
+import {
+  memberTone,
+  projectUnitPanel,
+  toggleOpenService,
+  unitRoleLabel,
+  unitTone,
+  type UnitTone,
+} from "@/lib/units";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { DEV_MODE, type DevMode, type UnitStatus } from "@/types";
 
@@ -83,7 +90,7 @@ export function ProjectContainerSection({
         <div className="flex items-center justify-between py-3.5">
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-sm">{t("Pod")}</span>
-            <UnitState unit={pod} />
+            {pod !== null && <UnitState unit={pod} tone={unitTone(pod)} />}
           </div>
           <div className="flex items-center gap-1">
             <UnitLogsButton unit={pod} openService={openLogsService} onToggle={toggleLogs} />
@@ -102,7 +109,7 @@ export function ProjectContainerSection({
           <div key={unit.name} className="flex items-center justify-between py-3.5">
             <div className="flex items-center gap-2 min-w-0">
               <span className="truncate text-sm">{unitRoleLabel(t, role)}</span>
-              <UnitState unit={unit} />
+              <UnitState unit={unit} tone={memberTone(unit, pod)} />
             </div>
             <UnitLogsButton unit={unit} openService={openLogsService} onToggle={toggleLogs} />
           </div>
@@ -143,23 +150,13 @@ export function ProjectContainerSection({
  * Observed state of one of a project's Units, or nothing while the Machine
  * observes none.
  */
-function UnitState({ unit }: { unit: UnitStatus | null }) {
+function UnitState({ unit, tone }: { unit: UnitStatus | null; tone: UnitTone }) {
   const { t } = useTranslation();
   if (unit === null) return null;
-  const tone = unitTone(unit);
 
   return (
     <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-      <span
-        className={cn(
-          "size-2 rounded-full",
-          tone === "active"
-            ? "bg-success animate-pulse-indicator"
-            : tone === "failed"
-              ? "bg-destructive"
-              : "bg-muted-foreground/50",
-        )}
-      />
+      <StatusIndicator tone={tone} className="size-2" />
       {unit.active ? t("Active") : t("Inactive")}
     </span>
   );

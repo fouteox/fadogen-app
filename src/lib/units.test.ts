@@ -1,56 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import { createInstance } from "i18next";
-import type { UnitRole, UnitStatus } from "@/types";
-import en from "@/i18n/locales/en/translation.json";
-import fr from "@/i18n/locales/fr/translation.json";
+import type { UnitRole } from "@/types";
+import { catalogUnit, fullProject, projectUnit as unit } from "@/test/units";
+import { testI18n } from "@/test/render";
 import {
   catalogUnits,
+  memberTone,
   projectUnitPanel,
   toggleOpenService,
   unitRoleLabel,
   unitTone,
 } from "./units";
 
-/** One observed Unit of the project `identity`, active unless said otherwise. */
-function unit(
-  name: string,
-  identity: string,
-  role: UnitRole,
-  overrides: Partial<UnitStatus> = {},
-): UnitStatus {
-  return {
-    name,
-    active: true,
-    desiredActive: true,
-    project: { identity, role },
-    ...overrides,
-  };
-}
-
-/** A Unit of the static catalog: it belongs to no project. */
-function catalogUnit(name: string, overrides: Partial<UnitStatus> = {}): UnitStatus {
-  return { name, active: true, desiredActive: true, project: null, ...overrides };
-}
-
-/** The pod, PHP, database and cache of one project, as the backend orders them. */
-function fullProject(identity = "a1b2c3d4"): UnitStatus[] {
-  return [
-    unit("fadogen-app-pod.service", identity, "pod"),
-    unit("fadogen-app-php.service", identity, "php"),
-    unit("fadogen-app-db.service", identity, "database"),
-    unit("fadogen-app-cache.service", identity, "cache"),
-  ];
-}
-
 async function translator(language: string) {
-  const i18n = createInstance();
-  await i18n.init({
-    lng: language,
-    fallbackLng: "en",
-    keySeparator: false,
-    nsSeparator: false,
-    resources: { en: { translation: en }, fr: { translation: fr } },
-  });
+  const i18n = await testI18n(language);
   return i18n.t.bind(i18n);
 }
 
@@ -67,11 +29,27 @@ describe("naming a project's Units", () => {
 
 describe("how an observed Unit reads", () => {
   test("running is running", () => {
-    expect(unitTone(unit("s", "a1b2c3d4", "pod"))).toBe("active");
+    expect(unitTone(unit("s", "pod"))).toBe("active");
   });
 
   test("a Unit meant to run and found inactive has failed", () => {
-    expect(unitTone(unit("s", "a1b2c3d4", "php", { active: false }))).toBe("failed");
+    expect(unitTone(unit("s", "php", "a1b2c3d4", { active: false }))).toBe("failed");
+  });
+
+  test("a member down under a running pod is a failure, under a down pod is not", () => {
+    // A member cannot run without its pod: while the pod is down — switched
+    // off, or enabled and not started yet — the pod's own row says so, and
+    // reddening its three members beside it would only repeat it louder.
+    const down = { active: false };
+    const member = unit("fadogen-app-php.service", "php", "a1b2c3d4", down);
+    const pod = unit("fadogen-app-pod.service", "pod");
+    expect(memberTone(member, pod)).toBe("failed");
+    expect(memberTone(member, unit("fadogen-app-pod.service", "pod", "a1b2c3d4", down))).toBe(
+      "inactive",
+    );
+    expect(memberTone(member, null)).toBe("inactive");
+    // A running member reads running whatever its pod is doing.
+    expect(memberTone(unit("fadogen-app-php.service", "php"), null)).toBe("active");
   });
 
   test("a Unit switched off on purpose is not a failure", () => {
@@ -79,8 +57,8 @@ describe("how an observed Unit reads", () => {
     // off is expected inactive, and so are the members its service drives
     // (review of PR #63).
     const off = { active: false, desiredActive: false };
-    expect(unitTone(unit("s", "a1b2c3d4", "pod", off))).toBe("inactive");
-    expect(unitTone(unit("s", "a1b2c3d4", "cache", off))).toBe("inactive");
+    expect(unitTone(unit("s", "pod", "a1b2c3d4", off))).toBe("inactive");
+    expect(unitTone(unit("s", "cache", "a1b2c3d4", off))).toBe("inactive");
   });
 });
 

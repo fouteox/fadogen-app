@@ -1,17 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createInstance } from "i18next";
-import { I18nextProvider } from "react-i18next";
 import { modeKeys } from "@/lib/query-keys";
-import { DEV_MODE, type DevMode, type ModeStatus, type UnitRole, type UnitStatus } from "@/types";
-import en from "@/i18n/locales/en/translation.json";
-import fr from "@/i18n/locales/fr/translation.json";
+import { renderWithProviders, testQueryClient } from "@/test/render";
+import { IDENTITY, fullProject, modeStatus, projectUnit as unit } from "@/test/units";
+import { DEV_MODE, type AppError, type DevMode, type UnitStatus } from "@/types";
 import { ProjectContainerSection } from "./project-container-section";
 
 const PROJECT_ID = "11112222-3333-4444-5555-666677778888";
-const IDENTITY = "a1b2c3d4";
 
 afterEach(() => {
   // The mock runtime is global: left standing, it would answer the next
@@ -19,57 +15,11 @@ afterEach(() => {
   clearMocks();
 });
 
-/** One observed Unit of `identity`, active and meant to be. */
-function unit(
-  name: string,
-  role: UnitRole,
-  identity = IDENTITY,
-  overrides: Partial<UnitStatus> = {},
-): UnitStatus {
-  return { name, active: true, desiredActive: true, project: { identity, role }, ...overrides };
-}
-
-/** The pod, PHP, database and cache of one project, as the backend orders them. */
-function fullProject(): UnitStatus[] {
-  return [
-    unit("fadogen-app-pod.service", "pod"),
-    unit("fadogen-app-php.service", "php"),
-    unit("fadogen-app-db.service", "database"),
-    unit("fadogen-app-cache.service", "cache"),
-  ];
-}
-
-/** A mode status whose observation is exactly `units`. */
-function status(units: UnitStatus[] | null): ModeStatus {
-  return {
-    hasContainerProjects: true,
-    podman: {
-      installed: true,
-      version: "6.0.2",
-      minimumVersion: "5.4",
-      platformSupported: true,
-      probeError: null,
-      unavailableReason: null,
-    },
-    machine: units === null ? "stopped" : "running",
-    units,
-    caddyRunning: true,
-    startupReconciliationError: null,
-    imagePullProgress: null,
-  };
-}
-
 /**
- * The section as the page mounts it. The observation, the recorded state and
- * the journals are seeded into the query cache, where the hooks read them,
- * and `staleTime: Infinity` keeps that first paint synchronous: seeded data
- * is fresh, so nothing is fetched on mount. The observers stay ACTIVE
- * though — a disabled query does not follow the cache, so a later write
- * would never reach the tree.
- *
- * A mocked IPC is installed under all of it: every command the section could
- * send is answered here, and none can reach a backend (Tauri's own guidance
- * for testing a frontend).
+ * The section as the page mounts it: the observation, the recorded state and
+ * the journals seeded where the hooks read them, under a mocked IPC that
+ * answers every command the section could send and lets none reach a real
+ * backend (Tauri's own guidance for testing a frontend).
  */
 async function renderSection({
   units = null,
@@ -84,14 +34,14 @@ async function renderSection({
   mode?: DevMode;
   language?: string;
   logs?: string[];
-  stateFailure?: { kind: string; message: string; args: Record<string, never> } | null;
+  stateFailure?: AppError | null;
 } = {}) {
   const commands: { cmd: string; args: unknown }[] = [];
   mockIPC((cmd, args) => {
     commands.push({ cmd, args });
     switch (cmd) {
       case "get_mode_status":
-        return status(units);
+        return modeStatus(units);
       case "get_project_container_state":
         // A thrown plain object is what a failing command answers: the
         // generated wrapper rethrows only real `Error`s, everything else
@@ -104,18 +54,8 @@ async function renderSection({
         return null;
     }
   });
-  const i18n = createInstance();
-  await i18n.init({
-    lng: language,
-    fallbackLng: "en",
-    keySeparator: false,
-    nsSeparator: false,
-    resources: { en: { translation: en }, fr: { translation: fr } },
-  });
-  const client = new QueryClient({
-    defaultOptions: { queries: { staleTime: Infinity, retry: false } },
-  });
-  client.setQueryData(modeKeys.status(), status(units));
+  const client = testQueryClient();
+  client.setQueryData(modeKeys.status(), modeStatus(units));
   // Not seeded when the read is meant to fail: the query then runs against
   // the mock and lands in its error state, as it does on an unreadable copy.
   if (stateFailure === null) {
@@ -124,17 +64,14 @@ async function renderSection({
   for (const observed of units ?? []) {
     client.setQueryData(modeKeys.unitLogs(observed.name), logs);
   }
-  const { container } = render(
-    <I18nextProvider i18n={i18n}>
-      <QueryClientProvider client={client}>
-        <ProjectContainerSection projectId={PROJECT_ID} mode={mode} octane={false} />
-      </QueryClientProvider>
-    </I18nextProvider>,
+  const { container } = await renderWithProviders(
+    <ProjectContainerSection projectId={PROJECT_ID} mode={mode} octane={false} />,
+    { language, client },
   );
   /** What a poll does under a mounted section: a new observation lands in
    *  the cache and its subscribers follow. */
   const observe = (next: UnitStatus[] | null) =>
-    client.setQueryData(modeKeys.status(), status(next));
+    client.setQueryData(modeKeys.status(), modeStatus(next));
   return { container, observe, commands };
 }
 
@@ -203,7 +140,7 @@ describe("how a project's page paints its Units", () => {
         unit("fadogen-app-php.service", "php", IDENTITY, { active: false }),
       ],
     });
-    expect(container.querySelectorAll(".bg-destructive")).toHaveLength(1);
+    expect(container.querySelectorAll('[data-tone="failed"]')).toHaveLength(1);
     expect(screen.getByText("Inactive")).toBeTruthy();
   });
 
@@ -220,13 +157,13 @@ describe("how a project's page paints its Units", () => {
       ],
       recorded: { switchedOn: false, identity: IDENTITY },
     });
-    expect(container.querySelectorAll(".bg-destructive")).toHaveLength(0);
-    expect(container.querySelectorAll(".bg-muted-foreground\\/50")).toHaveLength(3);
+    expect(container.querySelectorAll('[data-tone="failed"]')).toHaveLength(0);
+    expect(container.querySelectorAll('[data-tone="inactive"]')).toHaveLength(3);
   });
 
   test("a running Unit pulses", async () => {
     const { container } = await renderSection({ units: [unit("fadogen-app-pod.service", "pod")] });
-    expect(container.querySelectorAll(".animate-pulse-indicator")).toHaveLength(1);
+    expect(container.querySelectorAll('[data-tone="active"]')).toHaveLength(1);
   });
 });
 

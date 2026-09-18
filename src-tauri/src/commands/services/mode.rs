@@ -119,7 +119,7 @@ pub async fn get_unit_logs(state: State<'_, AppState>, service: String) -> Resul
             .map(|observable| observable.service)
             .collect(),
         Err(e) => {
-            log::warn!("[Mode] Deposited pods unreadable, static log allowlist only: {e}");
+            log::warn!("[Mode] Deposited project Units unreadable, static log allowlist only: {e}");
             units::service_names(&units::delivered_units())
         }
     };

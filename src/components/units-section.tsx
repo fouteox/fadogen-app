@@ -28,6 +28,10 @@ export function UnitsSection({
   const { t } = useTranslation();
   const [openLogsService, setOpenLogsService] = useState<string | null>(null);
   const catalog = catalogUnits(units);
+  // The journal stays open only while its Unit is still observed: a Machine
+  // that stops takes the cards away, and a panel left behind would keep
+  // polling a journal nothing can read.
+  const openUnit = catalog.find((unit) => unit.name === openLogsService) ?? null;
 
   return (
     <div className="space-y-3">
@@ -54,10 +58,7 @@ export function UnitsSection({
             {/* Nothing switches the catalog off, so an inactive Unit here
                 is a failure — the tone still reads the desired state, the
                 one thing that tells the two apart. */}
-            <StatusIndicator
-              status={unit.active ? "running" : "stopped"}
-              hasError={unitTone(unit) === "failed"}
-            />
+            <StatusIndicator tone={unitTone(unit)} />
             <div className="flex-1 min-w-0">
               <div className="font-medium text-sm">{unitDisplayName(unit.name)}</div>
               <div className="text-xs text-muted-foreground">
@@ -74,7 +75,7 @@ export function UnitsSection({
           </div>
         ))}
       </div>
-      {openLogsService && <UnitLogsViewer service={openLogsService} />}
+      {openUnit !== null && <UnitLogsViewer service={openUnit.name} />}
     </div>
   );
 }
