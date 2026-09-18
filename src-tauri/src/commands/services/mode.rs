@@ -125,14 +125,15 @@ pub async fn get_unit_logs(state: State<'_, AppState>, service: String) -> Resul
     // like the status observation: the static catalog's journal does not
     // depend on the project references, only a project's Units do (review
     // of PR #63).
-    let allowed: Vec<String> = match observable_units(&unit_paths, state.podman.channel()) {
+    let channel = state.podman.channel();
+    let allowed: Vec<String> = match observable_units(&unit_paths, channel) {
         Ok(observable) => observable
             .into_iter()
             .map(|observable| observable.service)
             .collect(),
         Err(e) => {
             log::warn!("[Mode] Deposited project Units unreadable, static log allowlist only: {e}");
-            units::service_names(&units::delivered_units())
+            units::service_names(&units::delivered_units_on(channel))
         }
     };
     Ok(units::unit_logs(&state.podman, &allowed, &service).await?)
