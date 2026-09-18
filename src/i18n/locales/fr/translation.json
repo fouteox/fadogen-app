@@ -131,7 +131,7 @@
   "Connecting to the team admin...": "Connexion à l'admin de l'équipe...",
   "Connecting...": "Connexion...",
   "Container": "Conteneur",
-  "Container mode is only available on macOS with Apple silicon": "Le mode conteneur n'est disponible que sur macOS avec Apple silicon",
+  "Container mode is only available on Linux and on macOS with Apple silicon": "Le mode conteneur n'est disponible que sous Linux et sous macOS avec Apple silicon",
   "Continue": "Continuer",
   "Copied": "Copié",
   "Copied!": "Copié !",

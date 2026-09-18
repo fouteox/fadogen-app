@@ -17,7 +17,7 @@ export function containerModeUnavailableReason(t: TFunction, podman: PodmanStatu
     case null:
       return null;
     case "platformUnsupported":
-      return t("Container mode is only available on macOS with Apple silicon");
+      return t("Container mode is only available on Linux and on macOS with Apple silicon");
     case "podmanNotInstalled":
       return t("Podman is not installed");
     case "podmanTooOld":
