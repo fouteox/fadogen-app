@@ -78,7 +78,7 @@ pub fn plan<'a>(
     // holds neither, whatever its directory looks like.
     let has_machine = channel == Channel::Machine;
     let machine_booted = has_machine && machine_booted;
-    let static_names: HashSet<String> = units::delivered_units()
+    let static_names: HashSet<String> = units::delivered_units_on(channel)
         .iter()
         .map(Quadlet::file_name)
         .collect();
@@ -87,10 +87,11 @@ pub fn plan<'a>(
             !static_names.contains(file) && catalog::project_slug_of_file(file).is_none()
         });
     let boot_missed = machine_booted || virgin_machine;
-    // Every pod declares Network=fadogen.network: a boot without the shared
-    // network file could not bring ANY pod up, however complete the pod's
-    // own files were.
-    let network_missing = !remote.contains(&catalog::fadogen_network().file_name());
+    // Where every pod declares Network=fadogen.network, a boot without the
+    // shared network file could not bring ANY pod up, however complete the
+    // pod's own files were.
+    let network_missing = units::shared_network(channel)
+        .is_some_and(|network| !remote.contains(&network.file_name()));
 
     let mut gestures = HashMap::new();
     let mut incomplete = Vec::new();
@@ -264,6 +265,20 @@ mod tests {
         assert!(!plan.virgin_machine);
         assert!(plan.gestures.is_empty());
         assert_eq!(handed_over(&plan), vec!["beta"]);
+    }
+
+    #[test]
+    fn a_local_host_misses_no_shared_network() {
+        // Its pods join no network Unit: a directory holding every Unit of
+        // a pod is complete without `fadogen.network` (ADR 0025).
+        let pods = [pod("alpha", true)];
+        let mut remote = complete_listing(&pods);
+        remote.remove(&catalog::fadogen_network().file_name());
+
+        let plan = plan(Channel::Local, false, &remote, &pods);
+
+        assert!(plan.gestures.is_empty());
+        assert!(plan.incomplete.is_empty());
     }
 
     #[test]

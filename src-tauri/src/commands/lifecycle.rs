@@ -1123,11 +1123,15 @@ launch; reconcile the containers from the dashboard"
                     // Whether the shared network's rendering verifiably
                     // landed: a boot gesture on a pod whose network (or any
                     // own Unit) is not deposited would recycle a surviving
-                    // deployment into a crippled one (review of PR #63).
+                    // deployment into a crippled one (review of PR #63). A
+                    // host whose pods join no shared network has none to
+                    // miss, only the batch itself to have verifiably run.
+                    let shared_network = mode::units::shared_network(state.podman.channel());
                     let shared_network_deposited = failed_files.as_ref().is_some_and(|failed| {
                         use crate::domain::units::quadlet::Quadlet;
-                        !failed
-                            .contains(&crate::domain::units::catalog::fadogen_network().file_name())
+                        shared_network
+                            .as_ref()
+                            .is_none_or(|network| !failed.contains(&network.file_name()))
                     });
                     // A `fadogen` network created before its current
                     // options were rendered keeps the old ones for good,
@@ -1139,16 +1143,17 @@ launch; reconcile the containers from the dashboard"
                     // since the stop of the network service takes down
                     // whatever requires it. A pass that blocked a pod
                     // leaves the network alone: a start would bring that
-                    // pod back against the guard that blocked it.
-                    if shared_network_deposited
+                    // pod back against the guard that blocked it. A host
+                    // whose pods join no shared network reconciles none.
+                    if shared_network.is_some()
+                        && shared_network_deposited
                         && ghost_blocked.is_empty()
                         && stale_blocked.is_empty()
                     {
                         match mode::projects::deposited_pod_services(&unit_paths.reference_dir) {
                             Ok(pod_services) => {
-                                let network = mode::units::remove_diverging_network(
+                                let network = mode::units::reconcile_shared_network(
                                     &state.podman,
-                                    &crate::domain::units::catalog::fadogen_network(),
                                     &pod_services,
                                 )
                                 .await;
