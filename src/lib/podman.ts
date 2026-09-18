@@ -1,5 +1,5 @@
 import type { TFunction } from "i18next";
-import type { MachineState, ModeStatus, PodmanStatus } from "@/types";
+import type { HostWarning, MachineState, ModeStatus, PodmanStatus } from "@/types";
 
 /**
  * Human-readable reason why the Container mode is unavailable, or null when
@@ -90,4 +90,39 @@ export function shownMachineState(
 ): MachineState | null {
   if (!status?.hasMachine) return null;
   return phase ?? status.machine;
+}
+
+/** What the dashboard shows of one host warning. */
+export interface HostWarningNotice {
+  message: string;
+  /** The command the developer runs to lift the warning, null when none does. */
+  command: string | null;
+  /** What the host itself said, null when it said nothing. */
+  detail: string | null;
+}
+
+/** One notice per host warning the mode status carries. */
+export function hostWarningNotice(t: TFunction, warning: HostWarning): HostWarningNotice {
+  switch (warning.kind) {
+    case "lingerDisabled":
+      return {
+        message: t(
+          "Fadogen could not enable lingering for your user: your pods stop when you log out and only come back when you log in again. Enable it yourself:",
+        ),
+        command: warning.command,
+        detail: warning.stderr === "" ? null : warning.stderr,
+      };
+  }
+}
+
+/**
+ * Whether the notice of a first switch also announces the linger: only on a
+ * host that runs the Engine itself, where the app turns on that setting of
+ * the user, which outlives Fadogen.
+ */
+export function announcesLinger(
+  status: Pick<ModeStatus, "hasMachine"> | null,
+  showDataNotice: boolean,
+): boolean {
+  return status !== null && !status.hasMachine && showDataNotice;
 }

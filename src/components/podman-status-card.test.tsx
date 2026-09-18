@@ -5,7 +5,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { modeKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { modeStatus } from "@/test/units";
-import type { MachineState, ModeStatus } from "@/types";
+import type { HostWarning, MachineState, ModeStatus } from "@/types";
 import { PodmanStatusCard } from "./podman-status-card";
 
 afterEach(async () => {
@@ -86,5 +86,33 @@ describe("the Machine line of the Engine card", () => {
   test("still claims a missing Machine where a container project needs one", async () => {
     const { container } = await renderCard({ ...modeStatus(null), machine: "absent" });
     expect(container.textContent).toContain("does not exist");
+  });
+});
+
+describe("the host warnings of the Engine card", () => {
+  const LINGER: HostWarning = {
+    kind: "lingerDisabled",
+    command: "sudo loginctl enable-linger 'admin'",
+    stderr: "Could not enable linger: refused",
+  };
+
+  test("shows none on a host whose checks passed", async () => {
+    const { container } = await renderCard(localHostStatus());
+    expect(container.textContent).not.toContain("loginctl");
+  });
+
+  test("says what a refused linger costs, the command to run and what the refusal said", async () => {
+    await renderCard({ ...localHostStatus(), hostWarnings: [LINGER] });
+    expect(screen.getByText(/pods stop when you log out/)).toBeTruthy();
+    expect(screen.getByText(LINGER.command)).toBeTruthy();
+    expect(screen.getByText(LINGER.stderr)).toBeTruthy();
+  });
+
+  test("follows a poll that brings the warning, then one that clears it", async () => {
+    const { container, observe } = await renderCard(localHostStatus());
+    observe({ ...localHostStatus(), hostWarnings: [LINGER] });
+    await waitFor(() => expect(screen.getByText(LINGER.command)).toBeTruthy());
+    observe(localHostStatus());
+    await waitFor(() => expect(container.textContent).not.toContain("loginctl"));
   });
 });
