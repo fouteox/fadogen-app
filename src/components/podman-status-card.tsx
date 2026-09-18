@@ -26,7 +26,7 @@ export function PodmanStatusCard() {
   const { podman, hasContainerProjects, hostWarnings } = status;
   const machine = shownMachineState(status, machinePhase);
   const reason = containerModeUnavailableReason(t, podman);
-  const nextStep = containerModeNextStep(t, podman);
+  const nextStep = containerModeNextStep(t, podman, status);
   const detail = podman.installed
     ? t("Version {{version}}", { version: podman.version ?? "" })
     : t("Not installed");
