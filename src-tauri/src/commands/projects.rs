@@ -546,11 +546,7 @@ async fn create_laravel_project_inner(
     // the snapshot refreshes the service metadata over the network.
     let container_creation = creation_mode == DevMode::Container;
     let born_cache = request.born_cache_engine();
-    let requirements = if container_creation {
-        request.service_requirements().in_container_mode()
-    } else {
-        request.service_requirements()
-    };
+    let requirements = request.service_requirements();
     let plan = if container_creation && requirements.singletons.is_empty() {
         PrePipelinePlan::empty()
     } else {

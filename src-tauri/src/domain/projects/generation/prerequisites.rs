@@ -1,5 +1,7 @@
 use std::collections::HashSet;
 
+use crate::domain::projects::DevMode;
+
 use crate::domain::services::datastore::model::{
     AvailableServiceVersion, ServiceType, ServiceVersion,
 };
@@ -56,14 +58,16 @@ pub struct ServiceRequirements {
 }
 
 impl ServiceRequirements {
-    /// The same request as a Container-mode creation provisions it: the pod
-    /// carries every datastore itself (ADR 0016), while the shared services
-    /// stay native in either mode and a pod reaches them on the host
-    /// gateway (ADR 0025), so those are installed and started exactly like
-    /// a native creation does, or the project's `.env` would name a server
-    /// the machine does not run (issue #138).
-    pub fn in_container_mode(mut self) -> Self {
-        self.datastores.clear();
+    /// The requirements as a creation in `mode` provisions them. A
+    /// Container-mode pod carries every datastore itself (ADR 0016), while
+    /// the shared services stay native in either mode and a pod reaches them
+    /// on the host gateway (ADR 0025), so those are installed and started
+    /// exactly like a native creation does, or the project's `.env` would
+    /// name a server the machine does not run (issue #138).
+    fn for_mode(mut self, mode: DevMode) -> Self {
+        if mode == DevMode::Container {
+            self.datastores.clear();
+        }
         self
     }
 }
@@ -75,6 +79,7 @@ impl CreateLaravelProjectRequest {
             singletons: required_singletons(self),
             outdated_choices: self.outdated_datastore_choices.clone(),
         }
+        .for_mode(self.mode)
     }
 
     /// The redis-protocol flavour this request asks for, which a Container
@@ -99,6 +104,7 @@ impl CreateSymfonyProjectRequest {
             singletons: Vec::new(),
             outdated_choices: self.outdated_datastore_choices.clone(),
         }
+        .for_mode(self.mode)
     }
 }
 
@@ -280,7 +286,7 @@ mod tests {
             directory: "dir".into(),
             project_name: "test".into(),
             php_version: "8.4".into(),
-            mode: crate::domain::projects::DevMode::Native,
+            mode: DevMode::Native,
             database: Database::Sqlite,
             starter_kit: StarterKit::None,
             custom_starter_kit_repo: String::new(),
@@ -355,7 +361,7 @@ mod tests {
             directory: "dir".into(),
             project_name: "test".into(),
             php_version: "8.4".into(),
-            mode: crate::domain::projects::DevMode::Native,
+            mode: DevMode::Native,
             database: Database::Sqlite,
             project_type: SymfonyProjectType::Webapp,
             outdated_datastore_choices: OutdatedDatastoreChoices::default(),
@@ -521,6 +527,7 @@ mod tests {
         // pod reaches them on the host gateway (ADR 0025), so they are
         // provisioned exactly like a native creation would.
         let mut req = base_request();
+        req.mode = DevMode::Container;
         req.database = Database::Mysql;
         req.queue_service = QueueService::Horizon;
         req.queue_backend = QueueBackend::Redis;
@@ -540,12 +547,54 @@ mod tests {
             (ProjectSingleton::Typesense, ServiceRunStatus::Stopped),
         ];
 
-        let plan =
-            build_pre_pipeline_plan(&req.service_requirements().in_container_mode(), &status);
+        let plan = build_pre_pipeline_plan(&req.service_requirements(), &status);
         assert!(plan.datastore_installs.is_empty());
         assert!(plan.datastore_starts.is_empty());
         assert_eq!(plan.singleton_installs, vec![ProjectSingleton::Reverb]);
         assert_eq!(plan.singleton_starts, vec![ProjectSingleton::Typesense]);
+    }
+
+    #[test]
+    fn a_request_created_in_container_mode_requires_no_datastore_by_itself() {
+        // The mode travels on the request, so the request alone decides: no
+        // caller has to remember to strip the datastores.
+        let mut laravel = base_request();
+        laravel.mode = DevMode::Container;
+        laravel.database = Database::Mysql;
+        laravel.queue_service = QueueService::Horizon;
+        laravel.queue_backend = QueueBackend::Redis;
+        laravel.reverb = true;
+        let requirements = laravel.service_requirements();
+        assert!(requirements.datastores.is_empty());
+        assert_eq!(requirements.singletons, vec![ProjectSingleton::Reverb]);
+
+        let mut status = empty_status();
+        status.available_datastores = vec![AvailableServiceVersion {
+            service_type: ServiceType::MySQL,
+            category: crate::domain::services::datastore::model::ServiceCategory::Database,
+            display_name: "MySQL".into(),
+            major: "9".into(),
+            latest: "9.1.0".into(),
+            is_installed: false,
+        }];
+        let plan = build_pre_pipeline_plan(&requirements, &status);
+        assert!(plan.datastore_installs.is_empty());
+        assert!(plan.datastore_starts.is_empty());
+
+        let symfony = CreateSymfonyProjectRequest {
+            directory: "dir".into(),
+            project_name: "test".into(),
+            php_version: "8.4".into(),
+            mode: DevMode::Container,
+            database: Database::Postgresql,
+            project_type: SymfonyProjectType::Webapp,
+            outdated_datastore_choices: OutdatedDatastoreChoices::default(),
+        };
+        assert!(symfony.service_requirements().datastores.is_empty());
+
+        // The same requests in Native mode keep their datastores.
+        laravel.mode = DevMode::Native;
+        assert!(!laravel.service_requirements().datastores.is_empty());
     }
 
     #[test]
