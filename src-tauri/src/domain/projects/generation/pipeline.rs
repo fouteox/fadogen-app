@@ -273,7 +273,7 @@ impl<R: CommandRunner> LaravelPipeline<R> {
     async fn run_step(&self, step: Step, parent_dir: &Path, project_path: &Path) -> Result<()> {
         match step {
             Step::CreatingProject => {
-                scaffold::scaffold(&self.request, parent_dir, &self.emitter).await
+                scaffold::scaffold(&self.runner, &self.request, parent_dir, &self.emitter).await
             }
             Step::PostInstall => {
                 post_install::post_install(&self.request, project_path, &self.emitter).await
@@ -498,7 +498,8 @@ impl<R: CommandRunner> SymfonyPipeline<R> {
     ) -> Result<()> {
         match step {
             SymfonyStep::CreatingProject => {
-                scaffold::scaffold_symfony(&self.request, parent_dir, &self.emitter).await
+                scaffold::scaffold_symfony(&self.runner, &self.request, parent_dir, &self.emitter)
+                    .await
             }
             SymfonyStep::ConfiguringEnvironment => {
                 env_config::configure_symfony_env(
