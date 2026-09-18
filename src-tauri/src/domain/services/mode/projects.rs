@@ -3055,7 +3055,10 @@ mod tests {
         write_pod(reference_dir, "safe", "e5f6a7b8", true);
 
         let units = deposited_project_units(reference_dir).unwrap();
-        assert_eq!(observed(&units), [("fadogen-safe-pod.service", Some("e5f6a7b8"))]);
+        assert_eq!(
+            observed(&units),
+            [("fadogen-safe-pod.service", Some("e5f6a7b8"))]
+        );
 
         let orphans =
             orphan_project_units(reference_dir, &std::collections::HashMap::new()).unwrap();

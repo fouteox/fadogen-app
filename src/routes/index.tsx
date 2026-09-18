@@ -149,9 +149,11 @@ function DashboardPage() {
 }
 
 /**
- * Fadogen's Units as systemd sees them in the Machine — the static catalog and
- * the deposited project pods — with their journal on demand (this is where
- * the Traefik logs used to live).
+ * Fadogen's own Units as systemd sees them in the Machine — the static
+ * catalog, which belongs to no project — with their journal on demand (this
+ * is where the Traefik logs used to live). A project's pod and members are
+ * shown on that project's page, where the developer decides about them
+ * (issue #139).
  */
 function UnitsSection({
   units,
@@ -164,6 +166,10 @@ function UnitsSection({
 }) {
   const { t } = useTranslation();
   const [openLogsService, setOpenLogsService] = useState<string | null>(null);
+  // One observation carries every project's Units too, each tagged with the
+  // identity its deposited pod file records (ADR 0017): the ones carrying
+  // none are Fadogen's own.
+  const catalog = (units ?? []).filter((unit) => unit.project === null);
 
   return (
     <div className="space-y-3">
@@ -182,13 +188,14 @@ function UnitsSection({
         </Button>
       </div>
       <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
-        {(units ?? []).map((unit) => (
+        {catalog.map((unit) => (
           <div
             key={unit.name}
             className="flex items-center gap-3 rounded-lg border border-border p-3"
           >
-            {/* A deliberately switched-off pod is expected inactive: a
-                neutral dot, never the destructive one a crashed Unit gets. */}
+            {/* Nothing switches the catalog off, so an inactive Unit here
+                is a failure — the rule still reads the desired state, the
+                one thing that tells the two apart. */}
             <StatusIndicator
               status={unit.active ? "running" : "stopped"}
               hasError={!unit.active && unit.desiredActive}

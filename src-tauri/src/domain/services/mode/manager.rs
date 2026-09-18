@@ -109,7 +109,9 @@ pub async fn get_mode_status(
 /// the reference copies alone answer all of this.
 pub fn observable_units(unit_paths: &UnitPaths) -> Result<Vec<units::ObservableUnit>> {
     let mut observable = units::catalog_observables();
-    observable.extend(projects::deposited_project_units(&unit_paths.reference_dir)?);
+    observable.extend(projects::deposited_project_units(
+        &unit_paths.reference_dir,
+    )?);
     Ok(observable)
 }
 
@@ -3581,9 +3583,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            unit_paths
-                .reference_dir
-                .join("fadogen-alpha-php.container"),
+            unit_paths.reference_dir.join("fadogen-alpha-php.container"),
             "[Container]\n",
         )
         .unwrap();
