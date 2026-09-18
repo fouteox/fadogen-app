@@ -3,7 +3,8 @@
 //! The Engine is a system dependency Fadogen never installs, downloads or
 //! elevates privileges for. Detection goes through the Podman boundary only
 //! (`podman --version`) and the rest is pure: the platform gate (macOS on
-//! Apple silicon) and the version floor (Podman 6.0).
+//! Apple silicon) and the version floor (Podman 5.4, the same floor as the
+//! servers, ADR 0004).
 
 use serde::Serialize;
 
@@ -11,7 +12,7 @@ use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::podman::PodmanPort;
 
 /// Oldest Podman the Container mode accepts on the developer machine.
-pub const MINIMUM_PODMAN_VERSION: (u64, u64) = (6, 0);
+pub const MINIMUM_PODMAN_VERSION: (u64, u64) = (5, 4);
 
 /// The host platform, as seen by the detection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +81,7 @@ pub struct PodmanStatus {
     pub installed: bool,
     /// Client version when installed, e.g. `6.0.2`.
     pub version: Option<String>,
-    /// Version floor the Container mode requires, e.g. `6.0`.
+    /// Version floor the Container mode requires, e.g. `5.4`.
     pub minimum_version: String,
     /// Whether this host platform runs the Container mode.
     pub platform_supported: bool,
@@ -208,7 +209,6 @@ mod tests {
         assert!(status.installed);
         assert!(status.platform_supported);
         assert_eq!(status.version.as_deref(), Some("6.0.2"));
-        assert_eq!(status.minimum_version, "6.0");
         assert!(status.require_available().is_ok());
     }
 
@@ -246,8 +246,16 @@ mod tests {
     }
 
     #[test]
-    fn podman_older_than_6_blocks() {
-        for old in ["5.6.0", "5.4.2", "4.9.3", "garbage"] {
+    fn podman_5_4_is_the_accepted_floor() {
+        let status = evaluate(Platform::MACOS_ARM64, &Probe::Found("5.4.0".into()));
+        assert_eq!(status.unavailable_reason, None);
+        assert_eq!(status.minimum_version, "5.4");
+        assert!(status.require_available().is_ok());
+    }
+
+    #[test]
+    fn podman_older_than_5_4_blocks() {
+        for old in ["5.3.2", "5.0.0", "4.9.3", "garbage"] {
             let status = evaluate(Platform::MACOS_ARM64, &Probe::Found(old.into()));
             assert_eq!(
                 status.unavailable_reason,
@@ -258,25 +266,27 @@ mod tests {
             assert!(matches!(
                 status.require_available(),
                 Err(ServiceError::PodmanTooOld { version, minimum })
-                    if version == old && minimum == "6.0"
+                    if version == old && minimum == "5.4"
             ));
         }
     }
 
     #[test]
-    fn version_floor_accepts_6_and_above_including_pre_releases() {
+    fn version_floor_accepts_5_4_and_above_including_pre_releases() {
         for ok in [
-            "6.0.0",
-            "6.0",
+            "5.4.0",
+            "5.4",
+            "5.4.2",
+            "5.8.4",
+            "5.5.0-dev",
             "6",
-            "6.1.0-dev",
+            "6.0.2",
             "6.2.0-rc1",
-            "7.0.0",
             "10.3.1",
         ] {
             assert!(meets_minimum(ok), "{ok}");
         }
-        for ko in ["5.99.99", "5.6.0-dev", "0.1", "", "v6.0.0"] {
+        for ko in ["5.3.99", "5.3.0-dev", "5", "0.1", "", "v5.4.0"] {
             assert!(!meets_minimum(ko), "{ko}");
         }
     }

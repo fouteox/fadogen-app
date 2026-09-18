@@ -16,7 +16,7 @@ use serde::Serialize;
 use super::machine;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::units::catalog;
-use crate::domain::units::model::Unit;
+use crate::domain::units::model::{NetworkUnit, Unit};
 use crate::domain::units::quadlet::Quadlet;
 use crate::infra::podman::{self, CommandOutput, PodmanPort};
 
@@ -597,6 +597,106 @@ pub async fn remove_retired_units(podman: &impl PodmanPort, reference_dir: &Path
         .collect();
     remove_deposited(podman, &services, &files, reference_dir).await?;
     Ok(true)
+}
+
+/// What [`remove_diverging_network`] leaves its caller to finish.
+#[derive(Debug, Default)]
+pub struct NetworkReconciliation {
+    /// The pod services this pass took down, or may have: each is owed a
+    /// start once the deposit has run, failure or not, or it would stay
+    /// down for a reason the user never chose.
+    pub pods_to_start: Vec<String>,
+    /// Why the network still holds its old options, when it does.
+    pub failure: Option<ServiceError>,
+}
+
+/// Reconciles the options of the Podman network behind `network` with its
+/// rendering.
+///
+/// The generated service of a `.network` creates with `--ignore` and never
+/// removes, so a network that exists keeps the options it was created with
+/// whatever the deposited file says. A network whose options differ from
+/// the rendered ones is removed here, and the generated service creates it
+/// again from the deposited file when the first pod that requires it
+/// starts. The caller deposits that file first: removing the network under
+/// the old file would only have it created again as it was.
+pub async fn remove_diverging_network(
+    podman: &impl PodmanPort,
+    network: &NetworkUnit,
+    pod_services: &[String],
+) -> NetworkReconciliation {
+    let mut outcome = NetworkReconciliation::default();
+    if let Err(failure) =
+        drive_network_removal(podman, network, pod_services, &mut outcome.pods_to_start).await
+    {
+        outcome.failure = Some(failure);
+    }
+    outcome
+}
+
+/// The sequence behind [`remove_diverging_network`]. `stopped` is filled
+/// before the stop is driven, so a failure past that point still reports
+/// the pods it may have taken down.
+async fn drive_network_removal(
+    podman: &impl PodmanPort,
+    network: &NetworkUnit,
+    pod_services: &[String],
+    stopped: &mut Vec<String>,
+) -> Result<()> {
+    let name = network.network_name.as_deref().unwrap_or(&network.name);
+    let Some(observed) = podman
+        .network_options(name)
+        .await
+        .map_err(machine::unavailable)?
+    else {
+        return Ok(());
+    };
+    if !network_options_diverge(&network.options, &observed) {
+        return Ok(());
+    }
+    log::info!("[Units] Network {name} holds other options than its rendering: removing it");
+
+    // A pod that is running or in flight holds the network, and is the
+    // only kind this pass stops: a dead one has nothing attached.
+    if !pod_services.is_empty() {
+        let states = observe_service_states(podman, pod_services)
+            .await
+            .map_err(machine::unavailable)?;
+        stopped.extend(
+            pod_services
+                .iter()
+                .zip(states)
+                .filter(|(_, state)| state != "inactive" && state != "failed")
+                .map(|(service, _)| service.clone()),
+        );
+    }
+
+    // Pods first, then the service of the network, whose stop would
+    // otherwise take them down through `Requires=` (ADR 0013). A Machine
+    // that lost the file does not know the service, which is no refusal.
+    let mut stop_order = stopped.clone();
+    stop_order.push(network.service_name());
+    stop_service_names(podman, &stop_order, StopTolerance::AcceptNotLoaded).await?;
+
+    // Never forced: a container of the user's own still attached refuses
+    // the removal, and the refusal surfaces.
+    require_success(
+        "podman network rm",
+        podman.ssh(&["podman", "network", "rm", name], None).await,
+    )?;
+    Ok(())
+}
+
+/// Whether a network observed with `observed` options lacks one of the
+/// `rendered` ones. An option Podman holds beyond the rendered ones is not
+/// a divergence.
+fn network_options_diverge(
+    rendered: &[(String, String)],
+    observed: &std::collections::BTreeMap<String, String>,
+) -> bool {
+    rendered
+        .iter()
+        .any(|(key, value)| observed.get(key) != Some(value))
 }
 
 /// The removal sequence itself: `services` in stop order, `files` as their
@@ -1295,6 +1395,139 @@ mod tests {
                 "web-php.service",
             ]
         );
+    }
+
+    fn pod_services() -> Vec<String> {
+        vec![
+            "fadogen-blog-pod.service".to_string(),
+            "fadogen-shop-pod.service".to_string(),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_network_holding_the_rendered_options_is_left_alone() {
+        let podman = ScriptedPodman::new().ssh_output(ok_output(
+            r#"[{"name": "fadogen", "options": {"isolate": "strict"}}]"#,
+        ));
+
+        let stopped =
+            remove_diverging_network(&podman, &catalog::fadogen_network(), &pod_services()).await;
+
+        assert!(stopped.pods_to_start.is_empty());
+        assert!(stopped.failure.is_none());
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ssh(&[
+                "podman", "network", "inspect", "fadogen"
+            ])]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_absent_network_is_left_to_its_generated_service() {
+        let podman = ScriptedPodman::new().ssh_output(CommandOutput {
+            code: Some(125),
+            stdout: "[]\n".into(),
+            stderr: "Error: network fadogen: network not found\n".into(),
+        });
+
+        let stopped =
+            remove_diverging_network(&podman, &catalog::fadogen_network(), &pod_services()).await;
+
+        assert!(stopped.pods_to_start.is_empty());
+        assert!(stopped.failure.is_none());
+        assert_eq!(podman.calls().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_diverging_network_is_removed_once_its_running_pods_are_stopped() {
+        // The network Podman 6 created before the option was rendered: no
+        // `options` key at all. The blog pod runs, the shop pod is off.
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output(r#"[{"name": "fadogen", "driver": "bridge"}]"#))
+            .ssh_output(CommandOutput {
+                code: Some(3),
+                stdout: "active\ninactive\n".into(),
+                stderr: String::new(),
+            })
+            .ssh_output(ok_output("")) // stop
+            .ssh_output(ok_output("")); // network rm
+
+        let stopped =
+            remove_diverging_network(&podman, &catalog::fadogen_network(), &pod_services()).await;
+
+        // Only the pod that ran is owed a start: the app never starts a pod
+        // that was off (ADR 0017).
+        assert_eq!(
+            stopped.pods_to_start,
+            vec!["fadogen-blog-pod.service".to_string()]
+        );
+        assert!(stopped.failure.is_none());
+        assert_eq!(
+            podman.calls(),
+            vec![
+                PodmanCall::ssh(&["podman", "network", "inspect", "fadogen"]),
+                PodmanCall::ssh(&[
+                    "systemctl",
+                    "--user",
+                    "is-active",
+                    "fadogen-blog-pod.service",
+                    "fadogen-shop-pod.service",
+                ]),
+                // Pods first, then the service of the network (ADR 0013).
+                PodmanCall::ssh(&[
+                    "systemctl",
+                    "--user",
+                    "stop",
+                    "fadogen-blog-pod.service",
+                    "fadogen-network.service",
+                ]),
+                PodmanCall::ssh(&["podman", "network", "rm", "fadogen"]),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_stop_keeps_the_network_and_still_owes_the_pods_a_start() {
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output(r#"[{"name": "fadogen"}]"#))
+            .ssh_output(ok_output("active\nactive\n"))
+            .ssh_output(CommandOutput {
+                code: Some(1),
+                stdout: String::new(),
+                stderr: "Job for fadogen-shop-pod.service canceled.".into(),
+            });
+
+        let stopped =
+            remove_diverging_network(&podman, &catalog::fadogen_network(), &pod_services()).await;
+
+        // No removal under a pod that may still run, and a stop that went
+        // halfway may have taken the other pod down.
+        assert_eq!(podman.calls().len(), 3);
+        assert!(matches!(
+            stopped.failure,
+            Some(ServiceError::UnitFailed { .. })
+        ));
+        assert_eq!(stopped.pods_to_start, pod_services());
+    }
+
+    #[tokio::test]
+    async fn a_refused_removal_surfaces_and_still_owes_the_pods_a_start() {
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output(r#"[{"name": "fadogen"}]"#))
+            .ssh_output(ok_output("active\nactive\n"))
+            .ssh_output(ok_output(""))
+            .ssh_output(CommandOutput {
+                code: Some(2),
+                stdout: String::new(),
+                stderr: "Error: \"fadogen\" has associated containers with it.".into(),
+            });
+
+        let stopped =
+            remove_diverging_network(&podman, &catalog::fadogen_network(), &pod_services()).await;
+
+        assert!(stopped.failure.is_some());
+        assert_eq!(stopped.pods_to_start, pod_services());
     }
 
     #[tokio::test]

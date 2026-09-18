@@ -2,8 +2,8 @@
 //! renders as Quadlet files.
 //!
 //! The model is deliberately restricted to the subset of Quadlet that Podman
-//! 5.4 understands (ADR 0004), so the same definitions serve the local Machine
-//! (Podman 6) and the servers (Podman ≥ 5.4). Every field is plain data: this
+//! 5.4 understands (ADR 0004), the floor the local Machine and the servers
+//! share, so the same definitions serve both. Every field is plain data: this
 //! module performs no I/O and never talks to Podman or systemd.
 
 use std::net::IpAddr;
@@ -182,6 +182,10 @@ pub struct NetworkUnit {
     pub description: Option<String>,
     /// Podman network name. `None` lets Quadlet pick `systemd-<name>`.
     pub network_name: Option<String>,
+    /// Driver options as key and value, one `Options=key=value` line each.
+    /// The value is never left out: Podman reads a bare `isolate` as
+    /// `isolate=false`.
+    pub options: Vec<(String, String)>,
 }
 
 impl NetworkUnit {
@@ -190,6 +194,7 @@ impl NetworkUnit {
             name: name.into(),
             description: None,
             network_name: None,
+            options: Vec::new(),
         }
     }
 }
