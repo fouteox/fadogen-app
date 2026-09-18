@@ -9,6 +9,7 @@ import { UnitLogsViewer } from "@/components/unit-logs-viewer";
 import { usePolledModeStatus, useProjectContainerState } from "@/hooks/queries/use-mode";
 import { useSetProjectOctane } from "@/hooks/queries/use-projects";
 import { StatusIndicator } from "@/components/status-indicator";
+import { membersOwedTheirData } from "@/lib/copy-due";
 import {
   memberTone,
   projectUnitPanel,
@@ -60,6 +61,9 @@ export function ProjectContainerSection({
   const stateError = stateQuery.isError
     ? getErrorMessage(stateQuery.error, t("The switch state could not be read"))
     : null;
+  // An entry that failed before the copy leaves these members empty in the
+  // pod while the native side still holds their data (ADR 0025).
+  const owed = membersOwedTheirData(mode, recorded?.copyDue ?? null);
   const toggleLogs = (service: string) =>
     setOpenLogsService((open) => toggleOpenService(open, service));
 
@@ -131,6 +135,26 @@ export function ProjectContainerSection({
             />
           </div>
         </div>
+        {owed.length > 0 && (
+          <div className="flex items-center justify-between gap-3 py-3.5">
+            <p className="text-xs text-destructive">
+              {t(
+                "Not copied into the pod yet: {{members}}. The native side still holds this data, and coming back to the Native mode now leaves it as it is.",
+                { members: owed.map((role) => unitRoleLabel(t, role)).join(", ") },
+              )}
+            </p>
+            {/* Switching the pod on is the gesture that copies what is owed,
+                whether the pod already runs or not. */}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={mutation.isPending}
+              onClick={() => handleSwitch(true)}
+            >
+              {t("Copy now")}
+            </Button>
+          </div>
+        )}
         {stateError && (
           <div className="py-3.5">
             <p className="text-xs text-destructive">{stateError}</p>

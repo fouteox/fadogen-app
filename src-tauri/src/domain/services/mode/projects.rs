@@ -135,6 +135,20 @@ impl ProjectPod {
     pub fn pod_unit(&self) -> Unit {
         catalog::project_pod(&self.spec()).into()
     }
+
+    /// The data volume of each member this pod carries a project's data
+    /// in, which is what a copy-due token is named after.
+    pub fn data_volumes(&self) -> Vec<(super::copy_due::CopyMember, String)> {
+        use super::copy_due::CopyMember;
+        let spec = self.spec();
+        [
+            (CopyMember::Database, catalog::project_database(&spec)),
+            (CopyMember::Cache, catalog::project_cache(&spec)),
+        ]
+        .into_iter()
+        .filter_map(|(member, units)| units.map(|(volume, _)| (member, volume.name)))
+        .collect()
+    }
 }
 
 /// The outcome of a bulk resolution: the pods that resolved, and the
@@ -324,6 +338,9 @@ pub struct ProjectNativeInputs {
     pub installed: Vec<ServiceVersion>,
     pub deposited_database: Option<(DatabaseEngine, String)>,
     pub deposited_cache: Option<(CacheEngine, String)>,
+    /// The members still owed the project's data: their native instance is
+    /// the only truth, and nothing of them comes back (ADR 0025).
+    pub copy_due: super::copy_due::CopyDue,
 }
 
 /// Reads what a native switch plan needs about one project, WITHOUT
@@ -341,12 +358,14 @@ pub async fn native_plan_inputs(
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
     let slug = slug_from_local_url(&project)?;
+    let volume_key = volume_key(project_id).ok_or_else(|| {
+        ServiceError::InvalidInput(format!("project {project_id} has an unusable id"))
+    })?;
     Ok(ProjectNativeInputs {
         project_path: PathBuf::from(&project.path),
         project_id: project_id.to_string(),
-        volume_key: volume_key(project_id).ok_or_else(|| {
-            ServiceError::InvalidInput(format!("project {project_id} has an unusable id"))
-        })?,
+        copy_due: super::copy_due::of_project(reference_dir, &slug, &volume_key)?,
+        volume_key,
         slug: slug.clone(),
         derived: derive_services_from_env(Path::new(&project.path), &project.name)?,
         installed: datastore_repo::get_all_services(pool)
@@ -1034,6 +1053,10 @@ pub struct ProjectPodState {
     /// The identity the copy is pinned to (`# FadogenProject=`): the value
     /// every Unit of this project carries in the global observation.
     pub identity: String,
+    /// The members still owed the project's data, their copy-due token
+    /// standing: the page warns, and offers the gesture that copies
+    /// (ADR 0025).
+    pub copy_due: super::copy_due::CopyDue,
 }
 
 /// What a project's page reads of its own deposit: whether its pod is
@@ -1058,10 +1081,12 @@ pub async fn recorded_pod_state(
             project.name, project.id
         ))
     })?;
+    let copy_due = super::copy_due::of_project(reference_dir, &slug, &identity)?;
     Ok(
         desired_state(reference_dir, &slug, &identity)?.map(|switched_on| ProjectPodState {
             switched_on,
             identity,
+            copy_due,
         }),
     )
 }
@@ -1466,6 +1491,12 @@ pub fn orphan_project_units(
                         reference_dir.display()
                     ))
                 })?;
+                // A reference copy is a file: the directories beside them,
+                // the copy-due tokens and the database receipts, hold
+                // nothing this scan classifies.
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    continue;
+                }
                 if let Some(name) = entry.file_name().to_str() {
                     files.push(name.to_string());
                 }
@@ -2048,10 +2079,13 @@ pub async fn remove_orphan_project_units(
             Err(e) => return Err(e.into()),
         }
     }
+    // A deleted project's copy-due tokens go with it: nothing else would
+    // ever consume them (ADR 0025).
+    let tokens = super::copy_due::remove_orphans(reference_dir, &living)?;
     // The blind half runs after the host-driven scan: pending deletion
     // tombstones name residue the host files cannot (review of PR #63).
     let tombstoned = remove_tombstoned_residue(podman, pool, reference_dir).await?;
-    Ok(!orphans.units.is_empty() || !orphans.markers.is_empty() || tombstoned)
+    Ok(!orphans.units.is_empty() || !orphans.markers.is_empty() || tokens || tombstoned)
 }
 
 /// A deposited pod reference copy recording `identity`, switched on or off:

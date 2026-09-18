@@ -116,6 +116,12 @@ export const commands = {
 	 *  every Unit of this project carries in the global observation.
 	 */
 	identity: string,
+	/**
+	 *  The members still owed the project's data, their copy-due token
+	 *  standing: the page warns, and offers the gesture that copies
+	 *  (ADR 0025).
+	 */
+	copyDue: CopyDue,
 } | null, AppError>(__TAURI_INVOKE("get_project_container_state", { projectId })),
 	/**
 	 *  Switches one project's pod on or off without leaving the Container mode
@@ -648,6 +654,15 @@ export type ContainerModeBlocker = "platformUnsupported" | "podmanNotInstalled" 
  */
 "probeFailed";
 
+/**
+ *  Which members of a project are still owed their data, as the project's
+ *  page reads it.
+ */
+export type CopyDue = {
+	database: boolean,
+	cache: boolean,
+};
+
 export type CreateLaravelProjectRequest = {
 	directory: string,
 	projectName: string,
@@ -1147,6 +1162,14 @@ export type NativePlanWarning =
  */
 { kind: "sharedServiceUnavailable"; service: SharedService } | 
 /**
+ *  The entry into the Container mode failed before this member received
+ *  the project's data, and no gesture has filled it since: the native
+ *  instance is still the only truth, so the project comes back without
+ *  a copy of this member. What the pod may have written into the empty
+ *  member meanwhile stays in its volume (ADR 0025).
+ */
+{ kind: "memberNeverFilled"; service: ServiceType } | 
+/**
  *  The member comes back on a port the `.env` cannot be moved to: a
  *  Messenger transport DSN carries it, and rebuilding that DSN would
  *  drop the stream name and the transport options this app does not
@@ -1323,6 +1346,12 @@ export type ProjectPodState = {
 	 *  every Unit of this project carries in the global observation.
 	 */
 	identity: string,
+	/**
+	 *  The members still owed the project's data, their copy-due token
+	 *  standing: the page warns, and offers the gesture that copies
+	 *  (ADR 0025).
+	 */
+	copyDue: CopyDue,
 };
 
 /**  What ties a Unit to the project that deposited it. */

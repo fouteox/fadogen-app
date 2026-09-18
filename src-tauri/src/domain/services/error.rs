@@ -63,6 +63,11 @@ pub enum ServiceError {
     /// gesture took, unless the detail says otherwise.
     #[error("The data of {name} could not be copied: {detail}")]
     DataCopyFailed { name: String, detail: String },
+    /// The token saying a member is owed the project's data could not be
+    /// written, so the entry into the Container mode is refused before the
+    /// mode is: nothing moved (ADR 0025).
+    #[error("The copy-due token of {name} could not be written, nothing was changed: {detail}")]
+    CopyDueTokenNotWritten { name: String, detail: String },
     #[error(
         "A project in Container mode cannot open a local tunnel; tunnels will come with the projects in containers"
     )]

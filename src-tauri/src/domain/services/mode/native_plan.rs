@@ -19,6 +19,7 @@ use crate::domain::projects::generation::env_editor::update_existing_env_values;
 use crate::domain::services::datastore::model::{ServiceType, ServiceVersion, ServicesMetadata};
 use crate::domain::services::datastore::ports::next_free_port;
 use crate::domain::services::error::{Result, ServiceError};
+use crate::domain::services::mode::copy_due::CopyDue;
 use crate::domain::services::mode::env_services::{DerivedServices, PortKey};
 use crate::domain::services::mode::native_link;
 use crate::domain::units::catalog::{CacheEngine, CachePrefixes, DatabaseEngine};
@@ -41,6 +42,8 @@ pub struct NativePlanInputs<'a> {
     /// The engine and major the project's deposited cache member records
     /// (ADR 0017), which settles the flavour its `.env` cannot name.
     pub deposited_cache: Option<(CacheEngine, String)>,
+    /// The members a failed entry left owed the project's data.
+    pub copy_due: CopyDue,
     /// The database and cache versions the current platform's metadata
     /// serves.
     pub metadata: &'a ServicesMetadata,
@@ -127,6 +130,12 @@ pub enum NativePlanWarning {
     /// runs as a member of the pod there, and does not come back native.
     /// This warns without blocking, the project itself still switches.
     SharedServiceUnavailable { service: SharedService },
+    /// The entry into the Container mode failed before this member received
+    /// the project's data, and no gesture has filled it since: the native
+    /// instance is still the only truth, so the project comes back without
+    /// a copy of this member. What the pod may have written into the empty
+    /// member meanwhile stays in its volume (ADR 0025).
+    MemberNeverFilled { service: ServiceType },
     /// The member comes back on a port the `.env` cannot be moved to: a
     /// Messenger transport DSN carries it, and rebuilding that DSN would
     /// drop the stream name and the transport options this app does not
@@ -343,6 +352,11 @@ pub fn build_plan(inputs: &NativePlanInputs<'_>) -> NativeSwitchPlan {
     let mut plan = NativeSwitchPlan::default();
     if let Some(database) = &inputs.derived.database {
         let service_type = native_link::database_service_type(database.engine);
+        if inputs.copy_due.database {
+            plan.warnings.push(NativePlanWarning::MemberNeverFilled {
+                service: service_type,
+            });
+        }
         plan_stateful_member(
             inputs.installed,
             inputs.metadata,
@@ -406,6 +420,11 @@ pub fn build_plan(inputs: &NativePlanInputs<'_>) -> NativeSwitchPlan {
                     native_major: major.clone(),
                 });
             }
+        }
+        if inputs.copy_due.cache {
+            plan.warnings.push(NativePlanWarning::MemberNeverFilled {
+                service: service_type,
+            });
         }
         plan_stateful_member(
             inputs.installed,
@@ -498,6 +517,7 @@ mod tests {
             installed: &[],
             deposited_database: None,
             deposited_cache: None,
+            copy_due: CopyDue::default(),
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
@@ -524,6 +544,7 @@ mod tests {
             installed: &installed,
             deposited_database: None,
             deposited_cache: None,
+            copy_due: CopyDue::default(),
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
@@ -542,6 +563,7 @@ mod tests {
             installed: &installed,
             deposited_database: None,
             deposited_cache: None,
+            copy_due: CopyDue::default(),
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
@@ -568,6 +590,7 @@ mod tests {
             installed: &installed,
             deposited_database: None,
             deposited_cache: None,
+            copy_due: CopyDue::default(),
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
@@ -603,6 +626,7 @@ mod tests {
             installed: &installed,
             deposited_database: Some((DatabaseEngine::MariaDb, "10".to_string())),
             deposited_cache: None,
+            copy_due: CopyDue::default(),
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
@@ -638,6 +662,7 @@ mod tests {
             installed: &[],
             deposited_database: Some((DatabaseEngine::MariaDb, "9".to_string())),
             deposited_cache: None,
+            copy_due: CopyDue::default(),
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
@@ -670,6 +695,7 @@ mod tests {
             installed: &[],
             deposited_database: None,
             deposited_cache: Some((CacheEngine::Valkey, "9".to_string())),
+            copy_due: CopyDue::default(),
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
@@ -694,6 +720,7 @@ mod tests {
             installed: &installed,
             deposited_database: None,
             deposited_cache: None,
+            copy_due: CopyDue::default(),
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
@@ -731,6 +758,7 @@ mod tests {
             installed: &[],
             deposited_database: None,
             deposited_cache: Some((CacheEngine::Valkey, "9".to_string())),
+            copy_due: CopyDue::default(),
             metadata: &windows_metadata(),
             typesense_available: false,
             garage_available: false,
@@ -767,6 +795,7 @@ mod tests {
             installed: &[],
             deposited_database: None,
             deposited_cache: None,
+            copy_due: CopyDue::default(),
             metadata: &metadata(&[("mariadb", &["10", "11"])]),
             typesense_available: true,
             garage_available: true,
@@ -798,6 +827,7 @@ mod tests {
             installed: &[],
             deposited_database: None,
             deposited_cache: None,
+            copy_due: CopyDue::default(),
             metadata: &metadata(&[("mariadb", &["12"])]),
             typesense_available: true,
             garage_available: true,
@@ -827,6 +857,7 @@ mod tests {
             installed: &[],
             deposited_database: None,
             deposited_cache: None,
+            copy_due: CopyDue::default(),
             metadata: &windows_metadata(),
             typesense_available: false,
             garage_available: false,
@@ -853,6 +884,7 @@ mod tests {
             installed: &[],
             deposited_database: None,
             deposited_cache: None,
+            copy_due: CopyDue::default(),
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
@@ -875,6 +907,7 @@ mod tests {
             installed: &installed,
             deposited_database: None,
             deposited_cache: None,
+            copy_due: CopyDue::default(),
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
@@ -908,6 +941,7 @@ mod tests {
             installed: &installed,
             deposited_database: None,
             deposited_cache: None,
+            copy_due: CopyDue::default(),
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
@@ -926,6 +960,7 @@ mod tests {
             installed: &[],
             deposited_database: None,
             deposited_cache: None,
+            copy_due: CopyDue::default(),
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
@@ -948,6 +983,7 @@ mod tests {
             installed: &[],
             deposited_database: None,
             deposited_cache: None,
+            copy_due: CopyDue::default(),
             metadata: &windows_metadata(),
             typesense_available: false,
             garage_available: false,
@@ -1032,6 +1068,7 @@ mod tests {
             installed: &installed,
             deposited_database: None,
             deposited_cache: Some((CacheEngine::Valkey, "9".to_string())),
+            copy_due: CopyDue::default(),
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
@@ -1064,6 +1101,7 @@ mod tests {
             installed: &installed,
             deposited_database: None,
             deposited_cache: Some((CacheEngine::Valkey, "9".to_string())),
+            copy_due: CopyDue::default(),
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
@@ -1083,6 +1121,7 @@ mod tests {
             installed: &installed,
             deposited_database: None,
             deposited_cache: None,
+            copy_due: CopyDue::default(),
             metadata: &metadata(&[("mariadb", &["11"])]),
             typesense_available: true,
             garage_available: true,
@@ -1120,6 +1159,7 @@ mod tests {
             installed: &installed,
             deposited_database: None,
             deposited_cache: None,
+            copy_due: CopyDue::default(),
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
@@ -1155,6 +1195,7 @@ mod tests {
                 installed: &installed,
                 deposited_database: None,
                 deposited_cache: Some((CacheEngine::Redis, "8".to_string())),
+                copy_due: CopyDue::default(),
                 metadata: &metadata,
                 typesense_available: true,
                 garage_available: true,
@@ -1173,5 +1214,38 @@ mod tests {
             Dialect::Laravel,
         );
         assert_eq!(plan(&known).warnings, vec![]);
+    }
+
+    #[test]
+    fn a_member_never_filled_is_announced_as_coming_back_without_a_copy() {
+        // The entry failed before the member received anything, so the
+        // native instance is still the only truth: nothing comes back from
+        // that member, and the developer validates it (issue #205).
+        let derived =
+            laravel("DB_CONNECTION=mariadb\nDB_PORT=3306\nCACHE_STORE=redis\nREDIS_PORT=6379\n");
+        let installed = [
+            service(ServiceType::MariaDB, "12", 3306),
+            service(ServiceType::Redis, "8", 6379),
+        ];
+        let plan = build_plan(&NativePlanInputs {
+            derived: &derived,
+            installed: &installed,
+            deposited_database: Some((DatabaseEngine::MariaDb, "12".into())),
+            deposited_cache: Some((CacheEngine::Redis, "8".into())),
+            copy_due: CopyDue {
+                database: true,
+                cache: false,
+            },
+            metadata: &macos_metadata(),
+            typesense_available: true,
+            garage_available: true,
+        });
+        assert_eq!(
+            plan.warnings,
+            vec![NativePlanWarning::MemberNeverFilled {
+                service: ServiceType::MariaDB
+            }]
+        );
+        assert!(plan.require_consent(false).is_err());
     }
 }
