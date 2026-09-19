@@ -5,6 +5,7 @@
 //! - Windows: php-cgi with -b flag
 
 use super::config::ensure_configs;
+use super::fpm_master;
 use super::model::{DISPLAY_NAME, RunningFpm};
 use crate::domain::services::core::port_check;
 use crate::domain::services::core::process::{
@@ -97,16 +98,24 @@ pub async fn start_fpm_internal(
 
             let Some(occupant_pid) = occupant else { break };
 
+            // A worker holds the master's listening socket too, and the master
+            // respawns a killed worker: kill the master behind the occupant.
+            let master_pid = tokio::task::spawn_blocking(move || {
+                fpm_master::resolve_master(&fpm_master::snapshot(), occupant_pid)
+            })
+            .await
+            .unwrap_or(occupant_pid);
+
             warn!(
-                "[PHP-{} {}] Port {} occupied by orphan PHP process (PID {}), killing (attempt {})...",
+                "[PHP-{} {}] Port {} occupied by orphan PHP process (PID {}), killing its master (PID {}) (attempt {})...",
                 sapi_upper,
                 version_str,
                 port,
                 occupant_pid,
+                master_pid,
                 attempt + 1
             );
-            let pid_to_kill = occupant_pid;
-            tokio::task::spawn_blocking(move || pid::kill_process(pid_to_kill))
+            tokio::task::spawn_blocking(move || pid::kill_process(master_pid))
                 .await
                 .ok();
             port_check::wait_for_port_release(port, std::time::Duration::from_secs(2)).await;

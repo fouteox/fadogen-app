@@ -24,8 +24,6 @@ echo "label after: $(ls -Zd ~/Sites/$name)"
 say "write from the pod"
 curl -s -m 10 http://127.0.0.1:$port/bench/write/pod | grep '^{' | cut -c1-300 || echo 'no JSON answer'
 ls -ln ~/Sites/$name/storage/app/bench-pod.txt
-# A PHP-FPM left by the previous test process is not the app's to find (issue #209).
-pkill -o php-fpm || true
 say "return"
 bench_test $T::linux_bench_returns_to_native | grep '\[bench\] \(plan\|return\|log\)\|test result' | cut -c1-300
 say "read natively"
