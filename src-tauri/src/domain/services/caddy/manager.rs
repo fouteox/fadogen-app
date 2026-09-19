@@ -43,8 +43,8 @@ pub async fn start_caddy_internal(
 
     if let Some(user) = port_check::check_port(HTTP_PORT)? {
         warn!(
-            "[Caddy] Port 80 is already in use by {} (PID {})",
-            user.process_name, user.pid
+            "[Caddy] Port {} is already in use by {} (PID {})",
+            HTTP_PORT, user.process_name, user.pid
         );
         return Err(ServiceError::PortInUse {
             port: user.port,
