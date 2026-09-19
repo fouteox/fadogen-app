@@ -12,8 +12,6 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-# wsl.exe writes UTF-16 unless told otherwise, which a UTF-8 log cannot hold.
-$env:WSL_UTF8 = '1'
 $version = $env:PODMAN_VERSION
 $userModeNetworking = $env:USER_MODE_NETWORKING -eq 'true'
 $work = Join-Path $env:RUNNER_TEMP 'bench148'
@@ -43,6 +41,14 @@ function Measure-Step([string] $name, [scriptblock] $body) {
     $rows.Add("| $name | $code | $elapsed |")
 }
 
+# wsl.exe writes UTF-16 unless WSL_UTF8 is set, which a UTF-8 log cannot hold.
+# The variable lives for this one call: Podman decodes `wsl -l --quiet` as
+# UTF-16, and one that inherits it no longer sees the distributions it installed.
+function Invoke-Wsl {
+    $env:WSL_UTF8 = '1'
+    try { wsl @args } finally { Remove-Item Env:WSL_UTF8 }
+}
+
 # A script travels as base64: nothing of it meets the quoting of PowerShell,
 # of OpenSSH and of the remote shell in turn.
 function ConvertTo-Piped([string] $script, [string] $shell) {
@@ -60,9 +66,9 @@ function Invoke-InAlpine([string[]] $options, [string] $script) {
 
 Measure-Step 'host' {
     Get-ComputerInfo -Property OsName, OsVersion, OsBuildNumber | Format-List
-    wsl --version
-    wsl --status
-    wsl --list --verbose
+    Invoke-Wsl --version
+    Invoke-Wsl --status
+    Invoke-Wsl --list --verbose
 }
 
 Measure-Step "podman $version from the release archive" {
@@ -99,7 +105,7 @@ Measure-Step 'machine and engine' {
     podman machine list
     podman machine inspect
     podman info
-    wsl --list --verbose
+    Invoke-Wsl --list --verbose
 }
 
 Measure-Step 'inside the machine' {
