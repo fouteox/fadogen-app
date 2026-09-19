@@ -1,6 +1,6 @@
-# First pass of the Container mode bench under Windows (issue #148): whether
-# the WSL machine of Podman starts on this host at all, and what a container
-# reaches of the host from inside it.
+# Container mode bench under Windows (issue #148): whether the WSL machine of
+# Podman starts on this host at all, what a container reaches of the host from
+# inside it, and what a project costs through the mount.
 #
 # Usage: bench.ps1 -LogDir <directory>
 # Reads PODMAN_VERSION and USER_MODE_NETWORKING from the environment.
@@ -169,6 +169,82 @@ Measure-Step 'the pod across a machine restart' {
     podman machine stop
     podman machine start
     Invoke-InMachine 'systemctl --user show fadogen-bench148-pod.service -p ActiveState -p ActiveEnterTimestamp; podman pod ps; loginctl show-user "$(id -un)" -p State -p Linger'
+}
+
+# WSL stops an instance nothing holds from Windows. The stretch is longer than
+# its idle timeouts, and `wsl --list --running` reads the state without waking
+# anything. A systemd that restarted would show a new start time for PID 1.
+$idleSeconds = 360
+$witness = 'ps -o lstart= -p 1; systemctl --user show fadogen-bench148-pod.service -p ActiveState -p ActiveEnterTimestamp; podman pod ps'
+
+Measure-Step "the pod across $idleSeconds s of idle" {
+    Invoke-InMachine $witness
+    "idle for $idleSeconds s, nothing from the bench touches the machine"
+    Start-Sleep -Seconds $idleSeconds
+    Invoke-Wsl --list --running
+    Invoke-InMachine $witness
+}
+
+# The Proxy local renders a container project to the port its pod publishes
+# on the loopback of the host (ADR 0014): Typesense answers from there.
+Measure-Step 'typesense image, and a published port from the host' {
+    podman run -d --name fadogen-bench148-typesense -p 127.0.0.1:18108:8108 -v fadogen-bench148-typesense:/data docker.io/typesense/typesense:30.1 --data-dir /data --api-key=bench148
+    foreach ($attempt in 1..30) {
+        try {
+            $health = Invoke-WebRequest 'http://127.0.0.1:18108/health' -UseBasicParsing -TimeoutSec 2
+            "attempt ${attempt}: $($health.StatusCode) $($health.Content)"
+            break
+        } catch {
+            "attempt ${attempt}: $($_.Exception.Message)"
+            Start-Sleep -Seconds 1
+        }
+    }
+    podman logs --tail 5 fadogen-bench148-typesense
+}
+
+Measure-Step 'garage image, initialized by volume' {
+    Invoke-InMachine (Get-Content -Raw (Join-Path $PSScriptRoot 'garage.sh'))
+    $s3 = Invoke-WebRequest 'http://127.0.0.1:13900/' -UseBasicParsing -SkipHttpErrorCheck -TimeoutSec 5
+    "s3 api from the host: $($s3.StatusCode)"
+}
+
+# A real Laravel, vendor included, read through the mount and then from a copy
+# on the filesystem of the machine, by the same container.
+Measure-Step 'a laravel project on the host' {
+    php --version
+    composer --version
+    composer create-project laravel/laravel (Join-Path $work 'laravel') --no-interaction --prefer-dist --no-scripts --no-progress
+}
+
+Measure-Step 'reading a whole project through the mount' {
+    $laravel = Join-Path $work 'laravel'
+    Copy-Item (Join-Path $PSScriptRoot 'read-project.php') $laravel
+    "files on the host: $((Get-ChildItem $laravel -Recurse -File).Count)"
+    $read = @'
+cd /app
+for round in 1 2 3; do php read-project.php /app; done
+for round in 1 2 3; do time php artisan --version; done
+cp -a /app /local
+cd /local
+for round in 1 2 3; do php read-project.php /local; done
+for round in 1 2 3; do time php artisan --version; done
+'@
+    podman run --rm -v "${laravel}:/app" docker.io/library/php:8.4-cli-alpine sh -c (ConvertTo-Piped $read 'sh')
+}
+
+# The write probe of ADR 0014 as the app plays it: the token on the standard
+# input of `podman machine ssh`, tee as the entrypoint, the file read back on
+# the host. Windows loses the identity of path, so both sides of the volume
+# are the path as the machine names it.
+Measure-Step 'write probe of ADR 0014' {
+    $project = Join-Path $work 'project'
+    $translated = '/mnt/' + $project.Substring(0, 1).ToLower() + $project.Substring(2).Replace('\', '/')
+    $token = "fadogen-write-probe-$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())"
+    $token | podman machine ssh "podman run --rm -i --volume '${translated}:${translated}' --entrypoint tee docker.io/library/alpine:3.22 '$translated/$token'"
+    $written = Get-Content -Raw (Join-Path $project $token)
+    "token sent $($token.Length) characters, read back $($written.Length)"
+    "same once trimmed: $($written.Trim() -eq $token)"
+    "bytes read back: $([BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes($written)))"
 }
 
 $listeners | Stop-Process -Force -ErrorAction SilentlyContinue
