@@ -12,6 +12,8 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
+# wsl.exe writes UTF-16 unless told otherwise, which a UTF-8 log cannot hold.
+$env:WSL_UTF8 = '1'
 $version = $env:PODMAN_VERSION
 $userModeNetworking = $env:USER_MODE_NETWORKING -eq 'true'
 $work = Join-Path $env:RUNNER_TEMP 'bench148'
