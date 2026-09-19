@@ -49,7 +49,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1243 filtered out; f
 
 Chaque geste rend `Ok(())`, tirage des images compris à la première entrée, et la passe de lancement rend `None`, `linger_warning=None` et `network_online_warning=None`. La sonde d'écriture passe sur l'arbre du projet et refuse l'arbre de root, par `Permission denied` sous Debian et par le `lsetxattr` du relabel sous Fedora, qui rend `AVC today: 0`. La suite entière du crate rend sur les deux distributions `1223 passed; 1 failed; 20 ignored`, le seul échec étant celui de `vp::watcher`, issue [#214](https://github.com/fouteox/tauri-fadogen/issues/214).
 
-Décisions portées par les défauts que le banc a ouverts : [#203](https://github.com/fouteox/tauri-fadogen/issues/203) à [#207](https://github.com/fouteox/tauri-fadogen/issues/207) sont corrigées et fermées, [#208](https://github.com/fouteox/tauri-fadogen/issues/208) et [#209](https://github.com/fouteox/tauri-fadogen/issues/209), qui ne bloquaient pas l'ouverture, sont corrigées à leur tour, la seconde au [rejeu pour #209](#rejeu-pour-209), [#214](https://github.com/fouteox/tauri-fadogen/issues/214), l'échec de `vp::watcher` sous Linux, est encore `needs-triage` et étrangère au mode conteneur.
+Décisions portées par les défauts que le banc a ouverts : [#203](https://github.com/fouteox/tauri-fadogen/issues/203) à [#207](https://github.com/fouteox/tauri-fadogen/issues/207) sont corrigées et fermées, [#208](https://github.com/fouteox/tauri-fadogen/issues/208) et [#209](https://github.com/fouteox/tauri-fadogen/issues/209), qui ne bloquaient pas l'ouverture, sont corrigées à leur tour, la seconde au [rejeu pour #209](#rejeu-pour-209), [#214](https://github.com/fouteox/tauri-fadogen/issues/214), l'échec de `vp::watcher` sous Linux, est corrigée au [rejeu pour #214](#rejeu-pour-214) et étrangère au mode conteneur.
 
 ## Rejeu pour #203 et #204
 
@@ -147,6 +147,28 @@ Le premier retour ne croise aucun orphelin. Les deux suivants le croisent, la le
 Le banc d'origine épuisait ses trois essais sur des workers et rendait `PortInUse`. Le reste du banc passe comme aux rejeux précédents : les trois entrées et retours, les services partagés et le proxy, la passe de lancement après le reboot. La suite entière du crate rend `1238 passed; 1 failed; 20 ignored`, le seul échec étant celui de `vp::watcher`, issue [#214](https://github.com/fouteox/tauri-fadogen/issues/214).
 
 Non joué : Fedora 42, le chemin ne dépendant pas de la distribution, et le cas où la lecture du port rend le maître lui-même, que seul le test de la fonction pure tient. Le commit qui suit l'arbre joué ne fait que resserrer la visibilité du module.
+
+## Rejeu pour #214
+
+Rejeu du 2026-09-19 sur Debian 13, noyau `6.12.105+deb13-arm64`, sur l'arbre du commit `523688fd` de la branche qui corrige [#214](https://github.com/fouteox/tauri-fadogen/issues/214), par `make test-linux-bench LINUX_BENCH_DISTRO=debian` avec `FADOGEN_LINUX_BENCH_HOLD`, une VM jetable à 4 vCPU et 12 Gio, pilote sorti en 0. La suite entière du crate rend `1241 passed; 0 failed; 20 ignored` : le dernier échec sous Linux est tombé.
+
+La trace est prise ensuite à la main dans la VM retenue, par un `eprintln!` de chaque événement reçu par le debouncer, posé dans la seule VM. Sur le watcher de `main`, `f9c53b30`, `installing_a_version_by_hand_emits_one_env_changed_event` joué trois fois rend trois fois la même chose :
+
+```
+TRACE Create(Folder) ["/tmp/.tmpip5n0E/package_manager"]
+TRACE Access(Open(Any)) ["/tmp/.tmpip5n0E/package_manager"]
+TRACE Access(Open(Any)) ["/tmp/.tmpip5n0E/package_manager/pnpm"]
+TRACE Access(Open(Any)) ["/tmp/.tmpip5n0E/package_manager/pnpm/10.34.5"]
+TRACE Access(Open(Any)) ["/tmp/.tmpip5n0E/package_manager/pnpm/10.34.5/bin"]
+  left: []
+ right: ["vp:env-changed"]
+```
+
+La seule naissance vue est celle de `package_manager`. Les quatre `Access(Open)` sont le parcours `WalkDir` par lequel `notify` 8.2.0 pose ses surveillances sur le sous-arbre déjà né, ce parcours ne synthétisant aucun événement : ni la version, ni son binaire, ni son `.lock` n'apparaissent. La trace confirme la lecture du code de la crate faite au triage.
+
+Sur le watcher corrigé, la trace est identique, et les huit tests du module passent trois fois sur trois : la création du dossier ancêtre suffit à émettre `vp:env-changed`, une seule fois.
+
+Non joué : Fedora 42, inotify ne dépendant pas de la distribution, et la séquence réelle de vp, verrou, dossier temporaire puis renommage, que le test ne rejoue pas. Le commit qui suit l'arbre joué descend dans la décision pure le tri des natures d'événement, et y admet le renommage d'un dossier ancêtre, que inotify rend en `Modify(Name(To))` sans drapeau de dossier : tenu par les tests de la fonction pure, lu dans le code de `notify` 8.2.0, jamais joué sous Linux.
 
 ## Ce qui contredit ou déplace l'existant
 
