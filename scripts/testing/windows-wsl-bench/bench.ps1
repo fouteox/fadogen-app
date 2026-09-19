@@ -156,8 +156,13 @@ Measure-Step 'project mount' {
     'from windows' | Set-Content (Join-Path $project 'host.txt')
     "mounting $project"
     Invoke-InAlpine @('-v', "${project}:/app") 'mount | grep " /app "; ls -la /app; cat /app/host.txt; echo from-container > /app/container.txt; id'
+    # The user of the PHP member, which the Linux bench found unable to write.
+    Invoke-InAlpine @('--user', '33:33', '-v', "${project}:/app") 'id; echo from-uid-33 > /app/uid33.txt; ls -ln /app'
+    # The same directory as the machine names it, where a Quadlet would point.
+    $translated = '/mnt/' + $project.Substring(0, 1).ToLower() + $project.Substring(2).Replace('\', '/')
+    Invoke-InMachine "ls -ln '$translated'"
     Get-ChildItem $project
-    Get-Content (Join-Path $project 'container.txt')
+    Get-Content (Join-Path $project 'container.txt'), (Join-Path $project 'uid33.txt')
 }
 
 Measure-Step 'the pod across a machine restart' {
