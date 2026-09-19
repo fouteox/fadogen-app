@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use log::{debug, warn};
-use notify::RecursiveMode;
+use notify::event::{CreateKind, RemoveKind};
+use notify::{EventKind, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
 
 use crate::domain::services::error::{Result, ServiceError};
@@ -24,11 +25,16 @@ pub fn vp_data_dir(vp_home: Option<OsString>, vp_binary: Option<&Path>) -> Optio
         .or_else(|| vp_binary?.parent()?.parent().map(Path::to_path_buf))
 }
 
-/// Whether a path relative to the data directory is an installed version
-/// appearing or disappearing: `js_runtime/node/<v>` or
+/// Whether an event on a path relative to the data directory is an installed
+/// version appearing or disappearing: `js_runtime/node/<v>` or
 /// `package_manager/<family>/<v>`, directory or `.lock` file, and nothing
 /// deeper (an install writes thousands of files inside the version).
-pub fn is_env_change(relative: &Path) -> bool {
+///
+/// A directory above a version, created or removed, counts too. inotify
+/// reports nothing born inside a directory before its watch is placed, so a
+/// version installed as fast as its family appears shows nothing else. A file
+/// at those levels, `js_runtime/node/index_cache.json`, does not count.
+pub fn is_env_change(relative: &Path, kind: &EventKind) -> bool {
     let components: Vec<&str> = relative
         .components()
         .filter_map(|c| c.as_os_str().to_str())
@@ -37,6 +43,12 @@ pub fn is_env_change(relative: &Path) -> bool {
         ["js_runtime", "node", version] | ["package_manager", _, version] => {
             let version = version.strip_suffix(".lock").unwrap_or(version);
             version.starts_with(|c: char| c.is_ascii_digit())
+        }
+        ["js_runtime"] | ["js_runtime", "node"] | ["package_manager"] | ["package_manager", _] => {
+            matches!(
+                kind,
+                EventKind::Create(CreateKind::Folder) | EventKind::Remove(RemoveKind::Folder)
+            )
         }
         _ => false,
     }
@@ -71,13 +83,11 @@ pub fn start_env_watcher(
         let changed = events.iter().any(|event| {
             matches!(
                 event.kind,
-                notify::EventKind::Create(_)
-                    | notify::EventKind::Modify(_)
-                    | notify::EventKind::Remove(_)
-            ) && event
-                .paths
-                .iter()
-                .any(|path| path.strip_prefix(&filter_root).is_ok_and(is_env_change))
+                EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
+            ) && event.paths.iter().any(|path| {
+                path.strip_prefix(&filter_root)
+                    .is_ok_and(|relative| is_env_change(relative, &event.kind))
+            })
         });
         if changed {
             debug!("[vp] Installed versions changed on disk");
@@ -116,6 +126,7 @@ pub fn start_env_watcher_for_installed_vp(emitter: EventEmitter) -> Option<VpWat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use notify::event::{DataChange, ModifyKind};
     use std::sync::{Arc, Mutex};
 
     #[test]
@@ -142,29 +153,67 @@ mod tests {
         assert_eq!(vp_data_dir(None, None), None);
     }
 
+    const FOLDER_CREATED: EventKind = EventKind::Create(CreateKind::Folder);
+    const FOLDER_REMOVED: EventKind = EventKind::Remove(RemoveKind::Folder);
+    const FILE_CREATED: EventKind = EventKind::Create(CreateKind::File);
+    const DATA_WRITTEN: EventKind = EventKind::Modify(ModifyKind::Data(DataChange::Any));
+
     #[test]
     fn a_version_directory_or_lock_is_an_env_change() {
-        assert!(is_env_change(Path::new("js_runtime/node/24.21.0")));
-        assert!(is_env_change(Path::new("js_runtime/node/24.21.0.lock")));
-        assert!(is_env_change(Path::new("package_manager/pnpm/10.34.5")));
-        assert!(is_env_change(Path::new("package_manager/bun/1.4.2.lock")));
+        for (path, kind) in [
+            ("js_runtime/node/24.21.0", FOLDER_CREATED),
+            ("js_runtime/node/24.21.0.lock", FILE_CREATED),
+            ("package_manager/pnpm/10.34.5", FOLDER_REMOVED),
+            ("package_manager/bun/1.4.2.lock", DATA_WRITTEN),
+        ] {
+            assert!(is_env_change(Path::new(path), &kind), "{path} {kind:?}");
+        }
     }
 
     #[test]
     fn files_inside_a_version_and_unrelated_paths_are_not_env_changes() {
-        assert!(!is_env_change(Path::new(
-            "js_runtime/node/24.21.0/bin/node"
-        )));
-        assert!(!is_env_change(Path::new(
-            "package_manager/pnpm/10.34.5/bin/pnpm"
-        )));
-        assert!(!is_env_change(Path::new("js_runtime/node")));
-        assert!(!is_env_change(Path::new(
-            "js_runtime/node/index_cache.json"
-        )));
-        assert!(!is_env_change(Path::new("package_manager/pnpm")));
-        assert!(!is_env_change(Path::new("bin/vp")));
-        assert!(!is_env_change(Path::new("current/bin/vp")));
+        for path in [
+            "js_runtime/node/24.21.0/bin/node",
+            "package_manager/pnpm/10.34.5/bin/pnpm",
+            "js_runtime/node/index_cache.json",
+            "bin/vp",
+            "current/bin/vp",
+        ] {
+            for kind in [FOLDER_CREATED, FILE_CREATED, DATA_WRITTEN] {
+                assert!(!is_env_change(Path::new(path), &kind), "{path} {kind:?}");
+            }
+        }
+    }
+
+    /// inotify reports nothing born inside a directory before its watch is
+    /// placed, so the birth of a version's ancestor is all a fast install may
+    /// ever show.
+    #[test]
+    fn an_ancestor_directory_appearing_or_disappearing_is_an_env_change() {
+        for path in [
+            "js_runtime",
+            "js_runtime/node",
+            "package_manager",
+            "package_manager/pnpm",
+        ] {
+            for kind in [FOLDER_CREATED, FOLDER_REMOVED] {
+                assert!(is_env_change(Path::new(path), &kind), "{path} {kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn anything_else_happening_to_an_ancestor_is_not_an_env_change() {
+        for path in ["js_runtime/node", "package_manager/pnpm"] {
+            for kind in [FILE_CREATED, DATA_WRITTEN] {
+                assert!(!is_env_change(Path::new(path), &kind), "{path} {kind:?}");
+            }
+        }
+        assert!(!is_env_change(Path::new("packages"), &FOLDER_CREATED));
+        assert!(!is_env_change(
+            Path::new("js_runtime/deno"),
+            &FOLDER_CREATED
+        ));
     }
 
     #[tokio::test]
