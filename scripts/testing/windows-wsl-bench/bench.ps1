@@ -213,7 +213,9 @@ Measure-Step 'garage image, initialized by volume' {
 Measure-Step 'a laravel project on the host' {
     php --version
     composer --version
-    composer create-project laravel/laravel (Join-Path $work 'laravel') --no-interaction --prefer-dist --no-scripts --no-progress
+    # The PHP of the runner lacks fileinfo, and it only fetches the tree: the
+    # PHP that reads it is the one of the container.
+    composer create-project laravel/laravel (Join-Path $work 'laravel') --no-interaction --prefer-dist --no-scripts --no-progress --ignore-platform-req=ext-fileinfo
 }
 
 Measure-Step 'reading a whole project through the mount' {
