@@ -392,6 +392,38 @@ pub struct SpawnedProcess {
     pub pid: u32,
 }
 
+/// A singleton's child between its spawn and its recording. Dropped with the
+/// child still in it, a start abandoned during the readiness wait, it kills
+/// the child and removes its PID file: the slot is empty, so nothing else
+/// would.
+struct StartingChild {
+    /// `Some` until [`StartingChild::release`], which consumes the guard.
+    child: Option<Child>,
+    service: ServiceId,
+}
+
+impl StartingChild {
+    fn child_mut(&mut self) -> &mut Child {
+        self.child.as_mut().expect("held until release")
+    }
+
+    /// Hands the child over and disarms the guard.
+    fn release(mut self) -> Child {
+        self.child.take().expect("held until release")
+    }
+}
+
+impl Drop for StartingChild {
+    fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = pid::remove_pid_file(self.service.as_str());
+    }
+}
+
 /// How long a singleton is given to listen on its port.
 pub const SINGLETON_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -436,7 +468,7 @@ pub async fn spawn_singleton<R: Send + Sync>(
         return Err(ServiceError::AlreadyRunning(service.display_name().into()));
     }
 
-    let mut child = command
+    let child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -457,8 +489,12 @@ pub async fn spawn_singleton<R: Send + Sync>(
     }
 
     let startup_stderr = StartupStderr::default();
+    let mut starting = StartingChild {
+        child: Some(child),
+        service,
+    };
     setup_process_logging(
-        &mut child,
+        starting.child_mut(),
         &startup_stderr,
         LoggingConfig {
             emitter,
@@ -470,15 +506,17 @@ pub async fn spawn_singleton<R: Send + Sync>(
         },
     );
 
-    if let Err(e) = wait_until_ready(
-        &mut child,
+    let outcome = wait_until_ready(
+        starting.child_mut(),
         service.display_name(),
         &startup_stderr,
         ready_timeout,
         || is_ready(pid),
     )
-    .await
-    {
+    .await;
+    let mut child = starting.release();
+
+    if let Err(e) = outcome {
         let _ = tokio::task::spawn_blocking(move || {
             graceful_stop(&mut child, pid);
             if let Err(e) = pid::remove_pid_file(service.as_str()) {
@@ -688,6 +726,12 @@ mod tests {
         }
     }
 
+    fn is_alive(pid: u32) -> bool {
+        let pid = i32::try_from(pid).expect("PID fits an i32");
+        // SAFETY: signal 0 delivers nothing, it only asks whether the PID exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
     fn running_slot() -> RwLock<Option<SpawnedProcess>> {
         RwLock::new(None)
     }
@@ -782,10 +826,7 @@ mod tests {
         assert!(result.is_err(), "a never-ready singleton must fail");
         assert!(running.read().await.is_none());
         let pid = seen.lock().expect("the probe was given the PID");
-        let pid = i32::try_from(pid).expect("PID fits an i32");
-        // SAFETY: signal 0 delivers nothing, it only asks whether the PID exists.
-        let alive = unsafe { libc::kill(pid, 0) } == 0;
-        assert!(!alive, "PID {pid} is still alive");
+        assert!(!is_alive(pid), "PID {pid} is still alive");
     }
 
     /// A singleton that becomes ready is recorded, and what it writes after
@@ -827,6 +868,42 @@ mod tests {
         }
         assert!(logs.read().iter().any(|line| line == "early"));
         stop_spawned(&running).await;
+    }
+
+    /// A start abandoned during the wait takes its child with it: the slot is
+    /// empty, so nothing else would ever stop that process.
+    #[tokio::test]
+    async fn spawn_singleton_kills_its_child_when_the_start_is_abandoned() {
+        let emitter = singleton_fixture();
+        let running = Arc::new(running_slot());
+        let seen = Arc::new(parking_lot::Mutex::new(None));
+        let seen_by_probe = seen.clone();
+        let slot = running.clone();
+
+        let start = tokio::spawn(async move {
+            spawn_singleton(
+                // Not a service whose PID file another test reads.
+                sh(ServiceId::Garage, "exec sleep 30"),
+                &slot,
+                emitter,
+                Arc::default(),
+                move |pid| {
+                    *seen_by_probe.lock() = Some(pid);
+                    Ok(false)
+                },
+                |spawned| spawned,
+            )
+            .await
+        });
+        while seen.lock().is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        start.abort();
+        let _ = start.await;
+
+        assert!(running.read().await.is_none());
+        let pid = seen.lock().expect("the probe was given the PID");
+        assert!(!is_alive(pid), "PID {pid} is still alive");
     }
 
     /// The readiness wait sits under the slot's write guard, so a second start
