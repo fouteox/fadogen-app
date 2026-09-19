@@ -5,7 +5,9 @@
 use super::model::{MAILPIT_SMTP_PORT, MAILPIT_UI_PORT, RunningMailpit};
 use crate::domain::services::core::ServiceId;
 use crate::domain::services::core::port_check;
-use crate::domain::services::core::process::{PrimaryStream, spawn_singleton};
+use crate::domain::services::core::process::{
+    PrimaryStream, SINGLETON_READY_TIMEOUT, SingletonProcess, spawn_singleton,
+};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::error::InfraError;
 use crate::infra::{command::silent_cmd, paths};
@@ -58,19 +60,23 @@ pub async fn start_mailpit_internal(
     ]);
 
     spawn_singleton(
-        SERVICE,
+        SingletonProcess {
+            service: SERVICE,
+            command: cmd,
+            primary: PrimaryStream::Stdout,
+            ready_timeout: SINGLETON_READY_TIMEOUT,
+        },
         &running_mailpit,
-        cmd,
         emitter,
         mailpit_logs,
-        PrimaryStream::Stdout,
+        |pid| {
+            Ok(port_check::is_listening_as(MAILPIT_SMTP_PORT, pid)?
+                && port_check::is_listening_as(MAILPIT_UI_PORT, pid)?)
+        },
         |spawned| RunningMailpit {
             child: spawned.child,
             pid: spawned.pid,
         },
     )
-    .await?;
-
-    info!("[Mailpit] Started successfully");
-    Ok(())
+    .await
 }

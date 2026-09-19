@@ -89,8 +89,13 @@ pub struct LoggingConfig {
 /// - Secondary stream → info_logger (system logs only)
 ///
 /// This ensures logs are not duplicated on the frontend while still capturing
-/// the secondary stream in system logs.
-pub fn setup_process_logging(child: &mut std::process::Child, config: LoggingConfig) {
+/// the secondary stream in system logs. Whichever logger reads stderr reads it
+/// through the `startup_stderr` tap.
+pub fn setup_process_logging(
+    child: &mut std::process::Child,
+    startup_stderr: &StartupStderr,
+    config: LoggingConfig,
+) {
     let LoggingConfig {
         emitter,
         event_name,
@@ -102,6 +107,7 @@ pub fn setup_process_logging(child: &mut std::process::Child, config: LoggingCon
     match primary {
         PrimaryStream::Stderr => {
             if let Some(stderr) = child.stderr.take() {
+                let stderr = startup_stderr.tap(stderr);
                 spawn_event_logger(emitter, stderr, event_name, buffer, max_lines);
             }
             if let Some(stdout) = child.stdout.take() {
@@ -113,6 +119,7 @@ pub fn setup_process_logging(child: &mut std::process::Child, config: LoggingCon
                 spawn_event_logger(emitter, stdout, event_name, buffer, max_lines);
             }
             if let Some(stderr) = child.stderr.take() {
+                let stderr = startup_stderr.tap(stderr);
                 spawn_info_logger(stderr, &format!("[{} stderr]", service_name));
             }
         }
@@ -385,24 +392,45 @@ pub struct SpawnedProcess {
     pub pid: u32,
 }
 
+/// How long a singleton is given to listen on its port.
+pub const SINGLETON_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// What [`spawn_singleton`] launches, and how long it may take to answer.
+pub struct SingletonProcess {
+    pub service: ServiceId,
+    pub command: std::process::Command,
+    pub primary: PrimaryStream,
+    pub ready_timeout: std::time::Duration,
+}
+
 /// Spawns a singleton service process with standard boilerplate:
-/// already-running check, stdio piping, PID file, log setup, and recording the
-/// running process into `running` via the `make` constructor.
+/// already-running check, stdio piping, PID file, log setup, startup watch, and
+/// recording the running process into `running` via the `make` constructor.
 ///
-/// The caller builds the `Command` with service-specific args and supplies
-/// `make` to wrap the [`SpawnedProcess`] into its concrete running-state type.
-/// The single-`Option` slot is checked and filled under one held write guard
-/// (no `.await` in between), so two concurrent starts can never both spawn, the
-/// second observes the occupied slot and is rejected without spawning anything.
-pub async fn spawn_singleton<R: Send>(
-    service: ServiceId,
+/// The caller builds the `Command` with service-specific args, supplies
+/// `is_ready`, which is given the child's PID, and `make` to wrap the
+/// [`SpawnedProcess`] into its concrete running-state type. The child is
+/// recorded once [`wait_until_ready`] has seen it ready. One that dies or
+/// stays silent is stopped, its PID file removed, and the slot left empty.
+///
+/// The single-`Option` slot is checked and filled under one write guard, held
+/// across the readiness wait, so two concurrent starts can never both spawn:
+/// the second waits for the guard, observes the occupied slot and is rejected
+/// without spawning anything. Readers of the slot wait out the startup too.
+pub async fn spawn_singleton<R: Send + Sync>(
+    process: SingletonProcess,
     running: &RwLock<Option<R>>,
-    mut command: std::process::Command,
     emitter: EventEmitter,
     logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
-    primary: PrimaryStream,
+    mut is_ready: impl FnMut(u32) -> Result<bool> + Send,
     make: impl FnOnce(SpawnedProcess) -> R + Send,
 ) -> Result<()> {
+    let SingletonProcess {
+        service,
+        mut command,
+        primary,
+        ready_timeout,
+    } = process;
     let mut guard = running.write().await;
     if guard.is_some() {
         return Err(ServiceError::AlreadyRunning(service.display_name().into()));
@@ -428,8 +456,10 @@ pub async fn spawn_singleton<R: Send>(
         );
     }
 
+    let startup_stderr = StartupStderr::default();
     setup_process_logging(
         &mut child,
+        &startup_stderr,
         LoggingConfig {
             emitter,
             event_name: service.log_event(),
@@ -440,6 +470,30 @@ pub async fn spawn_singleton<R: Send>(
         },
     );
 
+    if let Err(e) = wait_until_ready(
+        &mut child,
+        service.display_name(),
+        &startup_stderr,
+        ready_timeout,
+        || is_ready(pid),
+    )
+    .await
+    {
+        let _ = tokio::task::spawn_blocking(move || {
+            graceful_stop(&mut child, pid);
+            if let Err(e) = pid::remove_pid_file(service.as_str()) {
+                warn!(
+                    "[{}] Failed to remove PID file: {}",
+                    service.display_name(),
+                    e
+                );
+            }
+        })
+        .await;
+        return Err(e);
+    }
+
+    info!("[{}] Ready", service.display_name());
     *guard = Some(make(SpawnedProcess { child, pid }));
     Ok(())
 }
@@ -613,6 +667,206 @@ mod tests {
             }
             other => panic!("expected InitFailed, got {other:?}"),
         }
+    }
+
+    /// What the singleton tests share: an emitter that drops its events, and
+    /// an app data directory for the PID files.
+    fn singleton_fixture() -> EventEmitter {
+        let data = tempfile::tempdir().expect("tempdir").keep();
+        crate::infra::paths::init_test_app_data_dir(data);
+        Arc::new(|_: &str, _: serde_json::Value| {})
+    }
+
+    fn sh(service: ServiceId, script: &str) -> SingletonProcess {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        SingletonProcess {
+            service,
+            command,
+            primary: PrimaryStream::Stderr,
+            ready_timeout: Duration::from_secs(5),
+        }
+    }
+
+    fn running_slot() -> RwLock<Option<SpawnedProcess>> {
+        RwLock::new(None)
+    }
+
+    async fn stop_spawned(running: &RwLock<Option<SpawnedProcess>>) {
+        if let Some(mut spawned) = running.write().await.take() {
+            let _ = spawned.child.kill();
+            let _ = spawned.child.wait();
+        }
+    }
+
+    /// A singleton that dies in its first second is a failed start: nothing
+    /// is recorded as running, and its PID file does not outlive it.
+    #[tokio::test]
+    async fn spawn_singleton_records_nothing_when_the_command_exits_at_once() {
+        let emitter = singleton_fixture();
+        let running = running_slot();
+
+        let result = spawn_singleton(
+            sh(ServiceId::Caddy, "exit 1"),
+            &running,
+            emitter,
+            Arc::default(),
+            |_| Ok(false),
+            |spawned| spawned,
+        )
+        .await;
+
+        match result {
+            Err(ServiceError::InitFailed(detail)) => {
+                assert!(detail.contains("exited during startup"), "got: {detail}");
+            }
+            other => panic!("expected InitFailed, got {:?}", other.err()),
+        }
+        assert!(running.read().await.is_none());
+        assert_eq!(pid::read_pid_file(ServiceId::Caddy.as_str()), None);
+    }
+
+    /// A singleton the dynamic loader refuses names the library it misses.
+    #[tokio::test]
+    async fn spawn_singleton_names_the_missing_shared_library() {
+        let emitter = singleton_fixture();
+        let running = running_slot();
+
+        let result = spawn_singleton(
+            sh(
+                ServiceId::Garage,
+                &format!("echo '{LOADER_LINE}' >&2; exit 127"),
+            ),
+            &running,
+            emitter,
+            Arc::default(),
+            |_| Ok(false),
+            |spawned| spawned,
+        )
+        .await;
+
+        match result {
+            Err(ServiceError::MissingSharedLibrary { service, library }) => {
+                assert_eq!(service, "Garage");
+                assert_eq!(library, "libcrypt.so.1");
+            }
+            other => panic!("expected MissingSharedLibrary, got {:?}", other.err()),
+        }
+        assert!(running.read().await.is_none());
+    }
+
+    /// A singleton that stays alive without ever answering is stopped, not
+    /// left behind.
+    #[tokio::test]
+    async fn spawn_singleton_stops_a_child_that_never_becomes_ready() {
+        let emitter = singleton_fixture();
+        let running = running_slot();
+        let seen = Arc::new(parking_lot::Mutex::new(None));
+        let seen_by_probe = seen.clone();
+
+        let mut process = sh(ServiceId::Typesense, "exec sleep 30");
+        process.ready_timeout = Duration::from_millis(300);
+        let result = spawn_singleton(
+            process,
+            &running,
+            emitter,
+            Arc::default(),
+            move |pid| {
+                *seen_by_probe.lock() = Some(pid);
+                Ok(false)
+            },
+            |spawned| spawned,
+        )
+        .await;
+
+        assert!(result.is_err(), "a never-ready singleton must fail");
+        assert!(running.read().await.is_none());
+        let pid = seen.lock().expect("the probe was given the PID");
+        let pid = i32::try_from(pid).expect("PID fits an i32");
+        // SAFETY: signal 0 delivers nothing, it only asks whether the PID exists.
+        let alive = unsafe { libc::kill(pid, 0) } == 0;
+        assert!(!alive, "PID {pid} is still alive");
+    }
+
+    /// A singleton that becomes ready is recorded, and what it writes after
+    /// the tap is released still reaches its logs.
+    #[tokio::test]
+    async fn spawn_singleton_records_a_ready_child_and_keeps_its_logs_flowing() {
+        let emitter = singleton_fixture();
+        let running = running_slot();
+        let logs: Arc<parking_lot::RwLock<VecDeque<String>>> = Arc::default();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ready = dir.path().join("ready");
+        let script = format!(
+            "echo early >&2; touch '{}'; sleep 1; echo late >&2; exec sleep 30",
+            ready.display()
+        );
+
+        let result = spawn_singleton(
+            sh(ServiceId::Mailpit, &script),
+            &running,
+            emitter,
+            logs.clone(),
+            move |_| Ok(ready.exists()),
+            |spawned| spawned,
+        )
+        .await;
+
+        assert!(result.is_ok(), "expected ready, got {:?}", result.err());
+        let pid = running.read().await.as_ref().map(|spawned| spawned.pid);
+        assert_eq!(pid::read_pid_file(ServiceId::Mailpit.as_str()), pid);
+
+        let start = std::time::Instant::now();
+        while !logs.read().iter().any(|line| line == "late") {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "the late line never reached the logs: {:?}",
+                logs.read()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(logs.read().iter().any(|line| line == "early"));
+        stop_spawned(&running).await;
+    }
+
+    /// The readiness wait sits under the slot's write guard, so a second start
+    /// finds the slot filled instead of spawning beside the first.
+    #[tokio::test]
+    async fn spawn_singleton_spawns_once_under_two_concurrent_starts() {
+        let emitter = singleton_fixture();
+        let running = running_slot();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let spawns = dir.path().join("spawns");
+        let script = format!("echo $$ >> '{}'; exec sleep 30", spawns.display());
+        let start = |polls: u32| {
+            let mut polls_left = polls;
+            let spawns = spawns.clone();
+            spawn_singleton(
+                sh(ServiceId::Reverb, &script),
+                &running,
+                emitter.clone(),
+                Arc::default(),
+                move |_| {
+                    polls_left = polls_left.saturating_sub(1);
+                    Ok(polls_left == 0 && spawns.exists())
+                },
+                |spawned| spawned,
+            )
+        };
+
+        let (first, second) = tokio::join!(start(4), start(4));
+
+        let outcomes = [first, second];
+        assert_eq!(outcomes.iter().filter(|o| o.is_ok()).count(), 1);
+        assert!(
+            outcomes
+                .iter()
+                .any(|o| matches!(o, Err(ServiceError::AlreadyRunning(_)))),
+            "the losing start must be told the service already runs"
+        );
+        let spawned = std::fs::read_to_string(&spawns).expect("spawn record");
+        assert_eq!(spawned.lines().count(), 1, "spawned: {spawned:?}");
+        stop_spawned(&running).await;
     }
 
     /// The copy stops at readiness: a service that talks for days keeps none

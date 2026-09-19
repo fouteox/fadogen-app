@@ -227,12 +227,7 @@ pub async fn start_fpm_internal(
         &label,
         &startup_stderr,
         FPM_READY_TIMEOUT,
-        || {
-            Ok(match port_check::listening_socket_pids(port)? {
-                Some(pids) => pids.is_empty() || pids.contains(&pid_num),
-                None => false,
-            })
-        },
+        || port_check::is_listening_as(port, pid_num),
     )
     .await
     {
