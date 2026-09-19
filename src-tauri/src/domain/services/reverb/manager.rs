@@ -3,7 +3,9 @@
 use super::repository;
 use crate::domain::services::core::ServiceId;
 use crate::domain::services::core::port_check;
-use crate::domain::services::core::process::{PrimaryStream, spawn_singleton};
+use crate::domain::services::core::process::{
+    PrimaryStream, SINGLETON_READY_TIMEOUT, SingletonProcess, spawn_singleton,
+};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::singleton::RunningSingleton;
 use crate::infra::paths;
@@ -63,21 +65,20 @@ pub async fn start_reverb_internal(
     ]);
 
     spawn_singleton(
-        SERVICE,
+        SingletonProcess {
+            service: SERVICE,
+            command: cmd,
+            primary: PrimaryStream::Stdout,
+            ready_timeout: SINGLETON_READY_TIMEOUT,
+        },
         &running_reverb,
-        cmd,
         emitter,
         reverb_logs,
-        PrimaryStream::Stdout,
+        move |pid| port_check::is_listening_as(port, pid),
         |spawned| RunningSingleton {
             child: spawned.child,
             pid: spawned.pid,
         },
     )
-    .await?;
-
-    info!("[Reverb] Listening on port {}", port);
-
-    info!("[Reverb] Started successfully");
-    Ok(())
+    .await
 }
