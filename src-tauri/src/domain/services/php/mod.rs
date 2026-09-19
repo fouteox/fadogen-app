@@ -10,6 +10,7 @@
 pub mod cacert;
 pub mod config;
 pub mod download;
+mod fpm_master;
 pub mod manager;
 pub mod model;
 pub mod repository;
