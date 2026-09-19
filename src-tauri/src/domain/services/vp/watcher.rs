@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use log::{debug, warn};
-use notify::event::{CreateKind, RemoveKind};
+use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{EventKind, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
 
@@ -30,11 +30,21 @@ pub fn vp_data_dir(vp_home: Option<OsString>, vp_binary: Option<&Path>) -> Optio
 /// `package_manager/<family>/<v>`, directory or `.lock` file, and nothing
 /// deeper (an install writes thousands of files inside the version).
 ///
-/// A directory above a version, created or removed, counts too. inotify
-/// reports nothing born inside a directory before its watch is placed, so a
-/// version installed as fast as its family appears shows nothing else. A file
-/// at those levels, `js_runtime/node/index_cache.json`, does not count.
+/// A directory above a version, created, removed or renamed, counts too.
+/// inotify reports nothing born inside a directory before its watch is placed,
+/// so a version installed as fast as its family appears shows nothing else. A
+/// rename carries no folder flag, and vp keeps no file at those levels: its
+/// `js_runtime/node/index_cache.json` sits at the level of a version.
+///
+/// Only a creation, a modification or a removal counts: notify opens every
+/// directory of a subtree it starts watching.
 pub fn is_env_change(relative: &Path, kind: &EventKind) -> bool {
+    if !matches!(
+        kind,
+        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
+    ) {
+        return false;
+    }
     let components: Vec<&str> = relative
         .components()
         .filter_map(|c| c.as_os_str().to_str())
@@ -47,7 +57,9 @@ pub fn is_env_change(relative: &Path, kind: &EventKind) -> bool {
         ["js_runtime"] | ["js_runtime", "node"] | ["package_manager"] | ["package_manager", _] => {
             matches!(
                 kind,
-                EventKind::Create(CreateKind::Folder) | EventKind::Remove(RemoveKind::Folder)
+                EventKind::Create(CreateKind::Folder)
+                    | EventKind::Remove(RemoveKind::Folder)
+                    | EventKind::Modify(ModifyKind::Name(_))
             )
         }
         _ => false,
@@ -81,10 +93,7 @@ pub fn start_env_watcher(
             }
         };
         let changed = events.iter().any(|event| {
-            matches!(
-                event.kind,
-                EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
-            ) && event.paths.iter().any(|path| {
+            event.paths.iter().any(|path| {
                 path.strip_prefix(&filter_root)
                     .is_ok_and(|relative| is_env_change(relative, &event.kind))
             })
@@ -126,7 +135,7 @@ pub fn start_env_watcher_for_installed_vp(emitter: EventEmitter) -> Option<VpWat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use notify::event::{DataChange, ModifyKind};
+    use notify::event::{AccessKind, AccessMode, DataChange, RenameMode};
     use std::sync::{Arc, Mutex};
 
     #[test]
@@ -157,6 +166,8 @@ mod tests {
     const FOLDER_REMOVED: EventKind = EventKind::Remove(RemoveKind::Folder);
     const FILE_CREATED: EventKind = EventKind::Create(CreateKind::File);
     const DATA_WRITTEN: EventKind = EventKind::Modify(ModifyKind::Data(DataChange::Any));
+    const MOVED_IN: EventKind = EventKind::Modify(ModifyKind::Name(RenameMode::To));
+    const OPENED: EventKind = EventKind::Access(AccessKind::Open(AccessMode::Any));
 
     #[test]
     fn a_version_directory_or_lock_is_an_env_change() {
@@ -185,9 +196,6 @@ mod tests {
         }
     }
 
-    /// inotify reports nothing born inside a directory before its watch is
-    /// placed, so the birth of a version's ancestor is all a fast install may
-    /// ever show.
     #[test]
     fn an_ancestor_directory_appearing_or_disappearing_is_an_env_change() {
         for path in [
@@ -196,9 +204,17 @@ mod tests {
             "package_manager",
             "package_manager/pnpm",
         ] {
-            for kind in [FOLDER_CREATED, FOLDER_REMOVED] {
+            for kind in [FOLDER_CREATED, FOLDER_REMOVED, MOVED_IN] {
                 assert!(is_env_change(Path::new(path), &kind), "{path} {kind:?}");
             }
+        }
+    }
+
+    /// notify opens every directory of a subtree it starts watching.
+    #[test]
+    fn a_path_merely_opened_is_not_an_env_change() {
+        for path in ["js_runtime/node/24.21.0", "package_manager/pnpm"] {
+            assert!(!is_env_change(Path::new(path), &OPENED), "{path}");
         }
     }
 

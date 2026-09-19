@@ -150,7 +150,7 @@ Non joué : Fedora 42, le chemin ne dépendant pas de la distribution, et le cas
 
 ## Rejeu pour #214
 
-Rejeu du 2026-09-19 sur Debian 13, noyau `6.12.105+deb13-arm64`, sur l'arbre de la branche qui corrige [#214](https://github.com/fouteox/tauri-fadogen/issues/214), par `make test-linux-bench LINUX_BENCH_DISTRO=debian` avec `FADOGEN_LINUX_BENCH_HOLD`, une VM jetable à 4 vCPU et 12 Gio, pilote sorti en 0. La suite entière du crate rend `1241 passed; 0 failed; 20 ignored` : le dernier échec sous Linux est tombé.
+Rejeu du 2026-09-19 sur Debian 13, noyau `6.12.105+deb13-arm64`, sur l'arbre du commit `523688fd` de la branche qui corrige [#214](https://github.com/fouteox/tauri-fadogen/issues/214), par `make test-linux-bench LINUX_BENCH_DISTRO=debian` avec `FADOGEN_LINUX_BENCH_HOLD`, une VM jetable à 4 vCPU et 12 Gio, pilote sorti en 0. La suite entière du crate rend `1241 passed; 0 failed; 20 ignored` : le dernier échec sous Linux est tombé.
 
 La trace est prise ensuite à la main dans la VM retenue, par un `eprintln!` de chaque événement reçu par le debouncer, posé dans la seule VM. Sur le watcher de `main`, `f9c53b30`, `installing_a_version_by_hand_emits_one_env_changed_event` joué trois fois rend trois fois la même chose :
 
@@ -168,7 +168,7 @@ La seule naissance vue est celle de `package_manager`. Les quatre `Access(Open)`
 
 Sur le watcher corrigé, la trace est identique, et les huit tests du module passent trois fois sur trois : la création du dossier ancêtre suffit à émettre `vp:env-changed`, une seule fois.
 
-Non joué : Fedora 42, inotify ne dépendant pas de la distribution, et la séquence réelle de vp, verrou, dossier temporaire puis renommage, que le test ne rejoue pas.
+Non joué : Fedora 42, inotify ne dépendant pas de la distribution, et la séquence réelle de vp, verrou, dossier temporaire puis renommage, que le test ne rejoue pas. Le commit qui suit l'arbre joué descend dans la décision pure le tri des natures d'événement, et y admet le renommage d'un dossier ancêtre, que inotify rend en `Modify(Name(To))` sans drapeau de dossier : tenu par les tests de la fonction pure, lu dans le code de `notify` 8.2.0, jamais joué sous Linux.
 
 ## Ce qui contredit ou déplace l'existant
 
