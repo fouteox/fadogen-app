@@ -99,6 +99,13 @@ pub fn listening_socket_pids(port: u16) -> Result<Option<Vec<u32>>> {
     Ok(listening.then_some(pids))
 }
 
+/// Whether `port` is listening and held by the process `pid`, the readiness of
+/// a freshly-spawned service whose port was free before the spawn. An empty
+/// holder set is the soft positive [`listening_socket_pids`] describes.
+pub fn is_listening_as(port: u16, pid: u32) -> Result<bool> {
+    Ok(listening_socket_pids(port)?.is_some_and(|pids| pids.is_empty() || pids.contains(&pid)))
+}
+
 /// Gets the process name and executable path from a PID using sysinfo.
 fn get_process_info(pid: u32) -> (String, Option<PathBuf>) {
     let mut sys = System::new();
@@ -166,6 +173,19 @@ pub async fn wait_for_port_release(port: u16, timeout: std::time::Duration) {
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+
+    /// The singletons' readiness: true while our process listens on the port,
+    /// false once nothing does.
+    #[test]
+    fn is_listening_as_follows_our_own_listener() {
+        let listener =
+            TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).expect("bind ephemeral");
+        let port = listener.local_addr().expect("addr").port();
+
+        assert!(is_listening_as(port, std::process::id()).expect("query sockets"));
+        drop(listener);
+        assert!(!is_listening_as(port, std::process::id()).expect("query sockets"));
+    }
 
     /// A port held by our own process is reported as listening, and our PID is
     /// among the holders (or the set is an unresolved-but-listening empty set).

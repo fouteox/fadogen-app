@@ -6,7 +6,9 @@ use super::caddyfile::{ProjectProxyTargets, generate_main_caddyfile, write_proje
 use super::model::{CaddyServiceState, RunningCaddy};
 use crate::domain::projects::repository::SqliteProjectRepository;
 use crate::domain::services::core::port_check;
-use crate::domain::services::core::process::{PrimaryStream, spawn_singleton, stop_service};
+use crate::domain::services::core::process::{
+    PrimaryStream, SINGLETON_READY_TIMEOUT, SingletonProcess, spawn_singleton, stop_service,
+};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::php::repository as php_repo;
 use crate::domain::services::{ServiceId, php};
@@ -22,6 +24,10 @@ use crate::domain::services::core::ports::fetch_service_ports;
 
 const SERVICE: ServiceId = ServiceId::Caddy;
 
+/// The port Caddy always listens on: the main Caddyfile redirects HTTP for
+/// every local domain.
+const HTTP_PORT: u16 = 80;
+
 /// Starts the Caddy web server.
 pub async fn start_caddy_internal(
     emitter: EventEmitter,
@@ -35,10 +41,10 @@ pub async fn start_caddy_internal(
         return Ok(());
     }
 
-    if let Some(user) = port_check::check_port(80)? {
+    if let Some(user) = port_check::check_port(HTTP_PORT)? {
         warn!(
-            "[Caddy] Port 80 is already in use by {} (PID {})",
-            user.process_name, user.pid
+            "[Caddy] Port {} is already in use by {} (PID {})",
+            HTTP_PORT, user.process_name, user.pid
         );
         return Err(ServiceError::PortInUse {
             port: user.port,
@@ -94,21 +100,22 @@ pub async fn start_caddy_internal(
         .args(["run", "--config", caddyfile_str, "--adapter", "caddyfile"]);
 
     spawn_singleton(
-        SERVICE,
+        SingletonProcess {
+            service: SERVICE,
+            command: cmd,
+            primary: PrimaryStream::Stderr,
+            ready_timeout: SINGLETON_READY_TIMEOUT,
+        },
         &caddy.running,
-        cmd,
         emitter,
         caddy.logs.clone(),
-        PrimaryStream::Stderr,
+        |pid| port_check::is_listening_as(HTTP_PORT, pid),
         |spawned| RunningCaddy {
             child: spawned.child,
             pid: spawned.pid,
         },
     )
-    .await?;
-
-    info!("[Caddy] Started successfully");
-    Ok(())
+    .await
 }
 
 /// Stops Caddy (internal implementation).
