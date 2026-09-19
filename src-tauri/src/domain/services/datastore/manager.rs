@@ -151,10 +151,7 @@ pub async fn start_service(
     // before spawn.
     let label = format!("{} {}", service_type.display_name(), major);
     if let Err(e) = wait_until_ready(&mut child, &label, &startup_stderr, READY_TIMEOUT, || {
-        Ok(match port_check::listening_socket_pids(port)? {
-            Some(pids) => pids.is_empty() || pids.contains(&process_pid),
-            None => false,
-        })
+        port_check::is_listening_as(port, process_pid)
     })
     .await
     {

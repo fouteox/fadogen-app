@@ -4,7 +4,9 @@ use super::model::GarageConfig;
 use super::repository;
 use crate::domain::services::core::ServiceId;
 use crate::domain::services::core::port_check;
-use crate::domain::services::core::process::{PrimaryStream, spawn_singleton};
+use crate::domain::services::core::process::{
+    PrimaryStream, SINGLETON_READY_TIMEOUT, SingletonProcess, spawn_singleton,
+};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::singleton::RunningSingleton;
 use crate::infra::error::InfraError;
@@ -67,24 +69,20 @@ pub async fn start_garage_internal(
     ]);
 
     spawn_singleton(
-        SERVICE,
+        SingletonProcess {
+            service: SERVICE,
+            command: cmd,
+            primary: PrimaryStream::Stderr,
+            ready_timeout: SINGLETON_READY_TIMEOUT,
+        },
         &running_garage,
-        cmd,
         emitter,
         garage_logs,
-        PrimaryStream::Stderr,
+        move |pid| port_check::is_listening_as(s3_port, pid),
         |spawned| RunningSingleton {
             child: spawned.child,
             pid: spawned.pid,
         },
     )
-    .await?;
-
-    info!(
-        "[Garage] Listening (S3: {}, RPC: {}, Admin: {})",
-        s3_port, rpc_port, admin_port
-    );
-
-    info!("[Garage] Started successfully");
-    Ok(())
+    .await
 }

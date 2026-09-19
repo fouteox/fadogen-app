@@ -4,7 +4,9 @@ use super::model::TYPESENSE_API_KEY;
 use super::repository;
 use crate::domain::services::core::ServiceId;
 use crate::domain::services::core::port_check;
-use crate::domain::services::core::process::{PrimaryStream, spawn_singleton};
+use crate::domain::services::core::process::{
+    PrimaryStream, SINGLETON_READY_TIMEOUT, SingletonProcess, spawn_singleton,
+};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::singleton::RunningSingleton;
 use crate::infra::{command::silent_cmd, paths};
@@ -59,21 +61,20 @@ pub async fn start_typesense_internal(
     ]);
 
     spawn_singleton(
-        SERVICE,
+        SingletonProcess {
+            service: SERVICE,
+            command: cmd,
+            primary: PrimaryStream::Stderr,
+            ready_timeout: SINGLETON_READY_TIMEOUT,
+        },
         &running_typesense,
-        cmd,
         emitter,
         typesense_logs,
-        PrimaryStream::Stderr,
+        move |pid| port_check::is_listening_as(port, pid),
         |spawned| RunningSingleton {
             child: spawned.child,
             pid: spawned.pid,
         },
     )
-    .await?;
-
-    info!("[Typesense] Listening on port {}", port);
-
-    info!("[Typesense] Started successfully");
-    Ok(())
+    .await
 }
