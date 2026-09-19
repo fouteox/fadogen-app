@@ -1,0 +1,57 @@
+name: Windows WSL bench
+
+# The Container mode bench of issue #148, on the WSL machine of Podman. Opt-in:
+# a Windows runner is billed, and GitHub does not guarantee the nested
+# virtualization the machine needs. See docs/testing/container-mode-windows-wsl-bench.md.
+on:
+  workflow_dispatch:
+    inputs:
+      podman_version:
+        description: Podman release to measure, 5.4.2 being the floor of issue #146
+        type: string
+        required: true
+        default: 5.4.2
+      user_mode_networking:
+        description: Initialize the machine with --user-mode-networking
+        type: boolean
+        required: true
+        default: true
+
+concurrency:
+  group: windows-wsl-bench-${{ github.ref }}-${{ inputs.podman_version }}-${{ inputs.user_mode_networking }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Every measure logs its own outcome and the script goes on: one refusal,
+      # nested virtualization first, must not hide what the others would show.
+      - name: Measure
+        shell: pwsh
+        env:
+          PODMAN_VERSION: ${{ inputs.podman_version }}
+          USER_MODE_NETWORKING: ${{ inputs.user_mode_networking }}
+        run: ./scripts/testing/windows-wsl-bench/bench.ps1 -LogDir "$env:RUNNER_TEMP\bench-logs"
+
+      - name: Summarize
+        if: always()
+        shell: pwsh
+        run: |
+          $summary = "$env:RUNNER_TEMP\bench-logs\summary.md"
+          if (Test-Path $summary) { Get-Content $summary | Add-Content $env:GITHUB_STEP_SUMMARY }
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: windows-wsl-bench-${{ inputs.podman_version }}-umn-${{ inputs.user_mode_networking }}
+          path: ${{ runner.temp }}\bench-logs
+          if-no-files-found: warn
