@@ -18,30 +18,63 @@ use crate::infra::command::silent_async_cmd;
 /// image and a unit start may pull one.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The variable that makes `wsl.exe` print UTF-8 instead of UTF-16. Podman
+/// decodes `wsl -l --quiet` as UTF-16: with the variable inherited it no
+/// longer sees its own networking distribution, installs it a second time,
+/// and `machine init` fails on `ERROR_ALREADY_EXISTS`.
+const WSL_UTF8: &str = "WSL_UTF8";
+
 #[derive(Debug, Clone, Copy)]
 pub struct PodmanCli {
     channel: Channel,
+    /// Whether the Machine is a WSL distribution, which only Windows runs.
+    /// Windows shares [`Channel::Machine`] with macOS, so the channel cannot
+    /// tell what differs there: how the Machine is created, the environment
+    /// of every command, and whether its networking mode is a question.
+    wsl: bool,
 }
 
 impl PodmanCli {
-    pub fn new(channel: Channel) -> Self {
-        Self { channel }
+    /// The port of the host running `os`, a value of
+    /// `std::env::consts::OS`: the one source of its channel and of what
+    /// WSL changes.
+    pub fn for_os(os: &str) -> Self {
+        Self {
+            channel: Channel::for_os(os),
+            wsl: os == "windows",
+        }
     }
 
     /// `program <args>` with captured output and no standard input.
-    fn command<S: AsRef<std::ffi::OsStr>>(program: &str, args: &[S]) -> Command {
+    fn command<S: AsRef<std::ffi::OsStr>>(&self, program: &str, args: &[S]) -> Command {
         let mut cmd = silent_async_cmd(program);
         cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if self.wsl {
+            cmd.env_remove(WSL_UTF8);
+        }
         cmd
+    }
+
+    /// The arguments that create the default Machine. Under WSL the host
+    /// gateway only exists with user-mode networking, and no address reaches
+    /// the Windows loopback without it. Every other provider always runs
+    /// that way and takes upstream defaults.
+    fn init_args(&self) -> Vec<&'static str> {
+        let mut args = vec!["machine", "init"];
+        if self.wsl {
+            args.push("--user-mode-networking");
+        }
+        args.push(DEFAULT_MACHINE_NAME);
+        args
     }
 
     /// Runs `podman <args>` to completion and returns its raw output, mapping
     /// a missing executable to [`PodmanError::NotInstalled`].
-    async fn run(args: &[&str], timeout: Option<Duration>) -> Result<CommandOutput> {
-        let output = Self::command("podman", args).output();
+    async fn run(&self, args: &[&str], timeout: Option<Duration>) -> Result<CommandOutput> {
+        let output = self.command("podman", args).output();
         let output = match timeout {
             Some(limit) => {
                 tokio::time::timeout(limit, output)
@@ -57,8 +90,8 @@ impl PodmanCli {
 
     /// Like [`Self::run`] but turns a non-zero exit into
     /// [`PodmanError::CommandFailed`].
-    async fn run_checked(args: &[&str], timeout: Option<Duration>) -> Result<CommandOutput> {
-        let output = Self::run(args, timeout).await?;
+    async fn run_checked(&self, args: &[&str], timeout: Option<Duration>) -> Result<CommandOutput> {
+        let output = self.run(args, timeout).await?;
         if output.success() {
             Ok(output)
         } else {
@@ -73,7 +106,7 @@ impl PodmanCli {
 
 impl PodmanPort for PodmanCli {
     async fn client_version(&self) -> Result<Option<String>> {
-        match Self::run_checked(&["--version"], Some(PROBE_TIMEOUT)).await {
+        match self.run_checked(&["--version"], Some(PROBE_TIMEOUT)).await {
             Ok(output) => parse_version_line(&output.stdout).map(Some),
             Err(PodmanError::NotInstalled) => Ok(None),
             Err(e) => Err(e),
@@ -81,21 +114,23 @@ impl PodmanPort for PodmanCli {
     }
 
     async fn list_machines(&self) -> Result<Vec<Machine>> {
-        let output = Self::run_checked(
-            &["machine", "list", "--format", "json"],
-            Some(PROBE_TIMEOUT),
-        )
-        .await?;
+        let output = self
+            .run_checked(
+                &["machine", "list", "--format", "json"],
+                Some(PROBE_TIMEOUT),
+            )
+            .await?;
         parse_machine_list(&output.stdout)
     }
 
     async fn init_default_machine(&self) -> Result<()> {
-        Self::run_checked(&["machine", "init", DEFAULT_MACHINE_NAME], None).await?;
+        self.run_checked(&self.init_args(), None).await?;
         Ok(())
     }
 
     async fn start_default_machine(&self) -> Result<()> {
-        Self::run_checked(&["machine", "start", DEFAULT_MACHINE_NAME], None).await?;
+        self.run_checked(&["machine", "start", DEFAULT_MACHINE_NAME], None)
+            .await?;
         Ok(())
     }
 
@@ -110,7 +145,7 @@ impl PodmanPort for PodmanCli {
     /// word that must survive intact has to be shell-quoted by the caller.
     async fn ssh(&self, command: &[&str], stdin: Option<&[u8]>) -> Result<CommandOutput> {
         let (program, args) = self.channel.invocation(command);
-        let mut cmd = Self::command(program, &args);
+        let mut cmd = self.command(program, &args);
         if stdin.is_some() {
             cmd.stdin(Stdio::piped());
         }
@@ -190,7 +225,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_channel_runs_the_command_through_a_local_shell() {
-        let podman = PodmanCli::new(Channel::Local);
+        let podman = PodmanCli::for_os("linux");
         let output = podman.ssh(&["echo", "hello"], None).await.unwrap();
         assert_eq!(output.code, Some(0));
         assert_eq!(output.stdout, "hello\n");
@@ -202,7 +237,7 @@ mod tests {
         // The shell re-splits the joined command exactly as the Machine's
         // does: the quoted word survives with its inner spaces, the unquoted
         // ones are split and the operator is interpreted.
-        let podman = PodmanCli::new(Channel::Local);
+        let podman = PodmanCli::for_os("linux");
         let output = podman
             .ssh(
                 &["printf", "'[%s]'", "'two  spaces'", "a", "b", "&&", "echo"],
@@ -215,7 +250,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_channel_feeds_standard_input() {
-        let podman = PodmanCli::new(Channel::Local);
+        let podman = PodmanCli::for_os("linux");
         let output = podman
             .ssh(&["sh"], Some(b"echo from-stdin\n"))
             .await
@@ -225,7 +260,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_channel_returns_the_exit_code_and_stderr_as_data() {
-        let podman = PodmanCli::new(Channel::Local);
+        let podman = PodmanCli::for_os("linux");
         let output = podman
             .ssh(&["echo", "oops", ">&2", ";", "exit", "3"], None)
             .await
@@ -266,6 +301,64 @@ mod tests {
         assert_eq!(Channel::for_os("linux"), Channel::Local);
         assert_eq!(Channel::for_os("macos"), Channel::Machine);
         assert_eq!(Channel::for_os("windows"), Channel::Machine);
+    }
+
+    fn args_of(cmd: &Command) -> Vec<String> {
+        cmd.as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn windows_creates_its_machine_with_user_mode_networking() {
+        assert_eq!(
+            PodmanCli::for_os("windows").init_args(),
+            [
+                "machine",
+                "init",
+                "--user-mode-networking",
+                DEFAULT_MACHINE_NAME
+            ]
+        );
+    }
+
+    #[test]
+    fn macos_creates_its_machine_with_upstream_defaults() {
+        assert_eq!(
+            PodmanCli::for_os("macos").init_args(),
+            ["machine", "init", DEFAULT_MACHINE_NAME]
+        );
+    }
+
+    #[test]
+    fn the_os_picks_the_channel() {
+        assert_eq!(PodmanCli::for_os("linux").channel(), Channel::Local);
+        assert_eq!(PodmanCli::for_os("macos").channel(), Channel::Machine);
+        assert_eq!(PodmanCli::for_os("windows").channel(), Channel::Machine);
+    }
+
+    #[test]
+    fn windows_strips_wsl_utf8_from_every_command() {
+        // Read off the built command, nothing is spawned. An explicit
+        // removal shows as a key without a value.
+        let cmd = PodmanCli::for_os("windows").command("podman", &["machine", "list"]);
+        let removed: Vec<_> = cmd
+            .as_std()
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(removed, ["WSL_UTF8"]);
+        assert_eq!(args_of(&cmd), ["machine", "list"]);
+    }
+
+    #[test]
+    fn macos_and_linux_leave_the_environment_alone() {
+        for os in ["macos", "linux"] {
+            let cmd = PodmanCli::for_os(os).command("podman", &["--version"]);
+            assert_eq!(cmd.as_std().get_envs().count(), 0, "{os}");
+        }
     }
 
     #[test]

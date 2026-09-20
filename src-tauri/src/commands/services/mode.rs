@@ -598,7 +598,7 @@ pub(crate) fn deleted_project_cleanup(
                 }
                 Err(e) => log::warn!("[Octane] Watchers of deleted projects not pruned: {e}"),
             }
-            let podman = crate::infra::podman::PodmanCli::new(Platform::current().podman_channel());
+            let podman = crate::infra::podman::PodmanCli::for_os(Platform::current().os);
             if let Err(e) = remove_orphans_recording(
                 &podman,
                 &pool,

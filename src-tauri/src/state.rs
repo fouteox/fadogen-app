@@ -347,9 +347,7 @@ impl AppState {
         Self {
             db: pool.clone(),
             emitter,
-            podman: PodmanCli::new(
-                crate::domain::services::mode::Platform::current().podman_channel(),
-            ),
+            podman: PodmanCli::for_os(crate::domain::services::mode::Platform::current().os),
             projects: ProjectsState {
                 service: projects::ProjectService::new(pool.clone()),
                 directory_watchers: Arc::new(RwLock::new(HashMap::new())),
