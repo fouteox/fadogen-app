@@ -192,12 +192,22 @@ describe("the next step of an unavailable Engine", () => {
     expect(containerModeCommand(engine("wslUnavailable"))).toBe("wsl --install --no-distribution");
   });
 
+  test("sends a WSL that did not answer to `wsl --status`, never to Podman", async () => {
+    const { t } = await testI18n("en");
+    const status = { ...engine("wslProbeFailed"), probeError: "timed out" };
+    expect(containerModeUnavailableReason(t, status)).toBe("WSL could not be probed: timed out");
+    const step = containerModeNextStep(t, status, { hasMachine: true });
+    expect(step).toContain("wsl --status");
+    expect(step).not.toContain("podman");
+  });
+
   test("hands out a command for a missing WSL alone", () => {
     for (const reason of [
       null,
       "platformUnsupported",
       "podmanNotInstalled",
       "podmanTooOld",
+      "wslProbeFailed",
       "probeFailed",
     ] as const) {
       expect(containerModeCommand({ ...engine(reason), wslCommand: "wsl --update" })).toBeNull();

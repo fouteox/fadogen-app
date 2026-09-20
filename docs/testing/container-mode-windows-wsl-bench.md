@@ -135,7 +135,7 @@ Comment la sortie est lue : comme Podman la lit. La 5.4.0 cherche « kernel file
 | `wsl.exe` introuvable                             | `NotInstalled`                   | `wsl --install --no-distribution` |
 | rien de tout cela, code 0                         | `Ready`                          | aucune                            |
 
-Les deux commandes sont celles que `wsl.exe` imprime lui-même dans ces textes. `--no-distribution` est repris du texte de la fonctionnalité éteinte pour le WSL absent aussi, Podman n'ayant l'usage d'aucune distribution de l'utilisateur. L'app ne lance aucune des deux : elles demandent des droits administrateur.
+Les deux commandes sont celles que `wsl.exe` imprime lui-même dans ces textes. `--no-distribution` est repris du texte de la fonctionnalité éteinte pour le WSL absent aussi, Podman n'ayant l'usage d'aucune distribution de l'utilisateur. L'app ne lance aucune des deux : elles demandent des droits administrateur. Un texte connu l'emporte sur le code de sortie, là où la 6.0.2 lit tout échec comme un WSL absent : l'app garde ainsi la commande du noyau manquant. Une sonde sans réponse, délai de 30 s dépassé ou erreur de lancement, rend le bloqueur `wslProbeFailed` et ne dit rien de WSL.
 
 Une version par défaut à 1 ne bloque pas : Podman importe sa distribution par `wsl --import … --version 2` quelle que soit la valeur par défaut, `pkg/machine/wsl/machine.go`, l. 84 au tag v6.0.2. Le composant WSL 1 éteint ne bloque pas non plus, `IsWSLInstalled` de la 6.0.2 ne le lisant pas : `wutil.go`, l. 80-83.
 

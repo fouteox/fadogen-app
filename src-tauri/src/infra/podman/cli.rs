@@ -71,7 +71,9 @@ impl PodmanCli {
     /// without it.
     fn wsl_status_command(&self) -> Command {
         let mut cmd = self.command("wsl", &["--status"]);
-        cmd.env(WSL_UTF8, "1");
+        // A probe that outlives its timeout must not pile up behind the
+        // status polls.
+        cmd.env(WSL_UTF8, "1").kill_on_drop(true);
         cmd
     }
 
@@ -254,8 +256,8 @@ fn parse_wsl_status(code: Option<i32>, stdout: &[u8]) -> WslStatus {
 }
 
 /// The text of a `wsl.exe` output. The inbox `wsl.exe` ignores `WSL_UTF8`
-/// and writes UTF-16LE, which Podman 5.4.0 decodes for that reason
-/// (`wutil.go`, l. 122). A NUL byte tells the two apart: UTF-8 text holds
+/// and writes UTF-16LE, which Podman 5.4.0 decodes for that reason:
+/// `wutil.go`, l. 122. A NUL byte tells the two apart: UTF-8 text holds
 /// none, and UTF-16 holds one per ASCII character.
 fn decode_wsl_output(bytes: &[u8]) -> String {
     if !bytes.contains(&0) {
