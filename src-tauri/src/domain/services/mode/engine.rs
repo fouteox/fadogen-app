@@ -219,6 +219,9 @@ pub enum ContainerModeBlocker {
     WslUnavailable,
     PodmanNotInstalled,
     PodmanTooOld,
+    /// `wsl --status` gave no answer to read, which says nothing of WSL;
+    /// the detail is in [`PodmanStatus::probe_error`].
+    WslProbeFailed,
     /// The boundary failed to answer (timeout, unreadable output); the
     /// detail is in [`PodmanStatus::probe_error`].
     ProbeFailed,
@@ -263,9 +266,9 @@ impl PodmanStatus {
                 version: self.version.clone().unwrap_or_default(),
                 minimum: self.minimum_version.clone(),
             }),
-            Some(ContainerModeBlocker::ProbeFailed) => Err(ServiceError::PodmanProbeFailed(
-                self.probe_error.clone().unwrap_or_default(),
-            )),
+            Some(ContainerModeBlocker::ProbeFailed | ContainerModeBlocker::WslProbeFailed) => Err(
+                ServiceError::PodmanProbeFailed(self.probe_error.clone().unwrap_or_default()),
+            ),
         }
     }
 }
@@ -304,7 +307,9 @@ pub async fn detect(podman: &impl PodmanPort, platform: Platform) -> PodmanStatu
     let wsl = if platform.needs_wsl() {
         match podman.wsl_status().await {
             Ok(Some(status)) => WslProbe::Found(status),
-            Ok(None) => WslProbe::NotNeeded,
+            // A port that reads nothing where the platform needs WSL is
+            // miswired, and silence must not read as a WSL that is there.
+            Ok(None) => WslProbe::Failed("the port did not probe WSL".into()),
             Err(e) => {
                 log::warn!("[Mode] WSL probe failed: {e}");
                 WslProbe::Failed(e.to_string())
@@ -346,14 +351,14 @@ pub fn evaluate(platform: Platform, probe: &Probe, wsl: &WslProbe) -> PodmanStat
 }
 
 /// The blocker of a platform the Container mode is open to, `None` when the
-/// mode is available. Apart from the portal, so that what Windows owes to
-/// WSL is decided before the mode opens to it.
+/// mode is available. Apart from the portal, which [`evaluate`] applies
+/// first and which says nothing of WSL nor of Podman.
 fn blocker_behind_the_portal(probe: &Probe, wsl: &WslProbe) -> Option<ContainerModeBlocker> {
     match wsl {
         WslProbe::Found(status) if status.remedy().is_some() => {
             return Some(ContainerModeBlocker::WslUnavailable);
         }
-        WslProbe::Failed(_) => return Some(ContainerModeBlocker::ProbeFailed),
+        WslProbe::Failed(_) => return Some(ContainerModeBlocker::WslProbeFailed),
         WslProbe::Found(_) | WslProbe::NotNeeded => {}
     }
     match probe {
@@ -732,8 +737,17 @@ mod tests {
                 &Probe::Found("6.1.2".into()),
                 &WslProbe::Failed("timed out".into())
             ),
-            Some(ContainerModeBlocker::ProbeFailed)
+            Some(ContainerModeBlocker::WslProbeFailed)
         );
+    }
+
+    #[tokio::test]
+    async fn a_port_that_reads_no_wsl_where_the_platform_needs_it_is_a_failed_probe() {
+        let podman = ScriptedPodman::new()
+            .version(Some("6.1.2"))
+            .wsl_status(Ok(None));
+        let status = detect(&podman, WINDOWS_X64).await;
+        assert!(status.probe_error.is_some());
     }
 
     #[test]

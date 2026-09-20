@@ -655,6 +655,11 @@ export type ContainerModeBlocker = "platformUnsupported" |
  */
 "wslUnavailable" | "podmanNotInstalled" | "podmanTooOld" | 
 /**
+ *  `wsl --status` gave no answer to read, which says nothing of WSL;
+ *  the detail is in [`PodmanStatus::probe_error`].
+ */
+"wslProbeFailed" | 
+/**
  *  The boundary failed to answer (timeout, unreadable output); the
  *  detail is in [`PodmanStatus::probe_error`].
  */

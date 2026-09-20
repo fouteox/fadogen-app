@@ -27,6 +27,8 @@ export function containerModeUnavailableReason(t: TFunction, podman: PodmanStatu
         version: podman.version ?? "",
         minimum: podman.minimumVersion,
       });
+    case "wslProbeFailed":
+      return t("WSL could not be probed: {{detail}}", { detail: podman.probeError ?? "" });
     case "probeFailed":
       return t("Podman could not be probed: {{detail}}", { detail: podman.probeError ?? "" });
   }
@@ -73,6 +75,8 @@ export function containerModeNextStep(
             "Update Podman to {{minimum}} or later yourself with the package manager of your distribution, then come back here.",
             values,
           );
+    case "wslProbeFailed":
+      return t("Check that `wsl --status` works in a terminal, then come back here.");
     case "probeFailed":
       return t("Check that `podman --version` works in a terminal, then come back here.");
   }
