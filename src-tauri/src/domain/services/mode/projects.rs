@@ -687,19 +687,18 @@ fn refuse_a_shared_member_port_conflict(
     bound.extend(cache.map(|cache| ("cache", cache.port)));
     if let Some(typesense) = typesense {
         bound.push(("Typesense", typesense.port));
-        bound.push(("Typesense", catalog::TYPESENSE_MEMBER_PEERING_PORT));
+        bound.push(("Typesense peering", catalog::TYPESENSE_MEMBER_PEERING_PORT));
     }
     if garage.is_some() {
         bound.extend(catalog::GARAGE_MEMBER_PORTS.map(|port| ("Garage", port)));
     }
     for (index, (member, port)) in bound.iter().enumerate() {
-        if let Some((other, _)) = bound[..index]
-            .iter()
-            .find(|(other, taken)| taken == port && other != member)
-        {
+        // Every entry is a listener of its own, two of one member
+        // included: Typesense on its own peering port cannot start either.
+        if let Some((other, _)) = bound[..index].iter().find(|(_, taken)| taken == port) {
             return Err(ServiceError::InvalidInput(format!(
-                "project {project_name} cannot run in a pod: its {member} member and its \
-                 {other} member would both listen on port {port}, change one of them in the .env"
+                "project {project_name} cannot run in a pod: {member} and {other} would both \
+                 listen on port {port} there, change one of them in the .env"
             )));
         }
     }
@@ -4017,6 +4016,8 @@ mod tests {
                 "3900",
             ),
             ("TYPESENSE_PORT=6379\nSESSION_DRIVER=redis\n", "6379"),
+            // Its own peering port: one member, two listeners.
+            ("TYPESENSE_PORT=8107\n", "8107"),
         ] {
             write_env(
                 "clashing",
