@@ -9,6 +9,15 @@ export const modeQueries = {
       queryKey: modeKeys.status(),
       queryFn: () => api.getModeStatus(),
     }),
+  // What the platform's metadata serves does not move within a session,
+  // and a read that failed is an open question a form does not retry into.
+  nativeBuilds: () =>
+    queryOptions({
+      queryKey: modeKeys.nativeBuilds(),
+      queryFn: () => api.getNativeBuilds(),
+      staleTime: Infinity,
+      retry: false,
+    }),
   unitLogs: (service: string) =>
     queryOptions({
       queryKey: modeKeys.unitLogs(service),

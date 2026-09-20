@@ -2,7 +2,7 @@ import i18n from "i18next";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
-import { events } from "@/bindings";
+import { events, type NativeBuilds } from "@/bindings";
 import { modeQueries } from "@/lib/queries/mode";
 import { caddyKeys, modeKeys, projectKeys } from "@/lib/query-keys";
 import { cleanupListeners } from "@/lib/tauri-utils";
@@ -18,6 +18,14 @@ import type { DevMode, ImagePullProgress, MachineState, ModeStatus } from "@/typ
 export function useModeStatus(): ModeStatus | null {
   const { data } = useQuery(modeQueries.status());
   return data ?? null;
+}
+
+/**
+ * The native builds this platform serves, `undefined` while they are being
+ * read and when the read failed: a creation form then warns of nothing.
+ */
+export function useNativeBuilds(): NativeBuilds | undefined {
+  return useQuery(modeQueries.nativeBuilds()).data;
 }
 
 /**
