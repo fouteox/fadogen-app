@@ -108,18 +108,20 @@ pub async fn initialize_cluster_with(cli: &impl GarageCli) -> Result<()> {
     Ok(())
 }
 
-/// Waits up to 10 seconds for Garage to be ready. The node is asked first
-/// and the pause only follows a refusal, so a node already up costs no
-/// wait.
+/// Waits up to 10 seconds for Garage to be ready. The node is asked first,
+/// so one already up costs no wait, and once more after each of the twenty
+/// pauses, the last included: the window closes on an observation.
 async fn wait_for_ready(cli: &impl GarageCli) -> Result<()> {
-    for i in 0..20 {
+    for attempt in 0..=20 {
+        if attempt > 0 {
+            debug!("[Garage] Waiting for startup ({attempt}/20)...");
+            sleep(Duration::from_millis(500)).await;
+        }
         if let Ok(output) = cli.run(&["status"]).await
             && output.success
         {
             return Ok(());
         }
-        debug!("[Garage] Waiting for startup ({}/20)...", i + 1);
-        sleep(Duration::from_millis(500)).await;
     }
 
     Err(ServiceError::InitFailed(

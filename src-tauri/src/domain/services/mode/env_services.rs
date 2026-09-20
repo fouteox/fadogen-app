@@ -48,11 +48,33 @@ pub struct DerivedShared {
     /// `AWS_BUCKET` when [`Self::s3_endpoint`] holds: the bucket a Garage
     /// member is initialized with.
     pub s3_bucket: Option<String>,
+    /// Whether `TYPESENSE_API_KEY` is the key every Fadogen Typesense is
+    /// started with: the local server is then Fadogen's, and not one the
+    /// developer runs on the loopback under a key of their own.
+    pub typesense_managed: bool,
+    /// Whether `AWS_ACCESS_KEY_ID` is the key every Fadogen Garage imports,
+    /// which tells it from a MinIO the developer runs on the loopback.
+    pub s3_managed: bool,
     /// `AWS_ENDPOINT` on the host loopback, which is the native Garage (or
     /// whatever S3 server the user runs there). Its port and path stand.
     pub s3_endpoint: Option<SharedEndpoint>,
     /// What `REVERB_HOST` says about the shared native Reverb.
     pub reverb: Option<DerivedReverb>,
+}
+
+impl DerivedShared {
+    /// Whether the project indexes on Fadogen's own Typesense, the only one
+    /// a pod may carry as a member (ADR 0025): a local server under another
+    /// key is the developer's, reached on the gateway as the `.env` writes
+    /// it, and a member under Fadogen's key would refuse its client.
+    pub fn uses_fadogen_typesense(&self) -> bool {
+        self.typesense && self.typesense_managed
+    }
+
+    /// Whether the project stores on Fadogen's own Garage, likewise.
+    pub fn uses_fadogen_garage(&self) -> bool {
+        self.s3_endpoint.is_some() && self.s3_managed
+    }
 }
 
 /// How a project's `.env` addresses the shared native Reverb.
@@ -358,6 +380,10 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
             .and_then(|_| get("AWS_BUCKET"))
             .filter(|bucket| !bucket.is_empty())
             .map(str::to_string),
+        typesense_managed: get("TYPESENSE_API_KEY")
+            == Some(crate::domain::services::typesense::model::TYPESENSE_API_KEY),
+        s3_managed: get("AWS_ACCESS_KEY_ID")
+            == Some(crate::domain::services::garage::model::GARAGE_ACCESS_KEY_ID),
         s3_endpoint,
         // The name is composed the way the Caddyfile mounts its block and
         // the generation writes the `.env`, never spelled out here: the

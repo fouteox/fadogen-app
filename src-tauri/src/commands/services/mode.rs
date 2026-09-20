@@ -255,6 +255,20 @@ async fn read_native_builds(
     Ok((metadata, builds))
 }
 
+/// [`read_native_builds`] for whoever shapes a pod from it, a project
+/// gesture or a Container-mode creation. The read fails as a whole when the
+/// datastore metadata cannot be had: nothing was learnt of the platform
+/// then, and an open question is not a missing build.
+pub(crate) async fn native_builds_or_served(state: &AppState, asked: SharedUse) -> NativeBuilds {
+    match read_native_builds(state, asked).await {
+        Ok((_, builds)) => builds,
+        Err(e) => {
+            log::warn!("[Mode] Native builds unread, the pod takes no new member: {e}");
+            NativeBuilds::all_served()
+        }
+    }
+}
+
 /// The native builds this platform serves for the services it may lack,
 /// what a creation form says on the cards of the services a project could
 /// not come back native with (ADR 0025). A form has no project to plan for,
@@ -950,16 +964,7 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
     }
 
     async fn native_builds(&mut self, asked: SharedUse) -> NativeBuilds {
-        match read_native_builds(self.state, asked).await {
-            Ok((_, builds)) => builds,
-            // The read fails as a whole when the datastore metadata cannot
-            // be had: nothing was learnt of the platform, and an open
-            // question is not a missing build.
-            Err(e) => {
-                log::warn!("[Mode] Native builds unread, the pod takes no new member: {e}");
-                NativeBuilds::all_served()
-            }
-        }
+        native_builds_or_served(self.state, asked).await
     }
 
     async fn orphan_sweep_completed(&mut self) {

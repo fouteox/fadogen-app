@@ -1417,7 +1417,11 @@ mod tests {
         std::fs::create_dir_all(&path).unwrap();
         std::fs::write(
             path.join(".env"),
-            format!("AWS_ENDPOINT=http://127.0.0.1:3900\nAWS_BUCKET={name}\n"),
+            format!(
+                "AWS_ENDPOINT=http://127.0.0.1:3900\nAWS_BUCKET={name}\n\
+                 AWS_ACCESS_KEY_ID={}\n",
+                crate::domain::services::garage::model::GARAGE_ACCESS_KEY_ID
+            ),
         )
         .unwrap();
         crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone())
