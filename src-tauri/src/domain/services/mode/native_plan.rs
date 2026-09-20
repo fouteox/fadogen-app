@@ -893,6 +893,63 @@ mod tests {
     }
 
     #[test]
+    fn the_project_that_warns_three_times_on_windows_says_nothing_on_macos() {
+        // The same project on both benches, a Valkey member, Typesense and
+        // Garage: only the metadata differs, and the platform that serves
+        // every binary installs the member's own engine and warns of
+        // nothing.
+        let derived = laravel(
+            "CACHE_STORE=redis\nREDIS_HOST=127.0.0.1\nREDIS_PORT=6379\n\
+             SCOUT_DRIVER=typesense\nTYPESENSE_HOST=127.0.0.1\nTYPESENSE_PORT=8108\n\
+             AWS_ENDPOINT=http://127.0.0.1:3900\n",
+        );
+        let plan_on = |metadata: &ServicesMetadata, shared_available: bool| {
+            build_plan(&NativePlanInputs {
+                derived: &derived,
+                installed: &[],
+                deposited_database: None,
+                deposited_cache: Some((CacheEngine::Valkey, "9".to_string())),
+                copy_due: CopyDue::default(),
+                metadata,
+                typesense_available: shared_available,
+                garage_available: shared_available,
+            })
+        };
+
+        let windows = plan_on(&windows_metadata(), false);
+        assert_eq!(
+            windows.warnings,
+            vec![
+                NativePlanWarning::CacheNotCopied {
+                    pod_service: ServiceType::Valkey,
+                    pod_major: "9".to_string(),
+                    native_service: ServiceType::Redis,
+                    native_major: "8".to_string(),
+                },
+                NativePlanWarning::SharedServiceUnavailable {
+                    service: SharedService::Typesense,
+                },
+                NativePlanWarning::SharedServiceUnavailable {
+                    service: SharedService::Garage,
+                },
+            ]
+        );
+        // None of them blocks: the developer's validation lets it through.
+        assert!(windows.require_consent(true).is_ok());
+
+        let macos = plan_on(&macos_metadata(), true);
+        assert_eq!(
+            macos.installs,
+            vec![NativeInstall {
+                service_type: ServiceType::Valkey,
+                major: "9".to_string(),
+                port: 6379,
+            }]
+        );
+        assert_eq!(macos.warnings, vec![]);
+    }
+
+    #[test]
     fn a_port_a_connection_url_carries_is_written_back_into_that_url() {
         // A Symfony project has no split keys: Doctrine reads DATABASE_URL
         // alone, so the port moves inside it and every other component the

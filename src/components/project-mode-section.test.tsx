@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { Settings } from "@/bindings";
+import type { NativeSwitchPlan, Settings } from "@/bindings";
 import { modeKeys, settingsKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { fullProject, modeStatus } from "@/test/units";
@@ -55,9 +55,15 @@ afterEach(() => {
 });
 
 /** The section as the page mounts it, its reads seeded and no command reaching a backend. */
-async function renderSection(mode: DevMode, language = "en") {
+async function renderSection(
+  mode: DevMode,
+  language = "en",
+  plan: NativeSwitchPlan = { installs: [], envWrites: [], warnings: [] },
+) {
   mockIPC((cmd) => {
     switch (cmd) {
+      case "plan_native_switch":
+        return plan;
       case "get_mode_status":
         return modeStatus(fullProject());
       case "get_settings":
@@ -91,5 +97,32 @@ describe("what a project's page says of the Container mode", () => {
     await renderSection(DEV_MODE.NATIVE);
     expect(screen.getByText("Served from the PHP-FPM of its version")).toBeTruthy();
     expect(screen.queryByText(NOTE.en)).toBeNull();
+  });
+});
+
+describe("what entering the Container mode announces", () => {
+  test("a native project reads, before it switches, what its way back will lose here", async () => {
+    await renderSection(DEV_MODE.NATIVE, "en", {
+      installs: [],
+      envWrites: [],
+      warnings: [{ kind: "sharedServiceUnavailable", service: "typesense" }],
+    });
+    // The popup positions itself in a promise of its own, settled here.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("combobox"));
+    });
+    // Base UI only commits a mouse click that started on the item itself.
+    const option = await screen.findByRole("option", { name: "Container" });
+    await act(async () => {
+      fireEvent.pointerDown(option, { pointerType: "mouse" });
+      fireEvent.click(option, { detail: 1 });
+    });
+    // The plan is read over IPC, outside any event handler.
+    await waitFor(() =>
+      expect(screen.getByText(/Typesense has no native build on this system/)).toBeTruthy(),
+    );
+    expect(screen.getByText("On the way back")).toBeTruthy();
+    const confirm = screen.getByRole("button", { name: "Switch to Container mode" });
+    expect(confirm.hasAttribute("disabled")).toBe(false);
   });
 });
