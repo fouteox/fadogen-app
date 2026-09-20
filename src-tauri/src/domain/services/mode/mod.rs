@@ -18,6 +18,7 @@ pub mod images;
 pub mod linger;
 pub mod machine;
 pub mod manager;
+pub mod member_owed;
 mod member_wait;
 pub mod model;
 pub mod native_link;
