@@ -98,7 +98,8 @@ impl ProjectPod {
 
     /// The emitter's view of this project on `platform`, which decides what
     /// the pod owes to its host: the gateway to the shared services, the
-    /// user of the PHP member and the relabel of the project mount.
+    /// user of the PHP member, the relabel of the project mount and the
+    /// name of the project tree where the Engine runs.
     fn spec_on(&self, platform: Platform) -> ProjectPodSpec<'_> {
         ProjectPodSpec {
             slug: &self.slug,
@@ -502,6 +503,7 @@ async fn resolve_pod(
         replayed_off,
         born_cache,
     } = identity;
+    let (path, webroot) = named_tree(Platform::current(), Path::new(&project.path))?;
     let php_version = resolve_php_version(pool, project, &mut shared.default_php).await?;
     // The user's native PHP settings travel into the container's PHP_*
     // variables (issue #56). A missing php.ini resolves to the defaults; an
@@ -567,8 +569,8 @@ async fn resolve_pod(
         project_id: project.id.clone(),
         replayed_off,
         slug,
-        path: PathBuf::from(&project.path),
-        webroot: resolve_webroot(Path::new(&project.path)),
+        path,
+        webroot,
         php_version,
         php_config: php_settings,
         image,
@@ -582,6 +584,16 @@ async fn resolve_pod(
         s3_endpoint: derived.shared.s3_endpoint,
         reverb,
     })
+}
+
+/// The tree of a project and its webroot, once `platform` is known to name
+/// both where the Engine runs. A tree it cannot name refuses this project
+/// alone, here, so the emitter and the write probe never meet one.
+fn named_tree(platform: Platform, project_path: &Path) -> Result<(PathBuf, PathBuf)> {
+    let webroot = resolve_webroot(project_path);
+    platform.machine_path(project_path)?;
+    platform.machine_path(&webroot)?;
+    Ok((project_path.to_path_buf(), webroot))
 }
 
 /// The project's database member, its major settled by [`database_major`]:
@@ -2294,6 +2306,7 @@ mod tests {
     use crate::domain::services::datastore::model::ServiceType;
     use crate::domain::services::mode::engine::{php_member_user, project_mount_relabel};
     use crate::domain::units::catalog::{CacheEngine, CachePrefixes, DatabaseEngine};
+    use crate::domain::units::model::VolumeSource;
     use sqlx::sqlite::SqlitePoolOptions;
 
     /// A migrated SQLite database in a temp dir, plus a reference directory.
@@ -4033,6 +4046,135 @@ mod tests {
         assert!(!render(Platform::MACOS_ARM64).contains("User="));
     }
 
+    /// The `--volume` word of the write probe run on `platform` for `pod`,
+    /// as the remote shell receives it.
+    async fn probe_volume_on(platform: Platform, pod: &ProjectPod) -> String {
+        use crate::infra::podman::fake::{PodmanCall, ScriptedPodman};
+        let podman = ScriptedPodman::on(platform.podman_channel())
+            .ssh_output(crate::infra::podman::CommandOutput::default());
+        // The host side of the round trip is not arranged: only the
+        // recorded command matters here.
+        let _ = super::super::probe::probe_project_write(&podman, platform, &pod.path, &pod.image)
+            .await;
+        let calls = podman.calls();
+        let [PodmanCall::Ssh { command, .. }] = calls.as_slice() else {
+            panic!("one probe command expected, got {calls:?}");
+        };
+        let at = command
+            .iter()
+            .position(|word| word == "--volume")
+            .expect("the probe mounts the project");
+        command[at + 1].clone()
+    }
+
+    #[tokio::test]
+    async fn the_platform_decides_the_name_of_the_project_mount() {
+        // The member and the write probe mount the tree under the name the
+        // platform gives it, read from one source, on both sides of the
+        // volume: the host path where the path identity holds, the WSL
+        // name in the Windows Machine, which Windows cannot tell from macOS
+        // by its channel (ADR 0014).
+        let windows = Platform {
+            os: "windows",
+            arch: "x86_64",
+        };
+        let linux = Platform {
+            os: "linux",
+            arch: "x86_64",
+        };
+        let windows_pod = ProjectPod {
+            path: PathBuf::from(r"C:\Users\Zoé\My Projects\alpha"),
+            webroot: PathBuf::from(r"C:\Users\Zoé\My Projects\alpha\public"),
+            octane: true,
+            ..plain_pod("alpha")
+        };
+        for (platform, pod, name) in [
+            (windows, &windows_pod, "/mnt/c/Users/Zoé/My Projects/alpha"),
+            (linux, &plain_pod("alpha"), "/tmp/alpha"),
+            (Platform::MACOS_ARM64, &plain_pod("alpha"), "/tmp/alpha"),
+        ] {
+            assert_eq!(
+                platform
+                    .machine_path(&pod.path)
+                    .expect("the tree has a name"),
+                name,
+                "{platform:?}"
+            );
+            let member = catalog::project_php(&pod.spec_on(platform)).expect("PHP 8.4 image");
+            let mounts: Vec<_> = member
+                .volumes
+                .iter()
+                .map(|mount| (mount.source.clone(), mount.target.clone()))
+                .collect();
+            assert_eq!(
+                mounts,
+                [(VolumeSource::HostPath(name.into()), name.to_string())],
+                "{platform:?}"
+            );
+            let options = project_mount_relabel(platform.podman_channel())
+                .map(|relabel| format!(":{relabel}"))
+                .unwrap_or_default();
+            assert_eq!(
+                probe_volume_on(platform, pod).await,
+                format!("'{name}:{name}{options}'"),
+                "{platform:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_hands_its_member_every_path_under_the_machine_name() {
+        // Inside the container the tree lives at its mount target, so the
+        // base directory, the webroot and the Octane command follow the
+        // name of the mount and never the Windows path.
+        let windows = Platform {
+            os: "windows",
+            arch: "x86_64",
+        };
+        let pod = ProjectPod {
+            path: PathBuf::from(r"D:\a\alpha"),
+            webroot: PathBuf::from(r"D:\a\alpha\public"),
+            octane: true,
+            ..plain_pod("alpha")
+        };
+        let rendered = catalog::project_php(&pod.spec_on(windows))
+            .expect("PHP 8.4 image")
+            .render();
+        for line in [
+            "\nVolume=/mnt/d/a/alpha:/mnt/d/a/alpha\n",
+            "\nEnvironment=APP_BASE_DIR=/mnt/d/a/alpha\n",
+            "/mnt/d/a/alpha/public",
+            "/mnt/d/a/alpha/artisan octane:start",
+        ] {
+            assert!(rendered.contains(line), "{line}: {rendered}");
+        }
+        assert!(!rendered.contains("D:"), "{rendered}");
+    }
+
+    #[test]
+    fn a_tree_the_platform_cannot_name_refuses_the_resolution_of_its_pod() {
+        // A project on a network share has no name inside the Windows
+        // Machine: its pod refuses to resolve, by the named error, before
+        // any Unit is composed. The same tree resolves where the path
+        // identity holds.
+        let windows = Platform {
+            os: "windows",
+            arch: "x86_64",
+        };
+        let share = Path::new(r"\\server\share\alpha");
+        let refused = named_tree(windows, share).expect_err("a share has no name");
+        assert!(
+            matches!(
+                &refused,
+                ServiceError::UntranslatablePath { path, .. } if path == r"\\server\share\alpha"
+            ),
+            "{refused:?}"
+        );
+        let (path, _) = named_tree(windows, Path::new(r"D:\a\alpha")).expect("a drive path");
+        assert_eq!(path, Path::new(r"D:\a\alpha"));
+        named_tree(Platform::MACOS_ARM64, share).expect("named as it is");
+    }
+
     #[test]
     fn the_platform_decides_the_relabel_of_the_project_mount() {
         // The mount takes its relabel from the source the write probe
@@ -4122,6 +4264,10 @@ mod tests {
             path: String::new(),
         };
         let pod = ProjectPod {
+            // A tree the Windows platform can name: the member refuses any
+            // other at the resolution of its pod.
+            path: PathBuf::from(r"D:\a\alpha"),
+            webroot: PathBuf::from(r"D:\a\alpha\public"),
             typesense: true,
             s3_endpoint: Some(endpoint),
             reverb: Some(catalog::SharedReverb {

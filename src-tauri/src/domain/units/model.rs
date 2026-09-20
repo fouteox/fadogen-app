@@ -7,7 +7,7 @@
 //! module performs no I/O and never talks to Podman or systemd.
 
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A container image pinned to an explicit tag.
 ///
@@ -94,6 +94,86 @@ impl std::fmt::Display for MountRelabel {
         match self {
             Self::Shared => f.write_str("z"),
         }
+    }
+}
+
+/// How the host names one of its trees where the Engine runs. A fact of
+/// the platform, which the PHP member and the write probe both read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathNaming {
+    /// The tree keeps its host path, the path identity of ADR 0014.
+    Identity,
+    /// WSL mounts every drive of a Windows host below `/mnt/` under its
+    /// lowercased letter, so `D:\a\projet` is `/mnt/d/a/projet`. Measured
+    /// at the bench on `D:` alone, with neither a space nor a non-ASCII
+    /// character (ADR 0014). The rule reads the text alone: a letter WSL
+    /// does not mount, a mapped network drive for one, still takes a name,
+    /// and the write probe is what refuses it.
+    WslDrives,
+}
+
+impl PathNaming {
+    /// The name of `path` where the Engine runs. A path the rule cannot
+    /// name is refused by its reason rather than handed over as a wrong
+    /// name.
+    pub fn name(self, path: &Path) -> Result<String, Untranslatable> {
+        match self {
+            Self::Identity => Ok(path.display().to_string()),
+            Self::WslDrives => path
+                .to_str()
+                .ok_or(Untranslatable::NotUnicode)
+                .and_then(wsl_drive_path),
+        }
+    }
+}
+
+/// Works on the text of the path: `std::path` knows neither a drive letter
+/// nor a backslash off Windows, where the tests run. Both separators are
+/// taken, Windows accepting them mixed.
+fn wsl_drive_path(path: &str) -> Result<String, Untranslatable> {
+    let path = path.replace('\\', "/");
+    if path.starts_with("//?/") || path.starts_with("//./") {
+        return Err(Untranslatable::Verbatim);
+    }
+    if path.starts_with("//") {
+        return Err(Untranslatable::Unc);
+    }
+    let mut chars = path.chars();
+    let (Some(drive), Some(':'), Some('/')) = (chars.next(), chars.next(), chars.next()) else {
+        return Err(Untranslatable::NotOnDrive);
+    };
+    if !drive.is_ascii_alphabetic() {
+        return Err(Untranslatable::NotOnDrive);
+    }
+    let mut machine = format!("/mnt/{}", drive.to_ascii_lowercase());
+    for component in chars.as_str().split('/').filter(|part| !part.is_empty()) {
+        machine.push('/');
+        machine.push_str(component);
+    }
+    Ok(machine)
+}
+
+/// Why a Windows path has no name inside the Machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Untranslatable {
+    /// `\\server\share`: a network share is no drive of the Machine.
+    Unc,
+    /// `\\?\` or `\\.\`: a verbatim or device path.
+    Verbatim,
+    /// Anything that does not start at the root of a drive letter.
+    NotOnDrive,
+    /// A path that is not Unicode, which no text rule can rewrite.
+    NotUnicode,
+}
+
+impl std::fmt::Display for Untranslatable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unc => "a network share is not mounted inside the Machine",
+            Self::Verbatim => "a verbatim or device path is not supported",
+            Self::NotOnDrive => "the path does not start at the root of a drive letter",
+            Self::NotUnicode => "the path is not valid Unicode",
+        })
     }
 }
 
@@ -373,5 +453,66 @@ impl From<VolumeUnit> for Unit {
 impl From<PodUnit> for Unit {
     fn from(unit: PodUnit) -> Self {
         Self::Pod(unit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_windows_path_is_named_under_mnt_with_its_drive_lowercased() {
+        // Measured at the bench on `D:` alone: `D:\a\projet` is
+        // `/mnt/d/a/projet` inside the Machine. Every other row follows the
+        // same rule without a measure of its own.
+        for (host, machine) in [
+            (r"D:\a\projet", "/mnt/d/a/projet"),
+            (r"C:\Users\dev\projet", "/mnt/c/Users/dev/projet"),
+            (r"c:\Users\dev\projet", "/mnt/c/Users/dev/projet"),
+            (r"d:\a\projet", "/mnt/d/a/projet"),
+            (
+                r"C:\Users\dev\My Projects\app",
+                "/mnt/c/Users/dev/My Projects/app",
+            ),
+            (r"C:\Users\Zoé\café\проект", "/mnt/c/Users/Zoé/café/проект"),
+            ("C:/Users/dev/projet", "/mnt/c/Users/dev/projet"),
+            (
+                r"C:\Users/dev\projet/public",
+                "/mnt/c/Users/dev/projet/public",
+            ),
+            (r"D:\a\projet\", "/mnt/d/a/projet"),
+            (r"D:\", "/mnt/d"),
+        ] {
+            assert_eq!(
+                PathNaming::WslDrives.name(Path::new(host)).as_deref(),
+                Ok(machine),
+                "{host}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_windows_path_with_no_name_in_the_machine_is_refused_by_its_reason() {
+        for (host, reason) in [
+            (r"\\server\share\projet", Untranslatable::Unc),
+            ("//server/share/projet", Untranslatable::Unc),
+            (r"\\wsl.localhost\Ubuntu\home\dev", Untranslatable::Unc),
+            (r"\\?\C:\Users\dev\projet", Untranslatable::Verbatim),
+            (r"\\?\UNC\server\share", Untranslatable::Verbatim),
+            (r"\\.\C:\Users\dev", Untranslatable::Verbatim),
+            (r"projet\public", Untranslatable::NotOnDrive),
+            (r".\projet", Untranslatable::NotOnDrive),
+            (r"C:projet", Untranslatable::NotOnDrive),
+            (r"\Users\dev\projet", Untranslatable::NotOnDrive),
+            ("/Users/dev/projet", Untranslatable::NotOnDrive),
+            (r"1:\projet", Untranslatable::NotOnDrive),
+            ("", Untranslatable::NotOnDrive),
+        ] {
+            assert_eq!(
+                PathNaming::WslDrives.name(Path::new(host)),
+                Err(reason),
+                "{host}"
+            );
+        }
     }
 }

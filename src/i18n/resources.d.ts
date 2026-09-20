@@ -595,6 +595,7 @@ export default interface Resources {
     "The pod pins versions, it does not isolate the project's code from your machine.": "The pod pins versions, it does not isolate the project's code from your machine.",
     "The pod runs {{podService}} {{podMajor}} and the project comes back on {{nativeService}} {{nativeMajor}}: the keys of its cache stay in the pod.": "The pod runs {{podService}} {{podMajor}} and the project comes back on {{nativeService}} {{nativeMajor}}: the keys of its cache stay in the pod.",
     "The port-binding capability of Caddy could not be read: {{detail}}": "The port-binding capability of Caddy could not be read: {{detail}}",
+    "The project path {{path}} has no name inside the Machine: {{detail}}": "The project path {{path}} has no name inside the Machine: {{detail}}",
     "The project with ID \"{{id}}\" was not found.": "The project with ID \"{{id}}\" was not found.",
     "The switch state could not be read": "The switch state could not be read",
     "The team with ID \"{{id}}\" was not found.": "The team with ID \"{{id}}\" was not found.",

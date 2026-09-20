@@ -335,6 +335,14 @@ impl ErrorInfo for ServiceError {
                     detail: detail.clone(),
                 },
             ),
+            Self::UntranslatablePath { path, detail } => (
+                "untranslatablePath",
+                "The project path {{path}} has no name inside the Machine: {{detail}}",
+                ErrorArgs::PathDetail {
+                    path: path.clone(),
+                    detail: detail.clone(),
+                },
+            ),
             Self::TunnelUnavailableInContainerMode => (
                 "tunnelUnavailableInContainerMode",
                 "A project in Container mode cannot open a local tunnel; tunnels will come with the projects in containers",
