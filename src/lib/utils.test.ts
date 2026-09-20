@@ -33,3 +33,48 @@ describe("getErrorMessage on a missing shared library", () => {
     expect(message).not.toContain("{{");
   });
 });
+
+// What the backend serializes when a switch is refused over WSL, under
+// Windows: the command is the one `wsl.exe` prints itself.
+const wslUnavailable: AppError = {
+  kind: "wslUnavailable",
+  message:
+    "WSL 2 is not available on this computer; run `{{command}}` yourself in an administrator terminal",
+  args: { command: "wsl --update" },
+};
+
+const wslProbeFailed: AppError = {
+  kind: "wslProbeFailed",
+  message: "WSL could not be probed: {{detail}}",
+  args: { detail: "`wsl --status` could not be read: timed out" },
+};
+
+describe("getErrorMessage on a refusal that comes from WSL", () => {
+  afterEach(async () => {
+    await i18n.changeLanguage("en");
+  });
+
+  test("names the command the user runs", () => {
+    expect(getErrorMessage(wslUnavailable, "fallback")).toBe(
+      "WSL 2 is not available on this computer; run `wsl --update` yourself in an administrator terminal",
+    );
+  });
+
+  test("says of a probe that failed that WSL did, and never Podman", () => {
+    const message = getErrorMessage(wslProbeFailed, "fallback");
+    expect(message).toBe("WSL could not be probed: `wsl --status` could not be read: timed out");
+    expect(message).not.toContain("Podman");
+  });
+
+  test("says both in French too", async () => {
+    await i18n.changeLanguage("fr");
+    for (const error of [wslUnavailable, wslProbeFailed]) {
+      const message = getErrorMessage(error, "fallback");
+      expect(message).toContain("WSL");
+      expect(message).not.toContain("{{");
+      // The detail is the backend's own English: only the sentence is translated.
+      expect(message).not.toContain("could not be probed");
+      expect(message).not.toContain("is not available");
+    }
+  });
+});
