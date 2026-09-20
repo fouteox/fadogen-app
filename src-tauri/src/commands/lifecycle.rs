@@ -280,6 +280,9 @@ pub(crate) async fn reconcile_container_workloads(
     // So is the system target every pod waits on: what pulls it in can come
     // and go between two launches.
     state.refresh_network_online_warning().await;
+    // So is the networking mode of a WSL Machine: the user can change it
+    // behind the app, and a Machine can be recreated between two launches.
+    state.refresh_user_mode_networking_warning().await;
     // The machine-boot token is read BEFORE the Machine is driven: written
     // by any launch or switch that booted (or waited on) the Machine and
     // consumed only after the owed pod boot gestures ran, it is the only

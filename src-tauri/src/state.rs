@@ -76,6 +76,14 @@ impl AppState {
             crate::domain::services::mode::network_online::check(&self.podman).await;
     }
 
+    /// Reads the networking mode of a default Machine that may predate the
+    /// app and keeps the outcome for the mode status, each read replacing
+    /// the one before. Only a WSL Machine is ever inspected.
+    pub async fn refresh_user_mode_networking_warning(&self) {
+        *self.user_mode_networking_warning.write().await =
+            crate::domain::services::mode::user_mode_networking::check(&self.podman).await;
+    }
+
     /// Persists a failure in the startup reconciliation slot,
     /// Startup-owned: the recovery path of every failure with no caller,
     /// or no direct same-state retry, to surface it, read by the
@@ -262,6 +270,11 @@ pub struct AppState {
     /// [`Self::linger_warning`] is, in a slot of its own.
     pub network_online_warning:
         Arc<RwLock<Option<crate::domain::services::mode::model::HostWarning>>>,
+    /// The default Machine found running without user-mode networking, as
+    /// the last inspect left it, written and read where
+    /// [`Self::linger_warning`] is, in a slot of its own.
+    pub user_mode_networking_warning:
+        Arc<RwLock<Option<crate::domain::services::mode::model::HostWarning>>>,
     /// Latest `mode:image-pull-progress` payload of every batch still
     /// running, keyed by batch identity and mirrored by the decorated
     /// emitter below: a pull can start before the frontend mounts its
@@ -387,6 +400,7 @@ impl AppState {
             php_mutation_error: Arc::new(RwLock::new(None)),
             linger_warning: Arc::new(RwLock::new(None)),
             network_online_warning: Arc::new(RwLock::new(None)),
+            user_mode_networking_warning: Arc::new(RwLock::new(None)),
             image_pull_live,
         }
     }
