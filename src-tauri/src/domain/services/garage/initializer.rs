@@ -6,6 +6,10 @@
 //! 3. Apply layout with `garage layout apply`
 //! 4. Import the API key with `garage key import`
 //! 5. Allow bucket creation with `garage key allow`
+//!
+//! The sequence is written once, against [`GarageCli`]: the native
+//! installation runs it through its own binary, a project pod through
+//! `podman exec` in its Garage member.
 
 use super::model::{GARAGE_ACCESS_KEY_ID, GARAGE_KEY_NAME, GARAGE_SECRET_ACCESS_KEY};
 use crate::domain::services::error::{Result, ServiceError};
@@ -13,9 +17,52 @@ use crate::infra::error::InfraError;
 use crate::infra::{command::silent_async_cmd, paths};
 use log::{debug, error, info};
 use std::path::Path;
-use std::process::Output;
 use std::time::Duration;
 use tokio::time::sleep;
+
+/// What one `garage` CLI invocation answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliOutput {
+    pub success: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Whatever runs the `garage` CLI against one node. `args` are the words
+/// after the binary and its config, passed as they are.
+pub trait GarageCli {
+    async fn run(&self, args: &[&str]) -> Result<CliOutput>;
+}
+
+/// The CLI of a native installation: its own binary, pointed at its config.
+pub struct NativeCli<'a> {
+    pub binary_path: &'a Path,
+    pub config_path: &'a Path,
+}
+
+impl GarageCli for NativeCli<'_> {
+    async fn run(&self, args: &[&str]) -> Result<CliOutput> {
+        let config_str = self
+            .config_path
+            .to_str()
+            .ok_or_else(|| InfraError::Path("Non-UTF8 Garage config path".into()))?;
+        let mut full_args = vec!["-c", config_str];
+        full_args.extend(args);
+
+        let output = silent_async_cmd(self.binary_path)
+            .args(&full_args)
+            .output()
+            .await
+            .map_err(|e| {
+                ServiceError::InitFailed(format!("Failed to run garage {}: {}", args[0], e))
+            })?;
+        Ok(CliOutput {
+            success: output.status.success(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+}
 
 /// Initializes the cluster if not already done, then marks it in the database.
 pub async fn ensure_initialized(pool: &sqlx::SqlitePool) -> Result<()> {
@@ -34,54 +81,45 @@ pub async fn initialize_cluster() -> Result<()> {
 /// passes a temporary pair, which is what keeps the qualification off the
 /// user's data.
 pub async fn initialize_cluster_at(binary_path: &Path, config_path: &Path) -> Result<()> {
-    wait_for_ready(binary_path, config_path).await?;
+    initialize_cluster_with(&NativeCli {
+        binary_path,
+        config_path,
+    })
+    .await
+}
+
+/// The initialization sequence itself, against whatever node `cli` reaches.
+/// Every step tolerates the answer of a node that already went through it,
+/// so the sequence can run again at any time.
+pub async fn initialize_cluster_with(cli: &impl GarageCli) -> Result<()> {
+    wait_for_ready(cli).await?;
 
     info!("[Garage] Service is ready, initializing cluster...");
 
-    let node_id = get_node_id(binary_path, config_path).await?;
+    let node_id = get_node_id(cli).await?;
     info!("[Garage] Node ID: {}", node_id);
 
-    assign_layout(binary_path, config_path, &node_id).await?;
-    apply_layout(binary_path, config_path).await?;
-    import_api_key(binary_path, config_path).await?;
-    allow_bucket_creation(binary_path, config_path).await?;
+    assign_layout(cli, &node_id).await?;
+    apply_layout(cli).await?;
+    import_api_key(cli).await?;
+    allow_bucket_creation(cli).await?;
 
     info!("[Garage] Cluster initialization complete");
     Ok(())
 }
 
-/// Executes a Garage CLI command and returns the output.
-///
-/// Async so the (potentially slow) subprocess never blocks a tokio worker.
-pub(super) async fn run_garage_command(
-    binary_path: &Path,
-    config_path: &Path,
-    args: &[&str],
-) -> Result<Output> {
-    let config_str = config_path
-        .to_str()
-        .ok_or_else(|| InfraError::Path("Non-UTF8 Garage config path".into()))?;
-    let mut full_args = vec!["-c", config_str];
-    full_args.extend(args);
-
-    silent_async_cmd(binary_path)
-        .args(&full_args)
-        .output()
-        .await
-        .map_err(|e| ServiceError::InitFailed(format!("Failed to run garage {}: {}", args[0], e)))
-}
-
-/// Waits for Garage to be ready (up to 10 seconds).
-async fn wait_for_ready(binary_path: &Path, config_path: &Path) -> Result<()> {
+/// Waits for Garage to be ready (up to 10 seconds). The node is asked
+/// first and the pause only follows a refusal, so a node already up costs
+/// no wait.
+async fn wait_for_ready(cli: &impl GarageCli) -> Result<()> {
     for i in 0..20 {
-        debug!("[Garage] Waiting for startup ({}/20)...", i + 1);
-        sleep(Duration::from_millis(500)).await;
-
-        if let Ok(output) = run_garage_command(binary_path, config_path, &["status"]).await
-            && output.status.success()
+        if let Ok(output) = cli.run(&["status"]).await
+            && output.success
         {
             return Ok(());
         }
+        debug!("[Garage] Waiting for startup ({}/20)...", i + 1);
+        sleep(Duration::from_millis(500)).await;
     }
 
     Err(ServiceError::InitFailed(
@@ -90,16 +128,13 @@ async fn wait_for_ready(binary_path: &Path, config_path: &Path) -> Result<()> {
 }
 
 /// Assigns the node to a layout zone.
-async fn assign_layout(binary_path: &Path, config_path: &Path, node_id: &str) -> Result<()> {
-    let output = run_garage_command(
-        binary_path,
-        config_path,
-        &["layout", "assign", "-z", "dc1", "-c", "1G", node_id],
-    )
-    .await?;
+async fn assign_layout(cli: &impl GarageCli, node_id: &str) -> Result<()> {
+    let output = cli
+        .run(&["layout", "assign", "-z", "dc1", "-c", "1G", node_id])
+        .await?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.success {
+        let stderr = &output.stderr;
         if !stderr.contains("already has a role") {
             error!("[Garage] Layout assign failed: {}", stderr);
             return Err(ServiceError::InitFailed(format!(
@@ -113,20 +148,17 @@ async fn assign_layout(binary_path: &Path, config_path: &Path, node_id: &str) ->
 }
 
 /// Applies the layout configuration.
-async fn apply_layout(binary_path: &Path, config_path: &Path) -> Result<()> {
-    let version = get_layout_version(binary_path, config_path).await?;
+async fn apply_layout(cli: &impl GarageCli) -> Result<()> {
+    let version = get_layout_version(cli).await?;
     info!("[Garage] Applying layout version {}", version);
 
     let version_str = version.to_string();
-    let output = run_garage_command(
-        binary_path,
-        config_path,
-        &["layout", "apply", "--version", &version_str],
-    )
-    .await?;
+    let output = cli
+        .run(&["layout", "apply", "--version", &version_str])
+        .await?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.success {
+        let stderr = &output.stderr;
         if !stderr.contains("this layout is already applied")
             && !stderr.contains("nothing to apply")
         {
@@ -141,13 +173,11 @@ async fn apply_layout(binary_path: &Path, config_path: &Path) -> Result<()> {
 }
 
 /// Imports the fixed API key.
-async fn import_api_key(binary_path: &Path, config_path: &Path) -> Result<()> {
+async fn import_api_key(cli: &impl GarageCli) -> Result<()> {
     info!("[Garage] Importing API key...");
 
-    let output = run_garage_command(
-        binary_path,
-        config_path,
-        &[
+    let output = cli
+        .run(&[
             "key",
             "import",
             "--yes",
@@ -155,12 +185,11 @@ async fn import_api_key(binary_path: &Path, config_path: &Path) -> Result<()> {
             GARAGE_KEY_NAME,
             GARAGE_ACCESS_KEY_ID,
             GARAGE_SECRET_ACCESS_KEY,
-        ],
-    )
-    .await?;
+        ])
+        .await?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.success {
+        let stderr = &output.stderr;
         if !stderr.contains("already exists") {
             error!("[Garage] Key import failed: {}", stderr);
             return Err(ServiceError::InitFailed(format!(
@@ -174,18 +203,15 @@ async fn import_api_key(binary_path: &Path, config_path: &Path) -> Result<()> {
 }
 
 /// Allows bucket creation for the API key.
-async fn allow_bucket_creation(binary_path: &Path, config_path: &Path) -> Result<()> {
+async fn allow_bucket_creation(cli: &impl GarageCli) -> Result<()> {
     info!("[Garage] Allowing bucket creation...");
 
-    let output = run_garage_command(
-        binary_path,
-        config_path,
-        &["key", "allow", "--create-bucket", GARAGE_KEY_NAME],
-    )
-    .await?;
+    let output = cli
+        .run(&["key", "allow", "--create-bucket", GARAGE_KEY_NAME])
+        .await?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.success {
+        let stderr = &output.stderr;
         error!("[Garage] Key allow failed: {}", stderr);
         return Err(ServiceError::InitFailed(format!(
             "Key allow failed: {}",
@@ -196,18 +222,18 @@ async fn allow_bucket_creation(binary_path: &Path, config_path: &Path) -> Result
 }
 
 /// Gets the node ID from `garage status`.
-async fn get_node_id(binary_path: &Path, config_path: &Path) -> Result<String> {
-    let output = run_garage_command(binary_path, config_path, &["status"]).await?;
+async fn get_node_id(cli: &impl GarageCli) -> Result<String> {
+    let output = cli.run(&["status"]).await?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.success {
+        let stderr = &output.stderr;
         return Err(ServiceError::InitFailed(format!(
             "garage status failed: {}",
             stderr
         )));
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = &output.stdout;
     debug!("[Garage] Status output:\n{}", stdout);
 
     for line in stdout.lines() {
@@ -226,18 +252,18 @@ async fn get_node_id(binary_path: &Path, config_path: &Path) -> Result<String> {
 }
 
 /// Gets the next layout version to apply from `garage layout show`.
-async fn get_layout_version(binary_path: &Path, config_path: &Path) -> Result<u32> {
-    let output = run_garage_command(binary_path, config_path, &["layout", "show"]).await?;
+async fn get_layout_version(cli: &impl GarageCli) -> Result<u32> {
+    let output = cli.run(&["layout", "show"]).await?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.success {
+        let stderr = &output.stderr;
         return Err(ServiceError::InitFailed(format!(
             "layout show failed: {}",
             stderr
         )));
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = &output.stdout;
     debug!("[Garage] Layout show output:\n{}", stdout);
 
     for line in stdout.lines() {
