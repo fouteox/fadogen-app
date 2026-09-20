@@ -108,9 +108,9 @@ pub async fn initialize_cluster_with(cli: &impl GarageCli) -> Result<()> {
     Ok(())
 }
 
-/// Waits for Garage to be ready (up to 10 seconds). The node is asked
-/// first and the pause only follows a refusal, so a node already up costs
-/// no wait.
+/// Waits up to 10 seconds for Garage to be ready. The node is asked first
+/// and the pause only follows a refusal, so a node already up costs no
+/// wait.
 async fn wait_for_ready(cli: &impl GarageCli) -> Result<()> {
     for i in 0..20 {
         if let Ok(output) = cli.run(&["status"]).await
