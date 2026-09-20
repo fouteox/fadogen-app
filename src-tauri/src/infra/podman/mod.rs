@@ -143,6 +143,12 @@ pub trait PodmanPort: Send + Sync {
     /// Starts the default Machine (`podman machine start`).
     async fn start_default_machine(&self) -> Result<()>;
 
+    /// Whether the default Machine runs with user-mode networking, read in
+    /// `podman machine inspect`. `None` on a host where the mode is not a
+    /// choice, and nothing is run there: only a WSL Machine can exist
+    /// without it, every other provider always relays through gvproxy.
+    async fn default_machine_user_mode_networking(&self) -> Result<Option<bool>>;
+
     /// The channel [`Self::ssh`] runs its commands over. The domain reads it
     /// to pick what differs between the two ends, the Quadlet directory
     /// first.
