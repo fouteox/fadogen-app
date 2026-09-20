@@ -368,6 +368,7 @@ pub async fn switch_project(
     // member stays whatever the answer. `asked` is what the answer in hand
     // covers, so the loop below asks again for a service it does not.
     let mut asked = SharedUse::default();
+    let mut revision_before_the_probe: Option<i64> = None;
     let mut native_builds = match target.born_native_builds() {
         Some(read_at_creation) => {
             // Made durable first, see `ask_the_platform` below: a birth is
@@ -448,48 +449,64 @@ pub async fn switch_project(
         // released, the answer coming from the network. A `.env` that
         // starts using another shared service while a probe runs is asked
         // about on the next round, never deposited under an answer that
-        // did not cover it. A question that cannot even be put is left
-        // open here, the resolution below surfaces why.
+        // did not cover it.
         //
         // Before the birth flag below, not after it: the flag outlives the
         // process, and a launch that found the ON intent without the token
         // this answer writes would start the pod without its member.
-        if target.asks_the_platform()
-            && let Ok(current) =
-                projects::undeposited_shared_use(pool, &unit_paths.reference_dir, project_id).await
-            && ((current.typesense && !asked.typesense) || (current.garage && !asked.garage))
-        {
-            drop(guard);
-            asked = SharedUse {
-                typesense: asked.typesense || current.typesense,
-                garage: asked.garage || current.garage,
-            };
-            native_builds = steps.native_builds(asked).await;
-            // The members that answer owes the pod are made durable before
-            // any mode is written: a gesture that fails before the member's
-            // copy lands is retried by the launch pass, which asks nothing
-            // and would deposit the pod without it for good. A token that
-            // cannot be written refuses the gesture, through the same
-            // arbitration as any failure that strikes with no lock held.
-            if let Err(failure) = projects::mark_owed_members(
-                pool,
-                &unit_paths.reference_dir,
-                project_id,
-                native_builds,
-            )
-            .await
+        if target.asks_the_platform() {
+            // A newer explicit gesture that completed while the last probe
+            // ran owns the outcome: this one had recorded no revision of
+            // its own yet for the check below to compare, and resuming
+            // would undo the newer decision.
+            if let Some(revision) = revision_before_the_probe.take()
+                && projects::birth_state(pool, project_id).await?.1 != revision
             {
-                return arbitrate_unlocked_failure(
-                    pool,
-                    mode_switch_lock,
-                    project_id,
-                    target,
-                    &birth_write,
-                    failure,
-                )
-                .await;
+                return Err(ServiceError::GestureSuperseded);
             }
-            continue;
+            // A question that cannot be put refuses the gesture, nothing
+            // having moved yet: the same read succeeding a moment later, at
+            // the resolution, would deposit the pod under "all served"
+            // without the member it needs.
+            let current =
+                projects::undeposited_shared_use(pool, &unit_paths.reference_dir, project_id)
+                    .await?;
+            // Nothing to ask when the answer in hand covers the `.env` as
+            // it stands.
+            if (current.typesense && !asked.typesense) || (current.garage && !asked.garage) {
+                revision_before_the_probe = Some(projects::birth_state(pool, project_id).await?.1);
+                drop(guard);
+                asked = SharedUse {
+                    typesense: asked.typesense || current.typesense,
+                    garage: asked.garage || current.garage,
+                };
+                native_builds = steps.native_builds(asked).await;
+                // The members that answer owes the pod are made durable before
+                // any mode is written: a gesture that fails before the member's
+                // copy lands is retried by the launch pass, which asks nothing
+                // and would deposit the pod without it for good. A token that
+                // cannot be written refuses the gesture, through the same
+                // arbitration as any failure that strikes with no lock held.
+                if let Err(failure) = projects::mark_owed_members(
+                    pool,
+                    &unit_paths.reference_dir,
+                    project_id,
+                    native_builds,
+                )
+                .await
+                {
+                    return arbitrate_unlocked_failure(
+                        pool,
+                        mode_switch_lock,
+                        project_id,
+                        target,
+                        &birth_write,
+                        failure,
+                    )
+                    .await;
+                }
+                continue;
+            }
         }
         // An explicit gesture IS the desired-state decision (ADR 0017):
         // made durable in the row's birth flag FIRST, under the lock,
@@ -1447,6 +1464,9 @@ mod tests {
         /// is being answered, and what it read.
         intent_read_while_asked: Option<(&'a SqlitePool, String)>,
         born_on_while_asked: Option<bool>,
+        /// Whether a newer explicit OFF gesture completes while the question
+        /// is being answered, on the project `intent_read_while_asked` names.
+        newer_off_while_asked: bool,
     }
 
     impl ProjectSwitchSteps for RecordingProjectSteps<'_> {
@@ -1461,6 +1481,11 @@ mod tests {
             if let Some((pool, project_id)) = &self.intent_read_while_asked {
                 self.born_on_while_asked =
                     Some(projects::birth_state(pool, project_id).await.unwrap().0);
+                if self.newer_off_while_asked {
+                    projects::record_birth_state(pool, project_id, false)
+                        .await
+                        .unwrap();
+                }
             }
             // Like the real read, a service nobody asked about is served.
             let platform = self.native_builds.unwrap_or_else(NativeBuilds::all_served);
@@ -1905,6 +1930,86 @@ mod tests {
         let deposited = |name: &str| unit_paths.reference_dir.join(name).exists();
         assert!(deposited("fadogen-resaved-garage.container"));
         assert!(!deposited("fadogen-resaved-typesense.container"));
+    }
+
+    #[tokio::test]
+    async fn a_newer_gesture_completed_during_the_probe_supersedes_this_one() {
+        // The probe runs with the lock released and before this gesture has
+        // recorded its own revision. An OFF that completes meanwhile is the
+        // newer decision: resuming would switch the pod back on over it.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_storing_on_s3(&pool, "overtaken").await;
+        let podman = ScriptedPodman::new();
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps {
+            intent_read_while_asked: Some((&pool, project.id.clone())),
+            newer_off_while_asked: true,
+            ..RecordingProjectSteps::default()
+        };
+
+        let outcome = switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
+            },
+            &project.id,
+            ProjectTarget::Container(true),
+            &mut steps,
+        )
+        .await;
+
+        assert!(
+            matches!(outcome, Err(ServiceError::GestureSuperseded)),
+            "{outcome:?}"
+        );
+        assert!(podman.calls().is_empty());
+        assert!(
+            !projects::birth_state(&pool, &project.id).await.unwrap().0,
+            "the newer OFF stands"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_question_that_cannot_be_put_refuses_the_switch_on() {
+        // An unreadable `.env` here and a readable one a moment later, at
+        // the resolution, would deposit the pod under "all served" without
+        // the member it needs. The gesture refuses instead, before its ON
+        // intent is durable and before the Engine is touched.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_storing_on_s3(&pool, "unasked").await;
+        let env = std::path::Path::new(&project.path).join(".env");
+        std::fs::remove_file(&env).unwrap();
+        std::fs::create_dir(&env).unwrap();
+        let podman = ScriptedPodman::new();
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+
+        switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
+            },
+            &project.id,
+            ProjectTarget::Container(true),
+            &mut steps,
+        )
+        .await
+        .expect_err("the gesture refuses");
+
+        assert!(steps.steps.is_empty(), "{:?}", steps.steps);
+        assert!(!projects::birth_state(&pool, &project.id).await.unwrap().0);
     }
 
     #[tokio::test]
