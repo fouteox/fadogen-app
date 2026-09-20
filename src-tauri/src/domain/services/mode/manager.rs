@@ -1171,6 +1171,11 @@ mod tests {
         arch: "x86_64",
     };
 
+    const WINDOWS_X64: Platform = Platform {
+        os: "windows",
+        arch: "x86_64",
+    };
+
     fn running_default_machine() -> Vec<Machine> {
         vec![Machine {
             name: crate::infra::podman::DEFAULT_MACHINE_NAME.into(),
@@ -3143,6 +3148,62 @@ mod tests {
             copy_due_of(&unit_paths, "cached", &project.id),
             copy_due::CopyDue::default()
         );
+    }
+
+    #[tokio::test]
+    async fn the_copies_of_a_windows_host_reach_the_native_side_on_the_gateway_address() {
+        // In the Windows Machine `host.containers.internal` leads nowhere:
+        // the database and the cache members read their native instances on
+        // the address gvproxy forwards to the host loopback (ADR 0025).
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_with_a_native_mariadb(&pool, "ported", "12", 3306).await;
+        claim_port(&pool, &project.id, 20777).await;
+        give_a_native_redis(&pool, &project.path, "ported").await;
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php
+            .ssh_output(ok_ssh()) // image exists mariadb
+            .ssh_output(ok_ssh()) // image exists redis
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // restart the pod service
+            .ssh_output(active()) // is-active for the identity reconciliation
+            .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(active()) // the copy reads the database member
+            .ssh_output(saved()) // the database member is saved
+            .ssh_output(ok_ssh()) // the native database is loaded into it
+            .ssh_output(active()) // the copy reads the cache member
+            .ssh_output(saved()) // the cache member is saved
+            .ssh_output(ok_ssh()); // the native keys are loaded into it
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+
+        switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: WINDOWS_X64,
+            },
+            &project.id,
+            ProjectTarget::Container(true),
+            &mut steps,
+        )
+        .await
+        .expect("the gesture succeeds");
+
+        let database = scripts_run_in(&podman, "'fadogen-ported-db'");
+        let load = database.last().expect("the database is loaded");
+        assert!(load.contains("-h '192.168.127.254'"), "{load}");
+        let cache = scripts_run_in(&podman, "'fadogen-ported-cache'");
+        let load = cache.last().expect("the cache is loaded");
+        assert!(load.contains("'192.168.127.254'"), "{load}");
+        for script in database.iter().chain(&cache) {
+            assert!(!script.contains("host.containers.internal"), "{script}");
+        }
     }
 
     #[tokio::test]

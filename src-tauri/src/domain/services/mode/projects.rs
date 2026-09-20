@@ -4104,6 +4104,62 @@ mod tests {
     }
 
     #[test]
+    fn windows_hands_its_member_the_gateway_address_on_the_shared_network() {
+        // The gateway of the platform and what the member receives are one
+        // value: under user-mode networking `192.168.127.254` reaches the
+        // Windows loopback, and `host.containers.internal` leads nowhere.
+        // The pod stays on the shared network of the Machine, with no pasta
+        // mapping (ADR 0025).
+        let windows = Platform {
+            os: "windows",
+            arch: "x86_64",
+        };
+        let gateway = windows.host_gateway().expect("Windows has a gateway");
+        assert_eq!(gateway, "192.168.127.254");
+        let endpoint = catalog::SharedEndpoint {
+            scheme: "http".into(),
+            port: Some(3900),
+            path: String::new(),
+        };
+        let pod = ProjectPod {
+            typesense: true,
+            s3_endpoint: Some(endpoint),
+            reverb: Some(catalog::SharedReverb {
+                port: 8080,
+                scheme: "http".into(),
+            }),
+            ..plain_pod("alpha")
+        };
+        let spec = pod.spec_on(windows);
+
+        let rendered = catalog::project_pod(&spec).render();
+        assert!(
+            rendered.contains("\nNetwork=fadogen.network\n"),
+            "{rendered}"
+        );
+        assert_eq!(rendered.matches("Network=").count(), 1);
+        assert!(!rendered.contains("pasta"), "{rendered}");
+
+        let member = catalog::project_php(&spec).expect("PHP 8.4 image");
+        let value = |key: &str| {
+            member
+                .environment
+                .iter()
+                .find(|env| env.key == key)
+                .map(|env| env.value.clone())
+        };
+        for key in ["MAIL_HOST", "TYPESENSE_HOST", "REVERB_HOST"] {
+            assert_eq!(value(key).as_deref(), Some(gateway), "{key}");
+        }
+        assert_eq!(value("MAILER_DSN"), Some(format!("smtp://{gateway}:1025")));
+        assert_eq!(
+            value("AWS_ENDPOINT"),
+            Some(format!("http://{gateway}:3900"))
+        );
+        assert!(!member.render().contains("host.containers.internal"));
+    }
+
+    #[test]
     fn the_applied_marker_can_be_probed_and_invalidated() {
         // A boot-time gesture that fails after the redeposit must not leave
         // a current marker behind: on the next launch the remote inventory
