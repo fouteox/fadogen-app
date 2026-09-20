@@ -1644,7 +1644,17 @@ be consumed: {e}",
                                 continue;
                             }
                         }
-                        let outcome = gesture.drive(&state.podman, pod).await;
+                        let mut outcome = gesture.drive(&state.podman, pod).await;
+                        // A recreated Machine boots this pod on fresh
+                        // volumes: its Garage member has a configuration,
+                        // written above, and a cluster nobody initialized.
+                        // The pod's marker is current, so no later launch
+                        // would come back to it: the initialization runs
+                        // here, and its failure is the gesture's, handled
+                        // below like a start that did not land (ADR 0025).
+                        if outcome.is_ok() {
+                            outcome = mode::garage_member::finish(&state.podman, pod).await;
+                        }
                         match outcome {
                             Ok(()) => {
                                 // Repaired: a pending gesture failure for

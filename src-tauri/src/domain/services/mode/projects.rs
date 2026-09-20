@@ -843,12 +843,25 @@ fn applied_marker_path(reference_dir: &Path, slug: &str) -> PathBuf {
 }
 
 /// The configuration text the applied marker records: every rendered Unit
-/// of the pod, keyed by file name.
+/// of the pod, keyed by file name, then what the pod is initialized with
+/// that no Unit renders. The bucket of a Garage member is one: a `.env`
+/// that names another bucket changes no file, and a marker blind to it
+/// would leave the project storing on a bucket nobody created. A pod
+/// without that member records nothing more than its Units.
 fn pod_configuration(pod: &ProjectPod) -> String {
-    pod.units()
+    let mut configuration: String = pod
+        .units()
         .iter()
         .map(|unit| format!("# {}\n{}", unit.file_name(), unit.render()))
-        .collect()
+        .collect();
+    if let Some(bucket) = pod
+        .garage_member
+        .as_ref()
+        .and_then(|garage| garage.bucket.as_deref())
+    {
+        configuration.push_str(&format!("# garage bucket\n{bucket}\n"));
+    }
+    configuration
 }
 
 /// The pods that may still run on an outdated configuration: their applied
@@ -4771,6 +4784,38 @@ mod tests {
                 .collect();
             assert_eq!(podman.calls(), expected, "{state}, enabled {}", pod.enabled);
         }
+    }
+
+    #[test]
+    fn a_renamed_garage_bucket_reaches_reconciliation() {
+        // The bucket renders in no Unit: the marker records it beside them,
+        // or a `.env` naming another bucket would never have it created.
+        let dir = tempfile::tempdir().unwrap();
+        let mut pod = plain_pod("bucketed");
+        pod.garage_member = Some(ProjectGarage {
+            image: catalog::garage_image(),
+            bucket: Some("first".into()),
+        });
+        mark_applied(dir.path(), &pod).unwrap();
+        assert!(pods_needing_reconciliation(std::slice::from_ref(&pod), dir.path()).is_empty());
+
+        pod.garage_member.as_mut().unwrap().bucket = Some("second".into());
+        assert_eq!(
+            pods_needing_reconciliation(std::slice::from_ref(&pod), dir.path()).len(),
+            1
+        );
+
+        // A pod without the member records its Units and nothing else, so
+        // no pod deposited before the members existed reads as stale.
+        let plain = plain_pod("plain");
+        assert_eq!(
+            pod_configuration(&plain),
+            plain
+                .units()
+                .iter()
+                .map(|unit| format!("# {}\n{}", unit.file_name(), unit.render()))
+                .collect::<String>()
+        );
     }
 
     #[test]
