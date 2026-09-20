@@ -732,7 +732,21 @@ fn member_is_decided(
             path.display()
         ))
     };
-    let deposited = path.try_exists().map_err(unreadable)?;
+    // A copy left under this slug by a deleted project decides nothing: the
+    // foreign-identity sweep is about to remove it, and reading it as this
+    // project's deposit would consume the token the launch pass may still
+    // need. A member copy names the volumes of the project it belongs to,
+    // slug and volume key, which is what tells the two apart.
+    let own_volume = format!("fadogen-{slug}-{volume_key}-");
+    let deposited = match std::fs::read_to_string(&path) {
+        Ok(content) => content.lines().any(|line| {
+            line.trim()
+                .strip_prefix("Volume=")
+                .is_some_and(|volume| volume.starts_with(&own_volume))
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(unreadable(e)),
+    };
     if deposited || !uses {
         member_owed::clear(reference_dir, slug, volume_key, member).map_err(unreadable)?;
         return Ok(deposited);
@@ -4087,11 +4101,16 @@ mod tests {
         let project = create_project(&pool, "keepsmembers", "8.4", None).await;
         write_env("keepsmembers", SHARED_ENV);
         let slug = slug_from_local_url(&project).expect("slug");
-        for file_name in [
-            catalog::project_typesense_file_name(&slug),
-            catalog::project_garage_file_name(&slug),
+        let key = volume_key(&project.id).expect("key");
+        for (file_name, volume) in [
+            (catalog::project_typesense_file_name(&slug), "typesense"),
+            (catalog::project_garage_file_name(&slug), "garage"),
         ] {
-            std::fs::write(reference_dir.join(file_name), "[Container]\n").unwrap();
+            std::fs::write(
+                reference_dir.join(file_name),
+                member_copy(&slug, &key, volume),
+            )
+            .unwrap();
         }
 
         let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
@@ -4166,7 +4185,7 @@ mod tests {
         // Once the copy is deposited it decides, and the token is consumed.
         std::fs::write(
             reference_dir.join(catalog::project_garage_file_name(&slug)),
-            "[Container]\n",
+            member_copy(&slug, &key, "garage"),
         )
         .unwrap();
         let pods = bulk().await;
@@ -4218,6 +4237,47 @@ mod tests {
         assert!(!owed(SharedMember::Typesense));
     }
 
+    /// The reference copy of a shared member as the deposit writes it, which
+    /// names the volume of the project it belongs to.
+    fn member_copy(slug: &str, key: &str, volume: &str) -> String {
+        format!("[Container]\nVolume=fadogen-{slug}-{key}-{volume}-data.volume:/data\n")
+    }
+
+    #[tokio::test]
+    async fn a_member_copy_a_deleted_project_left_under_the_slug_decides_nothing() {
+        // A later project reusing the slug finds the old project's member
+        // copy, which the foreign-identity sweep is about to remove. Read
+        // as this project's deposit it would consume the token, and a
+        // deposit failing afterwards would leave the launch pass neither
+        // the copy nor the token. The copy names the volume of the project
+        // it belongs to: another identity decides nothing here.
+        use crate::domain::services::mode::member_owed::{self, SharedMember};
+        let (_dir, pool, reference_dir) = setup().await;
+        let project = create_project(&pool, "reusedslug", "8.4", None).await;
+        write_env("reusedslug", SHARED_ENV);
+        let slug = slug_from_local_url(&project).expect("slug");
+        let key = volume_key(&project.id).expect("key");
+        std::fs::write(
+            reference_dir.join(catalog::project_garage_file_name(&slug)),
+            member_copy(&slug, "0ld1dent", "garage"),
+        )
+        .unwrap();
+        member_owed::mark(&reference_dir, &slug, &key, SharedMember::Garage).unwrap();
+
+        let asked = undeposited_shared_use(&pool, &reference_dir, &project.id)
+            .await
+            .unwrap();
+        assert!(!asked.garage, "the token still decides");
+        assert!(member_owed::is_owed(&reference_dir, &slug, &key, SharedMember::Garage).unwrap());
+
+        // Without the token the foreign copy leaves the question open.
+        member_owed::clear(&reference_dir, &slug, &key, SharedMember::Garage).unwrap();
+        let asked = undeposited_shared_use(&pool, &reference_dir, &project.id)
+            .await
+            .unwrap();
+        assert!(asked.garage);
+    }
+
     #[tokio::test]
     async fn a_gesture_only_asks_about_the_services_it_has_no_member_for() {
         let (_dir, pool, reference_dir) = setup().await;
@@ -4239,7 +4299,7 @@ mod tests {
         // A deposited member has already decided: nothing is asked of it.
         std::fs::write(
             reference_dir.join(catalog::project_typesense_file_name(&slug)),
-            "[Container]\n",
+            member_copy(&slug, &volume_key(&project.id).expect("key"), "typesense"),
         )
         .unwrap();
         let asked = undeposited_shared_use(&pool, &reference_dir, &project.id)
