@@ -31,6 +31,8 @@ pub enum ServiceError {
     ContainerModeUnsupportedPlatform,
     #[error("Podman could not be probed: {0}")]
     PodmanProbeFailed(String),
+    #[error("WSL could not be probed: {0}")]
+    WslProbeFailed(String),
     #[error("The Podman Machine is unavailable: {0}")]
     MachineUnavailable(String),
     #[error(

@@ -252,6 +252,11 @@ impl ErrorInfo for ServiceError {
                 "Container mode is only available on Linux and on macOS with Apple silicon",
                 ErrorArgs::None {},
             ),
+            Self::WslProbeFailed(d) => (
+                "wslProbeFailed",
+                "WSL could not be probed: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
             Self::PodmanProbeFailed(d) => (
                 "podmanProbeFailed",
                 "Podman could not be probed: {{detail}}",

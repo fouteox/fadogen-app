@@ -266,9 +266,12 @@ impl PodmanStatus {
                 version: self.version.clone().unwrap_or_default(),
                 minimum: self.minimum_version.clone(),
             }),
-            Some(ContainerModeBlocker::ProbeFailed | ContainerModeBlocker::WslProbeFailed) => Err(
-                ServiceError::PodmanProbeFailed(self.probe_error.clone().unwrap_or_default()),
-            ),
+            Some(ContainerModeBlocker::WslProbeFailed) => Err(ServiceError::WslProbeFailed(
+                self.probe_error.clone().unwrap_or_default(),
+            )),
+            Some(ContainerModeBlocker::ProbeFailed) => Err(ServiceError::PodmanProbeFailed(
+                self.probe_error.clone().unwrap_or_default(),
+            )),
         }
     }
 }
@@ -739,6 +742,23 @@ mod tests {
             ),
             Some(ContainerModeBlocker::WslProbeFailed)
         );
+    }
+
+    #[test]
+    fn a_wsl_probe_that_fails_refuses_the_mode_by_naming_wsl_and_not_podman() {
+        let status = PodmanStatus {
+            unavailable_reason: Some(ContainerModeBlocker::WslProbeFailed),
+            platform_supported: true,
+            ..evaluate(
+                WINDOWS_X64,
+                &Probe::Found("6.1.2".into()),
+                &WslProbe::Failed("timed out".into()),
+            )
+        };
+        assert!(matches!(
+            status.require_available(),
+            Err(ServiceError::WslProbeFailed(d)) if d == "timed out"
+        ));
     }
 
     #[tokio::test]
