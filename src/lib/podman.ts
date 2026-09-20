@@ -18,6 +18,8 @@ export function containerModeUnavailableReason(t: TFunction, podman: PodmanStatu
       return null;
     case "platformUnsupported":
       return t("Container mode is only available on Linux and on macOS with Apple silicon");
+    case "wslUnavailable":
+      return t("WSL 2 is not available on this computer");
     case "podmanNotInstalled":
       return t("Podman is not installed");
     case "podmanTooOld":
@@ -32,9 +34,9 @@ export function containerModeUnavailableReason(t: TFunction, podman: PodmanStatu
 
 /**
  * What the developer can do about an unavailable Container mode. Fadogen never
- * installs Podman nor elevates privileges: it only points the way, to Homebrew
- * on a host that has a Machine and to the distribution's package manager on a
- * host that runs the Engine itself.
+ * installs Podman or WSL nor elevates privileges: it only points the way, to
+ * Homebrew on a host that has a Machine and to the distribution's package
+ * manager on a host that runs the Engine itself.
  */
 export function containerModeNextStep(
   t: TFunction,
@@ -47,6 +49,10 @@ export function containerModeNextStep(
       return null;
     case "platformUnsupported":
       return t("Only the native mode is available on this machine.");
+    case "wslUnavailable":
+      return t(
+        "Fadogen never installs WSL, which asks for administrator rights. Run this command yourself in an administrator terminal, restart Windows if it asks for it, then come back here:",
+      );
     case "podmanNotInstalled":
       return host.hasMachine
         ? t(
@@ -70,6 +76,14 @@ export function containerModeNextStep(
     case "probeFailed":
       return t("Check that `podman --version` works in a terminal, then come back here.");
   }
+}
+
+/**
+ * The command that lifts the blocker, for the developer to run, null when
+ * the blocker has none: only a missing WSL comes with one.
+ */
+export function containerModeCommand(podman: PodmanStatus): string | null {
+  return podman.unavailableReason === "wslUnavailable" ? podman.wslCommand : null;
 }
 
 /**

@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use super::{Channel, CommandOutput, Machine, PodmanError, PodmanPort, Result};
+use super::{Channel, CommandOutput, Machine, PodmanError, PodmanPort, Result, WslStatus};
 
 /// One call made through the port, as recorded by [`ScriptedPodman`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +18,7 @@ pub enum PodmanCall {
     InitDefaultMachine,
     StartDefaultMachine,
     UserModeNetworking,
+    WslStatus,
     Ssh {
         command: Vec<String>,
         stdin: Option<Vec<u8>>,
@@ -41,6 +42,7 @@ pub struct ScriptedPodman {
     inits: Mutex<VecDeque<Result<()>>>,
     starts: Mutex<VecDeque<Result<()>>>,
     user_mode_networkings: Mutex<VecDeque<Result<Option<bool>>>>,
+    wsl_statuses: Mutex<VecDeque<Result<Option<WslStatus>>>>,
     ssh_outputs: Mutex<VecDeque<Result<CommandOutput>>>,
     calls: Mutex<Vec<PodmanCall>>,
 }
@@ -60,6 +62,7 @@ impl ScriptedPodman {
             inits: Mutex::default(),
             starts: Mutex::default(),
             user_mode_networkings: Mutex::default(),
+            wsl_statuses: Mutex::default(),
             ssh_outputs: Mutex::default(),
             calls: Mutex::default(),
         }
@@ -100,6 +103,12 @@ impl ScriptedPodman {
     /// Scripts the next `default_machine_user_mode_networking` answer.
     pub fn user_mode_networking(self, result: Result<Option<bool>>) -> Self {
         self.user_mode_networkings.lock().unwrap().push_back(result);
+        self
+    }
+
+    /// Scripts the next `wsl_status` answer.
+    pub fn wsl_status(self, result: Result<Option<WslStatus>>) -> Self {
+        self.wsl_statuses.lock().unwrap().push_back(result);
         self
     }
 
@@ -159,6 +168,11 @@ impl PodmanPort for ScriptedPodman {
             &self.user_mode_networkings,
             "default_machine_user_mode_networking",
         )
+    }
+
+    async fn wsl_status(&self) -> Result<Option<WslStatus>> {
+        self.record(PodmanCall::WslStatus);
+        Self::next(&self.wsl_statuses, "wsl_status")
     }
 
     fn channel(&self) -> Channel {

@@ -67,6 +67,11 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       );
     case "podmanNotInstalled":
       return i18n.t("Podman is not installed");
+    case "wslUnavailable":
+      return i18n.t(
+        "WSL 2 is not available on this computer; run `{{command}}` yourself in an administrator terminal",
+        { command: interp(args.command) },
+      );
     case "podmanTooOld":
       return i18n.t("Podman {{version}} is too old, {{minimum}} or later is required", {
         version: interp(args.version),

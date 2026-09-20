@@ -3,6 +3,7 @@ import { Loader2 } from "lucide-react";
 import { StatusIndicator } from "@/components/status-indicator";
 import { useMachinePhase, useModeStatus } from "@/hooks/queries/use-mode";
 import {
+  containerModeCommand,
   containerModeNextStep,
   containerModeUnavailableReason,
   hostWarningNotice,
@@ -27,6 +28,7 @@ export function PodmanStatusCard() {
   const machine = shownMachineState(status, machinePhase);
   const reason = containerModeUnavailableReason(t, podman);
   const nextStep = containerModeNextStep(t, podman, status);
+  const command = containerModeCommand(podman);
   const detail = podman.installed
     ? t("Version {{version}}", { version: podman.version ?? "" })
     : t("Not installed");
@@ -76,6 +78,11 @@ export function PodmanStatusCard() {
           <div className="mt-1 text-xs text-destructive">
             <div>{reason}</div>
             {nextStep && <div className="text-muted-foreground">{nextStep}</div>}
+            {command !== null && (
+              <code className="mt-1 block select-all whitespace-pre-wrap break-all font-mono text-foreground">
+                {command}
+              </code>
+            )}
           </div>
         )}
       </div>

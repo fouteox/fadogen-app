@@ -82,6 +82,39 @@ pub struct Machine {
     pub starting: bool,
 }
 
+/// What `wsl --status` says of a Windows host, read as Podman reads it
+/// before it creates a Machine: `pkg/machine/wsl/wutil/wutil.go`, l. 90-108
+/// at tag v5.4.0 and l. 17-23 and 54-122 at tag v6.0.2. A default version
+/// of 1 and a disabled WSL 1 component both leave [`Self::Ready`]: Podman
+/// imports its distribution with `--version 2` whatever the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WslStatus {
+    /// Nothing in the output says a WSL 2 distribution cannot run.
+    Ready,
+    /// WSL is not installed, or `wsl --status` failed without a known text.
+    NotInstalled,
+    /// WSL is there without the kernel WSL 2 boots.
+    KernelMissing,
+    /// The Windows feature that runs the WSL 2 virtual machine is off.
+    VirtualMachinePlatformDisabled,
+}
+
+impl WslStatus {
+    /// The command the user runs to lift this status, `None` when nothing
+    /// is to lift. Both ask for administrator rights, so the app names them
+    /// and never runs them. They are the ones `wsl.exe` prints itself,
+    /// `--no-distribution` sparing a distribution Podman has no use for.
+    pub fn remedy(self) -> Option<&'static str> {
+        match self {
+            Self::Ready => None,
+            Self::NotInstalled | Self::VirtualMachinePlatformDisabled => {
+                Some("wsl --install --no-distribution")
+            }
+            Self::KernelMissing => Some("wsl --update"),
+        }
+    }
+}
+
 /// Captured output of a command run over the port's [`Channel`].
 ///
 /// Non-zero exit codes are data, not errors: `systemctl --user is-active`
@@ -123,6 +156,9 @@ pub enum PodmanError {
     UnexpectedOutput(String),
     #[error("podman I/O error: {0}")]
     Io(#[from] std::io::Error),
+    /// `wsl --status` gave no answer to read, which says nothing of WSL.
+    #[error("`wsl --status` could not be read: {0}")]
+    WslProbe(String),
 }
 
 pub type Result<T> = std::result::Result<T, PodmanError>;
@@ -148,6 +184,13 @@ pub trait PodmanPort: Send + Sync {
     /// choice, and nothing is run there: only a WSL Machine can exist
     /// without it, every other provider always relays through gvproxy.
     async fn default_machine_user_mode_networking(&self) -> Result<Option<bool>>;
+
+    /// Whether the host can run a WSL 2 Machine, read in `wsl --status`.
+    /// `None` on a host whose Machine is not a WSL distribution, and
+    /// nothing is run there. No `podman` command that only reads tells a
+    /// missing WSL: `--version` and `machine list` answer without it, and
+    /// `machine init` of Podman 5.4 sets out to install it.
+    async fn wsl_status(&self) -> Result<Option<WslStatus>>;
 
     /// The channel [`Self::ssh`] runs its commands over. The domain reads it
     /// to pick what differs between the two ends, the Quadlet directory

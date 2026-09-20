@@ -1193,6 +1193,9 @@ mod tests {
         async fn client_version(&self) -> podman::Result<Option<String>> {
             unreachable!()
         }
+        async fn wsl_status(&self) -> podman::Result<Option<podman::WslStatus>> {
+            unreachable!()
+        }
         async fn default_machine_user_mode_networking(&self) -> podman::Result<Option<bool>> {
             unreachable!()
         }
