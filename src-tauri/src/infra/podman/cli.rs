@@ -134,6 +134,19 @@ impl PodmanPort for PodmanCli {
         Ok(())
     }
 
+    async fn default_machine_user_mode_networking(&self) -> Result<Option<bool>> {
+        if !self.wsl {
+            return Ok(None);
+        }
+        let output = self
+            .run_checked(
+                &["machine", "inspect", DEFAULT_MACHINE_NAME],
+                Some(PROBE_TIMEOUT),
+            )
+            .await?;
+        parse_user_mode_networking(&output.stdout).map(Some)
+    }
+
     fn channel(&self) -> Channel {
         self.channel
     }
@@ -217,6 +230,26 @@ fn parse_machine_list(stdout: &str) -> Result<Vec<Machine>> {
             starting: e.starting,
         })
         .collect())
+}
+
+/// The one field read of `podman machine inspect`. No default: an entry
+/// without it says nothing, and silence must not read as a mode.
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct MachineInspectEntry {
+    user_mode_networking: bool,
+}
+
+/// Parses the JSON array `podman machine inspect <name>` prints on success,
+/// one entry per named Machine.
+fn parse_user_mode_networking(stdout: &str) -> Result<bool> {
+    let unexpected = |detail: String| PodmanError::UnexpectedOutput(detail);
+    let entries: Vec<MachineInspectEntry> = serde_json::from_str(stdout)
+        .map_err(|e| unexpected(format!("{e}: {}", stdout.trim())))?;
+    entries
+        .first()
+        .map(|entry| entry.user_mode_networking)
+        .ok_or_else(|| unexpected(stdout.trim().to_string()))
 }
 
 #[cfg(test)]
@@ -445,6 +478,61 @@ mod tests {
                 starting: true,
             }]
         );
+    }
+
+    /// The `podman machine inspect` array a run of the Windows bench
+    /// printed under `== machine and engine`, cut out of its log as it is.
+    fn inspect_of(log: &str) -> String {
+        log.lines()
+            .skip_while(|line| *line != "== machine and engine")
+            .skip_while(|line| *line != "[")
+            .scan(false, |closed, line| {
+                if *closed {
+                    return None;
+                }
+                *closed = line == "]";
+                Some(line)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    const RUN4: &str =
+        include_str!("../../../../docs/testing/windows-wsl-bench-runs/run4-35440308501.txt");
+    const RUN5: &str =
+        include_str!("../../../../docs/testing/windows-wsl-bench-runs/run5-35440312138.txt");
+
+    #[test]
+    fn reads_user_mode_networking_off_the_bench_inspect_outputs() {
+        // Podman 6.1.2 under WSL: run 4 created its Machine with
+        // `--user-mode-networking`, run 5 without.
+        assert!(parse_user_mode_networking(&inspect_of(RUN4)).unwrap());
+        assert!(!parse_user_mode_networking(&inspect_of(RUN5)).unwrap());
+    }
+
+    #[test]
+    fn rejects_an_inspect_output_without_the_field_or_the_machine() {
+        for stdout in ["[]", r#"[{"Name": "podman-machine-default"}]"#, "not json"] {
+            assert!(
+                matches!(
+                    parse_user_mode_networking(stdout),
+                    Err(PodmanError::UnexpectedOutput(_))
+                ),
+                "{stdout}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_without_wsl_never_inspects_its_machine() {
+        // Answered without a process: no `podman` has to be installed.
+        for os in ["macos", "linux"] {
+            let answer = PodmanCli::for_os(os)
+                .default_machine_user_mode_networking()
+                .await
+                .unwrap();
+            assert_eq!(answer, None, "{os}");
+        }
     }
 
     #[test]
