@@ -106,7 +106,9 @@ pub enum PathNaming {
     /// WSL mounts every drive of a Windows host below `/mnt/` under its
     /// lowercased letter, so `D:\a\projet` is `/mnt/d/a/projet`. Measured
     /// at the bench on `D:` alone, with neither a space nor a non-ASCII
-    /// character (ADR 0014).
+    /// character (ADR 0014). The rule reads the text alone: a letter WSL
+    /// does not mount, a mapped network drive for one, still takes a name,
+    /// and the write probe is what refuses it.
     WslDrives,
 }
 
@@ -138,10 +140,10 @@ fn wsl_drive_path(path: &str) -> Result<String, Untranslatable> {
     }
     let mut chars = path.chars();
     let (Some(drive), Some(':'), Some('/')) = (chars.next(), chars.next(), chars.next()) else {
-        return Err(Untranslatable::Relative);
+        return Err(Untranslatable::NotOnDrive);
     };
     if !drive.is_ascii_alphabetic() {
-        return Err(Untranslatable::Relative);
+        return Err(Untranslatable::NotOnDrive);
     }
     let mut machine = format!("/mnt/{}", drive.to_ascii_lowercase());
     for component in chars.as_str().split('/').filter(|part| !part.is_empty()) {
@@ -159,7 +161,7 @@ pub enum Untranslatable {
     /// `\\?\` or `\\.\`: a verbatim or device path.
     Verbatim,
     /// Anything that does not start at the root of a drive letter.
-    Relative,
+    NotOnDrive,
     /// A path that is not Unicode, which no text rule can rewrite.
     NotUnicode,
 }
@@ -169,7 +171,7 @@ impl std::fmt::Display for Untranslatable {
         f.write_str(match self {
             Self::Unc => "a network share is not mounted inside the Machine",
             Self::Verbatim => "a verbatim or device path is not supported",
-            Self::Relative => "the path does not start at the root of a drive letter",
+            Self::NotOnDrive => "the path does not start at the root of a drive letter",
             Self::NotUnicode => "the path is not valid Unicode",
         })
     }
@@ -451,5 +453,66 @@ impl From<VolumeUnit> for Unit {
 impl From<PodUnit> for Unit {
     fn from(unit: PodUnit) -> Self {
         Self::Pod(unit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_windows_path_is_named_under_mnt_with_its_drive_lowercased() {
+        // Measured at the bench on `D:` alone: `D:\a\projet` is
+        // `/mnt/d/a/projet` inside the Machine. Every other row follows the
+        // same rule without a measure of its own.
+        for (host, machine) in [
+            (r"D:\a\projet", "/mnt/d/a/projet"),
+            (r"C:\Users\dev\projet", "/mnt/c/Users/dev/projet"),
+            (r"c:\Users\dev\projet", "/mnt/c/Users/dev/projet"),
+            (r"d:\a\projet", "/mnt/d/a/projet"),
+            (
+                r"C:\Users\dev\My Projects\app",
+                "/mnt/c/Users/dev/My Projects/app",
+            ),
+            (r"C:\Users\Zoé\café\проект", "/mnt/c/Users/Zoé/café/проект"),
+            ("C:/Users/dev/projet", "/mnt/c/Users/dev/projet"),
+            (
+                r"C:\Users/dev\projet/public",
+                "/mnt/c/Users/dev/projet/public",
+            ),
+            (r"D:\a\projet\", "/mnt/d/a/projet"),
+            (r"D:\", "/mnt/d"),
+        ] {
+            assert_eq!(
+                PathNaming::WslDrives.name(Path::new(host)).as_deref(),
+                Ok(machine),
+                "{host}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_windows_path_with_no_name_in_the_machine_is_refused_by_its_reason() {
+        for (host, reason) in [
+            (r"\\server\share\projet", Untranslatable::Unc),
+            ("//server/share/projet", Untranslatable::Unc),
+            (r"\\wsl.localhost\Ubuntu\home\dev", Untranslatable::Unc),
+            (r"\\?\C:\Users\dev\projet", Untranslatable::Verbatim),
+            (r"\\?\UNC\server\share", Untranslatable::Verbatim),
+            (r"\\.\C:\Users\dev", Untranslatable::Verbatim),
+            (r"projet\public", Untranslatable::NotOnDrive),
+            (r".\projet", Untranslatable::NotOnDrive),
+            (r"C:projet", Untranslatable::NotOnDrive),
+            (r"\Users\dev\projet", Untranslatable::NotOnDrive),
+            ("/Users/dev/projet", Untranslatable::NotOnDrive),
+            (r"1:\projet", Untranslatable::NotOnDrive),
+            ("", Untranslatable::NotOnDrive),
+        ] {
+            assert_eq!(
+                PathNaming::WslDrives.name(Path::new(host)),
+                Err(reason),
+                "{host}"
+            );
+        }
     }
 }

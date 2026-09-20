@@ -321,7 +321,6 @@ fn parse_major_minor(version: &str) -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::units::model::Untranslatable;
     use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
 
     const LINUX_X64: Platform = Platform {
@@ -613,62 +612,6 @@ mod tests {
         };
         let gateway = LINUX_X64.host_gateway().expect("Linux has a gateway");
         assert_eq!(mapping.rsplit(',').next(), Some(gateway));
-    }
-
-    #[test]
-    fn a_windows_path_is_named_under_mnt_with_its_drive_lowercased() {
-        // Measured at the bench on `D:` alone: `D:\a\projet` is
-        // `/mnt/d/a/projet` inside the Machine. Every other row follows the
-        // same rule without a measure of its own.
-        for (host, machine) in [
-            (r"D:\a\projet", "/mnt/d/a/projet"),
-            (r"C:\Users\dev\projet", "/mnt/c/Users/dev/projet"),
-            (r"c:\Users\dev\projet", "/mnt/c/Users/dev/projet"),
-            (r"d:\a\projet", "/mnt/d/a/projet"),
-            (
-                r"C:\Users\dev\My Projects\app",
-                "/mnt/c/Users/dev/My Projects/app",
-            ),
-            (r"C:\Users\Zoé\café\проект", "/mnt/c/Users/Zoé/café/проект"),
-            ("C:/Users/dev/projet", "/mnt/c/Users/dev/projet"),
-            (
-                r"C:\Users/dev\projet/public",
-                "/mnt/c/Users/dev/projet/public",
-            ),
-            (r"D:\a\projet\", "/mnt/d/a/projet"),
-            (r"D:\", "/mnt/d"),
-        ] {
-            assert_eq!(
-                PathNaming::WslDrives.name(Path::new(host)).as_deref(),
-                Ok(machine),
-                "{host}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_windows_path_with_no_name_in_the_machine_is_refused_by_its_reason() {
-        for (host, reason) in [
-            (r"\\server\share\projet", Untranslatable::Unc),
-            ("//server/share/projet", Untranslatable::Unc),
-            (r"\\wsl.localhost\Ubuntu\home\dev", Untranslatable::Unc),
-            (r"\\?\C:\Users\dev\projet", Untranslatable::Verbatim),
-            (r"\\?\UNC\server\share", Untranslatable::Verbatim),
-            (r"\\.\C:\Users\dev", Untranslatable::Verbatim),
-            (r"projet\public", Untranslatable::Relative),
-            (r".\projet", Untranslatable::Relative),
-            (r"C:projet", Untranslatable::Relative),
-            (r"\Users\dev\projet", Untranslatable::Relative),
-            ("/Users/dev/projet", Untranslatable::Relative),
-            (r"1:\projet", Untranslatable::Relative),
-            ("", Untranslatable::Relative),
-        ] {
-            assert_eq!(
-                PathNaming::WslDrives.name(Path::new(host)),
-                Err(reason),
-                "{host}"
-            );
-        }
     }
 
     #[test]

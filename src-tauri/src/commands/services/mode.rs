@@ -720,7 +720,13 @@ pub(crate) async fn reconcile_octane_watcher_at(
             let slug = slug.clone();
             let path = path.clone();
             Box::pin(async move {
-                crate::domain::services::mode::octane::reload_octane(&podman, &slug, &path).await
+                crate::domain::services::mode::octane::reload_octane(
+                    &podman,
+                    Platform::current(),
+                    &slug,
+                    &path,
+                )
+                .await
             })
         })
     };
