@@ -143,6 +143,35 @@ pub enum NativePlanWarning {
     PortNotWritable { service: ServiceType, port: u16 },
 }
 
+/// The native builds this platform's metadata serves for the services it
+/// may lack, the facts a project's entry into the Container mode announces
+/// before any project exists to plan for: a creation form has no snapshot,
+/// only choices. Read the way [`build_plan`] reads them, so a build missing
+/// here is a warning there (ADR 0025).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeBuilds {
+    pub valkey: bool,
+    pub typesense: bool,
+    pub garage: bool,
+}
+
+impl NativeBuilds {
+    /// `typesense_available` and `garage_available` are the command layer's
+    /// probes, the ones [`NativePlanInputs`] carries.
+    pub fn read(
+        metadata: &ServicesMetadata,
+        typesense_available: bool,
+        garage_available: bool,
+    ) -> Self {
+        Self {
+            valkey: highest_served_major(metadata, ServiceType::Valkey).is_some(),
+            typesense: typesense_available,
+            garage: garage_available,
+        }
+    }
+}
+
 /// What the plan asks for before a project comes back native.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -890,6 +919,106 @@ mod tests {
             garage_available: true,
         });
         assert_eq!(plan.warnings, vec![]);
+    }
+
+    /// The project the platform cases are read on: a cache, Typesense and
+    /// Garage.
+    fn project_using_every_platform_service() -> DerivedServices {
+        laravel(
+            "CACHE_STORE=redis\nREDIS_HOST=127.0.0.1\nREDIS_PORT=6379\n\
+             SCOUT_DRIVER=typesense\nTYPESENSE_HOST=127.0.0.1\nTYPESENSE_PORT=8108\n\
+             AWS_ENDPOINT=http://127.0.0.1:3900\n",
+        )
+    }
+
+    #[test]
+    fn a_valkey_build_a_form_reads_as_missing_is_a_cache_the_plan_leaves_behind() {
+        // The shared services travel as the command layer's own probes, the
+        // same booleans on both sides. Valkey is the one fact read twice,
+        // by the form and by the plan, so it is the one held here: on every
+        // bench, a build the form says is missing is a Valkey member whose
+        // keys the plan leaves in the pod, whatever it lands on.
+        let derived = project_using_every_platform_service();
+        let neither_engine = metadata(&[("mariadb", &["12"])]);
+        for metadata in [windows_metadata(), macos_metadata(), neither_engine] {
+            let builds = NativeBuilds::read(&metadata, true, true);
+            let plan = build_plan(&NativePlanInputs {
+                derived: &derived,
+                installed: &[],
+                deposited_database: None,
+                deposited_cache: Some((CacheEngine::Valkey, "9".to_string())),
+                copy_due: CopyDue::default(),
+                metadata: &metadata,
+                typesense_available: builds.typesense,
+                garage_available: builds.garage,
+            });
+            let leaves_the_cache_behind = plan.warnings.iter().any(|warning| {
+                matches!(
+                    warning,
+                    NativePlanWarning::CacheNotCopied { .. }
+                        | NativePlanWarning::MemberMajorUnavailable {
+                            service: ServiceType::Valkey,
+                            ..
+                        }
+                )
+            });
+            assert_eq!(!builds.valkey, leaves_the_cache_behind);
+        }
+        assert!(!NativeBuilds::read(&windows_metadata(), true, true).valkey);
+        assert!(NativeBuilds::read(&macos_metadata(), true, true).valkey);
+    }
+
+    #[test]
+    fn the_project_that_warns_three_times_on_windows_says_nothing_on_macos() {
+        // The same project on both benches, a Valkey member, Typesense and
+        // Garage: only the metadata differs, and the platform that serves
+        // every binary installs the member's own engine and warns of
+        // nothing.
+        let derived = project_using_every_platform_service();
+        let plan_on = |metadata: &ServicesMetadata, shared_available: bool| {
+            build_plan(&NativePlanInputs {
+                derived: &derived,
+                installed: &[],
+                deposited_database: None,
+                deposited_cache: Some((CacheEngine::Valkey, "9".to_string())),
+                copy_due: CopyDue::default(),
+                metadata,
+                typesense_available: shared_available,
+                garage_available: shared_available,
+            })
+        };
+
+        let windows = plan_on(&windows_metadata(), false);
+        assert_eq!(
+            windows.warnings,
+            vec![
+                NativePlanWarning::CacheNotCopied {
+                    pod_service: ServiceType::Valkey,
+                    pod_major: "9".to_string(),
+                    native_service: ServiceType::Redis,
+                    native_major: "8".to_string(),
+                },
+                NativePlanWarning::SharedServiceUnavailable {
+                    service: SharedService::Typesense,
+                },
+                NativePlanWarning::SharedServiceUnavailable {
+                    service: SharedService::Garage,
+                },
+            ]
+        );
+        // None of them blocks: the developer's validation lets it through.
+        assert!(windows.require_consent(true).is_ok());
+
+        let macos = plan_on(&macos_metadata(), true);
+        assert_eq!(
+            macos.installs,
+            vec![NativeInstall {
+                service_type: ServiceType::Valkey,
+                major: "9".to_string(),
+                port: 6379,
+            }]
+        );
+        assert_eq!(macos.warnings, vec![]);
     }
 
     #[test]
