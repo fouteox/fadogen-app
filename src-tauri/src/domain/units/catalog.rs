@@ -45,7 +45,7 @@ pub fn frankenphp_image(php_version: &str) -> Option<PinnedImage> {
 
 /// HTTP port FrankenPHP listens on inside the container: the serversideup
 /// image default (`CADDY_HTTP_PORT`), unprivileged.
-const FRANKENPHP_HTTP_PORT: u16 = 8080;
+pub const FRANKENPHP_HTTP_PORT: u16 = 8080;
 
 /// Official images of the stateful project members, pinned to a full patch
 /// release and bumped by Fadogen releases (ADR 0015). Here the patch tag is
@@ -424,6 +424,19 @@ pub struct ProjectGarage {
 /// go stale at every redeposit no gesture drives. The PHP member is pinned
 /// to this address instead, a real variable outranking the `.env`.
 pub const GARAGE_MEMBER_S3_PORT: u16 = 3900;
+
+/// Every port the Garage member binds inside its pod: S3, then the RPC and
+/// admin ports the configuration derives beside it
+/// ([`GarageConfig::derived_ports`](crate::domain::services::garage::model::GarageConfig::derived_ports)).
+pub const GARAGE_MEMBER_PORTS: [u16; 3] = [
+    GARAGE_MEMBER_S3_PORT,
+    GARAGE_MEMBER_S3_PORT + 1,
+    GARAGE_MEMBER_S3_PORT + 3,
+];
+
+/// Peering port of a Typesense member, the server's default, bound beside
+/// its API port.
+pub const TYPESENSE_MEMBER_PEERING_PORT: u16 = 8107;
 
 /// Where the Garage member reads its configuration, in its first volume.
 pub const GARAGE_MEMBER_CONFIG_DIR: &str = "/etc/garage";
@@ -2613,6 +2626,15 @@ TimeoutStartSec=90
                 "{repository}:{tag} is not a plain numeric release tag"
             );
         }
+    }
+
+    #[test]
+    fn the_ports_a_garage_member_binds_are_those_its_configuration_derives() {
+        let (rpc, admin) = crate::domain::services::garage::model::GarageConfig::derived_ports(
+            GARAGE_MEMBER_S3_PORT,
+        )
+        .unwrap();
+        assert_eq!(GARAGE_MEMBER_PORTS, [GARAGE_MEMBER_S3_PORT, rpc, admin]);
     }
 
     #[test]

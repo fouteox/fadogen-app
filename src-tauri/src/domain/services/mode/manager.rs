@@ -369,27 +369,24 @@ pub async fn switch_project(
     // member stays whatever the answer. A question that cannot
     // even be put is left open here, the resolution below surfaces why.
     let native_builds = if let Some(read_at_creation) = target.born_native_builds() {
-        // The members that answer owes the pod are made durable first: a
-        // birth that fails before its first deposit is replayed by the
-        // launch pass, which asks nothing and would deposit the pod
-        // without them. A token that cannot be written refuses the birth,
-        // nothing has moved yet.
-        projects::mark_owed_members(
-            pool,
-            &unit_paths.reference_dir,
-            project_id,
-            read_at_creation,
-        )
-        .await?;
-        read_at_creation
+        Some(read_at_creation)
     } else if target.asks_the_platform() {
         match projects::undeposited_shared_use(pool, &unit_paths.reference_dir, project_id).await {
-            Ok(asked) if asked.any() => steps.native_builds(asked).await,
-            _ => NativeBuilds::all_served(),
+            Ok(asked) if asked.any() => Some(steps.native_builds(asked).await),
+            _ => None,
         }
     } else {
-        NativeBuilds::all_served()
+        None
     };
+    // The members that answer owes the pod are made durable first, whether
+    // the creation read it or this gesture did: a gesture that fails before
+    // the member's copy lands is retried by the launch pass, which asks
+    // nothing and would deposit the pod without it for good. A token that
+    // cannot be written refuses the gesture, nothing has moved yet.
+    if let Some(answer) = native_builds {
+        projects::mark_owed_members(pool, &unit_paths.reference_dir, project_id, answer).await?;
+    }
+    let native_builds = native_builds.unwrap_or_else(NativeBuilds::all_served);
     let mut ensured_images: Option<Vec<String>> = None;
     let mut probed_images: Option<Vec<String>> = None;
     let mut birth_write: Option<projects::BirthWrite> = None;
@@ -1808,6 +1805,18 @@ mod tests {
                 .join("fadogen-unwritten-garage.container")
                 .exists()
         );
+        // The gesture's answer outlives its failure: the launch pass, which
+        // asks nothing, still resolves the pod with its member, where it
+        // would otherwise have deposited it without one for good.
+        let pods = projects::resolve_project_pods(
+            &pool,
+            &unit_paths.reference_dir,
+            &unit_paths.php_settings_root,
+        )
+        .await
+        .unwrap()
+        .pods;
+        assert!(pods[0].garage_member.is_some());
     }
 
     #[tokio::test]
