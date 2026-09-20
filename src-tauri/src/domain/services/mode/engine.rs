@@ -6,6 +6,8 @@
 //! Apple silicon and Linux, and the version floor, Podman 5.4 as on the
 //! servers (ADR 0004).
 
+use std::path::Path;
+
 use serde::Serialize;
 
 use crate::domain::services::error::{Result, ServiceError};
@@ -79,6 +81,28 @@ impl Platform {
             Channel::Machine if self.os == "windows" => Some(WINDOWS_HOST_GATEWAY),
             Channel::Machine => None,
         }
+    }
+
+    /// The name `path`, a tree of the host, carries where the Engine runs.
+    /// The PHP member mounts the project under it and the write probe
+    /// writes through it, both reading it here.
+    ///
+    /// The macOS Machine and a Linux host name the tree as the host does,
+    /// the path identity of ADR 0014, so the path passes unchanged. The
+    /// Windows Machine loses that identity ([`windows_machine_path`]). The
+    /// choice follows the platform and not its channel, which Windows
+    /// shares with macOS.
+    pub fn machine_path(self, path: &Path) -> Result<String> {
+        if self.os != "windows" {
+            return Ok(path.display().to_string());
+        }
+        path.to_str()
+            .ok_or(Untranslatable::NotUnicode)
+            .and_then(windows_machine_path)
+            .map_err(|reason| ServiceError::UntranslatablePath {
+                path: path.display().to_string(),
+                detail: reason.to_string(),
+            })
     }
 
     /// What a project pod owes to this platform, each fact read from its
@@ -160,6 +184,62 @@ const WINDOWS_HOST_GATEWAY: &str = "192.168.127.254";
 /// by Fadogen in the link-local range and measured at the bench on Podman
 /// 5.4.2 and 5.8.2 (ADR 0025).
 const PASTA_HOST_GATEWAY: &str = "169.254.1.3";
+
+/// The name a Windows path carries inside the Machine: WSL mounts every
+/// drive below `/mnt/` under its lowercased letter, so `D:\a\projet` is
+/// `/mnt/d/a/projet`. Measured at the bench on `D:` alone, with neither a
+/// space nor a non-ASCII character (ADR 0014).
+///
+/// Works on the text of the path: `std::path` knows neither a drive letter
+/// nor a backslash off Windows, where the tests run. Both separators are
+/// taken, Windows accepting them mixed. A path the rule cannot name is
+/// refused by its reason rather than handed over as a wrong name.
+pub fn windows_machine_path(path: &str) -> std::result::Result<String, Untranslatable> {
+    let path = path.replace('\\', "/");
+    if path.starts_with("//?/") || path.starts_with("//./") {
+        return Err(Untranslatable::Verbatim);
+    }
+    if path.starts_with("//") {
+        return Err(Untranslatable::Unc);
+    }
+    let mut chars = path.chars();
+    let (Some(drive), Some(':'), Some('/')) = (chars.next(), chars.next(), chars.next()) else {
+        return Err(Untranslatable::Relative);
+    };
+    if !drive.is_ascii_alphabetic() {
+        return Err(Untranslatable::Relative);
+    }
+    let mut machine = format!("/mnt/{}", drive.to_ascii_lowercase());
+    for component in chars.as_str().split('/').filter(|part| !part.is_empty()) {
+        machine.push('/');
+        machine.push_str(component);
+    }
+    Ok(machine)
+}
+
+/// Why a Windows path has no name inside the Machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Untranslatable {
+    /// `\\server\share`: a network share is no drive of the Machine.
+    Unc,
+    /// `\\?\` or `\\.\`: a verbatim or device path.
+    Verbatim,
+    /// Anything that does not start at the root of a drive letter.
+    Relative,
+    /// A path that is not Unicode, which no text rule can rewrite.
+    NotUnicode,
+}
+
+impl std::fmt::Display for Untranslatable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unc => "a network share is not mounted inside the Machine",
+            Self::Verbatim => "a verbatim or device path is not supported",
+            Self::Relative => "the path does not start at the root of a drive letter",
+            Self::NotUnicode => "the path is not valid Unicode",
+        })
+    }
+}
 
 /// Why the Container mode cannot be entered, most fundamental blocker first:
 /// an unsupported platform masks everything else, a missing CLI masks its
@@ -577,5 +657,81 @@ mod tests {
         };
         let gateway = LINUX_X64.host_gateway().expect("Linux has a gateway");
         assert_eq!(mapping.rsplit(',').next(), Some(gateway));
+    }
+
+    #[test]
+    fn a_windows_path_is_named_under_mnt_with_its_drive_lowercased() {
+        // Measured at the bench on `D:` alone: `D:\a\projet` is
+        // `/mnt/d/a/projet` inside the Machine. Every other row follows the
+        // same rule without a measure of its own.
+        for (host, machine) in [
+            (r"D:\a\projet", "/mnt/d/a/projet"),
+            (r"C:\Users\dev\projet", "/mnt/c/Users/dev/projet"),
+            (r"c:\Users\dev\projet", "/mnt/c/Users/dev/projet"),
+            (r"d:\a\projet", "/mnt/d/a/projet"),
+            (r"C:\Users\dev\My Projects\app", "/mnt/c/Users/dev/My Projects/app"),
+            (r"C:\Users\Zoé\café\проект", "/mnt/c/Users/Zoé/café/проект"),
+            ("C:/Users/dev/projet", "/mnt/c/Users/dev/projet"),
+            (r"C:\Users/dev\projet/public", "/mnt/c/Users/dev/projet/public"),
+            (r"D:\a\projet\", "/mnt/d/a/projet"),
+            (r"D:\", "/mnt/d"),
+        ] {
+            assert_eq!(windows_machine_path(host).as_deref(), Ok(machine), "{host}");
+        }
+    }
+
+    #[test]
+    fn a_windows_path_with_no_name_in_the_machine_is_refused_by_its_reason() {
+        for (host, reason) in [
+            (r"\\server\share\projet", Untranslatable::Unc),
+            ("//server/share/projet", Untranslatable::Unc),
+            (r"\\wsl.localhost\Ubuntu\home\dev", Untranslatable::Unc),
+            (r"\\?\C:\Users\dev\projet", Untranslatable::Verbatim),
+            (r"\\?\UNC\server\share", Untranslatable::Verbatim),
+            (r"\\.\C:\Users\dev", Untranslatable::Verbatim),
+            (r"projet\public", Untranslatable::Relative),
+            (r".\projet", Untranslatable::Relative),
+            (r"C:projet", Untranslatable::Relative),
+            (r"\Users\dev\projet", Untranslatable::Relative),
+            ("/Users/dev/projet", Untranslatable::Relative),
+            (r"1:\projet", Untranslatable::Relative),
+            ("", Untranslatable::Relative),
+        ] {
+            assert_eq!(windows_machine_path(host), Err(reason), "{host}");
+        }
+    }
+
+    #[test]
+    fn the_platform_decides_whether_a_path_is_translated() {
+        // Off Windows the Machine and the Linux host name the tree as the
+        // host does (ADR 0014), so the path goes through untouched. The
+        // choice follows the platform value: Windows and macOS share their
+        // channel.
+        let unix = Path::new("/Users/dev/My Projects/app");
+        for platform in [Platform::MACOS_ARM64, MACOS_X64, LINUX_X64, LINUX_ARM64] {
+            assert_eq!(
+                platform.machine_path(unix).expect("passes unchanged"),
+                "/Users/dev/My Projects/app",
+                "{platform:?}"
+            );
+        }
+        for platform in [WINDOWS_X64, WINDOWS_ARM64] {
+            assert_eq!(
+                platform
+                    .machine_path(Path::new(r"D:\a\projet"))
+                    .expect("translates"),
+                "/mnt/d/a/projet",
+                "{platform:?}"
+            );
+            let refused = platform.machine_path(unix).expect_err("no drive letter");
+            assert!(
+                matches!(
+                    &refused,
+                    ServiceError::UntranslatablePath { path, .. }
+                        if path == "/Users/dev/My Projects/app"
+                ),
+                "{platform:?}: {refused:?}"
+            );
+        }
     }
 }

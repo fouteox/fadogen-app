@@ -61,6 +61,10 @@ pub enum ServiceError {
     NativePlanNotAccepted,
     #[error("A container could not write through the shared mount at {path}: {detail}")]
     WriteProbeFailed { path: String, detail: String },
+    /// The project tree has no name inside the Machine: under Windows only
+    /// a path on a drive letter is reachable there, below `/mnt/`.
+    #[error("The project path {path} has no name inside the Machine: {detail}")]
+    UntranslatablePath { path: String, detail: String },
     /// A project's data could not follow it across its mode switch
     /// (ADR 0025). The source side was only ever read, so it still holds
     /// everything; the target has been reloaded from the backup this
