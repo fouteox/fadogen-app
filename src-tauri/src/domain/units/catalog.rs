@@ -1344,6 +1344,20 @@ mod tests {
         }
     }
 
+    /// The same project in the Windows Machine, created with user-mode
+    /// networking: the pod joins the shared network as on macOS, and the
+    /// member is handed the address that reaches the host loopback,
+    /// `host.containers.internal` leading nowhere there (ADR 0025).
+    fn windows_spec() -> ProjectPodSpec<'static> {
+        ProjectPodSpec {
+            host: PodHost {
+                gateway: Some("192.168.127.254"),
+                ..spec().host
+            },
+            ..spec()
+        }
+    }
+
     /// The database of the Fadogen-generated Laravel `.env`: MariaDB reached as
     /// root with an empty password, on a non-default port (the native
     /// instance had a port conflict) so the port plumbing shows.
@@ -2706,6 +2720,70 @@ WantedBy=default.target
         assert_eq!(value("TYPESENSE_HOST"), Some("169.254.1.3"));
         assert_eq!(value("AWS_ENDPOINT"), Some("http://169.254.1.3:3900"));
         assert_eq!(value("REVERB_HOST"), Some("169.254.1.3"));
+    }
+
+    #[test]
+    fn php_member_on_windows_joins_every_shared_service_on_the_gateway_address() {
+        // The member is given the address, never the name: Mailpit for
+        // Laravel and for Symfony, Typesense, Garage and Reverb all move to
+        // it, each port left to the `.env` (ADR 0025).
+        let endpoint = SharedEndpoint {
+            scheme: "http".into(),
+            port: Some(3900),
+            path: String::new(),
+        };
+        let reverb = SharedReverb {
+            port: 8080,
+            scheme: "http".into(),
+        };
+        let spec = ProjectPodSpec {
+            typesense: true,
+            s3_endpoint: Some(&endpoint),
+            reverb: Some(&reverb),
+            ..windows_spec()
+        };
+        let unit = project_php(&spec).unwrap();
+        let value = |key: &str| {
+            unit.environment
+                .iter()
+                .find(|env| env.key == key)
+                .map(|env| env.value.as_str())
+        };
+        assert_eq!(value("MAIL_HOST"), Some("192.168.127.254"));
+        assert_eq!(value("MAILER_DSN"), Some("smtp://192.168.127.254:1025"));
+        assert_eq!(value("TYPESENSE_HOST"), Some("192.168.127.254"));
+        assert_eq!(value("AWS_ENDPOINT"), Some("http://192.168.127.254:3900"));
+        assert_eq!(value("REVERB_HOST"), Some("192.168.127.254"));
+        assert!(!unit.render().contains("host.containers.internal"));
+    }
+
+    #[test]
+    fn windows_changes_the_gateway_of_the_php_member_alone() {
+        // Windows runs the Machine like macOS: the pod file is the same,
+        // on the shared network and with no pasta mapping, and the member
+        // differs by the lines that carry the gateway (ADR 0025).
+        assert_eq!(
+            project_pod(&windows_spec()).render(),
+            project_pod(&spec()).render()
+        );
+        let render = |spec: &ProjectPodSpec| {
+            project_php(spec)
+                .expect("PHP 8.4 has a FrankenPHP image")
+                .render()
+        };
+        let (macos, windows) = (render(&spec()), render(&windows_spec()));
+        let added: Vec<&str> = windows
+            .lines()
+            .filter(|line| !macos.lines().any(|other| other == *line))
+            .collect();
+        assert_eq!(
+            added,
+            [
+                "Environment=MAIL_HOST=192.168.127.254",
+                "Environment=MAILER_DSN=smtp://192.168.127.254:1025",
+            ]
+        );
+        assert_eq!(windows.lines().count(), macos.lines().count());
     }
 
     #[test]
