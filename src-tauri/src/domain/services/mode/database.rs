@@ -286,7 +286,9 @@ pub async fn finish(
     // boundary and before the marker: a pod whose cluster could not be
     // initialized is not applied, and the next gesture or launch comes back
     // to it (ADR 0025).
-    super::garage_member::finish(podman, pod).await?;
+    if super::garage_member::finish(podman, pod).await? == super::garage_member::Finished::Pending {
+        return Ok(());
+    }
     projects::mark_applied(reference_dir, pod)?;
     Ok(())
 }

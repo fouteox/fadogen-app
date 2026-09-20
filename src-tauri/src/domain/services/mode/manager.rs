@@ -17,7 +17,7 @@ use super::engine::{self, Platform};
 use super::images;
 use super::machine::{self, HostState};
 use super::model::{ModeStatus, ProjectSwitchSteps, UnitPaths};
-use super::native_plan::NativeBuilds;
+use super::native_plan::{NativeBuilds, SharedUse};
 use super::projects;
 use super::units;
 
@@ -362,31 +362,27 @@ pub async fn switch_project(
     // reconciliation must not resurrect a pod an overlapping explicit OFF
     // just stopped (review of PR #63).
     // Whether the platform serves a native Typesense and Garage decides
-    // whether the pod carries them as members (ADR 0025). Asked once per
-    // gesture and before the lock, the answer coming from the network, only
-    // by the developer's own gesture that switches a pod on, and only for a
-    // service the project uses with no member deposited yet: a deposited
-    // member stays whatever the answer. A question that cannot
-    // even be put is left open here, the resolution below surfaces why.
-    let native_builds = if let Some(read_at_creation) = target.born_native_builds() {
-        Some(read_at_creation)
-    } else if target.asks_the_platform() {
-        match projects::undeposited_shared_use(pool, &unit_paths.reference_dir, project_id).await {
-            Ok(asked) if asked.any() => Some(steps.native_builds(asked).await),
-            _ => None,
+    // whether the pod carries them as members (ADR 0025). Asked only by the
+    // developer's own gesture that switches a pod on, and only about a
+    // service the project uses with no member decided yet: a deposited
+    // member stays whatever the answer. `asked` is what the answer in hand
+    // covers, so the loop below asks again for a service it does not.
+    let mut asked = SharedUse::default();
+    let mut native_builds = match target.born_native_builds() {
+        Some(read_at_creation) => {
+            // Made durable first, see `ask_the_platform` below: a birth is
+            // handed its answer instead of asking for it.
+            projects::mark_owed_members(
+                pool,
+                &unit_paths.reference_dir,
+                project_id,
+                read_at_creation,
+            )
+            .await?;
+            read_at_creation
         }
-    } else {
-        None
+        None => NativeBuilds::all_served(),
     };
-    // The members that answer owes the pod are made durable first, whether
-    // the creation read it or this gesture did: a gesture that fails before
-    // the member's copy lands is retried by the launch pass, which asks
-    // nothing and would deposit the pod without it for good. A token that
-    // cannot be written refuses the gesture, nothing has moved yet.
-    if let Some(answer) = native_builds {
-        projects::mark_owed_members(pool, &unit_paths.reference_dir, project_id, answer).await?;
-    }
-    let native_builds = native_builds.unwrap_or_else(NativeBuilds::all_served);
     let mut ensured_images: Option<Vec<String>> = None;
     let mut probed_images: Option<Vec<String>> = None;
     let mut birth_write: Option<projects::BirthWrite> = None;
@@ -482,6 +478,50 @@ pub async fn switch_project(
         if target.is_container() && !runtime_ready {
             steps.ensure_container_runtime().await?;
             runtime_ready = true;
+        }
+        // The question is put under the lock, against the `.env` the
+        // resolution below is about to read, and answered with the lock
+        // released, the answer coming from the network. A `.env` that
+        // starts using another shared service while a probe runs is asked
+        // about on the next round, never deposited under an answer that
+        // did not cover it. A question that cannot even be put is left
+        // open here, the resolution below surfaces why.
+        if target.asks_the_platform()
+            && let Ok(current) =
+                projects::undeposited_shared_use(pool, &unit_paths.reference_dir, project_id).await
+            && ((current.typesense && !asked.typesense) || (current.garage && !asked.garage))
+        {
+            drop(guard);
+            asked = SharedUse {
+                typesense: asked.typesense || current.typesense,
+                garage: asked.garage || current.garage,
+            };
+            native_builds = steps.native_builds(asked).await;
+            // The members that answer owes the pod are made durable before
+            // any mode is written: a gesture that fails before the member's
+            // copy lands is retried by the launch pass, which asks nothing
+            // and would deposit the pod without it for good. A token that
+            // cannot be written refuses the gesture, through the same
+            // arbitration as any failure that strikes with no lock held.
+            if let Err(failure) = projects::mark_owed_members(
+                pool,
+                &unit_paths.reference_dir,
+                project_id,
+                native_builds,
+            )
+            .await
+            {
+                return arbitrate_unlocked_failure(
+                    pool,
+                    mode_switch_lock,
+                    project_id,
+                    target,
+                    &birth_write,
+                    failure,
+                )
+                .await;
+            }
+            continue;
         }
         // A spec that cannot resolve, a missing tree, an unreadable .env,
         // a PHP version without image, must never pin a running pod ON:
@@ -1396,6 +1436,9 @@ mod tests {
         /// when the test says nothing, and every question it was asked.
         native_builds: Option<NativeBuilds>,
         asked: Vec<super::super::native_plan::SharedUse>,
+        /// A `.env` to rewrite while the first question is being answered,
+        /// the lock released: what a developer saving the file does.
+        env_saved_meanwhile: Option<(std::path::PathBuf, String)>,
     }
 
     impl ProjectSwitchSteps for RecordingProjectSteps<'_> {
@@ -1404,7 +1447,16 @@ mod tests {
             asked: super::super::native_plan::SharedUse,
         ) -> NativeBuilds {
             self.asked.push(asked);
-            self.native_builds.unwrap_or_else(NativeBuilds::all_served)
+            if let Some((env, content)) = self.env_saved_meanwhile.take() {
+                std::fs::write(env, content).unwrap();
+            }
+            // Like the real read, a service nobody asked about is served.
+            let platform = self.native_builds.unwrap_or_else(NativeBuilds::all_served);
+            NativeBuilds {
+                typesense: !asked.typesense || platform.typesense,
+                garage: !asked.garage || platform.garage,
+                ..platform
+            }
         }
 
         async fn ensure_container_runtime(&mut self) -> Result<()> {
@@ -1750,6 +1802,92 @@ mod tests {
         .await
         .unwrap();
         assert!(!owed(super::super::member_owed::SharedMember::Garage));
+    }
+
+    #[tokio::test]
+    async fn a_service_the_env_starts_using_during_a_probe_is_asked_about_too() {
+        // The probe runs with the lock released. A `.env` saved meanwhile,
+        // from Typesense to Garage here, is what the resolution then reads:
+        // an answer that never covered Garage must not deposit the pod
+        // without it, so the gesture asks again, about both.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_storing_on_s3(&pool, "resaved").await;
+        claim_port(&pool, &project.id, 20781).await;
+        let env = std::path::Path::new(&project.path).join(".env");
+        let storing = std::fs::read_to_string(&env).unwrap();
+        std::fs::write(
+            &env,
+            "SCOUT_DRIVER=typesense\nTYPESENSE_HOST=127.0.0.1\n\
+             TYPESENSE_API_KEY=fadogen-typesense-key\n",
+        )
+        .unwrap();
+        let active = crate::infra::podman::CommandOutput {
+            code: Some(0),
+            stdout: "active\n".into(),
+            stderr: String::new(),
+        };
+        let status = || crate::infra::podman::CommandOutput {
+            code: Some(0),
+            stdout: "563e1ac825ee3323  resaved  127.0.0.1:3901  NO ROLE ASSIGNED\n".into(),
+            stderr: String::new(),
+        };
+        let mut podman = ScriptedPodman::new();
+        for _ in 0..6 {
+            podman = podman.ssh_output(ok_ssh());
+        }
+        podman = podman
+            .ssh_output(active)
+            .ssh_output(status())
+            .ssh_output(status());
+        for _ in 0..7 {
+            podman = podman.ssh_output(ok_ssh());
+        }
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps {
+            native_builds: Some(NativeBuilds {
+                typesense: false,
+                garage: false,
+                ..NativeBuilds::all_served()
+            }),
+            env_saved_meanwhile: Some((env, storing)),
+            ..RecordingProjectSteps::default()
+        };
+
+        switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
+            },
+            &project.id,
+            ProjectTarget::Container(true),
+            &mut steps,
+        )
+        .await
+        .expect("the gesture succeeds");
+
+        use super::super::native_plan::SharedUse;
+        assert_eq!(
+            steps.asked,
+            [
+                SharedUse {
+                    typesense: true,
+                    garage: false,
+                },
+                SharedUse {
+                    typesense: true,
+                    garage: true,
+                },
+            ]
+        );
+        let deposited = |name: &str| unit_paths.reference_dir.join(name).exists();
+        assert!(deposited("fadogen-resaved-garage.container"));
+        assert!(!deposited("fadogen-resaved-typesense.container"));
     }
 
     #[tokio::test]

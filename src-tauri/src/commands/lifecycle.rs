@@ -1653,7 +1653,20 @@ be consumed: {e}",
                         // here, and its failure is the gesture's, handled
                         // below like a start that did not land (ADR 0025).
                         if outcome.is_ok() {
-                            outcome = mode::garage_member::finish(&state.podman, pod).await;
+                            // A member stopped by hand since the boot ran
+                            // nothing: the marker goes, so a later pass
+                            // comes back to a cluster nobody initialized.
+                            outcome = match mode::garage_member::finish(&state.podman, pod).await {
+                                Ok(mode::garage_member::Finished::Settled) => Ok(()),
+                                Ok(mode::garage_member::Finished::Pending) => {
+                                    mode::projects::clear_applied_marker(
+                                        &unit_paths.reference_dir,
+                                        &pod.slug,
+                                    )
+                                    .map_err(ServiceError::from)
+                                }
+                                Err(e) => Err(e),
+                            };
                         }
                         match outcome {
                             Ok(()) => {

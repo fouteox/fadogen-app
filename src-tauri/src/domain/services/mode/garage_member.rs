@@ -151,27 +151,41 @@ impl<P: PodmanPort> GarageCli for MemberCli<'_, P> {
     }
 }
 
+/// What [`finish`] left behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Finished {
+    /// Nothing is owed any more: the cluster is initialized and the bucket
+    /// provisioned, or the pod has no Garage member to initialize, or it is
+    /// switched off and the gesture that switches it on comes back here.
+    Settled,
+    /// The member was stopped by hand: nothing ran, and nothing may be
+    /// recorded as applied, or a bucket the `.env` renamed meanwhile would
+    /// never be created once the member starts again.
+    Pending,
+}
+
 /// Initializes the cluster of the pod's Garage member and provisions the
-/// project's bucket, once the member is up. Nothing for a pod without the
-/// member, or switched off. Every step tolerates a node that already went
-/// through it, so this runs at every gesture and every launch.
+/// project's bucket, once the member is up. Every step tolerates a node
+/// that already went through it, so this runs at every gesture and every
+/// launch.
 ///
 /// The gesture drives the pod's service alone and its members start behind
 /// it: the member is waited for first, within the start timeout its own
 /// Unit writes, like the database member (issue #203).
-pub async fn finish(podman: &impl PodmanPort, pod: &ProjectPod) -> Result<()> {
+pub async fn finish(podman: &impl PodmanPort, pod: &ProjectPod) -> Result<Finished> {
     let Some(garage) = &pod.garage_member else {
-        return Ok(());
+        return Ok(Finished::Settled);
     };
     if !pod.enabled {
-        return Ok(());
+        return Ok(Finished::Settled);
     }
     let container = catalog::project_garage_container_name(&pod.slug);
     let service = format!("{container}.service");
     match member_wait::settled(podman, &service, pod.garage_start_timeout()).await {
         Ok(Settled::Active) => {}
-        // A member stopped by hand is left alone, like the database's.
-        Ok(Settled::Inactive) => return Ok(()),
+        // A member stopped by hand is left alone, like the database's, and
+        // like it keeps the pod's old marker.
+        Ok(Settled::Inactive) => return Ok(Finished::Pending),
         Ok(Settled::Failed) => {
             return Err(failure(pod, "Garage member failed before initialization"));
         }
@@ -193,7 +207,7 @@ pub async fn finish(podman: &impl PodmanPort, pod: &ProjectPod) -> Result<()> {
     if let Some(bucket) = &garage.bucket {
         ensure_bucket_with(&cli, bucket).await?;
     }
-    Ok(())
+    Ok(Finished::Settled)
 }
 
 fn failure(pod: &ProjectPod, detail: &str) -> ServiceError {
@@ -299,7 +313,10 @@ mod tests {
     async fn a_pod_without_the_member_runs_nothing() {
         let podman = ScriptedPodman::new();
         write_config(&podman, &pod(None)).await.unwrap();
-        finish(&podman, &pod(None)).await.unwrap();
+        assert_eq!(
+            finish(&podman, &pod(None)).await.unwrap(),
+            Finished::Settled
+        );
         assert!(podman.calls().is_empty());
     }
 
@@ -495,6 +512,20 @@ mod tests {
             panic!("an exec");
         };
         assert_eq!(command.last().unwrap(), "'my app; rm -rf /'");
+    }
+
+    #[tokio::test]
+    async fn a_member_stopped_by_hand_leaves_its_initialization_pending() {
+        // Nothing ran, so nothing may be recorded as applied: a bucket the
+        // `.env` renamed meanwhile is still to create at the next start.
+        let podman = ScriptedPodman::new().ssh_output(output(3, "inactive\n", ""));
+        assert_eq!(
+            finish(&podman, &pod(garage(Some("myapp")))).await.unwrap(),
+            Finished::Pending
+        );
+        // A pod that carries no member, or is switched off, owes nothing.
+        let none = ScriptedPodman::new();
+        assert_eq!(finish(&none, &pod(None)).await.unwrap(), Finished::Settled);
     }
 
     #[tokio::test]
