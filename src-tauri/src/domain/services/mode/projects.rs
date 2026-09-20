@@ -549,6 +549,11 @@ async fn resolve_pod(
     };
     let container_port = ensure_container_port(repo, &project.id).await?;
     let derived = derive_services_from_env(Path::new(&project.path), &project.name)?;
+    // Read before the derivation is taken apart below.
+    let (uses_typesense, uses_garage) = (
+        derived.shared.uses_fadogen_typesense(),
+        derived.shared.uses_fadogen_garage(),
+    );
     let database = match derived.database {
         Some(derived_database) => Some(
             resolve_database(
@@ -605,19 +610,13 @@ async fn resolve_pod(
     let typesense_member = derived
         .shared
         .typesense_port
-        .filter(|_| {
-            shared_member(
-                derived.shared.typesense,
-                typesense_deposited,
-                native_builds.typesense,
-            )
-        })
+        .filter(|_| shared_member(uses_typesense, typesense_deposited, native_builds.typesense))
         .map(|port| ProjectTypesense {
             image: catalog::typesense_image(),
             port,
         });
     let garage_member = shared_member(
-        derived.shared.s3_endpoint.is_some(),
+        uses_garage,
         member_is_deposited(reference_dir, &catalog::project_garage_file_name(&slug))?,
         native_builds.garage,
     )
@@ -675,9 +674,9 @@ pub async fn undeposited_shared_use(
     let slug = slug_from_local_url(&project)?;
     let derived = derive_services_from_env(Path::new(&project.path), &project.name)?;
     Ok(SharedUse {
-        typesense: derived.shared.typesense
+        typesense: derived.shared.uses_fadogen_typesense()
             && !member_is_deposited(reference_dir, &catalog::project_typesense_file_name(&slug))?,
-        garage: derived.shared.s3_endpoint.is_some()
+        garage: derived.shared.uses_fadogen_garage()
             && !member_is_deposited(reference_dir, &catalog::project_garage_file_name(&slug))?,
     })
 }
@@ -3783,6 +3782,8 @@ mod tests {
     }
 
     const SHARED_ENV: &str = "SCOUT_DRIVER=typesense\nTYPESENSE_HOST=127.0.0.1\n\
+                              TYPESENSE_API_KEY=fadogen-typesense-key\n\
+                              AWS_ACCESS_KEY_ID=GK6661646f67656e3067617261\n\
                               TYPESENSE_PORT=8109\nAWS_ENDPOINT=http://127.0.0.1:3900\n\
                               AWS_BUCKET=shared\n";
 
@@ -3834,6 +3835,46 @@ mod tests {
         assert_eq!(pod.garage_member, None);
         assert!(pod.garage_start_timeout().is_zero());
         assert_eq!(pod.units().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_local_server_the_developer_runs_never_becomes_a_member() {
+        // Any loopback endpoint derives as a shared service, a MinIO or a
+        // Typesense the developer runs included. Under Fadogen's member the
+        // first would lose its endpoint and the second its key: only the
+        // `.env` that carries Fadogen's own credentials names a service a
+        // pod may carry (ADR 0025).
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        let project = create_project(&pool, "ownservers", "8.4", None).await;
+        write_env(
+            "ownservers",
+            "SCOUT_DRIVER=typesense\nTYPESENSE_HOST=127.0.0.1\nTYPESENSE_API_KEY=mine\n\
+             AWS_ENDPOINT=http://127.0.0.1:9000\nAWS_ACCESS_KEY_ID=minioadmin\n",
+        );
+
+        let pod = resolve_project_pod(
+            &pool,
+            &php_root(&reference_dir),
+            &reference_dir,
+            &project.id,
+            true,
+            None,
+            no_shared_build(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(pod.typesense_member, None);
+        assert_eq!(pod.garage_member, None);
+        // Still joined on the gateway, as before.
+        assert!(pod.typesense);
+        assert!(pod.s3_endpoint.is_some());
+        let asked = undeposited_shared_use(&pool, &reference_dir, &project.id)
+            .await
+            .unwrap();
+        assert!(!asked.any(), "nothing to ask the platform about");
     }
 
     #[tokio::test]

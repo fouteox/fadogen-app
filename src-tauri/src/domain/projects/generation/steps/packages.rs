@@ -274,12 +274,16 @@ async fn install_s3_storage(
     // Garage is installed and started by the pre-pipeline plan, and the key
     // it imports is allowed to create buckets.
     let bucket = bucket_name(app_url);
-    buckets::ensure_project_bucket(&bucket)
-        .await
-        .map_err(|e| ProjectError::GenerationFailed {
-            step: "packages:s3-bucket".into(),
-            detail: e.to_string(),
+    // Where the pod will carry Garage itself there is no native one to ask:
+    // the member's initialization creates the bucket this `.env` names.
+    if !ports.garage_in_pod {
+        buckets::ensure_project_bucket(&bucket).await.map_err(|e| {
+            ProjectError::GenerationFailed {
+                step: "packages:s3-bucket".into(),
+                detail: e.to_string(),
+            }
         })?;
+    }
 
     let values = s3_env_values(
         ports.garage_s3_port.unwrap_or(GARAGE_DEFAULT_S3_PORT),

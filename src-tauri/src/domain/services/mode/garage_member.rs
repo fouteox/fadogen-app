@@ -4,8 +4,8 @@
 //!
 //! The image holds the `garage` binary and nothing else. The configuration
 //! therefore reaches its volume through a throwaway container of the
-//! project's own PHP image, `tee` as its entrypoint and the file on its
-//! standard input, the way the write probe works (ADR 0014). The cluster is
+//! project's own PHP image, the file on its standard input and published by
+//! a rename. The cluster is
 //! initialized by the sequence the native installation runs, through
 //! `podman exec` in the member.
 
@@ -54,6 +54,10 @@ fn member_config(pod: &ProjectPod) -> Result<String> {
 /// creates the named volume when it does not exist, and the volume's own
 /// service, which creates with `--ignore`, finds it there.
 ///
+/// The file is published by a rename: written in place, a write cut short
+/// would leave a living member a truncated configuration that no launch
+/// rewrites. The PHP image has the shell the Garage one lacks.
+///
 /// As root of the throwaway container: the volume's directory belongs to
 /// root, and the PHP image runs as an unprivileged user by default. Its
 /// image is the one the gesture just made present.
@@ -67,6 +71,11 @@ pub async fn write_config(podman: &impl PodmanPort, pod: &ProjectPod) -> Result<
         catalog::project_garage_config_volume_name(&pod.slug, &pod.volume_key)
     );
     let image = pod.image.reference();
+    // One word for the channel's shell, which re-splits the command.
+    let script = shell_quote(&format!(
+        "cat > {GARAGE_MEMBER_CONFIG_PATH}.tmp && mv {GARAGE_MEMBER_CONFIG_PATH}.tmp \
+         {GARAGE_MEMBER_CONFIG_PATH}"
+    ));
     let command = [
         "podman",
         "run",
@@ -77,9 +86,10 @@ pub async fn write_config(podman: &impl PodmanPort, pod: &ProjectPod) -> Result<
         "--volume",
         &volume,
         "--entrypoint",
-        "tee",
+        "sh",
         &image,
-        GARAGE_MEMBER_CONFIG_PATH,
+        "-c",
+        &script,
     ];
     let output = podman
         .ssh(&command, Some(config.as_bytes()))
@@ -277,10 +287,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_configuration_reaches_its_volume_through_tee_in_the_php_image() {
+    async fn the_configuration_reaches_its_volume_through_the_php_image() {
         // The Garage image has no shell to write a file with: a throwaway
         // container of the image the gesture just pulled takes the file on
-        // its standard input, as root, the volume's directory being root's.
+        // its standard input, as root, the volume's directory being root's,
+        // and publishes it by a rename, never a half-written file.
         let podman = ScriptedPodman::new().ssh_output(ok());
         let pod = pod(garage(Some("myapp")));
         write_config(&podman, &pod).await.unwrap();
@@ -301,9 +312,11 @@ mod tests {
                 "--volume",
                 "fadogen-myapp-a1b2c3d4-garageconfig-data:/etc/garage",
                 "--entrypoint",
-                "tee",
+                "sh",
                 "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
-                "/etc/garage/garage.toml",
+                "-c",
+                "'cat > /etc/garage/garage.toml.tmp && mv /etc/garage/garage.toml.tmp \
+                 /etc/garage/garage.toml'",
             ]
         );
         let config = String::from_utf8(stdin.clone().expect("the file travels on stdin")).unwrap();

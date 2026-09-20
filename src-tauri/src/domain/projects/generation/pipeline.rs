@@ -107,6 +107,11 @@ pub struct EnvServicePorts {
     /// S3 port of the installed Garage, `None` under the same two conditions
     /// as `typesense_port`.
     pub garage_s3_port: Option<u16>,
+    /// Whether the project's pod will carry Garage as a member, on a
+    /// platform with no native build of it (ADR 0025): there is then no
+    /// native Garage to create the bucket in, and the member's own
+    /// initialization creates the one the `.env` names.
+    pub garage_in_pod: bool,
 }
 
 /// Selects the installed database service the pre-pipeline plan targets:
@@ -166,6 +171,7 @@ pub async fn resolve_env_service_ports(
         redis_port,
         typesense_port: singletons.typesense,
         garage_s3_port: singletons.garage_s3,
+        garage_in_pod: false,
     }
 }
 
@@ -656,6 +662,7 @@ mod tests {
                 redis_port: None,
                 typesense_port: None,
                 garage_s3_port: None,
+                garage_in_pod: false,
             },
             step_offset: 0,
             app_url: "https://test.dev.localhost".into(),
@@ -838,6 +845,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_garage_the_pod_will_carry_asks_nothing_of_a_native_garage() {
+        // On a platform with no native Garage the bucket cannot be created
+        // at generation time: no native binary exists to create it, and the
+        // member's own initialization creates the one this `.env` names
+        // (ADR 0025). The step requires the package, writes the `.env`, and
+        // runs no native `garage` at all, which no test host has installed.
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(project.path().join(".env"), "APP_NAME=test\n").unwrap();
+        let mut request = base_request();
+        request.s3_storage = true;
+        let runner = ScriptedCommands::new().oks(1);
+        let ports = EnvServicePorts {
+            db_port: None,
+            db_server_version: None,
+            redis_port: None,
+            typesense_port: None,
+            garage_s3_port: None,
+            garage_in_pod: true,
+        };
+
+        crate::domain::projects::generation::steps::packages::install_packages(
+            &runner,
+            &test_tooling(),
+            &request,
+            &ports,
+            project.path(),
+            "https://test.dev.localhost",
+            &silent_emitter(),
+        )
+        .await
+        .expect("no native Garage is needed");
+
+        assert_eq!(runner.steps(), ["packages:s3"]);
+        let env = std::fs::read_to_string(project.path().join(".env")).unwrap();
+        assert!(env.contains("AWS_ENDPOINT=http://127.0.0.1:3900"), "{env}");
+        assert!(env.contains("AWS_BUCKET="), "{env}");
+    }
+
+    #[tokio::test]
     async fn a_refused_command_abandons_the_next_steps_and_removes_the_project() {
         let parent = tempfile::tempdir().unwrap();
         let project = parent.path().join("test");
@@ -890,6 +936,7 @@ mod tests {
                 redis_port: None,
                 typesense_port: None,
                 garage_s3_port: None,
+                garage_in_pod: false,
             },
             step_offset: 0,
             app_url: "https://test.dev.localhost".into(),
