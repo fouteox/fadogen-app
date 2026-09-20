@@ -1346,7 +1346,7 @@ mod tests {
 
     /// The same project in the Windows Machine, created with user-mode
     /// networking: the pod joins the shared network as on macOS, and the
-    /// member is handed the address gvproxy forwards to the host loopback,
+    /// member is handed the address that reaches the host loopback,
     /// `host.containers.internal` leading nowhere there (ADR 0025).
     fn windows_spec() -> ProjectPodSpec<'static> {
         ProjectPodSpec {
