@@ -16,9 +16,14 @@ on:
         type: boolean
         required: true
         default: true
+      idle_seconds:
+        description: How long the bench leaves the machine idle before reading the pod again
+        type: number
+        required: true
+        default: 360
 
 concurrency:
-  group: windows-wsl-bench-${{ github.ref }}-${{ inputs.podman_version }}-${{ inputs.user_mode_networking }}
+  group: windows-wsl-bench-${{ github.ref }}-${{ inputs.podman_version }}-${{ inputs.user_mode_networking }}-${{ inputs.idle_seconds }}
   cancel-in-progress: true
 
 permissions:
@@ -40,6 +45,7 @@ jobs:
         env:
           PODMAN_VERSION: ${{ inputs.podman_version }}
           USER_MODE_NETWORKING: ${{ inputs.user_mode_networking }}
+          IDLE_SECONDS: ${{ inputs.idle_seconds }}
         run: ./scripts/testing/windows-wsl-bench/bench.ps1 -LogDir "$env:RUNNER_TEMP\bench-logs"
 
       - name: Summarize
