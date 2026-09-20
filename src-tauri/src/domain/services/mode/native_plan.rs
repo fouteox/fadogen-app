@@ -143,6 +143,35 @@ pub enum NativePlanWarning {
     PortNotWritable { service: ServiceType, port: u16 },
 }
 
+/// The native builds this platform's metadata serves for the services it
+/// may lack, the facts a project's entry into the Container mode announces
+/// before any project exists to plan for: a creation form has no snapshot,
+/// only choices. Read the way [`build_plan`] reads them, so a build missing
+/// here is a warning there (ADR 0025).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeBuilds {
+    pub valkey: bool,
+    pub typesense: bool,
+    pub garage: bool,
+}
+
+impl NativeBuilds {
+    /// `typesense_available` and `garage_available` are the command layer's
+    /// probes, the ones [`NativePlanInputs`] carries.
+    pub fn read(
+        metadata: &ServicesMetadata,
+        typesense_available: bool,
+        garage_available: bool,
+    ) -> Self {
+        Self {
+            valkey: highest_served_major(metadata, ServiceType::Valkey).is_some(),
+            typesense: typesense_available,
+            garage: garage_available,
+        }
+    }
+}
+
 /// What the plan asks for before a project comes back native.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -890,6 +919,71 @@ mod tests {
             garage_available: true,
         });
         assert_eq!(plan.warnings, vec![]);
+    }
+
+    #[test]
+    fn the_native_builds_a_form_reads_are_the_ones_the_plan_warns_from() {
+        // One source for the entry and the way back: every build the facts
+        // say is missing is a warning of the plan of the project that uses
+        // it, and every build they say is served is a silence.
+        let derived = laravel(
+            "CACHE_STORE=redis\nREDIS_HOST=127.0.0.1\nREDIS_PORT=6379\n\
+             SCOUT_DRIVER=typesense\nTYPESENSE_HOST=127.0.0.1\nTYPESENSE_PORT=8108\n\
+             AWS_ENDPOINT=http://127.0.0.1:3900\n",
+        );
+        for (metadata, shared_available) in [(windows_metadata(), false), (macos_metadata(), true)]
+        {
+            let builds = NativeBuilds::read(&metadata, shared_available, shared_available);
+            let plan = build_plan(&NativePlanInputs {
+                derived: &derived,
+                installed: &[],
+                deposited_database: None,
+                deposited_cache: Some((CacheEngine::Valkey, "9".to_string())),
+                copy_due: CopyDue::default(),
+                metadata: &metadata,
+                typesense_available: builds.typesense,
+                garage_available: builds.garage,
+            });
+            let warns = |wanted: fn(&NativePlanWarning) -> bool| plan.warnings.iter().any(wanted);
+            assert_eq!(
+                !builds.valkey,
+                warns(|w| matches!(w, NativePlanWarning::CacheNotCopied { .. }))
+            );
+            assert_eq!(
+                !builds.typesense,
+                warns(|w| matches!(
+                    w,
+                    NativePlanWarning::SharedServiceUnavailable {
+                        service: SharedService::Typesense
+                    }
+                ))
+            );
+            assert_eq!(
+                !builds.garage,
+                warns(|w| matches!(
+                    w,
+                    NativePlanWarning::SharedServiceUnavailable {
+                        service: SharedService::Garage
+                    }
+                ))
+            );
+        }
+        assert_eq!(
+            NativeBuilds::read(&windows_metadata(), false, false),
+            NativeBuilds {
+                valkey: false,
+                typesense: false,
+                garage: false,
+            }
+        );
+        assert_eq!(
+            NativeBuilds::read(&macos_metadata(), true, true),
+            NativeBuilds {
+                valkey: true,
+                typesense: true,
+                garage: true,
+            }
+        );
     }
 
     #[test]
