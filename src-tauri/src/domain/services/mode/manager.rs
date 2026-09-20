@@ -145,7 +145,15 @@ pub enum ProjectTarget {
     /// settle Valkey, the first deposit fixes it, and every later
     /// resolution reads it back off that copy, which outranks the native
     /// instance (ADR 0025).
-    Born(Option<CacheEngine>),
+    ///
+    /// It carries the native builds the creation read as well: the creation
+    /// already planned on them, installing no native Typesense or Garage
+    /// the pod would carry, and a second read that got no answer would
+    /// deposit a pod without the member the creation counted on.
+    Born {
+        cache: Option<CacheEngine>,
+        native_builds: NativeBuilds,
+    },
     /// Container, following the state the reference copy already records:
     /// the internal redeposit of a reconciliation (a PHP change, a shared
     /// service that moved its port), never a user gesture.
@@ -155,10 +163,18 @@ pub enum ProjectTarget {
 impl ProjectTarget {
     /// The gesture a freshly created project owes its mode: a project
     /// created in Container mode is born switched on with the cache engine
-    /// its form chose, a native one owes nothing.
-    pub fn at_birth(mode: DevMode, born_cache: Option<CacheEngine>) -> Option<Self> {
+    /// its form chose and the native builds its creation planned on, a
+    /// native one owes nothing.
+    pub fn at_birth(
+        mode: DevMode,
+        born_cache: Option<CacheEngine>,
+        native_builds: NativeBuilds,
+    ) -> Option<Self> {
         match mode {
-            DevMode::Container => Some(Self::Born(born_cache)),
+            DevMode::Container => Some(Self::Born {
+                cache: born_cache,
+                native_builds,
+            }),
             DevMode::Native => None,
         }
     }
@@ -173,19 +189,29 @@ impl ProjectTarget {
     /// The cache engine the project's birth carries, if this target is one.
     fn born_cache(self) -> Option<CacheEngine> {
         match self {
-            Self::Born(engine) => engine,
+            Self::Born { cache, .. } => cache,
+            _ => None,
+        }
+    }
+
+    /// The native builds the project's creation read, if this target is its
+    /// birth: the one answer both the creation and the first deposit follow.
+    fn born_native_builds(self) -> Option<NativeBuilds> {
+        match self {
+            Self::Born { native_builds, .. } => Some(native_builds),
             _ => None,
         }
     }
 
     /// Whether this target may ask the platform which native builds it
     /// serves, a question the network answers: the developer's own gesture
-    /// that switches a pod on. The internal redeposits run in loops over
+    /// that switches a pod on. A birth brings the answer its creation
+    /// already got. The internal redeposits run in loops over
     /// every project, a port that moved or a default PHP version that
     /// changed, and must not queue a probe per project behind an offline
     /// host; a pod switched off gains no member it would not start.
     fn asks_the_platform(self) -> bool {
-        matches!(self, Self::Container(true) | Self::Born(_))
+        self == Self::Container(true)
     }
 
     /// Whether this target IS the developer's decision, as opposed to the
@@ -342,7 +368,9 @@ pub async fn switch_project(
     // service the project uses with no member deposited yet: a deposited
     // member stays whatever the answer. A question that cannot
     // even be put is left open here, the resolution below surfaces why.
-    let native_builds = if target.asks_the_platform() {
+    let native_builds = if let Some(read_at_creation) = target.born_native_builds() {
+        read_at_creation
+    } else if target.asks_the_platform() {
         match projects::undeposited_shared_use(pool, &unit_paths.reference_dir, project_id).await {
             Ok(asked) if asked.any() => steps.native_builds(asked).await,
             _ => NativeBuilds::all_served(),
@@ -392,7 +420,7 @@ pub async fn switch_project(
             ProjectTarget::Native => false,
             ProjectTarget::Container(explicit) => explicit,
             // A project created in Container mode is born switched on.
-            ProjectTarget::Born(_) => true,
+            ProjectTarget::Born { .. } => true,
             ProjectTarget::ContainerRecorded => {
                 match projects::recorded_state(pool, project_id, &unit_paths.reference_dir).await? {
                     Some(recorded) => {
@@ -1611,10 +1639,86 @@ mod tests {
         // pod switched off, or a project leaving for the native side, gains
         // no member.
         assert!(ProjectTarget::Container(true).asks_the_platform());
-        assert!(ProjectTarget::Born(None).asks_the_platform());
+        // A birth asks nothing either: it carries what its creation read.
+        let birth = ProjectTarget::at_birth(DevMode::Container, None, NativeBuilds::all_served())
+            .expect("a birth gesture");
+        assert!(!birth.asks_the_platform());
         assert!(!ProjectTarget::Container(false).asks_the_platform());
         assert!(!ProjectTarget::ContainerRecorded.asks_the_platform());
         assert!(!ProjectTarget::Native.asks_the_platform());
+    }
+
+    #[tokio::test]
+    async fn a_birth_follows_the_native_builds_its_creation_read() {
+        // The creation already planned on the answer, installing no native
+        // Garage and creating no bucket: a birth that asked again and got
+        // no answer would deposit a pod without the member the project was
+        // created to run on. The platform double below would answer "all
+        // served", and is never asked.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_storing_on_s3(&pool, "newborn").await;
+        claim_port(&pool, &project.id, 20780).await;
+        let active = crate::infra::podman::CommandOutput {
+            code: Some(0),
+            stdout: "active\n".into(),
+            stderr: String::new(),
+        };
+        let status = || crate::infra::podman::CommandOutput {
+            code: Some(0),
+            stdout: "563e1ac825ee3323  newborn  127.0.0.1:3901  NO ROLE ASSIGNED\n".into(),
+            stderr: String::new(),
+        };
+        let mut podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists: php
+            .ssh_output(ok_ssh()) // image exists: garage
+            .ssh_output(ok_ssh()) // the configuration
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // restart of the pod
+            .ssh_output(active)
+            .ssh_output(status())
+            .ssh_output(status());
+        for _ in 0..7 {
+            podman = podman.ssh_output(ok_ssh());
+        }
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+        let birth = ProjectTarget::at_birth(
+            DevMode::Container,
+            None,
+            NativeBuilds {
+                garage: false,
+                ..NativeBuilds::all_served()
+            },
+        )
+        .expect("a birth gesture");
+
+        switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
+            },
+            &project.id,
+            birth,
+            &mut steps,
+        )
+        .await
+        .expect("the gesture succeeds");
+
+        assert!(steps.asked.is_empty(), "{:?}", steps.asked);
+        assert!(
+            unit_paths
+                .reference_dir
+                .join("fadogen-newborn-garage.container")
+                .exists(),
+            "the member the creation counted on is deposited"
+        );
     }
 
     #[tokio::test]
@@ -1788,15 +1892,29 @@ mod tests {
     #[test]
     fn only_a_project_created_in_container_mode_gets_a_birth_gesture() {
         assert_eq!(
-            ProjectTarget::at_birth(DevMode::Container, Some(CacheEngine::Valkey)),
-            Some(ProjectTarget::Born(Some(CacheEngine::Valkey)))
+            ProjectTarget::at_birth(
+                DevMode::Container,
+                Some(CacheEngine::Valkey),
+                NativeBuilds::all_served()
+            ),
+            Some(ProjectTarget::Born {
+                cache: Some(CacheEngine::Valkey),
+                native_builds: NativeBuilds::all_served(),
+            })
         );
         assert_eq!(
-            ProjectTarget::at_birth(DevMode::Container, None),
-            Some(ProjectTarget::Born(None))
+            ProjectTarget::at_birth(DevMode::Container, None, NativeBuilds::all_served()),
+            Some(ProjectTarget::Born {
+                cache: None,
+                native_builds: NativeBuilds::all_served(),
+            })
         );
         assert_eq!(
-            ProjectTarget::at_birth(DevMode::Native, Some(CacheEngine::Valkey)),
+            ProjectTarget::at_birth(
+                DevMode::Native,
+                Some(CacheEngine::Valkey),
+                NativeBuilds::all_served()
+            ),
             None
         );
     }
@@ -1826,7 +1944,8 @@ mod tests {
                 platform: Platform::MACOS_ARM64,
             },
             &alpha.id,
-            ProjectTarget::at_birth(DevMode::Container, None).expect("a birth gesture"),
+            ProjectTarget::at_birth(DevMode::Container, None, NativeBuilds::all_served())
+                .expect("a birth gesture"),
             &mut steps,
         )
         .await
