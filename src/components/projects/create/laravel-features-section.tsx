@@ -1,7 +1,10 @@
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { useStore } from "@tanstack/react-form";
 import { withForm } from "@/hooks/form";
 import { FormSection } from "@/components/composed/form-section";
+import { useNativeBuilds } from "@/hooks/queries/use-mode";
+import { nativeBuildWarning, type NativeBuildService } from "@/lib/native-builds";
 import { isWindows } from "@/lib/platform";
 import {
   projectFormOpts,
@@ -19,6 +22,17 @@ export const LaravelFeaturesSection = withForm({
   render: function Render({ form }) {
     const { t } = useTranslation();
 
+    const mode = useStore(form.store, (state) => state.values.mode);
+    const builds = useNativeBuilds();
+    // What this platform's metadata serves no native build of, the facts the
+    // plan of a way back warns from (ADR 0025).
+    const buildWarning = useCallback(
+      (service: NativeBuildService) => nativeBuildWarning(t, builds, service, mode),
+      [t, builds, mode],
+    );
+
+    // Horizon needs pcntl, which no metadata speaks of: the platform's name
+    // is the fact here.
     const windowsWarning = useCallback(
       (service: string): string | undefined =>
         isWindows()
@@ -69,7 +83,7 @@ export const LaravelFeaturesSection = withForm({
                       label={t("Queue Backend")}
                       options={queueBackendOptions(queueService, t).map((opt) =>
                         opt.value === QueueBackend.valkey
-                          ? { ...opt, warning: windowsWarning("Valkey") }
+                          ? { ...opt, warning: buildWarning("valkey") }
                           : opt,
                       )}
                       columns={3}
@@ -100,14 +114,14 @@ export const LaravelFeaturesSection = withForm({
           <form.AppField
             name="scout"
             children={(field) => (
-              <field.FeatureCardField {...features.scout} warning={windowsWarning("Typesense")} />
+              <field.FeatureCardField {...features.scout} warning={buildWarning("typesense")} />
             )}
           />
 
           <form.AppField
             name="s3Storage"
             children={(field) => (
-              <field.FeatureCardField {...features.s3Storage} warning={windowsWarning("Garage")} />
+              <field.FeatureCardField {...features.s3Storage} warning={buildWarning("garage")} />
             )}
           />
         </div>

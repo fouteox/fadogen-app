@@ -85,6 +85,7 @@ export const getCaddyLogs = () => commands.getCaddyLogs();
 export const getModeStatus = () => commands.getModeStatus().then(unwrap);
 export const planNativeSwitch = (projectId: string) =>
   commands.planNativeSwitch(projectId).then(unwrap);
+export const getNativeBuilds = () => commands.getNativeBuilds().then(unwrap);
 export const setProjectMode = (projectId: string, mode: DevMode, planAccepted = false) =>
   commands.setProjectMode(projectId, mode, planAccepted).then(unwrap);
 export const reconcileContainers = () => commands.reconcileContainers().then(unwrap);

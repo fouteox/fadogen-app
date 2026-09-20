@@ -44,6 +44,7 @@ export const caddyKeys = {
 export const modeKeys = {
   all: ["mode"] as const,
   status: () => [...modeKeys.all, "status"] as const,
+  nativeBuilds: () => [...modeKeys.all, "native-builds"] as const,
   unitLogs: (service: string) => [...modeKeys.all, "unit-logs", service] as const,
   projectContainerStates: () => [...modeKeys.all, "project-container-state"] as const,
   projectContainerState: (projectId: string) =>

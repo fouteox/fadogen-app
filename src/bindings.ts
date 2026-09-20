@@ -64,6 +64,13 @@ export const commands = {
 	 */
 	planNativeSwitch: (projectId: string) => typedError<NativeSwitchPlan, AppError>(__TAURI_INVOKE("plan_native_switch", { projectId })),
 	/**
+	 *  The native builds this platform serves for the services it may lack,
+	 *  what a creation form says on the cards of the services a project could
+	 *  not come back native with (ADR 0025). A form has no project to plan for,
+	 *  so it reads the facts the plan itself warns from.
+	 */
+	getNativeBuilds: () => typedError<NativeBuilds, AppError>(__TAURI_INVOKE("get_native_builds")),
+	/**
 	 *  Switches one project between the three states of ADR 0025: Native,
 	 *  Container switched off, Container switched on. Moving a project INTO the
 	 *  Container mode switches its pod on, that is what the developer asked
@@ -1136,6 +1143,19 @@ export type ModeStatus = {
 	 *  replayed), and the polled status lets it catch up.
 	 */
 	imagePullProgress: ImagePullProgress | null,
+};
+
+/**
+ *  The native builds this platform's metadata serves for the services it
+ *  may lack, the facts a project's entry into the Container mode announces
+ *  before any project exists to plan for: a creation form has no snapshot,
+ *  only choices. Read the way [`build_plan`] reads them, so a build missing
+ *  here is a warning there (ADR 0025).
+ */
+export type NativeBuilds = {
+	valkey: boolean,
+	typesense: boolean,
+	garage: boolean,
 };
 
 /**  One native service the plan installs, on the port it settles. */
