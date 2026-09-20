@@ -145,6 +145,18 @@ describe("the host warnings of the Engine card", () => {
     expect(commands).toEqual([LINGER.command, NETWORK_ONLINE.command]);
   });
 
+  test("says on a host that has a Machine that it runs without user-mode networking", async () => {
+    const warning: HostWarning = {
+      kind: "userModeNetworkingOff",
+      command:
+        "podman machine stop\npodman machine set --user-mode-networking\npodman machine start",
+    };
+    const { container } = await renderCard({ ...modeStatus([]), hostWarnings: [warning] });
+    expect(screen.getByText("Machine running")).toBeTruthy();
+    expect(screen.getByText(/without user-mode networking/)).toBeTruthy();
+    expect(container.querySelector("code")?.textContent).toBe(warning.command);
+  });
+
   test("lets a poll clear one warning and leave the other", async () => {
     const { container, observe } = await renderCard({
       ...localHostStatus(),
