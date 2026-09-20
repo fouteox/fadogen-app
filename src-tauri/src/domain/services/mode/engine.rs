@@ -64,11 +64,13 @@ impl Platform {
     /// address of its own pasta mapping instead ([`pod_network`]). In the
     /// Windows Machine the name leads nowhere and its value changes with
     /// the Podman version: the pod is handed the address itself, which
-    /// gvproxy forwards to the Windows loopback once the Machine runs with
-    /// user-mode networking. On macOS and Linux the host sees every
-    /// connection arrive from `127.0.0.1`, so a service bound to loopback
-    /// only needs no change; on Windows a service bound to `127.0.0.1` alone
-    /// answers, and the peer address it sees is not measured. Independent of
+    /// reaches the Windows loopback once the Machine runs with user-mode
+    /// networking. That constant is per OS and was measured on x86_64 alone.
+    ///
+    /// On macOS and Linux the host sees every connection arrive from
+    /// `127.0.0.1`, so a service bound to loopback only needs no change; on
+    /// Windows a service bound to `127.0.0.1` alone answers, and the peer
+    /// address it sees is not measured. Independent of
     /// [`Self::supports_container_mode`], like [`Self::podman_channel`].
     pub fn host_gateway(self) -> Option<&'static str> {
         match self.podman_channel() {
@@ -148,9 +150,9 @@ pub fn project_mount_relabel(channel: Channel) -> Option<MountRelabel> {
 /// under both providers (ADR 0025).
 const MACOS_HOST_GATEWAY: &str = "host.containers.internal";
 
-/// The address gvproxy forwards to the Windows loopback from a Machine under
-/// user-mode networking, measured at the bench with the Podman clients 5.4.2
-/// and 6.1.2. Written as an address: `host.containers.internal` answers on
+/// The address that reaches the Windows loopback from a Machine under
+/// user-mode networking, measured at the bench on x86_64 with the Podman
+/// clients 5.4.2 and 6.1.2. Written as an address: `host.containers.internal` answers on
 /// none of the measured configurations (ADR 0025).
 const WINDOWS_HOST_GATEWAY: &str = "192.168.127.254";
 
@@ -507,7 +509,8 @@ mod tests {
         // macOS Machine resolves its name under libkrun and applehv alike,
         // a rootless Linux pod reaches the address of its own pasta mapping,
         // and the Windows Machine takes the address itself, the name leading
-        // nowhere there.
+        // nowhere there. The Windows constant is per OS: only x86_64 was
+        // measured.
         assert_eq!(
             Platform::MACOS_ARM64.host_gateway(),
             Some("host.containers.internal")
@@ -527,9 +530,8 @@ mod tests {
 
     #[test]
     fn windows_has_its_gateway_before_the_container_mode_opens_to_it() {
-        // The gateway is apart from the portal, as it was for Linux: the
-        // code hands out the measured address while the Container mode stays
-        // closed to Windows.
+        // The gateway is apart from the portal: the code hands out the
+        // measured address while the Container mode stays closed to Windows.
         assert!(!WINDOWS_X64.supports_container_mode());
         assert!(WINDOWS_X64.host_gateway().is_some());
     }

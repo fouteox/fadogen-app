@@ -3154,7 +3154,7 @@ mod tests {
     async fn the_copies_of_a_windows_host_reach_the_native_side_on_the_gateway_address() {
         // In the Windows Machine `host.containers.internal` leads nowhere:
         // the database and the cache members read their native instances on
-        // the address gvproxy forwards to the host loopback (ADR 0025).
+        // the address that reaches the host loopback (ADR 0025).
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_with_a_native_mariadb(&pool, "ported", "12", 3306).await;
