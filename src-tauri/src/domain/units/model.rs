@@ -7,7 +7,7 @@
 //! module performs no I/O and never talks to Podman or systemd.
 
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A container image pinned to an explicit tag.
 ///
@@ -94,6 +94,84 @@ impl std::fmt::Display for MountRelabel {
         match self {
             Self::Shared => f.write_str("z"),
         }
+    }
+}
+
+/// How the host names one of its trees where the Engine runs. A fact of
+/// the platform, which the PHP member and the write probe both read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathNaming {
+    /// The tree keeps its host path, the path identity of ADR 0014.
+    Identity,
+    /// WSL mounts every drive of a Windows host below `/mnt/` under its
+    /// lowercased letter, so `D:\a\projet` is `/mnt/d/a/projet`. Measured
+    /// at the bench on `D:` alone, with neither a space nor a non-ASCII
+    /// character (ADR 0014).
+    WslDrives,
+}
+
+impl PathNaming {
+    /// The name of `path` where the Engine runs. A path the rule cannot
+    /// name is refused by its reason rather than handed over as a wrong
+    /// name.
+    pub fn name(self, path: &Path) -> Result<String, Untranslatable> {
+        match self {
+            Self::Identity => Ok(path.display().to_string()),
+            Self::WslDrives => path
+                .to_str()
+                .ok_or(Untranslatable::NotUnicode)
+                .and_then(wsl_drive_path),
+        }
+    }
+}
+
+/// Works on the text of the path: `std::path` knows neither a drive letter
+/// nor a backslash off Windows, where the tests run. Both separators are
+/// taken, Windows accepting them mixed.
+fn wsl_drive_path(path: &str) -> Result<String, Untranslatable> {
+    let path = path.replace('\\', "/");
+    if path.starts_with("//?/") || path.starts_with("//./") {
+        return Err(Untranslatable::Verbatim);
+    }
+    if path.starts_with("//") {
+        return Err(Untranslatable::Unc);
+    }
+    let mut chars = path.chars();
+    let (Some(drive), Some(':'), Some('/')) = (chars.next(), chars.next(), chars.next()) else {
+        return Err(Untranslatable::Relative);
+    };
+    if !drive.is_ascii_alphabetic() {
+        return Err(Untranslatable::Relative);
+    }
+    let mut machine = format!("/mnt/{}", drive.to_ascii_lowercase());
+    for component in chars.as_str().split('/').filter(|part| !part.is_empty()) {
+        machine.push('/');
+        machine.push_str(component);
+    }
+    Ok(machine)
+}
+
+/// Why a Windows path has no name inside the Machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Untranslatable {
+    /// `\\server\share`: a network share is no drive of the Machine.
+    Unc,
+    /// `\\?\` or `\\.\`: a verbatim or device path.
+    Verbatim,
+    /// Anything that does not start at the root of a drive letter.
+    Relative,
+    /// A path that is not Unicode, which no text rule can rewrite.
+    NotUnicode,
+}
+
+impl std::fmt::Display for Untranslatable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unc => "a network share is not mounted inside the Machine",
+            Self::Verbatim => "a verbatim or device path is not supported",
+            Self::Relative => "the path does not start at the root of a drive letter",
+            Self::NotUnicode => "the path is not valid Unicode",
+        })
     }
 }
 

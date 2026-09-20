@@ -313,10 +313,12 @@ async fn linux_bench_probes_the_project_write() {
     .await
     .expect("the pod of the project resolves");
     let started = Instant::now();
-    let written = probe::probe_project_write(&state.podman, &pod.path, &pod.image).await;
+    let written =
+        probe::probe_project_write(&state.podman, Platform::current(), &pod.path, &pod.image).await;
     println!("[bench] probe in {:?}: {written:?}", started.elapsed());
     let refused = probe::probe_project_write(
         &state.podman,
+        Platform::current(),
         std::path::Path::new(FOREIGN_TREE),
         &pod.image,
     )

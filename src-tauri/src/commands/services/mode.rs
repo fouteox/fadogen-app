@@ -828,7 +828,15 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
     }
 
     async fn probe_project_write(&mut self, pod: &ProjectPod) -> ServiceResult<()> {
-        probe::probe_project_write(&self.state.podman, &pod.path, &pod.image).await
+        // The platform `ProjectPod::spec` builds the member for: the probe
+        // and the member name the project tree from the same value.
+        probe::probe_project_write(
+            &self.state.podman,
+            Platform::current(),
+            &pod.path,
+            &pod.image,
+        )
+        .await
     }
 
     async fn stop_project_tunnel(&mut self) {

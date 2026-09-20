@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::units::catalog::{FADOGEN_NETWORK_UNIT, PodHost};
-use crate::domain::units::model::{ContainerUser, MountRelabel, PodNetwork};
+use crate::domain::units::model::{ContainerUser, MountRelabel, PathNaming, PodNetwork};
 use crate::infra::podman::{Channel, PodmanPort};
 
 /// Oldest Podman the Container mode accepts on the developer machine.
@@ -83,22 +83,29 @@ impl Platform {
         }
     }
 
-    /// The name `path`, a tree of the host, carries where the Engine runs.
-    /// The PHP member mounts the project under it and the write probe
-    /// writes through it, both reading it here.
+    /// How this platform names a tree of the host where the Engine runs.
     ///
     /// The macOS Machine and a Linux host name the tree as the host does,
-    /// the path identity of ADR 0014, so the path passes unchanged. The
-    /// Windows Machine loses that identity ([`windows_machine_path`]). The
+    /// the path identity of ADR 0014. The Windows Machine loses that
+    /// identity: WSL mounts the drives of the host below `/mnt/`. The
     /// choice follows the platform and not its channel, which Windows
-    /// shares with macOS.
-    pub fn machine_path(self, path: &Path) -> Result<String> {
-        if self.os != "windows" {
-            return Ok(path.display().to_string());
+    /// shares with macOS. Independent of [`Self::supports_container_mode`],
+    /// like [`Self::podman_channel`].
+    pub fn path_naming(self) -> PathNaming {
+        if self.os == "windows" {
+            PathNaming::WslDrives
+        } else {
+            PathNaming::Identity
         }
-        path.to_str()
-            .ok_or(Untranslatable::NotUnicode)
-            .and_then(windows_machine_path)
+    }
+
+    /// The name `path`, a tree of the host, carries where the Engine runs,
+    /// or the named refusal of a tree that has none. The write probe reads
+    /// it here and the PHP member in its [`PodHost`], both off
+    /// [`Self::path_naming`].
+    pub fn machine_path(self, path: &Path) -> Result<String> {
+        self.path_naming()
+            .name(path)
             .map_err(|reason| ServiceError::UntranslatablePath {
                 path: path.display().to_string(),
                 detail: reason.to_string(),
@@ -114,6 +121,7 @@ impl Platform {
             network: pod_network(channel),
             php_user: php_member_user(channel),
             project_relabel: project_mount_relabel(channel),
+            path_naming: self.path_naming(),
         }
     }
 }
@@ -184,62 +192,6 @@ const WINDOWS_HOST_GATEWAY: &str = "192.168.127.254";
 /// by Fadogen in the link-local range and measured at the bench on Podman
 /// 5.4.2 and 5.8.2 (ADR 0025).
 const PASTA_HOST_GATEWAY: &str = "169.254.1.3";
-
-/// The name a Windows path carries inside the Machine: WSL mounts every
-/// drive below `/mnt/` under its lowercased letter, so `D:\a\projet` is
-/// `/mnt/d/a/projet`. Measured at the bench on `D:` alone, with neither a
-/// space nor a non-ASCII character (ADR 0014).
-///
-/// Works on the text of the path: `std::path` knows neither a drive letter
-/// nor a backslash off Windows, where the tests run. Both separators are
-/// taken, Windows accepting them mixed. A path the rule cannot name is
-/// refused by its reason rather than handed over as a wrong name.
-pub fn windows_machine_path(path: &str) -> std::result::Result<String, Untranslatable> {
-    let path = path.replace('\\', "/");
-    if path.starts_with("//?/") || path.starts_with("//./") {
-        return Err(Untranslatable::Verbatim);
-    }
-    if path.starts_with("//") {
-        return Err(Untranslatable::Unc);
-    }
-    let mut chars = path.chars();
-    let (Some(drive), Some(':'), Some('/')) = (chars.next(), chars.next(), chars.next()) else {
-        return Err(Untranslatable::Relative);
-    };
-    if !drive.is_ascii_alphabetic() {
-        return Err(Untranslatable::Relative);
-    }
-    let mut machine = format!("/mnt/{}", drive.to_ascii_lowercase());
-    for component in chars.as_str().split('/').filter(|part| !part.is_empty()) {
-        machine.push('/');
-        machine.push_str(component);
-    }
-    Ok(machine)
-}
-
-/// Why a Windows path has no name inside the Machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Untranslatable {
-    /// `\\server\share`: a network share is no drive of the Machine.
-    Unc,
-    /// `\\?\` or `\\.\`: a verbatim or device path.
-    Verbatim,
-    /// Anything that does not start at the root of a drive letter.
-    Relative,
-    /// A path that is not Unicode, which no text rule can rewrite.
-    NotUnicode,
-}
-
-impl std::fmt::Display for Untranslatable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Unc => "a network share is not mounted inside the Machine",
-            Self::Verbatim => "a verbatim or device path is not supported",
-            Self::Relative => "the path does not start at the root of a drive letter",
-            Self::NotUnicode => "the path is not valid Unicode",
-        })
-    }
-}
 
 /// Why the Container mode cannot be entered, most fundamental blocker first:
 /// an unsupported platform masks everything else, a missing CLI masks its
@@ -369,6 +321,7 @@ fn parse_major_minor(version: &str) -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::units::model::Untranslatable;
     use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
 
     const LINUX_X64: Platform = Platform {
@@ -617,14 +570,17 @@ mod tests {
     }
 
     #[test]
-    fn a_windows_pod_keeps_the_machine_facts_of_macos_but_for_the_gateway() {
+    fn a_windows_pod_keeps_the_machine_facts_of_macos_but_for_the_gateway_and_the_naming() {
         // Windows runs the Machine: the pod joins the shared network Unit and
         // carries no pasta mapping, the member keeps the image user and an
-        // unlabeled mount. Only the gateway is its own (ADR 0025).
+        // unlabeled mount. The gateway is its own (ADR 0025), and so is the
+        // name of the project tree, WSL mounting the drives below `/mnt/`
+        // (ADR 0014).
         assert_eq!(
             WINDOWS_X64.pod_host(),
             PodHost {
                 gateway: Some("192.168.127.254"),
+                path_naming: PathNaming::WslDrives,
                 ..Platform::MACOS_ARM64.pod_host()
             }
         );
@@ -669,14 +625,24 @@ mod tests {
             (r"C:\Users\dev\projet", "/mnt/c/Users/dev/projet"),
             (r"c:\Users\dev\projet", "/mnt/c/Users/dev/projet"),
             (r"d:\a\projet", "/mnt/d/a/projet"),
-            (r"C:\Users\dev\My Projects\app", "/mnt/c/Users/dev/My Projects/app"),
+            (
+                r"C:\Users\dev\My Projects\app",
+                "/mnt/c/Users/dev/My Projects/app",
+            ),
             (r"C:\Users\Zoé\café\проект", "/mnt/c/Users/Zoé/café/проект"),
             ("C:/Users/dev/projet", "/mnt/c/Users/dev/projet"),
-            (r"C:\Users/dev\projet/public", "/mnt/c/Users/dev/projet/public"),
+            (
+                r"C:\Users/dev\projet/public",
+                "/mnt/c/Users/dev/projet/public",
+            ),
             (r"D:\a\projet\", "/mnt/d/a/projet"),
             (r"D:\", "/mnt/d"),
         ] {
-            assert_eq!(windows_machine_path(host).as_deref(), Ok(machine), "{host}");
+            assert_eq!(
+                PathNaming::WslDrives.name(Path::new(host)).as_deref(),
+                Ok(machine),
+                "{host}"
+            );
         }
     }
 
@@ -697,7 +663,11 @@ mod tests {
             (r"1:\projet", Untranslatable::Relative),
             ("", Untranslatable::Relative),
         ] {
-            assert_eq!(windows_machine_path(host), Err(reason), "{host}");
+            assert_eq!(
+                PathNaming::WslDrives.name(Path::new(host)),
+                Err(reason),
+                "{host}"
+            );
         }
     }
 
