@@ -547,8 +547,8 @@ async fn create_laravel_project_inner(
     let container_creation = creation_mode == DevMode::Container;
     let born_cache = request.born_cache_engine();
     // Where the platform serves no native Typesense or Garage, the pod the
-    // birth gesture deposits carries them as members, and that gesture asks
-    // the same question of the same read (ADR 0025). The plan must not
+    // birth gesture deposits carries them as members, and that gesture is
+    // handed the answer read here, so the two cannot disagree (ADR 0025). The plan must not
     // install what does not exist, nor the pipeline create a bucket in a
     // Garage that will never run natively. Only a Container-mode creation
     // asks, and only about what the form selected.
@@ -690,7 +690,7 @@ async fn create_laravel_project_inner(
     )
     .await;
 
-    if let Some(birth) = ProjectTarget::at_birth(creation_mode, born_cache) {
+    if let Some(birth) = ProjectTarget::at_birth(creation_mode, born_cache, native_builds) {
         finalize_birth(state, &project, birth).await;
     }
 
@@ -885,7 +885,12 @@ async fn create_symfony_project_inner(
 
     // A Symfony creation offers no cache choice: the resolution decides
     // the engine on its own.
-    if let Some(birth) = ProjectTarget::at_birth(creation_mode, None) {
+    if let Some(birth) = ProjectTarget::at_birth(
+        creation_mode,
+        None,
+        // A Symfony creation selects no Typesense nor Garage.
+        crate::domain::services::mode::native_plan::NativeBuilds::all_served(),
+    ) {
         finalize_birth(state, &project, birth).await;
     }
 
