@@ -25,14 +25,15 @@ use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mode::engine::Platform;
 use crate::domain::services::mode::env_services;
 use crate::domain::services::mode::native_link::{
-    cache_service_type, database_major, database_service_type, resolve_cache,
+    cache_service_type, database_major, database_service_type, resolve_cache, shared_member,
 };
+use crate::domain::services::mode::native_plan::{NativeBuilds, SharedUse};
 use crate::domain::services::php::config as php_config;
 use crate::domain::services::php::model::PhpConfig;
 use crate::domain::services::php::repository as php_repo;
 use crate::domain::units::catalog::{
-    self, CacheEngine, DatabaseEngine, ProjectCache, ProjectDatabase, ProjectPodSpec,
-    SharedEndpoint, SharedReverb,
+    self, CacheEngine, DatabaseEngine, ProjectCache, ProjectDatabase, ProjectGarage,
+    ProjectPodSpec, ProjectTypesense, SharedEndpoint, SharedReverb,
 };
 use crate::domain::units::model::{PinnedImage, Unit};
 use crate::domain::units::quadlet::{self, Quadlet};
@@ -81,10 +82,17 @@ pub struct ProjectPod {
     /// Cache member, derived from the project's `.env`; the Redis/Valkey
     /// flavour follows the installed native cache.
     pub cache: Option<ProjectCache>,
-    /// Whether the project indexes on the native Typesense (issue #138).
+    /// Whether the project indexes on the machine's own Typesense
+    /// (issue #138).
     pub typesense: bool,
+    /// The Typesense member, where the platform has no native Typesense
+    /// (issue #230).
+    pub typesense_member: Option<ProjectTypesense>,
     /// The S3 endpoint the project's `.env` puts on the host loopback.
     pub s3_endpoint: Option<SharedEndpoint>,
+    /// The Garage member, where the platform has no native Garage
+    /// (issue #230).
+    pub garage_member: Option<ProjectGarage>,
     /// The address the member joins the shared native Reverb on.
     pub reverb: Option<SharedReverb>,
 }
@@ -115,7 +123,9 @@ impl ProjectPod {
             database: self.database.as_ref(),
             cache: self.cache.as_ref(),
             typesense: self.typesense,
+            typesense_member: self.typesense_member.as_ref(),
             s3_endpoint: self.s3_endpoint.as_ref(),
+            garage_member: self.garage_member.as_ref(),
             reverb: self.reverb.as_ref(),
         }
     }
@@ -149,6 +159,16 @@ impl ProjectPod {
             CopyMember::Cache => catalog::project_cache(&spec),
         };
         units
+            .and_then(|(_, unit)| unit.start_timeout_seconds)
+            .map(|seconds| std::time::Duration::from_secs(seconds.into()))
+            .unwrap_or_default()
+    }
+
+    /// How long the Garage member may take to start, read like
+    /// [`Self::member_start_timeout`] where systemd reads it. Zero for a pod
+    /// without that member.
+    pub fn garage_start_timeout(&self) -> std::time::Duration {
+        catalog::project_garage(&self.spec())
             .and_then(|(_, unit)| unit.start_timeout_seconds)
             .map(|seconds| std::time::Duration::from_secs(seconds.into()))
             .unwrap_or_default()
@@ -333,6 +353,10 @@ async fn resolve_listed_project(
                 // A bulk resolution is never a birth: the deposited copy of
                 // a born project already records its engine.
                 born_cache: None,
+                // Nor does it ever ask the network: a member already
+                // deposited stays, and only a project gesture adds one
+                // (ADR 0025).
+                native_builds: NativeBuilds::all_served(),
             },
             shared,
         )
@@ -406,6 +430,7 @@ pub async fn resolve_project_pod(
     project_id: &str,
     enabled: bool,
     born_cache: Option<CacheEngine>,
+    native_builds: NativeBuilds,
 ) -> Result<ProjectPod> {
     let repo = SqliteProjectRepository::new(pool.clone());
     let project = repo
@@ -438,6 +463,7 @@ pub async fn resolve_project_pod(
             enabled,
             replayed_off: false,
             born_cache,
+            native_builds,
         },
         &mut shared,
     )
@@ -485,6 +511,10 @@ struct PodIdentity {
     /// only by that birth gesture: it settles the engine of the first
     /// deposit, which every later resolution reads back (ADR 0025).
     born_cache: Option<CacheEngine>,
+    /// The native builds the platform serves for Typesense and Garage, as
+    /// the caller read them: they settle whether the pod carries a member
+    /// for a service it has no deposited member of (ADR 0025).
+    native_builds: NativeBuilds,
 }
 
 async fn resolve_pod(
@@ -502,6 +532,7 @@ async fn resolve_pod(
         enabled,
         replayed_off,
         born_cache,
+        native_builds,
     } = identity;
     let (path, webroot) = named_tree(Platform::current(), Path::new(&project.path))?;
     let php_version = resolve_php_version(pool, project, &mut shared.default_php).await?;
@@ -565,6 +596,27 @@ async fn resolve_pod(
         ),
         None => None,
     };
+    // Typesense and Garage are members only where the platform has no
+    // native build to join on the gateway, and a member already deposited
+    // stays whatever the fact says (ADR 0025).
+    let typesense_member = shared_member(
+        derived.shared.typesense,
+        member_is_deposited(reference_dir, &catalog::project_typesense_file_name(&slug))?,
+        native_builds.typesense,
+    )
+    .then(|| ProjectTypesense {
+        image: catalog::typesense_image(),
+        port: derived.shared.typesense_port.unwrap_or(8108),
+    });
+    let garage_member = shared_member(
+        derived.shared.s3_endpoint.is_some(),
+        member_is_deposited(reference_dir, &catalog::project_garage_file_name(&slug))?,
+        native_builds.garage,
+    )
+    .then(|| ProjectGarage {
+        image: catalog::garage_image(),
+        bucket: derived.shared.s3_bucket.clone(),
+    });
     Ok(ProjectPod {
         project_id: project.id.clone(),
         replayed_off,
@@ -581,8 +633,44 @@ async fn resolve_pod(
         database,
         cache,
         typesense: derived.shared.typesense,
+        typesense_member,
         s3_endpoint: derived.shared.s3_endpoint,
+        garage_member,
         reverb,
+    })
+}
+
+/// Whether the reference copy `file_name` of a member exists. An unreadable
+/// directory is an error, never "not deposited": reading it as absent would
+/// drop a living member from its pod on a platform with no native service
+/// to fall back on.
+fn member_is_deposited(reference_dir: &Path, file_name: &str) -> Result<bool> {
+    let path = reference_dir.join(file_name);
+    path.try_exists().map_err(|e| {
+        ServiceError::InitFailed(format!("unreadable member copy {}: {e}", path.display()))
+    })
+}
+
+/// The shared services a project's `.env` uses while its pod carries no
+/// member for them yet: what a gesture has to ask the platform about before
+/// it resolves the pod (ADR 0025). Read-only, and empty for a project whose
+/// members are all deposited, which asks nothing.
+pub async fn undeposited_shared_use(
+    pool: &SqlitePool,
+    reference_dir: &Path,
+    project_id: &str,
+) -> Result<SharedUse> {
+    let project = SqliteProjectRepository::new(pool.clone())
+        .get_by_id(project_id)
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+    let slug = slug_from_local_url(&project)?;
+    let derived = derive_services_from_env(Path::new(&project.path), &project.name)?;
+    Ok(SharedUse {
+        typesense: derived.shared.typesense
+            && !member_is_deposited(reference_dir, &catalog::project_typesense_file_name(&slug))?,
+        garage: derived.shared.s3_endpoint.is_some()
+            && !member_is_deposited(reference_dir, &catalog::project_garage_file_name(&slug))?,
     })
 }
 
@@ -2470,6 +2558,7 @@ mod tests {
             &project.id,
             true,
             None,
+            NativeBuilds::all_served(),
         )
         .await
         .unwrap();
@@ -2907,6 +2996,7 @@ mod tests {
             &created.id,
             false,
             None,
+            NativeBuilds::all_served(),
         )
         .await
         .unwrap();
@@ -2931,6 +3021,7 @@ mod tests {
             &created.id,
             true,
             None,
+            NativeBuilds::all_served(),
         )
         .await
         .unwrap();
@@ -2957,6 +3048,7 @@ mod tests {
             &ghost.id,
             true,
             None,
+            NativeBuilds::all_served(),
         )
         .await
         .expect_err("a missing tree refuses the single resolution");
@@ -3672,6 +3764,162 @@ mod tests {
         );
     }
 
+    /// What the metadata of a platform with no native Typesense nor Garage
+    /// answer, Windows today (ADR 0025).
+    fn no_shared_build() -> NativeBuilds {
+        NativeBuilds {
+            typesense: false,
+            garage: false,
+            ..NativeBuilds::all_served()
+        }
+    }
+
+    const SHARED_ENV: &str = "SCOUT_DRIVER=typesense\nTYPESENSE_HOST=127.0.0.1\n\
+                              TYPESENSE_PORT=8109\nAWS_ENDPOINT=http://127.0.0.1:3900\n\
+                              AWS_BUCKET=shared\n";
+
+    #[tokio::test]
+    async fn a_platform_without_the_native_builds_gives_the_pod_both_members() {
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        let project = create_project(&pool, "sharedmembers", "8.4", None).await;
+        write_env("sharedmembers", SHARED_ENV);
+
+        let php_root = php_root(&reference_dir);
+        let resolve = |builds| {
+            resolve_project_pod(
+                &pool,
+                &php_root,
+                &reference_dir,
+                &project.id,
+                true,
+                None,
+                builds,
+            )
+        };
+        let pod = resolve(no_shared_build()).await.unwrap();
+        assert_eq!(
+            pod.typesense_member,
+            Some(ProjectTypesense {
+                image: catalog::typesense_image(),
+                port: 8109,
+            })
+        );
+        assert_eq!(
+            pod.garage_member,
+            Some(ProjectGarage {
+                image: catalog::garage_image(),
+                bucket: Some("shared".into()),
+            })
+        );
+        assert_eq!(
+            pod.garage_start_timeout(),
+            std::time::Duration::from_secs(90)
+        );
+
+        // The same project where both builds are served: no member, and the
+        // pod the gateway tests already describe.
+        let pod = resolve(NativeBuilds::all_served()).await.unwrap();
+        assert_eq!(pod.typesense_member, None);
+        assert_eq!(pod.garage_member, None);
+        assert!(pod.garage_start_timeout().is_zero());
+        assert_eq!(pod.units().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_deposited_shared_member_outlives_an_unanswered_probe() {
+        // The fact comes from a network probe that answers "served" when it
+        // gets no answer, and the launch pass never even asks: a member
+        // already deposited decides, like the cache's (ADR 0025). A Windows
+        // host gone offline keeps the Typesense and the Garage it runs.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        let project = create_project(&pool, "keepsmembers", "8.4", None).await;
+        write_env("keepsmembers", SHARED_ENV);
+        let slug = slug_from_local_url(&project).expect("slug");
+        for file_name in [
+            catalog::project_typesense_file_name(&slug),
+            catalog::project_garage_file_name(&slug),
+        ] {
+            std::fs::write(reference_dir.join(file_name), "[Container]\n").unwrap();
+        }
+
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
+        assert!(pods[0].typesense_member.is_some());
+        assert!(pods[0].garage_member.is_some());
+
+        // A `.env` that stops using the services drops the members, whose
+        // files the stale-member removal then finds.
+        write_env("keepsmembers", "APP_NAME=keepsmembers\n");
+        let pods = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .unwrap()
+            .pods;
+        assert_eq!(pods[0].typesense_member, None);
+        assert_eq!(pods[0].garage_member, None);
+        let stale: Vec<String> = stale_member_units(&pods, &reference_dir)
+            .iter()
+            .map(Quadlet::file_name)
+            .collect();
+        assert_eq!(
+            stale,
+            [
+                format!("fadogen-{slug}-typesense.container"),
+                format!("fadogen-{slug}-garage.container"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_gesture_only_asks_about_the_services_it_has_no_member_for() {
+        let (_dir, pool, reference_dir) = setup().await;
+        let project = create_project(&pool, "asksbuilds", "8.4", None).await;
+        write_env("asksbuilds", SHARED_ENV);
+        let slug = slug_from_local_url(&project).expect("slug");
+
+        let asked = undeposited_shared_use(&pool, &reference_dir, &project.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            asked,
+            SharedUse {
+                typesense: true,
+                garage: true,
+            }
+        );
+
+        // A deposited member has already decided: nothing is asked of it.
+        std::fs::write(
+            reference_dir.join(catalog::project_typesense_file_name(&slug)),
+            "[Container]\n",
+        )
+        .unwrap();
+        let asked = undeposited_shared_use(&pool, &reference_dir, &project.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            asked,
+            SharedUse {
+                typesense: false,
+                garage: true,
+            }
+        );
+
+        // A project that uses neither asks nothing at all.
+        write_env("asksbuilds", "APP_NAME=asksbuilds\n");
+        let asked = undeposited_shared_use(&pool, &reference_dir, &project.id)
+            .await
+            .unwrap();
+        assert!(!asked.any());
+    }
+
     #[tokio::test]
     async fn moving_the_native_reverb_port_changes_what_the_pod_runs_with() {
         // Only recreating a container propagates a pinned variable, so the
@@ -3784,6 +4032,7 @@ mod tests {
             &project.id,
             true,
             Some(CacheEngine::Valkey),
+            NativeBuilds::all_served(),
         )
         .await
         .unwrap();
@@ -3807,6 +4056,7 @@ mod tests {
             &project.id,
             true,
             None,
+            NativeBuilds::all_served(),
         )
         .await
         .unwrap();
@@ -4014,7 +4264,9 @@ mod tests {
             database: None,
             cache: None,
             typesense: false,
+            typesense_member: None,
             s3_endpoint: None,
+            garage_member: None,
             reverb: None,
         }
     }
@@ -4269,7 +4521,9 @@ mod tests {
             path: PathBuf::from(r"D:\a\alpha"),
             webroot: PathBuf::from(r"D:\a\alpha\public"),
             typesense: true,
+            typesense_member: None,
             s3_endpoint: Some(endpoint),
+            garage_member: None,
             reverb: Some(catalog::SharedReverb {
                 port: 8080,
                 scheme: "http".into(),
@@ -4524,7 +4778,9 @@ mod tests {
             }),
             cache: None,
             typesense: false,
+            typesense_member: None,
             s3_endpoint: None,
+            garage_member: None,
             reverb: None,
         };
         // Deposited before: a stale MySQL volume and a stale cache container,

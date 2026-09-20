@@ -1,0 +1,465 @@
+//! The Garage member of a project pod, on a platform with no native Garage
+//! (ADR 0025): its configuration, written before the pod starts, and the
+//! initialization of its cluster, run once the member is up.
+//!
+//! The image holds the `garage` binary and nothing else. The configuration
+//! therefore reaches its volume through a throwaway container of the
+//! project's own PHP image, `tee` as its entrypoint and the file on its
+//! standard input, the way the write probe works (ADR 0014). The cluster is
+//! initialized by the sequence the native installation runs, through
+//! `podman exec` in the member.
+
+use sha2::{Digest, Sha256};
+
+use super::machine;
+use super::member_wait::{self, Settled, Unsettled};
+use super::projects::ProjectPod;
+use crate::domain::servers::provisioning::shell_quote;
+use crate::domain::services::error::{Result, ServiceError};
+use crate::domain::services::garage::buckets::ensure_bucket_with;
+use crate::domain::services::garage::config::render_config;
+use crate::domain::services::garage::initializer::{CliOutput, GarageCli, initialize_cluster_with};
+use crate::domain::units::catalog::{
+    self, GARAGE_MEMBER_CONFIG_DIR, GARAGE_MEMBER_CONFIG_PATH, GARAGE_MEMBER_DATA_DIR,
+    GARAGE_MEMBER_META_DIR, GARAGE_MEMBER_S3_PORT,
+};
+use crate::infra::podman::PodmanPort;
+
+/// The RPC secret of a project's single node: 32 bytes in hexadecimal, as
+/// Garage requires. Derived from the project's identity and not drawn, so
+/// the file a later gesture writes is the one the running server read, and
+/// the CLI of the member keeps authenticating to it. It guards nothing: the
+/// node listens on the loopback of its pod alone, under S3 credentials that
+/// are constants of every installation.
+fn rpc_secret(pod: &ProjectPod) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"fadogen-garage-member-rpc:");
+    hasher.update(pod.project_id.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// The `garage.toml` of the member, the template of the native installation
+/// on the paths and the port of the member.
+fn member_config(pod: &ProjectPod) -> Result<String> {
+    render_config(
+        GARAGE_MEMBER_META_DIR,
+        GARAGE_MEMBER_DATA_DIR,
+        GARAGE_MEMBER_S3_PORT,
+        &rpc_secret(pod),
+    )
+}
+
+/// Writes the member's configuration into its volume, before the pod that
+/// reads it starts. Nothing for a pod without a Garage member. Podman
+/// creates the named volume when it does not exist, and the volume's own
+/// service, which creates with `--ignore`, finds it there.
+///
+/// As root of the throwaway container: the volume's directory belongs to
+/// root, and the PHP image runs as an unprivileged user by default. Its
+/// image is the one the gesture just made present.
+pub async fn write_config(podman: &impl PodmanPort, pod: &ProjectPod) -> Result<()> {
+    if pod.garage_member.is_none() {
+        return Ok(());
+    }
+    let config = member_config(pod)?;
+    let volume = format!(
+        "{}:{GARAGE_MEMBER_CONFIG_DIR}",
+        catalog::project_garage_config_volume_name(&pod.slug, &pod.volume_key)
+    );
+    let image = pod.image.reference();
+    let command = [
+        "podman",
+        "run",
+        "--rm",
+        "-i",
+        "--user",
+        "0:0",
+        "--volume",
+        &volume,
+        "--entrypoint",
+        "tee",
+        &image,
+        GARAGE_MEMBER_CONFIG_PATH,
+    ];
+    let output = podman
+        .ssh(&command, Some(config.as_bytes()))
+        .await
+        .map_err(machine::unavailable)?;
+    if output.success() {
+        Ok(())
+    } else {
+        Err(failure(
+            pod,
+            &format!(
+                "the Garage configuration was not written: {}",
+                output.stderr.trim()
+            ),
+        ))
+    }
+}
+
+/// The `garage` CLI of a member, through `podman exec`. Every word is
+/// shell-quoted: the channel's shell re-splits the command, and a bucket
+/// name comes from the project's `.env`.
+struct MemberCli<'a, P: PodmanPort> {
+    podman: &'a P,
+    container: String,
+}
+
+impl<P: PodmanPort> GarageCli for MemberCli<'_, P> {
+    async fn run(&self, args: &[&str]) -> Result<CliOutput> {
+        let quoted: Vec<String> = args.iter().map(|arg| shell_quote(arg)).collect();
+        let mut command = vec!["/garage", "-c", GARAGE_MEMBER_CONFIG_PATH];
+        command.extend(quoted.iter().map(String::as_str));
+        let output = self
+            .podman
+            .exec(&self.container, &command)
+            .await
+            .map_err(machine::unavailable)?;
+        Ok(CliOutput {
+            success: output.success(),
+            stdout: output.stdout,
+            stderr: output.stderr,
+        })
+    }
+}
+
+/// Initializes the cluster of the pod's Garage member and provisions the
+/// project's bucket, once the member is up. Nothing for a pod without the
+/// member, or switched off. Every step tolerates a node that already went
+/// through it, so this runs at every gesture and every launch.
+///
+/// The gesture drives the pod's service alone and its members start behind
+/// it: the member is waited for first, within the start timeout its own
+/// Unit writes, like the database member (issue #203).
+pub async fn finish(podman: &impl PodmanPort, pod: &ProjectPod) -> Result<()> {
+    let Some(garage) = &pod.garage_member else {
+        return Ok(());
+    };
+    if !pod.enabled {
+        return Ok(());
+    }
+    let container = catalog::project_garage_container_name(&pod.slug);
+    let service = format!("{container}.service");
+    match member_wait::settled(podman, &service, pod.garage_start_timeout()).await {
+        Ok(Settled::Active) => {}
+        // A member stopped by hand is left alone, like the database's.
+        Ok(Settled::Inactive) => return Ok(()),
+        Ok(Settled::Failed) => {
+            return Err(failure(pod, "Garage member failed before initialization"));
+        }
+        Err(Unsettled::Unobserved) => {
+            return Err(failure(pod, "Garage activity could not be observed"));
+        }
+        Err(Unsettled::TimedOut(bound)) => {
+            return Err(failure(
+                pod,
+                &Unsettled::still_activating("Garage member", bound),
+            ));
+        }
+        Err(Unsettled::Indeterminate) => {
+            return Err(failure(pod, "Garage activity is indeterminate"));
+        }
+    }
+    let cli = MemberCli { podman, container };
+    initialize_cluster_with(&cli).await?;
+    if let Some(bucket) = &garage.bucket {
+        ensure_bucket_with(&cli, bucket).await?;
+    }
+    Ok(())
+}
+
+fn failure(pod: &ProjectPod, detail: &str) -> ServiceError {
+    ServiceError::UnitFailed {
+        name: pod.pod_service(),
+        detail: detail.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::domain::services::php::model::PhpConfig;
+    use crate::domain::units::catalog::ProjectGarage;
+    use crate::infra::podman::CommandOutput;
+    use crate::infra::podman::fake::{PodmanCall, ScriptedPodman};
+
+    const CONTAINER: &str = "fadogen-myapp-garage";
+    const NODE_ID: &str = "563e1ac825ee3323";
+
+    fn pod(garage: Option<ProjectGarage>) -> ProjectPod {
+        ProjectPod {
+            project_id: "a1b2c3d4-0000".into(),
+            replayed_off: false,
+            slug: "myapp".into(),
+            path: PathBuf::from("/tmp/myapp"),
+            webroot: PathBuf::from("/tmp/myapp/public"),
+            php_version: "8.4".into(),
+            php_config: PhpConfig::default(),
+            image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),
+            container_port: 20001,
+            enabled: true,
+            octane: false,
+            volume_key: "a1b2c3d4".into(),
+            database: None,
+            cache: None,
+            typesense: false,
+            typesense_member: None,
+            s3_endpoint: None,
+            garage_member: garage,
+            reverb: None,
+        }
+    }
+
+    fn garage(bucket: Option<&str>) -> Option<ProjectGarage> {
+        Some(ProjectGarage {
+            image: catalog::garage_image(),
+            bucket: bucket.map(str::to_string),
+        })
+    }
+
+    fn output(code: i32, stdout: &str, stderr: &str) -> CommandOutput {
+        CommandOutput {
+            code: Some(code),
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        }
+    }
+
+    fn ok() -> CommandOutput {
+        output(0, "", "")
+    }
+
+    /// `garage status` of a node with no role yet, as the image prints it.
+    fn status() -> CommandOutput {
+        output(
+            0,
+            &format!(
+                "==== HEALTHY NODES ====\nID  Hostname  Address  Tags  Zone  Capacity\n\
+                 {NODE_ID}  myapp  127.0.0.1:3901  NO ROLE ASSIGNED\n"
+            ),
+            "",
+        )
+    }
+
+    /// The exec of one CLI command in the member, as the port records it.
+    fn cli(args: &[&str]) -> PodmanCall {
+        let mut command = vec![
+            "podman",
+            "exec",
+            CONTAINER,
+            "/garage",
+            "-c",
+            "/etc/garage/garage.toml",
+        ];
+        let quoted: Vec<String> = args.iter().map(|arg| shell_quote(arg)).collect();
+        command.extend(quoted.iter().map(String::as_str));
+        PodmanCall::ssh(&command)
+    }
+
+    fn is_active() -> PodmanCall {
+        PodmanCall::ssh(&[
+            "systemctl",
+            "--user",
+            "is-active",
+            "fadogen-myapp-garage.service",
+        ])
+    }
+
+    #[tokio::test]
+    async fn a_pod_without_the_member_runs_nothing() {
+        let podman = ScriptedPodman::new();
+        write_config(&podman, &pod(None)).await.unwrap();
+        finish(&podman, &pod(None)).await.unwrap();
+        assert!(podman.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_configuration_reaches_its_volume_through_tee_in_the_php_image() {
+        // The Garage image has no shell to write a file with: a throwaway
+        // container of the image the gesture just pulled takes the file on
+        // its standard input, as root, the volume's directory being root's.
+        let podman = ScriptedPodman::new().ssh_output(ok());
+        let pod = pod(garage(Some("myapp")));
+        write_config(&podman, &pod).await.unwrap();
+
+        let calls = podman.calls();
+        let [PodmanCall::Ssh { command, stdin }] = calls.as_slice() else {
+            panic!("one command, got {calls:?}");
+        };
+        assert_eq!(
+            command,
+            &[
+                "podman",
+                "run",
+                "--rm",
+                "-i",
+                "--user",
+                "0:0",
+                "--volume",
+                "fadogen-myapp-a1b2c3d4-garageconfig-data:/etc/garage",
+                "--entrypoint",
+                "tee",
+                "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
+                "/etc/garage/garage.toml",
+            ]
+        );
+        let config = String::from_utf8(stdin.clone().expect("the file travels on stdin")).unwrap();
+        for line in [
+            "metadata_dir = \"/var/lib/garage/meta\"",
+            "data_dir = \"/var/lib/garage/data\"",
+            "rpc_bind_addr = \"127.0.0.1:3901\"",
+            "api_bind_addr = \"127.0.0.1:3900\"",
+            "api_bind_addr = \"127.0.0.1:3903\"",
+        ] {
+            assert!(config.contains(line), "{line} missing from:\n{config}");
+        }
+    }
+
+    #[test]
+    fn the_configuration_is_the_same_at_every_gesture() {
+        // A secret drawn at each write would part the file from the server
+        // that read the previous one, and the member's CLI with it.
+        let pod = pod(garage(None));
+        assert_eq!(member_config(&pod).unwrap(), member_config(&pod).unwrap());
+        let secret = rpc_secret(&pod);
+        assert_eq!(secret.len(), 64);
+        assert!(secret.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[tokio::test]
+    async fn a_refused_configuration_write_fails_the_gesture() {
+        let podman = ScriptedPodman::new().ssh_output(output(125, "", "no such image"));
+        let failure = write_config(&podman, &pod(garage(None))).await.unwrap_err();
+        assert!(failure.to_string().contains("no such image"), "{failure}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_member_is_waited_for_then_initialized_in_the_native_order() {
+        let podman = ScriptedPodman::new()
+            // The member starts behind the pod's service (issue #203).
+            .ssh_output(output(3, "activating\n", ""))
+            .ssh_output(output(0, "active\n", ""))
+            // Ready, then its node id.
+            .ssh_output(status())
+            .ssh_output(status())
+            .ssh_output(ok())
+            .ssh_output(output(
+                0,
+                "To enact the staged role changes, type:\n\n    garage layout apply --version 1\n",
+                "",
+            ))
+            .ssh_output(ok())
+            .ssh_output(ok())
+            .ssh_output(ok())
+            .ssh_output(ok())
+            .ssh_output(ok());
+
+        finish(&podman, &pod(garage(Some("myapp")))).await.unwrap();
+
+        assert_eq!(
+            podman.calls(),
+            vec![
+                is_active(),
+                is_active(),
+                cli(&["status"]),
+                cli(&["status"]),
+                cli(&["layout", "assign", "-z", "dc1", "-c", "1G", NODE_ID]),
+                cli(&["layout", "show"]),
+                cli(&["layout", "apply", "--version", "1"]),
+                cli(&[
+                    "key",
+                    "import",
+                    "--yes",
+                    "-n",
+                    "fadogen-garage-key",
+                    crate::domain::services::garage::model::GARAGE_ACCESS_KEY_ID,
+                    crate::domain::services::garage::model::GARAGE_SECRET_ACCESS_KEY,
+                ]),
+                cli(&["key", "allow", "--create-bucket", "fadogen-garage-key"]),
+                cli(&["bucket", "create", "myapp"]),
+                cli(&[
+                    "bucket",
+                    "allow",
+                    "--read",
+                    "--write",
+                    "--owner",
+                    "myapp",
+                    "--key",
+                    "fadogen-garage-key",
+                ]),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_node_already_initialized_goes_through_the_sequence_again() {
+        // Every refusal below is the answer of a node that already went
+        // through the step: the sequence runs at every gesture and launch.
+        let podman = ScriptedPodman::new()
+            .ssh_output(output(0, "active\n", ""))
+            .ssh_output(status())
+            .ssh_output(status())
+            .ssh_output(output(1, "", "Error: node already has a role"))
+            .ssh_output(output(0, "==== CURRENT CLUSTER LAYOUT ====\n", ""))
+            .ssh_output(output(1, "", "Error: this layout is already applied"))
+            .ssh_output(output(1, "", "Error: key already exists"))
+            .ssh_output(ok())
+            .ssh_output(output(1, "", "Error: bucket already exists"))
+            .ssh_output(ok())
+            .ssh_output(ok());
+
+        finish(&podman, &pod(garage(Some("myapp")))).await.unwrap();
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 11);
+        assert_eq!(calls[8], cli(&["bucket", "create", "myapp"]));
+        assert_eq!(calls[9], cli(&["bucket", "info", "myapp"]));
+    }
+
+    #[tokio::test]
+    async fn a_bucket_name_never_reaches_the_shell_unquoted() {
+        let podman = ScriptedPodman::new()
+            .ssh_output(output(0, "active\n", ""))
+            .ssh_output(status())
+            .ssh_output(status())
+            .ssh_output(ok())
+            .ssh_output(ok())
+            .ssh_output(ok())
+            .ssh_output(ok())
+            .ssh_output(ok())
+            .ssh_output(ok())
+            .ssh_output(ok());
+
+        finish(&podman, &pod(garage(Some("my app; rm -rf /"))))
+            .await
+            .unwrap();
+
+        let PodmanCall::Ssh { command, .. } = &podman.calls()[8] else {
+            panic!("an exec");
+        };
+        assert_eq!(command.last().unwrap(), "'my app; rm -rf /'");
+    }
+
+    #[tokio::test]
+    async fn a_failed_member_is_not_initialized() {
+        let podman = ScriptedPodman::new().ssh_output(output(3, "failed\n", ""));
+        let failure = finish(&podman, &pod(garage(None))).await.unwrap_err();
+        assert!(
+            failure.to_string().contains("Garage member failed"),
+            "{failure}"
+        );
+        assert_eq!(podman.calls(), vec![is_active()]);
+    }
+
+    #[tokio::test]
+    async fn a_pod_switched_off_is_not_initialized() {
+        let podman = ScriptedPodman::new();
+        let mut pod = pod(garage(None));
+        pod.enabled = false;
+        finish(&podman, &pod).await.unwrap();
+        assert!(podman.calls().is_empty());
+    }
+}

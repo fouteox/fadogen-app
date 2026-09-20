@@ -23,7 +23,7 @@ L'unique reverse proxy Caddy de la machine de l'utilisateur, natif, commun à to
 _Avoid_ : Traefik, proxy conteneur, proxy de dev
 
 **Service partagé** :
-Service natif commun à tous les projets quel que soit leur mode, Mailpit, Reverb, Typesense ou Garage, qu'un pod joint par la passerelle hôte.
+Service natif commun à tous les projets quel que soit leur mode, Mailpit, Reverb, Typesense ou Garage, qu'un pod joint par la passerelle hôte. Typesense et Garage deviennent membres du pod là où la plateforme n'en sert aucun binaire natif, et le membre PHP les joint alors par le loopback du pod.
 _Avoid_ : singleton, service global
 
 **Moteur** :

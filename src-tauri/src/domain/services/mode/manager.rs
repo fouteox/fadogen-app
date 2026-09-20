@@ -17,6 +17,7 @@ use super::engine::{self, Platform};
 use super::images;
 use super::machine::{self, HostState};
 use super::model::{ModeStatus, ProjectSwitchSteps, UnitPaths};
+use super::native_plan::NativeBuilds;
 use super::projects;
 use super::units;
 
@@ -324,6 +325,20 @@ pub async fn switch_project(
     // copy records, re-read under the lock each round: the PHP-update
     // reconciliation must not resurrect a pod an overlapping explicit OFF
     // just stopped (review of PR #63).
+    // Whether the platform serves a native Typesense and Garage decides
+    // whether the pod carries them as members (ADR 0025). Asked once per
+    // gesture and before the lock, the answer coming from the network, and
+    // only for a service the project uses with no member deposited yet: a
+    // deposited member stays whatever the answer. A question that cannot
+    // even be put is left open here, the resolution below surfaces why.
+    let native_builds = if target.is_container() {
+        match projects::undeposited_shared_use(pool, &unit_paths.reference_dir, project_id).await {
+            Ok(asked) if asked.any() => steps.native_builds(asked).await,
+            _ => NativeBuilds::all_served(),
+        }
+    } else {
+        NativeBuilds::all_served()
+    };
     let mut ensured_images: Option<Vec<String>> = None;
     let mut probed_images: Option<Vec<String>> = None;
     let mut birth_write: Option<projects::BirthWrite> = None;
@@ -431,6 +446,7 @@ pub async fn switch_project(
             project_id,
             enabled,
             target.born_cache(),
+            native_builds,
         )
         .await
         {
@@ -834,10 +850,14 @@ written: {e}",
         }
     } else {
         let service = pod.pod_service();
-        if needing {
-            units::restart_services(podman, std::slice::from_ref(&service)).await
-        } else {
-            units::start_services(podman, std::slice::from_ref(&service)).await
+        // A Garage member reads its configuration in a volume, which has to
+        // hold the file before the pod starts (ADR 0025).
+        match super::garage_member::write_config(podman, &pod).await {
+            Err(failure) => Err(failure),
+            Ok(()) if needing => {
+                units::restart_services(podman, std::slice::from_ref(&service)).await
+            }
+            Ok(()) => units::start_services(podman, std::slice::from_ref(&service)).await,
         }
     };
     let gesture_ok = gesture.is_ok();
@@ -1315,9 +1335,21 @@ mod tests {
         /// local renders (ADR 0025), and only the call count can say so.
         podman: Option<&'a ScriptedPodman>,
         calls_before_the_proxy: Option<usize>,
+        /// What the platform answers about its native builds, all served
+        /// when the test says nothing, and every question it was asked.
+        native_builds: Option<NativeBuilds>,
+        asked: Vec<super::super::native_plan::SharedUse>,
     }
 
     impl ProjectSwitchSteps for RecordingProjectSteps<'_> {
+        async fn native_builds(
+            &mut self,
+            asked: super::super::native_plan::SharedUse,
+        ) -> NativeBuilds {
+            self.asked.push(asked);
+            self.native_builds.unwrap_or_else(NativeBuilds::all_served)
+        }
+
         async fn ensure_container_runtime(&mut self) -> Result<()> {
             self.steps.push(PStep::EnsureRuntime);
             match self.runtime_failure.take() {
@@ -1351,6 +1383,197 @@ mod tests {
             self.calls_before_the_proxy = self.podman.map(|podman| podman.calls().len());
             Ok(())
         }
+    }
+
+    /// A Container-mode project storing on a local S3, in a tree of its
+    /// own so its `.env` reaches no other test.
+    async fn project_storing_on_s3(
+        pool: &SqlitePool,
+        name: &str,
+    ) -> crate::domain::projects::Project {
+        let path = std::env::temp_dir()
+            .join("fadogen-mode-tests")
+            .join(format!("{name}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(
+            path.join(".env"),
+            format!("AWS_ENDPOINT=http://127.0.0.1:3900\nAWS_BUCKET={name}\n"),
+        )
+        .unwrap();
+        crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone())
+            .create(
+                crate::domain::projects::model::CreateProjectRequest {
+                    name: name.to_string(),
+                    path: path.to_string_lossy().into_owned(),
+                    watched_directory_id: None,
+                    mode: DevMode::Container,
+                    container_born_on: false,
+                    octane: false,
+                },
+                &format!("https://{name}.dev.localhost"),
+                "8.4",
+            )
+            .await
+            .expect("create project")
+    }
+
+    #[tokio::test]
+    async fn a_platform_without_a_native_garage_gets_the_member_configured_then_initialized() {
+        // The gesture asks the platform once, and only about the service
+        // the project uses with no member deposited. The answer gives the
+        // pod its Garage member: its image is made present with the PHP
+        // one, its configuration is written before the pod starts, and its
+        // cluster is initialized once the member is up (ADR 0025).
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_storing_on_s3(&pool, "storing").await;
+        claim_port(&pool, &project.id, 20778).await;
+        let active = || crate::infra::podman::CommandOutput {
+            code: Some(0),
+            stdout: "active\n".into(),
+            stderr: String::new(),
+        };
+        let status = || crate::infra::podman::CommandOutput {
+            code: Some(0),
+            stdout: "563e1ac825ee3323  storing  127.0.0.1:3901  NO ROLE ASSIGNED\n".into(),
+            stderr: String::new(),
+        };
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists: php
+            .ssh_output(ok_ssh()) // image exists: garage
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // the configuration, through tee
+            .ssh_output(ok_ssh()) // restart of the pod
+            .ssh_output(active()) // the member has settled
+            .ssh_output(status()) // ready
+            .ssh_output(status()) // node id
+            .ssh_output(ok_ssh()) // layout assign
+            .ssh_output(ok_ssh()) // layout show
+            .ssh_output(ok_ssh()) // layout apply
+            .ssh_output(ok_ssh()) // key import
+            .ssh_output(ok_ssh()) // key allow
+            .ssh_output(ok_ssh()) // bucket create
+            .ssh_output(ok_ssh()); // bucket allow
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps {
+            native_builds: Some(NativeBuilds {
+                garage: false,
+                ..NativeBuilds::all_served()
+            }),
+            ..RecordingProjectSteps::default()
+        };
+
+        switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
+            },
+            &project.id,
+            ProjectTarget::Container(true),
+            &mut steps,
+        )
+        .await
+        .expect("the gesture succeeds");
+
+        assert_eq!(
+            steps.asked,
+            [super::super::native_plan::SharedUse {
+                typesense: false,
+                garage: true,
+            }],
+            "one question, about the one service the project uses"
+        );
+        let words = |call: &PodmanCall| match call {
+            PodmanCall::Ssh { command, .. } => command.join(" "),
+            other => panic!("unexpected {other:?}"),
+        };
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 16);
+        assert_eq!(
+            words(&calls[1]),
+            "podman image exists docker.io/dxflrs/garage:v2.4.1"
+        );
+        assert!(
+            words(&calls[4]).starts_with("podman run --rm -i --user 0:0 --volume fadogen-storing-"),
+            "{}",
+            words(&calls[4])
+        );
+        assert_eq!(
+            words(&calls[5]),
+            "systemctl --user restart fadogen-storing-pod.service"
+        );
+        assert_eq!(
+            words(&calls[6]),
+            "systemctl --user is-active fadogen-storing-garage.service"
+        );
+        assert!(
+            words(&calls[7]).ends_with("'status'"),
+            "{}",
+            words(&calls[7])
+        );
+        assert!(
+            words(&calls[15]).contains("'bucket' 'allow'"),
+            "{}",
+            words(&calls[15])
+        );
+        // The deposit carried the member, and the pod is applied.
+        assert!(
+            unit_paths
+                .reference_dir
+                .join("fadogen-storing-garage.container")
+                .exists()
+        );
+        assert!(projects::has_applied_marker(&unit_paths.reference_dir, "storing").unwrap());
+
+        // The member is now deposited: the next gesture asks nothing, and
+        // keeps it whatever the platform would have answered.
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh())
+            .ssh_output(ok_ssh())
+            .ssh_output(ok_ssh())
+            .ssh_output(ok_ssh())
+            .ssh_output(ok_ssh())
+            .ssh_output(ok_ssh())
+            .ssh_output(active())
+            .ssh_output(status())
+            .ssh_output(status())
+            .ssh_output(ok_ssh())
+            .ssh_output(ok_ssh())
+            .ssh_output(ok_ssh())
+            .ssh_output(ok_ssh())
+            .ssh_output(ok_ssh())
+            .ssh_output(ok_ssh())
+            .ssh_output(ok_ssh());
+        let mut steps = RecordingProjectSteps::default();
+        switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
+            },
+            &project.id,
+            ProjectTarget::Container(true),
+            &mut steps,
+        )
+        .await
+        .expect("the gesture succeeds");
+        assert!(steps.asked.is_empty(), "{:?}", steps.asked);
+        assert!(
+            podman
+                .calls()
+                .iter()
+                .any(|call| words(call).contains("/garage")),
+            "the deposited member is still driven"
+        );
     }
 
     #[tokio::test]

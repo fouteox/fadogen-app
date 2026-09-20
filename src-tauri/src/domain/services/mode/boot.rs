@@ -140,7 +140,9 @@ mod tests {
             database: None,
             cache: None,
             typesense: false,
+            typesense_member: None,
             s3_endpoint: None,
+            garage_member: None,
             reverb: None,
         }
     }

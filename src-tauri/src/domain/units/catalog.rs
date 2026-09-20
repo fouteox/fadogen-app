@@ -77,6 +77,27 @@ const REDIS_IMAGE_TAGS: &[(&str, &str)] = &[("8", "8.10.1")];
 pub const VALKEY_IMAGE_REPOSITORY: &str = "docker.io/valkey/valkey";
 const VALKEY_IMAGE_TAGS: &[(&str, &str)] = &[("9", "9.1.2")];
 
+/// Images of the two shared services that become pod members where the
+/// platform has no native build of them (ADR 0025), pinned like the rest.
+/// One tag each, no table of majors: nothing native sits across from these
+/// members, so no rule of same version picks among several. Both tags were
+/// checked on their registry when they were written, linux/arm64 variant
+/// included. Garage prefixes its release tags with `v`.
+pub const TYPESENSE_IMAGE_REPOSITORY: &str = "docker.io/typesense/typesense";
+const TYPESENSE_IMAGE_TAG: &str = "30.1";
+pub const GARAGE_IMAGE_REPOSITORY: &str = "docker.io/dxflrs/garage";
+const GARAGE_IMAGE_TAG: &str = "v2.4.1";
+
+/// The image of a project's Typesense member.
+pub fn typesense_image() -> PinnedImage {
+    PinnedImage::new(TYPESENSE_IMAGE_REPOSITORY, TYPESENSE_IMAGE_TAG)
+}
+
+/// The image of a project's Garage member.
+pub fn garage_image() -> PinnedImage {
+    PinnedImage::new(GARAGE_IMAGE_REPOSITORY, GARAGE_IMAGE_TAG)
+}
+
 /// The repository and the pinned majors of a database engine.
 fn database_images(
     engine: DatabaseEngine,
@@ -374,6 +395,42 @@ pub struct SharedReverb {
     pub scheme: String,
 }
 
+/// Address every member of a pod reaches another member on: they share one
+/// network namespace (ADR 0013).
+const POD_LOOPBACK: &str = "127.0.0.1";
+
+/// The Typesense member of a pod, on a platform with no native Typesense.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectTypesense {
+    pub image: PinnedImage,
+    /// The `.env`'s `TYPESENSE_PORT`: the member listens there inside the
+    /// pod, so only the host the PHP member is handed moves.
+    pub port: u16,
+}
+
+/// The Garage member of a pod, on a platform with no native Garage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectGarage {
+    pub image: PinnedImage,
+    /// The `.env`'s `AWS_BUCKET`, which the initialization creates; `None`
+    /// when the `.env` names none.
+    pub bucket: Option<String>,
+}
+
+/// S3 port of a Garage member inside its pod, with the RPC and admin ports
+/// the configuration derives beside it. A constant and not the `.env`'s
+/// port: the member reads its port in a configuration file that lives in a
+/// volume, written at a gesture, and a port that followed the `.env` would
+/// go stale at every redeposit no gesture drives. The PHP member is pinned
+/// to this address instead, a real variable outranking the `.env`.
+pub const GARAGE_MEMBER_S3_PORT: u16 = 3900;
+
+/// Where the Garage member reads its configuration, in its first volume.
+pub const GARAGE_MEMBER_CONFIG_DIR: &str = "/etc/garage";
+pub const GARAGE_MEMBER_CONFIG_PATH: &str = "/etc/garage/garage.toml";
+pub const GARAGE_MEMBER_META_DIR: &str = "/var/lib/garage/meta";
+pub const GARAGE_MEMBER_DATA_DIR: &str = "/var/lib/garage/data";
+
 /// What a project pod owes to the host it runs on, every field a fact of
 /// the platform and none of the project. Plain data like the rest of the
 /// spec: [`Platform::pod_host`](crate::domain::services::mode::engine::Platform::pod_host)
@@ -449,12 +506,20 @@ pub struct ProjectPodSpec<'a> {
     /// Cache member of the pod, derived from the project's `.env`
     /// (`CACHE_STORE`, `QUEUE_CONNECTION`, `SESSION_DRIVER`).
     pub cache: Option<&'a ProjectCache>,
-    /// Whether the project's `.env` indexes on the native Typesense: the
-    /// member reaches it on the host gateway, on the `.env`'s own port.
+    /// Whether the project's `.env` indexes on the machine's own Typesense:
+    /// the PHP member reaches it on the host gateway, on the `.env`'s own
+    /// port, unless the pod carries [`Self::typesense_member`].
     pub typesense: bool,
+    /// The Typesense member of the pod, where the platform has no native
+    /// Typesense for the gateway to lead to (ADR 0025).
+    pub typesense_member: Option<&'a ProjectTypesense>,
     /// The S3 endpoint the project's `.env` puts on the host loopback, the
-    /// native Garage: re-addressed on the gateway, port and path kept.
+    /// native Garage: re-addressed on the gateway, port and path kept,
+    /// unless the pod carries [`Self::garage_member`].
     pub s3_endpoint: Option<&'a SharedEndpoint>,
+    /// The Garage member of the pod, where the platform has no native
+    /// Garage.
+    pub garage_member: Option<&'a ProjectGarage>,
     /// The shared native Reverb the project's `.env` addresses, already
     /// resolved to the address the member joins the server on.
     pub reverb: Option<&'a SharedReverb>,
@@ -491,7 +556,7 @@ pub fn project_pod_file_name(slug: &str) -> String {
 /// `.container` extension (`fadogen-<slug>-<role>.container`), in the order
 /// [`project_units`] deposits them, which is the order the project's own
 /// panel reads them in.
-pub const MEMBER_CONTAINER_ROLES: &[&str] = &["php", "db", "cache"];
+pub const MEMBER_CONTAINER_ROLES: &[&str] = &["php", "db", "cache", "typesense", "garage"];
 
 /// Whether `file_name` is a Unit file (or applied marker) this catalog and
 /// the mode layer could have produced for `slug`. Attribution by shape, not
@@ -678,39 +743,59 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
                 format!("smtp://{gateway}:{MAILPIT_SMTP_PORT}"),
             ),
         ]);
-        // Typesense, Garage and Reverb are shared native services too
-        // (ADR 0025), reached the same way and by the same rule: a real
-        // environment variable outranks the `.env`, and only the host it
-        // names has to move, every port the `.env` carries is already the
-        // native one the host listens on.
-        //
-        // The image leaves `$_ENV` empty (`variables_order=GPCS`), which
-        // costs these nothing: Laravel's `Env` builds its repository from
-        // phpdotenv's default adapters, `$_SERVER` and `getenv()`, and the
-        // published config files read every key below through `env()`,
-        // `config/broadcasting.php` and `config/filesystems.php` of the
-        // Reverb archive say so verbatim.
-        if spec.typesense {
+    }
+    // Typesense, Garage and Reverb are shared native services too
+    // (ADR 0025), reached the same way and by the same rule: a real
+    // environment variable outranks the `.env`, and only the host it
+    // names has to move, every port the `.env` carries is already the
+    // native one the host listens on. Where the platform has no native
+    // build of Typesense or Garage the pod carries the service itself, and
+    // the host that moves is the pod loopback, gateway or not.
+    //
+    // The image leaves `$_ENV` empty (`variables_order=GPCS`), which
+    // costs these nothing: Laravel's `Env` builds its repository from
+    // phpdotenv's default adapters, `$_SERVER` and `getenv()`, and the
+    // published config files read every key below through `env()`,
+    // `config/broadcasting.php` and `config/filesystems.php` of the
+    // Reverb archive say so verbatim.
+    if spec.typesense
+        && let Some(host) = spec
+            .typesense_member
+            .map(|_| POD_LOOPBACK)
+            .or(spec.host.gateway)
+    {
+        unit.environment.push(EnvVar::new("TYPESENSE_HOST", host));
+    }
+    if let Some(endpoint) = spec.s3_endpoint {
+        if spec.garage_member.is_some() {
+            // The member listens on its own constant port in plain HTTP,
+            // whatever the `.env` says of the native one.
+            let member = SharedEndpoint {
+                scheme: "http".into(),
+                port: Some(GARAGE_MEMBER_S3_PORT),
+                path: endpoint.path.clone(),
+            };
             unit.environment
-                .push(EnvVar::new("TYPESENSE_HOST", gateway));
-        }
-        if let Some(endpoint) = spec.s3_endpoint {
+                .push(EnvVar::new("AWS_ENDPOINT", member.on_host(POD_LOOPBACK)));
+        } else if let Some(gateway) = spec.host.gateway {
             unit.environment
                 .push(EnvVar::new("AWS_ENDPOINT", endpoint.on_host(gateway)));
         }
-        // Reverb is the one whose `.env` address is not the native server's:
-        // the generation writes the Proxy local's name, which a pod neither
-        // resolves nor trusts a certificate from. The member joins the
-        // server itself instead, on the address the resolution decided. The
-        // app credentials are constants of the single published application
-        // and hold on both sides, so only this address moves.
-        if let Some(reverb) = spec.reverb {
-            unit.environment.extend([
-                EnvVar::new("REVERB_HOST", gateway),
-                EnvVar::new("REVERB_PORT", reverb.port.to_string()),
-                EnvVar::new("REVERB_SCHEME", &reverb.scheme),
-            ]);
-        }
+    }
+    // Reverb is the one whose `.env` address is not the native server's:
+    // the generation writes the Proxy local's name, which a pod neither
+    // resolves nor trusts a certificate from. The member joins the
+    // server itself instead, on the address the resolution decided. The
+    // app credentials are constants of the single published application
+    // and hold on both sides, so only this address moves.
+    if let Some(gateway) = spec.host.gateway
+        && let Some(reverb) = spec.reverb
+    {
+        unit.environment.extend([
+            EnvVar::new("REVERB_HOST", gateway),
+            EnvVar::new("REVERB_PORT", reverb.port.to_string()),
+            EnvVar::new("REVERB_SCHEME", &reverb.scheme),
+        ]);
     }
     unit.environment
         .extend(php_ini_environment(&spec.php_config));
@@ -904,6 +989,21 @@ fn cache_engine_key(engine: CacheEngine) -> &'static str {
     }
 }
 
+/// Volume keys of the Typesense and Garage members. No major in them, unlike
+/// the engines above: both servers open the data directory of their previous
+/// release in place, and nothing native sits across from these members for a
+/// rule of same version to hold (ADR 0025).
+const TYPESENSE_VOLUME_KEY: &str = "typesense";
+const GARAGE_CONFIG_VOLUME_KEY: &str = "garageconfig";
+const GARAGE_META_VOLUME_KEY: &str = "garagemeta";
+const GARAGE_DATA_VOLUME_KEY: &str = "garage";
+const SHARED_MEMBER_VOLUME_KEYS: &[&str] = &[
+    TYPESENSE_VOLUME_KEY,
+    GARAGE_CONFIG_VOLUME_KEY,
+    GARAGE_META_VOLUME_KEY,
+    GARAGE_DATA_VOLUME_KEY,
+];
+
 /// Every engine-and-major key a project's volumes may be named after, in
 /// the fixed order the stale-member complement relies on. Built once: the
 /// name predicates below run per file over a whole reference directory.
@@ -921,7 +1021,10 @@ fn member_volume_keys() -> &'static [String] {
                 .iter()
                 .map(move |(major, _)| volume_engine_key(cache_engine_key(*engine), major))
         });
-        databases.chain(caches).collect()
+        databases
+            .chain(caches)
+            .chain(SHARED_MEMBER_VOLUME_KEYS.iter().map(ToString::to_string))
+            .collect()
     });
     &KEYS
 }
@@ -1101,9 +1204,117 @@ pub fn project_cache(spec: &ProjectPodSpec) -> Option<(VolumeUnit, ContainerUnit
     Some((volume, unit))
 }
 
+/// File name of the reference copy of a project's Typesense member.
+pub fn project_typesense_file_name(slug: &str) -> String {
+    format!("{}.container", project_typesense_container_name(slug))
+}
+
+/// Name of a project's Typesense member container.
+pub fn project_typesense_container_name(slug: &str) -> String {
+    format!("{}-typesense", project_pod_unit_name(slug))
+}
+
+/// File name of the reference copy of a project's Garage member.
+pub fn project_garage_file_name(slug: &str) -> String {
+    format!("{}.container", project_garage_container_name(slug))
+}
+
+/// Name of a project's Garage member container.
+pub fn project_garage_container_name(slug: &str) -> String {
+    format!("{}-garage", project_pod_unit_name(slug))
+}
+
+/// Name of the volume a project's Garage member reads its configuration
+/// from, which a gesture writes before the pod starts.
+pub fn project_garage_config_volume_name(slug: &str, volume_key: &str) -> String {
+    member_volume_name(slug, volume_key, GARAGE_CONFIG_VOLUME_KEY)
+}
+
+/// The project's Typesense member and its named data volume, `None` on a
+/// platform whose native Typesense the pod joins on the gateway.
+///
+/// The image's entrypoint is the server, so `Exec=` carries its flags alone.
+/// The member listens on the `.env`'s `TYPESENSE_PORT` inside the pod, under
+/// the key every Fadogen `.env` carries, the native server's own.
+pub fn project_typesense(spec: &ProjectPodSpec) -> Option<(VolumeUnit, ContainerUnit)> {
+    let typesense = spec.typesense_member?;
+    let (volume, mut unit) = stateful_member(
+        spec,
+        "typesense",
+        "Typesense",
+        TYPESENSE_VOLUME_KEY,
+        &typesense.image,
+        "/data",
+    );
+    unit.exec = Some(format!(
+        "--data-dir=/data --api-key={} --api-port={} --enable-cors",
+        crate::domain::services::typesense::model::TYPESENSE_API_KEY,
+        typesense.port
+    ));
+    Some((volume, unit))
+}
+
+/// The project's Garage member and its three named volumes, configuration
+/// first, `None` on a platform whose native Garage the pod joins on the
+/// gateway.
+///
+/// The image holds the `garage` binary and nothing else, no shell and no
+/// default configuration: the server reads the file a gesture wrote into
+/// the configuration volume.
+pub fn project_garage(spec: &ProjectPodSpec) -> Option<(Vec<VolumeUnit>, ContainerUnit)> {
+    let garage = spec.garage_member?;
+    let (data, mut unit) = stateful_member(
+        spec,
+        "garage",
+        "Garage",
+        GARAGE_DATA_VOLUME_KEY,
+        &garage.image,
+        GARAGE_MEMBER_DATA_DIR,
+    );
+    let mut volumes = Vec::with_capacity(3);
+    let mut mounts = Vec::with_capacity(3);
+    for (key, label, target) in [
+        (
+            GARAGE_CONFIG_VOLUME_KEY,
+            "configuration",
+            GARAGE_MEMBER_CONFIG_DIR,
+        ),
+        (GARAGE_META_VOLUME_KEY, "metadata", GARAGE_MEMBER_META_DIR),
+    ] {
+        let name = member_volume_name(spec.slug, spec.volume_key, key);
+        let mut volume = VolumeUnit::new(&name);
+        volume.description = Some(format!("Fadogen project {} Garage {label}", spec.slug));
+        volume.volume_name = Some(name.clone());
+        volumes.push(volume);
+        mounts.push(VolumeMount::unit(name, target));
+    }
+    volumes.push(data);
+    mounts.append(&mut unit.volumes);
+    unit.volumes = mounts;
+    unit.exec = Some(format!("/garage -c {GARAGE_MEMBER_CONFIG_PATH} server"));
+    Some((volumes, unit))
+}
+
+/// Every member of the pod besides the PHP one, each with the volumes it
+/// mounts, in deposit order.
+fn project_members(spec: &ProjectPodSpec) -> Vec<(Vec<VolumeUnit>, ContainerUnit)> {
+    let single = |pair: Option<(VolumeUnit, ContainerUnit)>| {
+        pair.map(|(volume, container)| (vec![volume], container))
+    };
+    [
+        single(project_database(spec)),
+        single(project_cache(spec)),
+        single(project_typesense(spec)),
+        project_garage(spec),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// Every member file this project's current spec does NOT emit, among all
-/// the files a past `.env` may have deposited: the two member containers and
-/// one engine-keyed volume per known engine. The redeposit removes them so a
+/// the files a past `.env` may have deposited: every member container but
+/// the PHP one, and one volume per known key. The redeposit removes them so a
 /// service dropped from the `.env` (or moved to another engine) can never
 /// restart with the pod. Dependency order, volumes first: removal stops in
 /// reverse. The named volumes themselves survive in the Machine, only the
@@ -1111,10 +1322,15 @@ pub fn project_cache(spec: &ProjectPodSpec) -> Option<(VolumeUnit, ContainerUnit
 pub fn project_stale_member_units(spec: &ProjectPodSpec) -> Vec<Unit> {
     assert_shell_safe_slug(spec.slug);
     assert_shell_safe_volume_key(spec.volume_key);
-    let emitted: Vec<String> = [project_database(spec), project_cache(spec)]
+    let emitted: Vec<String> = project_members(spec)
         .into_iter()
-        .flatten()
-        .flat_map(|(volume, container)| [volume.file_name(), container.file_name()])
+        .flat_map(|(volumes, container)| {
+            volumes
+                .iter()
+                .map(Quadlet::file_name)
+                .chain([container.file_name()])
+                .collect::<Vec<_>>()
+        })
         .collect();
 
     let pod_name = project_pod_unit_name(spec.slug);
@@ -1122,7 +1338,7 @@ pub fn project_stale_member_units(spec: &ProjectPodSpec) -> Vec<Unit> {
         .iter()
         .map(|key| VolumeUnit::new(member_volume_name(spec.slug, spec.volume_key, key)).into())
         .collect();
-    for role in ["db", "cache"] {
+    for role in MEMBER_CONTAINER_ROLES.iter().filter(|role| **role != "php") {
         // Removal only reads names; the image is the constructor's toll.
         candidates.push(
             ContainerUnit::new(format!("{pod_name}-{role}"), removal_placeholder_image()).into(),
@@ -1185,17 +1401,14 @@ pub fn fadogen_units(pod_network: &PodNetwork) -> Vec<Unit> {
 }
 
 /// Every Unit of one project: pod first so its members can reference it,
-/// then each stateful pair volume before container.
+/// then each stateful member, its volumes before its container.
 ///
 /// `None` when no FrankenPHP image exists for the project's PHP version; the
 /// stateful members are engine-pinned and can never be missing.
 pub fn project_units(spec: &ProjectPodSpec) -> Option<Vec<Unit>> {
     let mut units = vec![project_pod(spec).into(), project_php(spec)?.into()];
-    for (volume, container) in [project_database(spec), project_cache(spec)]
-        .into_iter()
-        .flatten()
-    {
-        units.push(volume.into());
+    for (volumes, container) in project_members(spec) {
+        units.extend(volumes.into_iter().map(Unit::from));
         units.push(container.into());
     }
     Some(units)
@@ -1337,7 +1550,9 @@ mod tests {
             database: None,
             cache: None,
             typesense: false,
+            typesense_member: None,
             s3_endpoint: None,
+            garage_member: None,
             reverb: None,
         }
     }
@@ -2149,7 +2364,15 @@ TimeoutStartSec=90
                 "fadogen-myapp-a1b2c3d4-postgresql18-data.volume",
                 "fadogen-myapp-a1b2c3d4-redis8-data.volume",
                 "fadogen-myapp-a1b2c3d4-valkey9-data.volume",
+                // The volumes of the two shared members, which a pod only
+                // carries where the platform has no native build of them.
+                "fadogen-myapp-a1b2c3d4-typesense-data.volume",
+                "fadogen-myapp-a1b2c3d4-garageconfig-data.volume",
+                "fadogen-myapp-a1b2c3d4-garagemeta-data.volume",
+                "fadogen-myapp-a1b2c3d4-garage-data.volume",
                 "fadogen-myapp-cache.container",
+                "fadogen-myapp-typesense.container",
+                "fadogen-myapp-garage.container",
             ]
         );
 
@@ -2174,8 +2397,14 @@ TimeoutStartSec=90
                 "fadogen-myapp-a1b2c3d4-postgresql18-data.volume",
                 "fadogen-myapp-a1b2c3d4-redis8-data.volume",
                 "fadogen-myapp-a1b2c3d4-valkey9-data.volume",
+                "fadogen-myapp-a1b2c3d4-typesense-data.volume",
+                "fadogen-myapp-a1b2c3d4-garageconfig-data.volume",
+                "fadogen-myapp-a1b2c3d4-garagemeta-data.volume",
+                "fadogen-myapp-a1b2c3d4-garage-data.volume",
                 "fadogen-myapp-db.container",
                 "fadogen-myapp-cache.container",
+                "fadogen-myapp-typesense.container",
+                "fadogen-myapp-garage.container",
             ]
         );
     }
@@ -2348,6 +2577,313 @@ TimeoutStartSec=90
                 .iter()
                 .any(|env| env.key == "AWS_ENDPOINT")
         );
+    }
+
+    fn typesense_member() -> ProjectTypesense {
+        ProjectTypesense {
+            image: typesense_image(),
+            port: 8108,
+        }
+    }
+
+    fn garage_member() -> ProjectGarage {
+        ProjectGarage {
+            image: garage_image(),
+            bucket: Some("myapp".into()),
+        }
+    }
+
+    #[test]
+    fn the_shared_member_images_are_pinned_to_a_release() {
+        // One tag each, checked on Docker Hub when it was written, arm64
+        // variant included, which no test here can hold (ADR 0012). Garage
+        // prefixes its releases with `v`.
+        for (image, repository, tag) in [
+            (typesense_image(), "docker.io/typesense/typesense", "30.1"),
+            (garage_image(), "docker.io/dxflrs/garage", "v2.4.1"),
+        ] {
+            assert_eq!(image.repository, repository);
+            assert_eq!(image.tag, tag);
+            let version = tag.strip_prefix('v').unwrap_or(tag);
+            assert!(
+                version.contains('.')
+                    && version
+                        .split('.')
+                        .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit())),
+                "{repository}:{tag} is not a plain numeric release tag"
+            );
+        }
+    }
+
+    #[test]
+    fn a_typesense_member_listens_on_the_env_port_over_its_own_volume() {
+        let typesense = typesense_member();
+        let spec = ProjectPodSpec {
+            typesense: true,
+            typesense_member: Some(&typesense),
+            ..windows_spec()
+        };
+        let (volume, unit) = project_typesense(&spec).expect("a member");
+        assert_eq!(
+            volume.file_name(),
+            "fadogen-myapp-a1b2c3d4-typesense-data.volume"
+        );
+        assert_eq!(
+            unit.render(),
+            "[Unit]\n\
+             Description=Fadogen project myapp Typesense\n\
+             \n\
+             [Container]\n\
+             Image=docker.io/typesense/typesense:30.1\n\
+             ContainerName=fadogen-myapp-typesense\n\
+             Pod=fadogen-myapp.pod\n\
+             Exec=--data-dir=/data --api-key=fadogen-typesense-key --api-port=8108 --enable-cors\n\
+             Volume=fadogen-myapp-a1b2c3d4-typesense-data.volume:/data\n\
+             \n\
+             [Service]\n\
+             Restart=always\n\
+             TimeoutStartSec=90\n"
+        );
+        // No member without the fact that asks for one.
+        assert!(project_typesense(&windows_spec()).is_none());
+    }
+
+    #[test]
+    fn a_garage_member_mounts_its_configuration_its_metadata_and_its_data() {
+        let garage = garage_member();
+        let spec = ProjectPodSpec {
+            garage_member: Some(&garage),
+            ..windows_spec()
+        };
+        let (volumes, unit) = project_garage(&spec).expect("a member");
+        let names: Vec<String> = volumes.iter().map(Quadlet::file_name).collect();
+        assert_eq!(
+            names,
+            [
+                "fadogen-myapp-a1b2c3d4-garageconfig-data.volume",
+                "fadogen-myapp-a1b2c3d4-garagemeta-data.volume",
+                "fadogen-myapp-a1b2c3d4-garage-data.volume",
+            ]
+        );
+        assert_eq!(
+            unit.render(),
+            "[Unit]\n\
+             Description=Fadogen project myapp Garage\n\
+             \n\
+             [Container]\n\
+             Image=docker.io/dxflrs/garage:v2.4.1\n\
+             ContainerName=fadogen-myapp-garage\n\
+             Pod=fadogen-myapp.pod\n\
+             Exec=/garage -c /etc/garage/garage.toml server\n\
+             Volume=fadogen-myapp-a1b2c3d4-garageconfig-data.volume:/etc/garage\n\
+             Volume=fadogen-myapp-a1b2c3d4-garagemeta-data.volume:/var/lib/garage/meta\n\
+             Volume=fadogen-myapp-a1b2c3d4-garage-data.volume:/var/lib/garage/data\n\
+             \n\
+             [Service]\n\
+             Restart=always\n\
+             TimeoutStartSec=90\n"
+        );
+        assert_eq!(
+            project_garage_config_volume_name("myapp", "a1b2c3d4"),
+            "fadogen-myapp-a1b2c3d4-garageconfig-data"
+        );
+    }
+
+    #[test]
+    fn the_shared_members_are_deposited_after_the_database_and_the_cache() {
+        let (database, cache, typesense, garage) =
+            (mariadb(), redis(), typesense_member(), garage_member());
+        let spec = ProjectPodSpec {
+            database: Some(&database),
+            cache: Some(&cache),
+            typesense: true,
+            typesense_member: Some(&typesense),
+            garage_member: Some(&garage),
+            ..windows_spec()
+        };
+        let names: Vec<String> = project_units(&spec)
+            .unwrap()
+            .iter()
+            .map(Quadlet::file_name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "fadogen-myapp.pod",
+                "fadogen-myapp-php.container",
+                "fadogen-myapp-a1b2c3d4-mariadb11-data.volume",
+                "fadogen-myapp-db.container",
+                "fadogen-myapp-a1b2c3d4-redis8-data.volume",
+                "fadogen-myapp-cache.container",
+                "fadogen-myapp-a1b2c3d4-typesense-data.volume",
+                "fadogen-myapp-typesense.container",
+                "fadogen-myapp-a1b2c3d4-garageconfig-data.volume",
+                "fadogen-myapp-a1b2c3d4-garagemeta-data.volume",
+                "fadogen-myapp-a1b2c3d4-garage-data.volume",
+                "fadogen-myapp-garage.container",
+            ]
+        );
+        // Every one of them is a file the sweeps attribute to the project,
+        // by both of the shapes they read, and the blind removal knows it.
+        let blind = project_unit_file_names("myapp", "a1b2c3d4");
+        for name in &names {
+            assert!(file_belongs_to_project("myapp", name), "{name}");
+            assert_eq!(project_slug_of_file(name), Some("myapp"), "{name}");
+            assert!(blind.contains(name), "{name} escapes the blind removal");
+        }
+    }
+
+    #[test]
+    fn the_php_member_joins_a_shared_member_on_the_pod_loopback() {
+        // Where the pod carries the service, the gateway leads to nothing:
+        // the member is another container of the same network namespace.
+        // Typesense keeps the `.env` port, Garage answers on its own.
+        let (typesense, garage) = (typesense_member(), garage_member());
+        let endpoint = SharedEndpoint {
+            scheme: "http".into(),
+            port: Some(3911),
+            path: String::new(),
+        };
+        let spec = ProjectPodSpec {
+            typesense: true,
+            typesense_member: Some(&typesense),
+            s3_endpoint: Some(&endpoint),
+            garage_member: Some(&garage),
+            ..windows_spec()
+        };
+        let unit = project_php(&spec).unwrap();
+        let value = |key: &str| {
+            unit.environment
+                .iter()
+                .find(|env| env.key == key)
+                .map(|env| env.value.as_str())
+        };
+        assert_eq!(value("TYPESENSE_HOST"), Some("127.0.0.1"));
+        assert_eq!(value("AWS_ENDPOINT"), Some("http://127.0.0.1:3900"));
+        // Mailpit stays native, on the gateway.
+        assert_eq!(value("MAIL_HOST"), Some("192.168.127.254"));
+
+        // Without a gateway at all the members are still joined.
+        let no_gateway = ProjectPodSpec {
+            host: PodHost {
+                gateway: None,
+                ..spec.host.clone()
+            },
+            ..spec
+        };
+        let unit = project_php(&no_gateway).unwrap();
+        assert!(
+            unit.environment
+                .iter()
+                .any(|env| env.key == "TYPESENSE_HOST" && env.value == "127.0.0.1")
+        );
+    }
+
+    #[test]
+    fn a_shared_member_the_env_dropped_is_a_stale_member() {
+        let stale: Vec<String> = project_stale_member_units(&spec())
+            .iter()
+            .map(Quadlet::file_name)
+            .collect();
+        for name in [
+            "fadogen-myapp-typesense.container",
+            "fadogen-myapp-garage.container",
+            "fadogen-myapp-a1b2c3d4-typesense-data.volume",
+            "fadogen-myapp-a1b2c3d4-garageconfig-data.volume",
+            "fadogen-myapp-a1b2c3d4-garagemeta-data.volume",
+            "fadogen-myapp-a1b2c3d4-garage-data.volume",
+        ] {
+            assert!(stale.contains(&name.to_string()), "{name} not removed");
+        }
+        // And none of them while the pod carries the members.
+        let (typesense, garage) = (typesense_member(), garage_member());
+        let carrying = ProjectPodSpec {
+            typesense: true,
+            typesense_member: Some(&typesense),
+            garage_member: Some(&garage),
+            ..spec()
+        };
+        let stale: Vec<String> = project_stale_member_units(&carrying)
+            .iter()
+            .map(Quadlet::file_name)
+            .collect();
+        assert!(
+            !stale
+                .iter()
+                .any(|name| name.contains("typesense") || name.contains("garage")),
+            "{stale:?}"
+        );
+    }
+
+    /// Every Unit of `spec`, rendered, each under its file name.
+    fn rendered(spec: &ProjectPodSpec) -> String {
+        project_units(spec)
+            .unwrap()
+            .iter()
+            .map(|unit| format!("# {}\n{}", unit.file_name(), unit.render()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn a_host_that_serves_both_native_builds_keeps_the_pod_it_had() {
+        // Typesense and Garage only become members where the platform has
+        // no native build of them (ADR 0025). Under the facts of macOS the
+        // pod of a project that uses both is, byte for byte, the one main
+        // rendered before the members existed: two files, the shared
+        // services joined on the gateway.
+        let endpoint = SharedEndpoint {
+            scheme: "http".into(),
+            port: Some(3900),
+            path: String::new(),
+        };
+        let using_both = ProjectPodSpec {
+            typesense: true,
+            s3_endpoint: Some(&endpoint),
+            ..spec()
+        };
+        let main_rendering = r##"# fadogen-myapp.pod
+# FadogenProject=a1b2c3d4
+[Unit]
+Description=Fadogen project myapp
+
+[Pod]
+PodName=fadogen-myapp
+Network=fadogen.network
+PublishPort=127.0.0.1:20001:8080
+
+[Service]
+TimeoutStartSec=90
+
+[Install]
+WantedBy=default.target
+
+# fadogen-myapp-php.container
+[Unit]
+Description=Fadogen project myapp PHP
+
+[Container]
+Image=docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1
+ContainerName=fadogen-myapp-php
+Pod=fadogen-myapp.pod
+Environment="APP_BASE_DIR=/Users/dev/My Projects/myapp"
+Environment="CADDY_SERVER_ROOT=\"/Users/dev/My Projects/myapp/public\""
+Environment=MAIL_HOST=host.containers.internal
+Environment=MAILER_DSN=smtp://host.containers.internal:1025
+Environment=TYPESENSE_HOST=host.containers.internal
+Environment=AWS_ENDPOINT=http://host.containers.internal:3900
+Environment=PHP_DISPLAY_ERRORS=On
+Environment=PHP_ERROR_REPORTING=32767
+Environment=PHP_UPLOAD_MAX_FILE_SIZE=64M
+Environment=PHP_POST_MAX_SIZE=64M
+Environment=PHP_MEMORY_LIMIT=256M
+Volume=/Users/dev/My Projects/myapp:/Users/dev/My Projects/myapp
+
+[Service]
+Restart=always
+TimeoutStartSec=90
+"##;
+        assert_eq!(rendered(&using_both), main_rendering);
     }
 
     #[test]

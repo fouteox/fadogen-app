@@ -282,6 +282,11 @@ pub async fn finish(
             file.persist(receipt).map_err(|e| e.error)?;
         }
     }
+    // The Garage member, where a pod carries one, is initialized at the same
+    // boundary and before the marker: a pod whose cluster could not be
+    // initialized is not applied, and the next gesture or launch comes back
+    // to it (ADR 0025).
+    super::garage_member::finish(podman, pod).await?;
     projects::mark_applied(reference_dir, pod)?;
     Ok(())
 }
@@ -517,7 +522,9 @@ mod tests {
             }),
             cache: None,
             typesense: false,
+            typesense_member: None,
             s3_endpoint: None,
+            garage_member: None,
             reverb: None,
         }
     }
@@ -1013,7 +1020,9 @@ mod image_tests {
                 database: Some(&db),
                 cache: None,
                 typesense: false,
+                typesense_member: None,
                 s3_endpoint: None,
+                garage_member: None,
                 reverb: None,
             };
             let (_, unit) = catalog::project_database(&spec).unwrap();

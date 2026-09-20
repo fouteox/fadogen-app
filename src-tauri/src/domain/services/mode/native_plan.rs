@@ -157,6 +157,18 @@ pub struct NativeBuilds {
 }
 
 impl NativeBuilds {
+    /// What a read that asked nothing answers: an open question is not a
+    /// missing build. The launch pass and the bulk reconciliation resolve
+    /// their pods under it, so neither ever waits on the network, and a
+    /// member already deposited stays whatever it says (ADR 0025).
+    pub fn all_served() -> Self {
+        Self {
+            valkey: true,
+            typesense: true,
+            garage: true,
+        }
+    }
+
     /// `typesense_available` and `garage_available` are the command layer's
     /// probes, the ones [`NativePlanInputs`] carries.
     pub fn read(
@@ -169,6 +181,21 @@ impl NativeBuilds {
             typesense: typesense_available,
             garage: garage_available,
         }
+    }
+}
+
+/// Which shared services a read of the native builds asks the network
+/// about. An unasked service is reported as served: nothing was asked, and
+/// an open question is not a warning.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SharedUse {
+    pub typesense: bool,
+    pub garage: bool,
+}
+
+impl SharedUse {
+    pub fn any(self) -> bool {
+        self.typesense || self.garage
     }
 }
 

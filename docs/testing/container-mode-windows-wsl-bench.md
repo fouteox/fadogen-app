@@ -112,6 +112,8 @@ Jouée comme `probe_with_token` la joue dans `src-tauri/src/domain/services/mode
 - `dxflrs/garage:v2.4.1` prend sa configuration par un volume, écrite par un conteneur jetable, et ses métadonnées et données par deux autres. L'initialisation suit les commandes de `garage/initializer.rs`, par `podman exec` : identifiant du nœud, `layout assign`, `layout apply --version 1`, clé, bucket, droits. Après `podman restart`, la version 1 du layout et le bucket sont toujours là : run 7, l. 561-565, run 6, l. 556-566. L'image n'a pas de shell, donc tout passe par le binaire `/garage`.
 - Non joué : les deux images en membres d'un pod Quadlet, et un client S3 ou Typesense réel depuis le membre PHP.
 
+Le 2026-09-20, [#230](https://github.com/fouteox/tauri-fadogen/issues/230) fait des deux images des membres du pod, et rien de ce ticket n'a tourné sous Windows. Deux écarts avec le script du banc, `scripts/testing/windows-wsl-bench/garage.sh` : la configuration entre dans son volume par `tee` dans l'image PHP du projet et non par `sh -c` dans une Alpine, que le catalogue n'épingle pas, et le nœud écoute sur `127.0.0.1` et non sur `[::]`, le loopback du pod suffisant à ses voisins. Le « non joué » ci-dessus reste entier et revient à [#233](https://github.com/fouteox/tauri-fadogen/issues/233).
+
 ## Ce que le banc a appris sur lui-même
 
 - `bench.ps1`, écrit sous macOS sans PowerShell, a tourné sans erreur de syntaxe dès le run 1. Son seul défaut propre était l'export de `WSL_UTF8`, décrit plus haut.
