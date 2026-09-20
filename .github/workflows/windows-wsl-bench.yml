@@ -23,7 +23,7 @@ on:
         default: 360
 
 concurrency:
-  group: windows-wsl-bench-${{ github.ref }}-${{ inputs.podman_version }}-${{ inputs.user_mode_networking }}
+  group: windows-wsl-bench-${{ github.ref }}-${{ inputs.podman_version }}-${{ inputs.user_mode_networking }}-${{ inputs.idle_seconds }}
   cancel-in-progress: true
 
 permissions:

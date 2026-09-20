@@ -252,7 +252,7 @@ Measure-Step 'write probe of ADR 0014' {
     $translated = '/mnt/' + $project.Substring(0, 1).ToLower() + $project.Substring(2).Replace('\', '/')
     $token = "fadogen-write-probe-$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())"
     $token | podman machine ssh "podman run --rm -i --volume '${translated}:${translated}' --entrypoint tee docker.io/library/alpine:3.22 '$translated/$token'"
-    $written = Get-Content -Raw (Join-Path $project $token)
+    $written = [string] (Get-Content -Raw (Join-Path $project $token))
     "token sent $($token.Length) characters, read back $($written.Length)"
     "same once trimmed: $($written.Trim() -eq $token)"
     "bytes read back: $([BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes($written)))"
