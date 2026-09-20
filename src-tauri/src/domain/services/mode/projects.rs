@@ -24,6 +24,7 @@ use crate::domain::services::datastore::repository as datastore_repo;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mode::engine::Platform;
 use crate::domain::services::mode::env_services;
+use crate::domain::services::mode::member_owed::{self, SharedMember};
 use crate::domain::services::mode::native_link::{
     cache_service_type, database_major, database_service_type, resolve_cache, shared_member,
 };
@@ -604,8 +605,13 @@ async fn resolve_pod(
     // Typesense and Garage are members only where the platform has no
     // native build to join on the gateway, and a member already deposited
     // stays whatever the fact says (ADR 0025).
-    let typesense_deposited =
-        member_is_deposited(reference_dir, &catalog::project_typesense_file_name(&slug))?;
+    let typesense_deposited = member_is_decided(
+        reference_dir,
+        &slug,
+        &volume_key,
+        SharedMember::Typesense,
+        uses_typesense,
+    )?;
     // The port is derived with the use itself: no use, no port, no member.
     let typesense_member = derived
         .shared
@@ -617,7 +623,13 @@ async fn resolve_pod(
         });
     let garage_member = shared_member(
         uses_garage,
-        member_is_deposited(reference_dir, &catalog::project_garage_file_name(&slug))?,
+        member_is_decided(
+            reference_dir,
+            &slug,
+            &volume_key,
+            SharedMember::Garage,
+            uses_garage,
+        )?,
         native_builds.garage,
     )
     .then(|| ProjectGarage {
@@ -647,15 +659,76 @@ async fn resolve_pod(
     })
 }
 
-/// Whether the reference copy `file_name` of a member exists. An unreadable
-/// directory is an error, never "not deposited": reading it as absent would
-/// drop a living member from its pod on a platform with no native service
-/// to fall back on.
-fn member_is_deposited(reference_dir: &Path, file_name: &str) -> Result<bool> {
+/// Whether the pod's shared `member` is already decided: its reference copy
+/// is deposited, or the birth gesture left the token saying the pod is owed
+/// it, which is what a birth replayed by the launch pass still reads
+/// (ADR 0025). The token has nothing left to say once the copy is deposited,
+/// or once the `.env` stopped using the service, and is consumed here.
+///
+/// An unreadable copy or token is an error, never "not decided": reading it
+/// as absent would drop a living member from its pod on a platform with no
+/// native service to fall back on.
+fn member_is_decided(
+    reference_dir: &Path,
+    slug: &str,
+    volume_key: &str,
+    member: SharedMember,
+    uses: bool,
+) -> Result<bool> {
+    let file_name = match member {
+        SharedMember::Typesense => catalog::project_typesense_file_name(slug),
+        SharedMember::Garage => catalog::project_garage_file_name(slug),
+    };
     let path = reference_dir.join(file_name);
-    path.try_exists().map_err(|e| {
-        ServiceError::InitFailed(format!("unreadable member copy {}: {e}", path.display()))
-    })
+    let unreadable = |e: std::io::Error| {
+        ServiceError::InitFailed(format!(
+            "unreadable member state of {}: {e}",
+            path.display()
+        ))
+    };
+    let deposited = path.try_exists().map_err(unreadable)?;
+    if deposited || !uses {
+        member_owed::clear(reference_dir, slug, volume_key, member).map_err(unreadable)?;
+        return Ok(deposited);
+    }
+    member_owed::is_owed(reference_dir, slug, volume_key, member).map_err(unreadable)
+}
+
+/// Writes the token of every shared member the pod of a newborn project is
+/// owed: a service its `.env` uses, with no member decided yet, that
+/// `native_builds`, the answer its creation read, says the platform serves
+/// no native build of. Written by the birth gesture before anything else,
+/// so a birth replayed by the launch pass, which never asks the network,
+/// still deposits the members the creation counted on (ADR 0025).
+pub async fn mark_owed_members(
+    pool: &SqlitePool,
+    reference_dir: &Path,
+    project_id: &str,
+    native_builds: NativeBuilds,
+) -> Result<()> {
+    let asked = undeposited_shared_use(pool, reference_dir, project_id).await?;
+    let owed = [
+        (
+            SharedMember::Typesense,
+            asked.typesense && !native_builds.typesense,
+        ),
+        (SharedMember::Garage, asked.garage && !native_builds.garage),
+    ];
+    if owed.iter().all(|(_, owed)| !owed) {
+        return Ok(());
+    }
+    let slug = project_slug(pool, project_id).await?;
+    let key = volume_key(project_id).ok_or_else(|| {
+        ServiceError::InvalidInput(format!("project {project_id} has an unusable id"))
+    })?;
+    for (member, _) in owed.into_iter().filter(|(_, owed)| *owed) {
+        member_owed::mark(reference_dir, &slug, &key, member).map_err(|e| {
+            ServiceError::InitFailed(format!(
+                "the token of the {member:?} member {slug} is owed could not be written: {e}"
+            ))
+        })?;
+    }
+    Ok(())
 }
 
 /// The shared services a project's `.env` uses while its pod carries no
@@ -672,12 +745,25 @@ pub async fn undeposited_shared_use(
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
     let slug = slug_from_local_url(&project)?;
+    let key = volume_key(project_id).ok_or_else(|| {
+        ServiceError::InvalidInput(format!("project {project_id} has an unusable id"))
+    })?;
     let derived = derive_services_from_env(Path::new(&project.path), &project.name)?;
+    let (typesense, garage) = (
+        derived.shared.uses_fadogen_typesense(),
+        derived.shared.uses_fadogen_garage(),
+    );
     Ok(SharedUse {
-        typesense: derived.shared.uses_fadogen_typesense()
-            && !member_is_deposited(reference_dir, &catalog::project_typesense_file_name(&slug))?,
-        garage: derived.shared.uses_fadogen_garage()
-            && !member_is_deposited(reference_dir, &catalog::project_garage_file_name(&slug))?,
+        typesense: typesense
+            && !member_is_decided(
+                reference_dir,
+                &slug,
+                &key,
+                SharedMember::Typesense,
+                typesense,
+            )?,
+        garage: garage
+            && !member_is_decided(reference_dir, &slug, &key, SharedMember::Garage, garage)?,
     })
 }
 
@@ -2218,7 +2304,9 @@ pub async fn remove_orphan_project_units(
     }
     // A deleted project's copy-due tokens go with it: nothing else would
     // ever consume them (ADR 0025).
-    let tokens = super::copy_due::remove_orphans(reference_dir, &living)?;
+    let tokens = super::copy_due::remove_orphans(reference_dir, &living)?
+        // Likewise the tokens of the members its pod was owed.
+        | member_owed::remove_orphans(reference_dir, &living)?;
     // The blind half runs after the host-driven scan: pending deletion
     // tombstones name residue the host files cannot (review of PR #63).
     let tombstoned = remove_tombstoned_residue(podman, pool, reference_dir).await?;
@@ -3937,6 +4025,101 @@ mod tests {
                 format!("fadogen-{slug}-garage.container"),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_birth_replayed_by_the_launch_pass_keeps_the_members_it_was_owed() {
+        // The creation planned on the pod carrying both services and the
+        // birth gesture failed before any copy landed. The launch pass
+        // replays that birth under "all served", never asking the network:
+        // the token the birth wrote is what still says the pod carries the
+        // members (ADR 0025).
+        use crate::domain::services::mode::member_owed::{self, SharedMember};
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        let project = create_project(&pool, "owedmembers", "8.4", None).await;
+        write_env("owedmembers", SHARED_ENV);
+        let slug = slug_from_local_url(&project).expect("slug");
+        let key = volume_key(&project.id).expect("key");
+        let bulk = || async {
+            resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+                .await
+                .unwrap()
+                .pods
+        };
+
+        // Without a token the replay would deposit a pod with no member.
+        let pods = bulk().await;
+        assert_eq!(pods[0].typesense_member, None);
+        assert_eq!(pods[0].garage_member, None);
+
+        for member in [SharedMember::Typesense, SharedMember::Garage] {
+            member_owed::mark(&reference_dir, &slug, &key, member).unwrap();
+        }
+        let pods = bulk().await;
+        assert!(pods[0].typesense_member.is_some());
+        assert!(pods[0].garage_member.is_some());
+        // An owed member is decided: a gesture asks nothing about it.
+        let asked = undeposited_shared_use(&pool, &reference_dir, &project.id)
+            .await
+            .unwrap();
+        assert!(!asked.any());
+
+        // Once the copy is deposited it decides, and the token is consumed.
+        std::fs::write(
+            reference_dir.join(catalog::project_garage_file_name(&slug)),
+            "[Container]\n",
+        )
+        .unwrap();
+        let pods = bulk().await;
+        assert!(pods[0].garage_member.is_some());
+        assert!(!member_owed::is_owed(&reference_dir, &slug, &key, SharedMember::Garage).unwrap());
+        assert!(
+            member_owed::is_owed(&reference_dir, &slug, &key, SharedMember::Typesense).unwrap()
+        );
+
+        // A `.env` that drops the service drops what it was owed with it.
+        write_env("owedmembers", "APP_NAME=owedmembers\n");
+        let pods = bulk().await;
+        assert_eq!(pods[0].typesense_member, None);
+        assert!(
+            !member_owed::is_owed(&reference_dir, &slug, &key, SharedMember::Typesense).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_birth_marks_only_the_members_its_platform_cannot_serve_natively() {
+        use crate::domain::services::mode::member_owed::{self, SharedMember};
+        let (_dir, pool, reference_dir) = setup().await;
+        let project = create_project(&pool, "marksowed", "8.4", None).await;
+        write_env("marksowed", SHARED_ENV);
+        let slug = slug_from_local_url(&project).expect("slug");
+        let key = volume_key(&project.id).expect("key");
+        let owed = |member| member_owed::is_owed(&reference_dir, &slug, &key, member).unwrap();
+
+        // Where both builds are served nothing is owed, nor written.
+        mark_owed_members(
+            &pool,
+            &reference_dir,
+            &project.id,
+            NativeBuilds::all_served(),
+        )
+        .await
+        .unwrap();
+        assert!(!owed(SharedMember::Typesense) && !owed(SharedMember::Garage));
+        assert!(!reference_dir.join(".member-owed").exists());
+
+        let no_garage = NativeBuilds {
+            garage: false,
+            ..NativeBuilds::all_served()
+        };
+        mark_owed_members(&pool, &reference_dir, &project.id, no_garage)
+            .await
+            .unwrap();
+        assert!(owed(SharedMember::Garage));
+        assert!(!owed(SharedMember::Typesense));
     }
 
     #[tokio::test]

@@ -369,6 +369,18 @@ pub async fn switch_project(
     // member stays whatever the answer. A question that cannot
     // even be put is left open here, the resolution below surfaces why.
     let native_builds = if let Some(read_at_creation) = target.born_native_builds() {
+        // The members that answer owes the pod are made durable first: a
+        // birth that fails before its first deposit is replayed by the
+        // launch pass, which asks nothing and would deposit the pod
+        // without them. A token that cannot be written refuses the birth,
+        // nothing has moved yet.
+        projects::mark_owed_members(
+            pool,
+            &unit_paths.reference_dir,
+            project_id,
+            read_at_creation,
+        )
+        .await?;
         read_at_creation
     } else if target.asks_the_platform() {
         match projects::undeposited_shared_use(pool, &unit_paths.reference_dir, project_id).await {
@@ -1719,6 +1731,28 @@ mod tests {
                 .exists(),
             "the member the creation counted on is deposited"
         );
+        // The birth made what it was owed durable before anything else: had
+        // it failed before this deposit, the launch pass would still have
+        // known. The deposited copy decides from here, and the next
+        // resolution consumes the token.
+        let owed = |member| {
+            super::super::member_owed::is_owed(
+                &unit_paths.reference_dir,
+                "newborn",
+                &projects::volume_key(&project.id).unwrap(),
+                member,
+            )
+            .unwrap()
+        };
+        assert!(owed(super::super::member_owed::SharedMember::Garage));
+        projects::resolve_project_pods(
+            &pool,
+            &unit_paths.reference_dir,
+            &unit_paths.php_settings_root,
+        )
+        .await
+        .unwrap();
+        assert!(!owed(super::super::member_owed::SharedMember::Garage));
     }
 
     #[tokio::test]
