@@ -143,6 +143,11 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
           detail: interp(args.detail),
         },
       );
+    case "untranslatablePath":
+      return i18n.t("The project path {{path}} has no name inside the Machine: {{detail}}", {
+        path: interp(args.path),
+        detail: interp(args.detail),
+      });
     case "tunnelUnavailableInContainerMode":
       return i18n.t(
         "A project in Container mode cannot open a local tunnel; tunnels will come with the projects in containers",
