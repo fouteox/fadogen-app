@@ -1035,6 +1035,22 @@ launch; reconcile the containers from the dashboard"
                             .map(|pod| pod.slug.clone())
                             .collect();
                     }
+                    // A Garage member reads its configuration in a volume,
+                    // and a Machine recreated since the last gesture has
+                    // lost it while the reference copies still name the
+                    // member: the file is written before this deposit too
+                    // (ADR 0025). A pod whose file could not be written is
+                    // held back exactly like one whose stale members
+                    // survive, its member would restart in a loop. The
+                    // pre-pull above made the image of the throwaway
+                    // container present.
+                    for (slug, failure) in
+                        mode::garage_member::write_configs(&state.podman, &resolved).await
+                    {
+                        error!("[Startup] Garage configuration of {slug} not written: {failure}");
+                        rollout_failure.get_or_insert(failure);
+                        stale_blocked.insert(slug);
+                    }
                     // An enabled pod whose stale members survive is not
                     // redeposited either: its fresh [Install] definition
                     // beside the survivor would be started by a Machine
