@@ -443,42 +443,6 @@ pub async fn switch_project(
                 }
             }
         };
-        // An explicit gesture IS the desired-state decision (ADR 0017):
-        // made durable in the row's birth flag FIRST, under the lock,
-        // before any resolution or remote mutation, a gesture failing
-        // anywhere past this point (a birth gesture failing before any
-        // copy lands included) leaves the bulk resolution birthing the
-        // copy-less project exactly as the user asked, never from a stale
-        // creation-time snapshot; a failure here refuses the gesture
-        // before anything moved (review of PR #63).
-        if target.is_explicit() {
-            match &birth_write {
-                None => {
-                    birth_write =
-                        Some(projects::record_birth_state(pool, project_id, enabled).await?);
-                }
-                Some(write) => {
-                    // The birth revision IS the gesture revision: this
-                    // gesture's write bumped it before releasing the lock,
-                    // and finding another revision now means a NEWER
-                    // explicit gesture completed in between, even one
-                    // that wrote the same boolean. This stale intent must
-                    // not undo it (review of PR #63).
-                    if projects::birth_state(pool, project_id).await?.1 != write.revision {
-                        return Err(ServiceError::GestureSuperseded);
-                    }
-                }
-            }
-        }
-        // The Engine and the default Machine are made ready on demand, by
-        // the first project that needs them (ADR 0025): a refusal here
-        // leaves the project running exactly as it did. The Native
-        // direction never gets here, it must not create, nor boot, a
-        // Machine to switch a project away from it.
-        if target.is_container() && !runtime_ready {
-            steps.ensure_container_runtime().await?;
-            runtime_ready = true;
-        }
         // The question is put under the lock, against the `.env` the
         // resolution below is about to read, and answered with the lock
         // released, the answer coming from the network. A `.env` that
@@ -486,6 +450,10 @@ pub async fn switch_project(
         // about on the next round, never deposited under an answer that
         // did not cover it. A question that cannot even be put is left
         // open here, the resolution below surfaces why.
+        //
+        // Before the birth flag below, not after it: the flag outlives the
+        // process, and a launch that found the ON intent without the token
+        // this answer writes would start the pod without its member.
         if target.asks_the_platform()
             && let Ok(current) =
                 projects::undeposited_shared_use(pool, &unit_paths.reference_dir, project_id).await
@@ -522,6 +490,42 @@ pub async fn switch_project(
                 .await;
             }
             continue;
+        }
+        // An explicit gesture IS the desired-state decision (ADR 0017):
+        // made durable in the row's birth flag FIRST, under the lock,
+        // before any resolution or remote mutation, a gesture failing
+        // anywhere past this point (a birth gesture failing before any
+        // copy lands included) leaves the bulk resolution birthing the
+        // copy-less project exactly as the user asked, never from a stale
+        // creation-time snapshot; a failure here refuses the gesture
+        // before anything moved (review of PR #63).
+        if target.is_explicit() {
+            match &birth_write {
+                None => {
+                    birth_write =
+                        Some(projects::record_birth_state(pool, project_id, enabled).await?);
+                }
+                Some(write) => {
+                    // The birth revision IS the gesture revision: this
+                    // gesture's write bumped it before releasing the lock,
+                    // and finding another revision now means a NEWER
+                    // explicit gesture completed in between, even one
+                    // that wrote the same boolean. This stale intent must
+                    // not undo it (review of PR #63).
+                    if projects::birth_state(pool, project_id).await?.1 != write.revision {
+                        return Err(ServiceError::GestureSuperseded);
+                    }
+                }
+            }
+        }
+        // The Engine and the default Machine are made ready on demand, by
+        // the first project that needs them (ADR 0025): a refusal here
+        // leaves the project running exactly as it did. The Native
+        // direction never gets here, it must not create, nor boot, a
+        // Machine to switch a project away from it.
+        if target.is_container() && !runtime_ready {
+            steps.ensure_container_runtime().await?;
+            runtime_ready = true;
         }
         // A spec that cannot resolve, a missing tree, an unreadable .env,
         // a PHP version without image, must never pin a running pod ON:
@@ -1439,6 +1443,10 @@ mod tests {
         /// A `.env` to rewrite while the first question is being answered,
         /// the lock released: what a developer saving the file does.
         env_saved_meanwhile: Option<(std::path::PathBuf, String)>,
+        /// The project whose durable ON intent is read while the question
+        /// is being answered, and what it read.
+        intent_read_while_asked: Option<(&'a SqlitePool, String)>,
+        born_on_while_asked: Option<bool>,
     }
 
     impl ProjectSwitchSteps for RecordingProjectSteps<'_> {
@@ -1449,6 +1457,10 @@ mod tests {
             self.asked.push(asked);
             if let Some((env, content)) = self.env_saved_meanwhile.take() {
                 std::fs::write(env, content).unwrap();
+            }
+            if let Some((pool, project_id)) = &self.intent_read_while_asked {
+                self.born_on_while_asked =
+                    Some(projects::birth_state(pool, project_id).await.unwrap().0);
             }
             // Like the real read, a service nobody asked about is served.
             let platform = self.native_builds.unwrap_or_else(NativeBuilds::all_served);
@@ -1575,6 +1587,7 @@ mod tests {
                 garage: false,
                 ..NativeBuilds::all_served()
             }),
+            intent_read_while_asked: Some((&pool, project.id.clone())),
             ..RecordingProjectSteps::default()
         };
 
@@ -1594,6 +1607,10 @@ mod tests {
         .await
         .expect("the gesture succeeds");
 
+        // The probe can outlast the process. An ON intent already durable
+        // by then would have the next launch start the pod without the
+        // member, no token written yet: the intent follows the answer.
+        assert_eq!(steps.born_on_while_asked, Some(false));
         assert_eq!(
             steps.asked,
             [super::super::native_plan::SharedUse {
