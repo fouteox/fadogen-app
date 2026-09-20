@@ -6,11 +6,13 @@
 //! Apple silicon and Linux, and the version floor, Podman 5.4 as on the
 //! servers (ADR 0004).
 
+use std::path::Path;
+
 use serde::Serialize;
 
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::units::catalog::{FADOGEN_NETWORK_UNIT, PodHost};
-use crate::domain::units::model::{ContainerUser, MountRelabel, PodNetwork};
+use crate::domain::units::model::{ContainerUser, MountRelabel, PathNaming, PodNetwork};
 use crate::infra::podman::{Channel, PodmanPort};
 
 /// Oldest Podman the Container mode accepts on the developer machine.
@@ -81,6 +83,35 @@ impl Platform {
         }
     }
 
+    /// How this platform names a tree of the host where the Engine runs.
+    ///
+    /// The macOS Machine and a Linux host name the tree as the host does,
+    /// the path identity of ADR 0014. The Windows Machine loses that
+    /// identity: WSL mounts the drives of the host below `/mnt/`. The
+    /// choice follows the platform and not its channel, which Windows
+    /// shares with macOS. Independent of [`Self::supports_container_mode`],
+    /// like [`Self::podman_channel`].
+    pub fn path_naming(self) -> PathNaming {
+        if self.os == "windows" {
+            PathNaming::WslDrives
+        } else {
+            PathNaming::Identity
+        }
+    }
+
+    /// The name `path`, a tree of the host, carries where the Engine runs,
+    /// or the named refusal of a tree that has none. The write probe reads
+    /// it here and the PHP member in its [`PodHost`], both off
+    /// [`Self::path_naming`].
+    pub fn machine_path(self, path: &Path) -> Result<String> {
+        self.path_naming()
+            .name(path)
+            .map_err(|reason| ServiceError::UntranslatablePath {
+                path: path.display().to_string(),
+                detail: reason.to_string(),
+            })
+    }
+
     /// What a project pod owes to this platform, each fact read from its
     /// single source.
     pub fn pod_host(self) -> PodHost {
@@ -90,6 +121,7 @@ impl Platform {
             network: pod_network(channel),
             php_user: php_member_user(channel),
             project_relabel: project_mount_relabel(channel),
+            path_naming: self.path_naming(),
         }
     }
 }
@@ -537,14 +569,17 @@ mod tests {
     }
 
     #[test]
-    fn a_windows_pod_keeps_the_machine_facts_of_macos_but_for_the_gateway() {
+    fn a_windows_pod_keeps_the_machine_facts_of_macos_but_for_the_gateway_and_the_naming() {
         // Windows runs the Machine: the pod joins the shared network Unit and
         // carries no pasta mapping, the member keeps the image user and an
-        // unlabeled mount. Only the gateway is its own (ADR 0025).
+        // unlabeled mount. The gateway is its own (ADR 0025), and so is the
+        // name of the project tree, WSL mounting the drives below `/mnt/`
+        // (ADR 0014).
         assert_eq!(
             WINDOWS_X64.pod_host(),
             PodHost {
                 gateway: Some("192.168.127.254"),
+                path_naming: PathNaming::WslDrives,
                 ..Platform::MACOS_ARM64.pod_host()
             }
         );
@@ -577,5 +612,39 @@ mod tests {
         };
         let gateway = LINUX_X64.host_gateway().expect("Linux has a gateway");
         assert_eq!(mapping.rsplit(',').next(), Some(gateway));
+    }
+
+    #[test]
+    fn the_platform_decides_whether_a_path_is_translated() {
+        // Off Windows the Machine and the Linux host name the tree as the
+        // host does (ADR 0014), so the path goes through untouched. The
+        // choice follows the platform value: Windows and macOS share their
+        // channel.
+        let unix = Path::new("/Users/dev/My Projects/app");
+        for platform in [Platform::MACOS_ARM64, MACOS_X64, LINUX_X64, LINUX_ARM64] {
+            assert_eq!(
+                platform.machine_path(unix).expect("passes unchanged"),
+                "/Users/dev/My Projects/app",
+                "{platform:?}"
+            );
+        }
+        for platform in [WINDOWS_X64, WINDOWS_ARM64] {
+            assert_eq!(
+                platform
+                    .machine_path(Path::new(r"D:\a\projet"))
+                    .expect("translates"),
+                "/mnt/d/a/projet",
+                "{platform:?}"
+            );
+            let refused = platform.machine_path(unix).expect_err("no drive letter");
+            assert!(
+                matches!(
+                    &refused,
+                    ServiceError::UntranslatablePath { path, .. }
+                        if path == "/Users/dev/My Projects/app"
+                ),
+                "{platform:?}: {refused:?}"
+            );
+        }
     }
 }

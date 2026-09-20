@@ -5,8 +5,8 @@
 //! Definitions only; depositing and starting them is the orchestration's job.
 
 use super::model::{
-    ContainerUnit, ContainerUser, EnvVar, InstallTarget, MountRelabel, NetworkUnit, PinnedImage,
-    PodNetwork, PodUnit, PublishedPort, RestartPolicy, Unit, VolumeMount, VolumeUnit,
+    ContainerUnit, ContainerUser, EnvVar, InstallTarget, MountRelabel, NetworkUnit, PathNaming,
+    PinnedImage, PodNetwork, PodUnit, PublishedPort, RestartPolicy, Unit, VolumeMount, VolumeUnit,
 };
 use super::quadlet::Quadlet;
 use crate::domain::services::mailpit::MAILPIT_SMTP_PORT;
@@ -400,6 +400,11 @@ pub struct PodHost {
     /// `None` for a mount left unlabeled. The named volumes of the database
     /// and cache members never carry it.
     pub project_relabel: Option<MountRelabel>,
+    /// How the project tree is named where the Engine runs
+    /// ([`Platform::path_naming`](crate::domain::services::mode::engine::Platform::path_naming)):
+    /// the mount of the PHP member and every path the member is handed
+    /// carry that name.
+    pub path_naming: PathNaming,
 }
 
 /// One project as the dynamic catalog needs it, all fields plain data so the
@@ -637,20 +642,28 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
     unit.container_name = Some(name);
     unit.pod = Some(pod_name);
     unit.user = spec.host.php_user;
-    let path = spec.path.display();
+    // Inside the container the tree lives at its mount target, the name the
+    // platform gives it where the Engine runs: every path the member is
+    // handed follows that name. The resolution of the pod already refused
+    // a tree the platform cannot name.
+    let naming = spec.host.path_naming;
+    let named = |tree: &Path| {
+        naming
+            .name(tree)
+            .expect("resolution already checked the platform names the project tree")
+    };
+    let path = named(spec.path);
+    let webroot = named(spec.webroot);
     unit.environment = vec![
         // The image is told the app lives outside /var/www/html, as its
         // documentation requires for a different mount point.
-        EnvVar::new("APP_BASE_DIR", path.to_string()),
+        EnvVar::new("APP_BASE_DIR", &path),
         // The image's Caddyfile substitutes {$CADDY_SERVER_ROOT} textually
         // before tokenizing, so a bare path with spaces splits into several
         // arguments ("root: too many arguments", verified against the real
         // image). The literal double quotes travel into the Caddyfile and
         // keep the path one token.
-        EnvVar::new(
-            "CADDY_SERVER_ROOT",
-            format!("\"{}\"", spec.webroot.display()),
-        ),
+        EnvVar::new("CADDY_SERVER_ROOT", format!("\"{webroot}\"")),
     ];
     // Mailpit is native only (ADR 0025): from a pod member, 127.0.0.1 is
     // the pod itself, so the shared SMTP is reached on the host gateway,
@@ -757,7 +770,7 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
             EnvVar::new("REDIS_PASSWORD", &cache.password),
         ]);
     }
-    let mut project = VolumeMount::host_path(spec.path, path.to_string());
+    let mut project = VolumeMount::host_path(&path, &path);
     project.relabel = spec.host.project_relabel;
     unit.volumes = vec![project];
     // Octane opt-in: Exec= replaces the image's classic-mode CMD with
@@ -1319,6 +1332,7 @@ mod tests {
                 network: PodNetwork::Unit("fadogen".into()),
                 php_user: None,
                 project_relabel: None,
+                path_naming: PathNaming::Identity,
             },
             database: None,
             cache: None,
@@ -1339,6 +1353,7 @@ mod tests {
                 network: PodNetwork::Verbatim("pasta:--map-host-loopback,169.254.1.3".into()),
                 php_user: Some(ContainerUser::ROOT),
                 project_relabel: Some(MountRelabel::Shared),
+                path_naming: PathNaming::Identity,
             },
             ..spec()
         }

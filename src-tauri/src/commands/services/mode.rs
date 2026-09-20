@@ -720,7 +720,13 @@ pub(crate) async fn reconcile_octane_watcher_at(
             let slug = slug.clone();
             let path = path.clone();
             Box::pin(async move {
-                crate::domain::services::mode::octane::reload_octane(&podman, &slug, &path).await
+                crate::domain::services::mode::octane::reload_octane(
+                    &podman,
+                    Platform::current(),
+                    &slug,
+                    &path,
+                )
+                .await
             })
         })
     };
@@ -828,7 +834,15 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
     }
 
     async fn probe_project_write(&mut self, pod: &ProjectPod) -> ServiceResult<()> {
-        probe::probe_project_write(&self.state.podman, &pod.path, &pod.image).await
+        // The platform `ProjectPod::spec` builds the member for: the probe
+        // and the member name the project tree from the same value.
+        probe::probe_project_write(
+            &self.state.podman,
+            Platform::current(),
+            &pod.path,
+            &pod.image,
+        )
+        .await
     }
 
     async fn stop_project_tunnel(&mut self) {

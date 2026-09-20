@@ -14,10 +14,15 @@
 //! host the image default, uid 33, cannot write where the member can. The
 //! mount carries the member's relabel for the same reason: under SELinux an
 //! unlabeled mount would refuse a project the pod reads.
+//!
+//! The container mounts the tree under the name the platform gives it where
+//! the Engine runs, the one the member mounts it under. The channel cannot
+//! tell that name, Windows sharing its channel with macOS: the caller hands
+//! the probe the platform the pod specs are built for.
 
 use std::path::Path;
 
-use super::engine::{php_member_user, project_mount_relabel};
+use super::engine::{Platform, php_member_user, project_mount_relabel};
 use super::machine;
 use crate::domain::servers::provisioning::shell_quote;
 use crate::domain::services::error::{Result, ServiceError};
@@ -35,10 +40,11 @@ pub const PROBE_FILE_PREFIX: &str = ".fadogen-write-probe-";
 /// for its pod, so the probe pulls nothing the pod would not).
 pub async fn probe_project_write(
     podman: &impl PodmanPort,
+    platform: Platform,
     path: &Path,
     image: &PinnedImage,
 ) -> Result<()> {
-    probe_with_token(podman, path, image, &fresh_token()).await
+    probe_with_token(podman, platform, path, image, &fresh_token()).await
 }
 
 /// A token no earlier probe run can have written, so a stale file left by a
@@ -59,6 +65,7 @@ fn fresh_token() -> String {
 /// the host side of the round trip.
 async fn probe_with_token(
     podman: &impl PodmanPort,
+    platform: Platform,
     path: &Path,
     image: &PinnedImage,
     token: &str,
@@ -74,9 +81,13 @@ async fn probe_with_token(
     let options = project_mount_relabel(podman.channel())
         .map(|relabel| format!(":{relabel}"))
         .unwrap_or_default();
-    let volume = shell_quote(&format!("{0}:{0}{options}", path.display()));
+    // The tree is mounted under the name the platform gives it where the
+    // Engine runs, on both sides of the volume, read from the source the
+    // member Unit reads. The host reads the file back by its own path.
+    let machine_path = platform.machine_path(path)?;
+    let volume = shell_quote(&format!("{machine_path}:{machine_path}{options}"));
     let file_name = format!("{PROBE_FILE_PREFIX}{token}");
-    let target = shell_quote(&format!("{}/{file_name}", path.display()));
+    let target = shell_quote(&format!("{machine_path}/{file_name}"));
     let reference = image.reference();
     // The probe writes as the user the PHP member runs as on this channel,
     // read from the source the member Unit reads: under any other user it
@@ -175,7 +186,7 @@ mod tests {
         .unwrap();
         let podman = ScriptedPodman::new().ssh_output(ok_output());
 
-        probe_with_token(&podman, dir.path(), &image(), TOKEN)
+        probe_with_token(&podman, Platform::MACOS_ARM64, dir.path(), &image(), TOKEN)
             .await
             .expect("probe succeeds");
 
@@ -239,7 +250,8 @@ mod tests {
 
             // The host side of the round trip is not arranged: only the
             // recorded command matters here.
-            let _ = probe_with_token(&podman, dir.path(), &image(), TOKEN).await;
+            let _ =
+                probe_with_token(&podman, Platform::MACOS_ARM64, dir.path(), &image(), TOKEN).await;
 
             assert_eq!(probe_user(&podman), member, "{:?}", podman.channel());
         }
@@ -271,7 +283,8 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let podman = podman.ssh_output(ok_output());
 
-            let _ = probe_with_token(&podman, dir.path(), &image(), TOKEN).await;
+            let _ =
+                probe_with_token(&podman, Platform::MACOS_ARM64, dir.path(), &image(), TOKEN).await;
 
             let path = dir.path().display();
             assert_eq!(
@@ -295,7 +308,7 @@ mod tests {
             stderr: "Error: invalid volume".into(),
         });
 
-        let err = probe_with_token(&podman, dir.path(), &image(), TOKEN)
+        let err = probe_with_token(&podman, Platform::MACOS_ARM64, dir.path(), &image(), TOKEN)
             .await
             .expect_err("failing write surfaces");
 
@@ -315,7 +328,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let podman = ScriptedPodman::new().ssh_output(ok_output());
 
-        let err = probe_with_token(&podman, dir.path(), &image(), TOKEN)
+        let err = probe_with_token(&podman, Platform::MACOS_ARM64, dir.path(), &image(), TOKEN)
             .await
             .expect_err("host-side read fails");
 
@@ -338,7 +351,7 @@ mod tests {
         .unwrap();
         let podman = ScriptedPodman::new().ssh_output(ok_output());
 
-        let err = probe_with_token(&podman, dir.path(), &image(), TOKEN)
+        let err = probe_with_token(&podman, Platform::MACOS_ARM64, dir.path(), &image(), TOKEN)
             .await
             .expect_err("stale token surfaces");
 
@@ -357,7 +370,7 @@ mod tests {
         let podman =
             ScriptedPodman::new().ssh_result(Err(command_failed("machine ssh", "not running")));
 
-        let err = probe_with_token(&podman, dir.path(), &image(), TOKEN)
+        let err = probe_with_token(&podman, Platform::MACOS_ARM64, dir.path(), &image(), TOKEN)
             .await
             .expect_err("boundary failure surfaces");
 

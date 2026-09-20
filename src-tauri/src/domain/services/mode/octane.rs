@@ -23,6 +23,7 @@ use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, ne
 
 use crate::domain::servers::provisioning::shell_quote;
 use crate::domain::services::error::{Result, ServiceError};
+use crate::domain::services::mode::engine::Platform;
 use crate::infra::podman::PodmanPort;
 
 /// The default `octane.watch` paths of Laravel Octane, used whenever the
@@ -168,14 +169,19 @@ fn glob_match(pattern: &str, path: &str) -> bool {
 /// round-trip, the reload itself riding the admin API of the Caddy local to
 /// the pod (port 2019, never published). artisan is addressed absolutely,
 /// the container starts in the image workdir, not the mounted tree, and
-/// shell-quoted: the remote shell re-splits the joined argv.
+/// shell-quoted: the remote shell re-splits the joined argv. `platform` is
+/// the one the member Unit was built for.
 pub async fn reload_octane(
     podman: &impl PodmanPort,
+    platform: Platform,
     slug: &str,
     project_path: &Path,
 ) -> Result<()> {
     let container = format!("fadogen-{slug}-php");
-    let artisan = shell_quote(&format!("{}/artisan", project_path.display()));
+    // The file the member started Octane on: the tree under the name the
+    // platform gives it where the Engine runs, read from the source the
+    // member Unit reads.
+    let artisan = shell_quote(&format!("{}/artisan", platform.machine_path(project_path)?));
     let output = podman
         .exec(&container, &["php", &artisan, "octane:reload"])
         .await
@@ -394,9 +400,14 @@ mod tests {
         // space).
         let podman = ScriptedPodman::new().ssh_output(ok());
 
-        reload_octane(&podman, "myapp", Path::new("/Users/dev/My Projects/myapp"))
-            .await
-            .expect("reload succeeds");
+        reload_octane(
+            &podman,
+            Platform::MACOS_ARM64,
+            "myapp",
+            Path::new("/Users/dev/My Projects/myapp"),
+        )
+        .await
+        .expect("reload succeeds");
 
         assert_eq!(
             podman.calls(),
@@ -412,6 +423,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reload_addresses_artisan_under_the_name_the_member_mounts_the_tree_at() {
+        // The member of a Windows project mounts the tree under its WSL
+        // name and starts Octane on the artisan of that mount: the reload
+        // addresses the same file, never the Windows path (ADR 0014).
+        let windows = Platform {
+            os: "windows",
+            arch: "x86_64",
+        };
+        let podman = ScriptedPodman::new().ssh_output(ok());
+
+        reload_octane(
+            &podman,
+            windows,
+            "myapp",
+            Path::new(r"D:\a\My Projects\myapp"),
+        )
+        .await
+        .expect("reload succeeds");
+
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ssh(&[
+                "podman",
+                "exec",
+                "fadogen-myapp-php",
+                "php",
+                "'/mnt/d/a/My Projects/myapp/artisan'",
+                "octane:reload",
+            ])]
+        );
+    }
+
+    #[tokio::test]
     async fn a_failed_reload_surfaces_the_stderr() {
         let podman = ScriptedPodman::new().ssh_output(CommandOutput {
             code: Some(1),
@@ -419,9 +463,14 @@ mod tests {
             stderr: "InvalidArgumentException: Octane is not running.\n".into(),
         });
 
-        let error = reload_octane(&podman, "myapp", Path::new("/Users/dev/myapp"))
-            .await
-            .expect_err("non-zero exit is a failure");
+        let error = reload_octane(
+            &podman,
+            Platform::MACOS_ARM64,
+            "myapp",
+            Path::new("/Users/dev/myapp"),
+        )
+        .await
+        .expect_err("non-zero exit is a failure");
         assert!(
             error.to_string().contains("Octane is not running"),
             "stderr must travel in the error, got: {error}"
@@ -657,7 +706,9 @@ return [
             Arc::new(move || {
                 let podman = podman.clone();
                 let root = root.clone();
-                Box::pin(async move { reload_octane(&*podman, "myapp", &root).await })
+                Box::pin(async move {
+                    reload_octane(&*podman, Platform::MACOS_ARM64, "myapp", &root).await
+                })
             })
         };
         let handle = start_octane_watcher(
