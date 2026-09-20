@@ -1,0 +1,1010 @@
+== host
+
+OsName        : Microsoft Windows Server 2025 Datacenter
+OsVersion     : 10.0.26100
+OsBuildNumber : 26100
+
+WSL version: 2.7.13.0
+Kernel version: 6.18.33.2-2
+WSLg version: 1.0.73.2
+MSRDC version: 1.2.7214
+Direct3D version: 1.611.1-81528511
+DXCore version: 10.0.26100.1-240331-1435.ge-release
+Windows version: 10.0.26100.33296
+Default Version: 2
+Windows Subsystem for Linux has no installed distributions.
+You can resolve this by installing a distribution with the instructions below:
+
+Use 'wsl.exe --list --online' to list available distributions
+and 'wsl.exe --install <Distro>' to install.
+-- exit -1 in 4.9 s
+== podman 6.1.2 from the release archive
+sha256 expected 98c309e1cba4f36fc89a0819607de0696d52f0dcc0c5ef3a8d5cd87fdcf062ba
+sha256 actual   98c309e1cba4f36fc89a0819607de0696d52f0dcc0c5ef3a8d5cd87fdcf062ba
+bin D:\a\_temp\bench148\podman-6.1.2\usr\bin
+gvproxy.exe
+podman.exe
+win-sshproxy.exe
+podman version 6.1.2
+-- exit 0 in 2.5 s
+== machine init
+Looking up Podman Machine image at quay.io/podman/machine-os:6.1 to create VM
+Getting image source signatures
+Copying blob sha256:cdabd89452f00876aca33b6d8519cc5f1550cdd3ab5ba281116c736f8d2475bb
+Copying config sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a
+Writing manifest to image destination
+cdabd89452f00876aca33b6d8519cc5f1550cdd3ab5ba281116c736f8d2475bb
+Importing operating system into WSL (this may take a few minutes on a new WSL install)...
+The operation completed successfully. 
+Installing user-mode networking distribution...
+The operation completed successfully. 
+Configuring system...
+Machine init complete
+To start your machine run:
+
+	podman machine start
+
+-- exit 0 in 51.7 s
+== machine start
+Starting machine "podman-machine-default"
+Starting user-mode networking...
+
+This machine is currently configured in rootless mode. If your containers
+require root permissions (e.g. ports < 1024), or if you run into compatibility
+issues with non-podman clients, you can switch using the following command:
+
+	podman machine set --rootful
+
+API forwarding listening on: npipe:////./pipe/podman-machine-default
+
+Another process was listening on the default Docker API pipe address.
+You can still connect Docker API clients by setting DOCKER HOST using the
+following powershell command in your terminal session:
+
+	$Env:DOCKER_HOST = 'npipe:////./pipe/podman-machine-default'
+
+Or in a classic CMD prompt:
+
+	set DOCKER_HOST=npipe:////./pipe/podman-machine-default
+
+Alternatively, terminate the other process and restart podman machine.
+Machine "podman-machine-default" started successfully
+-- exit 0 in 10.3 s
+== machine and engine
+NAME                     VM TYPE     CREATED             LAST UP            CPUS        MEMORY      DISK SIZE
+podman-machine-default*  wsl         About a minute ago  Currently running  1           2GiB        100GiB
+[
+     {
+          "ConfigDir": {
+               "Path": "C:\\Users\\runneradmin\\.config\\containers\\podman\\machine\\wsl"
+          },
+          "ConnectionInfo": {
+               "PodmanSocket": {
+                    "Path": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\podman\\podman-machine-default-api.sock"
+               },
+               "PodmanPipe": {
+                    "Path": "\\\\.\\pipe\\podman-machine-default"
+               }
+          },
+          "Created": "2026-09-20T06:47:07.2959198Z",
+          "LastUp": "0001-01-01T00:00:00Z",
+          "Name": "podman-machine-default",
+          "Resources": {
+               "CPUs": 1,
+               "DiskSize": 100,
+               "Memory": 2048,
+               "USBs": []
+          },
+          "SSHConfig": {
+               "IdentityPath": "C:\\Users\\runneradmin\\.local\\share\\containers\\podman\\machine\\machine",
+               "Port": 58343,
+               "RemoteUsername": "user"
+          },
+          "State": "running",
+          "UserModeNetworking": true,
+          "Rootful": false,
+          "Rosetta": false
+     }
+]
+Client:
+  APIVersion: 6.1.2
+  Built: 1789516969
+  BuiltTime: Wed Sep 16 00:02:49 2026
+  GitCommit: 04f3aa430e6df81bea059978bc5bafbc846ba3e7
+  GoVersion: go1.27.1
+  Os: windows
+  OsArch: windows/amd64
+  Version: 6.1.2
+host:
+  arch: amd64
+  buildahVersion: 1.45.1
+  cdiSpecDirs:
+  - /etc/cdi
+  - /var/run/cdi
+  cgroupControllers:
+  - cpu
+  - io
+  - memory
+  - pids
+  cgroupManager: systemd
+  cgroupVersion: v2
+  conmon:
+    package: conmon-2.2.1-2.fc44.x86_64
+    path: /usr/bin/conmon
+    version: 'conmon version 2.2.1, commit: '
+  cpuUtilization:
+    idlePercent: 58.21
+    systemPercent: 34.27
+    userPercent: 7.52
+  cpus: 2
+  databaseBackend: sqlite
+  distribution:
+    distribution: fedora
+    variant: podman-machine-os
+    version: "44"
+  eventLogger: journald
+  freeLocks: 2048
+  hostname: runnervmvmocb
+  idMappings:
+    gidmap:
+    - container_id: 0
+      host_id: 1000
+      size: 1
+    - container_id: 1
+      host_id: 524288
+      size: 1000000
+    uidmap:
+    - container_id: 0
+      host_id: 1000
+      size: 1
+    - container_id: 1
+      host_id: 524288
+      size: 1000000
+  kernel: 6.18.33.2-microsoft-standard-WSL2
+  linkmode: dynamic
+  logDriver: journald
+  memAvailable: 3521781760
+  memFree: 2941247488
+  memTotal: 4103188480
+  networkBackend: netavark
+  networkBackendInfo:
+    backend: netavark
+    defaultNetwork: podman
+    dns:
+      package: aardvark-dns-2.1.0-1.fc44.x86_64
+      path: /usr/libexec/podman/aardvark-dns
+      version: aardvark-dns 2.1.0
+    package: netavark-2.1.0-1.fc44.x86_64
+    path: /usr/libexec/podman/netavark
+    version: netavark 2.1.0
+  ociRuntime:
+    name: crun
+    package: crun-1.28-1.fc44.x86_64
+    path: /usr/bin/crun
+    version: |-
+      crun version 1.28
+      commit: 54f16ffbefcd022bf032af768b5c5ce075c18bfc
+      rundir: /run/user/1000/crun
+      spec: 1.0.0
+      +SYSTEMD +SELINUX +APPARMOR +CAP +SECCOMP +EBPF +CRIU +LIBKRUN +WASM:wasmedge +JSON_C
+  os: linux
+  pasta:
+    executable: /usr/bin/pasta
+    package: passt-0^20260728.gf8df3f1-2.fc44.x86_64
+    version: |
+      pasta 0^20260728.gf8df3f1-2.fc44.x86_64
+      Copyright Red Hat
+      GNU General Public License, version 2 or later
+        <https://www.gnu.org/licenses/old-licenses/gpl-2.0.html>
+      This is free software: you are free to change and redistribute it.
+      There is NO WARRANTY, to the extent permitted by law.
+  remoteSocket:
+    exists: true
+    path: unix:///run/user/1000/podman/podman.sock
+  rootlessNetworkCmd: pasta
+  rootlessPortForwarder: rootlessport
+  security:
+    apparmorEnabled: false
+    capabilities: CAP_CHOWN,CAP_DAC_OVERRIDE,CAP_FOWNER,CAP_FSETID,CAP_KILL,CAP_NET_BIND_SERVICE,CAP_SETFCAP,CAP_SETGID,CAP_SETPCAP,CAP_SETUID,CAP_SYS_CHROOT
+    rootless: true
+    seccompEnabled: true
+    seccompProfilePath: /usr/share/containers/seccomp.json
+    selinuxEnabled: false
+  serviceIsRemote: true
+  swapFree: 1073741824
+  swapTotal: 1073741824
+  uptime: 0h 0m 54.00s
+  variant: ""
+plugins:
+  authorization: null
+  log:
+  - k8s-file
+  - none
+  - passthrough
+  - journald
+  network:
+  - bridge
+  - macvlan
+  - ipvlan
+  volume:
+  - local
+registries:
+  search:
+  - docker.io
+store:
+  containerStore:
+    number: 0
+    paused: 0
+    running: 0
+    stopped: 0
+  graphDriverName: overlay
+  graphOptions:
+    overlay.mountopt: nodev
+  graphRoot: /home/user/.local/share/containers/storage
+  graphRootAllocated: 1081101176832
+  graphRootUsed: 854298624
+  graphStatus:
+    Backing Filesystem: extfs
+    Native Overlay Diff: "true"
+    Supports d_type: "true"
+    Supports shifting: "false"
+    Supports volatile: "true"
+    Using metacopy: "false"
+  imageCopyTmpDir: /var/tmp
+  imageStore:
+    number: 0
+  runRoot: /run/user/1000/containers
+  transientStore: false
+  volumePath: /home/user/.local/share/containers/storage/volumes
+version:
+  APIVersion: 6.1.2
+  BuildOrigin: 'Copr: packit/podman-container-tools-podman-29779'
+  Built: 1789430400
+  BuiltTime: Tue Sep 15 00:00:00 2026
+  GitCommit: 04f3aa430e6df81bea059978bc5bafbc846ba3e7
+  GoVersion: go1.26.8-X:nodwarf5
+  Os: linux
+  OsArch: linux/amd64
+  Version: 6.1.2
+
+  NAME                      STATE           VERSION
+* podman-machine-default    Running         2
+  podman-net-usermode       Running         2
+-- exit 0 in 1.4 s
+== inside the machine
+== user and home
+uid=1000(user) gid=1000(user) groups=1000(user),10(wheel)
+HOME=/home/user
+XDG_RUNTIME_DIR=/run/user/1000
+== systemd
+    PID COMMAND
+      1 systemd
+running
+running
+State=active
+Linger=yes
+== quadlet directory
+ls: cannot access '/home/user/.config/containers/systemd': No such file or directory
+lrwxrwxrwx 1 root root 31 Sep 15 00:00 /usr/lib/systemd/user-generators/podman-user-generator -> ../../../libexec/podman/quadlet
+== a pod with [Install], dropped where the app drops its own
+17
+ActiveState=active
+UnitFileState=generated
+ActiveEnterTimestamp=Sun 2026-09-20 06:48:12 UTC
+POD ID        NAME              STATUS      CREATED                 INFRA ID      # OF CONTAINERS
+ac556307324c  fadogen-bench148  Running     Less than a second ago  ba302ad5c3c2  1
+-- exit 0 in 2.2 s
+== listeners, from the host
+fadogen-bench148
+
+fadogen-bench148
+
+-- exit 0 in 0.7 s
+== host gateway, from a container
+-- resolv.conf
+nameserver 169.254.1.1
+nameserver 192.168.127.1
+-- hosts
+127.0.0.1	localhost
+127.0.1.1	runnervmvmocb.localdomain runnervmvmocb
+::1	ip6-localhost ip6-loopback
+fe00::0	ip6-localnet
+ff00::0	ip6-mcastprefix
+ff02::1	ip6-allnodes
+ff02::2	ip6-allrouters
+192.168.127.1	host.containers.internal host.docker.internal
+192.168.127.2	8e3395ee72de silly_hodgkin
+-- host.containers.internal
+192.168.127.1     host.containers.internal  host.containers.internal
+-- default route
+default via 192.168.127.1 dev podman-usermode 
+192.168.127.0/24 dev podman-usermode scope link 
+192.168.127.0/24 dev podman-usermode scope link  src 192.168.127.2 
+-- 192.168.127.254:18080 fadogen-bench148
+-- 192.168.127.254:18081 fadogen-bench148
+-- 192.168.127.1:18080 wget: download timed out
+unreachable, rc=1
+-- 192.168.127.1:18081 wget: download timed out
+unreachable, rc=1
+-- host.containers.internal:18080 wget: download timed out
+unreachable, rc=1
+-- host.containers.internal:18081 wget: download timed out
+unreachable, rc=1
+-- exit 0 in 21.2 s
+== host gateway, from the pod of the machine
+-- resolv.conf
+nameserver 169.254.1.1
+nameserver 192.168.127.1
+-- hosts
+127.0.0.1	localhost
+127.0.1.1	runnervmvmocb.localdomain runnervmvmocb
+::1	ip6-localhost ip6-loopback
+fe00::0	ip6-localnet
+ff00::0	ip6-mcastprefix
+ff02::1	ip6-allnodes
+ff02::2	ip6-allrouters
+192.168.127.1	host.containers.internal host.docker.internal
+192.168.127.2	fadogen-bench148 fadogen-bench148-infra
+127.0.0.1	systemd-fadogen-bench148-web
+127.0.0.1	dazzling_elion
+-- host.containers.internal
+192.168.127.1     host.containers.internal  host.containers.internal
+-- default route
+default via 192.168.127.1 dev podman-usermode 
+192.168.127.0/24 dev podman-usermode scope link 
+192.168.127.0/24 dev podman-usermode scope link  src 192.168.127.2 
+-- 192.168.127.254:18080 fadogen-bench148
+-- 192.168.127.254:18081 fadogen-bench148
+-- 192.168.127.1:18080 wget: download timed out
+unreachable, rc=1
+-- 192.168.127.1:18081 wget: download timed out
+unreachable, rc=1
+-- host.containers.internal:18080 wget: download timed out
+unreachable, rc=1
+-- host.containers.internal:18081 wget: download timed out
+unreachable, rc=1
+-- exit 0 in 21.0 s
+== project mount
+mounting D:\a\_temp\bench148\project
+D:\ on /app type 9p (rw,noatime,aname=drvfs;path=D:\;uid=1000;gid=1000;symlinkroot=/mnt/,cache=0x5,access=client,msize=65536,trans=fd,rfd=5,wfd=5)
+total 4
+drwxrwxrwx    1 root     root          4096 Sep 20 06:48 .
+dr-xr-xr-x    1 root     root          4096 Sep 20 06:48 ..
+-rwxrwxrwx    1 root     root            14 Sep 20 06:48 host.txt
+from windows
+uid=0(root) gid=0(root) groups=0(root),1(bin),2(daemon),3(sys),4(adm),6(disk),10(wheel),11(floppy),20(dialout),26(tape),27(video)
+uid=33(33) gid=33(33) groups=33(33)
+total 0
+-rwxrwxrwx    1 0        0               15 Sep 20 06:48 container.txt
+-rwxrwxrwx    1 0        0               14 Sep 20 06:48 host.txt
+-rwxrwxrwx    1 0        0               12 Sep 20 06:48 uid33.txt
+total 0
+-rwxrwxrwx 1 1000 1000 15 Sep 20 06:48 container.txt
+-rwxrwxrwx 1 1000 1000 14 Sep 20 06:48 host.txt
+-rwxrwxrwx 1 1000 1000 12 Sep 20 06:48 uid33.txt
+
+    Directory: D:\a\_temp\bench148\project
+
+Mode                 LastWriteTime         Length Name
+----                 -------------         ------ ----
+-a---           9/20/2026  6:48 AM             15 container.txt
+-a---           9/20/2026  6:48 AM             14 host.txt
+-a---           9/20/2026  6:48 AM             12 uid33.txt
+from-container
+from-uid-33
+
+-- exit 0 in 2.8 s
+== the pod across a machine restart
+Stopping user-mode networking...
+Machine "podman-machine-default" stopped successfully
+Starting machine "podman-machine-default"
+Starting user-mode networking...
+
+This machine is currently configured in rootless mode. If your containers
+require root permissions (e.g. ports < 1024), or if you run into compatibility
+issues with non-podman clients, you can switch using the following command:
+
+	podman machine set --rootful
+
+API forwarding listening on: npipe:////./pipe/podman-machine-default
+
+Another process was listening on the default Docker API pipe address.
+You can still connect Docker API clients by setting DOCKER HOST using the
+following powershell command in your terminal session:
+
+	$Env:DOCKER_HOST = 'npipe:////./pipe/podman-machine-default'
+
+Or in a classic CMD prompt:
+
+	set DOCKER_HOST=npipe:////./pipe/podman-machine-default
+
+Alternatively, terminate the other process and restart podman machine.
+Machine "podman-machine-default" started successfully
+ActiveState=active
+ActiveEnterTimestamp=Sun 2026-09-20 06:49:24 UTC
+POD ID        NAME              STATUS      CREATED        INFRA ID      # OF CONTAINERS
+3bfcf8f72036  fadogen-bench148  Running     4 seconds ago  c9c6c1cf3a62  2
+State=active
+Linger=yes
+-- exit 0 in 28.0 s
+== the pod across 0 s of idle
+Sun Sep 20 06:49:19 2026
+ActiveState=active
+ActiveEnterTimestamp=Sun 2026-09-20 06:49:24 UTC
+POD ID        NAME              STATUS      CREATED        INFRA ID      # OF CONTAINERS
+3bfcf8f72036  fadogen-bench148  Running     5 seconds ago  c9c6c1cf3a62  2
+idle for 0 s, nothing from the bench touches the machine
+Windows Subsystem for Linux Distributions:
+podman-machine-default (Default)
+podman-net-usermode
+Sun Sep 20 06:49:19 2026
+ActiveState=active
+ActiveEnterTimestamp=Sun 2026-09-20 06:49:24 UTC
+POD ID        NAME              STATUS      CREATED        INFRA ID      # OF CONTAINERS
+3bfcf8f72036  fadogen-bench148  Running     7 seconds ago  c9c6c1cf3a62  2
+-- exit 0 in 2.9 s
+== typesense image, and a published port from the host
+Trying to pull docker.io/typesense/typesense:30.1...
+Getting image source signatures
+Copying blob sha256:6d67f6f0e11fb180774c3d42134dcb09009171253a1f68033b686ed1941eb772
+Copying blob sha256:6f4ebca3e823b18dac366f72e537b1772bc3522a5c7ae299d6491fb17378410e
+Copying blob sha256:4f4fb700ef54461cfa02571ae0db9a0dc1e0cdb5577484a6d75e68dc38e8acc1
+Copying blob sha256:9d69a1ed3d2ad3a6947d2a5e1ab1de111101e917f73e14e33261d6d2b12cad57
+Copying blob sha256:6d67f6f0e11fb180774c3d42134dcb09009171253a1f68033b686ed1941eb772
+Copying config sha256:0ff9b947408a3c47d9f37975e8b41aa70884fe41cb8a9c8073babce0b74502e7
+Writing manifest to image destination
+ed9bf0ee7fd366e0773b05e0dd0ed4d58f9d404bf345d47a81c257ffbbc44852
+attempt 1: Response status code does not indicate success: 503 ().
+attempt 2: Response status code does not indicate success: 503 ().
+attempt 3: Response status code does not indicate success: 503 ().
+attempt 4: 200 {"ok":true}
+I20260920 06:50:21.794402   113 raft_meta.cpp:521] Loaded single stable meta, path /data/state/meta term 1 votedfor 0.0.0.0:0:0 time: 130
+W20260920 06:50:21.811487   113 controller.cpp:1550] SIGINT was installed with 1
+W20260920 06:50:21.811525   113 node.cpp:843] [default_group:192.168.127.2:8107:8108 ] Refusing concurrent configuration changing
+E20260920 06:50:21.811761   138 raft_server.h:62] Peer refresh failed, error: Doing another configuration change
+E20260920 06:50:21.811851   113 raft_server.cpp:814] Node not ready yet (known_applied_index is 0).
+-- exit 0 in 55.2 s
+== garage image, initialized by volume
+== configuration by volume
+fadogen-bench148-garage-config
+fadogen-bench148-garage-meta
+fadogen-bench148-garage-data
+== server
+Trying to pull docker.io/dxflrs/garage:v2.4.1...
+Getting image source signatures
+Copying blob sha256:f323e827dc2183365230322ac829adfca3683fc20a61f00a483ebd019cdc07e7
+Copying config sha256:c7746d213b6809acdd57ab4b7c48f9e2636e4382a3a63e3ee845a1e82df40209
+Writing manifest to image destination
+5acf873ce30aa379f92cf4224c65abcf80d344bab48f2f1f7a0704be95819f56
+2026-09-20T06:50:33.159059Z  INFO garage_net::netapp: Connected to 127.0.0.1:3901, negotiating handshake...
+2026-09-20T06:50:33.202606Z  INFO garage_net::netapp: Connection established to ba808aba66d5a96e
+==== HEALTHY NODES ====
+ID                Hostname      Address         Tags  Zone  Capacity          DataAvail  Version
+ba808aba66d5a96e  5acf873ce30a  127.0.0.1:3901              NO ROLE ASSIGNED             v2.4.1
+== layout, key and bucket
+node ba808aba66d5a96edee877ff7095a4348ceb910412d230d91c0bc74f42e5d189
+2026-09-20T06:50:34.259472Z  INFO garage_net::netapp: Connected to 127.0.0.1:3901, negotiating handshake...
+2026-09-20T06:50:34.302612Z  INFO garage_net::netapp: Connection established to ba808aba66d5a96e
+Role changes are staged but not yet committed.
+Use `garage layout show` to view staged role changes,
+and `garage layout apply` to enact staged changes.
+2026-09-20T06:50:34.686498Z  INFO garage_net::netapp: Connected to 127.0.0.1:3901, negotiating handshake...
+2026-09-20T06:50:34.730598Z  INFO garage_net::netapp: Connection established to ba808aba66d5a96e
+==== COMPUTATION OF A NEW PARTITION ASSIGNATION ====
+
+Partitions are replicated 1 times on at least 1 distinct zones.
+
+Optimal partition size:                     3.7 MiB
+Usable capacity / total cluster capacity:   953.7 MiB / 953.7 MiB (100.0 %)
+Effective capacity (replication factor 1):  953.7 MiB
+
+dc1                 Tags  Partitions        Capacity   Usable capacity
+  ba808aba66d5a96e  []    256 (256 new)     953.7 MiB  953.7 MiB (100.0%)
+  TOTAL                   256 (256 unique)  953.7 MiB  953.7 MiB (100.0%)
+
+
+New cluster layout with updated role assignment has been applied in cluster.
+Data will now be moved around between nodes accordingly.
+2026-09-20T06:50:35.226470Z  INFO garage_net::netapp: Connected to 127.0.0.1:3901, negotiating handshake...
+2026-09-20T06:50:35.270585Z  INFO garage_net::netapp: Connection established to ba808aba66d5a96e
+==== ACCESS KEY INFORMATION ====
+Key ID:              GK763aec724e80abd5e5e57aba
+Key name:            fadogen-bench148
+Secret key:          <redacted, throwaway>
+Created:             2026-09-20 06:50:35.271 +00:00
+Validity:            valid
+Expiration:          never
+
+Can create buckets:  false
+
+==== BUCKETS FOR THIS KEY ====
+Permissions  ID  Global aliases  Local aliases
+2026-09-20T06:50:35.922001Z  INFO garage_net::netapp: Connected to 127.0.0.1:3901, negotiating handshake...
+2026-09-20T06:50:35.966559Z  INFO garage_net::netapp: Connection established to ba808aba66d5a96e
+==== BUCKET INFORMATION ====
+Bucket:          6f6dd9f076a7af6c17faa2e3ac9acfb242b446d5b3723e64526cc08a0bb09695
+Created:         2026-09-20 06:50:35.967 +00:00
+
+Size:            0 B (0 B)
+Objects:         0
+
+Website access:  false
+
+Global alias:    fadogen-bench148
+
+==== KEYS FOR THIS BUCKET ====
+Permissions  Access key    Local aliases
+2026-09-20T06:50:36.360654Z  INFO garage_net::netapp: Connected to 127.0.0.1:3901, negotiating handshake...
+2026-09-20T06:50:36.406523Z  INFO garage_net::netapp: Connection established to ba808aba66d5a96e
+==== BUCKET INFORMATION ====
+Bucket:          6f6dd9f076a7af6c17faa2e3ac9acfb242b446d5b3723e64526cc08a0bb09695
+Created:         2026-09-20 06:50:35.967 +00:00
+
+Size:            0 B (0 B)
+Objects:         0
+
+Website access:  false
+
+Global alias:    fadogen-bench148
+
+==== KEYS FOR THIS BUCKET ====
+Permissions  Access key                                    Local aliases
+RW           GK763aec724e80abd5e5e57aba  fadogen-bench148  
+== what a restart keeps
+fadogen-bench148-garage
+2026-09-20T06:50:38.607524Z  INFO garage_net::netapp: Connected to 127.0.0.1:3901, negotiating handshake...
+2026-09-20T06:50:38.650568Z  INFO garage_net::netapp: Connection established to ba808aba66d5a96e
+==== CURRENT CLUSTER LAYOUT ====
+ID                Tags  Zone  Capacity   Usable capacity
+ba808aba66d5a96e  []    dc1   953.7 MiB  953.7 MiB (100.0%)
+
+Zone redundancy: maximum
+
+Current cluster layout version: 1
+2026-09-20T06:50:39.094562Z  INFO garage_net::netapp: Connected to 127.0.0.1:3901, negotiating handshake...
+2026-09-20T06:50:39.138651Z  INFO garage_net::netapp: Connection established to ba808aba66d5a96e
+ID                Created     Global aliases    Local aliases
+6f6dd9f076a7af6c  2026-09-20  fadogen-bench148  
+[2m2026-09-20T06:50:37.938245Z[0m [32m INFO[0m [2mgarage_model::garage[0m[2m:[0m Initialize K2V RPC handler...
+[2m2026-09-20T06:50:37.938390Z[0m [32m INFO[0m [2mgarage::server[0m[2m:[0m Initializing background runner...
+[2m2026-09-20T06:50:37.938475Z[0m [32m INFO[0m [2mgarage::server[0m[2m:[0m Spawning Garage workers...
+[2m2026-09-20T06:50:37.938599Z[0m [32m INFO[0m [2mgarage::server[0m[2m:[0m Initialize Admin API server and metrics collector...
+[2m2026-09-20T06:50:37.938692Z[0m [32m INFO[0m [2mgarage::server[0m[2m:[0m Launching internal Garage cluster communications...
+[2m2026-09-20T06:50:37.938757Z[0m [32m INFO[0m [2mgarage::server[0m[2m:[0m Initializing S3 API server...
+[2m2026-09-20T06:50:37.938809Z[0m [32m INFO[0m [2mgarage::server[0m[2m:[0m Launching Admin API server...
+[2m2026-09-20T06:50:37.939512Z[0m [32m INFO[0m [2mgarage_api_common::generic_server[0m[2m:[0m S3 API server listening on http://[::]:3900
+[2m2026-09-20T06:50:37.939769Z[0m [32m INFO[0m [2mgarage_api_common::generic_server[0m[2m:[0m Admin API server listening on http://[::]:3903
+[2m2026-09-20T06:50:37.939951Z[0m [32m INFO[0m [2mgarage_net::netapp[0m[2m:[0m Listening on [::]:3901
+[2m2026-09-20T06:50:38.145559Z[0m [32m INFO[0m [2mgarage_net::netapp[0m[2m:[0m Accepted connection from 325faf9b8c64cc9d at [::ffff:127.0.0.1]:41164
+[2m2026-09-20T06:50:38.186959Z[0m [32m INFO[0m [2mgarage_api_admin::api_server[0m[2m:[0m Proxied admin API request: GetClusterStatus
+[2m2026-09-20T06:50:38.187720Z[0m [32m INFO[0m [2mgarage_api_admin::api_server[0m[2m:[0m Proxied admin API request: GetClusterLayout
+[2m2026-09-20T06:50:38.188914Z[0m [32m INFO[0m [2mgarage_net::netapp[0m[2m:[0m Connection from 325faf9b8c64cc9d closed
+[2m2026-09-20T06:50:38.609397Z[0m [32m INFO[0m [2mgarage_net::netapp[0m[2m:[0m Accepted connection from 4cf20956c2b9687c at [::ffff:127.0.0.1]:41172
+[2m2026-09-20T06:50:38.651186Z[0m [32m INFO[0m [2mgarage_api_admin::api_server[0m[2m:[0m Proxied admin API request: GetClusterLayout
+[2m2026-09-20T06:50:38.652686Z[0m [32m INFO[0m [2mgarage_net::netapp[0m[2m:[0m Connection from 4cf20956c2b9687c closed
+[2m2026-09-20T06:50:39.096970Z[0m [32m INFO[0m [2mgarage_net::netapp[0m[2m:[0m Accepted connection from 4de34bfca364cd42 at [::ffff:127.0.0.1]:41178
+[2m2026-09-20T06:50:39.139042Z[0m [32m INFO[0m [2mgarage_api_admin::api_server[0m[2m:[0m Proxied admin API request: ListBuckets
+[2m2026-09-20T06:50:39.140780Z[0m [32m INFO[0m [2mgarage_net::netapp[0m[2m:[0m Connection from 4de34bfca364cd42 closed
+s3 api from the host: 403
+-- exit 0 in 13.3 s
+== a laravel project on the host
+PHP 8.5.10 (cli) (built: Aug 25 2026 21:23:48) (NTS Visual C++ 2022 x64)
+Copyright (c) The PHP Group
+Built by The PHP Group
+Zend Engine v4.5.10, Copyright (c) Zend Technologies
+    with Zend OPcache v8.5.10, Copyright (c), by Zend Technologies
+Composer version 2.10.3 2026-08-27 13:34:23
+PHP version 8.5.10 (c:\tools\php\php.exe)
+Run the "diagnose" command to get more detailed diagnostics output.
+Creating a "laravel/laravel" project at "../../_temp/bench148/laravel"
+Installing laravel/laravel (v13.10.1)
+  - Downloading laravel/laravel (v13.10.1)
+  - Installing laravel/laravel (v13.10.1): Extracting archive
+Created project in D:\a\_temp\bench148\laravel
+Loading composer repositories with package information
+Updating dependencies
+Lock file operations: 109 installs, 0 updates, 0 removals
+  - Locking brick/math (0.19.1)
+  - Locking carbonphp/carbon-doctrine-types (3.2.1)
+  - Locking dflydev/dot-access-data (v3.0.3)
+  - Locking doctrine/inflector (2.1.0)
+  - Locking doctrine/lexer (3.0.1)
+  - Locking dragonmantank/cron-expression (v3.6.0)
+  - Locking egulias/email-validator (4.0.4)
+  - Locking fakerphp/faker (v1.24.1)
+  - Locking filp/whoops (2.18.5)
+  - Locking fruitcake/php-cors (v1.4.0)
+  - Locking graham-campbell/result-type (v1.2.0)
+  - Locking guzzlehttp/guzzle (8.2.0)
+  - Locking guzzlehttp/promises (3.0.2)
+  - Locking guzzlehttp/psr7 (3.1.0)
+  - Locking guzzlehttp/uri-template (v2.0.1)
+  - Locking hamcrest/hamcrest-php (v3.0.0)
+  - Locking laravel/agent-detector (v2.0.2)
+  - Locking laravel/framework (v13.32.0)
+  - Locking laravel/pail (v1.2.7)
+  - Locking laravel/pao (v1.1.5)
+  - Locking laravel/pint (v1.32.1)
+  - Locking laravel/prompts (v0.3.24)
+  - Locking laravel/serializable-closure (v2.0.16)
+  - Locking laravel/tinker (v3.0.2)
+  - Locking league/commonmark (2.10.1)
+  - Locking league/config (v1.2.0)
+  - Locking league/flysystem (3.36.0)
+  - Locking league/flysystem-local (3.35.3)
+  - Locking league/mime-type-detection (1.17.0)
+  - Locking league/uri (7.8.1)
+  - Locking league/uri-interfaces (7.8.1)
+  - Locking mockery/mockery (1.6.15)
+  - Locking monolog/monolog (3.12.0)
+  - Locking myclabs/deep-copy (1.14.0)
+  - Locking nesbot/carbon (3.14.0)
+  - Locking nette/schema (v1.3.6)
+  - Locking nette/utils (v4.1.5)
+  - Locking nikic/php-parser (v5.9.0)
+  - Locking nunomaduro/collision (v8.9.5)
+  - Locking nunomaduro/termwind (v2.4.0)
+  - Locking phar-io/manifest (2.0.4)
+  - Locking phar-io/version (3.2.1)
+  - Locking phpoption/phpoption (1.10.0)
+  - Locking phpunit/php-code-coverage (12.5.7)
+  - Locking phpunit/php-file-iterator (6.0.2)
+  - Locking phpunit/php-invoker (6.0.0)
+  - Locking phpunit/php-text-template (5.0.0)
+  - Locking phpunit/php-timer (8.0.0)
+  - Locking phpunit/phpunit (12.5.35)
+  - Locking psr/clock (1.0.0)
+  - Locking psr/container (2.0.2)
+  - Locking psr/event-dispatcher (1.0.0)
+  - Locking psr/http-client (1.0.3)
+  - Locking psr/http-factory (1.1.0)
+  - Locking psr/http-message (2.0)
+  - Locking psr/log (3.0.2)
+  - Locking psr/simple-cache (3.0.0)
+  - Locking psy/psysh (v0.12.24)
+  - Locking ramsey/collection (2.1.1)
+  - Locking ramsey/uuid (4.9.4)
+  - Locking sebastian/cli-parser (4.2.1)
+  - Locking sebastian/comparator (7.1.8)
+  - Locking sebastian/complexity (5.0.0)
+  - Locking sebastian/diff (7.0.1)
+  - Locking sebastian/environment (8.1.2)
+  - Locking sebastian/exporter (7.0.3)
+  - Locking sebastian/global-state (8.0.3)
+  - Locking sebastian/lines-of-code (4.0.1)
+  - Locking sebastian/object-enumerator (7.0.0)
+  - Locking sebastian/object-reflector (5.0.0)
+  - Locking sebastian/recursion-context (7.0.1)
+  - Locking sebastian/type (6.0.4)
+  - Locking sebastian/version (6.0.0)
+  - Locking staabm/side-effects-detector (1.0.5)
+  - Locking symfony/clock (v8.1.0)
+  - Locking symfony/console (v8.1.7)
+  - Locking symfony/css-selector (v8.1.6)
+  - Locking symfony/deprecation-contracts (v3.7.1)
+  - Locking symfony/error-handler (v8.1.5)
+  - Locking symfony/event-dispatcher (v8.1.5)
+  - Locking symfony/event-dispatcher-contracts (v3.7.1)
+  - Locking symfony/finder (v8.1.7)
+  - Locking symfony/http-foundation (v8.1.7)
+  - Locking symfony/http-kernel (v8.1.7)
+  - Locking symfony/mailer (v8.1.7)
+  - Locking symfony/mime (v8.1.7)
+  - Locking symfony/polyfill-ctype (v1.37.0)
+  - Locking symfony/polyfill-intl-grapheme (v1.41.0)
+  - Locking symfony/polyfill-intl-idn (v1.42.0)
+  - Locking symfony/polyfill-intl-normalizer (v1.42.0)
+  - Locking symfony/polyfill-mbstring (v1.38.2)
+  - Locking symfony/polyfill-php80 (v1.37.0)
+  - Locking symfony/polyfill-php82 (v1.38.1)
+  - Locking symfony/polyfill-php84 (v1.38.1)
+  - Locking symfony/polyfill-php85 (v1.41.0)
+  - Locking symfony/polyfill-php86 (v1.41.0)
+  - Locking symfony/polyfill-uuid (v1.37.0)
+  - Locking symfony/process (v8.1.7)
+  - Locking symfony/routing (v8.1.6)
+  - Locking symfony/service-contracts (v3.7.3)
+  - Locking symfony/string (v8.1.7)
+  - Locking symfony/translation (v8.1.5)
+  - Locking symfony/translation-contracts (v3.7.1)
+  - Locking symfony/uid (v8.1.5)
+  - Locking symfony/var-dumper (v8.1.7)
+  - Locking theseer/tokenizer (2.0.1)
+  - Locking tijsverkoyen/css-to-inline-styles (v2.4.0)
+  - Locking vlucas/phpdotenv (v5.7.0)
+  - Locking voku/portable-ascii (2.1.1)
+Writing lock file
+Installing dependencies from lock file (including require-dev)
+Package operations: 109 installs, 0 updates, 0 removals
+  - Downloading doctrine/inflector (2.1.0)
+  - Downloading doctrine/lexer (3.0.1)
+  - Downloading dragonmantank/cron-expression (v3.6.0)
+  - Downloading symfony/deprecation-contracts (v3.7.1)
+  - Downloading psr/container (2.0.2)
+  - Downloading fakerphp/faker (v1.24.1)
+  - Downloading symfony/polyfill-mbstring (v1.38.2)
+  - Downloading symfony/http-foundation (v8.1.7)
+  - Downloading fruitcake/php-cors (v1.4.0)
+  - Downloading symfony/polyfill-php82 (v1.38.1)
+  - Downloading symfony/polyfill-php80 (v1.37.0)
+  - Downloading psr/http-message (2.0)
+  - Downloading psr/http-factory (1.1.0)
+  - Downloading psr/http-client (1.0.3)
+  - Downloading guzzlehttp/psr7 (3.1.0)
+  - Downloading guzzlehttp/promises (3.0.2)
+  - Downloading guzzlehttp/guzzle (8.2.0)
+  - Downloading guzzlehttp/uri-template (v2.0.1)
+  - Downloading symfony/polyfill-intl-normalizer (v1.42.0)
+  - Downloading symfony/polyfill-intl-grapheme (v1.41.0)
+  - Downloading symfony/polyfill-ctype (v1.37.0)
+  - Downloading symfony/string (v8.1.7)
+  - Downloading symfony/service-contracts (v3.7.3)
+  - Downloading symfony/polyfill-php85 (v1.41.0)
+  - Downloading symfony/console (v8.1.7)
+  - Downloading nunomaduro/termwind (v2.4.0)
+  - Downloading voku/portable-ascii (2.1.1)
+  - Downloading phpoption/phpoption (1.10.0)
+  - Downloading graham-campbell/result-type (v1.2.0)
+  - Downloading vlucas/phpdotenv (v5.7.0)
+  - Downloading symfony/css-selector (v8.1.6)
+  - Downloading tijsverkoyen/css-to-inline-styles (v2.4.0)
+  - Downloading symfony/var-dumper (v8.1.7)
+  - Downloading symfony/polyfill-uuid (v1.37.0)
+  - Downloading symfony/uid (v8.1.5)
+  - Downloading symfony/routing (v8.1.6)
+  - Downloading symfony/process (v8.1.7)
+  - Downloading symfony/polyfill-php86 (v1.41.0)
+  - Downloading symfony/polyfill-php84 (v1.38.1)
+  - Downloading symfony/polyfill-intl-idn (v1.42.0)
+  - Downloading symfony/mime (v8.1.7)
+  - Downloading psr/event-dispatcher (1.0.0)
+  - Downloading symfony/event-dispatcher-contracts (v3.7.1)
+  - Downloading symfony/event-dispatcher (v8.1.5)
+  - Downloading psr/log (3.0.2)
+  - Downloading egulias/email-validator (4.0.4)
+  - Downloading symfony/mailer (v8.1.7)
+  - Downloading symfony/error-handler (v8.1.5)
+  - Downloading symfony/http-kernel (v8.1.7)
+  - Downloading symfony/finder (v8.1.7)
+  - Downloading ramsey/collection (2.1.1)
+  - Downloading brick/math (0.19.1)
+  - Downloading ramsey/uuid (4.9.4)
+  - Downloading psr/simple-cache (3.0.0)
+  - Downloading symfony/translation-contracts (v3.7.1)
+  - Downloading symfony/translation (v8.1.5)
+  - Downloading psr/clock (1.0.0)
+  - Downloading symfony/clock (v8.1.0)
+  - Downloading carbonphp/carbon-doctrine-types (3.2.1)
+  - Downloading nesbot/carbon (3.14.0)
+  - Downloading monolog/monolog (3.12.0)
+  - Downloading league/uri-interfaces (7.8.1)
+  - Downloading league/uri (7.8.1)
+  - Downloading league/mime-type-detection (1.17.0)
+  - Downloading league/flysystem-local (3.35.3)
+  - Downloading league/flysystem (3.36.0)
+  - Downloading nette/utils (v4.1.5)
+  - Downloading nette/schema (v1.3.6)
+  - Downloading dflydev/dot-access-data (v3.0.3)
+  - Downloading league/config (v1.2.0)
+  - Downloading league/commonmark (2.10.1)
+  - Downloading laravel/serializable-closure (v2.0.16)
+  - Downloading laravel/prompts (v0.3.24)
+  - Downloading laravel/framework (v13.32.0)
+  - Downloading laravel/pail (v1.2.7)
+  - Downloading laravel/agent-detector (v2.0.2)
+  - Downloading laravel/pao (v1.1.5)
+  - Downloading laravel/pint (v1.32.1)
+  - Downloading nikic/php-parser (v5.9.0)
+  - Downloading psy/psysh (v0.12.24)
+  - Downloading laravel/tinker (v3.0.2)
+  - Downloading hamcrest/hamcrest-php (v3.0.0)
+  - Downloading mockery/mockery (1.6.15)
+  - Downloading filp/whoops (2.18.5)
+  - Downloading nunomaduro/collision (v8.9.5)
+  - Downloading staabm/side-effects-detector (1.0.5)
+  - Downloading sebastian/version (6.0.0)
+  - Downloading sebastian/type (6.0.4)
+  - Downloading sebastian/recursion-context (7.0.1)
+  - Downloading sebastian/object-reflector (5.0.0)
+  - Downloading sebastian/object-enumerator (7.0.0)
+  - Downloading sebastian/global-state (8.0.3)
+  - Downloading sebastian/exporter (7.0.3)
+  - Downloading sebastian/environment (8.1.2)
+  - Downloading sebastian/diff (7.0.1)
+  - Downloading sebastian/comparator (7.1.8)
+  - Downloading sebastian/cli-parser (4.2.1)
+  - Downloading phpunit/php-timer (8.0.0)
+  - Downloading phpunit/php-text-template (5.0.0)
+  - Downloading phpunit/php-invoker (6.0.0)
+  - Downloading phpunit/php-file-iterator (6.0.2)
+  - Downloading theseer/tokenizer (2.0.1)
+  - Downloading sebastian/lines-of-code (4.0.1)
+  - Downloading sebastian/complexity (5.0.0)
+  - Downloading phpunit/php-code-coverage (12.5.7)
+  - Downloading phar-io/version (3.2.1)
+  - Downloading phar-io/manifest (2.0.4)
+  - Downloading myclabs/deep-copy (1.14.0)
+  - Downloading phpunit/phpunit (12.5.35)
+  - Installing doctrine/inflector (2.1.0): Extracting archive
+  - Installing doctrine/lexer (3.0.1): Extracting archive
+  - Installing dragonmantank/cron-expression (v3.6.0): Extracting archive
+  - Installing symfony/deprecation-contracts (v3.7.1): Extracting archive
+  - Installing psr/container (2.0.2): Extracting archive
+  - Installing fakerphp/faker (v1.24.1): Extracting archive
+  - Installing symfony/polyfill-mbstring (v1.38.2): Extracting archive
+  - Installing symfony/http-foundation (v8.1.7): Extracting archive
+  - Installing fruitcake/php-cors (v1.4.0): Extracting archive
+  - Installing symfony/polyfill-php82 (v1.38.1): Extracting archive
+  - Installing symfony/polyfill-php80 (v1.37.0): Extracting archive
+  - Installing psr/http-message (2.0): Extracting archive
+  - Installing psr/http-factory (1.1.0): Extracting archive
+  - Installing psr/http-client (1.0.3): Extracting archive
+  - Installing guzzlehttp/psr7 (3.1.0): Extracting archive
+  - Installing guzzlehttp/promises (3.0.2): Extracting archive
+  - Installing guzzlehttp/guzzle (8.2.0): Extracting archive
+  - Installing guzzlehttp/uri-template (v2.0.1): Extracting archive
+  - Installing symfony/polyfill-intl-normalizer (v1.42.0): Extracting archive
+  - Installing symfony/polyfill-intl-grapheme (v1.41.0): Extracting archive
+  - Installing symfony/polyfill-ctype (v1.37.0): Extracting archive
+  - Installing symfony/string (v8.1.7): Extracting archive
+  - Installing symfony/service-contracts (v3.7.3): Extracting archive
+  - Installing symfony/polyfill-php85 (v1.41.0): Extracting archive
+  - Installing symfony/console (v8.1.7): Extracting archive
+  - Installing nunomaduro/termwind (v2.4.0): Extracting archive
+  - Installing voku/portable-ascii (2.1.1): Extracting archive
+  - Installing phpoption/phpoption (1.10.0): Extracting archive
+  - Installing graham-campbell/result-type (v1.2.0): Extracting archive
+  - Installing vlucas/phpdotenv (v5.7.0): Extracting archive
+  - Installing symfony/css-selector (v8.1.6): Extracting archive
+  - Installing tijsverkoyen/css-to-inline-styles (v2.4.0): Extracting archive
+  - Installing symfony/var-dumper (v8.1.7): Extracting archive
+  - Installing symfony/polyfill-uuid (v1.37.0): Extracting archive
+  - Installing symfony/uid (v8.1.5): Extracting archive
+  - Installing symfony/routing (v8.1.6): Extracting archive
+  - Installing symfony/process (v8.1.7): Extracting archive
+  - Installing symfony/polyfill-php86 (v1.41.0): Extracting archive
+  - Installing symfony/polyfill-php84 (v1.38.1): Extracting archive
+  - Installing symfony/polyfill-intl-idn (v1.42.0): Extracting archive
+  - Installing symfony/mime (v8.1.7): Extracting archive
+  - Installing psr/event-dispatcher (1.0.0): Extracting archive
+  - Installing symfony/event-dispatcher-contracts (v3.7.1): Extracting archive
+  - Installing symfony/event-dispatcher (v8.1.5): Extracting archive
+  - Installing psr/log (3.0.2): Extracting archive
+  - Installing egulias/email-validator (4.0.4): Extracting archive
+  - Installing symfony/mailer (v8.1.7): Extracting archive
+  - Installing symfony/error-handler (v8.1.5): Extracting archive
+  - Installing symfony/http-kernel (v8.1.7): Extracting archive
+  - Installing symfony/finder (v8.1.7): Extracting archive
+  - Installing ramsey/collection (2.1.1): Extracting archive
+  - Installing brick/math (0.19.1): Extracting archive
+  - Installing ramsey/uuid (4.9.4): Extracting archive
+  - Installing psr/simple-cache (3.0.0): Extracting archive
+  - Installing symfony/translation-contracts (v3.7.1): Extracting archive
+  - Installing symfony/translation (v8.1.5): Extracting archive
+  - Installing psr/clock (1.0.0): Extracting archive
+  - Installing symfony/clock (v8.1.0): Extracting archive
+  - Installing carbonphp/carbon-doctrine-types (3.2.1): Extracting archive
+  - Installing nesbot/carbon (3.14.0): Extracting archive
+  - Installing monolog/monolog (3.12.0): Extracting archive
+  - Installing league/uri-interfaces (7.8.1): Extracting archive
+  - Installing league/uri (7.8.1): Extracting archive
+  - Installing league/mime-type-detection (1.17.0): Extracting archive
+  - Installing league/flysystem-local (3.35.3): Extracting archive
+  - Installing league/flysystem (3.36.0): Extracting archive
+  - Installing nette/utils (v4.1.5): Extracting archive
+  - Installing nette/schema (v1.3.6): Extracting archive
+  - Installing dflydev/dot-access-data (v3.0.3): Extracting archive
+  - Installing league/config (v1.2.0): Extracting archive
+  - Installing league/commonmark (2.10.1): Extracting archive
+  - Installing laravel/serializable-closure (v2.0.16): Extracting archive
+  - Installing laravel/prompts (v0.3.24): Extracting archive
+  - Installing laravel/framework (v13.32.0): Extracting archive
+  - Installing laravel/pail (v1.2.7): Extracting archive
+  - Installing laravel/agent-detector (v2.0.2): Extracting archive
+  - Installing laravel/pao (v1.1.5): Extracting archive
+  - Installing laravel/pint (v1.32.1): Extracting archive
+  - Installing nikic/php-parser (v5.9.0): Extracting archive
+  - Installing psy/psysh (v0.12.24): Extracting archive
+  - Installing laravel/tinker (v3.0.2): Extracting archive
+  - Installing hamcrest/hamcrest-php (v3.0.0): Extracting archive
+  - Installing mockery/mockery (1.6.15): Extracting archive
+  - Installing filp/whoops (2.18.5): Extracting archive
+  - Installing nunomaduro/collision (v8.9.5): Extracting archive
+  - Installing staabm/side-effects-detector (1.0.5): Extracting archive
+  - Installing sebastian/version (6.0.0): Extracting archive
+  - Installing sebastian/type (6.0.4): Extracting archive
+  - Installing sebastian/recursion-context (7.0.1): Extracting archive
+  - Installing sebastian/object-reflector (5.0.0): Extracting archive
+  - Installing sebastian/object-enumerator (7.0.0): Extracting archive
+  - Installing sebastian/global-state (8.0.3): Extracting archive
+  - Installing sebastian/exporter (7.0.3): Extracting archive
+  - Installing sebastian/environment (8.1.2): Extracting archive
+  - Installing sebastian/diff (7.0.1): Extracting archive
+  - Installing sebastian/comparator (7.1.8): Extracting archive
+  - Installing sebastian/cli-parser (4.2.1): Extracting archive
+  - Installing phpunit/php-timer (8.0.0): Extracting archive
+  - Installing phpunit/php-text-template (5.0.0): Extracting archive
+  - Installing phpunit/php-invoker (6.0.0): Extracting archive
+  - Installing phpunit/php-file-iterator (6.0.2): Extracting archive
+  - Installing theseer/tokenizer (2.0.1): Extracting archive
+  - Installing sebastian/lines-of-code (4.0.1): Extracting archive
+  - Installing sebastian/complexity (5.0.0): Extracting archive
+  - Installing phpunit/php-code-coverage (12.5.7): Extracting archive
+  - Installing phar-io/version (3.2.1): Extracting archive
+  - Installing phar-io/manifest (2.0.4): Extracting archive
+  - Installing myclabs/deep-copy (1.14.0): Extracting archive
+  - Installing phpunit/phpunit (12.5.35): Extracting archive
+76 package suggestions were added by new dependencies, use `composer suggest` to see details.
+Generating optimized autoload files
+79 packages you are using are looking for funding.
+Use the `composer fund` command to find out more!
+No security vulnerability advisories found.
+-- exit 0 in 34.7 s
+== reading a whole project through the mount
+files on the host: 8919
+Trying to pull docker.io/library/php:8.4-cli-alpine...
+Getting image source signatures
+Copying blob sha256:e2de96513ba9eb53b431787ec8a65cdde380ac4772a3e4c4b714dcfde2a102b5
+Copying blob sha256:9c0f1b74dac60270963661df2997e361a270fea1fb8afaabd867b5459a877697
+Copying blob sha256:d62c43badcca79df1a92e9851e7c6c09472adb0e70729c4f2c19d469e2eca47f
+Copying blob sha256:5f5e9c2a2e39c7ff12b63c9a0b0511d1b7193450572669b00986b02afaf9d38e
+Copying blob sha256:6273de5464fa78b05aac16b835da86450421ff1b6a97373881e6bf6831540f3b
+Copying blob sha256:eff09fbbf635037a5491cc7baaf6accd270d0f204e411f9445474f97820670a9
+Copying blob sha256:6d070e48701f80f4d759bc49e244ce2c5d012fef76c5faf63bae160d65011698
+Copying blob sha256:b088784854081ec719f6d48c16c30a7465d027ac63535f055e364717be597509
+Copying blob sha256:8501e34162324f03bea8e921fc86606daabe59cf1ecb73a5e4b001d863c718bd
+Copying blob sha256:5a2d2604a606eaa8f764bb801c263175c18a7af975386a0fb3335632b2c3cf1e
+Copying config sha256:8bd70d09f39b0e256646c606eb42dd92691503bcaacf93b975aebfa69a52a54f
+Writing manifest to image destination
+/app: 8073 files, 41475696 bytes, 67858 ms
+/app: 8073 files, 41475696 bytes, 48333 ms
+/app: 8073 files, 41475696 bytes, 47544 ms
+Laravel Framework 13.32.0
+real	0m 9.44s
+user	0m 0.18s
+sys	0m 0.78s
+Laravel Framework 13.32.0
+real	0m 9.94s
+user	0m 0.22s
+sys	0m 0.80s
+Laravel Framework 13.32.0
+real	0m 8.99s
+user	0m 0.19s
+sys	0m 0.73s
+     8921 /tmp/mount.list
+     8921 /tmp/local.list
+    17842 total
+10261
+1340
+0
+10261
+1340
+0
+0
+/local: 8921 files, 48851675 bytes, 360 ms
+/local: 8921 files, 48851675 bytes, 309 ms
+/local: 8921 files, 48851675 bytes, 293 ms
+Laravel Framework 13.32.0
+real	0m 0.18s
+user	0m 0.13s
+sys	0m 0.04s
+Laravel Framework 13.32.0
+real	0m 0.36s
+user	0m 0.21s
+sys	0m 0.15s
+Laravel Framework 13.32.0
+real	0m 0.28s
+user	0m 0.16s
+sys	0m 0.12s
+-- exit 0 in 318.3 s
+== write probe of ADR 0014
+fadogen-write-probe-1789887392650
+token sent 33 characters, read back 35
+same once trimmed: True
+bytes read back: 66-61-64-6F-67-65-6E-2D-77-72-69-74-65-2D-70-72-6F-62-65-2D-31-37-38-39-38-38-37-33-39-32-36-35-30-0D-0A
+-- exit 0 in 3.0 s
+== machine removal
+Stopping user-mode networking...
+Machine "podman-machine-default" stopped successfully
+The operation completed successfully. 
+-- exit 0 in 16.6 s

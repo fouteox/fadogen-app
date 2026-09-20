@@ -1,0 +1,433 @@
+== host
+
+OsName        : Microsoft Windows Server 2025 Datacenter
+OsVersion     : 10.0.26100
+OsBuildNumber : 26100
+
+WSL version: 2.7.13.0
+Kernel version: 6.18.33.2-2
+WSLg version: 1.0.73.2
+MSRDC version: 1.2.7214
+Direct3D version: 1.611.1-81528511
+DXCore version: 10.0.26100.1-240331-1435.ge-release
+Windows version: 10.0.26100.33296
+Default Version: 2
+Windows Subsystem for Linux has no installed distributions.
+You can resolve this by installing a distribution with the instructions below:
+
+Use 'wsl.exe --list --online' to list available distributions
+and 'wsl.exe --install <Distro>' to install.
+-- exit -1 in 3.3 s
+== podman 6.1.2 from the release archive
+sha256 expected 98c309e1cba4f36fc89a0819607de0696d52f0dcc0c5ef3a8d5cd87fdcf062ba
+sha256 actual   98c309e1cba4f36fc89a0819607de0696d52f0dcc0c5ef3a8d5cd87fdcf062ba
+bin D:\a\_temp\bench148\podman-6.1.2\usr\bin
+gvproxy.exe
+podman.exe
+win-sshproxy.exe
+podman version 6.1.2
+-- exit 0 in 2.9 s
+== machine init
+Looking up Podman Machine image at quay.io/podman/machine-os:6.1 to create VM
+Getting image source signatures
+Copying blob sha256:cdabd89452f00876aca33b6d8519cc5f1550cdd3ab5ba281116c736f8d2475bb
+Copying config sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a
+Writing manifest to image destination
+cdabd89452f00876aca33b6d8519cc5f1550cdd3ab5ba281116c736f8d2475bb
+Importing operating system into WSL (this may take a few minutes on a new WSL install)...
+The operation completed successfully. 
+Configuring system...
+Machine init complete
+To start your machine run:
+
+	podman machine start
+
+-- exit 0 in 44.1 s
+== machine start
+Starting machine "podman-machine-default"
+
+This machine is currently configured in rootless mode. If your containers
+require root permissions (e.g. ports < 1024), or if you run into compatibility
+issues with non-podman clients, you can switch using the following command:
+
+	podman machine set --rootful
+
+API forwarding listening on: npipe:////./pipe/podman-machine-default
+
+Another process was listening on the default Docker API pipe address.
+You can still connect Docker API clients by setting DOCKER HOST using the
+following powershell command in your terminal session:
+
+	$Env:DOCKER_HOST = 'npipe:////./pipe/podman-machine-default'
+
+Or in a classic CMD prompt:
+
+	set DOCKER_HOST=npipe:////./pipe/podman-machine-default
+
+Alternatively, terminate the other process and restart podman machine.
+Machine "podman-machine-default" started successfully
+-- exit 0 in 9.5 s
+== machine and engine
+NAME                     VM TYPE     CREATED         LAST UP            CPUS        MEMORY      DISK SIZE
+podman-machine-default*  wsl         53 seconds ago  Currently running  1           2GiB        100GiB
+[
+     {
+          "ConfigDir": {
+               "Path": "C:\\Users\\runneradmin\\.config\\containers\\podman\\machine\\wsl"
+          },
+          "ConnectionInfo": {
+               "PodmanSocket": {
+                    "Path": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\podman\\podman-machine-default-api.sock"
+               },
+               "PodmanPipe": {
+                    "Path": "\\\\.\\pipe\\podman-machine-default"
+               }
+          },
+          "Created": "2026-09-19T11:31:09.5892894Z",
+          "LastUp": "0001-01-01T00:00:00Z",
+          "Name": "podman-machine-default",
+          "Resources": {
+               "CPUs": 1,
+               "DiskSize": 100,
+               "Memory": 2048,
+               "USBs": []
+          },
+          "SSHConfig": {
+               "IdentityPath": "C:\\Users\\runneradmin\\.local\\share\\containers\\podman\\machine\\machine",
+               "Port": 62077,
+               "RemoteUsername": "user"
+          },
+          "State": "running",
+          "UserModeNetworking": false,
+          "Rootful": false,
+          "Rosetta": false
+     }
+]
+Client:
+  APIVersion: 6.1.2
+  Built: 1789516969
+  BuiltTime: Wed Sep 16 00:02:49 2026
+  GitCommit: 04f3aa430e6df81bea059978bc5bafbc846ba3e7
+  GoVersion: go1.27.1
+  Os: windows
+  OsArch: windows/amd64
+  Version: 6.1.2
+host:
+  arch: amd64
+  buildahVersion: 1.45.1
+  cdiSpecDirs:
+  - /etc/cdi
+  - /var/run/cdi
+  cgroupControllers:
+  - cpu
+  - io
+  - memory
+  - pids
+  cgroupManager: systemd
+  cgroupVersion: v2
+  conmon:
+    package: conmon-2.2.1-2.fc44.x86_64
+    path: /usr/bin/conmon
+    version: 'conmon version 2.2.1, commit: '
+  cpuUtilization:
+    idlePercent: 72.93
+    systemPercent: 18.91
+    userPercent: 8.16
+  cpus: 2
+  databaseBackend: sqlite
+  distribution:
+    distribution: fedora
+    variant: podman-machine-os
+    version: "44"
+  eventLogger: journald
+  freeLocks: 2048
+  hostname: runnervmvmocb
+  idMappings:
+    gidmap:
+    - container_id: 0
+      host_id: 1000
+      size: 1
+    - container_id: 1
+      host_id: 524288
+      size: 1000000
+    uidmap:
+    - container_id: 0
+      host_id: 1000
+      size: 1
+    - container_id: 1
+      host_id: 524288
+      size: 1000000
+  kernel: 6.18.33.2-microsoft-standard-WSL2
+  linkmode: dynamic
+  logDriver: journald
+  memAvailable: 3555004416
+  memFree: 3183632384
+  memTotal: 4102148096
+  networkBackend: netavark
+  networkBackendInfo:
+    backend: netavark
+    defaultNetwork: podman
+    dns:
+      package: aardvark-dns-2.1.0-1.fc44.x86_64
+      path: /usr/libexec/podman/aardvark-dns
+      version: aardvark-dns 2.1.0
+    package: netavark-2.1.0-1.fc44.x86_64
+    path: /usr/libexec/podman/netavark
+    version: netavark 2.1.0
+  ociRuntime:
+    name: crun
+    package: crun-1.28-1.fc44.x86_64
+    path: /usr/bin/crun
+    version: |-
+      crun version 1.28
+      commit: 54f16ffbefcd022bf032af768b5c5ce075c18bfc
+      rundir: /run/user/1000/crun
+      spec: 1.0.0
+      +SYSTEMD +SELINUX +APPARMOR +CAP +SECCOMP +EBPF +CRIU +LIBKRUN +WASM:wasmedge +JSON_C
+  os: linux
+  pasta:
+    executable: /usr/bin/pasta
+    package: passt-0^20260728.gf8df3f1-2.fc44.x86_64
+    version: |
+      pasta 0^20260728.gf8df3f1-2.fc44.x86_64
+      Copyright Red Hat
+      GNU General Public License, version 2 or later
+        <https://www.gnu.org/licenses/old-licenses/gpl-2.0.html>
+      This is free software: you are free to change and redistribute it.
+      There is NO WARRANTY, to the extent permitted by law.
+  remoteSocket:
+    exists: true
+    path: unix:///run/user/1000/podman/podman.sock
+  rootlessNetworkCmd: pasta
+  rootlessPortForwarder: rootlessport
+  security:
+    apparmorEnabled: false
+    capabilities: CAP_CHOWN,CAP_DAC_OVERRIDE,CAP_FOWNER,CAP_FSETID,CAP_KILL,CAP_NET_BIND_SERVICE,CAP_SETFCAP,CAP_SETGID,CAP_SETPCAP,CAP_SETUID,CAP_SYS_CHROOT
+    rootless: true
+    seccompEnabled: true
+    seccompProfilePath: /usr/share/containers/seccomp.json
+    selinuxEnabled: false
+  serviceIsRemote: true
+  swapFree: 1073741824
+  swapTotal: 1073741824
+  uptime: 0h 0m 39.00s
+  variant: ""
+plugins:
+  authorization: null
+  log:
+  - k8s-file
+  - none
+  - passthrough
+  - journald
+  network:
+  - bridge
+  - macvlan
+  - ipvlan
+  volume:
+  - local
+registries:
+  search:
+  - docker.io
+store:
+  containerStore:
+    number: 0
+    paused: 0
+    running: 0
+    stopped: 0
+  graphDriverName: overlay
+  graphOptions:
+    overlay.mountopt: nodev
+  graphRoot: /home/user/.local/share/containers/storage
+  graphRootAllocated: 1081101176832
+  graphRootUsed: 854294528
+  graphStatus:
+    Backing Filesystem: extfs
+    Native Overlay Diff: "true"
+    Supports d_type: "true"
+    Supports shifting: "false"
+    Supports volatile: "true"
+    Using metacopy: "false"
+  imageCopyTmpDir: /var/tmp
+  imageStore:
+    number: 0
+  runRoot: /run/user/1000/containers
+  transientStore: false
+  volumePath: /home/user/.local/share/containers/storage/volumes
+version:
+  APIVersion: 6.1.2
+  BuildOrigin: 'Copr: packit/podman-container-tools-podman-29779'
+  Built: 1789430400
+  BuiltTime: Tue Sep 15 00:00:00 2026
+  GitCommit: 04f3aa430e6df81bea059978bc5bafbc846ba3e7
+  GoVersion: go1.26.8-X:nodwarf5
+  Os: linux
+  OsArch: linux/amd64
+  Version: 6.1.2
+
+  NAME                      STATE           VERSION
+* podman-machine-default    Running         2
+-- exit 0 in 1.1 s
+== inside the machine
+== user and home
+uid=1000(user) gid=1000(user) groups=1000(user),10(wheel)
+HOME=/home/user
+XDG_RUNTIME_DIR=/run/user/1000
+== systemd
+    PID COMMAND
+      1 systemd
+running
+running
+State=active
+Linger=yes
+== quadlet directory
+ls: cannot access '/home/user/.config/containers/systemd': No such file or directory
+lrwxrwxrwx 1 root root 31 Sep 15 00:00 /usr/lib/systemd/user-generators/podman-user-generator -> ../../../libexec/podman/quadlet
+== a pod with [Install], dropped where the app drops its own
+17
+ActiveState=active
+UnitFileState=generated
+ActiveEnterTimestamp=Sat 2026-09-19 11:32:05 UTC
+POD ID        NAME              STATUS      CREATED                 INFRA ID      # OF CONTAINERS
+3435324959d7  fadogen-bench148  Running     Less than a second ago  6215abfd1335  1
+-- exit 0 in 1.8 s
+== listeners, from the host
+fadogen-bench148
+
+fadogen-bench148
+
+-- exit 0 in 0.6 s
+== host gateway, from a container
+-- resolv.conf
+search s0gbs1hqrspuxpuui22mh2j2ta.gx.internal.cloudapp.net
+nameserver 169.254.1.1
+nameserver 10.255.255.254
+-- hosts
+127.0.0.1	localhost
+127.0.1.1	runnervmvmocb.localdomain runnervmvmocb
+::1	ip6-localhost ip6-loopback
+fe00::0	ip6-localnet
+ff00::0	ip6-mcastprefix
+ff02::1	ip6-allnodes
+ff02::2	ip6-allrouters
+172.24.64.1	host.containers.internal host.docker.internal
+172.24.78.189	c6ed1b738501 compassionate_jemison
+-- host.containers.internal
+172.24.64.1       host.containers.internal  host.containers.internal
+-- default route
+default via 172.24.64.1 dev eth0 
+172.24.64.0/20 dev eth0 scope link 
+172.24.64.0/20 dev eth0 scope link  src 172.24.78.189 
+-- 192.168.127.254:18080 wget: download timed out
+unreachable, rc=1
+-- 192.168.127.254:18081 wget: download timed out
+unreachable, rc=1
+-- 192.168.127.1:18080 wget: download timed out
+unreachable, rc=1
+-- 192.168.127.1:18081 wget: download timed out
+unreachable, rc=1
+-- host.containers.internal:18080 wget: download timed out
+unreachable, rc=1
+-- host.containers.internal:18081 wget: download timed out
+unreachable, rc=1
+-- exit 0 in 31.0 s
+== host gateway, from the pod of the machine
+-- resolv.conf
+search s0gbs1hqrspuxpuui22mh2j2ta.gx.internal.cloudapp.net
+nameserver 169.254.1.1
+nameserver 10.255.255.254
+-- hosts
+127.0.0.1	localhost
+127.0.1.1	runnervmvmocb.localdomain runnervmvmocb
+::1	ip6-localhost ip6-loopback
+fe00::0	ip6-localnet
+ff00::0	ip6-mcastprefix
+ff02::1	ip6-allnodes
+ff02::2	ip6-allrouters
+172.24.64.1	host.containers.internal host.docker.internal
+172.24.78.189	fadogen-bench148 fadogen-bench148-infra
+127.0.0.1	systemd-fadogen-bench148-web
+127.0.0.1	romantic_kirch
+-- host.containers.internal
+172.24.64.1       host.containers.internal  host.containers.internal
+-- default route
+default via 172.24.64.1 dev eth0 
+172.24.64.0/20 dev eth0 scope link 
+172.24.64.0/20 dev eth0 scope link  src 172.24.78.189 
+-- 192.168.127.254:18080 wget: download timed out
+unreachable, rc=1
+-- 192.168.127.254:18081 wget: download timed out
+unreachable, rc=1
+-- 192.168.127.1:18080 wget: download timed out
+unreachable, rc=1
+-- 192.168.127.1:18081 wget: download timed out
+unreachable, rc=1
+-- host.containers.internal:18080 wget: download timed out
+unreachable, rc=1
+-- host.containers.internal:18081 wget: download timed out
+unreachable, rc=1
+-- exit 0 in 30.9 s
+== project mount
+mounting D:\a\_temp\bench148\project
+D:\ on /app type 9p (rw,noatime,aname=drvfs;path=D:\;uid=1000;gid=1000;symlinkroot=/mnt/,cache=0x5,access=client,msize=65536,trans=fd,rfd=5,wfd=5)
+total 4
+drwxrwxrwx    1 root     root          4096 Sep 19 11:33 .
+dr-xr-xr-x    1 root     root          4096 Sep 19 11:33 ..
+-rwxrwxrwx    1 root     root            14 Sep 19 11:33 host.txt
+from windows
+uid=0(root) gid=0(root) groups=0(root),1(bin),2(daemon),3(sys),4(adm),6(disk),10(wheel),11(floppy),20(dialout),26(tape),27(video)
+uid=33(33) gid=33(33) groups=33(33)
+total 0
+-rwxrwxrwx    1 0        0               15 Sep 19 11:33 container.txt
+-rwxrwxrwx    1 0        0               14 Sep 19 11:33 host.txt
+-rwxrwxrwx    1 0        0               12 Sep 19 11:33 uid33.txt
+total 0
+-rwxrwxrwx 1 1000 1000 15 Sep 19 11:33 container.txt
+-rwxrwxrwx 1 1000 1000 14 Sep 19 11:33 host.txt
+-rwxrwxrwx 1 1000 1000 12 Sep 19 11:33 uid33.txt
+
+    Directory: D:\a\_temp\bench148\project
+
+Mode                 LastWriteTime         Length Name
+----                 -------------         ------ ----
+-a---           9/19/2026 11:33 AM             15 container.txt
+-a---           9/19/2026 11:33 AM             14 host.txt
+-a---           9/19/2026 11:33 AM             12 uid33.txt
+from-container
+from-uid-33
+
+-- exit 0 in 2.2 s
+== the pod across a machine restart
+Machine "podman-machine-default" stopped successfully
+Starting machine "podman-machine-default"
+
+This machine is currently configured in rootless mode. If your containers
+require root permissions (e.g. ports < 1024), or if you run into compatibility
+issues with non-podman clients, you can switch using the following command:
+
+	podman machine set --rootful
+
+API forwarding listening on: npipe:////./pipe/podman-machine-default
+
+Another process was listening on the default Docker API pipe address.
+You can still connect Docker API clients by setting DOCKER HOST using the
+following powershell command in your terminal session:
+
+	$Env:DOCKER_HOST = 'npipe:////./pipe/podman-machine-default'
+
+Or in a classic CMD prompt:
+
+	set DOCKER_HOST=npipe:////./pipe/podman-machine-default
+
+Alternatively, terminate the other process and restart podman machine.
+Machine "podman-machine-default" started successfully
+ActiveState=active
+ActiveEnterTimestamp=Sat 2026-09-19 11:33:31 UTC
+POD ID        NAME              STATUS      CREATED        INFRA ID      # OF CONTAINERS
+d363bd8dc6c1  fadogen-bench148  Running     3 seconds ago  8c28ceb069f9  2
+State=active
+Linger=yes
+-- exit 0 in 22.4 s
+== machine removal
+Machine "podman-machine-default" stopped successfully
+The operation completed successfully. 
+-- exit 0 in 15.3 s

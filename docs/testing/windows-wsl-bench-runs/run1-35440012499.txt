@@ -1,0 +1,106 @@
+== host
+
+OsName        : Microsoft Windows Server 2025 Datacenter
+OsVersion     : 10.0.26100
+OsBuildNumber : 26100
+
+WSL version: 2.7.13.0
+Kernel version: 6.18.33.2-2
+WSLg version: 1.0.73.2
+MSRDC version: 1.2.7214
+Direct3D version: 1.611.1-81528511
+DXCore version: 10.0.26100.1-240331-1435.ge-release
+Windows version: 10.0.26100.33296
+Default Version: 2
+Windows Subsystem for Linux has no installed distributions.
+You can resolve this by installing a distribution with the instructions below:
+
+Use 'wsl.exe --list --online' to list available distributions
+and 'wsl.exe --install <Distro>' to install.
+-- exit -1 in 5.0 s
+== podman 5.4.2 from the release archive
+sha256 expected 8b2f0efb4aae1e31ac6cef381fec73895f2d2e1a801e068aafe0b71ceb285ba2
+sha256 actual   8b2f0efb4aae1e31ac6cef381fec73895f2d2e1a801e068aafe0b71ceb285ba2
+bin D:\a\_temp\bench148\podman-5.4.2\usr\bin
+gvproxy.exe
+podman.exe
+win-sshproxy.exe
+podman version 5.4.2
+-- exit 0 in 2.5 s
+== machine init
+Looking up Podman Machine image at quay.io/podman/machine-os-wsl:5.4 to create VM
+Getting image source signatures
+Copying blob sha256:1f564148c6129509e1fc029da8d79e51fa61f28fbec49f3a56f38bcfc2a88e39
+Copying config sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a
+Writing manifest to image destination
+1f564148c6129509e1fc029da8d79e51fa61f28fbec49f3a56f38bcfc2a88e39
+Importing operating system into WSL (this may take a few minutes on a new WSL install)...
+The operation completed successfully. 
+Installing user-mode networking distribution...
+The operation completed successfully. 
+Configuring system...
+Installing user-mode networking distribution...
+A distribution with the supplied name already exists. Use --name to chose a different name.
+Error code: Wsl/Service/RegisterDistro/ERROR_ALREADY_EXISTS
+Error: the WSL import of guest OS failed: command C:\Windows\System32\wsl.exe [--import podman-net-usermode C:\Users\runneradmin\.local\share\containers\podman\machine\wsl\wsldist\podman-net-usermode C:\Users\runneradmin\.local\share\containers\podman\machine\wsl\podman-machine-default-amd64 --version 2] failed: exit status 0xffffffff
+-- exit 125 in 57.5 s
+== machine start
+Error: podman-machine-default: VM does not exist
+-- exit 125 in 0.3 s
+== machine and engine
+NAME        VM TYPE     CREATED     LAST UP     CPUS        MEMORY      DISK SIZE
+[]
+Error: podman-machine-default: VM does not exist
+OS: windows/amd64
+provider: wsl
+version: 5.4.2
+
+Cannot connect to Podman. Please verify your connection to the Linux system using `podman system connection list`, or try `podman machine init` and `podman machine start` to manage a new Linux VM
+Error: unable to connect to Podman socket: Get "http://d/v5.4.2/libpod/_ping": dial unix /run/podman/podman.sock: connect: A socket operation encountered a dead network.
+  NAME                   STATE           VERSION
+* podman-net-usermode    Stopped         2
+-- exit 0 in 1.4 s
+== inside the machine
+Error: vm podman-machine-default not found: podman-machine-default: VM does not exist
+-- exit 125 in 0.3 s
+== listeners, from the host
+fadogen-bench148
+
+fadogen-bench148
+
+-- exit 0 in 0.2 s
+== host gateway, from a container
+Cannot connect to Podman. Please verify your connection to the Linux system using `podman system connection list`, or try `podman machine init` and `podman machine start` to manage a new Linux VM
+Error: unable to connect to Podman socket: Get "http://d/v5.4.2/libpod/_ping": dial unix /run/podman/podman.sock: connect: A socket operation encountered a dead network.
+-- exit 125 in 1.0 s
+== host gateway, from the pod of the machine
+Cannot connect to Podman. Please verify your connection to the Linux system using `podman system connection list`, or try `podman machine init` and `podman machine start` to manage a new Linux VM
+Error: unable to connect to Podman socket: Get "http://d/v5.4.2/libpod/_ping": dial unix /run/podman/podman.sock: connect: A socket operation encountered a dead network.
+-- exit 125 in 0.8 s
+== project mount
+mounting D:\a\_temp\bench148\project
+Cannot connect to Podman. Please verify your connection to the Linux system using `podman system connection list`, or try `podman machine init` and `podman machine start` to manage a new Linux VM
+Error: unable to connect to Podman socket: Get "http://d/v5.4.2/libpod/_ping": dial unix /run/podman/podman.sock: connect: A socket operation encountered a dead network.
+
+    Directory: D:\a\_temp\bench148\project
+
+Mode                 LastWriteTime         Length Name
+----                 -------------         ------ ----
+-a---           9/19/2026 11:25 AM             14 host.txt
+Get-Content: D:\a\tauri-fadogen\tauri-fadogen\scripts\testing\windows-wsl-bench\bench.ps1:154
+Line |
+ 154 |      Get-Content (Join-Path $project 'container.txt')
+     |      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+     | Cannot find path 'D:\a\_temp\bench148\project\container.txt' because it does not exist.
+
+
+-- exit 125 in 1.0 s
+== the pod across a machine restart
+Error: podman-machine-default: VM does not exist
+Error: podman-machine-default: VM does not exist
+Error: vm podman-machine-default not found: podman-machine-default: VM does not exist
+-- exit 125 in 0.9 s
+== machine removal
+Error: podman-machine-default: VM does not exist
+Error: podman-machine-default: VM does not exist
+-- exit 125 in 0.5 s
