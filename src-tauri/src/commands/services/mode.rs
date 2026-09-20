@@ -198,6 +198,27 @@ fn platform_serves<T>(probe: crate::domain::services::error::Result<T>) -> bool 
     }
 }
 
+/// How long a shared service's metadata probe may take. The download
+/// client behind it allows minutes and retries, sized for archives: a host
+/// that accepts the connection and stalls would hold a creation form or a
+/// mode menu for as long.
+const SHARED_PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// [`platform_serves`] over a probe bounded by `deadline`. A probe dropped
+/// at its deadline leaves the question open like any other failure.
+async fn platform_serves_within<T>(
+    deadline: std::time::Duration,
+    probe: impl Future<Output = crate::domain::services::error::Result<T>>,
+) -> bool {
+    match tokio::time::timeout(deadline, probe).await {
+        Ok(answer) => platform_serves(answer),
+        Err(_) => {
+            log::warn!("[Mode] Shared service metadata unanswered, not reported as missing");
+            true
+        }
+    }
+}
+
 /// Which shared services a read of the native builds asks the network
 /// about. An unprobed service is reported as served: nothing was asked, and
 /// an open question is not a warning.
@@ -219,10 +240,26 @@ async fn read_native_builds(
     probes: SharedProbes,
 ) -> Result<(ServicesMetadata, NativeBuilds)> {
     let metadata = state.datastore.service.require_metadata().await?;
-    let typesense = !probes.typesense
-        || platform_serves(crate::domain::services::typesense::download::fetch_metadata().await);
-    let garage = !probes.garage
-        || platform_serves(crate::domain::services::garage::download::fetch_metadata().await);
+    // Independent questions, asked together: the slower one is all a form
+    // waits for.
+    let (typesense, garage) = tokio::join!(
+        async {
+            !probes.typesense
+                || platform_serves_within(
+                    SHARED_PROBE_DEADLINE,
+                    crate::domain::services::typesense::download::fetch_metadata(),
+                )
+                .await
+        },
+        async {
+            !probes.garage
+                || platform_serves_within(
+                    SHARED_PROBE_DEADLINE,
+                    crate::domain::services::garage::download::fetch_metadata(),
+                )
+                .await
+        },
+    );
     let builds = NativeBuilds::read(&metadata, typesense, garage);
     Ok((metadata, builds))
 }
@@ -947,6 +984,31 @@ mod tests {
     use crate::domain::units::quadlet::Quadlet;
     use crate::shared::event_emitter::EventEmitter;
     use std::sync::Arc;
+
+    fn not_found() -> ServiceResult<()> {
+        Err(crate::domain::services::error::ServiceError::Infra(
+            crate::infra::error::InfraError::NotFound("metadata.json".to_string()),
+        ))
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_never_answers_is_an_open_question_within_its_deadline() {
+        // A host that accepts the connection and stalls must not hold a
+        // form or a mode menu for the download client's own minutes: the
+        // probe is dropped at its deadline, and says nothing of the platform.
+        let deadline = std::time::Duration::from_millis(20);
+        let started = std::time::Instant::now();
+        let stalled = std::future::pending::<ServiceResult<()>>();
+        assert!(platform_serves_within(deadline, stalled).await);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn a_probe_answered_in_time_keeps_its_answer() {
+        let deadline = std::time::Duration::from_secs(5);
+        assert!(platform_serves_within(deadline, async { Ok(()) }).await);
+        assert!(!platform_serves_within(deadline, async { not_found() }).await);
+    }
 
     async fn test_state() -> (tempfile::TempDir, AppState) {
         let dir = tempfile::tempdir().expect("temp dir");
