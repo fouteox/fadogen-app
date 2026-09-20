@@ -6,6 +6,7 @@ use crate::AppState;
 use crate::domain::projects::DevMode;
 use crate::domain::services::caddy;
 use crate::domain::services::core::ServiceId;
+use crate::domain::services::datastore::model::ServicesMetadata;
 use crate::domain::services::error::Result as ServiceResult;
 use crate::domain::services::mode::Platform;
 use crate::domain::services::mode::manager::{
@@ -13,7 +14,7 @@ use crate::domain::services::mode::manager::{
     switch_project,
 };
 use crate::domain::services::mode::model::{ModeStatus, ProjectSwitchSteps, UnitPaths};
-use crate::domain::services::mode::native_plan::{self, NativeSwitchPlan};
+use crate::domain::services::mode::native_plan::{self, NativeBuilds, NativeSwitchPlan};
 use crate::domain::services::mode::projects::{ProjectPod, ProjectPodState};
 use crate::domain::services::mode::{data_copy, probe, projects, units};
 use crate::domain::services::php;
@@ -197,9 +198,52 @@ fn platform_serves<T>(probe: crate::domain::services::error::Result<T>) -> bool 
     }
 }
 
-/// Reads the plan's inputs and computes it. The metadata is the cached one,
-/// fetched once, this runs on every mode menu, and the versions a platform
-/// serves do not move between two clicks.
+/// Which shared services a read of the native builds asks the network
+/// about. An unprobed service is reported as served: nothing was asked, and
+/// an open question is not a warning.
+#[derive(Clone, Copy)]
+struct SharedProbes {
+    typesense: bool,
+    garage: bool,
+}
+
+/// The one read of what this platform serves natively, behind both the plan
+/// of a way back and the announcement of a creation form (ADR 0025). The
+/// datastore metadata is the cached one, fetched once. A 404 is the only
+/// answer that says this platform has no binary of a shared service: an
+/// offline machine, a timeout or a 500 say nothing about the platform, and
+/// must not fabricate a warning that would then demand a validation for a
+/// plan nobody can trust.
+async fn read_native_builds(
+    state: &AppState,
+    probes: SharedProbes,
+) -> Result<(ServicesMetadata, NativeBuilds)> {
+    let metadata = state.datastore.service.require_metadata().await?;
+    let typesense = !probes.typesense
+        || platform_serves(crate::domain::services::typesense::download::fetch_metadata().await);
+    let garage = !probes.garage
+        || platform_serves(crate::domain::services::garage::download::fetch_metadata().await);
+    let builds = NativeBuilds::read(&metadata, typesense, garage);
+    Ok((metadata, builds))
+}
+
+/// The native builds this platform serves for the services it may lack,
+/// what a creation form says on the cards of the services a project could
+/// not come back native with (ADR 0025). A form has no project to plan for,
+/// so it reads the facts the plan itself warns from.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_native_builds(state: State<'_, AppState>) -> Result<NativeBuilds> {
+    let probes = SharedProbes {
+        typesense: true,
+        garage: true,
+    };
+    Ok(read_native_builds(&state, probes).await?.1)
+}
+
+/// Reads the plan's inputs and computes it. This runs on every mode menu,
+/// and the versions a platform serves do not move between two clicks. Only
+/// the shared services the project actually uses are probed.
 async fn native_switch_plan(
     state: &AppState,
     project_id: &str,
@@ -207,16 +251,11 @@ async fn native_switch_plan(
     let inputs =
         projects::native_plan_inputs(&state.db, &app_unit_paths()?.reference_dir, project_id)
             .await?;
-    let metadata = state.datastore.service.require_metadata().await?;
-    // Only the services the project actually uses are probed. A 404 is the
-    // only answer that says this platform has no binary, an offline
-    // machine, a timeout or a 500 say nothing about the platform, and must
-    // not fabricate a warning that would then demand a validation for a
-    // plan nobody can trust.
-    let typesense_available = !inputs.derived.shared.typesense
-        || platform_serves(crate::domain::services::typesense::download::fetch_metadata().await);
-    let garage_available = inputs.derived.shared.s3_endpoint.is_none()
-        || platform_serves(crate::domain::services::garage::download::fetch_metadata().await);
+    let probes = SharedProbes {
+        typesense: inputs.derived.shared.typesense,
+        garage: inputs.derived.shared.s3_endpoint.is_some(),
+    };
+    let (metadata, builds) = read_native_builds(state, probes).await?;
     let plan = native_plan::build_plan(&native_plan::NativePlanInputs {
         derived: &inputs.derived,
         installed: &inputs.installed,
@@ -224,8 +263,8 @@ async fn native_switch_plan(
         deposited_cache: inputs.deposited_cache.clone(),
         copy_due: inputs.copy_due,
         metadata: &metadata,
-        typesense_available,
-        garage_available,
+        typesense_available: builds.typesense,
+        garage_available: builds.garage,
     });
     Ok((inputs, plan))
 }
