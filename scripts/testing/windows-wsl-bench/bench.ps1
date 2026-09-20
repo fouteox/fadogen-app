@@ -3,7 +3,7 @@
 # inside it, and what a project costs through the mount.
 #
 # Usage: bench.ps1 -LogDir <directory>
-# Reads PODMAN_VERSION and USER_MODE_NETWORKING from the environment.
+# Reads PODMAN_VERSION, USER_MODE_NETWORKING and IDLE_SECONDS from the environment.
 #
 # Every measure logs its command, its output and its exit code, and the script
 # goes on: a refusal is a result, and must not hide the measures after it.
@@ -174,7 +174,7 @@ Measure-Step 'the pod across a machine restart' {
 # WSL stops an instance nothing holds from Windows. The stretch is longer than
 # its idle timeouts, and `wsl --list --running` reads the state without waking
 # anything. A systemd that restarted would show a new start time for PID 1.
-$idleSeconds = 360
+$idleSeconds = [int] $env:IDLE_SECONDS
 $witness = 'ps -o lstart= -p 1; systemctl --user show fadogen-bench148-pod.service -p ActiveState -p ActiveEnterTimestamp; podman pod ps'
 
 Measure-Step "the pod across $idleSeconds s of idle" {
@@ -227,6 +227,15 @@ cd /app
 for round in 1 2 3; do php read-project.php /app; done
 for round in 1 2 3; do time php artisan --version; done
 cp -a /app /local
+# What each side lists, by find and not by PHP: run 35441151462 counted fewer
+# files through the mount than in its own copy.
+(cd /app && find . -type f | sort) >/tmp/mount.list
+(cd /local && find . -type f | sort) >/tmp/local.list
+wc -l /tmp/mount.list /tmp/local.list
+(cd /app && find . | wc -l; find . -type d | wc -l; find . -type l | wc -l)
+(cd /local && find . | wc -l; find . -type d | wc -l; find . -type l | wc -l)
+diff /tmp/mount.list /tmp/local.list | head -40
+diff /tmp/mount.list /tmp/local.list | grep -c '^[<>]'
 cd /local
 for round in 1 2 3; do php read-project.php /local; done
 for round in 1 2 3; do time php artisan --version; done
