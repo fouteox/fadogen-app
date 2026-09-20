@@ -636,6 +636,13 @@ async fn resolve_pod(
         image: catalog::garage_image(),
         bucket: derived.shared.s3_bucket.clone(),
     });
+    refuse_a_shared_member_port_conflict(
+        &project.name,
+        database.as_ref(),
+        cache.as_ref(),
+        typesense_member.as_ref(),
+        garage_member.as_ref(),
+    )?;
     Ok(ProjectPod {
         project_id: project.id.clone(),
         replayed_off,
@@ -657,6 +664,46 @@ async fn resolve_pod(
         garage_member,
         reverb,
     })
+}
+
+/// Refuses a pod in which a shared member binds a port another member
+/// already binds: they share one network namespace (ADR 0013), so one of
+/// the two would never start and every pass would fail the same way. The
+/// `.env` was valid while the service was native, its port bound on the
+/// host and not in the pod, so only a pod that carries a shared member is
+/// looked at, and every other pod resolves as it did.
+fn refuse_a_shared_member_port_conflict(
+    project_name: &str,
+    database: Option<&ProjectDatabase>,
+    cache: Option<&ProjectCache>,
+    typesense: Option<&ProjectTypesense>,
+    garage: Option<&ProjectGarage>,
+) -> Result<()> {
+    if typesense.is_none() && garage.is_none() {
+        return Ok(());
+    }
+    let mut bound: Vec<(&str, u16)> = vec![("PHP", catalog::FRANKENPHP_HTTP_PORT)];
+    bound.extend(database.map(|database| ("database", database.port)));
+    bound.extend(cache.map(|cache| ("cache", cache.port)));
+    if let Some(typesense) = typesense {
+        bound.push(("Typesense", typesense.port));
+        bound.push(("Typesense", catalog::TYPESENSE_MEMBER_PEERING_PORT));
+    }
+    if garage.is_some() {
+        bound.extend(catalog::GARAGE_MEMBER_PORTS.map(|port| ("Garage", port)));
+    }
+    for (index, (member, port)) in bound.iter().enumerate() {
+        if let Some((other, _)) = bound[..index]
+            .iter()
+            .find(|(other, taken)| taken == port && other != member)
+        {
+            return Err(ServiceError::InvalidInput(format!(
+                "project {project_name} cannot run in a pod: its {member} member and its \
+                 {other} member would both listen on port {port}, change one of them in the .env"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Whether the pod's shared `member` is already decided: its reference copy
@@ -3936,6 +3983,54 @@ mod tests {
         assert_eq!(pod.garage_member, None);
         assert!(pod.garage_start_timeout().is_zero());
         assert_eq!(pod.units().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_shared_member_on_a_port_the_pod_already_binds_refuses_its_project() {
+        // Every member shares the pod's network namespace. A Typesense on
+        // 8080 is fine natively and takes FrankenPHP's port as a member:
+        // one of the two would never start, and every pass would fail the
+        // same way. The project is refused alone, with the port named.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        let project = create_project(&pool, "clashing", "8.4", None).await;
+        let php_root = php_root(&reference_dir);
+        let resolve = |builds| {
+            resolve_project_pod(
+                &pool,
+                &php_root,
+                &reference_dir,
+                &project.id,
+                true,
+                None,
+                builds,
+            )
+        };
+        for (env, port) in [
+            ("TYPESENSE_PORT=8080\n", "8080"),
+            // Garage's own S3 port inside the pod.
+            (
+                "TYPESENSE_PORT=3900\nAWS_ENDPOINT=http://127.0.0.1:3900\n\
+                 AWS_ACCESS_KEY_ID=GK6661646f67656e3067617261\n",
+                "3900",
+            ),
+            ("TYPESENSE_PORT=6379\nSESSION_DRIVER=redis\n", "6379"),
+        ] {
+            write_env(
+                "clashing",
+                &format!(
+                    "SCOUT_DRIVER=typesense\nTYPESENSE_HOST=127.0.0.1\n\
+                     TYPESENSE_API_KEY=fadogen-typesense-key\n{env}"
+                ),
+            );
+            let failure = resolve(no_shared_build()).await.unwrap_err().to_string();
+            assert!(failure.contains(port), "{failure}");
+            // The same `.env` where Typesense is native binds nothing in
+            // the pod: nothing to refuse, as before.
+            resolve(NativeBuilds::all_served()).await.unwrap();
+        }
     }
 
     #[tokio::test]
