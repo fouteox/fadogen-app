@@ -3,7 +3,9 @@ import { testI18n } from "@/test/render";
 import { DEV_MODE, type HostWarning, type PodmanStatus } from "@/types";
 import {
   announcesLinger,
+  containerModeCommand,
   containerModeNextStep,
+  containerModeUnavailableReason,
   hostWarningNotice,
   shownMachineState,
 } from "./podman";
@@ -147,6 +149,7 @@ describe("the next step of an unavailable Engine", () => {
     minimumVersion: "5.4",
     platformSupported: true,
     probeError: null,
+    wslCommand: unavailableReason === "wslUnavailable" ? "wsl --install --no-distribution" : null,
     unavailableReason,
   });
 
@@ -172,5 +175,42 @@ describe("the next step of an unavailable Engine", () => {
   test("is absent when the Engine is available", async () => {
     const { t } = await testI18n("en");
     expect(containerModeNextStep(t, engine(null), { hasMachine: false })).toBeNull();
+  });
+
+  test("says of a missing WSL that it is WSL, and never that Podman is missing", async () => {
+    const { t } = await testI18n("en");
+    const reason = containerModeUnavailableReason(t, engine("wslUnavailable"));
+    expect(reason).toContain("WSL 2");
+    expect(reason).not.toBe(containerModeUnavailableReason(t, engine("podmanNotInstalled")));
+  });
+
+  test("leaves the WSL command to the user, with the rights it asks for", async () => {
+    const { t } = await testI18n("en");
+    const step = containerModeNextStep(t, engine("wslUnavailable"), { hasMachine: true });
+    expect(step).toContain("never installs WSL");
+    expect(step).toContain("administrator");
+    expect(containerModeCommand(engine("wslUnavailable"))).toBe("wsl --install --no-distribution");
+  });
+
+  test("sends a WSL that did not answer to `wsl --status`, never to Podman", async () => {
+    const { t } = await testI18n("en");
+    const status = { ...engine("wslProbeFailed"), probeError: "timed out" };
+    expect(containerModeUnavailableReason(t, status)).toBe("WSL could not be probed: timed out");
+    const step = containerModeNextStep(t, status, { hasMachine: true });
+    expect(step).toContain("wsl --status");
+    expect(step).not.toContain("podman");
+  });
+
+  test("hands out a command for a missing WSL alone", () => {
+    for (const reason of [
+      null,
+      "platformUnsupported",
+      "podmanNotInstalled",
+      "podmanTooOld",
+      "wslProbeFailed",
+      "probeFailed",
+    ] as const) {
+      expect(containerModeCommand({ ...engine(reason), wslCommand: "wsl --update" })).toBeNull();
+    }
   });
 });

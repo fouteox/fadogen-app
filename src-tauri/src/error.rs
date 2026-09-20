@@ -92,6 +92,9 @@ pub(crate) enum ErrorArgs {
     Action {
         action: String,
     },
+    Command {
+        command: String,
+    },
     StepDetail {
         step: String,
         detail: String,
@@ -229,6 +232,13 @@ impl ErrorInfo for ServiceError {
                 "Podman is not installed",
                 ErrorArgs::None {},
             ),
+            Self::WslUnavailable { command } => (
+                "wslUnavailable",
+                "WSL 2 is not available on this computer; run `{{command}}` yourself in an administrator terminal",
+                ErrorArgs::Command {
+                    command: command.clone(),
+                },
+            ),
             Self::PodmanTooOld { version, minimum } => (
                 "podmanTooOld",
                 "Podman {{version}} is too old, {{minimum}} or later is required",
@@ -241,6 +251,11 @@ impl ErrorInfo for ServiceError {
                 "containerModeUnsupportedPlatform",
                 "Container mode is only available on Linux and on macOS with Apple silicon",
                 ErrorArgs::None {},
+            ),
+            Self::WslProbeFailed(d) => (
+                "wslProbeFailed",
+                "WSL could not be probed: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
             ),
             Self::PodmanProbeFailed(d) => (
                 "podmanProbeFailed",

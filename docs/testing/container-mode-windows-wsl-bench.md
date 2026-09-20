@@ -119,10 +119,41 @@ Jouée comme `probe_with_token` la joue dans `src-tauri/src/domain/services/mode
 - Podman relaie la sortie UTF-16 de `wsl.exe` telle quelle, d'où des lignes aux lettres espacées dans certains journaux : run 2, l. 38.
 - Au démarrage, Podman signale qu'un autre processus écoute déjà sur le tube Docker par défaut du runner : run 2, l. 62. Sans effet sur les mesures.
 
+## Prérequis de l'hôte, par #232
+
+Le 2026-09-20, [#232](https://github.com/fouteox/tauri-fadogen/issues/232) donne à la détection du Moteur un bloqueur de plus, `wslUnavailable`, distinct de `podmanNotInstalled`. Rien de cette section n'a tourné sous Windows : le portail reste fermé jusqu'à [#234](https://github.com/fouteox/tauri-fadogen/issues/234), et tout ce qui suit est lu dans le code de Podman, sauf la sortie d'un WSL sain, qui vient du banc.
+
+Ce que l'app sonde : `wsl --status`, lancée par elle, avec `WSL_UTF8=1` sur cette seule commande. Aucune commande `podman` en lecture seule ne dit qu'un WSL manque. `podman --version` répond sans toucher au provider. `podman machine list` lit les fichiers de configuration des machines et ne demande leur état qu'à celles qui existent : `pkg/machine/shim/host.go`, l. 31-45 au tag v5.4.0 et l. 38-70 au tag v6.0.2. Seule `podman machine init` rencontre un WSL absent, et la 5.4.0 entreprend alors de l'installer, boîte de dialogue et `dism` compris : `checkAndInstallWSL` et `attemptFeatureInstall`, `pkg/machine/wsl/machine.go`, l. 313-346 et 348-395 au tag v5.4.0. L'app ne doit jamais provoquer ce chemin, donc elle sonde avant.
+
+Comment la sortie est lue : comme Podman la lit. La 5.4.0 cherche « kernel file is not found » dans la sortie décodée en UTF-16 et prend un code de sortie non nul pour un WSL absent : `pkg/machine/wsl/wutil/wutil.go`, l. 90-108 et 121-130. La 6.0.2 pose `WSL_UTF8=1`, ajoute « The Windows Subsystem for Linux is not installed » et les deux textes de la fonctionnalité « Virtual Machine Platform » éteinte, et garde la règle du code de sortie : même fichier, l. 17-23, 31-35 et 54-122. Les textes sont identiques au tag v6.1.2. Les fixtures des tests de l'app sont celles du test de Podman, `wutil_test.go`, l. 13-46 au tag v6.0.2, et la sortie d'un WSL sain est celle du run 4, l. 14.
+
+| Lecture                                           | Statut de l'app                  | Commande nommée                   |
+| ------------------------------------------------- | -------------------------------- | --------------------------------- |
+| texte « is not installed », ou échec sans texte   | `NotInstalled`                   | `wsl --install --no-distribution` |
+| texte « kernel file is not found »                | `KernelMissing`                  | `wsl --update`                    |
+| l'un des deux textes « Virtual Machine Platform » | `VirtualMachinePlatformDisabled` | `wsl --install --no-distribution` |
+| `wsl.exe` introuvable                             | `NotInstalled`                   | `wsl --install --no-distribution` |
+| rien de tout cela, code 0                         | `Ready`                          | aucune                            |
+
+Les deux commandes sont celles que `wsl.exe` imprime lui-même dans ces textes. `--no-distribution` est repris du texte de la fonctionnalité éteinte pour le WSL absent aussi, Podman n'ayant l'usage d'aucune distribution de l'utilisateur. L'app ne lance aucune des deux : elles demandent des droits administrateur. Un texte connu l'emporte sur le code de sortie, là où la 6.0.2 lit tout échec comme un WSL absent : l'app garde ainsi la commande du noyau manquant. Une sonde sans réponse, délai de 30 s dépassé ou erreur de lancement, rend le bloqueur `wslProbeFailed` et ne dit rien de WSL.
+
+Une version par défaut à 1 ne bloque pas : Podman importe sa distribution par `wsl --import … --version 2` quelle que soit la valeur par défaut, `pkg/machine/wsl/machine.go`, l. 84 au tag v6.0.2. Le composant WSL 1 éteint ne bloque pas non plus, `IsWSLInstalled` de la 6.0.2 ne le lisant pas : `wutil.go`, l. 80-83.
+
+Le plancher 5.4 se lit sur le client seul. `detect` n'appelle que `podman --version` et ne demande jamais sa version au moteur de la machine : le client 5.4.2 du run 2 et son moteur 5.6.1 passent donc le plancher, tenu par le test `the_floor_is_read_on_the_client_and_never_on_the_engine_of_the_machine`. C'était déjà vrai avant ce ticket, qui n'ajoute que le test.
+
+Versions de Windows : aucune garde dans l'app. Qualifié par ce banc : Windows Server 2025 au build 26100, celui de Windows 11 24H2, x86_64, avec WSL 2.7.13 déjà installé. Non qualifié, et non refusé : Windows 10, Windows 11 de bureau, arm64. Lu et non mesuré : le provider WSL de Podman 6.0.2 et 6.1.2 ne refuse lui-même que les builds antérieurs à 18362 et n'installe rien d'automatique avant 19041, `pkg/machine/wsl/machine.go`, l. 303-309. L'issue disait que Podman 6 n'installe plus WSL : à la lecture, la 6 a perdu le contrôle préalable et l'installation du noyau de la 5.4, mais active encore les deux fonctionnalités Windows par `dism` quand l'import échoue sur une erreur HCS, `stubber.go`, l. 48-55 et `machine.go`, l. 351-369 au tag v6.0.2.
+
+Non mesuré, faute d'un hôte sans WSL :
+
+- La sortie réelle et le code de sortie de `wsl --status` sur un Windows sans WSL, avec le noyau manquant, et avec la fonctionnalité éteinte. Le banc n'a relevé que le code de la dernière des trois commandes de son étape `host`, pas celui de `--status`.
+- Un Windows localisé. Les textes lus sont anglais : un WSL français au noyau manquant ou à la fonctionnalité éteinte, s'il sort en 0, se lit `Ready`, et l'échec n'apparaît qu'à `machine init`. Un WSL absent qui sort en erreur se lit `NotInstalled` dans toutes les langues.
+- L'encodage du `wsl.exe` livré avec Windows, qui ignore `WSL_UTF8`. L'app décode l'UTF-16LE quand la sortie porte un octet nul, sur la foi du décodage de la 5.4.0.
+- Que `wsl --install --no-distribution` suffise sur un Windows 10, et le redémarrage qu'il demande.
+
 ## Non joué
 
 - **Windows 10.** Aucun runner GitHub ne l'offre, et l'hôte du banc est un Windows Server 2025 au build 26100, celui de Windows 11 24H2. Que Podman 6 refuse Windows 10 vient de l'issue et n'a pas été mesuré. La question que le plancher 5.4 rouvrait reste ouverte, et demande une vraie machine Windows 10.
-- **Un vrai Windows 11 de bureau.** Édition Famille ou Pro, pare-feu et antivirus d'un poste, projet sur `C:` sous le profil de l'utilisateur, WSL installé par l'utilisateur. Le runner arrive avec WSL déjà installé et un compte administrateur : l'installation de WSL et ses droits n'ont pas été mesurés.
+- **Un vrai Windows 11 de bureau.** Édition Famille ou Pro, pare-feu et antivirus d'un poste, projet sur `C:` sous le profil de l'utilisateur, WSL installé par l'utilisateur. Le runner arrive avec WSL déjà installé et un compte administrateur : l'installation de WSL et ses droits n'ont pas été mesurés, et la détection d'un WSL absent de [#232](#prérequis-de-lhôte-par-232) repose sur une lecture du code de Podman.
 - **Un moteur 5.4 dans la machine.** Le client 5.4.2 amène un moteur 5.6.1, et rien n'a forcé une image plus ancienne.
 - **Le mode réseau `mirrored` de WSL**, qui change la portée du loopback, et toute configuration de `.wslconfig`.
 - **L'adresse du pair vue par le service natif**, et de vrais Mailpit, Reverb, Typesense et Garage natifs joints par `192.168.127.254`. Les serveurs du banc sont des scripts Python.

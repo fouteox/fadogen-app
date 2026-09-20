@@ -1108,6 +1108,11 @@ mod image_tests {
         async fn client_version(&self) -> crate::infra::podman::Result<Option<String>> {
             unreachable!()
         }
+        async fn wsl_status(
+            &self,
+        ) -> crate::infra::podman::Result<Option<crate::infra::podman::WslStatus>> {
+            unreachable!()
+        }
         async fn default_machine_user_mode_networking(
             &self,
         ) -> crate::infra::podman::Result<Option<bool>> {
