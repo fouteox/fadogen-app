@@ -167,3 +167,28 @@ describe("the host warnings of the Engine card", () => {
     expect(screen.getByText(/starts 90 seconds late/)).toBeTruthy();
   });
 });
+
+describe("the blocker of the Engine card", () => {
+  /** A Windows host whose WSL lacks the kernel, Podman installed. */
+  function withoutWsl(): ModeStatus {
+    const status = modeStatus(null);
+    return {
+      ...status,
+      podman: { ...status.podman, wslCommand: "wsl --update", unavailableReason: "wslUnavailable" },
+    };
+  }
+
+  test("names the command a missing WSL asks of the user, beside the Podman it found", async () => {
+    const { container } = await renderCard(withoutWsl());
+    expect(screen.getByText("wsl --update").tagName).toBe("CODE");
+    expect(container.textContent).toContain("WSL 2 is not available");
+    expect(container.textContent).toContain("Version 6.0.2");
+    expect(container.textContent).not.toContain("Podman is not installed");
+  });
+
+  test("drops the command once a poll finds WSL", async () => {
+    const { container, observe } = await renderCard(withoutWsl());
+    observe(modeStatus(null));
+    await waitFor(() => expect(container.textContent).not.toContain("wsl --update"));
+  });
+});
