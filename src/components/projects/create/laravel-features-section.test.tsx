@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { QueryClient } from "@tanstack/react-query";
 import { screen, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import type { NativeBuilds } from "@/bindings";
@@ -122,6 +123,19 @@ describe("what the creation form says of a service with no native build", () => 
   test("facts read over IPC reach the cards once they land", async () => {
     mockIPC((cmd) => (cmd === "get_native_builds" ? WINDOWS_BUILDS : null));
     await renderWithProviders(<Harness mode={Mode.container} />, { client: testQueryClient() });
+    await waitFor(() => expect(screen.getByText(WAY_BACK.en[1])).toBeTruthy());
+  });
+
+  test("a form opened after an outage probes again instead of trusting its answer", async () => {
+    // A probe the network failed answered "served", and that answer sits in
+    // the cache, still fresh by the app's own 30 seconds. The form must not
+    // read it as a fact: the plan of a way back probes at every menu.
+    mockIPC((cmd) => (cmd === "get_native_builds" ? WINDOWS_BUILDS : null));
+    const client = new QueryClient({
+      defaultOptions: { queries: { staleTime: 30_000, retry: false } },
+    });
+    client.setQueryData(modeKeys.nativeBuilds(), MACOS_BUILDS);
+    await renderWithProviders(<Harness mode={Mode.container} />, { client });
     await waitFor(() => expect(screen.getByText(WAY_BACK.en[1])).toBeTruthy());
   });
 

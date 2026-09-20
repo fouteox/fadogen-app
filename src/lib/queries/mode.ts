@@ -11,11 +11,14 @@ export const modeQueries = {
     }),
   // Read again at every form: a probe the network failed answers "served",
   // an open question not being a warning, and that answer must not outlive
-  // the outage. A read that failed outright is not retried into.
+  // the outage, nor sit out the freshness the app gives every query while
+  // the plan of a way back probes again. A read that failed outright is not
+  // retried into.
   nativeBuilds: () =>
     queryOptions({
       queryKey: modeKeys.nativeBuilds(),
       queryFn: () => api.getNativeBuilds(),
+      staleTime: 0,
       retry: false,
     }),
   unitLogs: (service: string) =>
