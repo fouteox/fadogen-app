@@ -145,6 +145,14 @@ export function hostWarningNotice(t: TFunction, warning: HostWarning): HostWarni
         command: warning.command,
         detail: null,
       };
+    case "userModeNetworkingOff":
+      return {
+        message: t(
+          "The default Podman Machine runs without user-mode networking: no pod can reach the services Fadogen runs on this computer. Fadogen never changes a Machine that holds your own containers. Turn the mode on yourself, knowing that the first command stops every container of the Machine:",
+        ),
+        command: warning.command,
+        detail: null,
+      };
   }
 }
 

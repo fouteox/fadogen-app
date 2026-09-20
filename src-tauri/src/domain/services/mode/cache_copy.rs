@@ -1108,6 +1108,11 @@ mod image_tests {
         async fn client_version(&self) -> crate::infra::podman::Result<Option<String>> {
             unreachable!()
         }
+        async fn default_machine_user_mode_networking(
+            &self,
+        ) -> crate::infra::podman::Result<Option<bool>> {
+            unreachable!()
+        }
         async fn list_machines(&self) -> crate::infra::podman::Result<Vec<Machine>> {
             unreachable!()
         }

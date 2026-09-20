@@ -21,6 +21,11 @@ const NETWORK_ONLINE: HostWarning = {
   state: "inactive",
 };
 
+const USER_MODE_NETWORKING: HostWarning = {
+  kind: "userModeNetworkingOff",
+  command: "podman machine stop\npodman machine set --user-mode-networking\npodman machine start",
+};
+
 describe("the Machine state the dashboard shows", () => {
   test("is the polled state on a host that has a Machine", () => {
     expect(shownMachineState({ hasMachine: true, machine: "stopped" }, null)).toBe("stopped");
@@ -84,6 +89,31 @@ describe("what a host warning says", () => {
     const notice = hostWarningNotice(i18n.t.bind(i18n), { ...NETWORK_ONLINE, state: "failed" });
     expect(notice.message).toContain("network-online.target is failed");
     expect(notice.command).toBe(NETWORK_ONLINE.command);
+    expect(notice.detail).toBeNull();
+  });
+
+  test.each([
+    ["en", "without user-mode networking"],
+    ["fr", "sans le mode réseau utilisateur"],
+  ])("a Machine without user-mode networking names the mode in %s", async (language, fragment) => {
+    const i18n = await testI18n(language);
+    const notice = hostWarningNotice(i18n.t.bind(i18n), USER_MODE_NETWORKING);
+    expect(notice.message).toContain(fragment);
+  });
+
+  test.each([
+    ["en", "stops every container"],
+    ["fr", "arrête tous les conteneurs"],
+  ])("it says in %s what the gesture left to the user costs", async (language, fragment) => {
+    const i18n = await testI18n(language);
+    const notice = hostWarningNotice(i18n.t.bind(i18n), USER_MODE_NETWORKING);
+    expect(notice.message).toContain(fragment);
+  });
+
+  test("a Machine without user-mode networking carries the commands and no detail", async () => {
+    const i18n = await testI18n("en");
+    const notice = hostWarningNotice(i18n.t.bind(i18n), USER_MODE_NETWORKING);
+    expect(notice.command).toBe(USER_MODE_NETWORKING.command);
     expect(notice.detail).toBeNull();
   });
 });
