@@ -58,6 +58,12 @@ impl PodmanCli {
         cmd
     }
 
+    /// `command` as [`PodmanPort::ssh`] carries it over the channel.
+    fn channel_command(&self, command: &[&str]) -> Command {
+        let (program, args) = self.channel.invocation(command);
+        self.command(program, &args)
+    }
+
     /// The arguments that create the default Machine. Under WSL the host
     /// gateway only exists with user-mode networking, and no address reaches
     /// the Windows loopback without it. Every other provider always runs
@@ -157,8 +163,7 @@ impl PodmanPort for PodmanCli {
     /// Both join `command` with spaces for a shell that re-splits it, so a
     /// word that must survive intact has to be shell-quoted by the caller.
     async fn ssh(&self, command: &[&str], stdin: Option<&[u8]>) -> Result<CommandOutput> {
-        let (program, args) = self.channel.invocation(command);
-        let mut cmd = self.command(program, &args);
+        let mut cmd = self.channel_command(command);
         if stdin.is_some() {
             cmd.stdin(Stdio::piped());
         }
@@ -384,6 +389,18 @@ mod tests {
             .collect();
         assert_eq!(removed, ["WSL_UTF8"]);
         assert_eq!(args_of(&cmd), ["machine", "list"]);
+    }
+
+    #[test]
+    fn windows_strips_wsl_utf8_from_a_command_run_in_the_machine() {
+        let cmd = PodmanCli::for_os("windows").channel_command(&["systemctl", "--user", "start"]);
+        assert_eq!(cmd.as_std().get_program(), "podman");
+        assert_eq!(args_of(&cmd)[..2], ["machine", "ssh"]);
+        assert!(
+            cmd.as_std()
+                .get_envs()
+                .any(|(key, value)| key == WSL_UTF8 && value.is_none())
+        );
     }
 
     #[test]
