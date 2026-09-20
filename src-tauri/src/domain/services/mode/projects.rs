@@ -599,15 +599,23 @@ async fn resolve_pod(
     // Typesense and Garage are members only where the platform has no
     // native build to join on the gateway, and a member already deposited
     // stays whatever the fact says (ADR 0025).
-    let typesense_member = shared_member(
-        derived.shared.typesense,
-        member_is_deposited(reference_dir, &catalog::project_typesense_file_name(&slug))?,
-        native_builds.typesense,
-    )
-    .then(|| ProjectTypesense {
-        image: catalog::typesense_image(),
-        port: derived.shared.typesense_port.unwrap_or(8108),
-    });
+    let typesense_deposited =
+        member_is_deposited(reference_dir, &catalog::project_typesense_file_name(&slug))?;
+    // The port is derived with the use itself: no use, no port, no member.
+    let typesense_member = derived
+        .shared
+        .typesense_port
+        .filter(|_| {
+            shared_member(
+                derived.shared.typesense,
+                typesense_deposited,
+                native_builds.typesense,
+            )
+        })
+        .map(|port| ProjectTypesense {
+            image: catalog::typesense_image(),
+            port,
+        });
     let garage_member = shared_member(
         derived.shared.s3_endpoint.is_some(),
         member_is_deposited(reference_dir, &catalog::project_garage_file_name(&slug))?,

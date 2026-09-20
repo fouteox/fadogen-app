@@ -178,6 +178,16 @@ impl ProjectTarget {
         }
     }
 
+    /// Whether this target may ask the platform which native builds it
+    /// serves, a question the network answers: the developer's own gesture
+    /// that switches a pod on. The internal redeposits run in loops over
+    /// every project, a port that moved or a default PHP version that
+    /// changed, and must not queue a probe per project behind an offline
+    /// host; a pod switched off gains no member it would not start.
+    fn asks_the_platform(self) -> bool {
+        matches!(self, Self::Container(true) | Self::Born(_))
+    }
+
     /// Whether this target IS the developer's decision, as opposed to the
     /// internal redeposit of a reconciliation: only an explicit one records
     /// a durable birth intent and commits a mode.
@@ -327,11 +337,12 @@ pub async fn switch_project(
     // just stopped (review of PR #63).
     // Whether the platform serves a native Typesense and Garage decides
     // whether the pod carries them as members (ADR 0025). Asked once per
-    // gesture and before the lock, the answer coming from the network, and
-    // only for a service the project uses with no member deposited yet: a
-    // deposited member stays whatever the answer. A question that cannot
+    // gesture and before the lock, the answer coming from the network, only
+    // by the developer's own gesture that switches a pod on, and only for a
+    // service the project uses with no member deposited yet: a deposited
+    // member stays whatever the answer. A question that cannot
     // even be put is left open here, the resolution below surfaces why.
-    let native_builds = if target.is_container() {
+    let native_builds = if target.asks_the_platform() {
         match projects::undeposited_shared_use(pool, &unit_paths.reference_dir, project_id).await {
             Ok(asked) if asked.any() => steps.native_builds(asked).await,
             _ => NativeBuilds::all_served(),
@@ -673,7 +684,19 @@ pub async fn switch_project(
 
     // `None` after a broken boundary: nothing verifiably landed at all.
     let mut deposit_failed_files: Option<std::collections::HashSet<String>> = None;
-    let deposit_skipped = stale_removal_failed && pod.enabled;
+    // A Garage member reads its configuration in a volume, which has to
+    // hold the file before the member is even deposited: a member landed
+    // without it would crash-loop at every Machine boot and every launch,
+    // none of which writes that file (ADR 0025).
+    let mut config_write_failed = false;
+    if pod.enabled
+        && let Err(failure) = super::garage_member::write_config(podman, &pod).await
+    {
+        log::warn!("[Mode] The Garage configuration was not written: {failure}");
+        first_failure.get_or_insert(failure);
+        config_write_failed = true;
+    }
+    let deposit_skipped = (stale_removal_failed || config_write_failed) && pod.enabled;
     if deposit_skipped {
         // An ON deposit would land an ENABLED pod definition beside the
         // surviving stale member: skipping the immediate start is not
@@ -684,7 +707,8 @@ pub async fn switch_project(
         // retry the removal and the deposit together (review of PR #63).
         // An OFF deposit stays safe: disabled, nothing starts it at boot.
         log::warn!(
-            "[Mode] Pod {} not redeposited: its stale members could not be removed",
+            "[Mode] Pod {} not redeposited: its stale members could not be removed, or its \
+             Garage configuration could not be written",
             pod.slug
         );
     } else {
@@ -850,14 +874,10 @@ written: {e}",
         }
     } else {
         let service = pod.pod_service();
-        // A Garage member reads its configuration in a volume, which has to
-        // hold the file before the pod starts (ADR 0025).
-        match super::garage_member::write_config(podman, &pod).await {
-            Err(failure) => Err(failure),
-            Ok(()) if needing => {
-                units::restart_services(podman, std::slice::from_ref(&service)).await
-            }
-            Ok(()) => units::start_services(podman, std::slice::from_ref(&service)).await,
+        if needing {
+            units::restart_services(podman, std::slice::from_ref(&service)).await
+        } else {
+            units::start_services(podman, std::slice::from_ref(&service)).await
         }
     };
     let gesture_ok = gesture.is_ok();
@@ -1441,9 +1461,9 @@ mod tests {
         let podman = ScriptedPodman::new()
             .ssh_output(ok_ssh()) // image exists: php
             .ssh_output(ok_ssh()) // image exists: garage
+            .ssh_output(ok_ssh()) // the configuration, through tee
             .ssh_output(ok_ssh()) // batched deposit
             .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()) // the configuration, through tee
             .ssh_output(ok_ssh()) // restart of the pod
             .ssh_output(active()) // the member has settled
             .ssh_output(status()) // ready
@@ -1500,9 +1520,13 @@ mod tests {
             "podman image exists docker.io/dxflrs/garage:v2.4.1"
         );
         assert!(
-            words(&calls[4]).starts_with("podman run --rm -i --user 0:0 --volume fadogen-storing-"),
+            words(&calls[2]).starts_with("podman run --rm -i --user 0:0 --volume fadogen-storing-"),
             "{}",
-            words(&calls[4])
+            words(&calls[2])
+        );
+        assert!(
+            matches!(&calls[3], PodmanCall::Ssh { stdin: Some(_), .. }),
+            "the member is only deposited once its configuration is written"
         );
         assert_eq!(
             words(&calls[5]),
@@ -1573,6 +1597,74 @@ mod tests {
                 .iter()
                 .any(|call| words(call).contains("/garage")),
             "the deposited member is still driven"
+        );
+    }
+
+    #[test]
+    fn only_the_developers_own_switch_on_asks_the_platform() {
+        // The internal redeposits loop over every project, and a probe per
+        // project behind an offline host would queue ten seconds each. A
+        // pod switched off, or a project leaving for the native side, gains
+        // no member.
+        assert!(ProjectTarget::Container(true).asks_the_platform());
+        assert!(ProjectTarget::Born(None).asks_the_platform());
+        assert!(!ProjectTarget::Container(false).asks_the_platform());
+        assert!(!ProjectTarget::ContainerRecorded.asks_the_platform());
+        assert!(!ProjectTarget::Native.asks_the_platform());
+    }
+
+    #[tokio::test]
+    async fn a_garage_configuration_that_cannot_be_written_deposits_no_member() {
+        // No launch and no Machine boot writes that file: a member landed
+        // without it would crash-loop until the next gesture (ADR 0025).
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_storing_on_s3(&pool, "unwritten").await;
+        claim_port(&pool, &project.id, 20779).await;
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists: php
+            .ssh_output(ok_ssh()) // image exists: garage
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(125),
+                stdout: String::new(),
+                stderr: "no space left on device".into(),
+            });
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps {
+            native_builds: Some(NativeBuilds {
+                garage: false,
+                ..NativeBuilds::all_served()
+            }),
+            ..RecordingProjectSteps::default()
+        };
+
+        let failure = switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
+            },
+            &project.id,
+            ProjectTarget::Container(true),
+            &mut steps,
+        )
+        .await
+        .expect_err("the gesture surfaces the refusal");
+
+        assert!(
+            failure.to_string().contains("no space left on device"),
+            "{failure}"
+        );
+        assert_eq!(podman.calls().len(), 3, "nothing was deposited nor started");
+        assert!(
+            !unit_paths
+                .reference_dir
+                .join("fadogen-unwritten-garage.container")
+                .exists()
         );
     }
 
