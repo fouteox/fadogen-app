@@ -13,6 +13,7 @@ pub mod data_copy;
 pub mod database;
 pub mod engine;
 pub mod env_services;
+pub mod garage_member;
 pub mod images;
 pub mod linger;
 pub mod machine;

@@ -125,9 +125,48 @@ pub fn database_major(
         .unwrap_or_else(|| catalog::highest_database_major(engine).to_string())
 }
 
+/// Whether a project's pod carries a shared service, Typesense or Garage,
+/// as a member of its own (ADR 0025).
+///
+/// Never for a project whose `.env` does not use the service. Then the
+/// member already deposited decides, as it does for the cache: it holds the
+/// data, and the fact below comes from a network probe that answers
+/// "served" whenever it gets no answer, so a host gone offline must not
+/// redeposit its pod without the member it runs. With no deposit, the
+/// platform's native build decides: the pod joins a native service on the
+/// gateway, and carries the service itself where there is none to join.
+pub fn shared_member(uses: bool, deposited: bool, native_build: bool) -> bool {
+    uses && (deposited || !native_build)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_service_is_a_member_only_where_no_native_build_serves_it() {
+        // (uses, deposited, native build) -> member.
+        for (uses, deposited, native_build, member) in [
+            // macOS and Linux: a native build, the gateway leads to it.
+            (true, false, true, false),
+            // Windows: none, the pod carries the service.
+            (true, false, false, true),
+            // A deposited member outlives an unanswered probe, which reads
+            // as a native build, and a build published since.
+            (true, true, true, true),
+            (true, true, false, true),
+            // A `.env` that dropped the service drops the member, whatever
+            // was deposited.
+            (false, true, false, false),
+            (false, false, false, false),
+        ] {
+            assert_eq!(
+                shared_member(uses, deposited, native_build),
+                member,
+                "uses {uses}, deposited {deposited}, native build {native_build}"
+            );
+        }
+    }
 
     fn service(service_type: ServiceType, major: &str, port: u16) -> ServiceVersion {
         ServiceVersion::new(service_type, major, "0.0.0", "sha", port)

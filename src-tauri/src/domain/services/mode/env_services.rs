@@ -30,16 +30,24 @@ pub struct DerivedServices {
     pub shared: DerivedShared,
 }
 
-/// The shared services a project's `.env` points at. Unlike the database and
-/// the cache these never become pod members: they stay native in both modes
-/// and a pod reaches them on the host gateway (ADR 0025), so what the
-/// derivation reports here is which host addresses have to move.
+/// The shared services a project's `.env` points at. They stay native in
+/// both modes and a pod reaches them on the host gateway (ADR 0025), so what
+/// the derivation reports here is which host addresses have to move. Where
+/// the platform has no native build of Typesense or Garage the pod carries
+/// the service itself, and the derivation also reports what that member is
+/// started with.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DerivedShared {
     /// Scout drives Typesense and `TYPESENSE_HOST` names the host loopback.
     /// Only that host moves: `TYPESENSE_PORT` already carries the native
     /// port the generation wrote.
     pub typesense: bool,
+    /// `TYPESENSE_PORT` when [`Self::typesense`] holds, Scout's own default
+    /// when the `.env` names none: the port a Typesense member listens on.
+    pub typesense_port: Option<u16>,
+    /// `AWS_BUCKET` when [`Self::s3_endpoint`] holds: the bucket a Garage
+    /// member is initialized with.
+    pub s3_bucket: Option<String>,
     /// `AWS_ENDPOINT` on the host loopback, which is the native Garage (or
     /// whatever S3 server the user runs there). Its port and path stand.
     pub s3_endpoint: Option<SharedEndpoint>,
@@ -332,16 +340,25 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
         }
     });
 
+    // Scout only talks to Typesense when it is the driver, and only a
+    // loopback host is the machine's own server: a project indexing on a
+    // remote Typesense is reached from the pod as it is.
+    let typesense = get("SCOUT_DRIVER") == Some("typesense")
+        && get("TYPESENSE_HOST").is_some_and(is_loopback_host);
+    // An endpoint is the only thing that tells a local S3 from a remote
+    // one: a project storing on a real S3 carries one too, and the pod
+    // reaches that one exactly as the .env writes it.
+    let s3_endpoint = get("AWS_ENDPOINT").and_then(loopback_endpoint);
     let shared = DerivedShared {
-        // Scout only talks to Typesense when it is the driver, and only a
-        // loopback host is the machine's own server: a project indexing on
-        // a remote Typesense is reached from the pod as it is.
-        typesense: get("SCOUT_DRIVER") == Some("typesense")
-            && get("TYPESENSE_HOST").is_some_and(is_loopback_host),
-        // An endpoint is the only thing that tells a local S3 from a remote
-        // one: a project storing on a real S3 carries one too, and the pod
-        // reaches that one exactly as the .env writes it.
-        s3_endpoint: get("AWS_ENDPOINT").and_then(loopback_endpoint),
+        typesense,
+        // 8108 is the default of Scout's published `config/scout.php`.
+        typesense_port: typesense.then(|| port_or(get("TYPESENSE_PORT"), 8108)),
+        s3_bucket: s3_endpoint
+            .as_ref()
+            .and_then(|_| get("AWS_BUCKET"))
+            .filter(|bucket| !bucket.is_empty())
+            .map(str::to_string),
+        s3_endpoint,
         // The name is composed the way the Caddyfile mounts its block and
         // the generation writes the `.env`, never spelled out here: the
         // three sides drifting apart is what issue #157 was.
@@ -1543,7 +1560,10 @@ TYPESENSE_HOST=127.0.0.1
 TYPESENSE_PORT=8108
 TYPESENSE_PROTOCOL=http
 ";
-        assert!(derive_services(env, Dialect::Laravel).shared.typesense);
+        let shared = derive_services(env, Dialect::Laravel).shared;
+        assert!(shared.typesense);
+        // What a Typesense member would listen on (ADR 0025).
+        assert_eq!(shared.typesense_port, Some(8108));
     }
 
     #[test]
@@ -1560,14 +1580,17 @@ AWS_BUCKET=myapp
 AWS_ENDPOINT=http://127.0.0.1:3900
 AWS_USE_PATH_STYLE_ENDPOINT=true
 ";
+        let shared = derive_services(env, Dialect::Laravel).shared;
         assert_eq!(
-            derive_services(env, Dialect::Laravel).shared.s3_endpoint,
+            shared.s3_endpoint,
             Some(SharedEndpoint {
                 scheme: "http".into(),
                 port: Some(3900),
                 path: String::new(),
             })
         );
+        // What a Garage member would be initialized with (ADR 0025).
+        assert_eq!(shared.s3_bucket.as_deref(), Some("myapp"));
     }
 
     #[test]

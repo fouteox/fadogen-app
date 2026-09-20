@@ -14,7 +14,7 @@ use crate::domain::services::mode::manager::{
     switch_project,
 };
 use crate::domain::services::mode::model::{ModeStatus, ProjectSwitchSteps, UnitPaths};
-use crate::domain::services::mode::native_plan::{self, NativeBuilds, NativeSwitchPlan};
+use crate::domain::services::mode::native_plan::{self, NativeBuilds, NativeSwitchPlan, SharedUse};
 use crate::domain::services::mode::projects::{ProjectPod, ProjectPodState};
 use crate::domain::services::mode::{data_copy, probe, projects, units};
 use crate::domain::services::php;
@@ -219,15 +219,6 @@ async fn platform_serves_within<T>(
     }
 }
 
-/// Which shared services a read of the native builds asks the network
-/// about. An unprobed service is reported as served: nothing was asked, and
-/// an open question is not a warning.
-#[derive(Clone, Copy)]
-struct SharedProbes {
-    typesense: bool,
-    garage: bool,
-}
-
 /// The one read of what this platform serves natively, behind both the plan
 /// of a way back and the announcement of a creation form (ADR 0025). The
 /// datastore metadata is the cached one, fetched once. A 404 is the only
@@ -237,7 +228,7 @@ struct SharedProbes {
 /// plan nobody can trust.
 async fn read_native_builds(
     state: &AppState,
-    probes: SharedProbes,
+    probes: SharedUse,
 ) -> Result<(ServicesMetadata, NativeBuilds)> {
     let metadata = state.datastore.service.require_metadata().await?;
     // Independent questions, asked together: the slower one is all a form
@@ -271,7 +262,7 @@ async fn read_native_builds(
 #[tauri::command]
 #[specta::specta]
 pub async fn get_native_builds(state: State<'_, AppState>) -> Result<NativeBuilds> {
-    let probes = SharedProbes {
+    let probes = SharedUse {
         typesense: true,
         garage: true,
     };
@@ -288,7 +279,7 @@ async fn native_switch_plan(
     let inputs =
         projects::native_plan_inputs(&state.db, &app_unit_paths()?.reference_dir, project_id)
             .await?;
-    let probes = SharedProbes {
+    let probes = SharedUse {
         typesense: inputs.derived.shared.typesense,
         garage: inputs.derived.shared.s3_endpoint.is_some(),
     };
@@ -958,6 +949,19 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
         .await
     }
 
+    async fn native_builds(&mut self, asked: SharedUse) -> NativeBuilds {
+        match read_native_builds(self.state, asked).await {
+            Ok((_, builds)) => builds,
+            // The read fails as a whole when the datastore metadata cannot
+            // be had: nothing was learnt of the platform, and an open
+            // question is not a missing build.
+            Err(e) => {
+                log::warn!("[Mode] Native builds unread, the pod takes no new member: {e}");
+                NativeBuilds::all_served()
+            }
+        }
+    }
+
     async fn orphan_sweep_completed(&mut self) {
         // The global sweep succeeded: any pending Cleanup-owned failure is
         // resolved by it, Startup failures are unrelated and stay (review
@@ -1057,7 +1061,9 @@ mod tests {
             database: None,
             cache: None,
             typesense: false,
+            typesense_member: None,
             s3_endpoint: None,
+            garage_member: None,
             reverb: None,
         };
         std::fs::write(

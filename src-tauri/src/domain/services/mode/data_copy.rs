@@ -2519,7 +2519,9 @@ mod image_tests {
             database: Some(database),
             cache: None,
             typesense: false,
+            typesense_member: None,
             s3_endpoint: None,
+            garage_member: None,
             reverb: None,
         };
         let (_, unit) = catalog::project_database(&spec).unwrap();
