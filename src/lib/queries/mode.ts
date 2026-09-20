@@ -9,13 +9,13 @@ export const modeQueries = {
       queryKey: modeKeys.status(),
       queryFn: () => api.getModeStatus(),
     }),
-  // What the platform's metadata serves does not move within a session,
-  // and a read that failed is an open question a form does not retry into.
+  // Read again at every form: a probe the network failed answers "served",
+  // an open question not being a warning, and that answer must not outlive
+  // the outage. A read that failed outright is not retried into.
   nativeBuilds: () =>
     queryOptions({
       queryKey: modeKeys.nativeBuilds(),
       queryFn: () => api.getNativeBuilds(),
-      staleTime: Infinity,
       retry: false,
     }),
   unitLogs: (service: string) =>
