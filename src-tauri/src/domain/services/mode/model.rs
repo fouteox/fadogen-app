@@ -42,6 +42,15 @@ pub enum HostWarning {
         /// What `systemctl is-active` answered, trimmed.
         state: String,
     },
+    /// The default Machine, a WSL one the app did not create, runs without
+    /// user-mode networking: no address reaches the host loopback from it,
+    /// so no pod joins the shared native services. The app never changes
+    /// the mode itself, which takes a stopped Machine (ADR 0025).
+    UserModeNetworkingOff {
+        /// The commands that turn the mode on, one per line, ready to paste
+        /// in a terminal. The first one stops every container of the Machine.
+        command: String,
+    },
 }
 
 /// Complete status information for the frontend.

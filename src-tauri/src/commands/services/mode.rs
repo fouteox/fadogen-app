@@ -77,6 +77,9 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
         status
             .host_warnings
             .extend(state.network_online_warning.read().await.clone());
+        status
+            .host_warnings
+            .extend(state.user_mode_networking_warning.read().await.clone());
     }
     // The newest live pull batch, whichever path emits it: a frontend that
     // mounted after the first progress event catches up through the polled
@@ -598,7 +601,7 @@ pub(crate) fn deleted_project_cleanup(
                 }
                 Err(e) => log::warn!("[Octane] Watchers of deleted projects not pruned: {e}"),
             }
-            let podman = crate::infra::podman::PodmanCli::new(Platform::current().podman_channel());
+            let podman = crate::infra::podman::PodmanCli::for_os(Platform::current().os);
             if let Err(e) = remove_orphans_recording(
                 &podman,
                 &pool,
@@ -830,6 +833,9 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
         // And the system target every pod waits on, only read: an inactive
         // one delays the pods without refusing anything either.
         state.refresh_network_online_warning().await;
+        // And the networking mode of a WSL Machine that was there before the
+        // app, only read too: the gesture that changes it stops the Machine.
+        state.refresh_user_mode_networking_warning().await;
         Ok(())
     }
 
