@@ -108,6 +108,23 @@ pub async fn write_config(podman: &impl PodmanPort, pod: &ProjectPod) -> Result<
     }
 }
 
+/// [`write_config`] for every switched-on pod of a bulk pass, the launch and
+/// the dashboard reconciliation. Returns the pods whose file could not be
+/// written, by slug, each with its failure: the pass holds their deposit
+/// back and goes on with the others, a project is refused alone (ADR 0025).
+pub async fn write_configs(
+    podman: &impl PodmanPort,
+    pods: &[ProjectPod],
+) -> Vec<(String, ServiceError)> {
+    let mut unconfigured = Vec::new();
+    for pod in pods.iter().filter(|pod| pod.enabled) {
+        if let Err(failure) = write_config(podman, pod).await {
+            unconfigured.push((pod.slug.clone(), failure));
+        }
+    }
+    unconfigured
+}
+
 /// The `garage` CLI of a member, through `podman exec`. Every word is
 /// shell-quoted: the channel's shell re-splits the command, and a bucket
 /// name comes from the project's `.env`.
@@ -340,6 +357,30 @@ mod tests {
         let secret = rpc_secret(&pod);
         assert_eq!(secret.len(), 64);
         assert!(secret.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[tokio::test]
+    async fn a_bulk_pass_writes_every_switched_on_member_and_names_the_refused() {
+        // A Machine recreated since the last gesture lost the volume while
+        // the reference copies still name the member: the launch and the
+        // dashboard reconciliation write the file too, pod by pod.
+        let mut off = pod(garage(None));
+        off.slug = "off".into();
+        off.enabled = false;
+        let mut refused = pod(garage(None));
+        refused.slug = "refused".into();
+        let pods = [pod(garage(None)), pod(None), off, refused];
+        let podman = ScriptedPodman::new().ssh_output(ok()).ssh_output(output(
+            125,
+            "",
+            "no space left on device",
+        ));
+
+        let unconfigured = write_configs(&podman, &pods).await;
+
+        assert_eq!(podman.calls().len(), 2, "one write per switched-on member");
+        let slugs: Vec<&str> = unconfigured.iter().map(|(slug, _)| slug.as_str()).collect();
+        assert_eq!(slugs, ["refused"]);
     }
 
     #[tokio::test]
