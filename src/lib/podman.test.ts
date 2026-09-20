@@ -23,8 +23,7 @@ const NETWORK_ONLINE: HostWarning = {
 
 const USER_MODE_NETWORKING: HostWarning = {
   kind: "userModeNetworkingOff",
-  command:
-    "podman machine stop\npodman machine set --user-mode-networking\npodman machine start",
+  command: "podman machine stop\npodman machine set --user-mode-networking\npodman machine start",
 };
 
 describe("the Machine state the dashboard shows", () => {
