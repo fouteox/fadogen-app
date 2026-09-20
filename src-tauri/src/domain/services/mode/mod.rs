@@ -26,5 +26,6 @@ pub mod octane;
 pub mod probe;
 pub mod projects;
 pub mod units;
+pub mod user_mode_networking;
 
 pub use engine::Platform;

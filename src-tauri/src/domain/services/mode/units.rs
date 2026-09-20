@@ -1193,9 +1193,7 @@ mod tests {
         async fn client_version(&self) -> podman::Result<Option<String>> {
             unreachable!()
         }
-        async fn default_machine_user_mode_networking(
-            &self,
-        ) -> podman::Result<Option<bool>> {
+        async fn default_machine_user_mode_networking(&self) -> podman::Result<Option<bool>> {
             unreachable!()
         }
         async fn list_machines(&self) -> podman::Result<Vec<podman::Machine>> {

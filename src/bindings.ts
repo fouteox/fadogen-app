@@ -879,7 +879,19 @@ stderr: string } |
  */
 command: string; 
 /**  What `systemctl is-active` answered, trimmed. */
-state: string };
+state: string } | 
+/**
+ *  The default Machine, a WSL one the app did not create, runs without
+ *  user-mode networking: no address reaches the host loopback from it,
+ *  so no pod joins the shared native services. The app never changes
+ *  the mode itself, which takes a stopped Machine (ADR 0025).
+ */
+{ kind: "userModeNetworkingOff"; 
+/**
+ *  The commands that turn the mode on, one per line, ready to paste
+ *  in a terminal. The first one stops every container of the Machine.
+ */
+command: string };
 
 export type Ide = "vscode" | "cursor" | "phpstorm";
 

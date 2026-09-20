@@ -244,8 +244,8 @@ struct MachineInspectEntry {
 /// one entry per named Machine.
 fn parse_user_mode_networking(stdout: &str) -> Result<bool> {
     let unexpected = |detail: String| PodmanError::UnexpectedOutput(detail);
-    let entries: Vec<MachineInspectEntry> = serde_json::from_str(stdout)
-        .map_err(|e| unexpected(format!("{e}: {}", stdout.trim())))?;
+    let entries: Vec<MachineInspectEntry> =
+        serde_json::from_str(stdout).map_err(|e| unexpected(format!("{e}: {}", stdout.trim())))?;
     entries
         .first()
         .map(|entry| entry.user_mode_networking)
