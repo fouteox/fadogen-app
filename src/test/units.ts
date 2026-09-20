@@ -41,6 +41,7 @@ export function modeStatus(units: UnitStatus[] | null): ModeStatus {
       minimumVersion: "5.4",
       platformSupported: true,
       probeError: null,
+      wslCommand: null,
       unavailableReason: null,
     },
     hasMachine: true,

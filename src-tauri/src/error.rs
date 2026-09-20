@@ -92,6 +92,9 @@ pub(crate) enum ErrorArgs {
     Action {
         action: String,
     },
+    Command {
+        command: String,
+    },
     StepDetail {
         step: String,
         detail: String,
@@ -228,6 +231,13 @@ impl ErrorInfo for ServiceError {
                 "podmanNotInstalled",
                 "Podman is not installed",
                 ErrorArgs::None {},
+            ),
+            Self::WslUnavailable { command } => (
+                "wslUnavailable",
+                "WSL 2 is not available on this computer; run `{{command}}` yourself in an administrator terminal",
+                ErrorArgs::Command {
+                    command: command.clone(),
+                },
             ),
             Self::PodmanTooOld { version, minimum } => (
                 "podmanTooOld",

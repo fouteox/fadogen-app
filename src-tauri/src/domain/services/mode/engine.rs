@@ -2,9 +2,12 @@
 //!
 //! The Engine is a system dependency Fadogen never installs, downloads or
 //! elevates privileges for. Detection goes through the Podman boundary only
-//! (`podman --version`) and the rest is pure: the platform gate, macOS on
-//! Apple silicon and Linux, and the version floor, Podman 5.4 as on the
-//! servers (ADR 0004).
+//! (`podman --version`, and `wsl --status` on the platform whose Machine is
+//! a WSL distribution) and the rest is pure: the platform gate, macOS on
+//! Apple silicon and Linux, a WSL that can run the Machine, and the version
+//! floor, Podman 5.4 as on the servers (ADR 0004). The floor is read on the
+//! client alone: under WSL the client 5.4.2 brings a Machine whose engine is
+//! 5.6.1, and the engine of the Machine is never asked.
 
 use std::path::Path;
 
@@ -13,7 +16,7 @@ use serde::Serialize;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::units::catalog::{FADOGEN_NETWORK_UNIT, PodHost};
 use crate::domain::units::model::{ContainerUser, MountRelabel, PathNaming, PodNetwork};
-use crate::infra::podman::{Channel, PodmanPort};
+use crate::infra::podman::{Channel, PodmanPort, WslStatus};
 
 /// Oldest Podman the Container mode accepts on the developer machine.
 pub const MINIMUM_PODMAN_VERSION: (u64, u64) = (5, 4);
@@ -45,6 +48,16 @@ impl Platform {
     /// (ADR 0025).
     pub fn supports_container_mode(self) -> bool {
         self == Self::MACOS_ARM64 || self.os == "linux"
+    }
+
+    /// Whether the Machine of this platform is a WSL distribution, which
+    /// the detection then probes. A value and not a `cfg`, so the tests of
+    /// any host see both answers. Independent of
+    /// [`Self::supports_container_mode`], like [`Self::podman_channel`].
+    /// No version of Windows is guarded: what was measured is written in
+    /// `docs/testing/container-mode-windows-wsl-bench.md`.
+    pub fn needs_wsl(self) -> bool {
+        self.os == "windows"
     }
 
     /// The channel the Podman port runs its commands over on this platform:
@@ -194,12 +207,16 @@ const WINDOWS_HOST_GATEWAY: &str = "192.168.127.254";
 const PASTA_HOST_GATEWAY: &str = "169.254.1.3";
 
 /// Why the Container mode cannot be entered, most fundamental blocker first:
-/// an unsupported platform masks everything else, a missing CLI masks its
-/// version.
+/// an unsupported platform masks everything else, a WSL that cannot run the
+/// Machine masks the CLI the user installs after it, a missing CLI masks
+/// its version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ContainerModeBlocker {
     PlatformUnsupported,
+    /// WSL is absent or cannot run a WSL 2 distribution; the command that
+    /// lifts it is in [`PodmanStatus::wsl_command`].
+    WslUnavailable,
     PodmanNotInstalled,
     PodmanTooOld,
     /// The boundary failed to answer (timeout, unreadable output); the
@@ -221,6 +238,10 @@ pub struct PodmanStatus {
     pub platform_supported: bool,
     /// Detail when the probe itself failed (see [`ContainerModeBlocker::ProbeFailed`]).
     pub probe_error: Option<String>,
+    /// The command the user runs when WSL cannot run the Machine, `None`
+    /// everywhere else. It asks for administrator rights: Fadogen names it
+    /// and never runs it.
+    pub wsl_command: Option<String>,
     /// `None` when the Container mode is available.
     pub unavailable_reason: Option<ContainerModeBlocker>,
 }
@@ -234,6 +255,9 @@ impl PodmanStatus {
             Some(ContainerModeBlocker::PlatformUnsupported) => {
                 Err(ServiceError::ContainerModeUnsupportedPlatform)
             }
+            Some(ContainerModeBlocker::WslUnavailable) => Err(ServiceError::WslUnavailable {
+                command: self.wsl_command.clone().unwrap_or_default(),
+            }),
             Some(ContainerModeBlocker::PodmanNotInstalled) => Err(ServiceError::PodmanNotInstalled),
             Some(ContainerModeBlocker::PodmanTooOld) => Err(ServiceError::PodmanTooOld {
                 version: self.version.clone().unwrap_or_default(),
@@ -257,6 +281,16 @@ pub enum Probe {
     Failed(String),
 }
 
+/// Outcome of asking the boundary whether WSL can run the Machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WslProbe {
+    /// The Machine of this platform is no WSL distribution: nothing was read.
+    NotNeeded,
+    Found(WslStatus),
+    /// The boundary could not get an answer, which says nothing of WSL.
+    Failed(String),
+}
+
 /// Probes the Engine through the boundary and evaluates it for `platform`.
 pub async fn detect(podman: &impl PodmanPort, platform: Platform) -> PodmanStatus {
     let probe = match podman.client_version().await {
@@ -267,21 +301,28 @@ pub async fn detect(podman: &impl PodmanPort, platform: Platform) -> PodmanStatu
             Probe::Failed(e.to_string())
         }
     };
-    evaluate(platform, &probe)
+    let wsl = if platform.needs_wsl() {
+        match podman.wsl_status().await {
+            Ok(Some(status)) => WslProbe::Found(status),
+            Ok(None) => WslProbe::NotNeeded,
+            Err(e) => {
+                log::warn!("[Mode] WSL probe failed: {e}");
+                WslProbe::Failed(e.to_string())
+            }
+        }
+    } else {
+        WslProbe::NotNeeded
+    };
+    evaluate(platform, &probe, &wsl)
 }
 
-/// Pure evaluation of a probe outcome for a platform.
-pub fn evaluate(platform: Platform, probe: &Probe) -> PodmanStatus {
+/// Pure evaluation of the probe outcomes for a platform.
+pub fn evaluate(platform: Platform, probe: &Probe, wsl: &WslProbe) -> PodmanStatus {
     let platform_supported = platform.supports_container_mode();
-    let unavailable_reason = if !platform_supported {
-        Some(ContainerModeBlocker::PlatformUnsupported)
+    let unavailable_reason = if platform_supported {
+        blocker_behind_the_portal(probe, wsl)
     } else {
-        match probe {
-            Probe::Absent => Some(ContainerModeBlocker::PodmanNotInstalled),
-            Probe::Failed(_) => Some(ContainerModeBlocker::ProbeFailed),
-            Probe::Found(v) if meets_minimum(v) => None,
-            Probe::Found(_) => Some(ContainerModeBlocker::PodmanTooOld),
-        }
+        Some(ContainerModeBlocker::PlatformUnsupported)
     };
     let version = match probe {
         Probe::Found(v) => Some(v.clone()),
@@ -292,11 +333,34 @@ pub fn evaluate(platform: Platform, probe: &Probe) -> PodmanStatus {
         version,
         minimum_version: format!("{}.{}", MINIMUM_PODMAN_VERSION.0, MINIMUM_PODMAN_VERSION.1),
         platform_supported,
-        probe_error: match probe {
-            Probe::Failed(detail) => Some(detail.clone()),
-            Probe::Found(_) | Probe::Absent => None,
+        probe_error: match (wsl, probe) {
+            (WslProbe::Failed(detail), _) | (_, Probe::Failed(detail)) => Some(detail.clone()),
+            _ => None,
+        },
+        wsl_command: match wsl {
+            WslProbe::Found(status) => status.remedy().map(ToString::to_string),
+            WslProbe::NotNeeded | WslProbe::Failed(_) => None,
         },
         unavailable_reason,
+    }
+}
+
+/// The blocker of a platform the Container mode is open to, `None` when the
+/// mode is available. Apart from the portal, so that what Windows owes to
+/// WSL is decided before the mode opens to it.
+fn blocker_behind_the_portal(probe: &Probe, wsl: &WslProbe) -> Option<ContainerModeBlocker> {
+    match wsl {
+        WslProbe::Found(status) if status.remedy().is_some() => {
+            return Some(ContainerModeBlocker::WslUnavailable);
+        }
+        WslProbe::Failed(_) => return Some(ContainerModeBlocker::ProbeFailed),
+        WslProbe::Found(_) | WslProbe::NotNeeded => {}
+    }
+    match probe {
+        Probe::Absent => Some(ContainerModeBlocker::PodmanNotInstalled),
+        Probe::Failed(_) => Some(ContainerModeBlocker::ProbeFailed),
+        Probe::Found(v) if meets_minimum(v) => None,
+        Probe::Found(_) => Some(ContainerModeBlocker::PodmanTooOld),
     }
 }
 
@@ -322,6 +386,7 @@ fn parse_major_minor(version: &str) -> Option<(u64, u64)> {
 mod tests {
     use super::*;
     use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
+    use crate::infra::podman::{CommandOutput, PodmanError};
 
     const LINUX_X64: Platform = Platform {
         os: "linux",
@@ -346,7 +411,11 @@ mod tests {
 
     #[test]
     fn available_on_macos_arm64_with_podman_6() {
-        let status = evaluate(Platform::MACOS_ARM64, &Probe::Found("6.0.2".into()));
+        let status = evaluate(
+            Platform::MACOS_ARM64,
+            &Probe::Found("6.0.2".into()),
+            &WslProbe::NotNeeded,
+        );
         assert_eq!(status.unavailable_reason, None);
         assert!(status.installed);
         assert!(status.platform_supported);
@@ -360,7 +429,11 @@ mod tests {
         // floor and the write probe are the guards of an unmeasured host.
         for platform in [LINUX_X64, LINUX_ARM64] {
             assert!(platform.supports_container_mode(), "{platform:?}");
-            let status = evaluate(platform, &Probe::Found("5.4.2".into()));
+            let status = evaluate(
+                platform,
+                &Probe::Found("5.4.2".into()),
+                &WslProbe::NotNeeded,
+            );
             assert_eq!(status.unavailable_reason, None, "{platform:?}");
             assert!(status.platform_supported);
             assert!(status.require_available().is_ok());
@@ -370,7 +443,11 @@ mod tests {
     #[test]
     fn linux_under_the_floor_is_too_old_rather_than_unsupported() {
         for platform in [LINUX_X64, LINUX_ARM64] {
-            let status = evaluate(platform, &Probe::Found("5.3.2".into()));
+            let status = evaluate(
+                platform,
+                &Probe::Found("5.3.2".into()),
+                &WslProbe::NotNeeded,
+            );
             assert_eq!(
                 status.unavailable_reason,
                 Some(ContainerModeBlocker::PodmanTooOld),
@@ -383,7 +460,11 @@ mod tests {
     #[test]
     fn unsupported_platforms_block_even_with_podman_installed() {
         for platform in [WINDOWS_X64, MACOS_X64] {
-            let status = evaluate(platform, &Probe::Found("6.0.2".into()));
+            let status = evaluate(
+                platform,
+                &Probe::Found("6.0.2".into()),
+                &WslProbe::NotNeeded,
+            );
             assert_eq!(
                 status.unavailable_reason,
                 Some(ContainerModeBlocker::PlatformUnsupported),
@@ -400,7 +481,7 @@ mod tests {
 
     #[test]
     fn missing_podman_blocks() {
-        let status = evaluate(Platform::MACOS_ARM64, &Probe::Absent);
+        let status = evaluate(Platform::MACOS_ARM64, &Probe::Absent, &WslProbe::NotNeeded);
         assert_eq!(
             status.unavailable_reason,
             Some(ContainerModeBlocker::PodmanNotInstalled)
@@ -415,7 +496,11 @@ mod tests {
 
     #[test]
     fn podman_5_4_is_the_accepted_floor() {
-        let status = evaluate(Platform::MACOS_ARM64, &Probe::Found("5.4.0".into()));
+        let status = evaluate(
+            Platform::MACOS_ARM64,
+            &Probe::Found("5.4.0".into()),
+            &WslProbe::NotNeeded,
+        );
         assert_eq!(status.unavailable_reason, None);
         assert_eq!(status.minimum_version, "5.4");
         assert!(status.require_available().is_ok());
@@ -424,7 +509,11 @@ mod tests {
     #[test]
     fn podman_older_than_5_4_blocks() {
         for old in ["5.3.2", "5.0.0", "4.9.3", "garbage"] {
-            let status = evaluate(Platform::MACOS_ARM64, &Probe::Found(old.into()));
+            let status = evaluate(
+                Platform::MACOS_ARM64,
+                &Probe::Found(old.into()),
+                &WslProbe::NotNeeded,
+            );
             assert_eq!(
                 status.unavailable_reason,
                 Some(ContainerModeBlocker::PodmanTooOld),
@@ -495,13 +584,171 @@ mod tests {
 
     #[tokio::test]
     async fn detect_keeps_platform_as_the_blocker_when_the_probe_fails_elsewhere() {
-        let podman = ScriptedPodman::new().version_result(Err(command_failed("--version", "boom")));
+        let podman = ScriptedPodman::new()
+            .version_result(Err(command_failed("--version", "boom")))
+            .wsl_status(Ok(Some(WslStatus::Ready)));
         let status = detect(&podman, WINDOWS_X64).await;
         assert_eq!(
             status.unavailable_reason,
             Some(ContainerModeBlocker::PlatformUnsupported)
         );
         assert!(status.probe_error.is_some());
+    }
+
+    #[tokio::test]
+    async fn windows_also_probes_wsl_and_the_others_read_nothing_more() {
+        let podman = ScriptedPodman::new()
+            .version(Some("6.1.2"))
+            .wsl_status(Ok(Some(WslStatus::Ready)));
+        let status = detect(&podman, WINDOWS_X64).await;
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ClientVersion, PodmanCall::WslStatus]
+        );
+        assert_eq!(status.wsl_command, None);
+
+        for platform in [Platform::MACOS_ARM64, MACOS_X64, LINUX_X64, LINUX_ARM64] {
+            assert!(!platform.needs_wsl(), "{platform:?}");
+            let podman = ScriptedPodman::on(platform.podman_channel()).version(Some("6.1.2"));
+            detect(&podman, platform).await;
+            assert_eq!(podman.calls(), vec![PodmanCall::ClientVersion]);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_floor_is_read_on_the_client_and_never_on_the_engine_of_the_machine() {
+        // Run 2 of the Windows bench: the client 5.4.2 brings a Machine
+        // whose engine is 5.6.1. The fake holds that engine's answer, and
+        // the detection never asks for it.
+        let podman = ScriptedPodman::new()
+            .version(Some("5.4.2"))
+            .wsl_status(Ok(Some(WslStatus::Ready)))
+            .ssh_output(CommandOutput {
+                code: Some(0),
+                stdout: "5.6.1\n".into(),
+                stderr: String::new(),
+            });
+        let status = detect(&podman, WINDOWS_X64).await;
+        assert_eq!(status.version.as_deref(), Some("5.4.2"));
+        assert_eq!(
+            blocker_behind_the_portal(
+                &Probe::Found("5.4.2".into()),
+                &WslProbe::Found(WslStatus::Ready)
+            ),
+            None
+        );
+        assert!(
+            !podman
+                .calls()
+                .iter()
+                .any(|call| matches!(call, PodmanCall::Ssh { .. })),
+            "the engine of the Machine was asked: {:?}",
+            podman.calls()
+        );
+    }
+
+    #[test]
+    fn a_client_under_the_floor_is_refused_whatever_its_machine_runs() {
+        assert_eq!(
+            blocker_behind_the_portal(
+                &Probe::Found("5.3.2".into()),
+                &WslProbe::Found(WslStatus::Ready)
+            ),
+            Some(ContainerModeBlocker::PodmanTooOld)
+        );
+    }
+
+    #[test]
+    fn a_wsl_that_cannot_run_the_machine_is_its_own_blocker() {
+        for wsl in [
+            WslStatus::NotInstalled,
+            WslStatus::KernelMissing,
+            WslStatus::VirtualMachinePlatformDisabled,
+        ] {
+            // Distinct from a missing Podman, and ahead of it: WSL is what
+            // the user installs first.
+            for probe in [Probe::Found("6.1.2".into()), Probe::Absent] {
+                assert_eq!(
+                    blocker_behind_the_portal(&probe, &WslProbe::Found(wsl)),
+                    Some(ContainerModeBlocker::WslUnavailable),
+                    "{wsl:?} {probe:?}"
+                );
+            }
+        }
+        assert_eq!(
+            blocker_behind_the_portal(&Probe::Absent, &WslProbe::Found(WslStatus::Ready)),
+            Some(ContainerModeBlocker::PodmanNotInstalled)
+        );
+    }
+
+    #[test]
+    fn the_status_names_the_command_the_user_runs() {
+        for (wsl, command) in [
+            (WslStatus::NotInstalled, "wsl --install --no-distribution"),
+            (WslStatus::KernelMissing, "wsl --update"),
+            (
+                WslStatus::VirtualMachinePlatformDisabled,
+                "wsl --install --no-distribution",
+            ),
+        ] {
+            let status = evaluate(
+                WINDOWS_X64,
+                &Probe::Found("6.1.2".into()),
+                &WslProbe::Found(wsl),
+            );
+            assert_eq!(status.wsl_command.as_deref(), Some(command), "{wsl:?}");
+            // The version of the client still shows beside the blocker.
+            assert_eq!(status.version.as_deref(), Some("6.1.2"));
+        }
+    }
+
+    #[test]
+    fn an_unavailable_wsl_refuses_the_mode_with_its_command() {
+        let status = PodmanStatus {
+            unavailable_reason: Some(ContainerModeBlocker::WslUnavailable),
+            platform_supported: true,
+            ..evaluate(
+                WINDOWS_X64,
+                &Probe::Found("6.1.2".into()),
+                &WslProbe::Found(WslStatus::KernelMissing),
+            )
+        };
+        assert!(matches!(
+            status.require_available(),
+            Err(ServiceError::WslUnavailable { command }) if command == "wsl --update"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_wsl_probe_that_fails_is_a_failed_probe_and_not_a_missing_wsl() {
+        let podman = ScriptedPodman::new()
+            .version(Some("6.1.2"))
+            .wsl_status(Err(PodmanError::WslProbe("timed out".into())));
+        let status = detect(&podman, WINDOWS_X64).await;
+        assert_eq!(status.wsl_command, None);
+        assert!(status.probe_error.as_deref().unwrap().contains("timed out"));
+        assert_eq!(
+            blocker_behind_the_portal(
+                &Probe::Found("6.1.2".into()),
+                &WslProbe::Failed("timed out".into())
+            ),
+            Some(ContainerModeBlocker::ProbeFailed)
+        );
+    }
+
+    #[test]
+    fn windows_stays_behind_the_portal_whatever_its_wsl_says() {
+        // The portal opens to Windows with #234: until then the platform
+        // masks the blocker the detection already computes.
+        let status = evaluate(
+            WINDOWS_X64,
+            &Probe::Found("6.1.2".into()),
+            &WslProbe::Found(WslStatus::NotInstalled),
+        );
+        assert_eq!(
+            status.unavailable_reason,
+            Some(ContainerModeBlocker::PlatformUnsupported)
+        );
     }
 
     #[test]

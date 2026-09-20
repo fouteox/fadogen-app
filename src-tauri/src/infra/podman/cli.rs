@@ -10,6 +10,7 @@ use tokio::process::Command;
 
 use super::{
     Channel, CommandOutput, DEFAULT_MACHINE_NAME, Machine, PodmanError, PodmanPort, Result,
+    WslStatus,
 };
 use crate::infra::command::silent_async_cmd;
 
@@ -62,6 +63,16 @@ impl PodmanCli {
     fn channel_command(&self, command: &[&str]) -> Command {
         let (program, args) = self.channel.invocation(command);
         self.command(program, &args)
+    }
+
+    /// `wsl --status`, the one command of the port that is not Podman's.
+    /// It asks for UTF-8 as Podman 6 does for its own `wsl` commands, and
+    /// the variable stays on this command alone: every `podman` one goes
+    /// without it.
+    fn wsl_status_command(&self) -> Command {
+        let mut cmd = self.command("wsl", &["--status"]);
+        cmd.env(WSL_UTF8, "1");
+        cmd
     }
 
     /// The arguments that create the default Machine. Under WSL the host
@@ -153,6 +164,21 @@ impl PodmanPort for PodmanCli {
         parse_user_mode_networking(&output.stdout).map(Some)
     }
 
+    async fn wsl_status(&self) -> Result<Option<WslStatus>> {
+        if !self.wsl {
+            return Ok(None);
+        }
+        let output = tokio::time::timeout(PROBE_TIMEOUT, self.wsl_status_command().output())
+            .await
+            .map_err(|_| PodmanError::WslProbe("timed out".into()))?;
+        match output {
+            Ok(output) => Ok(Some(parse_wsl_status(output.status.code(), &output.stdout))),
+            // No `wsl.exe` at all is the plainest way of not having WSL.
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Some(WslStatus::NotInstalled)),
+            Err(e) => Err(PodmanError::WslProbe(e.to_string())),
+        }
+    }
+
     fn channel(&self) -> Channel {
         self.channel
     }
@@ -196,6 +222,54 @@ impl From<std::process::Output> for CommandOutput {
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         }
     }
+}
+
+/// The texts of `wsl --status` Podman 6.0.2 matches, in
+/// `pkg/machine/wsl/wutil/wutil.go`, l. 20-21. Podman 5.4.0 only knows the
+/// kernel one, l. 101. They are English: a localized Windows prints none of
+/// them and is read off the exit code alone.
+const WSL_NOT_INSTALLED_TEXT: &str = "The Windows Subsystem for Linux is not installed";
+const WSL_KERNEL_MISSING_TEXT: &str = "kernel file is not found";
+const WSL_VMP_DISABLED_TEXTS: [&str; 2] = [
+    "enable the Virtual Machine Platform Windows feature",
+    "Enable \"Virtual Machine Platform\"",
+];
+
+/// Reads the standard output and exit code of `wsl --status`. A known text
+/// wins, and a failure without one reads as a WSL that is not installed,
+/// as `parseWSLStatus` of Podman 6.0.2 takes it.
+fn parse_wsl_status(code: Option<i32>, stdout: &[u8]) -> WslStatus {
+    let text = decode_wsl_output(stdout);
+    if text.contains(WSL_NOT_INSTALLED_TEXT) {
+        WslStatus::NotInstalled
+    } else if text.contains(WSL_KERNEL_MISSING_TEXT) {
+        WslStatus::KernelMissing
+    } else if WSL_VMP_DISABLED_TEXTS.iter().any(|t| text.contains(t)) {
+        WslStatus::VirtualMachinePlatformDisabled
+    } else if code == Some(0) {
+        WslStatus::Ready
+    } else {
+        WslStatus::NotInstalled
+    }
+}
+
+/// The text of a `wsl.exe` output. The inbox `wsl.exe` ignores `WSL_UTF8`
+/// and writes UTF-16LE, which Podman 5.4.0 decodes for that reason
+/// (`wutil.go`, l. 122). A NUL byte tells the two apart: UTF-8 text holds
+/// none, and UTF-16 holds one per ASCII character.
+fn decode_wsl_output(bytes: &[u8]) -> String {
+    if !bytes.contains(&0) {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
+    String::from_utf16_lossy(&units)
+        .trim_start_matches('\u{feff}')
+        .to_string()
 }
 
 /// Extracts the version from `podman --version` (`podman version 6.0.2`).
@@ -548,6 +622,145 @@ mod tests {
                 .default_machine_user_mode_networking()
                 .await
                 .unwrap();
+            assert_eq!(answer, None, "{os}");
+        }
+    }
+
+    /// What `wsl --status` prints on a host without a usable WSL 2. No run
+    /// of the bench met one: the texts are the fixtures of Podman's own
+    /// parser, `pkg/machine/wsl/wutil/wutil_test.go` at tag v6.0.2, l. 16-42.
+    const WSL_NOT_INSTALLED: &str = "The Windows Subsystem for Linux is not installed. You can install by running 'wsl.exe --install'.
+For more information please visit https://aka.ms/wslinstall";
+    const WSL_KERNEL_MISSING: &str = "Default Version: 1
+
+The Windows Subsystem for Linux kernel can be manually updated with 'wsl --update', but automatic updates cannot occur due to your system settings.
+To receive automatic kernel updates, please enable the Windows Update setting: 'Receive updates for other Microsoft products when you update Windows'.
+For more information please visit https://aka.ms/wsl2kernel.
+
+The WSL 2 kernel file is not found. To update or restore the kernel please run 'wsl --update'.";
+    const WSL_VMP_DISABLED: &str = "Default Version: 2
+WSL2 is not supported with your current machine configuration.
+Please enable the \"Virtual Machine Platform\" optional component and ensure virtualization is enabled in the BIOS.
+Enable \"Virtual Machine Platform\" by running: wsl.exe --install --no-distribution
+For information please visit https://aka.ms/enablevirtualization";
+    const WSL_VMP_DISABLED_LEGACY: &str = "Default Version: 1
+Please enable the Virtual Machine Platform Windows feature and ensure virtualization is enabled in the BIOS.
+For information please visit https://aka.ms/enablevirtualization";
+    const WSL1_COMPONENT_DISABLED: &str = "Default Version: 2
+WSL1 is not supported with your current machine configuration.
+Please enable the \"Windows Subsystem for Linux\" optional component to use WSL1.";
+
+    fn utf16le(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn reads_a_missing_wsl_off_the_texts_podman_matches() {
+        for (stdout, expected) in [
+            (WSL_NOT_INSTALLED, WslStatus::NotInstalled),
+            (WSL_KERNEL_MISSING, WslStatus::KernelMissing),
+            (WSL_VMP_DISABLED, WslStatus::VirtualMachinePlatformDisabled),
+            (
+                WSL_VMP_DISABLED_LEGACY,
+                WslStatus::VirtualMachinePlatformDisabled,
+            ),
+        ] {
+            assert_eq!(
+                parse_wsl_status(Some(0), stdout.as_bytes()),
+                expected,
+                "{stdout}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_default_version_of_1_or_a_disabled_wsl1_component_leaves_wsl_2_usable() {
+        // Podman imports its distribution with `--version 2` whatever the
+        // default, and its `IsWSLInstalled` ignores the WSL 1 component.
+        for stdout in [
+            "Default Version: 1",
+            "Default Version: 2",
+            WSL1_COMPONENT_DISABLED,
+        ] {
+            assert_eq!(
+                parse_wsl_status(Some(0), stdout.as_bytes()),
+                WslStatus::Ready,
+                "{stdout}"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_the_wsl_of_the_bench_host_as_ready() {
+        // The `== host` step of run 4 printed `wsl --version`, `--status`
+        // and `--list --verbose` in a row, on a host with WSL 2.7.13.
+        let host: String = RUN4
+            .lines()
+            .skip_while(|line| *line != "== host")
+            .take_while(|line| !line.starts_with("-- exit"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(host.contains("Default Version: 2"));
+        assert_eq!(parse_wsl_status(Some(0), host.as_bytes()), WslStatus::Ready);
+    }
+
+    #[test]
+    fn a_failing_status_with_no_known_text_reads_as_not_installed() {
+        // As `parseWSLStatus` of Podman 6.0.2 does: a localized Windows
+        // prints none of the matched texts.
+        for code in [Some(1), Some(-1), None] {
+            assert_eq!(
+                parse_wsl_status(code, "Le Sous-système Windows pour Linux".as_bytes()),
+                WslStatus::NotInstalled,
+                "{code:?}"
+            );
+        }
+        // A known text keeps its own reading, whatever the exit code.
+        assert_eq!(
+            parse_wsl_status(Some(1), WSL_KERNEL_MISSING.as_bytes()),
+            WslStatus::KernelMissing
+        );
+    }
+
+    #[test]
+    fn reads_the_utf16_of_a_wsl_that_ignores_wsl_utf8() {
+        // The inbox `wsl.exe` writes UTF-16LE whatever the variable says,
+        // with or without a byte order mark.
+        let mut with_bom = vec![0xFF, 0xFE];
+        with_bom.extend(utf16le(WSL_KERNEL_MISSING));
+        for bytes in [utf16le(WSL_KERNEL_MISSING), with_bom] {
+            assert_eq!(parse_wsl_status(Some(0), &bytes), WslStatus::KernelMissing);
+        }
+        assert_eq!(
+            decode_wsl_output(&utf16le("Default Version: 2")),
+            "Default Version: 2"
+        );
+        assert_eq!(
+            decode_wsl_output(b"Default Version: 2"),
+            "Default Version: 2"
+        );
+    }
+
+    #[test]
+    fn the_wsl_probe_asks_for_utf8_though_podman_commands_never_carry_it() {
+        let cmd = PodmanCli::for_os("windows").wsl_status_command();
+        assert_eq!(cmd.as_std().get_program(), "wsl");
+        assert_eq!(args_of(&cmd), ["--status"]);
+        let envs: Vec<_> = cmd.as_std().get_envs().collect();
+        assert_eq!(
+            envs,
+            [(
+                std::ffi::OsStr::new("WSL_UTF8"),
+                Some(std::ffi::OsStr::new("1"))
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_without_wsl_never_probes_it() {
+        // Answered without a process, on the hosts that have no `wsl.exe`.
+        for os in ["macos", "linux"] {
+            let answer = PodmanCli::for_os(os).wsl_status().await.unwrap();
             assert_eq!(answer, None, "{os}");
         }
     }

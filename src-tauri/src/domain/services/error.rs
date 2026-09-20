@@ -21,6 +21,10 @@ pub enum ServiceError {
     MissingSharedLibrary { service: String, library: String },
     #[error("Podman is not installed")]
     PodmanNotInstalled,
+    #[error(
+        "WSL 2 is not available on this computer; run `{command}` yourself in an administrator terminal"
+    )]
+    WslUnavailable { command: String },
     #[error("Podman {version} is too old, {minimum} or later is required")]
     PodmanTooOld { version: String, minimum: String },
     #[error("Container mode is only available on Linux and on macOS with Apple silicon")]
