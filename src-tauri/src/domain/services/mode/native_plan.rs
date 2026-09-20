@@ -921,19 +921,27 @@ mod tests {
         assert_eq!(plan.warnings, vec![]);
     }
 
-    #[test]
-    fn the_native_builds_a_form_reads_are_the_ones_the_plan_warns_from() {
-        // One source for the entry and the way back: every build the facts
-        // say is missing is a warning of the plan of the project that uses
-        // it, and every build they say is served is a silence.
-        let derived = laravel(
+    /// The project the platform cases are read on: a cache, Typesense and
+    /// Garage.
+    fn project_using_every_platform_service() -> DerivedServices {
+        laravel(
             "CACHE_STORE=redis\nREDIS_HOST=127.0.0.1\nREDIS_PORT=6379\n\
              SCOUT_DRIVER=typesense\nTYPESENSE_HOST=127.0.0.1\nTYPESENSE_PORT=8108\n\
              AWS_ENDPOINT=http://127.0.0.1:3900\n",
-        );
-        for (metadata, shared_available) in [(windows_metadata(), false), (macos_metadata(), true)]
-        {
-            let builds = NativeBuilds::read(&metadata, shared_available, shared_available);
+        )
+    }
+
+    #[test]
+    fn a_valkey_build_a_form_reads_as_missing_is_a_cache_the_plan_leaves_behind() {
+        // The shared services travel as the command layer's own probes, the
+        // same booleans on both sides. Valkey is the one fact read twice,
+        // by the form and by the plan, so it is the one held here: on every
+        // bench, a build the form says is missing is a Valkey member whose
+        // keys the plan leaves in the pod, whatever it lands on.
+        let derived = project_using_every_platform_service();
+        let neither_engine = metadata(&[("mariadb", &["12"])]);
+        for metadata in [windows_metadata(), macos_metadata(), neither_engine] {
+            let builds = NativeBuilds::read(&metadata, true, true);
             let plan = build_plan(&NativePlanInputs {
                 derived: &derived,
                 installed: &[],
@@ -944,46 +952,20 @@ mod tests {
                 typesense_available: builds.typesense,
                 garage_available: builds.garage,
             });
-            let warns = |wanted: fn(&NativePlanWarning) -> bool| plan.warnings.iter().any(wanted);
-            assert_eq!(
-                !builds.valkey,
-                warns(|w| matches!(w, NativePlanWarning::CacheNotCopied { .. }))
-            );
-            assert_eq!(
-                !builds.typesense,
-                warns(|w| matches!(
-                    w,
-                    NativePlanWarning::SharedServiceUnavailable {
-                        service: SharedService::Typesense
-                    }
-                ))
-            );
-            assert_eq!(
-                !builds.garage,
-                warns(|w| matches!(
-                    w,
-                    NativePlanWarning::SharedServiceUnavailable {
-                        service: SharedService::Garage
-                    }
-                ))
-            );
+            let leaves_the_cache_behind = plan.warnings.iter().any(|warning| {
+                matches!(
+                    warning,
+                    NativePlanWarning::CacheNotCopied { .. }
+                        | NativePlanWarning::MemberMajorUnavailable {
+                            service: ServiceType::Valkey,
+                            ..
+                        }
+                )
+            });
+            assert_eq!(!builds.valkey, leaves_the_cache_behind);
         }
-        assert_eq!(
-            NativeBuilds::read(&windows_metadata(), false, false),
-            NativeBuilds {
-                valkey: false,
-                typesense: false,
-                garage: false,
-            }
-        );
-        assert_eq!(
-            NativeBuilds::read(&macos_metadata(), true, true),
-            NativeBuilds {
-                valkey: true,
-                typesense: true,
-                garage: true,
-            }
-        );
+        assert!(!NativeBuilds::read(&windows_metadata(), true, true).valkey);
+        assert!(NativeBuilds::read(&macos_metadata(), true, true).valkey);
     }
 
     #[test]
@@ -992,11 +974,7 @@ mod tests {
         // Garage: only the metadata differs, and the platform that serves
         // every binary installs the member's own engine and warns of
         // nothing.
-        let derived = laravel(
-            "CACHE_STORE=redis\nREDIS_HOST=127.0.0.1\nREDIS_PORT=6379\n\
-             SCOUT_DRIVER=typesense\nTYPESENSE_HOST=127.0.0.1\nTYPESENSE_PORT=8108\n\
-             AWS_ENDPOINT=http://127.0.0.1:3900\n",
-        );
+        let derived = project_using_every_platform_service();
         let plan_on = |metadata: &ServicesMetadata, shared_available: bool| {
             build_plan(&NativePlanInputs {
                 derived: &derived,

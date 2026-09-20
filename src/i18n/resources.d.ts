@@ -699,7 +699,7 @@ export default interface Resources {
     "{{service}} comes back on port {{port}}, which your .env only names in a Messenger transport DSN: move it there yourself.": "{{service}} comes back on port {{port}}, which your .env only names in a Messenger transport DSN: move it there yourself.",
     "{{service}} has no native build on this system.": "{{service}} has no native build on this system.",
     "{{service}} has no native build on this system: it runs in the project's pod and does not come back.": "{{service}} has no native build on this system: it runs in the project's pod and does not come back.",
-    "{{service}} has no native build on this system: the project comes back native on Redis, and the keys of its cache stay in the pod.": "{{service}} has no native build on this system: the project comes back native on Redis, and the keys of its cache stay in the pod.",
+    "{{service}} has no native build on this system: the keys of its cache stay in the pod when the project comes back native.": "{{service}} has no native build on this system: the keys of its cache stay in the pod when the project comes back native.",
     "{{service}} has no native build on this system: this service does not come back, and its data stays in the pod.": "{{service}} has no native build on this system: this service does not come back, and its data stays in the pod.",
     "{{service}} is not available in native mode on Windows.": "{{service}} is not available in native mode on Windows.",
     "{{service}} version {{version}} not found": "{{service}} version {{version}} not found",
