@@ -73,3 +73,57 @@ describe("the return of a member that never received its data", () => {
     expect(screen.getByText(text)).toBeTruthy();
   });
 });
+
+describe("what a platform with no native build costs a project", () => {
+  /** The plan of a project whose pod runs Valkey, Typesense and Garage on Windows. */
+  const plan: NativeSwitchPlan = {
+    installs: [{ serviceType: "redis", major: "8", port: 6379 }],
+    envWrites: [],
+    warnings: [
+      {
+        kind: "cacheNotCopied",
+        podService: "valkey",
+        podMajor: "9",
+        nativeService: "redis",
+        nativeMajor: "8",
+      },
+      { kind: "sharedServiceUnavailable", service: "typesense" },
+      { kind: "sharedServiceUnavailable", service: "garage" },
+    ],
+  };
+
+  const TEXTS = {
+    en: [
+      /The pod runs Valkey 9 and the project comes back on Redis 8: the keys of its cache stay in the pod/,
+      /Typesense has no native build on this system: it runs in the project's pod and does not come back/,
+      /Garage has no native build on this system: it runs in the project's pod and does not come back/,
+    ],
+    fr: [
+      /Le pod fait tourner Valkey 9 et le projet revient sur Redis 8 : les clés de son cache restent dans le pod/,
+      /Typesense n'a pas de version native sur ce système : il tourne dans le pod du projet et ne revient pas/,
+      /Garage n'a pas de version native sur ce système : il tourne dans le pod du projet et ne revient pas/,
+    ],
+  };
+
+  test.each([
+    ["en", DEV_MODE.NATIVE],
+    ["fr", DEV_MODE.NATIVE],
+    ["en", DEV_MODE.CONTAINER],
+    ["fr", DEV_MODE.CONTAINER],
+  ] as const)("is said in %s by the gesture towards %s", async (language, target) => {
+    await renderDialog({ target, showDataNotice: false, announcesLinger: false }, language, plan);
+    for (const text of TEXTS[language]) {
+      expect(screen.getByText(text)).toBeTruthy();
+    }
+  });
+
+  test("blocks neither direction: the gesture stays one click away", async () => {
+    await renderDialog(
+      { target: DEV_MODE.CONTAINER, showDataNotice: false, announcesLinger: false },
+      "en",
+      plan,
+    );
+    const confirm = screen.getByRole("button", { name: "Switch to Container mode" });
+    expect(confirm.hasAttribute("disabled")).toBe(false);
+  });
+});
