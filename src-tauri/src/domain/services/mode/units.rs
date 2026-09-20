@@ -1179,7 +1179,7 @@ mod tests {
     impl ScratchHome {
         fn new(home: &Path, xdg_config_home: Option<&Path>) -> Self {
             Self {
-                cli: crate::infra::podman::PodmanCli::new(Channel::Local),
+                cli: crate::infra::podman::PodmanCli::for_os("linux"),
                 home: home.to_path_buf(),
                 xdg_config_home: xdg_config_home.map(Path::to_path_buf),
             }
