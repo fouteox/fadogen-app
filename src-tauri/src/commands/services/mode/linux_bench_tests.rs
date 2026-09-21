@@ -309,6 +309,7 @@ async fn linux_bench_probes_the_project_write() {
         &project.id,
         true,
         None,
+        crate::domain::services::mode::native_plan::NativeBuilds::all_served(),
     )
     .await
     .expect("the pod of the project resolves");

@@ -219,6 +219,7 @@ mod tests {
             redis_port: None,
             typesense_port: None,
             garage_s3_port: None,
+            garage_in_pod: false,
         }
     }
 

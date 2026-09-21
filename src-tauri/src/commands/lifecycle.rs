@@ -1035,6 +1035,22 @@ launch; reconcile the containers from the dashboard"
                             .map(|pod| pod.slug.clone())
                             .collect();
                     }
+                    // A Garage member reads its configuration in a volume,
+                    // and a Machine recreated since the last gesture has
+                    // lost it while the reference copies still name the
+                    // member: the file is written before this deposit too
+                    // (ADR 0025). A pod whose file could not be written is
+                    // held back exactly like one whose stale members
+                    // survive, its member would restart in a loop. The
+                    // pre-pull above made the image of the throwaway
+                    // container present.
+                    for (slug, failure) in
+                        mode::garage_member::write_configs(&state.podman, &resolved).await
+                    {
+                        error!("[Startup] Garage configuration of {slug} not written: {failure}");
+                        rollout_failure.get_or_insert(failure);
+                        stale_blocked.insert(slug);
+                    }
                     // An enabled pod whose stale members survive is not
                     // redeposited either: its fresh [Install] definition
                     // beside the survivor would be started by a Machine
@@ -1628,7 +1644,30 @@ be consumed: {e}",
                                 continue;
                             }
                         }
-                        let outcome = gesture.drive(&state.podman, pod).await;
+                        let mut outcome = gesture.drive(&state.podman, pod).await;
+                        // A recreated Machine boots this pod on fresh
+                        // volumes: its Garage member has a configuration,
+                        // written above, and a cluster nobody initialized.
+                        // The pod's marker is current, so no later launch
+                        // would come back to it: the initialization runs
+                        // here, and its failure is the gesture's, handled
+                        // below like a start that did not land (ADR 0025).
+                        if outcome.is_ok() {
+                            // A member stopped by hand since the boot ran
+                            // nothing: the marker goes, so a later pass
+                            // comes back to a cluster nobody initialized.
+                            outcome = match mode::garage_member::finish(&state.podman, pod).await {
+                                Ok(mode::garage_member::Finished::Settled) => Ok(()),
+                                Ok(mode::garage_member::Finished::Pending) => {
+                                    mode::projects::clear_applied_marker(
+                                        &unit_paths.reference_dir,
+                                        &pod.slug,
+                                    )
+                                    .map_err(ServiceError::from)
+                                }
+                                Err(e) => Err(e),
+                            };
+                        }
                         match outcome {
                             Ok(()) => {
                                 // Repaired: a pending gesture failure for
