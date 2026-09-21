@@ -17,6 +17,10 @@ export function unitRoleLabel(t: TFunction, role: UnitRole): string {
       return t("Database");
     case "cache":
       return t("Cache");
+    case "typesense":
+      return t("Typesense");
+    case "garage":
+      return t("Garage");
   }
 }
 

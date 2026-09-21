@@ -2065,7 +2065,12 @@ export type UnitRole =
  *  The pod itself: its service starts and stops the whole project, and
  *  every member below is bound to it.
  */
-"pod" | "php" | "database" | "cache";
+"pod" | "php" | "database" | "cache" | 
+/**
+ *  Members only where the platform has no native build of the service
+ *  for the pod to join on the gateway (ADR 0025).
+ */
+"typesense" | "garage";
 
 /**  One Fadogen Unit as an observation panel shows it. */
 export type UnitStatus = {

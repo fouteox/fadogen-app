@@ -5,6 +5,7 @@ use crate::domain::projects::DevMode;
 use crate::domain::services::datastore::model::{
     AvailableServiceVersion, ServiceType, ServiceVersion,
 };
+use crate::domain::services::mode::native_plan::NativeBuilds;
 use crate::domain::services::singleton::{ProjectSingleton, ServiceRunStatus};
 use crate::domain::units::catalog::CacheEngine;
 
@@ -55,6 +56,8 @@ pub struct ServiceRequirements {
     pub datastores: Vec<ServiceType>,
     pub singletons: Vec<ProjectSingleton>,
     pub outdated_choices: OutdatedDatastoreChoices,
+    /// The mode the request creates its project in.
+    pub mode: DevMode,
 }
 
 impl ServiceRequirements {
@@ -70,6 +73,22 @@ impl ServiceRequirements {
         }
         self
     }
+
+    /// Drops the shared services the pod of a Container-mode creation will
+    /// carry itself, those `builds` says the platform serves no native
+    /// build of (ADR 0025): installing them would fail the creation on a
+    /// build that does not exist. A native creation keeps them all, it has
+    /// no pod to fall back on.
+    pub fn carried_by_the_pod(mut self, builds: NativeBuilds) -> Self {
+        if self.mode == DevMode::Container {
+            self.singletons.retain(|singleton| match singleton {
+                ProjectSingleton::Typesense => builds.typesense,
+                ProjectSingleton::Garage => builds.garage,
+                ProjectSingleton::Reverb => true,
+            });
+        }
+        self
+    }
 }
 
 impl CreateLaravelProjectRequest {
@@ -78,6 +97,7 @@ impl CreateLaravelProjectRequest {
             datastores: required_datastore_types(self),
             singletons: required_singletons(self),
             outdated_choices: self.outdated_datastore_choices.clone(),
+            mode: self.mode,
         }
         .for_mode(self.mode)
     }
@@ -103,6 +123,7 @@ impl CreateSymfonyProjectRequest {
             datastores: self.database.service_type().into_iter().collect(),
             singletons: Vec::new(),
             outdated_choices: self.outdated_datastore_choices.clone(),
+            mode: self.mode,
         }
         .for_mode(self.mode)
     }
@@ -552,6 +573,52 @@ mod tests {
         assert!(plan.datastore_starts.is_empty());
         assert_eq!(plan.singleton_installs, vec![ProjectSingleton::Reverb]);
         assert_eq!(plan.singleton_starts, vec![ProjectSingleton::Typesense]);
+    }
+
+    #[test]
+    fn a_container_creation_owes_the_natives_no_service_its_pod_will_carry() {
+        // Where the platform serves no native Typesense or Garage, the pod
+        // carries them as members (ADR 0025): a plan that still installed
+        // them would fail the creation on a build that does not exist,
+        // before the pod that replaces it is ever deposited. Reverb has a
+        // native build everywhere and stays.
+        use crate::domain::services::mode::native_plan::NativeBuilds;
+        let mut req = base_request();
+        req.mode = DevMode::Container;
+        req.reverb = true;
+        req.scout = true;
+        req.s3_storage = true;
+        let no_shared_build = NativeBuilds {
+            typesense: false,
+            garage: false,
+            ..NativeBuilds::all_served()
+        };
+
+        let carried = req
+            .service_requirements()
+            .carried_by_the_pod(no_shared_build);
+        assert_eq!(carried.singletons, vec![ProjectSingleton::Reverb]);
+
+        // Where both builds are served, nothing changes.
+        let served = req
+            .service_requirements()
+            .carried_by_the_pod(NativeBuilds::all_served());
+        assert_eq!(
+            served.singletons,
+            vec![
+                ProjectSingleton::Reverb,
+                ProjectSingleton::Typesense,
+                ProjectSingleton::Garage
+            ]
+        );
+
+        // A native creation has no pod to carry anything: the missing build
+        // stays the failure it is.
+        req.mode = DevMode::Native;
+        let native = req
+            .service_requirements()
+            .carried_by_the_pod(no_shared_build);
+        assert_eq!(native.singletons.len(), 3);
     }
 
     #[test]

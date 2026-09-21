@@ -7,6 +7,7 @@ use serde::Serialize;
 use crate::domain::services::error::Result;
 use crate::domain::services::mode::engine::PodmanStatus;
 use crate::domain::services::mode::machine::MachineState;
+use crate::domain::services::mode::native_plan::{NativeBuilds, SharedUse};
 use crate::domain::services::mode::projects::ProjectPod;
 use crate::domain::services::mode::units::UnitStatus;
 
@@ -144,6 +145,15 @@ pub trait ProjectSwitchSteps {
     /// pod's published port, and a switched-off one falls back to the 404
     /// page instead of proxying into the void (ADR 0025).
     async fn apply_project_proxy(&mut self) -> Result<()>;
+
+    /// The native builds this platform serves for the shared services
+    /// `asked` names, which decide whether a pod carries them as members
+    /// (ADR 0025). The application layer answers from the one read behind
+    /// the plan of a way back and the creation form. An answer it cannot
+    /// get is an open question, reported as served like there.
+    async fn native_builds(&mut self, _asked: SharedUse) -> NativeBuilds {
+        NativeBuilds::all_served()
+    }
 
     /// The gesture's ghost guard ran the GLOBAL orphan sweep and it
     /// succeeded: every pending tombstone was consumed, so a stale

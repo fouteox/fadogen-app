@@ -1,11 +1,10 @@
 //! Buckets of generated projects on the local Garage.
 
-use super::initializer::run_garage_command;
+use super::initializer::{CliOutput, GarageCli, NativeCli};
 use super::model::GARAGE_KEY_NAME;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::paths;
 use log::{debug, info};
-use std::process::Output;
 
 /// Creates the project's bucket unless it already exists, then grants the
 /// Fadogen key read, write and owner rights on it, the key imported at
@@ -31,21 +30,30 @@ pub async fn ensure_bucket_at(
     config_path: &std::path::Path,
     bucket: &str,
 ) -> Result<()> {
-    let created =
-        run_garage_command(binary_path, config_path, &["bucket", "create", bucket]).await?;
-    if !created.status.success() {
-        let existing =
-            run_garage_command(binary_path, config_path, &["bucket", "info", bucket]).await?;
-        if !existing.status.success() {
+    ensure_bucket_with(
+        &NativeCli {
+            binary_path,
+            config_path,
+        },
+        bucket,
+    )
+    .await
+}
+
+/// The provisioning itself, against whatever node `cli` reaches: the native
+/// installation, or the Garage member of a project pod.
+pub async fn ensure_bucket_with(cli: &impl GarageCli, bucket: &str) -> Result<()> {
+    let created = cli.run(&["bucket", "create", bucket]).await?;
+    if !created.success {
+        let existing = cli.run(&["bucket", "info", bucket]).await?;
+        if !existing.success {
             return Err(command_failed("create", &created));
         }
         debug!("[Garage] Bucket '{}' already exists", bucket);
     }
 
-    let allowed = run_garage_command(
-        binary_path,
-        config_path,
-        &[
+    let allowed = cli
+        .run(&[
             "bucket",
             "allow",
             "--read",
@@ -54,10 +62,9 @@ pub async fn ensure_bucket_at(
             bucket,
             "--key",
             GARAGE_KEY_NAME,
-        ],
-    )
-    .await?;
-    if !allowed.status.success() {
+        ])
+        .await?;
+    if !allowed.success {
         return Err(command_failed("allow", &allowed));
     }
 
@@ -69,10 +76,10 @@ pub async fn ensure_bucket_at(
 }
 
 /// Wraps a failed `garage bucket` invocation into a service error carrying its stderr.
-fn command_failed(subcommand: &str, output: &Output) -> ServiceError {
+fn command_failed(subcommand: &str, output: &CliOutput) -> ServiceError {
     ServiceError::InitFailed(format!(
         "garage bucket {} failed: {}",
         subcommand,
-        String::from_utf8_lossy(&output.stderr).trim()
+        output.stderr.trim()
     ))
 }

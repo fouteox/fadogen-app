@@ -294,6 +294,7 @@ async fn a_laravel_project_generated_by_the_real_toolchain_migrates_on_what_was_
             redis_port: None,
             typesense_port: None,
             garage_s3_port: None,
+            garage_in_pod: false,
         },
         step_offset: 0,
         app_url: APP_URL.into(),

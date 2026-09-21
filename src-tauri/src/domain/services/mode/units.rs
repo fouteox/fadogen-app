@@ -99,6 +99,10 @@ pub enum UnitRole {
     Php,
     Database,
     Cache,
+    /// Members only where the platform has no native build of the service
+    /// for the pod to join on the gateway (ADR 0025).
+    Typesense,
+    Garage,
 }
 
 impl UnitRole {
@@ -112,6 +116,8 @@ impl UnitRole {
             "php" => Some(Self::Php),
             "db" => Some(Self::Database),
             "cache" => Some(Self::Cache),
+            "typesense" => Some(Self::Typesense),
+            "garage" => Some(Self::Garage),
             _ => None,
         }
     }

@@ -546,7 +546,26 @@ async fn create_laravel_project_inner(
     // the snapshot refreshes the service metadata over the network.
     let container_creation = creation_mode == DevMode::Container;
     let born_cache = request.born_cache_engine();
+    // Where the platform serves no native Typesense or Garage, the pod the
+    // birth gesture deposits carries them as members, and that gesture is
+    // handed the answer read here, so the two cannot disagree (ADR 0025). The plan must not
+    // install what does not exist, nor the pipeline create a bucket in a
+    // Garage that will never run natively. Only a Container-mode creation
+    // asks, and only about what the form selected.
+    use crate::domain::services::singleton::ProjectSingleton;
     let requirements = request.service_requirements();
+    let asked = crate::domain::services::mode::native_plan::SharedUse {
+        typesense: requirements
+            .singletons
+            .contains(&ProjectSingleton::Typesense),
+        garage: requirements.singletons.contains(&ProjectSingleton::Garage),
+    };
+    let native_builds = if container_creation && asked.any() {
+        crate::commands::services::mode::native_builds_or_served(state, asked).await
+    } else {
+        crate::domain::services::mode::native_plan::NativeBuilds::all_served()
+    };
+    let requirements = requirements.carried_by_the_pod(native_builds);
     let plan = if container_creation && requirements.singletons.is_empty() {
         PrePipelinePlan::empty()
     } else {
@@ -561,12 +580,13 @@ async fn create_laravel_project_inner(
     execute_pre_pipeline_plan(&plan, state, total_steps).await?;
 
     // Resolve service ports AFTER installations (newly installed services are now in DB)
-    let service_ports = resolve_env_service_ports(
+    let mut service_ports = resolve_env_service_ports(
         &state.db,
         request.database.service_type(),
         &request.outdated_datastore_choices,
     )
     .await;
+    service_ports.garage_in_pod = container_creation && asked.garage && !native_builds.garage;
 
     // The database-creation step only acts on a native service observed
     // running at the port the .env will point at, fail-closed: in Container
@@ -670,7 +690,7 @@ async fn create_laravel_project_inner(
     )
     .await;
 
-    if let Some(birth) = ProjectTarget::at_birth(creation_mode, born_cache) {
+    if let Some(birth) = ProjectTarget::at_birth(creation_mode, born_cache, native_builds) {
         finalize_birth(state, &project, birth).await;
     }
 
@@ -865,7 +885,12 @@ async fn create_symfony_project_inner(
 
     // A Symfony creation offers no cache choice: the resolution decides
     // the engine on its own.
-    if let Some(birth) = ProjectTarget::at_birth(creation_mode, None) {
+    if let Some(birth) = ProjectTarget::at_birth(
+        creation_mode,
+        None,
+        // A Symfony creation selects no Typesense nor Garage.
+        crate::domain::services::mode::native_plan::NativeBuilds::all_served(),
+    ) {
         finalize_birth(state, &project, birth).await;
     }
 
