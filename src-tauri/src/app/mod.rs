@@ -128,7 +128,6 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::services::datastore::remove_service,
             crate::commands::services::datastore::start_service,
             crate::commands::services::datastore::stop_service,
-            crate::commands::services::datastore::restart_service,
             crate::commands::services::datastore::update_service_config,
             crate::commands::services::datastore::validate_service_port,
             crate::commands::services::datastore::suggest_service_port,

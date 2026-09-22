@@ -233,8 +233,6 @@ export const commands = {
 	startService: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("start_service", { id })),
 	/**  Stops a service. */
 	stopService: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("stop_service", { id })),
-	/**  Restarts a service. */
-	restartService: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("restart_service", { id })),
 	/**  Updates service configuration (port, auto_start). */
 	updateServiceConfig: (id: string, port: number, autoStart: boolean) => typedError<null, AppError>(__TAURI_INVOKE("update_service_config", { id, port, autoStart })),
 	/**  Validates a port for a service. */
