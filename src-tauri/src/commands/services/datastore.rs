@@ -187,17 +187,6 @@ pub async fn stop_service(id: String, state: State<'_, AppState>) -> Result<()> 
     Ok(state.datastore.service.stop_service(&id).await?)
 }
 
-/// Restarts a service.
-#[tauri::command]
-#[specta::specta]
-pub async fn restart_service(id: String, state: State<'_, AppState>) -> Result<()> {
-    Ok(state
-        .datastore
-        .service
-        .restart_service(&state.emitter, &id)
-        .await?)
-}
-
 /// Updates service configuration (port, auto_start).
 #[tauri::command]
 #[specta::specta]
