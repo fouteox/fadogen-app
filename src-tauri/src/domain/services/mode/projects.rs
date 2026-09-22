@@ -636,7 +636,7 @@ async fn resolve_pod(
         image: catalog::garage_image(),
         bucket: derived.shared.s3_bucket.clone(),
     });
-    refuse_a_shared_member_port_conflict(
+    refuse_a_member_port_conflict(
         &project.name,
         database.as_ref(),
         cache.as_ref(),
@@ -666,22 +666,19 @@ async fn resolve_pod(
     })
 }
 
-/// Refuses a pod in which a shared member binds a port another member
-/// already binds: they share one network namespace (ADR 0013), so one of
-/// the two would never start and every pass would fail the same way. The
-/// `.env` was valid while the service was native, its port bound on the
-/// host and not in the pod, so only a pod that carries a shared member is
-/// looked at, and every other pod resolves as it did.
-fn refuse_a_shared_member_port_conflict(
+/// Refuses a pod in which a member binds a port another member already
+/// binds: they share one network namespace (ADR 0013), so one of the two
+/// would never start and every pass would fail the same way. Most of these
+/// ports come from the `.env`, written for native services that each bind
+/// the host on their own, so any pod can clash: a `DB_PORT=8080` lands on
+/// FrankenPHP's port.
+fn refuse_a_member_port_conflict(
     project_name: &str,
     database: Option<&ProjectDatabase>,
     cache: Option<&ProjectCache>,
     typesense: Option<&ProjectTypesense>,
     garage: Option<&ProjectGarage>,
 ) -> Result<()> {
-    if typesense.is_none() && garage.is_none() {
-        return Ok(());
-    }
     let mut bound: Vec<(&str, u16)> = vec![("PHP", catalog::FRANKENPHP_HTTP_PORT)];
     bound.extend(database.map(|database| ("database", database.port)));
     bound.extend(cache.map(|cache| ("cache", cache.port)));
@@ -4046,6 +4043,118 @@ mod tests {
             // the pod: nothing to refuse, as before.
             resolve(NativeBuilds::all_served()).await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn a_database_on_the_frankenphp_port_refuses_its_project() {
+        // Once the database is a member, a `DB_PORT=8080` takes
+        // FrankenPHP's port, in a pod that carries no shared member: the
+        // project is refused, the clash named.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        let project = create_project(&pool, "frankenport", "8.4", None).await;
+        write_env("frankenport", "DB_CONNECTION=mariadb\nDB_PORT=8080\n");
+
+        let failure = resolve_project_pod(
+            &pool,
+            &php_root(&reference_dir),
+            &reference_dir,
+            &project.id,
+            true,
+            None,
+            NativeBuilds::all_served(),
+        )
+        .await
+        .expect_err("the database takes FrankenPHP's port");
+
+        assert!(
+            matches!(
+                &failure,
+                ServiceError::InvalidInput(detail)
+                    if ["frankenport", "database", "PHP", "8080"]
+                        .iter()
+                        .all(|named| detail.contains(named))
+            ),
+            "{failure:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_database_and_a_cache_on_one_port_refuse_their_project() {
+        // Two members of one pod cannot listen on one port: the second
+        // would never start, at every pass.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        let project = create_project(&pool, "twinports", "8.4", None).await;
+        write_env(
+            "twinports",
+            "DB_CONNECTION=pgsql\nDB_PORT=6380\nCACHE_STORE=redis\nREDIS_PORT=6380\n",
+        );
+
+        let failure = resolve_project_pod(
+            &pool,
+            &php_root(&reference_dir),
+            &reference_dir,
+            &project.id,
+            true,
+            None,
+            NativeBuilds::all_served(),
+        )
+        .await
+        .expect_err("the cache takes the database's port");
+
+        assert!(
+            matches!(
+                &failure,
+                ServiceError::InvalidInput(detail)
+                    if ["twinports", "cache", "database", "6380"]
+                        .iter()
+                        .all(|named| detail.contains(named))
+            ),
+            "{failure:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_port_clash_in_one_pod_refuses_its_project_alone() {
+        // Every pass over all the pods reads the bulk resolution: a clash
+        // in one `.env` is recorded under its project, and every other pod
+        // still resolves (ADR 0025).
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        let clashing = create_project(&pool, "portclash", "8.4", None).await;
+        write_env("portclash", "DB_CONNECTION=mariadb\nDB_PORT=8080\n");
+        create_project(&pool, "portsound", "8.4", None).await;
+        write_env("portsound", "DB_CONNECTION=mariadb\nDB_PORT=3306\n");
+
+        let resolved = resolve_project_pods(&pool, &reference_dir, &php_root(&reference_dir))
+            .await
+            .expect("the loop survives one project's refusal");
+
+        assert_eq!(
+            resolved
+                .pods
+                .iter()
+                .map(|pod| pod.slug.as_str())
+                .collect::<Vec<_>>(),
+            ["portsound"],
+            "every other pod still resolves"
+        );
+        let (refused_id, failure) = resolved
+            .refused
+            .first()
+            .expect("the refusal is recorded under its project");
+        assert_eq!(refused_id, &clashing.id);
+        assert!(
+            matches!(failure, ServiceError::InvalidInput(detail) if detail.contains("8080")),
+            "{failure:?}"
+        );
     }
 
     #[tokio::test]
