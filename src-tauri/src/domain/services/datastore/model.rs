@@ -1,5 +1,6 @@
 //! Data models for datastore services (databases and caches).
 
+use crate::domain::services::core::ServiceCredentials;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
@@ -302,22 +303,12 @@ pub struct AvailableServiceVersion {
     pub is_installed: bool,
 }
 
-/// Default credentials for a service, formatted for .env files.
-#[derive(Debug, Clone, Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct ServiceCredentials {
-    /// List of (key, value) pairs for environment variables.
-    pub env_vars: Vec<(String, String)>,
-    /// Pre-formatted string for copying to .env file.
-    pub env_string: String,
-}
-
 impl ServiceType {
     /// Returns the default credentials for this service type at the given port.
     pub fn default_credentials(&self, port: u16) -> ServiceCredentials {
         let port_str = port.to_string();
 
-        let env_vars: Vec<(String, String)> = match self {
+        let env_vars = match self {
             Self::MariaDB | Self::MySQL | Self::PostgreSQL => {
                 let connection = match self {
                     Self::MariaDB => "mariadb",
@@ -329,29 +320,20 @@ impl ServiceType {
                 // from the project's hostname slug at creation, a service
                 // has no database of its own to advertise.
                 vec![
-                    ("DB_CONNECTION".into(), connection.into()),
-                    ("DB_HOST".into(), "127.0.0.1".into()),
-                    ("DB_PORT".into(), port_str),
-                    ("DB_USERNAME".into(), "root".into()),
-                    ("DB_PASSWORD".into(), String::new()),
+                    ("DB_CONNECTION", connection.into()),
+                    ("DB_HOST", "127.0.0.1".into()),
+                    ("DB_PORT", port_str),
+                    ("DB_USERNAME", "root".into()),
+                    ("DB_PASSWORD", String::new()),
                 ]
             }
             Self::Redis | Self::Valkey => vec![
-                ("REDIS_HOST".into(), "127.0.0.1".into()),
-                ("REDIS_PORT".into(), port_str),
-                ("REDIS_PASSWORD".into(), String::new()),
+                ("REDIS_HOST", "127.0.0.1".into()),
+                ("REDIS_PORT", port_str),
+                ("REDIS_PASSWORD", String::new()),
             ],
         };
 
-        let env_string = env_vars
-            .iter()
-            .map(|(k, v)| format!("{}={}", k, v))
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        ServiceCredentials {
-            env_vars,
-            env_string,
-        }
+        ServiceCredentials::from_env_values(env_vars)
     }
 }

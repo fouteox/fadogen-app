@@ -883,6 +883,87 @@ mod tests {
         assert!(env.contains("AWS_BUCKET="), "{env}");
     }
 
+    /// Runs the package step alone on an empty `.env` and returns what it
+    /// wrote there.
+    async fn packages_env(
+        runner: &ScriptedCommands,
+        request: &CreateLaravelProjectRequest,
+        ports: &EnvServicePorts,
+    ) -> String {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(project.path().join(".env"), "").unwrap();
+        crate::domain::projects::generation::steps::packages::install_packages(
+            runner,
+            &test_tooling(),
+            request,
+            ports,
+            project.path(),
+            "https://myapp.dev.localhost",
+            &silent_emitter(),
+        )
+        .await
+        .expect("the package step runs on scripted commands");
+        std::fs::read_to_string(project.path().join(".env")).unwrap()
+    }
+
+    /// The `KEY=value` lines of a block, the page's or the one the
+    /// generation's writer appends: one line per key, never quoted.
+    fn env_pairs(text: &str) -> std::collections::BTreeMap<String, String> {
+        text.lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_garage_page_offers_the_generated_s3_block_but_its_project_choices() {
+        let mut request = base_request();
+        request.s3_storage = true;
+        let ports = EnvServicePorts {
+            db_port: None,
+            db_server_version: None,
+            redis_port: None,
+            typesense_port: None,
+            garage_s3_port: Some(3910),
+            // Spares the test a native Garage to create the bucket in: the
+            // `.env` the step writes is the same either way.
+            garage_in_pod: true,
+        };
+        let written =
+            env_pairs(&packages_env(&ScriptedCommands::new().oks(1), &request, &ports).await);
+
+        // The page knows no project: which disk is the default is the
+        // project's choice, and the bucket is its own to name.
+        let mut expected = written;
+        expected.remove("FILESYSTEM_DISK");
+        expected.insert("AWS_BUCKET".into(), "your-bucket-name".into());
+        let block = crate::domain::services::garage::credentials::for_port(3910);
+        assert_eq!(env_pairs(&block.env_string), expected);
+    }
+
+    #[tokio::test]
+    async fn the_typesense_page_offers_the_generated_scout_block_but_its_project_choices() {
+        let mut request = base_request();
+        request.scout = true;
+        let ports = EnvServicePorts {
+            db_port: None,
+            db_server_version: None,
+            redis_port: None,
+            typesense_port: Some(8109),
+            garage_s3_port: None,
+            garage_in_pod: false,
+        };
+        let written =
+            env_pairs(&packages_env(&ScriptedCommands::new().oks(2), &request, &ports).await);
+
+        // The page knows no project: whether Scout indexes through a queue
+        // is the project's choice, true only where a worker runs.
+        let mut expected = written;
+        expected.remove("SCOUT_QUEUE");
+        let block = crate::domain::services::typesense::credentials::for_port(8109);
+        assert_eq!(env_pairs(&block.env_string), expected);
+    }
+
     #[tokio::test]
     async fn a_refused_command_abandons_the_next_steps_and_removes_the_project() {
         let parent = tempfile::tempdir().unwrap();

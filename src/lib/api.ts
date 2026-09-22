@@ -144,33 +144,39 @@ export const reverbApi = createSingletonApi<ReverbStatusResponse>({
   refreshMetadata: commands.refreshReverbMetadata,
 });
 
-export const garageApi = createSingletonApi<GarageStatusResponse>({
-  getStatus: commands.getGarageStatus,
-  install: commands.installGarage,
-  remove: commands.removeGarage,
-  start: commands.startGarage,
-  stop: commands.stopGarage,
-  updateConfig: commands.updateGarageConfig,
-  getLogs: commands.getGarageLogs,
-  clearLogs: commands.clearGarageLogs,
-  checkUpdate: commands.checkGarageUpdate,
-  update: commands.updateGarage,
-  refreshMetadata: commands.refreshGarageMetadata,
-});
+export const garageApi = {
+  ...createSingletonApi<GarageStatusResponse>({
+    getStatus: commands.getGarageStatus,
+    install: commands.installGarage,
+    remove: commands.removeGarage,
+    start: commands.startGarage,
+    stop: commands.stopGarage,
+    updateConfig: commands.updateGarageConfig,
+    getLogs: commands.getGarageLogs,
+    clearLogs: commands.clearGarageLogs,
+    checkUpdate: commands.checkGarageUpdate,
+    update: commands.updateGarage,
+    refreshMetadata: commands.refreshGarageMetadata,
+  }),
+  getCredentials: () => commands.getGarageCredentials().then(unwrap),
+};
 
-export const typesenseApi = createSingletonApi<TypesenseStatusResponse>({
-  getStatus: commands.getTypesenseStatus,
-  install: commands.installTypesense,
-  remove: commands.removeTypesense,
-  start: commands.startTypesense,
-  stop: commands.stopTypesense,
-  updateConfig: commands.updateTypesenseConfig,
-  getLogs: commands.getTypesenseLogs,
-  clearLogs: commands.clearTypesenseLogs,
-  checkUpdate: commands.checkTypesenseUpdate,
-  update: commands.updateTypesense,
-  refreshMetadata: commands.refreshTypesenseMetadata,
-});
+export const typesenseApi = {
+  ...createSingletonApi<TypesenseStatusResponse>({
+    getStatus: commands.getTypesenseStatus,
+    install: commands.installTypesense,
+    remove: commands.removeTypesense,
+    start: commands.startTypesense,
+    stop: commands.stopTypesense,
+    updateConfig: commands.updateTypesenseConfig,
+    getLogs: commands.getTypesenseLogs,
+    clearLogs: commands.clearTypesenseLogs,
+    checkUpdate: commands.checkTypesenseUpdate,
+    update: commands.updateTypesense,
+    refreshMetadata: commands.refreshTypesenseMetadata,
+  }),
+  getCredentials: () => commands.getTypesenseCredentials().then(unwrap),
+};
 
 // PKI
 export const getPkiStatus = () => commands.getPkiStatus();
