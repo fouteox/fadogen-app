@@ -155,15 +155,24 @@ pub(super) fn bucket_name(app_url: &str) -> String {
     slug
 }
 
-/// The S3 block written to the project's `.env`.
+/// The S3 block written to the project's `.env`: the keys that address the
+/// native Garage, and the project's choice of it as its default disk.
+pub(super) fn s3_env_values(s3_port: u16, bucket: &str) -> Vec<(&'static str, String)> {
+    let mut values = vec![("FILESYSTEM_DISK", "s3".into())];
+    values.extend(garage_env_values(s3_port, bucket));
+    values
+}
+
+/// The keys that address the native Garage, the same for every project but
+/// its bucket: what the Garage page offers to copy, and what
+/// [`s3_env_values`] writes for a new project.
 ///
 /// The endpoint is the native Garage on loopback rather than its
 /// `s3.dev.localhost` proxy: the address holds without the Proxy local and
 /// without its internal CA. Garage declares no `root_domain`, so buckets are
 /// only addressable path-style.
-pub(super) fn s3_env_values(s3_port: u16, bucket: &str) -> Vec<(&'static str, String)> {
+pub fn garage_env_values(s3_port: u16, bucket: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("FILESYSTEM_DISK", "s3".into()),
         ("AWS_ACCESS_KEY_ID", GARAGE_ACCESS_KEY_ID.into()),
         ("AWS_SECRET_ACCESS_KEY", GARAGE_SECRET_ACCESS_KEY.into()),
         ("AWS_DEFAULT_REGION", GARAGE_REGION.into()),
@@ -197,18 +206,28 @@ pub(super) fn reverb_env_values() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The Scout block written to the project's `.env`.
-///
-/// The API key is the one the native Typesense process is started with, and
-/// the port is the installed service's, so the generated project addresses
-/// the server that actually listens.
+/// The Scout block written to the project's `.env`: the keys that address
+/// the native Typesense, and the project's choice of indexing through its
+/// queue.
 pub(super) fn scout_env_values(
     queue_enabled: bool,
     typesense_port: u16,
 ) -> Vec<(&'static str, String)> {
+    let mut values = typesense_env_values(typesense_port);
+    values.push(("SCOUT_QUEUE", queue_enabled.to_string()));
+    values
+}
+
+/// The keys that address the native Typesense through Scout, the same for
+/// every project: what the Typesense page offers to copy, and what
+/// [`scout_env_values`] writes for a new project.
+///
+/// The API key is the one the native Typesense process is started with, and
+/// the port is the installed service's, so the project addresses the server
+/// that actually listens.
+pub fn typesense_env_values(typesense_port: u16) -> Vec<(&'static str, String)> {
     vec![
         ("SCOUT_DRIVER", "typesense".into()),
-        ("SCOUT_QUEUE", queue_enabled.to_string()),
         ("TYPESENSE_API_KEY", TYPESENSE_API_KEY.into()),
         ("TYPESENSE_HOST", "127.0.0.1".into()),
         ("TYPESENSE_PORT", typesense_port.to_string()),

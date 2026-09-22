@@ -1,11 +1,13 @@
 //! Tauri commands for Garage management.
 
 use crate::AppState;
-use crate::domain::services::core::ServiceId;
+use crate::domain::services::core::{ServiceCredentials, ServiceId};
 use crate::domain::services::garage::model::{
     GARAGE_DEFAULT_S3_PORT, GarageConfig, GarageStatusResponse,
 };
-use crate::domain::services::garage::{config, download, initializer, manager, repository};
+use crate::domain::services::garage::{
+    config, credentials, download, initializer, manager, repository,
+};
 use crate::domain::services::singleton::{
     self, SingletonConfig, SingletonProcess, StandardServiceState,
 };
@@ -108,3 +110,11 @@ crate::singleton_installable!(
 
 crate::singleton_commands!(garage, garage, GarageOps, GarageStatusResponse);
 crate::singleton_trivial_commands!(garage, garage, ServiceId::Garage);
+
+/// The block of variables the Garage page offers to copy into a project's
+/// `.env`, addressing the installed Garage.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_garage_credentials(state: State<'_, AppState>) -> Result<ServiceCredentials> {
+    Ok(credentials::installed(&state.db).await?)
+}

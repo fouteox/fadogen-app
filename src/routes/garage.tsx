@@ -12,10 +12,6 @@ const { loader, Component } = createSingletonRoute<GarageStatusResponse>({
   windowsUnsupported: true,
   getPort: (s) => s.config?.s3Port ?? null,
   learnMoreUrl: "https://garagehq.deuxfleurs.fr/",
-  envVariables: `AWS_ACCESS_KEY_ID=GK6661646f67656e3067617261
-AWS_SECRET_ACCESS_KEY=6661646f67656e67617261676573656372657430303030303030303030303030
-AWS_ENDPOINT_URL=https://s3.dev.localhost
-AWS_DEFAULT_REGION=garage`,
   i18n: (t) => ({
     serviceName: t("Garage"),
     portLabel: t("S3 Port"),
