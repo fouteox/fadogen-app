@@ -424,24 +424,6 @@ impl DatastoreService {
         manager::stop_service(id, self.running.clone()).await
     }
 
-    /// Restarts a service (stop if running, then start).
-    pub async fn restart_service(&self, emitter: &EventEmitter, id: &str) -> Result<()> {
-        if manager::is_service_running(id, self.running.clone()).await {
-            manager::stop_service(id, self.running.clone()).await?;
-        }
-
-        let svc = self.get_service(id).await?;
-
-        manager::start_service(
-            emitter,
-            &self.pool,
-            &svc,
-            self.running.clone(),
-            self.logs.clone(),
-        )
-        .await
-    }
-
     /// Gets credentials for a service.
     pub async fn get_credentials(&self, id: &str) -> Result<super::model::ServiceCredentials> {
         let svc = self.get_service(id).await?;
@@ -812,7 +794,6 @@ mod tests {
         // cache are pilotable whatever the projects run in (ADR 0025).
         for (gesture, failure) in [
             ("start", service.start_service(&emitter, "absent").await),
-            ("restart", service.restart_service(&emitter, "absent").await),
             (
                 "update",
                 service.update_service(&emitter, "absent").await.map(|_| ()),
