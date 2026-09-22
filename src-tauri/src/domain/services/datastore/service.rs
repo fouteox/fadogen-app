@@ -14,6 +14,7 @@ use super::model::{
     ServiceVersionInfo, ServiceVersionMeta, ServicesMetadata,
 };
 use super::{download, init, manager, ports, repository};
+use crate::domain::services::core::ServiceCredentials;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::cache;
 use crate::shared::constants::events;
@@ -425,7 +426,7 @@ impl DatastoreService {
     }
 
     /// Gets credentials for a service.
-    pub async fn get_credentials(&self, id: &str) -> Result<super::model::ServiceCredentials> {
+    pub async fn get_credentials(&self, id: &str) -> Result<ServiceCredentials> {
         let svc = self.get_service(id).await?;
 
         Ok(svc.service_type.default_credentials(svc.port))

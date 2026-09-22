@@ -34,10 +34,10 @@ export const datastoreQueries = {
       queryKey: datastoreKeys.startupErrors(),
       queryFn: () => api.getDatastoreStartupErrors(),
     }),
-  credentials: (id: string | undefined) =>
+  credentials: (id: string) =>
     queryOptions({
-      queryKey: datastoreKeys.credentials(id ?? ""),
-      queryFn: id !== undefined ? () => api.getServiceCredentials(id) : skipToken,
+      queryKey: datastoreKeys.credentials(id),
+      queryFn: () => api.getServiceCredentials(id),
     }),
   suggestPort: (serviceType: ServiceType | undefined) =>
     queryOptions({

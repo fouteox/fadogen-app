@@ -130,6 +130,9 @@ export const watchedDirectoryKeys = {
   list: () => [...watchedDirectoryKeys.all, "list"] as const,
 };
 
+/** The shared services whose page shows a block the backend composes. */
+export type CredentialedService = "garage" | "typesense";
+
 export const singletonServiceKeys = {
   all: ["singleton-services"] as const,
   reverb: () => [...singletonServiceKeys.all, "reverb"] as const,
@@ -137,6 +140,10 @@ export const singletonServiceKeys = {
   typesense: () => [...singletonServiceKeys.all, "typesense"] as const,
   mailpit: () => [...singletonServiceKeys.all, "mailpit"] as const,
   logs: (service: string) => [...singletonServiceKeys.all, "logs", service] as const,
+  /** Under the service's own key, so what invalidates its status after a
+   *  port change invalidates the block too. */
+  credentials: (service: CredentialedService) =>
+    [...singletonServiceKeys.all, service, "credentials"] as const,
 };
 
 export const serviceLogKeys = {

@@ -1,9 +1,10 @@
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import type { LucideIcon } from "lucide-react";
-import { singletonServiceKeys } from "@/lib/query-keys";
-import { singletonServiceLoader } from "@/lib/queries/singleton-service";
+import { singletonServiceKeys, type CredentialedService } from "@/lib/query-keys";
+import { singletonServiceLoader, singletonServiceQueries } from "@/lib/queries/singleton-service";
 import { SingletonServicePage } from "@/components/singleton-service-page";
+import type { EnvSource } from "@/components/env-variables-dialog";
 
 type SingletonApi<TStatus> = {
   getStatus: () => Promise<TStatus>;
@@ -22,9 +23,9 @@ type SingletonServiceKeys = typeof singletonServiceKeys;
 
 /**
  * Keys of {@link singletonServiceKeys} that name a real singleton service: a
- * zero-argument query-key factory. This deliberately excludes `all` (a key-array,
- * not a function) and `logs` (a factory that takes a service id), so a route can
- * only be declared for an actual service.
+ * zero-argument query-key factory. This deliberately excludes `all`, a key-array
+ * rather than a function, and the factories that take a service id, `logs` and
+ * `credentials`, so a route can only be declared for an actual service.
  */
 export type ServiceKey = {
   [K in keyof SingletonServiceKeys]: SingletonServiceKeys[K] extends () => readonly string[]
@@ -32,14 +33,29 @@ export type ServiceKey = {
     : never;
 }[keyof SingletonServiceKeys];
 
-interface SingletonRouteDefinition<TStatus> {
+/**
+ * Where the page's block of variables comes from: the backend composes it for
+ * a credentialed service, and the definition writes it for any other, whose
+ * variables never change.
+ */
+type EnvDefinition =
+  | { serviceId: CredentialedService; envVariables?: never }
+  | { serviceId: Exclude<ServiceKey, CredentialedService>; envVariables: string };
+
+function envSource(
+  def: EnvDefinition,
+): EnvSource<ReturnType<typeof singletonServiceQueries.credentials>> {
+  return def.envVariables === undefined
+    ? { query: singletonServiceQueries.credentials(def.serviceId) }
+    : { variables: def.envVariables };
+}
+
+type SingletonRouteDefinition<TStatus> = EnvDefinition & {
   icon: LucideIcon;
-  serviceId: ServiceKey;
   api: SingletonApi<TStatus>;
   defaultPort: number;
   getPort: (s: TStatus) => number | null;
   learnMoreUrl: string;
-  envVariables: string;
   windowsUnsupported?: boolean;
   i18n: (t: TFunction) => {
     serviceName: string;
@@ -50,7 +66,7 @@ interface SingletonRouteDefinition<TStatus> {
     emptyDescription: string;
     removeDescription: string;
   };
-}
+};
 
 export function createSingletonRoute<
   TStatus extends {
@@ -81,7 +97,7 @@ export function createSingletonRoute<
     defaultPort: def.defaultPort,
     getPort: def.getPort,
     learnMoreUrl: def.learnMoreUrl,
-    envVariables: def.envVariables,
+    env: envSource(def),
     windowsUnsupported: def.windowsUnsupported,
   };
 

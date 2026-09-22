@@ -5,8 +5,9 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::AppState;
+use crate::domain::services::core::ServiceCredentials;
 use crate::domain::services::datastore::model::{
-    AvailableServiceVersion, ServiceCredentials, ServiceType, ServiceVersionInfo, ServicesMetadata,
+    AvailableServiceVersion, ServiceType, ServiceVersionInfo, ServicesMetadata,
 };
 use crate::domain::services::datastore::ports;
 use crate::domain::services::datastore::ports::PortValidation;

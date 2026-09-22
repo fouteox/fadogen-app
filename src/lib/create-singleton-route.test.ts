@@ -2,16 +2,16 @@ import { describe, expect, test } from "bun:test";
 import { singletonServiceKeys } from "@/lib/query-keys";
 import type { ServiceKey } from "@/lib/create-singleton-route";
 
-// Compile-time guard: `ServiceKey` must admit only real singleton services and
-// exclude the `all` key-array and the parameterized `logs` factory. With the
-// previous `keyof typeof singletonServiceKeys` definition, both `"all"` and
-// `"logs"` were assignable here, so this assignment would have type-checked,
-// making the test red against the old, over-wide type.
+// Compile-time guard: `ServiceKey` admits only real singleton services, never
+// the `all` key-array nor the `logs` and `credentials` factories, which take
+// an argument. Each assignment below type-checks only while its key stays out.
 type AssertExcludes<T, Excluded> = Excluded extends T ? never : true;
 const _excludesAll: AssertExcludes<ServiceKey, "all"> = true;
 const _excludesLogs: AssertExcludes<ServiceKey, "logs"> = true;
+const _excludesCredentials: AssertExcludes<ServiceKey, "credentials"> = true;
 void _excludesAll;
 void _excludesLogs;
+void _excludesCredentials;
 
 describe("singleton service keys", () => {
   const serviceIds: ServiceKey[] = ["reverb", "garage", "typesense", "mailpit"];

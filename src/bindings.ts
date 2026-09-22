@@ -166,6 +166,11 @@ export const commands = {
 	checkGarageUpdate: () => typedError<string | null, AppError>(__TAURI_INVOKE("check_garage_update")),
 	updateGarage: () => typedError<ServiceStatusResponse<GarageConfig>, AppError>(__TAURI_INVOKE("update_garage")),
 	refreshGarageMetadata: () => typedError<null, AppError>(__TAURI_INVOKE("refresh_garage_metadata")),
+	/**
+	 *  The block of variables the Garage page offers to copy into a project's
+	 *  `.env`, addressing the installed Garage.
+	 */
+	getGarageCredentials: () => typedError<ServiceCredentials, AppError>(__TAURI_INVOKE("get_garage_credentials")),
 	getTypesenseStatus: () => typedError<ServiceStatusResponse<StandardSingletonConfig>, AppError>(__TAURI_INVOKE("get_typesense_status")),
 	installTypesense: (port: number | null, autoStart: boolean | null) => typedError<ServiceStatusResponse<StandardSingletonConfig>, AppError>(__TAURI_INVOKE("install_typesense", { port, autoStart })),
 	removeTypesense: () => typedError<null, AppError>(__TAURI_INVOKE("remove_typesense")),
@@ -177,6 +182,11 @@ export const commands = {
 	checkTypesenseUpdate: () => typedError<string | null, AppError>(__TAURI_INVOKE("check_typesense_update")),
 	updateTypesense: () => typedError<ServiceStatusResponse<StandardSingletonConfig>, AppError>(__TAURI_INVOKE("update_typesense")),
 	refreshTypesenseMetadata: () => typedError<null, AppError>(__TAURI_INVOKE("refresh_typesense_metadata")),
+	/**
+	 *  The block of variables the Typesense page offers to copy into a
+	 *  project's `.env`, addressing the installed Typesense.
+	 */
+	getTypesenseCredentials: () => typedError<ServiceCredentials, AppError>(__TAURI_INVOKE("get_typesense_credentials")),
 	/**  Gets Composer info (version, update availability). */
 	getComposerInfo: (checkUpdates: boolean | null) => typedError<CompanionToolInfo, AppError>(__TAURI_INVOKE("get_composer_info", { checkUpdates })),
 	/**  Updates Composer to the latest version. */
@@ -1698,7 +1708,10 @@ export type ServerTunnel = {
 /**  Category of datastore service. */
 export type ServiceCategory = "database" | "cache";
 
-/**  Default credentials for a service, formatted for .env files. */
+/**
+ *  The variables that connect a project to a service, formatted for .env
+ *  files.
+ */
 export type ServiceCredentials = {
 	/**  List of (key, value) pairs for environment variables. */
 	envVars: ([string, string])[],

@@ -70,7 +70,7 @@ function MailPage() {
         open={showCredentialsDialog}
         onOpenChange={setShowCredentialsDialog}
         serviceName="Mailpit"
-        envVariables={MAILPIT_ENV_VARIABLES}
+        env={{ variables: MAILPIT_ENV_VARIABLES }}
       />
     </div>
   );

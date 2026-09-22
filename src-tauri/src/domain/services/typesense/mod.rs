@@ -8,6 +8,7 @@
 //!
 //! Note: Typesense binaries are only available for macOS and Linux. Windows is not supported.
 
+pub mod credentials;
 pub mod download;
 pub mod manager;
 pub mod model;
