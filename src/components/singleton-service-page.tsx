@@ -5,7 +5,7 @@ import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { LogsViewer } from "@/components/logs-viewer";
-import { EnvVariablesDialog } from "@/components/env-variables-dialog";
+import { EnvVariablesDialog, type EnvSource } from "@/components/env-variables-dialog";
 import { SingletonServiceSettingsDialog } from "@/components/singleton-service-settings-dialog";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -34,6 +34,7 @@ import {
   type SingletonServiceConfig,
 } from "@/hooks/queries/use-singleton-service";
 import { useQueryLiveLogs } from "@/hooks/use-query-live-logs";
+import type { singletonServiceQueries } from "@/lib/queries/singleton-service";
 
 interface BaseSingletonStatus {
   status: string;
@@ -68,7 +69,7 @@ export interface SingletonServicePageConfig<
 
   removeDescription: string;
 
-  envVariables: string;
+  env: EnvSource<ReturnType<typeof singletonServiceQueries.credentials>>;
 }
 
 export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
@@ -277,7 +278,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
         open={showEnvDialog}
         onOpenChange={setShowEnvDialog}
         serviceName={config.serviceName}
-        envVariables={config.envVariables}
+        env={config.env}
       />
     </div>
   );

@@ -12,10 +12,6 @@ const { loader, Component } = createSingletonRoute<TypesenseStatusResponse>({
   windowsUnsupported: true,
   getPort: (s) => s.config?.port ?? null,
   learnMoreUrl: "https://typesense.org/",
-  envVariables: `TYPESENSE_API_KEY=fadogen-typesense-key
-TYPESENSE_HOST=typesense.dev.localhost
-TYPESENSE_PORT=443
-TYPESENSE_PROTOCOL=https`,
   i18n: (t) => ({
     serviceName: t("Typesense"),
     portLabel: t("Port"),

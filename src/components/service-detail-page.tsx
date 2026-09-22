@@ -15,6 +15,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useDatastore } from "@/hooks/queries/use-datastore";
+import { datastoreQueries } from "@/lib/queries/datastore";
 import {
   getServiceStatusLabel,
   getServiceStatusBadgeClasses,
@@ -208,7 +209,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
       <EnvVariablesDialog
         open={showCredentialsDialog}
         onOpenChange={setShowCredentialsDialog}
-        serviceId={id}
+        env={{ query: datastoreQueries.credentials(id) }}
         serviceName={`${service.displayName} ${service.major}`}
       />
     </div>

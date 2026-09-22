@@ -10,6 +10,7 @@
 
 pub mod buckets;
 pub mod config;
+pub mod credentials;
 pub mod download;
 pub mod manager;
 pub mod model;
