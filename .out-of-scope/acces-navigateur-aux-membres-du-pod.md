@@ -9,7 +9,7 @@ Deux usages restent donc exclus pour ces membres :
 
 En mode natif, le `.env` que Fadogen écrit nomme ces services sur le loopback de l'hôte, qu'un navigateur de la même machine joint aussi, et le Proxy local les sert en plus sous `typesense.dev.localhost` et `s3.dev.localhost`.
 
-Ce refus ne vaut que pour les membres. Un pod qui joint un service natif le fait par la passerelle hôte, et ce que le serveur fabrique avec cette adresse, une URL présignée par exemple, nomme cette passerelle : ce cas n'est pas tranché ici.
+Ce refus ne vaut que pour les membres. Un pod qui joint un service natif le fait par la passerelle hôte, et ce que le serveur fabrique avec cette adresse, une URL présignée par exemple, nomme cette passerelle : ce cas n'est pas tranché ici, #262 le suit.
 
 ## Pourquoi c'est hors périmètre
 
