@@ -71,10 +71,17 @@ pub struct VpWatcherHandle {
     _debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache>,
 }
 
-/// Watches vp's data directory and emits [`events::VP_ENV_CHANGED`] once
-/// per quiet window in which an installed version appeared or disappeared,
-/// whoever did it: this app, `vp env install` in a terminal, or a shim
-/// downloading the version it resolved.
+/// Watches vp's data directory and emits [`events::VP_ENV_CHANGED`] at least
+/// once after an installed version appeared or disappeared, whoever did it:
+/// this app, `vp env install` in a terminal, or a shim downloading the
+/// version it resolved. An event that [`is_env_change`] does not count, such
+/// as a file written inside a version, causes no emission.
+///
+/// It can announce one change more than once: the debouncer releases each
+/// event on its own timestamp, so a burst that straddles one of its passes
+/// comes out in two batches, and the watcher emits once for every batch that
+/// holds an event [`is_env_change`] counts. The event only asks to read the
+/// disk again.
 pub fn start_env_watcher(
     emitter: EventEmitter,
     data_dir: &Path,
@@ -232,8 +239,44 @@ mod tests {
         ));
     }
 
+    /// What the watcher promises when a version appears: at least one
+    /// emission, every one of them [`events::VP_ENV_CHANGED`]. How many
+    /// depends on how the debouncer cuts the burst into batches.
+    fn only_env_changed_at_least_once(emitted: &[String]) -> bool {
+        !emitted.is_empty() && emitted.iter().all(|name| name == events::VP_ENV_CHANGED)
+    }
+
+    #[test]
+    fn one_or_two_env_changed_events_meet_the_guarantee() {
+        assert!(only_env_changed_at_least_once(
+            &[events::VP_ENV_CHANGED].map(String::from)
+        ));
+        assert!(
+            only_env_changed_at_least_once(&[events::VP_ENV_CHANGED; 2].map(String::from)),
+            "a burst the debouncer released in two batches"
+        );
+    }
+
+    #[test]
+    fn silence_or_another_event_breaks_the_guarantee() {
+        assert!(
+            !only_env_changed_at_least_once(&[]),
+            "the watcher stayed silent"
+        );
+        assert!(
+            !only_env_changed_at_least_once(&["vp:other"].map(String::from)),
+            "the watcher emitted another event"
+        );
+        assert!(
+            !only_env_changed_at_least_once(
+                &[events::VP_ENV_CHANGED, "vp:other"].map(String::from)
+            ),
+            "the watcher emitted another event beside it"
+        );
+    }
+
     #[tokio::test]
-    async fn installing_a_version_by_hand_emits_one_env_changed_event() {
+    async fn installing_a_version_by_hand_emits_env_changed_at_least_once() {
         let dir = tempfile::tempdir().unwrap();
         let emitted = Arc::new(Mutex::new(Vec::<String>::new()));
         let sink = emitted.clone();
@@ -251,9 +294,11 @@ mod tests {
         while emitted.lock().unwrap().is_empty() && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert_eq!(
-            *emitted.lock().unwrap(),
-            vec![events::VP_ENV_CHANGED.to_string()]
+        let emitted = emitted.lock().unwrap().clone();
+        assert!(
+            only_env_changed_at_least_once(&emitted),
+            "expected at least one {} and nothing else, got {emitted:?}",
+            events::VP_ENV_CHANGED
         );
     }
 }
