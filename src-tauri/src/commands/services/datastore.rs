@@ -1,7 +1,5 @@
 //! Tauri commands for datastore services.
 
-use std::sync::atomic::Ordering;
-
 use log::info;
 use serde::Serialize;
 use tauri::State;
@@ -129,18 +127,26 @@ pub async fn install_service(
         .await?)
 }
 
-/// Refuses a gesture that can stop a running service while a project is
-/// being generated: a native generation relies on the native instance it
-/// resolved, from before its pipeline to its last migration. The one guard
-/// of the update, the reconfiguration, the stop and the removal.
-fn refuse_during_generation(state: &AppState, gesture: &str) -> Result<()> {
-    if state.generating_project.load(Ordering::Relaxed) {
-        return Err(ServiceError::InvalidInput(format!(
-            "Cannot {gesture} a service while a project is being generated"
-        ))
-        .into());
-    }
-    Ok(())
+/// Runs `work` as a change that can stop a running service, or refuses
+/// before running it while a project is being generated: a native
+/// generation relies on the native instance it resolved, from before its
+/// pipeline to its last migration. Until `work` ends, on every exit path,
+/// no generation may start. The one arbitration of the update, the
+/// reconfiguration, the stop and the removal.
+async fn change_service<T>(
+    state: &AppState,
+    gesture: &str,
+    work: impl AsyncFnOnce() -> Result<T>,
+) -> Result<T> {
+    let _change = state
+        .generation_gate
+        .try_begin_service_change()
+        .map_err(|_| {
+            ServiceError::InvalidInput(format!(
+                "Cannot {gesture} a service while a project is being generated"
+            ))
+        })?;
+    work().await
 }
 
 /// Updates a service to the latest published version and archive.
@@ -151,12 +157,14 @@ pub async fn update_service(id: String, state: State<'_, AppState>) -> Result<Se
 }
 
 async fn update_service_inner(id: &str, state: &AppState) -> Result<ServiceVersionInfo> {
-    refuse_during_generation(state, "update")?;
-    Ok(state
-        .datastore
-        .service
-        .update_service(&state.emitter, id)
-        .await?)
+    change_service(state, "update", async || {
+        Ok(state
+            .datastore
+            .service
+            .update_service(&state.emitter, id)
+            .await?)
+    })
+    .await
 }
 
 /// Removes a service version.
@@ -171,12 +179,14 @@ pub async fn remove_service(
 }
 
 async fn remove_service_inner(id: &str, delete_data: bool, state: &AppState) -> Result<()> {
-    refuse_during_generation(state, "remove")?;
-    Ok(state
-        .datastore
-        .service
-        .remove_service(id, delete_data)
-        .await?)
+    change_service(state, "remove", async || {
+        Ok(state
+            .datastore
+            .service
+            .remove_service(id, delete_data)
+            .await?)
+    })
+    .await
 }
 
 /// Starts a service.
@@ -198,8 +208,10 @@ pub async fn stop_service(id: String, state: State<'_, AppState>) -> Result<()> 
 }
 
 async fn stop_service_inner(id: &str, state: &AppState) -> Result<()> {
-    refuse_during_generation(state, "stop")?;
-    Ok(state.datastore.service.stop_service(id).await?)
+    change_service(state, "stop", async || {
+        Ok(state.datastore.service.stop_service(id).await?)
+    })
+    .await
 }
 
 /// Updates service configuration (port, auto_start).
@@ -220,12 +232,14 @@ async fn update_service_config_inner(
     auto_start: bool,
     state: &AppState,
 ) -> Result<()> {
-    refuse_during_generation(state, "reconfigure")?;
-    Ok(state
-        .datastore
-        .service
-        .update_config(&state.emitter, id, port, auto_start)
-        .await?)
+    change_service(state, "reconfigure", async || {
+        Ok(state
+            .datastore
+            .service
+            .update_config(&state.emitter, id, port, auto_start)
+            .await?)
+    })
+    .await
 }
 
 /// Validates a port for a service.
@@ -293,6 +307,7 @@ pub async fn get_service_credentials(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::projects::error::ProjectError;
     #[cfg(unix)]
     use crate::domain::services::datastore::model::RunningService;
     use crate::domain::services::datastore::model::ServiceVersion;
@@ -422,7 +437,10 @@ mod tests {
         // then fail, and the failure deletes the project.
         let (_dir, state, emitted) = test_state().await;
         let service = installed(&state).await;
-        state.generating_project.store(true, Ordering::Release);
+        let _generation = state
+            .generation_gate
+            .try_begin_generation()
+            .expect("start a generation");
 
         assert_refused_before_any_effect(
             &state,
@@ -441,7 +459,10 @@ mod tests {
         // its auto-start changes.
         let (_dir, state, emitted) = test_state().await;
         let service = installed(&state).await;
-        state.generating_project.store(true, Ordering::Release);
+        let _generation = state
+            .generation_gate
+            .try_begin_generation()
+            .expect("start a generation");
 
         assert_refused_before_any_effect(
             &state,
@@ -458,7 +479,10 @@ mod tests {
     async fn a_generation_refuses_a_stop_before_it_acts() {
         let (_dir, state, emitted) = test_state().await;
         let service = installed(&state).await;
-        state.generating_project.store(true, Ordering::Release);
+        let _generation = state
+            .generation_gate
+            .try_begin_generation()
+            .expect("start a generation");
 
         assert_refused_before_any_effect(
             &state,
@@ -475,7 +499,10 @@ mod tests {
     async fn a_generation_refuses_a_removal_before_it_acts() {
         let (_dir, state, emitted) = test_state().await;
         let service = installed(&state).await;
-        state.generating_project.store(true, Ordering::Release);
+        let _generation = state
+            .generation_gate
+            .try_begin_generation()
+            .expect("start a generation");
 
         assert_refused_before_any_effect(
             &state,
@@ -506,5 +533,108 @@ mod tests {
         let listed = state.datastore.service.list_services(None).await;
         let listed = listed.expect("list");
         assert_eq!((listed[0].port, listed[0].auto_start), (6390, false));
+    }
+
+    /// Tries a generation whose work only records that it ran, and tells
+    /// what the generation returned and whether its work ran.
+    async fn try_generation(state: &AppState) -> (Result<()>, bool) {
+        let ran = std::cell::Cell::new(false);
+        let result = crate::commands::projects::generate(state, async || {
+            ran.set(true);
+            Ok(())
+        })
+        .await;
+        (result, ran.get())
+    }
+
+    #[tokio::test]
+    async fn an_update_in_progress_refuses_a_generation_before_any_effect() {
+        // An update keeps the database stopped while it downloads and
+        // installs: a generation starting then would bring it back up by its
+        // pre-pipeline plan, and the update would fail on AlreadyRunning.
+        let (_dir, state, emitted) = test_state().await;
+        let (entered, update_entered) = tokio::sync::oneshot::channel();
+        let (finish, update_finishes) = tokio::sync::oneshot::channel::<()>();
+
+        let update = change_service(&state, "update", async || {
+            entered.send(()).expect("announce the update");
+            update_finishes.await.expect("the update is released");
+            Err::<(), _>(ServiceError::NotFound("failed update".into()).into())
+        });
+        let during_update = async {
+            update_entered.await.expect("the update started");
+            let attempt = try_generation(&state).await;
+            let announced = emitted.lock().clone();
+            finish.send(()).expect("release the update");
+            (attempt, announced)
+        };
+        let (updated, ((refused, ran), announced)) = tokio::join!(update, during_update);
+
+        assert!(
+            matches!(
+                refused,
+                Err(AppError::Project(ProjectError::ServiceChangeInProgress))
+            ),
+            "expected the refusal, got {refused:?}"
+        );
+        assert!(!ran, "no plan may be played, no step launched");
+        assert!(
+            announced.is_empty(),
+            "nothing may be announced: {announced:?}"
+        );
+        assert!(updated.is_err(), "the update ends in failure");
+
+        let (after, ran) = try_generation(&state).await;
+        after.expect("an update ended in failure frees the generation");
+        assert!(ran);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_generation_in_progress_refuses_an_update_before_it_acts() {
+        let (_dir, state, emitted) = test_state().await;
+        let service = installed(&state).await;
+        let (entered, generation_entered) = tokio::sync::oneshot::channel();
+        let (finish, generation_finishes) = tokio::sync::oneshot::channel::<()>();
+
+        let generation = crate::commands::projects::generate(&state, async || {
+            entered.send(()).expect("announce the generation");
+            generation_finishes
+                .await
+                .expect("the generation is released");
+            Ok(())
+        });
+        let during_generation = async {
+            generation_entered.await.expect("the generation started");
+            emitted.lock().clear();
+            assert_refused_before_any_effect(
+                &state,
+                &emitted,
+                &service,
+                "Cannot update a service while a project is being generated",
+                async { update_service_inner(&service.id, &state).await.map(|_| ()) },
+            )
+            .await;
+            finish.send(()).expect("release the generation");
+        };
+        let (generated, ()) = tokio::join!(generation, during_generation);
+        generated.expect("the generation ends");
+    }
+
+    #[tokio::test]
+    async fn an_update_failed_on_its_own_checks_frees_the_generation() {
+        let (_dir, state, _) = test_state().await;
+
+        let update = update_service_inner("absent", &state).await;
+        assert!(
+            matches!(update, Err(AppError::Service(ServiceError::NotFound(_)))),
+            "the update fails on the missing row: {update:?}"
+        );
+        let reconfiguration = update_service_config_inner("absent", 0, false, &state).await;
+        assert!(reconfiguration.is_err(), "the reconfiguration fails");
+
+        let (generation, ran) = try_generation(&state).await;
+        generation.expect("a failed update frees the generation");
+        assert!(ran);
     }
 }

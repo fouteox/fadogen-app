@@ -20,6 +20,9 @@ pub enum ProjectError {
     #[error("Invalid input: {0}")]
     InvalidInput(String),
 
+    #[error("A database is being updated, reconfigured, stopped or removed")]
+    ServiceChangeInProgress,
+
     #[error("Project generation failed at step '{step}': {detail}")]
     GenerationFailed { step: String, detail: String },
 
