@@ -13,8 +13,8 @@ const INSTALLING_STATUSES = [
 
 describe("the gestures of a database or a cache", () => {
   test("are grayed out while a project is being generated, whatever the service does", () => {
-    // A native generation relies on the database it resolved, from before
-    // its pipeline to its last migration.
+    // A native generation relies on the native instance it resolved, from
+    // before its pipeline to its last migration.
     for (const status of SETTLED_STATUSES) {
       expect(isServiceBusy({ status, operating: false, projectGenerating: true })).toBe(true);
     }

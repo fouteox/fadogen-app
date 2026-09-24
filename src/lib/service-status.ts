@@ -26,7 +26,7 @@ interface ServiceActivity {
 /**
  * Whether the gestures of a database or a cache are grayed out: while the
  * service installs, while one of its own operations runs, and while a
- * project is being generated, the generator relying on the native database
+ * project is being generated, the generator relying on the native instance
  * it resolved. ADR 0025 keeps the mode of the projects out of it.
  */
 export function isServiceBusy({ status, operating, projectGenerating }: ServiceActivity): boolean {

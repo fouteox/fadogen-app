@@ -13,24 +13,10 @@ import type { AppError } from "@/bindings";
 // outside the React tree.
 import "@/i18n";
 import { datastoreKeys } from "@/lib/query-keys";
+import { MARIADB, resetServiceOperations } from "@/test/datastore";
 import { renderWithProviders, testQueryClient } from "@/test/render";
-import { SERVICE_CATEGORY, type ServiceVersionInfo } from "@/types";
+import { SERVICE_CATEGORY } from "@/types";
 import { ServiceListPage } from "./service-list-page";
-
-const MARIADB: ServiceVersionInfo = {
-  id: "mariadb-11",
-  serviceType: "mariadb",
-  category: "database",
-  displayName: "MariaDB",
-  major: "11",
-  minor: "11.3.5",
-  latestMinor: "11.3.6",
-  updateAvailable: true,
-  port: 3306,
-  autoStart: true,
-  status: "stopped",
-  installedAt: "",
-};
 
 /** What `update_service` answers while a project is being generated. */
 const GENERATION_REFUSAL: AppError = {
@@ -40,11 +26,12 @@ const GENERATION_REFUSAL: AppError = {
 };
 
 afterEach(() => {
-  // The mock runtime is global, and sonner hands a newly mounted toaster
-  // the toasts still active: left standing, either would answer the next
-  // test.
+  // The mock runtime is global, sonner hands a newly mounted toaster the
+  // toasts still active, and the refused update leaves its error in the
+  // store: left standing, any of them would answer the next test.
   clearMocks();
   toast.dismiss();
+  resetServiceOperations();
 });
 
 /**

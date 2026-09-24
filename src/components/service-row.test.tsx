@@ -4,26 +4,10 @@ import { act, screen, waitFor } from "@testing-library/react";
 import { I18nextProvider } from "react-i18next";
 import { renderToStaticMarkup } from "react-dom/server";
 import { useServiceOpsStore } from "@/stores/service-operations";
+import { MARIADB, resetServiceOperations } from "@/test/datastore";
 import { renderWithProviders, testI18n } from "@/test/render";
 import type { ServiceVersionInfo } from "@/types";
 import { ServiceRow } from "./service-row";
-
-const MARIADB: ServiceVersionInfo = {
-  id: "mariadb-11",
-  serviceType: "mariadb",
-  category: "database",
-  displayName: "MariaDB",
-  major: "11",
-  minor: "11.3.5",
-  latestMinor: "11.3.5",
-  updateAvailable: true,
-  port: 3306,
-  autoStart: true,
-  status: "stopped",
-  installedAt: "",
-};
-
-const INITIAL_OPERATIONS = useServiceOpsStore.getState();
 
 async function renderService(overrides: Partial<ServiceVersionInfo> = {}, language = "en") {
   const i18n = await testI18n(language);
@@ -79,9 +63,7 @@ describe("datastore package updates", () => {
 
 describe("the update of a listed service", () => {
   afterEach(() => {
-    // The store outlives a test: a generation left running would gray the
-    // next test's row.
-    useServiceOpsStore.setState(INITIAL_OPERATIONS, true);
+    resetServiceOperations();
   });
 
   test("is grayed out while a project is being generated", async () => {

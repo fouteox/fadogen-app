@@ -130,9 +130,9 @@ pub async fn install_service(
 }
 
 /// Refuses a gesture that can stop a running service while a project is
-/// being generated: a native generation relies on the database it resolved,
-/// from before its pipeline to its last migration. The one guard of the
-/// update, the reconfiguration, the stop and the removal.
+/// being generated: a native generation relies on the native instance it
+/// resolved, from before its pipeline to its last migration. The one guard
+/// of the update, the reconfiguration, the stop and the removal.
 fn refuse_during_generation(state: &AppState, gesture: &str) -> Result<()> {
     if state.generating_project.load(Ordering::Relaxed) {
         return Err(ServiceError::InvalidInput(format!(
@@ -337,7 +337,7 @@ mod tests {
     /// Tracks a live process as the running instance of `service`, the way
     /// a started database is tracked, and returns its pid.
     #[cfg(unix)]
-    async fn track_running(state: &AppState, service: &ServiceVersion) -> u32 {
+    async fn track_test_process(state: &AppState, service: &ServiceVersion) -> u32 {
         let child = std::process::Command::new("sleep")
             .arg("30")
             .spawn()
@@ -359,7 +359,7 @@ mod tests {
     /// Untracks and kills the stand-in process, and tells whether the same
     /// process was still tracked and alive.
     #[cfg(unix)]
-    async fn untrack(state: &AppState, id: &str, pid: u32) -> bool {
+    async fn reap_test_process(state: &AppState, id: &str, pid: u32) -> bool {
         let Some(mut running) = state.datastore.running_services.write().await.remove(id) else {
             return false;
         };
@@ -380,11 +380,11 @@ mod tests {
         refusal: &str,
         gesture: impl Future<Output = Result<()>>,
     ) {
-        let pid = track_running(state, service).await;
+        let pid = track_test_process(state, service).await;
         let listed = state.datastore.service.list_services(None).await;
         let result = gesture.await;
         let relisted = state.datastore.service.list_services(None).await;
-        let still_running = untrack(state, &service.id, pid).await;
+        let still_running = reap_test_process(state, &service.id, pid).await;
         let announced = emitted.lock().clone();
         let fetched = state
             .datastore
