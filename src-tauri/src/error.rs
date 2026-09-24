@@ -631,6 +631,11 @@ impl ErrorInfo for ProjectError {
                 "Invalid input: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
+            Self::ServiceChangeInProgress => (
+                "serviceChangeInProgress",
+                "A database is being updated, reconfigured, stopped or removed; try again when it finishes",
+                ErrorArgs::None {},
+            ),
             Self::GenerationFailed { step, detail } => (
                 "generationFailed",
                 "Project generation failed at step '{{step}}': {{detail}}",
