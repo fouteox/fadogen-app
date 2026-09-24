@@ -208,6 +208,10 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
         start: interp(args.start),
         end: interp(args.end),
       });
+    case "serviceChangeInProgress":
+      return i18n.t(
+        "A database is being updated, reconfigured, stopped or removed; try again when it finishes",
+      );
     case "generationFailed":
       return i18n.t("Project generation failed at step '{{step}}': {{detail}}", {
         step: interp(args.step),

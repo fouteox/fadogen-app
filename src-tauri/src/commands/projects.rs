@@ -3,6 +3,7 @@
 use crate::AppState;
 use crate::domain::projects::DevMode;
 use crate::domain::projects::error::ProjectError;
+use crate::domain::projects::generation::gate::{GenerationRefusal, GenerationTicket};
 use crate::domain::projects::generation::prerequisites::{
     PrePipelinePlan, ServiceStatusSnapshot, build_pre_pipeline_plan,
 };
@@ -25,26 +26,55 @@ use crate::shared::events as typed_events;
 
 use crate::shared::event_emitter::EventEmitter;
 use log::warn;
-use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
-/// Resets `generating_project` (and emits the state event) when dropped, so the
-/// flag never stays stuck `true` if the generation future is cancelled or panics
-/// mid-run.
+/// Ends the generation and emits the state event when dropped, so the gate
+/// never stays held if the generation future is cancelled or panics mid-run.
+/// The ticket is released before the event goes out, so a gesture the event
+/// unlocks finds the gate open.
 struct GenerationGuard<'a> {
-    flag: &'a AtomicBool,
+    ticket: Option<GenerationTicket<'a>>,
     emitter: &'a EventEmitter,
 }
 
 impl Drop for GenerationGuard<'_> {
     fn drop(&mut self) {
-        self.flag.store(false, Ordering::Release);
+        drop(self.ticket.take());
         self.emitter.emit_serialized(
             events::PROJECT_GENERATION_STATE,
             &typed_events::ProjectGenerationState { generating: false },
         );
     }
+}
+
+/// Runs `work` as the one generation, or refuses before running it while
+/// another generation or a service change is in progress: a native
+/// generation relies on the databases it resolved, from before its pipeline
+/// to its last migration.
+pub(crate) async fn generate<T>(
+    state: &AppState,
+    work: impl AsyncFnOnce() -> Result<T>,
+) -> Result<T> {
+    let ticket = state
+        .generation_gate
+        .try_begin_generation()
+        .map_err(|refusal| match refusal {
+            GenerationRefusal::AlreadyGenerating => {
+                ProjectError::InvalidInput("A project is already being generated".into())
+            }
+            GenerationRefusal::ServiceChangeInProgress => ProjectError::ServiceChangeInProgress,
+        })?;
+    state.emitter.emit_serialized(
+        events::PROJECT_GENERATION_STATE,
+        &typed_events::ProjectGenerationState { generating: true },
+    );
+    let _guard = GenerationGuard {
+        ticket: Some(ticket),
+        emitter: &state.emitter,
+    };
+
+    work().await
 }
 
 /// Opens a directory picker and watches the selected directory.
@@ -459,31 +489,10 @@ pub async fn create_laravel_project(
     request: CreateLaravelProjectRequest,
     state: State<'_, AppState>,
 ) -> Result<Project> {
-    // Reject overlapping generations: a second run must not flip the flag back to
-    // `false` out from under the first and reopen the window for destructive
-    // service ops. Compare-and-swap instead of a plain store.
-    if state
-        .generating_project
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return Err(
-            ProjectError::InvalidInput("A project is already being generated".into()).into(),
-        );
-    }
-    state.emitter.emit_serialized(
-        events::PROJECT_GENERATION_STATE,
-        &typed_events::ProjectGenerationState { generating: true },
-    );
-
-    // Reset the flag (and emit) on every exit path, including if this future is
-    // dropped mid-generation (cancellation/shutdown), via RAII.
-    let _guard = GenerationGuard {
-        flag: &state.generating_project,
-        emitter: &state.emitter,
-    };
-
-    create_laravel_project_inner(&request, &state).await
+    generate(&state, async || {
+        create_laravel_project_inner(&request, &state).await
+    })
+    .await
 }
 
 async fn create_laravel_project_inner(
@@ -704,28 +713,10 @@ pub async fn create_symfony_project(
     request: CreateSymfonyProjectRequest,
     state: State<'_, AppState>,
 ) -> Result<Project> {
-    // Same overlap guard as create_laravel_project: a second run must not
-    // flip the flag back out from under the first.
-    if state
-        .generating_project
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return Err(
-            ProjectError::InvalidInput("A project is already being generated".into()).into(),
-        );
-    }
-    state.emitter.emit_serialized(
-        events::PROJECT_GENERATION_STATE,
-        &typed_events::ProjectGenerationState { generating: true },
-    );
-
-    let _guard = GenerationGuard {
-        flag: &state.generating_project,
-        emitter: &state.emitter,
-    };
-
-    create_symfony_project_inner(&request, &state).await
+    generate(&state, async || {
+        create_symfony_project_inner(&request, &state).await
+    })
+    .await
 }
 
 async fn create_symfony_project_inner(
@@ -1263,24 +1254,33 @@ async fn execute_pre_pipeline_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::projects::generation::gate::GenerationGate;
 
     #[test]
-    fn generation_guard_resets_flag_on_drop() {
-        let flag = AtomicBool::new(true);
-        let emitter: EventEmitter = std::sync::Arc::new(|_: &str, _: serde_json::Value| {});
+    fn the_guard_opens_the_gate_before_announcing_the_end() {
+        let gate = std::sync::Arc::new(GenerationGate::default());
+        let open_when_announced = std::sync::Arc::new(parking_lot::Mutex::new(None));
+        let emitter: EventEmitter = {
+            let gate = gate.clone();
+            let open_when_announced = open_when_announced.clone();
+            std::sync::Arc::new(move |_: &str, _: serde_json::Value| {
+                *open_when_announced.lock() = Some(gate.try_begin_service_change().is_ok());
+            })
+        };
         {
             let _guard = GenerationGuard {
-                flag: &flag,
+                ticket: Some(gate.try_begin_generation().expect("start a generation")),
                 emitter: &emitter,
             };
             assert!(
-                flag.load(Ordering::Acquire),
-                "flag is set during generation"
+                gate.try_begin_service_change().is_err(),
+                "the gate is held during the generation"
             );
         }
-        assert!(
-            !flag.load(Ordering::Acquire),
-            "the guard must reset the flag on drop, even on cancellation"
+        assert_eq!(
+            *open_when_announced.lock(),
+            Some(true),
+            "the end must be announced once the gate is open again"
         );
     }
 }
