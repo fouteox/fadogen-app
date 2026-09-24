@@ -192,9 +192,11 @@ export function useDatastore() {
     },
     onError: (err, id) => {
       void queryClient.invalidateQueries({ queryKey: datastoreKeys.all });
-      useServiceOpsStore
-        .getState()
-        .setServiceError(id, getErrorMessage(err, i18n.t("Failed to update service")));
+      const message = getErrorMessage(err, i18n.t("Failed to update service"));
+      useServiceOpsStore.getState().setServiceError(id, message);
+      // The update is launched from the list, which shows no service
+      // error: a refusal or a failure reads there, as a toast.
+      toast.error(message);
     },
   });
 
