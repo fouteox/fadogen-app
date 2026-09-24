@@ -29,7 +29,7 @@ use log::warn;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
-/// Ends the generation (and emits the state event) when dropped, so the gate
+/// Ends the generation and emits the state event when dropped, so the gate
 /// never stays held if the generation future is cancelled or panics mid-run.
 /// The ticket is released before the event goes out, so a gesture the event
 /// unlocks finds the gate open.
