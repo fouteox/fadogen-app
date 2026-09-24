@@ -23,6 +23,7 @@
   "{{service}} version {{version}} not found": "{{service}} version {{version}} introuvable",
   "{{unit}} Logs": "Logs {{unit}}",
   "A container could not write through the shared mount at {{path}}: {{detail}}": "Un conteneur n'a pas pu écrire à travers le montage partagé à {{path}} : {{detail}}",
+  "A database is being updated, reconfigured, stopped or removed; try again when it finishes": "Une base est en cours de mise à jour, de reconfiguration, d'arrêt ou de retrait ; réessayez quand elle aura fini",
   "A fast, typo-tolerant search engine for local development. Perfect for testing Laravel Scout, full-text search, and autocomplete features.": "Un moteur de recherche rapide et tolérant aux fautes de frappe pour le développement local. Idéal pour tester Laravel Scout, la recherche plein texte et l'autocomplétion.",
   "A local SSL certificate will be created for HTTPS development.": "Un certificat SSL local sera créé pour le développement HTTPS.",
   "A member removal or a declared incident exposed the secrets issued for these sites. Treat them as exposed: publishing a new secret stays blocked until integrity recovery is available.": "Un retrait de membre ou un incident déclaré a exposé les secrets émis pour ces sites. Considérez-les comme exposés : publier un nouveau secret reste bloqué tant que la reprise d'intégrité n'est pas disponible.",

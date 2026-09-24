@@ -3,6 +3,7 @@ export default interface Resources {
   "translation": {
     "A WebSocket server for real-time communication. Installing via Fadogen provides a shared instance with automatic HTTPS, no need to run artisan commands per project.": "A WebSocket server for real-time communication. Installing via Fadogen provides a shared instance with automatic HTTPS, no need to run artisan commands per project.",
     "A container could not write through the shared mount at {{path}}: {{detail}}": "A container could not write through the shared mount at {{path}}: {{detail}}",
+    "A database is being updated, reconfigured, stopped or removed; try again when it finishes": "A database is being updated, reconfigured, stopped or removed; try again when it finishes",
     "A fast, typo-tolerant search engine for local development. Perfect for testing Laravel Scout, full-text search, and autocomplete features.": "A fast, typo-tolerant search engine for local development. Perfect for testing Laravel Scout, full-text search, and autocomplete features.",
     "A local SSL certificate will be created for HTTPS development.": "A local SSL certificate will be created for HTTPS development.",
     "A member removal or a declared incident exposed the secrets issued for these sites. Treat them as exposed: publishing a new secret stays blocked until integrity recovery is available.": "A member removal or a declared incident exposed the secrets issued for these sites. Treat them as exposed: publishing a new secret stays blocked until integrity recovery is available.",

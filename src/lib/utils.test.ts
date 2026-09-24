@@ -78,3 +78,34 @@ describe("getErrorMessage on a refusal that comes from WSL", () => {
     }
   });
 });
+
+// What the backend serializes when a generation is refused because a
+// database is being updated, reconfigured, stopped or removed.
+const serviceChangeInProgress: AppError = {
+  kind: "serviceChangeInProgress",
+  message:
+    "A database is being updated, reconfigured, stopped or removed; try again when it finishes",
+  args: {},
+};
+
+describe("getErrorMessage on a generation refused during a database change", () => {
+  afterEach(async () => {
+    await i18n.changeLanguage("en");
+  });
+
+  test("says a database is changing and to try again", () => {
+    expect(getErrorMessage(serviceChangeInProgress, "fallback")).toBe(
+      "A database is being updated, reconfigured, stopped or removed; try again when it finishes",
+    );
+  });
+
+  test("says it in French too", async () => {
+    await i18n.changeLanguage("fr");
+
+    const message = getErrorMessage(serviceChangeInProgress, "fallback");
+
+    expect(message).not.toContain("being updated");
+    expect(message).not.toContain("{{");
+    expect(message).not.toBe("fallback");
+  });
+});
