@@ -1,3 +1,4 @@
+use crate::domain::projects::generation::gate::GenerationGate;
 use crate::domain::projects::{self, WatcherHandle};
 use crate::domain::services::mode::octane::OctaneWatcherHandle;
 use crate::domain::services::{caddy::CaddyServiceState, mailpit::RunningMailpit, php, vp};
@@ -228,7 +229,9 @@ pub struct AppState {
     pub provisioning: ProvisioningRuns,
     pub sync: Arc<RwLock<Option<SyncState>>>,
     pub initial_minimize_pending: AtomicBool,
-    pub generating_project: AtomicBool,
+    /// Arbitrates a project generation against the service changes that
+    /// can stop a database under it.
+    pub generation_gate: GenerationGate,
     /// Serializes the mode orchestrations: a user switch and the deferred
     /// Container-mode startup (deposit + pod reconciliation) must never
     /// interleave, a startup restart landing after a switch to Native
@@ -392,7 +395,7 @@ impl AppState {
             provisioning: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             sync: Arc::new(RwLock::new(None)),
             initial_minimize_pending: AtomicBool::new(false),
-            generating_project: AtomicBool::new(false),
+            generation_gate: GenerationGate::default(),
             mode_switch_lock: Arc::new(tokio::sync::Mutex::new(())),
             image_pull_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             startup_reconciliation_error: Arc::new(RwLock::new(None)),
