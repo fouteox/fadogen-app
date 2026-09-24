@@ -9,6 +9,7 @@ import {
   getServiceStatusLabel,
   getServiceStatusBadgeClasses,
   getServiceStatusBadgeVariant,
+  isServiceBusy,
   isTransientStatus,
 } from "@/lib/service-status";
 import type { ServiceVersionInfo } from "@/types";
@@ -21,7 +22,13 @@ interface ServiceRowProps {
 
 export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
   const downloadProgress = useServiceOpsStore((s) => s.downloadProgress[service.id] ?? null);
-  const isOperating = useServiceOpsStore((s) => s.operatingServices.has(service.id));
+  const isBusy = useServiceOpsStore((s) =>
+    isServiceBusy({
+      status: service.status,
+      operating: s.operatingServices.has(service.id),
+      projectGenerating: s.projectGenerating,
+    }),
+  );
   const { t } = useTranslation();
   const isInstalling = isTransientStatus(service.status);
   const isDownloading = downloadProgress !== null;
@@ -78,7 +85,7 @@ export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
             {service.updateAvailable && (
               <GlassIconButton
                 onClick={onUpdate}
-                disabled={isOperating}
+                disabled={isBusy}
                 title={t("Update")}
                 className="pointer-events-auto"
               >

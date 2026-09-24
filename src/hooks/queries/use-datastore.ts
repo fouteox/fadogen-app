@@ -15,7 +15,7 @@ import {
   type ServiceCategory,
   type ServiceVersionInfo,
 } from "@/types";
-import { isTransientStatus } from "@/lib/service-status";
+import { isServiceBusy, isTransientStatus } from "@/lib/service-status";
 
 function serviceOperationCallbacks<TVariables>(
   getId: (vars: TVariables) => string,
@@ -116,11 +116,12 @@ export function useDatastore() {
   const projectGenerating = useServiceOpsStore((s) => s.projectGenerating);
 
   const isServiceOperating = useCallback(
-    (id: string) => {
-      if (projectGenerating) return true;
-      const svc = services.find((s) => s.id === id);
-      return (svc !== undefined && isTransientStatus(svc.status)) || operatingServices.has(id);
-    },
+    (id: string) =>
+      isServiceBusy({
+        status: services.find((s) => s.id === id)?.status,
+        operating: operatingServices.has(id),
+        projectGenerating,
+      }),
     [services, operatingServices, projectGenerating],
   );
 
