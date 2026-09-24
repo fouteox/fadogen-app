@@ -14,6 +14,25 @@ export function isTransientStatus(status: ServiceStatus): boolean {
   return TRANSIENT_STATUSES.has(status);
 }
 
+interface ServiceActivity {
+  /** Absent while the service is not listed yet. */
+  status: ServiceStatus | undefined;
+  /** One of the service's own gestures is in flight. */
+  operating: boolean;
+  /** A project is being generated. */
+  projectGenerating: boolean;
+}
+
+/**
+ * Whether the gestures of a database or a cache are grayed out: while the
+ * service installs, while one of its own operations runs, and while a
+ * project is being generated, the generator relying on the native instance
+ * it resolved. ADR 0025 keeps the mode of the projects out of it.
+ */
+export function isServiceBusy({ status, operating, projectGenerating }: ServiceActivity): boolean {
+  return projectGenerating || operating || (status !== undefined && isTransientStatus(status));
+}
+
 export function getInstallPhaseLabel(phase: InstallPhase): string {
   switch (phase) {
     case "requested":
