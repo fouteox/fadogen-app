@@ -1,13 +1,25 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ReactNode } from "react";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { QueryClientProvider, useQuery, type QueryClient } from "@tanstack/react-query";
+import {
+  Outlet,
+  RouterProvider,
+  createMemoryHistory,
+  createRootRouteWithContext,
+  createRoute,
+  createRouter,
+} from "@tanstack/react-router";
 import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import type { VpEnvList } from "@/bindings";
 import { useVpEnvList } from "@/hooks/queries/use-vp";
+import { datastoreQueries } from "@/lib/queries/datastore";
+import { vpQueries } from "@/lib/queries/vp";
 import { queryClient } from "@/lib/query-client";
 import { vpKeys } from "@/lib/query-keys";
+import { MARIADB } from "@/test/datastore";
+import type { ServiceVersionInfo } from "@/types";
 import { useTauriQueryBridge } from "./use-tauri-query-bridge";
 
 afterEach(async () => {
@@ -83,5 +95,165 @@ describe("the vp:env-changed listener", () => {
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(invoked).toEqual(["vp_env_list", "vp_env_list"]);
     expect(queryClient.getQueryData<VpEnvList>(vpKeys.envList())).toEqual(second);
+  });
+});
+
+/**
+ * Holds every call of `command` until the test answers it, in the order the
+ * reads left: a read the test has not released is still in flight, whatever
+ * the event does meanwhile. Any other command answers null.
+ */
+function holdReads<T>(command: string) {
+  const reads: ReturnType<typeof Promise.withResolvers<T>>[] = [];
+  mockIPC(
+    (cmd) => {
+      if (cmd !== command) return null;
+      const read = Promise.withResolvers<T>();
+      reads.push(read);
+      return read.promise;
+    },
+    { shouldMockEvents: true },
+  );
+  return reads;
+}
+
+const wrapper = ({ children }: { children: ReactNode }) => (
+  <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+);
+
+/** Lets the bridge's listeners register, one IPC call each. */
+async function listenersRegistered() {
+  await act(async () => {});
+}
+
+describe("an event that lands during a read", () => {
+  test("reads the key again when the read in flight had no data yet", async () => {
+    const reads = holdReads<VpEnvList>("vp_env_list");
+    const { result } = renderHook(
+      () => {
+        useTauriQueryBridge();
+        return useVpEnvList();
+      },
+      { wrapper },
+    );
+    await listenersRegistered();
+    await waitFor(() => expect(reads).toHaveLength(1));
+
+    // vp installs pnpm while the page's first read is still in flight, and
+    // that read answers what was installed before it.
+    await act(() => emit("vp:env-changed", null));
+    act(() => reads[0].resolve(nodeAndPnpm("10.34.5")));
+
+    await waitFor(() => expect(reads).toHaveLength(2));
+    act(() => reads[1].resolve(nodeAndPnpm("10.34.5", "10.35.0")));
+    await waitFor(() => expect(result.current.data).toEqual(nodeAndPnpm("10.34.5", "10.35.0")));
+  });
+
+  test("reads once for an event that finds no read in flight", async () => {
+    const reads = holdReads<VpEnvList>("vp_env_list");
+    queryClient.setQueryData(vpKeys.envList(), nodeAndPnpm());
+    const { result } = renderHook(
+      () => {
+        useTauriQueryBridge();
+        return useVpEnvList();
+      },
+      { wrapper },
+    );
+    await listenersRegistered();
+    expect(reads).toHaveLength(0);
+
+    await act(() => emit("vp:env-changed", null));
+    await waitFor(() => expect(reads).toHaveLength(1));
+    act(() => reads[0].resolve(nodeAndPnpm("10.34.5")));
+    await waitFor(() => expect(result.current.data).toEqual(nodeAndPnpm("10.34.5")));
+
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(reads).toHaveLength(1);
+  });
+
+  test("holds on a listener other than vp's, through a direct invalidation", async () => {
+    const reads = holdReads<ServiceVersionInfo[]>("list_databases");
+    const { result } = renderHook(
+      () => {
+        useTauriQueryBridge();
+        return useQuery(datastoreQueries.databases());
+      },
+      { wrapper },
+    );
+    await listenersRegistered();
+    await waitFor(() => expect(reads).toHaveLength(1));
+
+    // MariaDB settles into running while the list is read, and the read
+    // answers it stopped.
+    await act(() => emit("service:status-changed", { serviceId: MARIADB.id, status: "running" }));
+    act(() => reads[0].resolve([MARIADB]));
+
+    await waitFor(() => expect(reads).toHaveLength(2));
+    act(() => reads[1].resolve([{ ...MARIADB, status: "running" }]));
+    await waitFor(() => expect(result.current.data?.[0]?.status).toBe("running"));
+  });
+});
+
+/** The pnpm versions the JS page would list, as the probe reads them. */
+function InstalledPnpm() {
+  const { data } = useVpEnvList();
+  const versions = data?.package_managers.pnpm.map((entry) => entry.version) ?? [];
+  return <p>pnpm {versions.join(", ")}</p>;
+}
+
+/**
+ * The app's router in miniature: the root mounts the bridge, and `/js`
+ * awaits the installed versions in its loader as the JS page does, before
+ * any component observes them. Its component is a probe of that list.
+ */
+function mountRouter() {
+  const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
+    component: () => {
+      useTauriQueryBridge();
+      return <Outlet />;
+    },
+  });
+  const homeRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    component: () => <p>home</p>,
+  });
+  const jsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/js",
+    loader: ({ context }) =>
+      context.queryClient.query({ ...vpQueries.envList(), staleTime: "static" }),
+    component: InstalledPnpm,
+  });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([homeRoute, jsRoute]),
+    history: createMemoryHistory(),
+    context: { queryClient },
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return router;
+}
+
+describe("an event that lands during a loader's read", () => {
+  test("the page mounted after the read shows the new state", async () => {
+    const reads = holdReads<VpEnvList>("vp_env_list");
+    const router = mountRouter();
+    await screen.findByText("home");
+    await listenersRegistered();
+
+    // The loader reads with no component observing the list yet.
+    act(() => void router.navigate({ to: "/js" }));
+    await waitFor(() => expect(reads).toHaveLength(1));
+    await act(() => emit("vp:env-changed", null));
+    act(() => reads[0].resolve(nodeAndPnpm("10.34.5")));
+
+    // The page mounts on what the loader read, and reads again.
+    await waitFor(() => expect(reads).toHaveLength(2));
+    act(() => reads[1].resolve(nodeAndPnpm("10.34.5", "10.35.0")));
+    expect(await screen.findByText("pnpm 10.34.5, 10.35.0")).toBeTruthy();
   });
 });
