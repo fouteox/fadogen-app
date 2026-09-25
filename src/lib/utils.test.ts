@@ -109,3 +109,52 @@ describe("getErrorMessage on a generation refused during a database change", () 
     expect(message).not.toBe("fallback");
   });
 });
+
+// The kind of each rule a bucket name can break, as the backend serializes it.
+const bucketNameRules = [
+  "bucketNameLength",
+  "bucketNameCharacters",
+  "bucketNameEdges",
+  "bucketNameAdjacentPeriods",
+  "bucketNameIpAddress",
+  "bucketNamePunycode",
+  "bucketNameReservedPrefix",
+  "bucketNameReservedSuffix",
+];
+
+function invalidBucketName(kind: string): AppError {
+  return { kind, message: "unused: the arm translates its own key", args: { name: "My_Bucket" } };
+}
+
+describe("getErrorMessage on a refused bucket name", () => {
+  afterEach(async () => {
+    await i18n.changeLanguage("en");
+  });
+
+  test("names the bucket and says which rule it breaks, one sentence per rule", () => {
+    const messages = bucketNameRules.map((rule) =>
+      getErrorMessage(invalidBucketName(rule), "fallback"),
+    );
+
+    for (const message of messages) {
+      expect(message).toContain("My_Bucket");
+      expect(message).not.toContain("{{");
+      expect(message).not.toContain("unused");
+    }
+    expect(new Set(messages).size).toBe(bucketNameRules.length);
+  });
+
+  test("says it in French too", async () => {
+    const english = bucketNameRules.map((rule) =>
+      getErrorMessage(invalidBucketName(rule), "fallback"),
+    );
+    await i18n.changeLanguage("fr");
+
+    bucketNameRules.forEach((rule, i) => {
+      const message = getErrorMessage(invalidBucketName(rule), "fallback");
+      expect(message).toContain("My_Bucket");
+      expect(message).not.toContain("{{");
+      expect(message).not.toBe(english[i]);
+    });
+  });
+});

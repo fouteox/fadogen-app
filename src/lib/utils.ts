@@ -179,6 +179,39 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       });
     case "invalidInput":
       return i18n.t("Invalid input: {{detail}}", { detail: interp(args.detail) });
+    case "bucketNameLength":
+      return i18n.t("The bucket name {{name}} must be 3 to 63 characters long", {
+        name: interp(args.name),
+      });
+    case "bucketNameCharacters":
+      return i18n.t(
+        "The bucket name {{name}} may only hold lowercase letters, digits, periods and hyphens",
+        { name: interp(args.name) },
+      );
+    case "bucketNameEdges":
+      return i18n.t("The bucket name {{name}} must begin and end with a letter or a digit", {
+        name: interp(args.name),
+      });
+    case "bucketNameAdjacentPeriods":
+      return i18n.t("The bucket name {{name}} must not hold two periods in a row", {
+        name: interp(args.name),
+      });
+    case "bucketNameIpAddress":
+      return i18n.t("The bucket name {{name}} must not be formatted as an IP address", {
+        name: interp(args.name),
+      });
+    case "bucketNamePunycode":
+      return i18n.t("No part of the bucket name {{name}} may begin with xn--", {
+        name: interp(args.name),
+      });
+    case "bucketNameReservedPrefix":
+      return i18n.t("The bucket name {{name}} must not begin with sthree- nor amzn-s3-demo-", {
+        name: interp(args.name),
+      });
+    case "bucketNameReservedSuffix":
+      return i18n.t("The bucket name {{name}} ends with a suffix S3 reserves", {
+        name: interp(args.name),
+      });
     case "versionNotFound":
       return i18n.t("{{service}} version {{version}} not found", {
         service: interp(args.service),
