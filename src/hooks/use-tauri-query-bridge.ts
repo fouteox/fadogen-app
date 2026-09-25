@@ -22,6 +22,7 @@ import {
 import { isTransientStatus } from "@/lib/service-status";
 import { patchServiceInDatastoreCache } from "@/lib/datastore-cache";
 import { cleanupListeners } from "@/lib/tauri-utils";
+import { invalidateAfterEvent } from "@/lib/invalidate-after-event";
 import { useServiceOpsStore } from "@/stores/service-operations";
 import { useProvisioningStore } from "@/stores/provisioning";
 import { useImagePullStore } from "@/stores/image-pull";
@@ -46,11 +47,13 @@ export function useTauriQueryBridge() {
   useEffect(() => {
     const unlisteners: Promise<UnlistenFn>[] = [];
 
+    // Every invalidation the bridge makes on an event goes through
+    // `invalidateAfterEvent`, so a read in flight never absorbs it.
     const invalidate =
       (...keys: QueryKey[]) =>
       () => {
         for (const queryKey of keys) {
-          void queryClient.invalidateQueries({ queryKey });
+          invalidateAfterEvent(queryClient, queryKey);
         }
       };
 
@@ -120,8 +123,8 @@ export function useTauriQueryBridge() {
         // copy-less born-on project: the cached per-project switch states
         // must refetch too, or a page mounted during the rollout keeps
         // showing OFF over an ON copy until a remount.
-        void queryClient.invalidateQueries({ queryKey: modeKeys.status() });
-        void queryClient.invalidateQueries({ queryKey: modeKeys.projectContainerStates() });
+        invalidateAfterEvent(queryClient, modeKeys.status());
+        invalidateAfterEvent(queryClient, modeKeys.projectContainerStates());
       }),
     );
 
@@ -141,8 +144,8 @@ export function useTauriQueryBridge() {
           // Only the service lists carry per-service status; refetch just those
           // instead of the whole datastore tree (which would also drop the
           // available-services and startup-errors queries).
-          void queryClient.invalidateQueries({ queryKey: datastoreKeys.databases() });
-          void queryClient.invalidateQueries({ queryKey: datastoreKeys.caches() });
+          invalidateAfterEvent(queryClient, datastoreKeys.databases());
+          invalidateAfterEvent(queryClient, datastoreKeys.caches());
         }
       }),
     );
@@ -158,12 +161,12 @@ export function useTauriQueryBridge() {
     // before its own status events resolve.
     unlisteners.push(
       events.metadataLoaded.listen(() => {
-        void queryClient.invalidateQueries({ queryKey: phpKeys.all });
-        void queryClient.invalidateQueries({ queryKey: composerKeys.all });
-        void queryClient.invalidateQueries({ queryKey: vpKeys.all });
+        invalidateAfterEvent(queryClient, phpKeys.all);
+        invalidateAfterEvent(queryClient, composerKeys.all);
+        invalidateAfterEvent(queryClient, vpKeys.all);
         if (!hasInFlightDatastoreInstall()) {
-          void queryClient.invalidateQueries({ queryKey: datastoreKeys.databases() });
-          void queryClient.invalidateQueries({ queryKey: datastoreKeys.caches() });
+          invalidateAfterEvent(queryClient, datastoreKeys.databases());
+          invalidateAfterEvent(queryClient, datastoreKeys.caches());
         }
       }),
     );
