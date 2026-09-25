@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { platform } from "@tauri-apps/plugin-os";
+import { useQuery } from "@tanstack/react-query";
 import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
@@ -16,10 +16,10 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import {
-  AlertTriangle,
   ArrowDownCircle,
   Download,
   FileCode,
+  Info,
   Pencil,
   Play,
   RefreshCw,
@@ -35,6 +35,8 @@ import {
 } from "@/hooks/queries/use-singleton-service";
 import { useQueryLiveLogs } from "@/hooks/use-query-live-logs";
 import type { singletonServiceQueries } from "@/lib/queries/singleton-service";
+import { modeQueries } from "@/lib/queries/mode";
+import { nativeServiceHost, type SharedNativeBuild } from "@/lib/native-builds";
 
 interface BaseSingletonStatus {
   status: string;
@@ -58,8 +60,9 @@ export interface SingletonServicePageConfig<
   portLabel: string;
   portHint?: string;
 
-  windowsUnsupported?: boolean;
-  windowsMessage?: string;
+  /** The build whose presence on this platform decides whether the service
+   *  runs natively or in the pods; a service without one is always native. */
+  nativeBuild?: SharedNativeBuild;
 
   getPort: (status: TStatus) => number | null;
 
@@ -86,20 +89,40 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
 }) {
   const { t } = useTranslation();
   const service = useSingletonService(config);
+  const { nativeBuild } = config;
+  const builds = useQuery({ ...modeQueries.nativeBuilds(), enabled: nativeBuild !== undefined });
+  // A read that failed is an open question, even over the facts an earlier
+  // read left in the cache.
+  const host =
+    nativeBuild === undefined
+      ? "native"
+      : nativeServiceHost(builds.isError ? undefined : builds.data, nativeBuild);
+  const isNative = host === "native";
   const isInstalled = service.status?.status !== "not_installed";
   const { logs, clearLogs } = useQueryLiveLogs({
     queryKey: config.logsQueryKey,
     queryFn: config.getLogs,
     eventChannel: config.logEventChannel,
     clearFn: config.clearLogs,
-    enabled: isInstalled,
+    enabled: isInstalled && isNative,
   });
 
   const [showRemoveDialog, setShowRemoveDialog] = useState(false);
   const [settingsDialogMode, setSettingsDialogMode] = useState<"install" | "config" | null>(null);
   const [showEnvDialog, setShowEnvDialog] = useState(false);
 
-  const isWindows = config.windowsUnsupported === true && platform() === "windows";
+  // Fresh facts that no longer say native close whatever a gesture opened:
+  // its submit would reach a service this platform does not run natively.
+  const [wasNative, setWasNative] = useState(isNative);
+  if (wasNative !== isNative) {
+    setWasNative(isNative);
+    if (!isNative) {
+      setShowRemoveDialog(false);
+      setSettingsDialogMode(null);
+      setShowEnvDialog(false);
+    }
+  }
+
   const isRunning = service.status?.status === "running";
 
   const handleInstall = (port: number, autoStart: boolean) => {
@@ -123,7 +146,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
     <div className="flex items-center gap-1">
       <GlassIconButton
         onClick={() => service.checkUpdate()}
-        disabled={service.isOperating || isWindows}
+        disabled={service.isOperating}
         title={t("Check for updates")}
       >
         <RefreshCw className="size-4" />
@@ -131,7 +154,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
       {service.status?.updateAvailable && (
         <GlassIconButton
           onClick={() => service.update()}
-          disabled={service.isOperating || isWindows}
+          disabled={service.isOperating}
           title={t("Update")}
         >
           <ArrowDownCircle className="size-4 text-warning" />
@@ -158,7 +181,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
       {isRunning ? (
         <GlassIconButton
           onClick={() => service.stop()}
-          disabled={service.isOperating || isWindows}
+          disabled={service.isOperating}
           title={t("Stop")}
         >
           <Square className="size-4" />
@@ -166,7 +189,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
       ) : (
         <GlassIconButton
           onClick={() => service.start()}
-          disabled={service.isOperating || isWindows}
+          disabled={service.isOperating}
           title={t("Start")}
         >
           <Play className="size-4" />
@@ -176,7 +199,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
   ) : (
     <GlassIconButton
       onClick={() => setSettingsDialogMode("install")}
-      disabled={service.isOperating || isWindows}
+      disabled={service.isOperating}
       title={t("Install")}
     >
       <Download className="size-4" />
@@ -187,27 +210,34 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
 
   return (
     <div className="flex flex-1 flex-col">
-      <Toolbar title={config.serviceName} actions={!isWindows && toolbarActions} />
+      <Toolbar title={config.serviceName} actions={isNative && toolbarActions} />
       <div
         className={`flex-1 overflow-y-auto px-2 space-y-4 ${isInstalled ? "flex flex-col min-h-0" : ""}`}
       >
         <ErrorBanner error={service.error} onDismiss={service.resetError} />
 
-        {isWindows && config.windowsMessage && (
+        {host === "pod" && (
           <div className="flex items-start gap-2 rounded-md bg-muted p-3 text-sm text-muted-foreground">
-            <AlertTriangle className="size-4 shrink-0 mt-0.5" />
-            <span>{config.windowsMessage}</span>
+            <Info className="size-4 shrink-0 mt-0.5" />
+            <span>
+              {t(
+                "{{service}} has no native build on this system: it runs in the pod of each project in Container mode that uses it.",
+                { service: config.serviceName },
+              )}
+            </span>
           </div>
         )}
 
-        <InstallProgress
-          downloadProgress={service.downloadProgress}
-          installPhase={service.installPhase}
-          isOperating={service.isOperating}
-          isInstalled={isInstalled}
-        />
+        {isNative && (
+          <InstallProgress
+            downloadProgress={service.downloadProgress}
+            installPhase={service.installPhase}
+            isOperating={service.isOperating}
+            isInstalled={isInstalled}
+          />
+        )}
 
-        {isInstalled ? (
+        {!isNative ? null : isInstalled ? (
           <>
             <div className="flex items-center gap-4 text-sm">
               <Badge variant={isRunning ? "default" : "secondary"}>
@@ -231,7 +261,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
             </div>
             <LogsViewer logs={logs} onClear={clearLogs} />
           </>
-        ) : !isWindows ? (
+        ) : (
           <Empty className="border">
             <EmptyHeader>
               <EmptyMedia variant="icon">
@@ -251,7 +281,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
-        ) : null}
+        )}
       </div>
 
       <ConfirmDeleteDialog
@@ -282,13 +312,15 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
         portHint={config.portHint}
       />
 
-      <EnvVariablesDialog
-        open={showEnvDialog}
-        onOpenChange={setShowEnvDialog}
-        serviceName={config.serviceName}
-        env={config.env}
-        note={config.envNote}
-      />
+      {isNative && (
+        <EnvVariablesDialog
+          open={showEnvDialog}
+          onOpenChange={setShowEnvDialog}
+          serviceName={config.serviceName}
+          env={config.env}
+          note={config.envNote}
+        />
+      )}
     </div>
   );
 }
