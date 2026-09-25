@@ -6,7 +6,7 @@ use crate::domain::services::garage::model::{
     GARAGE_DEFAULT_S3_PORT, GarageConfig, GarageStatusResponse,
 };
 use crate::domain::services::garage::{
-    config, credentials, download, initializer, manager, repository,
+    buckets, config, credentials, download, initializer, manager, repository,
 };
 use crate::domain::services::singleton::{
     self, SingletonConfig, SingletonProcess, StandardServiceState,
@@ -117,4 +117,13 @@ crate::singleton_trivial_commands!(garage, garage, ServiceId::Garage);
 #[specta::specta]
 pub async fn get_garage_credentials(state: State<'_, AppState>) -> Result<ServiceCredentials> {
     Ok(credentials::installed(&state.db).await?)
+}
+
+/// Creates the bucket the developer named on the native Garage and grants it
+/// to the key the page's block carries. A bucket that already exists is
+/// granted again, so the gesture can be replayed.
+#[tauri::command]
+#[specta::specta]
+pub async fn create_garage_bucket(name: String) -> Result<()> {
+    Ok(buckets::create_named_bucket(&name).await?)
 }

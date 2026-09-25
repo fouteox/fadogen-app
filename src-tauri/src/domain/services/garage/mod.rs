@@ -8,6 +8,7 @@
 //!
 //! Note: Garage binaries are only available for macOS and Linux. Windows is not supported.
 
+pub mod bucket_name;
 pub mod buckets;
 pub mod config;
 pub mod credentials;

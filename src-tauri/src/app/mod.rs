@@ -89,6 +89,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::services::garage::update_garage,
             crate::commands::services::garage::refresh_garage_metadata,
             crate::commands::services::garage::get_garage_credentials,
+            crate::commands::services::garage::create_garage_bucket,
             // Typesense commands
             crate::commands::services::typesense::get_typesense_status,
             crate::commands::services::typesense::install_typesense,
