@@ -16,15 +16,15 @@ use crate::domain::services::error::{Result, ServiceError};
 /// The frameworks a project tree is built on, read off its `composer.json`.
 /// A tree may declare neither, a SPA for one, and then owes no purge.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Frameworks {
-    pub laravel: bool,
-    pub symfony: bool,
+struct Frameworks {
+    laravel: bool,
+    symfony: bool,
 }
 
 /// The frameworks `root` declares. A tree without `composer.json` declares
 /// none; one that cannot be read or parsed refuses, a purge skipped on a
 /// guess would leave the arriving side a stale cache.
-pub fn frameworks(root: &Path) -> Result<Frameworks> {
+fn frameworks(root: &Path) -> Result<Frameworks> {
     let manifest = root.join("composer.json");
     let text = match std::fs::read_to_string(&manifest) {
         Ok(text) => text,
@@ -69,7 +69,7 @@ const SYMFONY_CACHE_ROOT: &str = "var/cache";
 
 /// The entries of `root` the purge removes, each a file or a whole
 /// directory the framework rebuilds.
-pub fn plan(root: &Path) -> Result<Vec<PathBuf>> {
+fn plan(root: &Path) -> Result<Vec<PathBuf>> {
     let frameworks = frameworks(root)?;
     let mut entries = Vec::new();
     if frameworks.laravel {
@@ -104,7 +104,7 @@ pub fn plan(root: &Path) -> Result<Vec<PathBuf>> {
 
 /// Removes every entry [`plan`] names under `root`. The first entry that
 /// cannot be removed stops the purge and is named by the failure.
-pub fn purge(root: &Path) -> Result<()> {
+pub(super) fn purge(root: &Path) -> Result<()> {
     for entry in plan(root)? {
         // A symlink is removed as a file: its target lies outside the
         // cache, and `remove_dir_all` would not follow it either.

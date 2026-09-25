@@ -327,8 +327,8 @@ async fn arbitrate_unlocked_failure(
 /// - To Native: the pod is switched off, redeposited without `[Install]`,
 ///   then stopped, its file and its volumes kept, the caches the pod
 ///   compiled purged where the Machine names the tree otherwise, and only
-///   THEN is the mode persisted, the PHP-FPM of the project's version started if it is not
-///   running, and the Proxy local pointed at it. The Machine is never created
+///   THEN is the mode persisted, the PHP-FPM of the project's version
+///   started if it is not running, and the Proxy local pointed at it. The Machine is never created
 ///   nor booted for this direction: a stop that cannot land leaves the
 ///   project a container project, reverted to its recorded ON state, which is
 ///   what the launch reconciliation still reaches, a native row with a
@@ -4669,6 +4669,50 @@ mod tests {
                 .reference_dir
                 .join("fadogen-refused.pod")
                 .exists()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_purge_that_fails_leaves_no_copy_due_token_behind() {
+        // The purge refuses before the tokens: a token left by a refused
+        // entry is harmless, but the order says nothing moved at all.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_with_a_native_mariadb(&pool, "unpurged", "12", 3306).await;
+        claim_port(&pool, &project.id, 20777).await;
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php
+            .ssh_output(ok_ssh()); // image exists mariadb
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps {
+            purge_failure: Some(purge_refused()),
+            ..RecordingProjectSteps::default()
+        };
+
+        let failure = switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: WINDOWS_X64,
+            },
+            &project.id,
+            ProjectTarget::Container(true),
+            &mut steps,
+        )
+        .await
+        .expect_err("the gesture is refused");
+
+        assert!(
+            matches!(failure, ServiceError::PathCachesNotPurged { .. }),
+            "{failure:?}"
+        );
+        assert_eq!(
+            copy_due_of(&unit_paths, "unpurged", &project.id),
+            copy_due::CopyDue::default()
         );
     }
 
