@@ -10,7 +10,7 @@ export const garagePage = createSingletonRoute<GarageStatusResponse>({
   serviceId: "garage",
   api: garageApi,
   defaultPort: 3900,
-  windowsUnsupported: true,
+  nativeBuild: "garage",
   runningActions: <CreateGarageBucketButton />,
   getPort: (s) => s.config?.s3Port ?? null,
   learnMoreUrl: "https://garagehq.deuxfleurs.fr/",
@@ -18,7 +18,6 @@ export const garagePage = createSingletonRoute<GarageStatusResponse>({
     serviceName: t("Garage"),
     portLabel: t("S3 Port"),
     portHint: t("RPC port will be S3 port + 1, Admin port will be S3 port + 3"),
-    windowsMessage: t("Garage is not available on Windows. Only macOS and Linux are supported."),
     emptyTitle: t("Garage S3 Storage"),
     emptyDescription: t(
       "An S3-compatible storage server for local development. Perfect for testing file uploads, S3 integrations, and static asset storage.",
