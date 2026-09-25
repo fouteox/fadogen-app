@@ -109,6 +109,24 @@ pub enum ServiceError {
     CapabilityUnreadable(String),
     #[error("Invalid input: {0}")]
     InvalidInput(String),
+    // A bucket name the developer typed breaks a naming rule, refused before
+    // it reaches the Garage CLI: one variant per rule, so the page says which.
+    #[error("The bucket name {name} must be 3 to 63 characters long")]
+    BucketNameLength { name: String },
+    #[error("The bucket name {name} may only hold lowercase letters, digits, periods and hyphens")]
+    BucketNameCharacters { name: String },
+    #[error("The bucket name {name} must begin and end with a letter or a digit")]
+    BucketNameEdges { name: String },
+    #[error("The bucket name {name} must not hold two periods in a row")]
+    BucketNameAdjacentPeriods { name: String },
+    #[error("The bucket name {name} must not be formatted as an IP address")]
+    BucketNameIpAddress { name: String },
+    #[error("No part of the bucket name {name} may begin with xn--")]
+    BucketNamePunycode { name: String },
+    #[error("The bucket name {name} must not begin with sthree- nor amzn-s3-demo-")]
+    BucketNameReservedPrefix { name: String },
+    #[error("The bucket name {name} ends with a suffix S3 reserves")]
+    BucketNameReservedSuffix { name: String },
     #[error("{service} version {version} not found")]
     VersionNotFound {
         service: &'static str,
