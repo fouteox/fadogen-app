@@ -179,6 +179,11 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       });
     case "invalidInput":
       return i18n.t("Invalid input: {{detail}}", { detail: interp(args.detail) });
+    case "garageBucketFailed":
+      return i18n.t("garage bucket {{command}} failed: {{detail}}", {
+        command: interp(args.command),
+        detail: interp(args.detail),
+      });
     case "bucketNameLength":
       return i18n.t("The bucket name {{name}} must be 3 to 63 characters long", {
         name: interp(args.name),

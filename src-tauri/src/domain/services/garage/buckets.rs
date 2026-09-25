@@ -56,7 +56,7 @@ pub async fn create_named_bucket(bucket: &str) -> Result<()> {
 
 /// Checks `bucket` against the naming rules, then provisions it through
 /// `cli`. A refused name never reaches the CLI.
-pub async fn create_bucket_with(cli: &impl GarageCli, bucket: &str) -> Result<()> {
+async fn create_bucket_with(cli: &impl GarageCli, bucket: &str) -> Result<()> {
     validate_bucket_name(bucket).map_err(|rule| refused(bucket.to_string(), rule))?;
     ensure_bucket_with(cli, bucket).await
 }
@@ -112,11 +112,10 @@ fn refused(name: String, rule: BucketNameRule) -> ServiceError {
 
 /// Wraps a failed `garage bucket` invocation into a service error carrying its stderr.
 fn command_failed(subcommand: &str, output: &CliOutput) -> ServiceError {
-    ServiceError::InitFailed(format!(
-        "garage bucket {} failed: {}",
-        subcommand,
-        output.stderr.trim()
-    ))
+    ServiceError::GarageBucketFailed {
+        command: subcommand.to_string(),
+        detail: output.stderr.trim().to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -265,11 +264,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failure_of_garage_carries_its_stderr() {
+    async fn a_failure_of_garage_names_the_command_and_carries_its_stderr() {
         let cli = ScriptedCli::answering(&[false, false]);
 
         let failure = create_bucket_with(&cli, "uploads").await.unwrap_err();
 
-        assert!(failure.to_string().contains("Error: refused"), "{failure}");
+        let serialized = serde_json::to_value(crate::error::AppError::from(failure)).unwrap();
+        assert_eq!(serialized["kind"], "garageBucketFailed");
+        assert_eq!(
+            serialized["args"],
+            serde_json::json!({ "command": "create", "detail": "Error: refused" })
+        );
     }
 }

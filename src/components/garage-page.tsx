@@ -1,5 +1,5 @@
 import { HardDrive } from "lucide-react";
-import { CreateGarageBucketButton } from "@/components/create-garage-bucket-dialog";
+import { CreateGarageBucketButton } from "@/components/create-garage-bucket-button";
 import { garageApi } from "@/lib/api";
 import { createSingletonRoute } from "@/lib/create-singleton-route";
 import type { GarageStatusResponse } from "@/types";
