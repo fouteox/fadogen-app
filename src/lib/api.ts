@@ -159,6 +159,7 @@ export const garageApi = {
     refreshMetadata: commands.refreshGarageMetadata,
   }),
   getCredentials: () => commands.getGarageCredentials().then(unwrap),
+  createBucket: (name: string) => commands.createGarageBucket(name).then(unwrap),
 };
 
 export const typesenseApi = {

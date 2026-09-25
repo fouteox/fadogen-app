@@ -33,6 +33,9 @@ interface EnvVariablesDialogProps<TKey extends QueryKey> {
   onOpenChange: (open: boolean) => void;
   serviceName: string;
   env: EnvSource<CredentialsQuery<TKey>>;
+  /** What the page adds under the description: a condition the block
+   *  relies on that copying it does not meet. */
+  note?: string;
 }
 
 export function EnvVariablesDialog<TKey extends QueryKey>({
@@ -40,6 +43,7 @@ export function EnvVariablesDialog<TKey extends QueryKey>({
   onOpenChange,
   serviceName,
   env,
+  note,
 }: EnvVariablesDialogProps<TKey>) {
   const { t } = useTranslation();
 
@@ -54,6 +58,8 @@ export function EnvVariablesDialog<TKey extends QueryKey>({
             })}
           </DialogDescription>
         </DialogHeader>
+
+        {note && <p className="text-sm text-muted-foreground">{note}</p>}
 
         {"query" in env ? <FetchedBlock query={env.query} /> : <Block env={env.variables} />}
       </DialogContent>

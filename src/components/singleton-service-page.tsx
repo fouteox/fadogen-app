@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { platform } from "@tauri-apps/plugin-os";
 import { Toolbar } from "@/components/toolbar";
@@ -70,6 +70,11 @@ export interface SingletonServicePageConfig<
   removeDescription: string;
 
   env: EnvSource<ReturnType<typeof singletonServiceQueries.credentials>>;
+  /** What the dialog of the block adds under its description. */
+  envNote?: string;
+
+  /** Gestures of this service alone, offered only while it runs. */
+  runningActions?: ReactNode;
 }
 
 export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
@@ -137,6 +142,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
       >
         <Trash2 className="size-4" />
       </GlassIconButton>
+      {isRunning && config.runningActions}
       <GlassIconButton onClick={() => setShowEnvDialog(true)} title={t("Environment Variables")}>
         <FileCode className="size-4" />
       </GlassIconButton>
@@ -279,6 +285,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
         onOpenChange={setShowEnvDialog}
         serviceName={config.serviceName}
         env={config.env}
+        note={config.envNote}
       />
     </div>
   );

@@ -1,15 +1,17 @@
-import { createFileRoute } from "@tanstack/react-router";
 import { HardDrive } from "lucide-react";
+import { CreateGarageBucketButton } from "@/components/create-garage-bucket-dialog";
 import { garageApi } from "@/lib/api";
 import { createSingletonRoute } from "@/lib/create-singleton-route";
 import type { GarageStatusResponse } from "@/types";
 
-const { loader, Component } = createSingletonRoute<GarageStatusResponse>({
+/** The Garage page, which a mounted test reads as the route renders it. */
+export const garagePage = createSingletonRoute<GarageStatusResponse>({
   icon: HardDrive,
   serviceId: "garage",
   api: garageApi,
   defaultPort: 3900,
   windowsUnsupported: true,
+  runningActions: <CreateGarageBucketButton />,
   getPort: (s) => s.config?.s3Port ?? null,
   learnMoreUrl: "https://garagehq.deuxfleurs.fr/",
   i18n: (t) => ({
@@ -24,11 +26,8 @@ const { loader, Component } = createSingletonRoute<GarageStatusResponse>({
     removeDescription: t(
       "Are you sure you want to remove Garage? This will delete all stored data. This action cannot be undone.",
     ),
+    envNote: t(
+      "The bucket AWS_BUCKET names must exist: create it with the Create bucket button of this page, while Garage runs.",
+    ),
   }),
-});
-
-export const Route = createFileRoute("/garage")({
-  codeSplitGroupings: [],
-  loader,
-  component: Component,
 });
