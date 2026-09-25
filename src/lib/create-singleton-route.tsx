@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import type { LucideIcon } from "lucide-react";
@@ -57,6 +58,9 @@ type SingletonRouteDefinition<TStatus> = EnvDefinition & {
   getPort: (s: TStatus) => number | null;
   learnMoreUrl: string;
   windowsUnsupported?: boolean;
+  /** Gestures of this service alone, offered only while it runs and no
+   *  operation is under way. */
+  runningActions?: ReactNode;
   i18n: (t: TFunction) => {
     serviceName: string;
     portLabel: string;
@@ -65,6 +69,7 @@ type SingletonRouteDefinition<TStatus> = EnvDefinition & {
     emptyTitle: string;
     emptyDescription: string;
     removeDescription: string;
+    envNote?: string;
   };
 };
 
@@ -99,6 +104,7 @@ export function createSingletonRoute<
     learnMoreUrl: def.learnMoreUrl,
     env: envSource(def),
     windowsUnsupported: def.windowsUnsupported,
+    runningActions: def.runningActions,
   };
 
   const loader = singletonServiceLoader(baseConfig);
