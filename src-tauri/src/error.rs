@@ -342,6 +342,14 @@ impl ErrorInfo for ServiceError {
                     detail: detail.clone(),
                 },
             ),
+            Self::PathCachesNotPurged { path, detail } => (
+                "pathCachesNotPurged",
+                "The cache at {{path}} could not be purged, the project keeps its mode: {{detail}}",
+                ErrorArgs::PathDetail {
+                    path: path.clone(),
+                    detail: detail.clone(),
+                },
+            ),
             Self::WriteProbeFailed { path, detail } => (
                 "writeProbeFailed",
                 "A container could not write through the shared mount at {{path}}: {{detail}}",

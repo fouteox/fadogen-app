@@ -1,6 +1,6 @@
 //! Mode models.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -145,6 +145,14 @@ pub trait ProjectSwitchSteps {
     /// pod's published port, and a switched-off one falls back to the 404
     /// page instead of proxying into the void (ADR 0025).
     async fn apply_project_proxy(&mut self) -> Result<()>;
+
+    /// Purges the caches the project's framework compiled with absolute
+    /// paths, under `project_root` on the host: the switch calls it only
+    /// where the Machine names the tree otherwise (ADR 0014). A failure
+    /// stops the switch before the arriving side serves the project.
+    async fn purge_path_caches(&mut self, project_root: &Path) -> Result<()> {
+        super::path_caches::purge(project_root)
+    }
 
     /// The native builds this platform serves for the shared services
     /// `asked` names, which decide whether a pod carries them as members

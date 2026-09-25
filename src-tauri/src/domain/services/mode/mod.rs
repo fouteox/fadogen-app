@@ -25,6 +25,7 @@ pub mod native_link;
 pub mod native_plan;
 pub mod network_online;
 pub mod octane;
+pub mod path_caches;
 pub mod probe;
 pub mod projects;
 pub mod units;
