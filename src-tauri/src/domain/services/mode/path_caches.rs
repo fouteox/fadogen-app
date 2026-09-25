@@ -54,14 +54,14 @@ fn requires_any(json: &serde_json::Value, packages: &[&str]) -> bool {
     })
 }
 
-/// The Laravel caches written with absolute paths, below the project root:
+/// Where Laravel writes its caches, below the project root.
+const LARAVEL_CACHE_DIR: &str = "bootstrap/cache";
+
+/// The Laravel caches written with absolute paths, in [`LARAVEL_CACHE_DIR`]:
 /// the configuration holds `storage_path()` and its kin, and a route closure
 /// has its `__DIR__` and `__FILE__` inlined. Their `APP_CONFIG_CACHE` and
 /// `APP_ROUTES_CACHE` overrides are not followed.
-const LARAVEL_CACHES: [&str; 2] = [
-    "bootstrap/cache/config.php",
-    "bootstrap/cache/routes-v7.php",
-];
+const LARAVEL_CACHES: [&str; 2] = ["config.php", "routes-v7.php"];
 
 /// Where Symfony's kernel keeps one cache dir per environment, unless
 /// `APP_CACHE_DIR` moves it, which is not followed.
@@ -73,14 +73,16 @@ fn plan(root: &Path) -> Result<Vec<PathBuf>> {
     let frameworks = frameworks(root)?;
     let mut entries = Vec::new();
     if frameworks.laravel {
+        no_link_on_the_way(root, LARAVEL_CACHE_DIR)?;
         for cache in LARAVEL_CACHES {
-            let path = root.join(cache);
+            let path = root.join(LARAVEL_CACHE_DIR).join(cache);
             if present(&path)? {
                 entries.push(path);
             }
         }
     }
     if frameworks.symfony {
+        no_link_on_the_way(root, SYMFONY_CACHE_ROOT)?;
         for env_dir in directories(&root.join(SYMFONY_CACHE_ROOT))? {
             for entry in children(&env_dir)? {
                 match entry.file_name().and_then(|name| name.to_str()) {
@@ -106,20 +108,25 @@ fn plan(root: &Path) -> Result<Vec<PathBuf>> {
 /// cannot be removed stops the purge and is named by the failure.
 pub(super) fn purge(root: &Path) -> Result<()> {
     for entry in plan(root)? {
-        // A symlink is removed as a file: its target lies outside the
-        // cache, and `remove_dir_all` would not follow it either.
-        let removed = if is_directory(&entry)? {
-            std::fs::remove_dir_all(&entry)
-        } else {
-            std::fs::remove_file(&entry)
-        };
-        match removed {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(not_purged(&entry, e)),
-        }
+        remove_entry(&entry)?;
     }
     Ok(())
+}
+
+/// Removes one planned entry, a file or a whole directory.
+fn remove_entry(entry: &Path) -> Result<()> {
+    // A symlink is removed as a file: its target lies outside the cache,
+    // and `remove_dir_all` would not follow it either.
+    let removed = if is_directory(entry)? {
+        std::fs::remove_dir_all(entry)
+    } else {
+        std::fs::remove_file(entry)
+    };
+    match removed {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(not_purged(entry, e)),
+    }
 }
 
 fn not_purged(path: &Path, detail: impl std::fmt::Display) -> ServiceError {
@@ -138,11 +145,39 @@ fn present(path: &Path) -> Result<bool> {
     }
 }
 
-/// Whether `path` is a directory itself, never through a symlink.
+/// Whether `path` is a directory itself, never through a symlink. An entry
+/// gone since it was listed is none: the native FPM still serves the project
+/// while the entry purge runs, and may clear its own cache meanwhile.
 fn is_directory(path: &Path) -> Result<bool> {
-    std::fs::symlink_metadata(path)
-        .map(|metadata| metadata.is_dir())
-        .map_err(|e| not_purged(path, e))
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(not_purged(path, e)),
+    }
+}
+
+/// Why a symlink on the way to a cache refuses the purge.
+const LEADS_OUT: &str = "a symbolic link leads out of the project tree";
+
+/// Refuses when a symlink stands on the way from `root` down to `relative`:
+/// listing and removing through it would delete in its target, another
+/// project's cache or anything else. A Windows junction reads as a symlink
+/// too. Refused rather than skipped, a skipped purge leaving the arriving
+/// side the stale cache.
+fn no_link_on_the_way(root: &Path, relative: &str) -> Result<()> {
+    let mut path = root.to_path_buf();
+    for component in Path::new(relative).components() {
+        path.push(component);
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(not_purged(&path, LEADS_OUT));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(not_purged(&path, e)),
+        }
+    }
+    Ok(())
 }
 
 /// The entries of the directory `path`, none when it does not exist.
@@ -161,13 +196,20 @@ fn children(path: &Path) -> Result<Vec<PathBuf>> {
         .collect()
 }
 
-/// The directories directly below `path`, a symlink to one excluded: the
-/// purge never descends outside the project.
+/// The directories directly below `path`. A symlink among them refuses, as
+/// [`no_link_on_the_way`] does: the purge never descends outside the
+/// project, and never leaves a cache it was owed stale either.
 fn directories(path: &Path) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     for entry in children(path)? {
-        if is_directory(&entry)? {
-            found.push(entry);
+        match std::fs::symlink_metadata(&entry) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(not_purged(&entry, LEADS_OUT));
+            }
+            Ok(metadata) if metadata.is_dir() => found.push(entry),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(not_purged(&entry, e)),
         }
     }
     Ok(found)
@@ -378,17 +420,70 @@ mod tests {
         assert!(outside.path().join("kept/file").exists());
     }
 
+    /// Replaces `relative` in `tree` by a symlink to a directory outside the
+    /// project that holds `inside`, and returns that directory.
+    #[cfg(unix)]
+    fn linked_out(tree: &Path, relative: &str, inside: &str) -> tempfile::TempDir {
+        let outside = tempfile::tempdir().unwrap();
+        write(outside.path(), inside, "someone else's");
+        let link = tree.join(relative);
+        let _ = std::fs::remove_dir_all(&link);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+        outside
+    }
+
     #[cfg(unix)]
     #[test]
-    fn a_symlinked_environment_is_never_walked_into() {
-        let tree = symfony_tree();
-        let outside = tempfile::tempdir().unwrap();
-        write(outside.path(), "App_KernelProdContainer.php", "data");
-        std::os::unix::fs::symlink(outside.path(), tree.path().join("var/cache/staging")).unwrap();
+    fn a_link_on_the_way_to_a_cache_refuses_and_touches_nothing_outside() {
+        // A link, or a Windows junction, above the cache or in place of an
+        // environment would have the purge delete in its target: another
+        // project's cache, or anything. Skipped, the stale cache would stay.
+        for (tree, relative, inside) in [
+            (
+                symfony_tree(),
+                "var/cache/staging",
+                "App_KernelProdContainer.php",
+            ),
+            (
+                symfony_tree(),
+                "var/cache",
+                "dev/App_KernelDevDebugContainer.php",
+            ),
+            (
+                symfony_tree(),
+                "var",
+                "cache/dev/App_KernelDevDebugContainer.php",
+            ),
+            (laravel_tree(), "bootstrap/cache", "config.php"),
+            (laravel_tree(), "bootstrap", "cache/config.php"),
+        ] {
+            let outside = linked_out(tree.path(), relative, inside);
 
-        purge(tree.path()).unwrap();
+            let failure = purge(tree.path()).expect_err(relative);
 
-        assert!(outside.path().join("App_KernelProdContainer.php").exists());
+            let ServiceError::PathCachesNotPurged { path, .. } = failure else {
+                panic!("unexpected {failure:?}");
+            };
+            assert_eq!(path, tree.path().join(relative).display().to_string());
+            assert!(outside.path().join(inside).exists(), "{relative}");
+        }
+    }
+
+    #[test]
+    fn an_entry_gone_before_its_removal_counts_as_purged() {
+        // The native FPM still serves the project while the entry purge
+        // runs, and may clear what was just listed.
+        let dir = tempfile::tempdir().unwrap();
+
+        remove_entry(&dir.path().join("var/cache/dev/gone")).unwrap();
+    }
+
+    #[test]
+    fn an_entry_gone_before_its_kind_is_read_is_no_directory() {
+        let dir = tempfile::tempdir().unwrap();
+
+        assert!(!is_directory(&dir.path().join("gone")).unwrap());
     }
 
     #[test]
