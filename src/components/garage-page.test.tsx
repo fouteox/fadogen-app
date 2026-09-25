@@ -7,6 +7,7 @@ import type { AppError, ServiceCredentials } from "@/bindings";
 // outside the React tree.
 import "@/i18n";
 import { singletonServiceKeys } from "@/lib/query-keys";
+import { resetServiceOperations } from "@/test/datastore";
 import { mockPlatform } from "@/test/platform";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import type { GarageStatusResponse, ServiceRunStatus } from "@/types";
@@ -20,8 +21,10 @@ afterEach(async () => {
   cleanup();
   await new Promise((resolve) => setTimeout(resolve, 0));
   clearMocks();
-  // sonner hands a newly mounted toaster the toasts still active.
+  // sonner hands a newly mounted toaster the toasts still active, and an
+  // operation left pending would keep the service marked as operating.
   toast.dismiss();
+  resetServiceOperations();
   restorePlatform?.();
   restorePlatform = null;
 });
@@ -68,11 +71,12 @@ const GARAGE_FAILURE: AppError = {
 /**
  * The Garage page as its route renders it, next to the toaster `main.tsx`
  * mounts, its status seeded where the page reads it, under a mocked IPC
- * whose bucket creation answers `create`.
+ * whose bucket creation answers `create` and whose stop answers `stop`.
  */
 async function renderGarage(
   status: ServiceRunStatus,
   create: (name: string) => unknown = () => null,
+  stop: () => unknown = () => null,
 ) {
   restorePlatform = mockPlatform("macos");
   const created: string[] = [];
@@ -84,6 +88,8 @@ async function renderGarage(
         return CREDENTIALS;
       case "get_garage_logs":
         return [];
+      case "stop_garage":
+        return stop();
       case "create_garage_bucket": {
         const name = (args as { name: string }).name;
         created.push(name);
@@ -144,6 +150,23 @@ describe("the bucket gesture of the Garage page", () => {
     observe("stopped");
 
     await waitFor(() => expect(screen.queryByTitle(CREATE_BUCKET)).toBeNull());
+  });
+
+  test("is withdrawn while an operation on Garage is in progress", async () => {
+    const stopping = Promise.withResolvers<null>();
+    await renderGarage("running", undefined, () => stopping.promise);
+    const offered = () => screen.queryByTitle(CREATE_BUCKET) !== null;
+
+    fireEvent.click(screen.getByTitle("Stop"));
+
+    await waitFor(() => expect(offered()).toBe(false));
+    // The stop is refused, so Garage still runs once the operation ends.
+    stopping.reject({
+      kind: "notRunning",
+      message: "Service {{name}} is not running",
+      args: { name: "garage" },
+    });
+    await waitFor(() => expect(offered()).toBe(true));
   });
 
   test("sends the typed name, then closes its dialog and says the bucket is ready", async () => {

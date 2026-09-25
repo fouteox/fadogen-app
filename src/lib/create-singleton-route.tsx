@@ -58,7 +58,8 @@ type SingletonRouteDefinition<TStatus> = EnvDefinition & {
   getPort: (s: TStatus) => number | null;
   learnMoreUrl: string;
   windowsUnsupported?: boolean;
-  /** Gestures of this service alone, offered only while it runs. */
+  /** Gestures of this service alone, offered only while it runs and no
+   *  operation is under way. */
   runningActions?: ReactNode;
   i18n: (t: TFunction) => {
     serviceName: string;
