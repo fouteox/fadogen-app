@@ -276,6 +276,7 @@
   "Full access + manage members": "Full access + manage members",
   "Full-text search for Eloquent models": "Full-text search for Eloquent models",
   "Garage": "Garage",
+  "garage bucket {{command}} failed: {{detail}}": "garage bucket {{command}} failed: {{detail}}",
   "Garage is not available on Windows. Only macOS and Linux are supported.": "Garage is not available on Windows. Only macOS and Linux are supported.",
   "Garage S3 Storage": "Garage S3 Storage",
   "Generate a secure invitation code to share with the new member.": "Generate a secure invitation code to share with the new member.",

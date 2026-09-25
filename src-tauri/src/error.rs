@@ -408,6 +408,14 @@ impl ErrorInfo for ServiceError {
                 "Invalid input: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
+            Self::GarageBucketFailed { command, detail } => (
+                "garageBucketFailed",
+                "garage bucket {{command}} failed: {{detail}}",
+                ErrorArgs::CommandDetail {
+                    command: command.clone(),
+                    detail: detail.clone(),
+                },
+            ),
             Self::BucketNameLength { name } => (
                 "bucketNameLength",
                 "The bucket name {{name}} must be 3 to 63 characters long",

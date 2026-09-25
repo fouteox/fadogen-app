@@ -695,6 +695,7 @@ export default interface Resources {
     "Zero-trust SSH access. Closes all public ports: the server is reached only through the tunnel.": "Zero-trust SSH access. Closes all public ports: the server is reached only through the tunnel.",
     "certutil is required to install the certificate in Firefox. Install it with:": "certutil is required to install the certificate in Firefox. Install it with:",
     "cloudflared binary not found": "cloudflared binary not found",
+    "garage bucket {{command}} failed: {{detail}}": "garage bucket {{command}} failed: {{detail}}",
     "getcap was not found, the port-binding capability of Caddy could not be read": "getcap was not found, the port-binding capability of Caddy could not be read",
     "network-online.target is {{state}} on this host: every pod waits for it and starts 90 seconds late, because nothing pulls it in at boot. Pull it in as root:": "network-online.target is {{state}} on this host: every pod waits for it and starts 90 seconds late, because nothing pulls it in at boot. Pull it in as root:",
     "you": "you",

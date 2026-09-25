@@ -60,9 +60,9 @@ const REFUSED_NAME: AppError = {
 
 /** What it answers when Garage itself fails. */
 const GARAGE_FAILURE: AppError = {
-  kind: "serviceInitFailed",
-  message: "Service initialization failed: {{detail}}",
-  args: { detail: "garage bucket allow failed: Error: no such key" },
+  kind: "garageBucketFailed",
+  message: "garage bucket {{command}} failed: {{detail}}",
+  args: { command: "allow", detail: "Error: no such key" },
 };
 
 /**
@@ -181,7 +181,7 @@ describe("the bucket gesture of the Garage page", () => {
     await submitBucket("uploads");
 
     await waitFor(() =>
-      expect(screen.getByText(/garage bucket allow failed: Error: no such key/)).toBeTruthy(),
+      expect(screen.getByText("garage bucket allow failed: Error: no such key")).toBeTruthy(),
     );
     expect(dialogOpen()).toBe(true);
   });

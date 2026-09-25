@@ -109,6 +109,9 @@ pub enum ServiceError {
     CapabilityUnreadable(String),
     #[error("Invalid input: {0}")]
     InvalidInput(String),
+    /// A `garage bucket` command the node refused, with what it wrote on stderr.
+    #[error("garage bucket {command} failed: {detail}")]
+    GarageBucketFailed { command: String, detail: String },
     // A bucket name the developer typed breaks a naming rule, refused before
     // it reaches the Garage CLI: one variant per rule, so the page says which.
     #[error("The bucket name {name} must be 3 to 63 characters long")]
