@@ -171,6 +171,12 @@ export const commands = {
 	 *  `.env`, addressing the installed Garage.
 	 */
 	getGarageCredentials: () => typedError<ServiceCredentials, AppError>(__TAURI_INVOKE("get_garage_credentials")),
+	/**
+	 *  Creates the bucket the developer named on the native Garage and grants it
+	 *  to the key the page's block carries. A bucket that already exists is
+	 *  granted again, so the gesture can be replayed.
+	 */
+	createGarageBucket: (name: string) => typedError<null, AppError>(__TAURI_INVOKE("create_garage_bucket", { name })),
 	getTypesenseStatus: () => typedError<ServiceStatusResponse<StandardSingletonConfig>, AppError>(__TAURI_INVOKE("get_typesense_status")),
 	installTypesense: (port: number | null, autoStart: boolean | null) => typedError<ServiceStatusResponse<StandardSingletonConfig>, AppError>(__TAURI_INVOKE("install_typesense", { port, autoStart })),
 	removeTypesense: () => typedError<null, AppError>(__TAURI_INVOKE("remove_typesense")),

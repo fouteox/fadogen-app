@@ -408,6 +408,46 @@ impl ErrorInfo for ServiceError {
                 "Invalid input: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
+            Self::BucketNameLength { name } => (
+                "bucketNameLength",
+                "The bucket name {{name}} must be 3 to 63 characters long",
+                ErrorArgs::Name { name: name.clone() },
+            ),
+            Self::BucketNameCharacters { name } => (
+                "bucketNameCharacters",
+                "The bucket name {{name}} may only hold lowercase letters, digits, periods and hyphens",
+                ErrorArgs::Name { name: name.clone() },
+            ),
+            Self::BucketNameEdges { name } => (
+                "bucketNameEdges",
+                "The bucket name {{name}} must begin and end with a letter or a digit",
+                ErrorArgs::Name { name: name.clone() },
+            ),
+            Self::BucketNameAdjacentPeriods { name } => (
+                "bucketNameAdjacentPeriods",
+                "The bucket name {{name}} must not hold two periods in a row",
+                ErrorArgs::Name { name: name.clone() },
+            ),
+            Self::BucketNameIpAddress { name } => (
+                "bucketNameIpAddress",
+                "The bucket name {{name}} must not be formatted as an IP address",
+                ErrorArgs::Name { name: name.clone() },
+            ),
+            Self::BucketNamePunycode { name } => (
+                "bucketNamePunycode",
+                "No part of the bucket name {{name}} may begin with xn--",
+                ErrorArgs::Name { name: name.clone() },
+            ),
+            Self::BucketNameReservedPrefix { name } => (
+                "bucketNameReservedPrefix",
+                "The bucket name {{name}} must not begin with sthree- nor amzn-s3-demo-",
+                ErrorArgs::Name { name: name.clone() },
+            ),
+            Self::BucketNameReservedSuffix { name } => (
+                "bucketNameReservedSuffix",
+                "The bucket name {{name}} ends with a suffix S3 reserves",
+                ErrorArgs::Name { name: name.clone() },
+            ),
             Self::VersionNotFound { service, version } => (
                 "versionNotFound",
                 "{{service}} version {{version}} not found",
