@@ -142,6 +142,14 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
           detail: interp(args.detail),
         },
       );
+    case "pathCachesNotPurged":
+      return i18n.t(
+        "The cache at {{path}} could not be purged, the project keeps its mode: {{detail}}",
+        {
+          path: interp(args.path),
+          detail: interp(args.detail),
+        },
+      );
     case "writeProbeFailed":
       return i18n.t(
         "A container could not write through the shared mount at {{path}}: {{detail}}",

@@ -84,6 +84,12 @@ pub enum ServiceError {
         "The copy-due token of {name} could not be written, the project keeps its mode: {detail}"
     )]
     CopyDueTokenNotWritten { name: String, detail: String },
+    /// A cache the framework compiled with absolute paths could not be
+    /// purged while the project tree changes its name between the host and
+    /// the Machine, so the switch stops before the arriving side serves the
+    /// project, which keeps its mode (ADR 0014).
+    #[error("The cache at {path} could not be purged, the project keeps its mode: {detail}")]
+    PathCachesNotPurged { path: String, detail: String },
     #[error(
         "A project in Container mode cannot open a local tunnel; tunnels will come with the projects in containers"
     )]
