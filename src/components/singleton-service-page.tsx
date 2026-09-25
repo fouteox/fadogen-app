@@ -91,7 +91,12 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
   const service = useSingletonService(config);
   const { nativeBuild } = config;
   const builds = useQuery({ ...modeQueries.nativeBuilds(), enabled: nativeBuild !== undefined });
-  const host = nativeBuild === undefined ? "native" : nativeServiceHost(builds.data, nativeBuild);
+  // A read that failed is an open question, even over the facts an earlier
+  // read left in the cache.
+  const host =
+    nativeBuild === undefined
+      ? "native"
+      : nativeServiceHost(builds.isError ? undefined : builds.data, nativeBuild);
   const isNative = host === "native";
   const isInstalled = service.status?.status !== "not_installed";
   const { logs, clearLogs } = useQueryLiveLogs({
@@ -105,6 +110,18 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
   const [showRemoveDialog, setShowRemoveDialog] = useState(false);
   const [settingsDialogMode, setSettingsDialogMode] = useState<"install" | "config" | null>(null);
   const [showEnvDialog, setShowEnvDialog] = useState(false);
+
+  // Fresh facts that no longer say native close whatever a gesture opened:
+  // its submit would reach a service this platform does not run natively.
+  const [wasNative, setWasNative] = useState(isNative);
+  if (wasNative !== isNative) {
+    setWasNative(isNative);
+    if (!isNative) {
+      setShowRemoveDialog(false);
+      setSettingsDialogMode(null);
+      setShowEnvDialog(false);
+    }
+  }
 
   const isRunning = service.status?.status === "running";
 

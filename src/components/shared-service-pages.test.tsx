@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import type { NativeBuilds, ServiceCredentials } from "@/bindings";
 import { modeKeys, singletonServiceKeys } from "@/lib/query-keys";
@@ -65,15 +65,17 @@ function statusOf(page: Page, status: ServiceRunStatus) {
  * A shared service's page as its route renders it, on a platform whose name
  * says the opposite of the facts, its status seeded where the page reads it.
  * `builds` is what `get_native_builds` answers; facts handed as data are
- * also seeded, as a page opened a second time finds them.
+ * also seeded, as a page opened a second time finds them, unless `cached`
+ * names the facts an earlier read left in the cache.
  */
 async function renderPage(
   page: Page,
   status: ServiceRunStatus,
   builds: NativeBuilds | Promise<NativeBuilds> | (() => never),
-  language = "en",
+  { language = "en", cached }: { language?: string; cached?: NativeBuilds } = {},
 ) {
-  const seeded = typeof builds === "object" && !(builds instanceof Promise) ? builds : undefined;
+  const seeded =
+    cached ?? (typeof builds === "object" && !(builds instanceof Promise) ? builds : undefined);
   restorePlatform = mockPlatform(seeded?.[page.id] === false ? "macos" : "windows");
   mockIPC((cmd) => {
     switch (cmd) {
@@ -140,7 +142,7 @@ describe.each([...PAGES])("the $name page", (page) => {
   });
 
   test("where none is served, says in French where it runs", async () => {
-    await renderPage(page, "not_installed", WINDOWS_BUILDS, "fr");
+    await renderPage(page, "not_installed", WINDOWS_BUILDS, { language: "fr" });
 
     expect(
       shown(
@@ -178,6 +180,48 @@ describe.each([...PAGES])("the $name page", (page) => {
       expect(client.getQueryState(modeKeys.nativeBuilds())?.status).toBe("error"),
     );
     expect(concludes(page)).toBe(false);
+  });
+});
+
+describe.each([...PAGES])("the $name page, over facts an earlier read cached", (page) => {
+  test("concludes nothing once reading them again failed", async () => {
+    const client = await renderPage(
+      page,
+      "not_installed",
+      () => {
+        throw { kind: "metadataUnavailable", message: "unavailable", args: {} };
+      },
+      { cached: MACOS_BUILDS },
+    );
+
+    await waitFor(() =>
+      expect(client.getQueryState(modeKeys.nativeBuilds())?.status).toBe("error"),
+    );
+    expect(concludes(page)).toBe(false);
+  });
+
+  test("closes its install dialog once the fresh facts say no native build is served", async () => {
+    const reading = Promise.withResolvers<NativeBuilds>();
+    await renderPage(page, "not_installed", reading.promise, { cached: MACOS_BUILDS });
+    const dialogOpen = () => screen.queryByRole("dialog") !== null;
+
+    fireEvent.click(screen.getByTitle("Install"));
+    await waitFor(() => expect(dialogOpen()).toBe(true));
+    reading.resolve(WINDOWS_BUILDS);
+
+    await waitFor(() => expect(dialogOpen()).toBe(false));
+  });
+
+  test("closes its removal dialog once the fresh facts say no native build is served", async () => {
+    const reading = Promise.withResolvers<NativeBuilds>();
+    await renderPage(page, "stopped", reading.promise, { cached: MACOS_BUILDS });
+    const dialogOpen = () => screen.queryByRole("dialog") !== null;
+
+    fireEvent.click(screen.getByTitle("Remove"));
+    await waitFor(() => expect(dialogOpen()).toBe(true));
+    reading.resolve(WINDOWS_BUILDS);
+
+    await waitFor(() => expect(dialogOpen()).toBe(false));
   });
 });
 
