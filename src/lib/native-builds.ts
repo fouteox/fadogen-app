@@ -42,3 +42,24 @@ export function nativeBuildWarning(
         { service: name },
       );
 }
+
+/** A shared service whose page reads whether this platform serves it. */
+export type SharedNativeBuild = Exclude<NativeBuildService, "valkey">;
+
+/**
+ * Where the page of a shared service says it runs: natively where this
+ * platform serves its build, in the pod of each Container-mode project that
+ * uses it where none is served (ADR 0025).
+ *
+ * Facts not read yet, or that could not be read, are an open question, and
+ * the page concludes nothing from one.
+ */
+export type ServiceHost = "native" | "pod" | "unread";
+
+export function nativeServiceHost(
+  builds: NativeBuilds | undefined,
+  service: SharedNativeBuild,
+): ServiceHost {
+  if (builds === undefined) return "unread";
+  return builds[service] ? "native" : "pod";
+}

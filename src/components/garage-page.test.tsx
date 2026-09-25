@@ -6,14 +6,12 @@ import type { AppError, ServiceCredentials } from "@/bindings";
 // The translator `main.tsx` initializes, which the error messages read
 // outside the React tree.
 import "@/i18n";
-import { singletonServiceKeys } from "@/lib/query-keys";
+import { modeKeys, singletonServiceKeys } from "@/lib/query-keys";
 import { resetServiceOperations } from "@/test/datastore";
-import { mockPlatform } from "@/test/platform";
+import { MACOS_BUILDS } from "@/test/platform";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import type { GarageStatusResponse, ServiceRunStatus } from "@/types";
 import { garagePage } from "./garage-page";
-
-let restorePlatform: (() => void) | null = null;
 
 afterEach(async () => {
   // The logs unlisten when the page unmounts, one promise later, and that
@@ -25,8 +23,6 @@ afterEach(async () => {
   // operation left pending would keep the service marked as operating.
   toast.dismiss();
   resetServiceOperations();
-  restorePlatform?.();
-  restorePlatform = null;
 });
 
 function garageStatus(status: ServiceRunStatus): GarageStatusResponse {
@@ -70,7 +66,8 @@ const GARAGE_FAILURE: AppError = {
 
 /**
  * The Garage page as its route renders it, next to the toaster `main.tsx`
- * mounts, its status seeded where the page reads it, under a mocked IPC
+ * mounts, on a platform that serves its native build, its status seeded
+ * where the page reads it, under a mocked IPC
  * whose bucket creation answers `create` and whose stop answers `stop`.
  */
 async function renderGarage(
@@ -78,10 +75,11 @@ async function renderGarage(
   create: (name: string) => unknown = () => null,
   stop: () => unknown = () => null,
 ) {
-  restorePlatform = mockPlatform("macos");
   const created: string[] = [];
   mockIPC((cmd, args) => {
     switch (cmd) {
+      case "get_native_builds":
+        return MACOS_BUILDS;
       case "get_garage_status":
         return garageStatus(status);
       case "get_garage_credentials":
@@ -103,6 +101,7 @@ async function renderGarage(
   client.setQueryData(singletonServiceKeys.garage(), garageStatus(status));
   client.setQueryData(singletonServiceKeys.logs("garage"), []);
   client.setQueryData(singletonServiceKeys.credentials("garage"), CREDENTIALS);
+  client.setQueryData(modeKeys.nativeBuilds(), MACOS_BUILDS);
   const { Component } = garagePage;
   await renderWithProviders(
     <>

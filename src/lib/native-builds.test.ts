@@ -3,7 +3,7 @@ import type { NativeBuilds } from "@/bindings";
 import { MACOS_BUILDS, WINDOWS_BUILDS } from "@/test/platform";
 import { testI18n } from "@/test/render";
 import { DEV_MODE } from "@/types";
-import { nativeBuildWarning } from "./native-builds";
+import { nativeBuildWarning, nativeServiceHost } from "./native-builds";
 
 describe("what a creation form says of a service with no native build", () => {
   test("a platform that serves every build says nothing, in either mode", async () => {
@@ -66,5 +66,28 @@ describe("what a creation form says of a service with no native build", () => {
     const builds: NativeBuilds = { ...MACOS_BUILDS, garage: false };
     expect(nativeBuildWarning(t, builds, "typesense", DEV_MODE.CONTAINER)).toBeUndefined();
     expect(nativeBuildWarning(t, builds, "garage", DEV_MODE.CONTAINER)).toBeDefined();
+  });
+});
+
+describe("where the page of a shared service says it runs", () => {
+  test("natively, where the platform serves its build", () => {
+    expect(nativeServiceHost(MACOS_BUILDS, "typesense")).toBe("native");
+    expect(nativeServiceHost(MACOS_BUILDS, "garage")).toBe("native");
+  });
+
+  test("in the pods, where the platform serves none", () => {
+    expect(nativeServiceHost(WINDOWS_BUILDS, "typesense")).toBe("pod");
+    expect(nativeServiceHost(WINDOWS_BUILDS, "garage")).toBe("pod");
+  });
+
+  test("nowhere yet, while the facts are unread or could not be read", () => {
+    expect(nativeServiceHost(undefined, "typesense")).toBe("unread");
+    expect(nativeServiceHost(undefined, "garage")).toBe("unread");
+  });
+
+  test("from the build of that service alone", () => {
+    const builds: NativeBuilds = { ...MACOS_BUILDS, garage: false };
+    expect(nativeServiceHost(builds, "typesense")).toBe("native");
+    expect(nativeServiceHost(builds, "garage")).toBe("pod");
   });
 });

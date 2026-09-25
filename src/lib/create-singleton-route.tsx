@@ -5,6 +5,7 @@ import type { LucideIcon } from "lucide-react";
 import { singletonServiceKeys, type CredentialedService } from "@/lib/query-keys";
 import { singletonServiceLoader, singletonServiceQueries } from "@/lib/queries/singleton-service";
 import { SingletonServicePage } from "@/components/singleton-service-page";
+import type { SharedNativeBuild } from "@/lib/native-builds";
 import type { EnvSource } from "@/components/env-variables-dialog";
 
 type SingletonApi<TStatus> = {
@@ -57,7 +58,9 @@ type SingletonRouteDefinition<TStatus> = EnvDefinition & {
   defaultPort: number;
   getPort: (s: TStatus) => number | null;
   learnMoreUrl: string;
-  windowsUnsupported?: boolean;
+  /** The build whose presence on this platform decides whether the service
+   *  runs natively or in the pods; a service without one is always native. */
+  nativeBuild?: SharedNativeBuild;
   /** Gestures of this service alone, offered only while it runs and no
    *  operation is under way. */
   runningActions?: ReactNode;
@@ -65,7 +68,6 @@ type SingletonRouteDefinition<TStatus> = EnvDefinition & {
     serviceName: string;
     portLabel: string;
     portHint?: string;
-    windowsMessage?: string;
     emptyTitle: string;
     emptyDescription: string;
     removeDescription: string;
@@ -103,7 +105,7 @@ export function createSingletonRoute<
     getPort: def.getPort,
     learnMoreUrl: def.learnMoreUrl,
     env: envSource(def),
-    windowsUnsupported: def.windowsUnsupported,
+    nativeBuild: def.nativeBuild,
     runningActions: def.runningActions,
   };
 
