@@ -73,7 +73,9 @@ export interface SingletonServicePageConfig<
   /** What the dialog of the block adds under its description. */
   envNote?: string;
 
-  /** Gestures of this service alone, offered only while it runs. */
+  /** Gestures of this service alone, offered only while it runs and no
+   *  operation is under way: a stop, an update or a reconfiguration leaves
+   *  the status at running until it ends. */
   runningActions?: ReactNode;
 }
 
@@ -142,7 +144,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
       >
         <Trash2 className="size-4" />
       </GlassIconButton>
-      {isRunning && config.runningActions}
+      {isRunning && !service.isOperating && config.runningActions}
       <GlassIconButton onClick={() => setShowEnvDialog(true)} title={t("Environment Variables")}>
         <FileCode className="size-4" />
       </GlassIconButton>
