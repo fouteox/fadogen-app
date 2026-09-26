@@ -616,21 +616,15 @@ async fn dns01_token_over_real_ssh() {
             .to_string(),
     );
     server.dns_providers = vec![Dns01Provider::Cloudflare];
-    provisioning::reprovision(
-        &db,
-        server,
-        Some("ops@example.com".into()),
-        CancellationToken::new(),
-        |event| {
-            // This VM was prepared by hand, never by the provisioning playbooks,
-            // so its first re-provisioning converges; report what it changed.
-            if let crate::domain::servers::provisioning::model::ProvisioningEvent::Log(line) = event
-                && (line.starts_with("TASK [") || line.starts_with("changed:"))
-            {
-                eprintln!("REPROVISION: {line}");
-            }
-        },
-    )
+    provisioning::reprovision(&db, server, CancellationToken::new(), |event| {
+        // This VM was prepared by hand, never by the provisioning playbooks,
+        // so its first re-provisioning converges; report what it changed.
+        if let crate::domain::servers::provisioning::model::ProvisioningEvent::Log(line) = event
+            && (line.starts_with("TASK [") || line.starts_with("changed:"))
+        {
+            eprintln!("REPROVISION: {line}");
+        }
+    })
     .await
     .unwrap();
     assert_eq!(

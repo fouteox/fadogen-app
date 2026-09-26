@@ -10,7 +10,6 @@ use super::known_hosts;
 use super::model::ProvisioningEvent;
 use super::runner::{self, PlaybookRun};
 use super::{assets, bootstrap, transfer};
-use crate::domain::dns01::provider::Dns01Provider;
 use crate::domain::servers::error::{Result, ServerError};
 use crate::domain::servers::model::AddCustomServerParams;
 use crate::domain::teams::model::{Server, ServerTunnel};
@@ -340,7 +339,6 @@ fn provisioning_vars(
 pub async fn reprovision<F>(
     pool: &SqlitePool,
     server: Server,
-    acme_email: Option<String>,
     cancel: CancellationToken,
     mut on_event: F,
 ) -> Result<()>
@@ -360,8 +358,6 @@ where
         .tunnel
         .as_ref()
         .filter(|t| t.tunnel_token.is_some() && t.tunnel_id.is_some());
-
-    require_acme_for_existing_dns(&server.dns_providers, acme_email.as_deref())?;
 
     let mut vars = provisioning_vars(managed_public, admin_public, tunnel);
     if tunnel.is_some() {
@@ -431,22 +427,7 @@ fn reprovision_playbooks(has_tunnel: bool) -> Vec<&'static str> {
     playbooks
 }
 
-/// Guards re-provisioning: a server carrying a DNS-01 provider keeps needing
-/// ACME, so it must have the global ACME email set. A server with no DNS
-/// provider needs no email.
-fn require_acme_for_existing_dns(
-    dns_providers: &[Dns01Provider],
-    acme_email: Option<&str>,
-) -> Result<()> {
-    if dns_providers.is_empty() {
-        return Ok(());
-    }
-    require_acme_email(acme_email)
-}
-
-/// Refuses without the global ACME email, which every DNS-01 challenge needs:
-/// shared by the deposit of a DNS-01 token and the re-provisioning of a server
-/// that carries one.
+/// Refuses without the global ACME email, which every DNS-01 challenge needs.
 pub(crate) fn require_acme_email(acme_email: Option<&str>) -> Result<()> {
     if acme_email.is_none_or(str::is_empty) {
         return Err(ServerError::Validation(
@@ -913,16 +894,10 @@ mod tests {
     }
 
     #[test]
-    fn require_acme_for_existing_dns_demands_email_only_when_providers_exist() {
-        // No DNS providers → an ACME email is not required (Ok even absent/empty).
-        assert!(require_acme_for_existing_dns(&[], None).is_ok());
-        assert!(require_acme_for_existing_dns(&[], Some("")).is_ok());
-
-        // DNS providers configured → a (non-empty) email is mandatory.
-        let providers = vec![Dns01Provider::Cloudflare];
-        assert!(require_acme_for_existing_dns(&providers, Some("ops@example.com")).is_ok());
-        assert!(require_acme_for_existing_dns(&providers, None).is_err());
-        assert!(require_acme_for_existing_dns(&providers, Some("")).is_err());
+    fn a_dns01_token_needs_the_acme_email() {
+        assert!(require_acme_email(Some("ops@example.com")).is_ok());
+        assert!(require_acme_email(None).is_err());
+        assert!(require_acme_email(Some("")).is_err());
     }
 
     #[test]
