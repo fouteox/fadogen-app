@@ -38,8 +38,8 @@
     path: /home/{{ fadogen_target_user }}/.config/fadogen/caddy/admin.sock
   register: dns01_token_proxy_admin
 
-# Never recreates the proxy. Without a running proxy, it reads the file when
-# it first starts.
+# Never recreates the proxy. A proxy not prepared or not running reads the
+# file when it starts.
 - name: Force the running proxy to read its token files again
   ansible.builtin.script:
     cmd: fadogen-caddy-force-reload

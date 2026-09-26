@@ -101,11 +101,13 @@ mod tests {
                 );
             }
             if file.relative_path.ends_with(".yml") && contents.contains("fadogen/caddy") {
-                assert!(
-                    !contents.contains("state: absent"),
-                    "{} removes a path near the proxy configuration",
-                    file.relative_path
-                );
+                for removal in ["state: absent", "rm ", "rmdir", "unlink", "shred"] {
+                    assert!(
+                        !contents.contains(removal),
+                        "{} removes a path near the proxy configuration: {removal}",
+                        file.relative_path
+                    );
+                }
             }
         }
         let files = bundle();

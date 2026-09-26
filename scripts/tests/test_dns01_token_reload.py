@@ -79,6 +79,14 @@ class ForcedReloadTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.admin.requests, [])
 
+    def test_a_proxy_not_listening_reads_the_file_when_it_starts(self):
+        self.admin.shutdown()
+        self.admin.server_close()
+        self.assertTrue((self.root / 'caddy/admin.sock').exists(), 'the stale socket file stays')
+        result = self.run_reload()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.admin.requests, [])
+
     def test_a_refused_load_fails_the_reload(self):
         self.admin.load_status = 400
         result = self.run_reload()

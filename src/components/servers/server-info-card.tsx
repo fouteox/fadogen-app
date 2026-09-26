@@ -55,10 +55,9 @@ export function ServerInfoCard({ server }: ServerInfoCardProps) {
           )}
         </InfoRow>
 
-        {/* DNS resolvers only concern a directly-reachable server; a tunnel
-            server terminates TLS at Cloudflare's edge. Configuring one is
-            disabled until site deployment, so surface the reason instead of
-            an action. */}
+        {/* DNS-01 providers only concern a directly-reachable server; a tunnel
+            server terminates TLS at Cloudflare's edge. The opt-in of a site
+            is what configures one, so this row shows no action. */}
         {server.tunnel === null && (
           <InfoRow label={t("DNS providers")}>
             <div className="flex flex-wrap items-center gap-1.5">

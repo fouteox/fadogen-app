@@ -50,9 +50,9 @@ a later DNS-01 feature supplies configuration and credentials.
   deposited by `configure-dns01-token.yml` from a private run file, never argv
   or a plain extra-var, and nothing else in the bundle touches that directory.
   The proxy is never recreated for it: the deposit loads the current
-  configuration again under the deployment lock with `Cache-Control:
-  must-revalidate`, since Caddy ignores an identical `/load` otherwise and a
-  changed token file leaves the configuration identical. A token the pinned
+  configuration again under the deployment lock, with
+  `Cache-Control: must-revalidate`, since Caddy ignores an identical `/load`
+  otherwise and a changed token file leaves the configuration identical. A token the pinned
   module would refuse is refused by the app first, the module quoting a refused
   value in its error.
 

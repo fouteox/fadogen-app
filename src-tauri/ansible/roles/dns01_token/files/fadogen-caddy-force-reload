@@ -65,7 +65,13 @@ def main():
     try:
         with (args.root / 'deployment.lock').open('a') as lock:
             acquire_lock(lock, args.lock_timeout)
-            current = request(admin, 'GET', '/config/')
+            try:
+                current = request(admin, 'GET', '/config/')
+            except (ConnectionRefusedError, FileNotFoundError):
+                # Caddy listens on its admin socket before provisioning its
+                # apps, so a proxy not listening yet reads the file as it starts.
+                print('The production proxy is not running; it reads the token file when it starts')
+                return 0
             request(admin, 'POST', '/load', body=current, headers={
                 'Content-Type': 'application/json',
                 'Cache-Control': 'must-revalidate',
