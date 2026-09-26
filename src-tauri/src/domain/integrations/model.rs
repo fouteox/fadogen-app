@@ -108,41 +108,18 @@ impl IntegrationType {
     }
 
     /// Returns the functional capabilities provided by this integration. The
-    /// DNS capability is derived from the lego mapping: hosting authoritative
-    /// DNS and having a lego DNS-01 provider code are the same fact.
+    /// DNS capability is the authority of the credential over DNS zones, which
+    /// the incident recovery of ADR 0023 reads. It is not the set of DNS-01
+    /// providers the production Caddy serves, see
+    /// [`Dns01Provider`](crate::domain::dns01::provider::Dns01Provider).
     pub fn capabilities(&self) -> Vec<IntegrationCapability> {
-        let mut capabilities = Vec::new();
-        if self.lego_dns_provider().is_some() {
-            capabilities.push(IntegrationCapability::Dns);
-        }
+        use IntegrationCapability::{Backup, Dns, Tunnel, VpsProvider};
         match self {
-            Self::Cloudflare => {
-                capabilities.push(IntegrationCapability::Tunnel);
-                capabilities.push(IntegrationCapability::Backup);
-            }
-            Self::DigitalOcean | Self::Hetzner | Self::Vultr | Self::Linode => {
-                capabilities.push(IntegrationCapability::VpsProvider);
-            }
-            Self::Scaleway => capabilities.push(IntegrationCapability::Backup),
-            Self::HetznerDns | Self::Bunny => {}
-        }
-        capabilities
-    }
-
-    /// Returns the lego DNS provider code for this integration's authoritative
-    /// DNS, for the ACME DNS-01 challenge, or `None` if it doesn't host DNS.
-    /// lego reads the API token from the environment variable matching the
-    /// code. Consumed by the future site deployment flow; already the source
-    /// of the DNS capability above.
-    pub fn lego_dns_provider(&self) -> Option<&'static str> {
-        match self {
-            Self::Cloudflare => Some("cloudflare"),
-            Self::DigitalOcean => Some("digitalocean"),
-            Self::HetznerDns => Some("hetzner"),
-            Self::Vultr => Some("vultr"),
-            Self::Linode => Some("linode"),
-            Self::Bunny => Some("bunny"),
-            Self::Hetzner | Self::Scaleway => None,
+            Self::Cloudflare => vec![Dns, Tunnel, Backup],
+            Self::DigitalOcean | Self::Vultr | Self::Linode => vec![Dns, VpsProvider],
+            Self::Hetzner => vec![VpsProvider],
+            Self::HetznerDns | Self::Bunny => vec![Dns],
+            Self::Scaleway => vec![Backup],
         }
     }
 
@@ -212,6 +189,39 @@ impl FromStr for IntegrationType {
             _ => Err(IntegrationError::InvalidInput(format!(
                 "Unknown integration type: {s}"
             ))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use IntegrationCapability::{Backup, Dns, Tunnel, VpsProvider};
+
+    /// The capabilities each integration declares, pinned: the DNS
+    /// capability is the authority of the credential over zones that the
+    /// incident recovery of ADR 0023 reads, so its list must not drift.
+    fn expected_capabilities(integration: IntegrationType) -> Vec<IntegrationCapability> {
+        match integration {
+            IntegrationType::Cloudflare => vec![Dns, Tunnel, Backup],
+            IntegrationType::DigitalOcean => vec![Dns, VpsProvider],
+            IntegrationType::Hetzner => vec![VpsProvider],
+            IntegrationType::HetznerDns => vec![Dns],
+            IntegrationType::Vultr => vec![Dns, VpsProvider],
+            IntegrationType::Linode => vec![Dns, VpsProvider],
+            IntegrationType::Bunny => vec![Dns],
+            IntegrationType::Scaleway => vec![Backup],
+        }
+    }
+
+    #[test]
+    fn every_integration_declares_its_pinned_capabilities() {
+        for integration in IntegrationType::ALL {
+            assert_eq!(
+                integration.capabilities(),
+                expected_capabilities(*integration),
+                "{integration:?}"
+            );
         }
     }
 }
