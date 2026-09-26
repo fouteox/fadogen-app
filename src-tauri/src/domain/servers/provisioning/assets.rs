@@ -225,13 +225,24 @@ mod tests {
             !path.trim().starts_with('~') && !path.contains('$'),
             "{source} leaves {path} to user or variable expansion"
         );
+        // Read on every file action, whatever its path: a link reaches its
+        // `src`, which may lie in deploy's home when the path does not.
+        let state = match args.get(&Yaml::from_str("state")) {
+            None => None,
+            Some(Yaml::String(state))
+                if ["absent", "directory", "file", "hard", "link", "touch"]
+                    .contains(&state.as_str()) =>
+            {
+                Some(state.as_str())
+            }
+            Some(other) => {
+                panic!("{source} gives {path} a state {other:?} this scan cannot resolve")
+            }
+        };
         // A link shares its mode with another name the scan keys separately,
         // so two declarations on one inode would never meet.
         assert!(
-            !(matches!(
-                args.get(&Yaml::from_str("state")).and_then(Yaml::as_str),
-                Some("hard" | "link")
-            ) && args.contains_key(&Yaml::from_str("mode"))),
+            !(matches!(state, Some("hard" | "link")) && args.contains_key(&Yaml::from_str("mode"))),
             "{source} sets a mode through a link at {path}"
         );
         let Some(relative) = path.trim().strip_prefix(DEPLOY_HOME) else {
@@ -240,15 +251,20 @@ mod tests {
                 !path.contains("fadogen_target_user") && !path.trim().starts_with("/home/deploy"),
                 "{source} spells deploy's home in {path} other than as {DEPLOY_HOME}"
             );
+            // A template renders after this scan, so it could still land in
+            // deploy's home. Only a literal first level other than `/home`,
+            // or the admin's home, keeps it provably elsewhere.
+            if path.contains('{') {
+                let path = path.trim();
+                let first = path.strip_prefix('/').and_then(|rest| rest.split_once('/'));
+                assert!(
+                    matches!(first, Some((level, _)) if level != "home" && !level.contains('{'))
+                        || path.starts_with("/home/{{ fadogen_admin_user }}/"),
+                    "{source} templates {path}, which could render inside deploy's home"
+                );
+            }
             return;
         };
-        let state = args.get(&Yaml::from_str("state")).and_then(Yaml::as_str);
-        assert!(
-            state.is_none_or(|state| {
-                ["absent", "directory", "file", "hard", "link", "touch"].contains(&state)
-            }),
-            "{source} gives {path} a state this scan cannot resolve"
-        );
         let directory = state == Some("directory");
         // A recursive mode reaches paths the scan keys separately, so a task on
         // one of them could flip it without the comparison seeing both.
