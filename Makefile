@@ -68,14 +68,16 @@ test-python: python-tests-venv
 endif
 
 # Built on the first run and rebuilt only when the pin or the interpreter
-# changes, so later runs stay offline.
+# changes, or when the venv no longer starts, so later runs stay offline. The
+# interpreter is named by its resolved path, version and architecture.
 python-tests-venv:
 	@$(PYTHON) -c 'import sys; sys.exit(sys.version_info < (3, 12))' || { \
 		echo "$(ANSIBLE_CORE_PIN) needs Python 3.12 or newer, $(PYTHON) is $$($(PYTHON) --version 2>&1)." >&2; \
 		echo "Run make with PYTHON set to a newer interpreter, for example PYTHON=python3.12." >&2; \
 		exit 1; }
-	@want="$(ANSIBLE_CORE_PIN) python $$($(PYTHON) -c 'import sys; print(sys.version.split()[0])')"; \
-	if [ "$$(cat $(PYTHON_TESTS_VENV)/.pin 2>/dev/null)" != "$$want" ]; then \
+	@want="$(ANSIBLE_CORE_PIN) $$($(PYTHON) -c 'import os, platform, sys; print(os.path.realpath(sys.executable), platform.python_version(), platform.machine())')"; \
+	if [ "$$(cat $(PYTHON_TESTS_VENV)/.pin 2>/dev/null)" != "$$want" ] || \
+		! $(PYTHON_TESTS_VENV)/bin/python -c '' 2>/dev/null; then \
 		rm -rf $(PYTHON_TESTS_VENV) && \
 		$(PYTHON) -m venv $(PYTHON_TESTS_VENV) && \
 		$(PYTHON_TESTS_VENV)/bin/pip install --quiet --disable-pip-version-check $(ANSIBLE_CORE_PIN) && \
