@@ -4,7 +4,8 @@ The production proxy is a rootless, socket-activated Caddy container owned by
 `deploy`, on an already provisioned, directly reachable Debian 13 server. It
 implements ADR 0021 for exposed sites with automatic HTTP-01/TLS-ALPN-01 TLS.
 The first site path supports public HTTP images without application secrets,
-volumes, or migrations. DNS-01 and tunneled sites remain outside this slice.
+volumes, or migrations. Tunneled sites remain outside this slice, and a site
+does not opt into DNS-01 yet.
 
 ## Publish prerequisite
 
@@ -43,6 +44,17 @@ a later DNS-01 feature supplies configuration and credentials.
   changing the proxy image, Unit, sockets, renderer, or base configuration is
   refused before replacement: a live proxy upgrade requires a separate
   maintenance operation. Site deployments reload Caddy without restarting it.
+- A DNS-01 token lives in `.config/fadogen/caddy/dns01/<module>.token`, owned by
+  `deploy` in mode 0600 inside a 0700 directory, and reaches Caddy as
+  `/etc/caddy/dns01/<module>.token`, which a TLS policy names by `{file.*}`. It is
+  deposited by `configure-dns01-token.yml` from a private run file, never argv
+  or a plain extra-var, and nothing else in the bundle touches that directory.
+  The proxy is never recreated for it: the deposit loads the current
+  configuration again under the deployment lock with `Cache-Control:
+  must-revalidate`, since Caddy ignores an identical `/load` otherwise and a
+  changed token file leaves the configuration identical. A token the pinned
+  module would refuse is refused by the app first, the module quoting a refused
+  value in its error.
 
 ## Evidence and limits
 
