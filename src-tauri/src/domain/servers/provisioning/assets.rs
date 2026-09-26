@@ -238,6 +238,10 @@ mod tests {
             Yaml::Integer(mode) => mode.to_string(),
             other => panic!("{source} declares a non-scalar mode {other:?} on {path}"),
         };
+        assert!(
+            !mode.contains("{{") && !mode.contains("{%"),
+            "{source} templates the mode of {path}, which this scan cannot resolve"
+        );
         let items: Vec<String> = if relative.contains("{{ item }}") {
             let Some(Yaml::Array(items)) = task.get(&Yaml::from_str("loop")) else {
                 panic!("{source} loops over {path} without a literal loop to expand");
