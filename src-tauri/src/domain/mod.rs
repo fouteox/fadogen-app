@@ -11,10 +11,6 @@
 //! - `units` - Quadlet Unit model and rendering (pure)
 
 pub mod blob;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the DNS-01 opt-in of #260 and #261 consumes it")
-)]
 pub mod dns01;
 pub mod github;
 pub mod ide;
