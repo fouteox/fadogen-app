@@ -430,8 +430,7 @@ pub struct Server {
     pub tunnel: Option<ServerTunnel>,
     /// DNS-01 providers whose dedicated token is deposited on this server for
     /// the ACME challenge, each once, serialized by its Caddy module name.
-    /// Empty for tunneled servers, which the production proxy does not serve,
-    /// and for freshly provisioned servers.
+    /// Empty for freshly provisioned servers.
     #[serde(default)]
     pub dns_providers: Vec<crate::domain::dns01::provider::Dns01Provider>,
     /// The team rotation generation this server's SSH keys were last rotated at.
