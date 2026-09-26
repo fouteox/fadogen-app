@@ -47,7 +47,8 @@ pub fn login_shell_var(shell: &Path, name: &str, timeout: Duration) -> Option<Os
     const MARKER: &str = "__FADOGEN_LOGIN_VAR__";
     let mut child = crate::infra::command::silent_cmd(shell)
         .arg("-ilc")
-        .arg(format!("printf '{MARKER}%s{MARKER}' \"${{{name}}}\""))
+        // `$NAME`, not `${NAME}`: fish rejects braces around a variable.
+        .arg(format!("printf '{MARKER}%s{MARKER}' \"${name}\""))
         // Keeps Oh My Zsh from blocking on its update prompt.
         .env("DISABLE_AUTO_UPDATE", "true")
         .stdin(Stdio::null())
@@ -153,6 +154,22 @@ mod tests {
         assert_eq!(
             login_shell_var(&shell, "ZDOTDIR", Duration::from_secs(5)),
             Some("/home/me/.config/zsh".into())
+        );
+    }
+
+    /// fish rejects `${NAME}`, "Variables cannot be bracketed", and exits 127.
+    #[test]
+    fn the_command_is_valid_fish() {
+        let root = tempfile::tempdir().unwrap();
+        let shell = install_script(
+            root.path(),
+            "fake-fish",
+            "#!/bin/sh\ncase \"$2\" in *'${'*) exit 127 ;; esac\nZDOTDIR=/z\nexport ZDOTDIR\neval \"$2\"\n",
+        );
+
+        assert_eq!(
+            login_shell_var(&shell, "ZDOTDIR", Duration::from_secs(5)),
+            Some("/z".into())
         );
     }
 
