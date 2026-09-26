@@ -57,50 +57,60 @@ pub fn login_shell_var(shell: &Path, name: &str, timeout: Duration) -> Option<Os
         .spawn()
         .ok()?;
 
-    // Drain stdout on its own thread so a chatty profile cannot fill the pipe
-    // and stall the shell before it exits. The chunks go through a channel: a
-    // process the profile starts in the background can hold the pipe open
-    // long after the shell exits, so the answer is taken once complete rather
-    // than at end of file.
+    // Stdout is drained on this thread while the shell runs, so a chatty
+    // profile cannot fill the pipe and stall it. A process the profile starts
+    // in the background can hold the pipe open long after the shell exits,
+    // so the answer is taken once complete rather than at end of file, and
+    // returning drops the read end: nothing is left blocked on it.
     let mut stdout = child.stdout.take()?;
-    let (chunks, received) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buffer = [0; 4096];
-        while let Ok(read @ 1..) = stdout.read(&mut buffer) {
-            if chunks.send(buffer[..read].to_vec()).is_err() {
-                break;
-            }
-        }
-    });
-
     let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
+    let mut output = Vec::new();
+    let mut open = true;
+    let mut status = None;
+    loop {
+        if open && readable_within(&stdout, Duration::from_millis(20)) {
+            let mut buffer = [0; 4096];
+            match stdout.read(&mut buffer) {
+                Ok(0) | Err(_) => open = false,
+                Ok(read) => output.extend_from_slice(&buffer[..read]),
             }
-            // Timed out or unwaitable: stop the shell and abandon the reader,
-            // which a process spawned by the profile may keep blocked.
-            _ => {
+        } else if !open {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        if status.is_none() {
+            status = child.try_wait().ok().flatten();
+        }
+        match status {
+            Some(status) if !status.success() => return None,
+            Some(_) => {
+                if let Some(value) = between_markers(&output, MARKER.as_bytes()) {
+                    return (!value.is_empty()).then(|| OsString::from_vec(value.to_vec()));
+                }
+                if !open {
+                    return None;
+                }
+            }
+            None => {}
+        }
+        if Instant::now() >= deadline {
+            if status.is_none() {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
             }
+            return None;
         }
-    };
-    if !status.success() {
-        return None;
     }
+}
 
-    let mut output = Vec::new();
-    loop {
-        if let Some(value) = between_markers(&output, MARKER.as_bytes()) {
-            return (!value.is_empty()).then(|| OsString::from_vec(value.to_vec()));
-        }
-        let remaining = deadline.checked_duration_since(Instant::now())?;
-        output.extend(received.recv_timeout(remaining).ok()?);
-    }
+/// Whether `stdout` has data or end of file to read within `timeout`.
+fn readable_within(stdout: &std::process::ChildStdout, timeout: Duration) -> bool {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    use std::os::fd::AsFd;
+
+    let timeout = PollTimeout::try_from(timeout).unwrap_or(PollTimeout::ZERO);
+    let mut fds = [PollFd::new(stdout.as_fd(), PollFlags::POLLIN)];
+    poll(&mut fds, timeout).is_ok_and(|ready| ready > 0)
 }
 
 /// The bytes between the first two occurrences of `marker` in `output`.
@@ -217,6 +227,28 @@ mod tests {
 
         assert_eq!(value, Some("/z".into()));
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    /// Nothing keeps reading after the answer: a background process writing
+    /// later finds the pipe closed instead of pinning a reader thread.
+    #[test]
+    fn releases_the_pipe_once_answered() {
+        let root = tempfile::tempdir().unwrap();
+        let closed = root.path().join("closed");
+        let shell = install_script(
+            root.path(),
+            "daemon-shell",
+            &format!(
+                "#!/bin/sh\n( trap '' PIPE; sleep 1; echo late || touch '{}' ) &\nZDOTDIR=/z\nexport ZDOTDIR\neval \"$2\"\n",
+                closed.display()
+            ),
+        );
+
+        let value = login_shell_var(&shell, "ZDOTDIR", Duration::from_secs(5));
+        std::thread::sleep(Duration::from_secs(2));
+
+        assert_eq!(value, Some("/z".into()));
+        assert!(closed.exists(), "the late write should have failed");
     }
 
     #[test]
