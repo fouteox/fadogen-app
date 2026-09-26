@@ -94,6 +94,7 @@ mod tests {
     struct HomeModeDeclaration {
         source: String,
         mode: String,
+        directory: bool,
     }
 
     const DEPLOY_HOME: &str = "/home/{{ fadogen_target_user }}";
@@ -116,7 +117,7 @@ mod tests {
             } else {
                 continue;
             };
-            if !path.ends_with(".yml") {
+            if !path.ends_with(".yml") && !path.ends_with(".yaml") {
                 continue;
             }
             let text = std::str::from_utf8(file.contents).expect("tasks are UTF-8");
@@ -170,6 +171,8 @@ mod tests {
         let Some(relative) = path.trim().strip_prefix(DEPLOY_HOME) else {
             return;
         };
+        let directory =
+            args.get(&Yaml::from_str("state")).and_then(Yaml::as_str) == Some("directory");
         let mode = match mode {
             Yaml::String(mode) => mode.clone(),
             Yaml::Integer(mode) => mode.to_string(),
@@ -202,6 +205,7 @@ mod tests {
                 .push(HomeModeDeclaration {
                     source: source.to_owned(),
                     mode: mode.clone(),
+                    directory,
                 });
         }
     }
@@ -235,6 +239,22 @@ mod tests {
                     .collect::<Vec<_>>()
                     .join(", ")
             );
+        }
+    }
+
+    #[test]
+    fn every_deploy_home_directory_is_owner_only() {
+        // Only deploy reads its home: the Quadlet generator, rootless Podman
+        // and the deployment runtime all run as deploy, and the Podman secret
+        // store relies on nothing else traversing it.
+        for (path, declarations) in deploy_home_modes() {
+            for declaration in declarations.iter().filter(|d| d.directory) {
+                assert_eq!(
+                    declaration.mode, "0700",
+                    "~/{path} is created by {} in a mode other than 0700",
+                    declaration.source
+                );
+            }
         }
     }
 
