@@ -67,28 +67,38 @@ fn repair_mode(_target: &Path, _mode: Mode) -> io::Result<bool> {
     Ok(false)
 }
 
-/// Windows refuses to replace a file a running process maps, `php.exe`
-/// while a PHP started through it runs, but lets it be renamed. The current
-/// copy moves to `<name>.old`, removed at the next replacement once nothing
-/// runs it any more.
-#[cfg(windows)]
+/// Windows refuses to replace or delete a file a running process maps,
+/// `php.exe` while a PHP started through it runs, but lets it be renamed.
+/// The current copy moves to a name of its own, `<name>.<random>.old`, so a
+/// PHP that outlives several replacements never blocks the next one; the
+/// copies set aside earlier are removed once nothing runs them.
+#[cfg(any(windows, test))]
 fn move_aside(target: &Path) -> io::Result<()> {
-    let Some(name) = target.file_name() else {
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name().and_then(|n| n.to_str()))
+    else {
         return Ok(());
     };
-    let mut old_name = name.to_os_string();
-    old_name.push(".old");
-    let old = target.with_file_name(old_name);
-    ignore_missing(std::fs::remove_file(&old))?;
-    ignore_missing(std::fs::rename(target, &old))
-}
-
-#[cfg(windows)]
-fn ignore_missing(result: io::Result<()>) -> io::Result<()> {
-    match result {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        other => other,
+    let prefix = format!("{name}.");
+    for entry in std::fs::read_dir(dir)?.flatten() {
+        let set_aside = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".old"));
+        if set_aside {
+            // Fails while a process still runs it, retried at the next replacement.
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
+    if !target.exists() {
+        return Ok(());
+    }
+    tempfile::Builder::new()
+        .prefix(&prefix)
+        .suffix(".old")
+        .make_in(dir, |path| std::fs::rename(target, path))?
+        .keep()
+        .map_err(|e| e.error)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -139,6 +149,30 @@ mod tests {
 
         assert_eq!(std::fs::read(&shared).unwrap(), b"binary");
         assert_eq!(std::fs::read(&target).unwrap(), b"wrapper");
+    }
+
+    /// Each replaced copy is set aside under its own name, so a copy a
+    /// process still runs never blocks the next replacement.
+    #[test]
+    fn sets_each_replaced_copy_aside_under_its_own_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("php.exe");
+        std::fs::write(&target, b"first").unwrap();
+        move_aside(&target).unwrap();
+        std::fs::write(&target, b"second").unwrap();
+        move_aside(&target).unwrap();
+
+        assert!(!target.exists());
+        let set_aside: Vec<_> = std::fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(set_aside.len(), 1, "the first copy is removed once free");
+        assert!(set_aside[0].starts_with("php.exe.") && set_aside[0].ends_with(".old"));
+        assert_eq!(
+            std::fs::read(temp.path().join(&set_aside[0])).unwrap(),
+            b"second"
+        );
     }
 
     /// Restoring app data with a tool that drops Unix modes keeps the bytes.

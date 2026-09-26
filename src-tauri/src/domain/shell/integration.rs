@@ -92,8 +92,8 @@ impl ShellDirs {
     ///   shells that are not login shells
     /// - bash: the one login file bash reads, the first existing of
     ///   `.bash_profile`, `.bash_login` and `.profile`, never a new
-    ///   `.bash_profile` that would hide an existing `.profile`, plus an
-    ///   existing `.bashrc`
+    ///   `.bash_profile` that would hide an existing `.profile`, plus
+    ///   `.bashrc`, the only file of the terminals that are not login shells
     /// - any other shell: `.profile`
     fn startup_files(&self, shell: Shell) -> Vec<PathBuf> {
         let home = &self.home;
@@ -108,10 +108,7 @@ impl ShellDirs {
                     .map(|name| home.join(name))
                     .find(|path| path.exists())
                     .unwrap_or_else(|| home.join(".bash_profile"));
-                let bashrc = home.join(".bashrc");
-                std::iter::once(login)
-                    .chain(bashrc.exists().then_some(bashrc))
-                    .collect()
+                vec![login, home.join(".bashrc")]
             }
             Shell::Fish | Shell::Other => vec![home.join(".profile")],
         }
@@ -172,6 +169,15 @@ fn fish_script(bin_dir: &Path) -> String {
     )
 }
 
+/// The startup file line that sources `env_script`. It stays silent and
+/// succeeds once the app data is gone, by `make reset` or by hand, rather
+/// than failing every new shell.
+#[cfg(unix)]
+fn source_line(env_script: &Path) -> String {
+    let script = sh_quote(env_script);
+    format!("if [ -r {script} ]; then . {script}; fi")
+}
+
 /// `content` ending with the Fadogen block sourcing `line`, or `None` when it
 /// already does. The block goes last so that no PATH change of the file,
 /// `brew shellenv` for one, lands ahead of the shim; one found elsewhere,
@@ -181,7 +187,8 @@ fn with_source_line(content: &str, line: &str) -> Option<String> {
     let mut lines = content.lines().peekable();
     let mut kept = Vec::new();
     while let Some(current) = lines.next() {
-        if current == FADOGEN_MARKER && lines.next_if(|next| next.starts_with(". ")).is_some() {
+        if current == FADOGEN_MARKER {
+            lines.next();
             continue;
         }
         kept.push(current);
@@ -286,7 +293,7 @@ fn enable_shell_integration_unix() -> Result<()> {
         posix_env_script(&bin_dir).as_bytes(),
         Mode::Regular,
     )?;
-    let line = format!(". {}", sh_quote(&env_script));
+    let line = source_line(&env_script);
     for rc in dirs.startup_files(shell) {
         add_source_line(&rc, &line)?;
     }
@@ -446,9 +453,9 @@ mod tests {
         use std::process::Command;
         use tempfile::TempDir;
 
-        const LINE: &str = ". '/app/shell/env'";
-        const BLOCK: &str =
-            "# Added by Fadogen: puts its bin directory first on PATH\n. '/app/shell/env'\n";
+        const LINE: &str = "if [ -r '/app/shell/env' ]; then . '/app/shell/env'; fi";
+        const BLOCK: &str = "# Added by Fadogen: puts its bin directory first on PATH\n\
+             if [ -r '/app/shell/env' ]; then . '/app/shell/env'; fi\n";
 
         fn dirs(home: &Path) -> ShellDirs {
             ShellDirs {
@@ -573,7 +580,7 @@ mod tests {
 
             assert_eq!(
                 dirs(home).startup_files(Shell::Bash),
-                vec![home.join(".bash_login")]
+                vec![home.join(".bash_login"), home.join(".bashrc")]
             );
         }
 
@@ -583,7 +590,7 @@ mod tests {
             let home = temp.path();
             assert_eq!(
                 dirs(home).startup_files(Shell::Bash),
-                vec![home.join(".bash_profile")]
+                vec![home.join(".bash_profile"), home.join(".bashrc")]
             );
         }
 
@@ -635,6 +642,40 @@ mod tests {
                 with_source_line(&content, LINE),
                 Some(format!("eval \"$(brew shellenv)\"\n\n{BLOCK}"))
             );
+        }
+
+        #[test]
+        fn the_source_line_is_guarded() {
+            assert_eq!(source_line(Path::new("/app/shell/env")), LINE);
+        }
+
+        /// Runs the source line of `script` in sh, then prints the PATH.
+        fn source_in_sh(script: &Path) -> std::process::Output {
+            Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("{}\nprintf '%s' \"$PATH\"", source_line(script)))
+                .env("PATH", "/usr/bin")
+                .output()
+                .unwrap()
+        }
+
+        /// App data removed, by `make reset` or by hand, leaves the block behind.
+        #[test]
+        fn a_missing_env_script_is_skipped_silently() {
+            let temp = TempDir::new().unwrap();
+            let output = source_in_sh(&temp.path().join("shell/env"));
+            assert!(output.status.success());
+            assert!(output.stderr.is_empty());
+            assert_eq!(output.stdout, b"/usr/bin");
+        }
+
+        #[test]
+        fn a_present_env_script_is_sourced() {
+            let temp = TempDir::new().unwrap();
+            let script = temp.path().join("it's here").join("env");
+            std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+            std::fs::write(&script, posix_env_script(Path::new("/app/bin"))).unwrap();
+            assert_eq!(source_in_sh(&script).stdout, b"/app/bin:/usr/bin");
         }
 
         #[test]
