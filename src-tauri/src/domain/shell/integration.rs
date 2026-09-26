@@ -218,25 +218,24 @@ fn resolve_zdotdir(
 
 /// Adds the Fadogen block to the startup file `rc`, after backing it up.
 /// A symlinked file belongs to a dotfile manager, or to a read-only store
-/// under home-manager, and is left alone, as is a file that cannot be read.
+/// under home-manager, and is left alone, as is a file that cannot be read;
+/// either is skipped so the other startup files are still configured.
 #[cfg(unix)]
 fn add_source_line(rc: &Path, line: &str) -> Result<()> {
-    if rc.is_symlink() {
+    let leave_alone = |reason: &str| {
         log::warn!(
-            "[Shell] {} is a symlink, add this line to it yourself: {line}",
+            "[Shell] {} {reason}, add this line to it yourself: {line}",
             rc.display()
         );
-        return Ok(());
+        Ok(())
+    };
+    if rc.is_symlink() {
+        return leave_alone("is a symlink");
     }
     let existing = match std::fs::read_to_string(rc) {
         Ok(content) => Some(content),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => {
-            return Err(ServiceError::Shell(format!(
-                "Cannot read {}: {e}",
-                rc.display()
-            )));
-        }
+        Err(e) => return leave_alone(&format!("cannot be read: {e}")),
     };
     let Some(updated) = with_source_line(existing.as_deref().unwrap_or_default(), line) else {
         return Ok(());
@@ -724,12 +723,14 @@ mod tests {
         }
 
         #[test]
-        fn an_unreadable_startup_file_is_not_overwritten() {
+        /// Skipped rather than failed, so the next startup file, `.zshrc`
+        /// after `.zprofile`, is still configured.
+        fn an_unreadable_startup_file_is_skipped_untouched() {
             let temp = TempDir::new().unwrap();
             let rc = temp.path().join(".profile");
             std::fs::write(&rc, b"caf\xe9\n").unwrap();
 
-            assert!(add_source_line(&rc, LINE).is_err());
+            assert!(add_source_line(&rc, LINE).is_ok());
             assert_eq!(std::fs::read(&rc).unwrap(), b"caf\xe9\n");
         }
 
