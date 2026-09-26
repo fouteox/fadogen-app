@@ -142,6 +142,7 @@ tauri-plugin-updater = "2"
 # Unix signal handling
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+nix = { version = "0.31", features = ["user"] }
 
 # macOS Security Framework (trust store)
 [target.'cfg(target_os = "macos")'.dependencies]

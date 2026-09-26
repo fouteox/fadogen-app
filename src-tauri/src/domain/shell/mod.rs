@@ -8,23 +8,16 @@
 mod extract;
 mod files;
 mod integration;
+#[cfg(unix)]
+mod login;
 mod wrappers;
 
 pub use extract::ensure_fadogen_shim_extracted;
+#[cfg(unix)]
+pub use login::{login_shell, login_shell_var};
 
 use crate::domain::services::error::Result;
 use crate::infra::paths;
-
-/// The user's login shell: `$SHELL`, else the platform default.
-#[cfg(unix)]
-pub fn login_shell() -> std::path::PathBuf {
-    let default_shell = if cfg!(target_os = "macos") {
-        "/bin/zsh"
-    } else {
-        "/bin/sh"
-    };
-    std::env::var_os("SHELL").map_or_else(|| default_shell.into(), std::path::PathBuf::from)
-}
 
 /// Sets up shell integration at application startup.
 pub fn setup_on_startup() -> Result<()> {

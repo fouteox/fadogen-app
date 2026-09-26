@@ -17,11 +17,16 @@ type Result<T> = crate::domain::services::error::Result<T>;
 #[cfg(unix)]
 use super::files::{Mode, install_file};
 #[cfg(unix)]
-use std::path::{Path, PathBuf};
-
-/// Heads the block that sources the env script in a startup file.
+use std::ffi::OsString;
 #[cfg(unix)]
-const FADOGEN_MARKER: &str = "# Fadogen";
+use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::time::Duration;
+
+/// Heads the block that sources the env script in a startup file, worded
+/// so that no comment of the user's own matches it.
+#[cfg(unix)]
+const FADOGEN_MARKER: &str = "# Added by Fadogen: puts its bin directory first on PATH";
 
 /// The shell families whose startup files differ.
 #[cfg(unix)]
@@ -58,18 +63,25 @@ struct ShellDirs {
 
 #[cfg(unix)]
 impl ShellDirs {
-    fn from_env() -> Result<Self> {
-        // A relative value is invalid for both variables and is ignored.
-        let absolute = |name: &str| {
-            std::env::var_os(name)
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-        };
+    /// Reads the directories for `shell`, found at `shell_path`. A zsh user
+    /// usually sets `ZDOTDIR` in `~/.zshenv`, which an app launched from the
+    /// desktop never reads, so zsh itself is asked when it is not exported.
+    fn from_env(shell: Shell, shell_path: &Path) -> Result<Self> {
+        let zdotdir = (shell == Shell::Zsh)
+            .then(|| {
+                resolve_zdotdir(std::env::var_os("ZDOTDIR"), || {
+                    super::login_shell_var(shell_path, "ZDOTDIR", Duration::from_secs(10))
+                })
+            })
+            .flatten();
         Ok(Self {
             home: dirs::home_dir()
                 .ok_or_else(|| ServiceError::Shell("Cannot determine home directory".into()))?,
-            zdotdir: absolute("ZDOTDIR"),
-            xdg_config_home: absolute("XDG_CONFIG_HOME"),
+            zdotdir,
+            // A relative value is invalid and is ignored.
+            xdg_config_home: std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute()),
         })
     }
 
@@ -160,19 +172,16 @@ fn fish_script(bin_dir: &Path) -> String {
     )
 }
 
-/// `content` with a Fadogen block sourcing `line`, or `None` when it already
-/// holds that exact block. A Fadogen block naming another script, left by
-/// another build of the app, is replaced.
+/// `content` ending with the Fadogen block sourcing `line`, or `None` when it
+/// already does. The block goes last so that no PATH change of the file,
+/// `brew shellenv` for one, lands ahead of the shim; one found elsewhere,
+/// or naming the script of another build of the app, is moved or replaced.
 #[cfg(unix)]
 fn with_source_line(content: &str, line: &str) -> Option<String> {
     let mut lines = content.lines().peekable();
     let mut kept = Vec::new();
     while let Some(current) = lines.next() {
-        if current == FADOGEN_MARKER {
-            if lines.peek() == Some(&line) {
-                return None;
-            }
-            lines.next_if(|next| next.starts_with(". "));
+        if current == FADOGEN_MARKER && lines.next_if(|next| next.starts_with(". ")).is_some() {
             continue;
         }
         kept.push(current);
@@ -183,7 +192,21 @@ fn with_source_line(content: &str, line: &str) -> Option<String> {
         output.push_str("\n\n");
     }
     output.push_str(&format!("{FADOGEN_MARKER}\n{line}\n"));
-    Some(output)
+    (output.trim_end() != content.trim_end()).then_some(output)
+}
+
+/// The zsh startup directory: the exported `ZDOTDIR`, else the one `login`
+/// reads from zsh. Only an absolute path is valid.
+#[cfg(unix)]
+fn resolve_zdotdir(
+    exported: Option<OsString>,
+    login: impl FnOnce() -> Option<OsString>,
+) -> Option<PathBuf> {
+    exported
+        .filter(|value| !value.is_empty())
+        .or_else(login)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
 }
 
 /// Adds the Fadogen block to the startup file `rc`, after backing it up.
@@ -244,8 +267,9 @@ fn create_backup(config_path: &Path) -> Result<()> {
 #[cfg(unix)]
 fn enable_shell_integration_unix() -> Result<()> {
     let bin_dir = paths::bin_dir()?;
-    let dirs = ShellDirs::from_env()?;
-    let shell = Shell::from_path(&super::login_shell());
+    let shell_path = super::login_shell();
+    let shell = Shell::from_path(&shell_path);
+    let dirs = ShellDirs::from_env(shell, &shell_path)?;
 
     if shell == Shell::Fish {
         install_file(
@@ -273,19 +297,29 @@ fn enable_shell_integration_unix() -> Result<()> {
 // WINDOWS IMPLEMENTATION
 // ============================================================================
 
-/// `path` with `entry` in front, or `None` when it already lists `entry`,
-/// compared as Windows does: case-insensitively, trailing `\` ignored.
+/// `path` with `entry` first and listed once, or `None` when it already
+/// starts with it. Entries compare as Windows does: case-insensitively,
+/// trailing `\` ignored.
 #[cfg(any(windows, test))]
 fn prepend_path_entry(path: &str, entry: &str) -> Option<String> {
     let normalize = |p: &str| p.trim().trim_end_matches('\\').to_lowercase();
     let wanted = normalize(entry);
-    if path.split(';').any(|p| normalize(p) == wanted) {
+    if path
+        .split(';')
+        .next()
+        .is_some_and(|first| normalize(first) == wanted)
+    {
         return None;
     }
-    Some(if path.is_empty() {
+    let rest = path
+        .split(';')
+        .filter(|p| normalize(p) != wanted)
+        .collect::<Vec<_>>()
+        .join(";");
+    Some(if rest.is_empty() {
         entry.to_string()
     } else {
-        format!("{entry};{path}")
+        format!("{entry};{rest}")
     })
 }
 
@@ -391,9 +425,19 @@ mod tests {
     }
 
     #[test]
-    fn a_listed_entry_is_matched_as_windows_does() {
-        let path = r"C:\Windows;c:\fadogen\BIN\;C:\Git\bin";
+    fn a_first_entry_is_matched_as_windows_does() {
+        let path = r"c:\fadogen\BIN\;C:\Windows;C:\Git\bin";
         assert_eq!(prepend_path_entry(path, r"C:\Fadogen\bin"), None);
+    }
+
+    /// Behind another PHP, a listed entry would lose to it.
+    #[test]
+    fn a_listed_entry_further_down_moves_to_the_front() {
+        let path = r"C:\php;c:\fadogen\BIN\;C:\Git\bin";
+        assert_eq!(
+            prepend_path_entry(path, r"C:\Fadogen\bin").as_deref(),
+            Some(r"C:\Fadogen\bin;C:\php;C:\Git\bin")
+        );
     }
 
     #[cfg(unix)]
@@ -403,6 +447,8 @@ mod tests {
         use tempfile::TempDir;
 
         const LINE: &str = ". '/app/shell/env'";
+        const BLOCK: &str =
+            "# Added by Fadogen: puts its bin directory first on PATH\n. '/app/shell/env'\n";
 
         fn dirs(home: &Path) -> ShellDirs {
             ShellDirs {
@@ -568,28 +614,59 @@ mod tests {
         #[test]
         fn appends_the_block_after_the_user_content() {
             assert_eq!(
-                with_source_line("export FOO=bar\n", LINE).as_deref(),
-                Some("export FOO=bar\n\n# Fadogen\n. '/app/shell/env'\n")
+                with_source_line("export FOO=bar\n", LINE),
+                Some(format!("export FOO=bar\n\n{BLOCK}"))
             );
-            assert_eq!(
-                with_source_line("", LINE).as_deref(),
-                Some("# Fadogen\n. '/app/shell/env'\n")
-            );
+            assert_eq!(with_source_line("", LINE), Some(BLOCK.to_string()));
         }
 
         #[test]
-        fn a_present_block_needs_no_write() {
-            let content = "export FOO=bar\n\n# Fadogen\n. '/app/shell/env'\n\nalias ll='ls -l'\n";
-            assert_eq!(with_source_line(content, LINE), None);
+        fn a_final_block_needs_no_write() {
+            let content = format!("export FOO=bar\n\n{BLOCK}\n");
+            assert_eq!(with_source_line(&content, LINE), None);
+        }
+
+        /// A PATH change added below the block, `brew shellenv` for one,
+        /// would put another PHP ahead of the shim.
+        #[test]
+        fn moves_the_block_back_to_the_end() {
+            let content = format!("{BLOCK}eval \"$(brew shellenv)\"\n");
+            assert_eq!(
+                with_source_line(&content, LINE),
+                Some(format!("eval \"$(brew shellenv)\"\n\n{BLOCK}"))
+            );
         }
 
         #[test]
         fn replaces_the_block_of_another_build() {
-            let content = "# Fadogen\n. '/dev/shell/env'\nalias ll='ls -l'\n";
+            let content = format!("{}alias ll='ls -l'\n", BLOCK.replace("/app/", "/dev/"));
             assert_eq!(
-                with_source_line(content, LINE).as_deref(),
-                Some("alias ll='ls -l'\n\n# Fadogen\n. '/app/shell/env'\n")
+                with_source_line(&content, LINE),
+                Some(format!("alias ll='ls -l'\n\n{BLOCK}"))
             );
+        }
+
+        /// A `# Fadogen` comment of the user's own is not the generated block.
+        #[test]
+        fn keeps_a_user_comment_that_names_fadogen() {
+            let content = "# Fadogen\n. ~/fadogen-tools.sh\n";
+            assert_eq!(
+                with_source_line(content, LINE),
+                Some(format!("{content}\n{BLOCK}"))
+            );
+        }
+
+        #[test]
+        fn zdotdir_comes_from_the_login_shell_when_not_exported() {
+            assert_eq!(
+                resolve_zdotdir(None, || Some("/home/me/.config/zsh".into())),
+                Some(PathBuf::from("/home/me/.config/zsh"))
+            );
+            assert_eq!(
+                resolve_zdotdir(Some("/xdg/zsh".into()), || panic!("no shell needed")),
+                Some(PathBuf::from("/xdg/zsh"))
+            );
+            assert_eq!(resolve_zdotdir(None, || Some("relative".into())), None);
         }
 
         #[test]
@@ -622,10 +699,7 @@ mod tests {
 
             add_source_line(&rc, LINE).unwrap();
 
-            assert_eq!(
-                std::fs::read_to_string(&rc).unwrap(),
-                "# Fadogen\n. '/app/shell/env'\n"
-            );
+            assert_eq!(std::fs::read_to_string(&rc).unwrap(), BLOCK);
         }
     }
 }

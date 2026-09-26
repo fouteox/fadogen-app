@@ -21,8 +21,9 @@ pub fn vp_executable() -> Option<PathBuf> {
 /// The `PATH` an interactive login shell configures for the user.
 #[cfg(unix)]
 fn user_path() -> Option<OsString> {
-    super::locate::login_shell_path(
+    crate::domain::shell::login_shell_var(
         &crate::domain::shell::login_shell(),
+        "PATH",
         std::time::Duration::from_secs(10),
     )
 }
