@@ -10,6 +10,7 @@
 # The production proxy mounts its configuration directory on /etc/caddy, so a
 # TLS policy names the token by `{file./etc/caddy/dns01/<provider>.token}`.
 # Each level is created with its owner, the file module setting only the leaf.
+# `.config` belongs to the provisioning's podman role, which sets its mode.
 - name: Create every owned level of the token directory
   ansible.builtin.file:
     path: /home/{{ fadogen_target_user }}/{{ item }}
@@ -18,7 +19,6 @@
     group: "{{ fadogen_target_user }}"
     mode: "0700"
   loop:
-    - .config
     - .config/fadogen
     - .config/fadogen/caddy
     - .config/fadogen/caddy/dns01

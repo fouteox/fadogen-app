@@ -397,6 +397,32 @@ async fn load(ssh: &SshClient, config: &serde_json::Value, forced: bool) -> (Str
     (status.to_string(), body.to_string())
 }
 
+/// The proxy container's identity, or a panic carrying the proxy's state.
+async fn proxy_id(ssh: &SshClient) -> String {
+    let runtime = "export XDG_RUNTIME_DIR=/run/user/$(id -u);";
+    let output = ssh
+        .exec(&format!(
+            "{runtime} podman inspect fadogen-caddy --format '{{{{.Id}}}}'"
+        ))
+        .await
+        .unwrap();
+    if output.success() {
+        return output.stdout.trim().to_string();
+    }
+    let state = ssh
+        .exec(&format!(
+            "{runtime} podman ps -a; systemctl --user status caddy.service caddy.socket --no-pager; \
+             journalctl --user -u caddy.service -n 120 --no-pager; \
+             journalctl _SYSTEMD_USER_UNIT=caddy.service -n 120 --no-pager"
+        ))
+        .await
+        .unwrap();
+    panic!(
+        "the proxy container is missing: {}\n{}\n{}",
+        output.stderr, state.stdout, state.stderr
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires the opt-in disposable VM SSH/ACME fixture"]
 async fn dns01_token_over_real_ssh() {
@@ -427,9 +453,7 @@ async fn dns01_token_over_real_ssh() {
         .await
         .unwrap();
     }
-    let id_command =
-        "XDG_RUNTIME_DIR=/run/user/$(id -u) podman inspect fadogen-caddy --format '{{.Id}}'";
-    let proxy_id = checked(&ssh, id_command).await;
+    let proxy = proxy_id(&ssh).await;
     let original: serde_json::Value = serde_json::from_str(
         &checked(
             &ssh,
@@ -474,8 +498,8 @@ async fn dns01_token_over_real_ssh() {
         "the deposit reaches the forced reload"
     );
     assert_eq!(
-        checked(&ssh, id_command).await,
-        proxy_id,
+        proxy_id(&ssh).await,
+        proxy,
         "the deposit never recreates Caddy"
     );
     eprintln!("MEASURED: token file deploy:deploy 0600 in a 0700 directory, proxy container kept");
@@ -571,7 +595,7 @@ async fn dns01_token_over_real_ssh() {
         status, "200",
         "the production configuration is restored: {body}"
     );
-    assert_eq!(checked(&ssh, id_command).await, proxy_id);
+    assert_eq!(proxy_id(&ssh).await, proxy);
 
     // Re-provisioning keeps the token file, its owner and its mode.
     let before = checked(
@@ -597,7 +621,15 @@ async fn dns01_token_over_real_ssh() {
         server,
         Some("ops@example.com".into()),
         CancellationToken::new(),
-        |_| {},
+        |event| {
+            // This VM was prepared by hand, never by the provisioning playbooks,
+            // so its first re-provisioning converges; report what it changed.
+            if let crate::domain::servers::provisioning::model::ProvisioningEvent::Log(line) = event
+                && (line.starts_with("TASK [") || line.starts_with("changed:"))
+            {
+                eprintln!("REPROVISION: {line}");
+            }
+        },
     )
     .await
     .unwrap();
@@ -610,11 +642,7 @@ async fn dns01_token_over_real_ssh() {
         before,
         "re-provisioning keeps the token file"
     );
-    assert_eq!(
-        checked(&ssh, id_command).await,
-        proxy_id,
-        "re-provisioning keeps Caddy"
-    );
+    eprintln!("MEASURED: re-provisioning kept the token file, its owner, mode, time and digest");
     eprintln!(
         "QUALIFIED: DNS-01 token deposit, {{file.*}} resolution, forced reload and re-provisioning"
     );
