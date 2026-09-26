@@ -150,29 +150,12 @@ where
         // newly-created SFTP files before their final mode is applied.
         checked_exec(&ssh, &format!("umask 077; mkdir -p {}", shell_quote(&root))).await?;
         transfer::upload_files(&ssh, &root, &assets::bundle()).await?;
-        let mut vars = extra_vars.clone();
-        for secret in secret_files {
-            let path = std::path::Path::new(&secret.relative_path);
-            if path.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
-                return Err(InfraError::Ssh("secret file must stay inside the run directory".into()));
-            }
-            let target = format!("{root}/{}", secret.relative_path);
-            ssh.upload(&target, secret.contents.as_bytes()).await?;
-            checked_exec(&ssh, &format!("chmod 600 {}", shell_quote(&target))).await?;
-            vars.insert(secret.var_name.clone(), target);
+        let staged = stage_run(&root, &id, playbooks, extra_vars, secret_files)?;
+        for (target, contents) in &staged.private_files {
+            ssh.upload(target, contents).await?;
+            checked_exec(&ssh, &format!("chmod 600 {}", shell_quote(target))).await?;
         }
-        let vars_file = format!("{root}/.fadogen-vars.json");
-        let json = serde_json::to_vec(&vars).map_err(|e| InfraError::Ssh(e.to_string()))?;
-        ssh.upload(&vars_file, &json).await?;
-        checked_exec(&ssh, &format!("chmod 600 {}", shell_quote(&vars_file))).await?;
-        let mut commands = vec![bootstrap::bootstrap_script(None), bootstrap::roles_command(&root)];
-        for playbook in playbooks {
-            let run = PlaybookRun { remote_root: &root, playbook, extra_vars: &vars,
-                tags: &[], become_password_file: None };
-            commands.push(runner::build_command(&run, Some(&vars_file), &id)?);
-        }
-        let script = sequence_script(&root, &commands);
-        ssh.upload(&format!("{root}/run.sh"), script.as_bytes()).await?;
+        ssh.upload(&format!("{root}/run.sh"), staged.script.as_bytes()).await?;
         if cancel.is_cancelled() {
             return Err(InfraError::Ssh("provisioning cancelled".into()));
         }
@@ -226,6 +209,61 @@ where
     result.map_err(ServerError::from)
 }
 
+/// What a run writes under its private directory `root`: the files set to
+/// 0600, the secret files then the extra-vars that name them, and the script
+/// the service runs. Only secret files carry secret values; the extra-vars
+/// and the script carry their absolute paths.
+pub(super) struct StagedRun {
+    pub private_files: Vec<(String, Vec<u8>)>,
+    pub script: String,
+}
+
+pub(super) fn stage_run(
+    root: &str,
+    id: &str,
+    playbooks: &[&str],
+    extra_vars: &BTreeMap<String, String>,
+    secret_files: &[SecretFile],
+) -> crate::infra::error::Result<StagedRun> {
+    let mut private_files = Vec::new();
+    let mut vars = extra_vars.clone();
+    for secret in secret_files {
+        let path = std::path::Path::new(&secret.relative_path);
+        if path
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err(InfraError::Ssh(
+                "secret file must stay inside the run directory".into(),
+            ));
+        }
+        let target = format!("{root}/{}", secret.relative_path);
+        private_files.push((target.clone(), secret.contents.as_bytes().to_vec()));
+        vars.insert(secret.var_name.clone(), target);
+    }
+    let vars_file = format!("{root}/.fadogen-vars.json");
+    let json = serde_json::to_vec(&vars).map_err(|e| InfraError::Ssh(e.to_string()))?;
+    private_files.push((vars_file.clone(), json));
+    let mut commands = vec![
+        bootstrap::bootstrap_script(None),
+        bootstrap::roles_command(root),
+    ];
+    for playbook in playbooks {
+        let run = PlaybookRun {
+            remote_root: root,
+            playbook,
+            extra_vars: &vars,
+            tags: &[],
+            become_password_file: None,
+        };
+        commands.push(runner::build_command(&run, Some(&vars_file), id)?);
+    }
+    Ok(StagedRun {
+        private_files,
+        script: sequence_script(root, &commands),
+    })
+}
+
 async fn checked_exec(ssh: &SshClient, command: &str) -> crate::infra::error::Result<()> {
     let output = ssh.exec(command).await?;
     if output.success() {
@@ -272,7 +310,7 @@ fn systemd_word(value: &str) -> String {
     )
 }
 
-fn service_command(home: &str, root: &str, unit: &str) -> String {
+pub(super) fn service_command(home: &str, root: &str, unit: &str) -> String {
     let cleanup = format!("ExecStopPost=/bin/rm -rf -- {}", systemd_word(root));
     let args = [
         "sudo",

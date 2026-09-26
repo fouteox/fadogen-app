@@ -5,6 +5,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::AppState;
 use crate::commands::teams::{broadcast_and_notify, require_current_team_id, service_with_key};
+use crate::domain::dns01::provider::Dns01Provider;
 use crate::domain::identity;
 use crate::domain::servers::error::ServerError;
 use crate::domain::servers::provisioning::{self, model::ProvisioningEvent};
@@ -207,21 +208,61 @@ pub async fn provision_server(server_id: String, state: State<'_, AppState>) -> 
     synchronized.and(broadcast_and_notify(&state, &team_id, Some(blob_update)).await)
 }
 
-/// Configures a DNS provider on a provisioned server, **disabled until site
-/// deployment**, which is what derives the provider from a linked domain and
-/// consumes the ACME DNS-01 resolver. The command stays declared so the
-/// bindings and the UI keep a stable surface, but it always refuses with the
-/// typed [`ServerError::DnsProviderUnavailable`]; providers already registered
-/// on a server are preserved in the team blob for that future flow.
+/// Deposits a dedicated DNS-01 token for `provider` on a provisioned server, in
+/// the production proxy's configuration directory, then records the provider
+/// on the server. The token is typed by the user for this challenge, never an
+/// integration's credential, and the team blob never holds it. Depositing again
+/// replaces the file. Progress and logs stream over the provisioning events.
 #[tauri::command]
 #[specta::specta]
 pub async fn configure_server_dns_provider(
     server_id: String,
-    integration_id: String,
+    provider: Dns01Provider,
+    token: String,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    let _ = (server_id, integration_id, state);
-    Err(ServerError::DnsProviderUnavailable.into())
+    let team_id = require_current_team_id(&state).await?;
+    let service = ServerService::new(service_with_key(&state)?);
+    let server = service.get_server(&team_id, &server_id).await?;
+
+    // Never races a provisioning run on the same server.
+    let (_run_guard, cancel) = ProvisioningGuard::register(&state.provisioning, &server_id)?;
+    let acme_email = settings_repo::get_acme_email(&state.db).await?;
+
+    let emitter = state.emitter.clone();
+    let event_server_id = server_id.clone();
+    provisioning::dns01_token::deposit_token(
+        &state.db,
+        &server,
+        provider,
+        &token,
+        acme_email.as_deref(),
+        &cancel,
+        &mut |event| match event {
+            ProvisioningEvent::Progress(progress) => emitter.emit_serialized(
+                events::PROVISIONING_PROGRESS,
+                &ev::ProvisioningProgress {
+                    server_id: event_server_id.clone(),
+                    progress,
+                },
+            ),
+            ProvisioningEvent::Log(line) => emitter.emit_serialized(
+                events::PROVISIONING_LOG,
+                &ev::ProvisioningLog {
+                    server_id: event_server_id.clone(),
+                    line,
+                },
+            ),
+        },
+    )
+    .await?;
+
+    // Recorded once the file is on the server, so the blob never names a
+    // provider whose token is missing.
+    let blob_update = service
+        .register_dns01_provider(&team_id, &server_id, provider)
+        .await?;
+    broadcast_and_notify(&state, &team_id, Some(blob_update)).await
 }
 
 /// Re-provisions an already-provisioned server: reconnects as the privileged
@@ -250,9 +291,8 @@ pub async fn reprovision_server(server_id: String, state: State<'_, AppState>) -
     // reprovision is already in flight for this server (both share the map).
     let (_run_guard, cancel) = ProvisioningGuard::register(&state.provisioning, &server_id)?;
 
-    // A server whose registered DNS providers will need ACME again (with site
-    // deployment) keeps requiring the global ACME email; see
-    // `require_acme_for_existing_dns`.
+    // A server carrying a DNS-01 provider keeps requiring the global ACME
+    // email; see `require_acme_for_existing_dns`.
     let acme_email = settings_repo::get_acme_email(&state.db).await?;
 
     let mut synchronized = Ok(());
@@ -1323,19 +1363,6 @@ mod tests {
         assert!(!runs.lock().contains_key("server-1"));
         let (_guard3, _token3) = ProvisioningGuard::register(&runs, "server-1")
             .expect("slot should be free after the first guard drops");
-    }
-
-    #[test]
-    fn configure_server_dns_provider_refuses_with_the_typed_error() {
-        // The command is a thin shell over this exact error until site
-        // deployment lands; assert the payload the frontend keys its i18n on.
-        let error = crate::error::AppError::from(ServerError::DnsProviderUnavailable);
-        let json = serde_json::to_value(&error).unwrap();
-        assert_eq!(json["kind"], "dnsProviderUnavailable");
-        assert_eq!(
-            json["message"],
-            "Configuring a DNS provider will be available with site deployment"
-        );
     }
 
     #[test]

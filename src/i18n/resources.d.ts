@@ -104,7 +104,6 @@ export default interface Resources {
     "Configure a VPS integration first.": "Configure a VPS integration first.",
     "Configure how the app starts and runs": "Configure how the app starts and runs",
     "Configure {{name}} settings.": "Configure {{name}} settings.",
-    "Configuring a DNS provider will be available with site deployment": "Configuring a DNS provider will be available with site deployment",
     "Configuring environment...": "Configuring environment...",
     "Configuring proxies...": "Configuring proxies...",
     "Configuring tests...": "Configuring tests...",
