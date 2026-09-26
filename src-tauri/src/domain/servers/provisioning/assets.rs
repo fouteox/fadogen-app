@@ -166,6 +166,11 @@ mod tests {
             return;
         };
         let Some(relative) = path.trim().strip_prefix(DEPLOY_HOME) else {
+            // Any other spelling of deploy's home would escape both checks.
+            assert!(
+                !path.contains("fadogen_target_user"),
+                "{source} spells deploy's home in {path} other than as {DEPLOY_HOME}"
+            );
             return;
         };
         let directory =
