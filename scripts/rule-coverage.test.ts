@@ -54,7 +54,7 @@ const EXEMPTIONS: { rule: string; block: string; because: string }[] = [
  *  that has it on, with the reason why. */
 const SYSTEM_RULE_EXEMPTIONS: { rule: string; because: string }[] = [
   {
-    rule: "{**/Cargo.lock,**/bun.lock}",
+    rule: "{**/Cargo.lock,**/bun.lock,uv.lock}",
     because: "lockfiles are reviewed as a diff of resolved versions, not as a language",
   },
   {
