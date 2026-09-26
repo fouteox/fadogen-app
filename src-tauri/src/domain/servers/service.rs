@@ -13,6 +13,13 @@ use crate::domain::teams::envelope::TeamPayload;
 use crate::domain::teams::model::{Server, ServerStatus};
 use crate::domain::teams::service::{BlobUpdate, TeamService};
 
+fn find_server(servers: Vec<Server>, server_id: &str) -> Result<Server> {
+    servers
+        .into_iter()
+        .find(|s| s.id == server_id)
+        .ok_or_else(|| ServerError::InvalidInput(format!("Server {server_id} not found")))
+}
+
 /// Service for server CRUD operations.
 /// All mutations go through the encrypted team blob.
 pub struct ServerService {
@@ -131,15 +138,26 @@ impl ServerService {
         team_id: &str,
         params: AddProviderServerParams,
     ) -> Result<(Server, BlobUpdate)> {
-        // Checked before the provider creates anything: once the server exists, it is
-        // recorded below whatever the size of the team blob.
+        // Both checked before the provider creates anything: once the server
+        // exists, it is recorded below whatever the size of the team blob, and a
+        // refusal of the blob write would leave it billed and untracked.
+        let decrypted = self
+            .team_service
+            .get_team_payload(team_id)
+            .await
+            .map_err(ServerError::from)?;
+        if !decrypted.is_admin {
+            return Err(crate::domain::teams::error::TeamError::NotAdmin(
+                "Add a server".to_string(),
+            )
+            .into());
+        }
         self.team_service
             .ensure_within_growth_budget(team_id)
             .await
             .map_err(ServerError::from)?;
-        let (provider, token, int_type) = self
-            .resolve_provider(team_id, &params.integration_id)
-            .await?;
+        let (provider, token, int_type) =
+            providers::resolve_from_payload(&decrypted.payload, &params.integration_id)?;
 
         let bootstrap = crate::infra::ssh::generate_ed25519_keypair()?;
         let managed = crate::infra::ssh::generate_ed25519_keypair()?;
@@ -330,12 +348,29 @@ impl ServerService {
             .get_team_payload(team_id)
             .await
             .map_err(ServerError::from)?;
-        decrypted
-            .payload
-            .servers
-            .into_iter()
-            .find(|s| s.id == server_id)
-            .ok_or_else(|| ServerError::InvalidInput(format!("Server {server_id} not found")))
+        find_server(decrypted.payload.servers, server_id)
+    }
+
+    /// Like [`Self::get_server`], but refuses a non-admin identity for `action`
+    /// before the caller acts on the host: the blob write that would refuse it
+    /// comes only after the host has changed.
+    pub async fn get_server_for_admin(
+        &self,
+        team_id: &str,
+        server_id: &str,
+        action: &str,
+    ) -> Result<Server> {
+        let decrypted = self
+            .team_service
+            .get_team_payload(team_id)
+            .await
+            .map_err(ServerError::from)?;
+        if !decrypted.is_admin {
+            return Err(
+                crate::domain::teams::error::TeamError::NotAdmin(action.to_string()).into(),
+            );
+        }
+        find_server(decrypted.payload.servers, server_id)
     }
 
     /// Records a successful provisioning: marks the managed user (so future
@@ -1201,6 +1236,88 @@ mod tunnel_rotation_tests {
             rotation: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
         }
+    }
+
+    /// Adds a member to `team_id` and returns its secret key.
+    async fn add_member(team: &TeamService, team_id: &str) -> String {
+        let member = crypto::test_helpers::generate_secret_key();
+        let member_signing = TeamService::signing_keypair_from_secret(&member).unwrap();
+        team.add_member(
+            team_id,
+            &derive_public_key(&member).unwrap(),
+            &crypto::verifying_key_to_base64(&member_signing.verifying_key()),
+            "Member",
+            crate::domain::teams::model::TeamRole::Member,
+        )
+        .await
+        .expect("add a member");
+        member
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_an_admin_gets_a_server_to_act_on_its_host() {
+        let (_dir, pool, team_id, secret) = setup().await;
+        let team = TeamService::with_key(pool.clone(), secret.clone());
+        team.mutate_as_admin(&team_id, |p, _| {
+            p.servers.push(tunneled_server("srv-1", true, 0, false));
+            Ok(())
+        })
+        .await
+        .expect("inject server");
+        let member = add_member(&team, &team_id).await;
+
+        let admin = ServerService::new(TeamService::with_key(pool.clone(), secret));
+        let server = admin
+            .get_server_for_admin(&team_id, "srv-1", "Re-provision a server")
+            .await
+            .expect("an admin gets the server");
+        assert!(server.admin_private_key.is_some());
+
+        let member = ServerService::new(TeamService::with_key(pool, member));
+        let refused = member
+            .get_server_for_admin(&team_id, "srv-1", "Re-provision a server")
+            .await;
+        assert!(
+            matches!(
+                refused,
+                Err(ServerError::Team(
+                    crate::domain::teams::error::TeamError::NotAdmin(_)
+                ))
+            ),
+            "a member is refused before any host action: {refused:?}"
+        );
+    }
+
+    /// The provider creates a billed server before the blob write that would
+    /// refuse a member, so the refusal comes first. The integration is unknown,
+    /// which keeps the test off the network whatever the order.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_member_is_refused_before_the_provider_creates_a_server() {
+        let (_dir, pool, team_id, secret) = setup().await;
+        let team = TeamService::with_key(pool.clone(), secret);
+        let member = add_member(&team, &team_id).await;
+
+        let refused = ServerService::new(TeamService::with_key(pool, member))
+            .add_provider_server(
+                &team_id,
+                AddProviderServerParams {
+                    name: "web".to_string(),
+                    integration_id: "int-missing".to_string(),
+                    region_slug: "fra1".to_string(),
+                    size_slug: "s-1vcpu-1gb".to_string(),
+                    tunnel: None,
+                },
+            )
+            .await;
+        assert!(
+            matches!(
+                refused,
+                Err(ServerError::Team(
+                    crate::domain::teams::error::TeamError::NotAdmin(_)
+                ))
+            ),
+            "a member is refused before any provider call: {refused:?}"
+        );
     }
 
     /// The crash-anchored cutover lifecycle: a removal exposes a tunneled
