@@ -171,7 +171,7 @@ mod tests {
             .into_iter()
             .find_map(|key| args.get(&Yaml::from_str(key)).and_then(Yaml::as_str))
         else {
-            return;
+            panic!("{source} has a file action whose target this scan cannot read");
         };
         let Some(relative) = path.trim().strip_prefix(DEPLOY_HOME) else {
             // Any other spelling of deploy's home would escape both checks.
