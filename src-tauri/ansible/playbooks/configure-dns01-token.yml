@@ -1,0 +1,7 @@
+---
+- name: Deposit a dedicated DNS-01 token for the production proxy
+  hosts: all
+  become: true
+  gather_facts: false
+  roles:
+    - role: dns01_token

@@ -13,6 +13,13 @@ use crate::domain::teams::envelope::TeamPayload;
 use crate::domain::teams::model::{Server, ServerStatus};
 use crate::domain::teams::service::{BlobUpdate, TeamService};
 
+fn find_server(servers: Vec<Server>, server_id: &str) -> Result<Server> {
+    servers
+        .into_iter()
+        .find(|s| s.id == server_id)
+        .ok_or_else(|| ServerError::InvalidInput(format!("Server {server_id} not found")))
+}
+
 /// Service for server CRUD operations.
 /// All mutations go through the encrypted team blob.
 pub struct ServerService {
@@ -131,15 +138,26 @@ impl ServerService {
         team_id: &str,
         params: AddProviderServerParams,
     ) -> Result<(Server, BlobUpdate)> {
-        // Checked before the provider creates anything: once the server exists, it is
-        // recorded below whatever the size of the team blob.
+        // Both checked before the provider creates anything: once the server
+        // exists, it is recorded below whatever the size of the team blob, and a
+        // refusal of the blob write would leave it billed and untracked.
+        let decrypted = self
+            .team_service
+            .get_team_payload(team_id)
+            .await
+            .map_err(ServerError::from)?;
+        if !decrypted.is_admin {
+            return Err(crate::domain::teams::error::TeamError::NotAdmin(
+                "Add a server".to_string(),
+            )
+            .into());
+        }
         self.team_service
             .ensure_within_growth_budget(team_id)
             .await
             .map_err(ServerError::from)?;
-        let (provider, token, int_type) = self
-            .resolve_provider(team_id, &params.integration_id)
-            .await?;
+        let (provider, token, int_type) =
+            providers::resolve_from_payload(&decrypted.payload, &params.integration_id)?;
 
         let bootstrap = crate::infra::ssh::generate_ed25519_keypair()?;
         let managed = crate::infra::ssh::generate_ed25519_keypair()?;
@@ -330,12 +348,29 @@ impl ServerService {
             .get_team_payload(team_id)
             .await
             .map_err(ServerError::from)?;
-        decrypted
-            .payload
-            .servers
-            .into_iter()
-            .find(|s| s.id == server_id)
-            .ok_or_else(|| ServerError::InvalidInput(format!("Server {server_id} not found")))
+        find_server(decrypted.payload.servers, server_id)
+    }
+
+    /// Like [`Self::get_server`], but refuses a non-admin identity for `action`
+    /// before the caller acts on the host: the blob write that would refuse it
+    /// comes only after the host has changed.
+    pub async fn get_server_for_admin(
+        &self,
+        team_id: &str,
+        server_id: &str,
+        action: &str,
+    ) -> Result<Server> {
+        let decrypted = self
+            .team_service
+            .get_team_payload(team_id)
+            .await
+            .map_err(ServerError::from)?;
+        if !decrypted.is_admin {
+            return Err(
+                crate::domain::teams::error::TeamError::NotAdmin(action.to_string()).into(),
+            );
+        }
+        find_server(decrypted.payload.servers, server_id)
     }
 
     /// Records a successful provisioning: marks the managed user (so future
@@ -460,6 +495,39 @@ impl ServerService {
                         ))
                     })?;
                 server.status = status;
+                Ok(())
+            })
+            .await
+            .map_err(ServerError::from)?;
+
+        Ok(blob_update)
+    }
+
+    /// Records that a DNS-01 token for `credential` is deposited on the
+    /// server, once: registering it again after a token replacement leaves the
+    /// list as is.
+    pub async fn register_dns01_credential(
+        &self,
+        team_id: &str,
+        server_id: &str,
+        credential: crate::domain::dns01::provider::Dns01Credential,
+    ) -> Result<BlobUpdate> {
+        let sid = server_id.to_string();
+        let ((), blob_update) = self
+            .team_service
+            .mutate_as_admin(team_id, move |payload, _| {
+                let server = payload
+                    .servers
+                    .iter_mut()
+                    .find(|s| s.id == sid)
+                    .ok_or_else(|| {
+                        crate::domain::teams::error::TeamError::InvalidInput(format!(
+                            "Server {sid} not found"
+                        ))
+                    })?;
+                if !server.dns_providers.contains(&credential) {
+                    server.dns_providers.push(credential);
+                }
                 Ok(())
             })
             .await
@@ -1201,6 +1269,129 @@ mod tunnel_rotation_tests {
             rotation: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
         }
+    }
+
+    /// Adds a member to `team_id` and returns its secret key.
+    async fn add_member(team: &TeamService, team_id: &str) -> String {
+        let member = crypto::test_helpers::generate_secret_key();
+        let member_signing = TeamService::signing_keypair_from_secret(&member).unwrap();
+        team.add_member(
+            team_id,
+            &derive_public_key(&member).unwrap(),
+            &crypto::verifying_key_to_base64(&member_signing.verifying_key()),
+            "Member",
+            crate::domain::teams::model::TeamRole::Member,
+        )
+        .await
+        .expect("add a member");
+        member
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_an_admin_gets_a_server_to_act_on_its_host() {
+        let (_dir, pool, team_id, secret) = setup().await;
+        let team = TeamService::with_key(pool.clone(), secret.clone());
+        team.mutate_as_admin(&team_id, |p, _| {
+            p.servers.push(tunneled_server("srv-1", true, 0, false));
+            Ok(())
+        })
+        .await
+        .expect("inject server");
+        let member = add_member(&team, &team_id).await;
+
+        let admin = ServerService::new(TeamService::with_key(pool.clone(), secret));
+        let server = admin
+            .get_server_for_admin(&team_id, "srv-1", "Re-provision a server")
+            .await
+            .expect("an admin gets the server");
+        assert!(server.admin_private_key.is_some());
+
+        let member = ServerService::new(TeamService::with_key(pool, member));
+        let refused = member
+            .get_server_for_admin(&team_id, "srv-1", "Re-provision a server")
+            .await;
+        assert!(
+            matches!(
+                refused,
+                Err(ServerError::Team(
+                    crate::domain::teams::error::TeamError::NotAdmin(_)
+                ))
+            ),
+            "a member is refused before any host action: {refused:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn each_dns01_zone_joins_the_server_once_and_the_gesture_replays() {
+        use crate::domain::dns01::provider::{Dns01Credential, Dns01Provider};
+        let (_dir, pool, team_id, secret) = setup().await;
+        let team = TeamService::with_key(pool.clone(), secret.clone());
+        let service = ServerService::new(TeamService::with_key(pool.clone(), secret.clone()));
+        team.mutate_as_admin(&team_id, |p, _| {
+            let mut server = tunneled_server("srv-1", true, 0, false);
+            server.tunnel = None;
+            p.servers.push(server);
+            Ok(())
+        })
+        .await
+        .expect("inject server");
+        let zone = |zone: &str| Dns01Credential {
+            provider: Dns01Provider::Cloudflare,
+            zone: zone.into(),
+        };
+
+        for credential in [
+            zone("example.com"),
+            zone("example.com"),
+            zone("example.org"),
+        ] {
+            service
+                .register_dns01_credential(&team_id, "srv-1", credential)
+                .await
+                .expect("register the credential");
+        }
+        let server = service.get_server(&team_id, "srv-1").await.unwrap();
+        assert_eq!(
+            server.dns_providers,
+            vec![zone("example.com"), zone("example.org")]
+        );
+
+        let missing = service
+            .register_dns01_credential(&team_id, "srv-2", zone("example.com"))
+            .await;
+        assert!(missing.is_err(), "an unknown server is refused");
+    }
+
+    /// The provider creates a billed server before the blob write that would
+    /// refuse a member, so the refusal comes first. The integration is unknown,
+    /// which keeps the test off the network whatever the order.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_member_is_refused_before_the_provider_creates_a_server() {
+        let (_dir, pool, team_id, secret) = setup().await;
+        let team = TeamService::with_key(pool.clone(), secret);
+        let member = add_member(&team, &team_id).await;
+
+        let refused = ServerService::new(TeamService::with_key(pool, member))
+            .add_provider_server(
+                &team_id,
+                AddProviderServerParams {
+                    name: "web".to_string(),
+                    integration_id: "int-missing".to_string(),
+                    region_slug: "fra1".to_string(),
+                    size_slug: "s-1vcpu-1gb".to_string(),
+                    tunnel: None,
+                },
+            )
+            .await;
+        assert!(
+            matches!(
+                refused,
+                Err(ServerError::Team(
+                    crate::domain::teams::error::TeamError::NotAdmin(_)
+                ))
+            ),
+            "a member is refused before any provider call: {refused:?}"
+        );
     }
 
     /// The crash-anchored cutover lifecycle: a removal exposes a tunneled

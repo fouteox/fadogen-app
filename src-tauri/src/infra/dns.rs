@@ -26,13 +26,13 @@ fn cloudflare_dns_resolver() -> Result<Resolver<TokioRuntimeProvider>, NetError>
 }
 
 /// [`NameserverLookup`] that queries Cloudflare DNS directly.
-#[expect(dead_code, reason = "the DNS-01 opt-in of #260 and #261 consumes it")]
+#[expect(dead_code, reason = "the site link of #261 consumes it")]
 pub struct CloudflareNameserverLookup {
     resolver: Resolver<TokioRuntimeProvider>,
 }
 
 impl CloudflareNameserverLookup {
-    #[expect(dead_code, reason = "the DNS-01 opt-in of #260 and #261 consumes it")]
+    #[expect(dead_code, reason = "the site link of #261 consumes it")]
     pub fn new() -> Result<Self, NetError> {
         Ok(Self {
             resolver: cloudflare_dns_resolver()?,
@@ -53,6 +53,10 @@ impl NameserverLookup for CloudflareNameserverLookup {
 /// `queried` itself count: a CNAME followed by the resolver would otherwise
 /// lend `queried` the nameservers of its target. A name that does not exist
 /// or carries no NS record is no apex, and any other error is a failure.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the site link of #261 consumes it")
+)]
 fn ns_answer(queried: &Name, lookup: Result<Lookup, NetError>) -> Result<NsAnswer, NsLookupError> {
     match lookup {
         Ok(lookup) => {

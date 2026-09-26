@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Load the production proxy's current configuration again, forced.
+
+Caddy ignores a `/load` identical to its running configuration unless the
+request carries `Cache-Control: must-revalidate`. Changing only a file that a
+`{file.*}` placeholder names leaves the configuration identical, so the modules
+read the file again only through this forced load. Posting the current
+configuration, not a rendering of the deposited sites, publishes no route that
+the deployment gates have not passed, and the deployment lock keeps a
+deployment from changing it meanwhile.
+"""
+
+import argparse
+import fcntl
+import http.client
+from pathlib import Path
+import socket
+import sys
+import time
+
+
+class AdminConnection(http.client.HTTPConnection):
+    def __init__(self, path):
+        super().__init__('localhost', timeout=30)
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+def request(admin, method, path, body=None, headers=None):
+    connection = AdminConnection(admin)
+    try:
+        connection.request(method, path, body=body, headers=headers or {})
+        response = connection.getresponse()
+        data = response.read()
+    finally:
+        connection.close()
+    if response.status != 200:
+        # The body is left out: a module refusing a credential quotes it.
+        raise RuntimeError(f'{method} {path} answered HTTP {response.status}')
+    return data
+
+
+def acquire_lock(lock, timeout):
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise RuntimeError('The deployment lock is still held; the proxy was not reloaded')
+            time.sleep(0.1)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--root', type=Path, default=Path.home() / '.config/fadogen')
+    parser.add_argument('--lock-timeout', type=float, default=300)
+    args = parser.parse_args()
+    admin = str(args.root / 'caddy/admin.sock')
+    try:
+        with (args.root / 'deployment.lock').open('a') as lock:
+            acquire_lock(lock, args.lock_timeout)
+            try:
+                current = request(admin, 'GET', '/config/')
+            except (ConnectionRefusedError, FileNotFoundError):
+                # Caddy listens on its admin socket before provisioning its
+                # apps, so a proxy not listening yet reads the file as it starts.
+                print('The production proxy is not running; it reads the token file when it starts')
+                return 0
+            request(admin, 'POST', '/load', body=current, headers={
+                'Content-Type': 'application/json',
+                'Cache-Control': 'must-revalidate',
+            })
+    except Exception as error:
+        print(f'Forced proxy reload failed: {error}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

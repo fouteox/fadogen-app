@@ -16,7 +16,7 @@ LINUX_BENCH_LOGS ?= /tmp/fadogen-linux-code-bench
 
 .DEFAULT_GOAL := help
 
-.PHONY: help verify check check-rust check-front test test-rust test-services test-front \
+.PHONY: help verify check check-rust check-front test test-rust test-services test-front test-python \
 	fixtures test-generation test-containers test-vm test-linux-bench reset
 
 help:
@@ -33,7 +33,7 @@ help:
 	@echo "make reset             Delete the dev application data"
 
 # Nothing here needs a service installed, a container engine or a VM.
-test: test-rust test-services test-front
+test: test-rust test-services test-front test-python
 
 test-rust:
 	cd src-tauri && cargo test --workspace --locked
@@ -49,11 +49,28 @@ test-services:
 test-front:
 	vp exec bun test
 
-# Pre-fills src-tauri/.fixtures so `make test` runs offline afterwards, and
-# fails if a published archive stops matching the checksum of its metadata.
+# The provisioning tests, in the environment pyproject.toml and uv.lock pin, the
+# one the Production proxy workflow uses. uv builds it under .venv on the first
+# run and reuses it offline afterwards. The code they cover runs on a POSIX
+# controller and imports fcntl, so native Windows skips them.
+ifeq ($(OS),Windows_NT)
+test-python:
+	@echo "test-python: skipped on native Windows, the provisioning code is POSIX-only"
+else
+test-python:
+	uv run --locked python -m unittest discover -s scripts/tests -p 'test_*.py'
+	uv run --locked python -m unittest discover -s src-tauri/src/domain/servers/deployment -p 'test_*.py'
+endif
+
+# Pre-fills src-tauri/.fixtures and the Python environment so `make test` runs
+# offline afterwards, and fails if a published archive stops matching the
+# checksum of its metadata.
 fixtures:
 	cd src-tauri && FADOGEN_SERVICE_FIXTURES=1 \
 		cargo test --locked --lib published_service_builds_land_in_the_fixture_cache -- --ignored --nocapture
+ifneq ($(OS),Windows_NT)
+	uv sync --locked
+endif
 
 # Runs the app's own Laravel pipeline against the published PHP and Composer,
 # in a temporary directory. `make test` leaves it out because it needs the

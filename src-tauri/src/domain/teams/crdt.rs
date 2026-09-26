@@ -10,6 +10,7 @@
 //! servers:      { <uuid>      -> { ...server fields } }
 //! integrations: { <uuid>      -> { ...integration fields } }
 //! members:      { <publicKey> -> { ...member fields } }
+//! dns01Credentials: { <serverId>/<module>/<zone> -> credential }, additive
 //! ```
 //!
 //! The signed blob carries the Loro *snapshot* bytes; merge is
@@ -55,6 +56,14 @@ const META_TOPIC_ID: &str = "topicId";
 
 /// Per-record field derived at the IPC boundary, never stored in the CRDT.
 const DERIVED_ROTATION: &str = "rotation";
+
+/// Root map of the DNS-01 credentials of every server, keyed by
+/// `<serverId>/<module>/<zone>`. A server's `dnsProviders` is stored there
+/// rather than as one leaf of its record: a leaf resolves by last writer, so
+/// two admins recording different zones concurrently would lose one.
+const DNS01_CREDENTIALS: &str = "dns01Credentials";
+/// The server field stored apart, in [`DNS01_CREDENTIALS`].
+const SERVER_DNS01: &str = "dnsProviders";
 
 /// Retained-history threshold that triggers compaction: once a snapshot carries
 /// more than this many changes, [`compact_if_oversized`] re-roots it shallowly.
@@ -360,6 +369,7 @@ fn apply_payload(doc: &LoroDoc, target: &TeamPayload) -> Result<()> {
         )?;
     }
     apply_records(&doc.get_map(SERVERS), &target.servers, |s| s.id.as_str())?;
+    apply_dns01_credentials(&doc.get_map(DNS01_CREDENTIALS), &target.servers)?;
     apply_records(&doc.get_map(INTEGRATIONS), &target.integrations, |i| {
         i.id.as_str()
     })?;
@@ -396,6 +406,51 @@ fn apply_deployment_sites(parent: &LoroMap, sites: &[DeploymentSite]) -> Result<
                 continue;
             }
             set_leaf(&child, &field, value)?;
+        }
+    }
+    Ok(())
+}
+
+/// A DNS-01 credential as stored in [`DNS01_CREDENTIALS`].
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredDns01Credential {
+    server_id: String,
+    #[serde(flatten)]
+    credential: crate::domain::dns01::provider::Dns01Credential,
+}
+
+/// Records each server's DNS-01 credentials, additively: a payload that lacks
+/// one never drops it, since it may predate its recording. Only the removal of
+/// a server drops its credentials.
+fn apply_dns01_credentials(parent: &LoroMap, servers: &[Server]) -> Result<()> {
+    use std::collections::HashSet;
+
+    let server_ids: HashSet<&str> = servers.iter().map(|s| s.id.as_str()).collect();
+    let existing: Vec<String> = parent.keys().map(|k| k.to_string()).collect();
+    for key in existing {
+        let server_id = key.split('/').next().unwrap_or_default();
+        if !server_ids.contains(server_id) {
+            parent
+                .delete(&key)
+                .map_err(|e| TeamError::Crdt(format!("Loro delete failed: {e}")))?;
+        }
+    }
+    for server in servers {
+        for credential in &server.dns_providers {
+            let key = format!(
+                "{}/{}/{}",
+                server.id,
+                credential.provider.caddy_module(),
+                credential.zone
+            );
+            if parent.get(&key).is_none() {
+                let stored = StoredDns01Credential {
+                    server_id: server.id.clone(),
+                    credential: credential.clone(),
+                };
+                set_leaf(parent, &key, to_json(&stored)?)?;
+            }
         }
     }
     Ok(())
@@ -481,6 +536,7 @@ fn record_object<T: Serialize>(item: &T) -> Result<JsonMap<String, JsonValue>> {
     {
         JsonValue::Object(mut map) => {
             map.remove(DERIVED_ROTATION);
+            map.remove(SERVER_DNS01);
             Ok(map)
         }
         _ => Err(TeamError::Crdt(
@@ -515,6 +571,19 @@ fn payload_from_json(json: &JsonValue) -> Result<TeamPayload> {
             .cmp(&b.created_at)
             .then_with(|| a.id.cmp(&b.id))
     });
+
+    let stored: Vec<StoredDns01Credential> = collect_records(json.get(DNS01_CREDENTIALS))?;
+    for server in &mut servers {
+        let mut credentials: Vec<_> = stored
+            .iter()
+            .filter(|c| c.server_id == server.id)
+            .map(|c| c.credential.clone())
+            .collect();
+        credentials.sort_by(|a, b| {
+            (a.provider.caddy_module(), &a.zone).cmp(&(b.provider.caddy_module(), &b.zone))
+        });
+        server.dns_providers = credentials;
+    }
 
     let mut integrations: Vec<Integration> = collect_records(json.get(INTEGRATIONS))?;
     integrations.sort_by(|a, b| {
@@ -614,7 +683,10 @@ mod tests {
             admin_private_key: Some("ADMIN".to_string()),
             admin_public_key: Some("ADMINPUB".to_string()),
             tunnel: None,
-            dns_providers: vec!["cloudflare".to_string()],
+            dns_providers: vec![crate::domain::dns01::provider::Dns01Credential {
+                provider: crate::domain::dns01::provider::Dns01Provider::Cloudflare,
+                zone: "example.com".to_string(),
+            }],
             rotated_generation: 0,
             rotation_in_progress: false,
             rotation_error: None,
@@ -818,6 +890,66 @@ mod tests {
             pa.servers, pb.servers,
             "both replicas must converge identically"
         );
+    }
+
+    fn dns01(zone: &str) -> crate::domain::dns01::provider::Dns01Credential {
+        crate::domain::dns01::provider::Dns01Credential {
+            provider: crate::domain::dns01::provider::Dns01Provider::Cloudflare,
+            zone: zone.to_string(),
+        }
+    }
+
+    /// Two admins deposit tokens for different zones of the same server from a
+    /// common base: both credentials survive the merge, on both replicas.
+    #[test]
+    fn concurrent_dns01_credentials_on_one_server_both_survive() {
+        let base = snapshot_from_payload(&payload()).unwrap();
+
+        let mut ta = hydrate(&base).unwrap();
+        ta.servers[0].dns_providers.push(dns01("example.org"));
+        let snap_a = apply_onto(&base, &ta).unwrap();
+        let mut tb = hydrate(&base).unwrap();
+        tb.servers[0].dns_providers.push(dns01("example.net"));
+        let snap_b = apply_onto(&base, &tb).unwrap();
+        assert_eq!(compare(&snap_a, &snap_b).unwrap(), Causality::Concurrent);
+
+        let pa = hydrate(&merge_complete(&snap_a, &snap_b)).unwrap();
+        let pb = hydrate(&merge_complete(&snap_b, &snap_a)).unwrap();
+        assert_eq!(
+            pa.servers[0].dns_providers,
+            vec![
+                dns01("example.com"),
+                dns01("example.net"),
+                dns01("example.org")
+            ]
+        );
+        assert_eq!(pa.servers, pb.servers, "both replicas converge identically");
+    }
+
+    /// A payload hydrated before a credential was recorded never drops it, and
+    /// a removed server takes its own credentials with it.
+    #[test]
+    fn a_stale_payload_keeps_a_credential_and_a_removed_server_drops_its_own() {
+        let base = snapshot_from_payload(&payload()).unwrap();
+        let mut stale = hydrate(&base).unwrap();
+        stale.servers[0].dns_providers.clear();
+        stale.servers[0].name = "Renamed".into();
+        let kept = apply_onto(&base, &stale).unwrap();
+        assert_eq!(
+            hydrate(&kept).unwrap().servers[0].dns_providers,
+            vec![dns01("example.com")]
+        );
+
+        let mut removed = hydrate(&kept).unwrap();
+        let server = removed.servers.remove(0);
+        let without = apply_onto(&kept, &removed).unwrap();
+        let mut again = hydrate(&without).unwrap();
+        again.servers.push(Server {
+            dns_providers: vec![],
+            ..server
+        });
+        let readded = hydrate(&apply_onto(&without, &again).unwrap()).unwrap();
+        assert_eq!(readded.servers[0].dns_providers, vec![]);
     }
 
     /// Concurrent edits to DIFFERENT scalar fields of the SAME server both

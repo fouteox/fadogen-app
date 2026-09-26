@@ -80,9 +80,18 @@ fn ci_config(fixture: &Fixture, fingerprint: &str) -> SshConfig {
     }
 }
 
-#[tokio::test]
-#[ignore = "requires the opt-in disposable VM SSH/ACME fixture"]
-async fn deployment_over_real_ssh_and_acme() {
+struct Connected {
+    fixture: Fixture,
+    db: sqlx::SqlitePool,
+    secret: String,
+    team: String,
+    server_id: String,
+    server: Server,
+    ssh: SshClient,
+}
+
+/// The fixture's server in a fresh team, its host key pinned, connected as deploy.
+async fn connect_fixture() -> Connected {
     assert_eq!(
         std::env::var("FADOGEN_DISPOSABLE_DEPLOYMENT_TESTS").as_deref(),
         Ok("1")
@@ -126,6 +135,33 @@ async fn deployment_over_real_ssh_and_acme() {
     .await
     .unwrap();
     checked(&ssh, "test -f /etc/fadogen-qualification-vm").await;
+    Connected {
+        fixture,
+        db,
+        secret,
+        team,
+        server_id,
+        server,
+        ssh,
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the opt-in disposable VM SSH/ACME fixture"]
+async fn deployment_over_real_ssh_and_acme() {
+    let Connected {
+        fixture,
+        db,
+        secret,
+        team,
+        server_id,
+        server,
+        ssh,
+    } = connect_fixture().await;
+    let fingerprint = russh::keys::PublicKey::from_openssh(&fixture.host_public_key)
+        .unwrap()
+        .fingerprint(Default::default())
+        .to_string();
     eprintln!("Preparing actual production proxy through the admin runner");
     service::prepare_proxy(
         &db,
@@ -336,5 +372,300 @@ PY"#).await;
     eprintln!(
         "QUALIFIED: {} HTTPS requests, zero failures; real restricted SSH, revocation, stale-client refusal and CA-offline proxy restart passed",
         requests.load(Ordering::Relaxed)
+    );
+}
+
+/// Loads `config` through the proxy's admin socket, forced or not, and returns
+/// the HTTP status with the response body.
+async fn load(ssh: &SshClient, config: &serde_json::Value, forced: bool) -> (String, String) {
+    let staged = format!("qualification/load-{}.json", uuid::Uuid::new_v4());
+    ssh.upload(&staged, config.to_string().as_bytes())
+        .await
+        .unwrap();
+    let header = if forced {
+        "-H 'Cache-Control: must-revalidate'"
+    } else {
+        ""
+    };
+    let answer = checked(ssh, &format!(
+        "curl -sS -o qualification/load-answer -w '%{{http_code}}' --unix-socket .config/fadogen/caddy/admin.sock \
+         -H 'Content-Type: application/json' {header} --data-binary @{staged} http://localhost/load; \
+         rm -f {staged}; echo; cat qualification/load-answer"
+    ))
+    .await;
+    let (status, body) = answer.split_once('\n').unwrap_or((answer.as_str(), ""));
+    (status.to_string(), body.to_string())
+}
+
+/// The proxy container's identity, or a panic carrying the proxy's state.
+async fn proxy_id(ssh: &SshClient) -> String {
+    let runtime = "export XDG_RUNTIME_DIR=/run/user/$(id -u);";
+    let output = ssh
+        .exec(&format!(
+            "{runtime} podman inspect fadogen-caddy --format '{{{{.Id}}}}'"
+        ))
+        .await
+        .unwrap();
+    if output.success() {
+        return output.stdout.trim().to_string();
+    }
+    let state = ssh
+        .exec(&format!(
+            "{runtime} podman ps -a; systemctl --user status caddy.service caddy.socket --no-pager; \
+             journalctl --user -u caddy.service -n 120 --no-pager; \
+             journalctl _SYSTEMD_USER_UNIT=caddy.service -n 120 --no-pager"
+        ))
+        .await
+        .unwrap();
+    panic!(
+        "the proxy container is missing: {}\n{}\n{}",
+        output.stderr, state.stdout, state.stderr
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires the opt-in disposable VM SSH/ACME fixture"]
+async fn dns01_token_over_real_ssh() {
+    use crate::domain::dns01::provider::Dns01Provider;
+    use crate::domain::servers::provisioning::{dns01_token, service as provisioning};
+
+    let Connected {
+        fixture,
+        db,
+        mut server,
+        ssh,
+        ..
+    } = connect_fixture().await;
+    let admin = ".config/fadogen/caddy/admin.sock";
+    if ssh
+        .exec(&format!("test -S {admin}"))
+        .await
+        .unwrap()
+        .exit_code
+        != 0
+    {
+        service::prepare_proxy(
+            &db,
+            &server,
+            &fixture.proxy_image,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    }
+    let proxy = proxy_id(&ssh).await;
+    let original: serde_json::Value = serde_json::from_str(
+        &checked(
+            &ssh,
+            &format!("curl -sS --fail --unix-socket {admin} http://localhost/config/"),
+        )
+        .await,
+    )
+    .unwrap();
+
+    let credential = dns01_token::credential(Dns01Provider::Cloudflare, "example.com").unwrap();
+    let token_a = format!("measuredTokenA{}", "a".repeat(26));
+    let mut transcript = Vec::new();
+    dns01_token::deposit_token(
+        &db,
+        &server,
+        &credential,
+        &token_a,
+        Some("ops@example.com"),
+        &CancellationToken::new(),
+        &mut |event| {
+            if let crate::domain::servers::provisioning::model::ProvisioningEvent::Log(line) = event
+            {
+                transcript.push(line);
+            }
+        },
+    )
+    .await
+    .unwrap();
+    let token = ".config/fadogen/caddy/dns01/cloudflare/example.com.token";
+    assert_eq!(
+        checked(
+            &ssh,
+            &format!(
+                "stat -c '%U %G %a' .config/fadogen/caddy/dns01 .config/fadogen/caddy/dns01/cloudflare {token}"
+            )
+        )
+        .await,
+        "deploy deploy 700\ndeploy deploy 700\ndeploy deploy 600"
+    );
+    assert_eq!(checked(&ssh, &format!("cat {token}")).await, token_a);
+    assert!(
+        transcript
+            .iter()
+            .any(|line| line.contains("Force the running proxy to read its token files again")),
+        "the deposit reaches the forced reload"
+    );
+    assert_eq!(
+        proxy_id(&ssh).await,
+        proxy,
+        "the deposit never recreates Caddy"
+    );
+    eprintln!("MEASURED: token file deploy:deploy 0600 in a 0700 directory, proxy container kept");
+
+    // A bench policy names the token by `{file.*}`; no route uses it, so no
+    // certificate is requested. The pinned module validates the resolved
+    // value at provisioning and quotes a refused one, which shows what it read.
+    let mut bench = original.clone();
+    let policy = serde_json::json!({
+        "subjects": ["dns01-bench.example.com"],
+        "issuers": [{"module": "acme", "challenges": {"dns": {"provider": {
+            "name": "cloudflare",
+            "api_token": "{file./etc/caddy/dns01/cloudflare/example.com.token}"
+        }}}}]
+    });
+    let policies = bench["apps"]
+        .as_object_mut()
+        .unwrap()
+        .entry("tls")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .unwrap()
+        .entry("automation")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .unwrap()
+        .entry("policies")
+        .or_insert_with(|| serde_json::json!([]));
+    policies.as_array_mut().unwrap().insert(0, policy);
+    let (status, body) = load(&ssh, &bench, false).await;
+    assert_eq!(
+        status, "200",
+        "the bench configuration loads with the file's token: {body}"
+    );
+    eprintln!("MEASURED: a policy naming the token by {{file.*}} loads, HTTP {status}");
+
+    // Caddy logs `config is unchanged` for each identical load it ignores.
+    let ignored_loads = "XDG_RUNTIME_DIR=/run/user/$(id -u) podman logs fadogen-caddy 2>&1 \
+                         | grep -c 'config is unchanged' || true";
+    let refused = "measured-refused-value";
+    checked(&ssh, &format!("printf %s {refused} > {token}")).await;
+    let ignored = checked(&ssh, ignored_loads).await;
+    let (status, body) = load(&ssh, &bench, false).await;
+    eprintln!(
+        "MEASURED: identical /load without must-revalidate after the file changed: HTTP {status} {body}"
+    );
+    assert_eq!(status, "200", "an identical load is ignored: {body}");
+    let ignored_once = checked(&ssh, ignored_loads).await;
+    assert_eq!(
+        ignored_once.parse::<u32>().unwrap(),
+        ignored.parse::<u32>().unwrap() + 1,
+        "Caddy reports the ignored load"
+    );
+    let (status, body) = load(&ssh, &bench, true).await;
+    eprintln!(
+        "MEASURED: identical /load with must-revalidate after the file changed: HTTP {status} {body}"
+    );
+    assert_ne!(status, "200");
+    assert!(
+        body.contains(refused),
+        "the module received the file's new value, not the placeholder: {body}"
+    );
+
+    assert_eq!(
+        checked(&ssh, ignored_loads).await,
+        ignored_once,
+        "a forced load is never ignored"
+    );
+
+    // The deposit's own reload is forced: Caddy ignores none of it, so the
+    // modules read the replaced file.
+    let token_b = format!("measuredTokenB{}", "b".repeat(26));
+    dns01_token::deposit_token(
+        &db,
+        &server,
+        &credential,
+        &token_b,
+        Some("ops@example.com"),
+        &CancellationToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(checked(&ssh, &format!("cat {token}")).await, token_b);
+    assert_eq!(
+        checked(&ssh, ignored_loads).await,
+        ignored_once,
+        "the deposit's reload was not ignored"
+    );
+    eprintln!("MEASURED: the deposit's reload loaded the configuration again, none ignored");
+
+    // A token for another zone gets its own file and leaves this one as is.
+    let other = dns01_token::credential(Dns01Provider::Cloudflare, "example.org").unwrap();
+    let token_c = format!("measuredTokenC{}", "c".repeat(26));
+    dns01_token::deposit_token(
+        &db,
+        &server,
+        &other,
+        &token_c,
+        Some("ops@example.com"),
+        &CancellationToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(checked(&ssh, &format!("cat {token}")).await, token_b);
+    assert_eq!(
+        checked(
+            &ssh,
+            "cat .config/fadogen/caddy/dns01/cloudflare/example.org.token"
+        )
+        .await,
+        token_c
+    );
+    eprintln!("MEASURED: a second zone's token has its own file, the first one kept");
+    let (status, body) = load(&ssh, &original, true).await;
+    assert_eq!(
+        status, "200",
+        "the production configuration is restored: {body}"
+    );
+    assert_eq!(proxy_id(&ssh).await, proxy);
+
+    // Re-provisioning keeps the token file, its owner and its mode.
+    let before = checked(
+        &ssh,
+        &format!("stat -c '%U %G %a %Y' {token}; sha256sum {token}"),
+    )
+    .await;
+    server.managed_public_key = Some(
+        std::fs::read_to_string(fixture.deploy_key.with_extension("pub"))
+            .unwrap()
+            .trim()
+            .to_string(),
+    );
+    server.admin_public_key = Some(
+        std::fs::read_to_string(fixture.admin_key.with_extension("pub"))
+            .unwrap()
+            .trim()
+            .to_string(),
+    );
+    server.dns_providers = vec![credential, other];
+    provisioning::reprovision(&db, server, CancellationToken::new(), |event| {
+        // This VM was prepared by hand, never by the provisioning playbooks,
+        // so its first re-provisioning converges; report what it changed.
+        if let crate::domain::servers::provisioning::model::ProvisioningEvent::Log(line) = event
+            && (line.starts_with("TASK [") || line.starts_with("changed:"))
+        {
+            eprintln!("REPROVISION: {line}");
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        checked(
+            &ssh,
+            &format!("stat -c '%U %G %a %Y' {token}; sha256sum {token}")
+        )
+        .await,
+        before,
+        "re-provisioning keeps the token file"
+    );
+    eprintln!("MEASURED: re-provisioning kept the token file, its owner, mode, time and digest");
+    eprintln!(
+        "QUALIFIED: DNS-01 token deposit, {{file.*}} resolution, forced reload and re-provisioning"
     );
 }
