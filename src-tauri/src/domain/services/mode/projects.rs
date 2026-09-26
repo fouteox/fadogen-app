@@ -1223,14 +1223,7 @@ fn is_symfony_project(path: &Path) -> bool {
     let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
         return false;
     };
-    ["require", "require-dev"].iter().any(|section| {
-        json.get(*section)
-            .and_then(|deps| deps.as_object())
-            .is_some_and(|deps| {
-                deps.contains_key("symfony/framework-bundle")
-                    || deps.contains_key("symfony/runtime")
-            })
-    })
+    super::path_caches::declares_symfony(&json)
 }
 
 /// The ports of the shared native services, read once per resolution and

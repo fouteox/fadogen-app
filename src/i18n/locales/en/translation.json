@@ -626,6 +626,7 @@
   "The bucket name {{name}} must not be formatted as an IP address": "The bucket name {{name}} must not be formatted as an IP address",
   "The bucket name {{name}} must not begin with sthree- nor amzn-s3-demo-": "The bucket name {{name}} must not begin with sthree- nor amzn-s3-demo-",
   "The bucket name {{name}} must not hold two periods in a row": "The bucket name {{name}} must not hold two periods in a row",
+  "The cache at {{path}} could not be purged, the project keeps its mode: {{detail}}": "The cache at {{path}} could not be purged, the project keeps its mode: {{detail}}",
   "The copy failed: putting the database back as it was…": "The copy failed: putting the database back as it was…",
   "The copy-due token of {{name}} could not be written, the project keeps its mode: {{detail}}": "The copy-due token of {{name}} could not be written, the project keeps its mode: {{detail}}",
   "The data of {{name}} could not be copied: {{detail}}": "The data of {{name}} could not be copied: {{detail}}",
