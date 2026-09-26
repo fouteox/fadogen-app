@@ -52,9 +52,10 @@ pub async fn post_install(
     // Remove any existing packageManager field (starter kits may set one)
     remove_package_manager_field(project_path).await?;
 
-    // Tell vp which package manager to use. npm/pnpm/yarn accept an empty
-    // lockfile and vp auto-fills `packageManager` from it. Bun rejects empty
-    // lockfiles, so we set `packageManager` directly to `bun@<latest>`.
+    // Tell vp which package manager to use: without a lockfile or a
+    // `packageManager` field it falls back to pnpm. npm/pnpm/yarn accept an
+    // empty lockfile, which vp detects them from. Bun rejects empty lockfiles,
+    // so we set `packageManager` directly to `bun@<latest>`.
     match request.js_package_manager.lockfile_name() {
         Some(lockfile) => {
             log::info!("[Generation] Creating empty {} for vp detection", lockfile);
