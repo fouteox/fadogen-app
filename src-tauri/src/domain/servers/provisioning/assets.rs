@@ -142,11 +142,19 @@ mod tests {
                 }
             }
             Yaml::Hash(task) => {
+                reject_indirect_file_action(task, source);
                 let module = task
                     .get(&Yaml::from_str("ansible.builtin.file"))
                     .or_else(|| task.get(&Yaml::from_str("file")));
                 match module {
-                    Some(Yaml::Hash(args)) => record_home_mode(task, args, source, modes),
+                    Some(Yaml::Hash(args)) => {
+                        // Ansible merges task-level `args` into the module's.
+                        assert!(
+                            !task.contains_key(&Yaml::from_str("args")),
+                            "{source} splits a file action's arguments into task-level args"
+                        );
+                        record_home_mode(task, args, source, modes);
+                    }
                     Some(other) => {
                         panic!("{source} writes a file action as {other:?}, not as a mapping")
                     }
@@ -157,6 +165,24 @@ mod tests {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The `action` and `local_action` forms name their module in a value
+    /// rather than a key, so the scan would not see a file action written so.
+    fn reject_indirect_file_action(task: &Hash, source: &str) {
+        for key in ["action", "local_action"] {
+            let module = match task.get(&Yaml::from_str(key)) {
+                Some(Yaml::String(line)) => line.split_whitespace().next(),
+                Some(Yaml::Hash(action)) => {
+                    action.get(&Yaml::from_str("module")).and_then(Yaml::as_str)
+                }
+                _ => None,
+            };
+            assert!(
+                !matches!(module, Some("file" | "ansible.builtin.file")),
+                "{source} writes a file action through {key}"
+            );
         }
     }
 
@@ -183,8 +209,10 @@ mod tests {
         };
         let state = args.get(&Yaml::from_str("state")).and_then(Yaml::as_str);
         assert!(
-            !state.is_some_and(|state| state.contains("{{")),
-            "{source} templates the state of {path}, which this scan cannot resolve"
+            state.is_none_or(|state| {
+                ["absent", "directory", "file", "hard", "link", "touch"].contains(&state)
+            }),
+            "{source} gives {path} a state this scan cannot resolve"
         );
         let directory = state == Some("directory");
         // A directory created without a mode takes whatever the umask gives,
@@ -222,8 +250,15 @@ mod tests {
                 !item.contains("{{"),
                 "{source} templates {path} in a way this scan cannot resolve"
             );
+            let item = item.trim_matches('/');
+            // Two spellings of one path would hold one mode each and never
+            // meet in the comparison.
+            assert!(
+                item.is_empty() || item.split('/').all(|part| !matches!(part, "" | "." | "..")),
+                "{source} spells {path} in a non-canonical form"
+            );
             modes
-                .entry(item.trim_matches('/').to_owned())
+                .entry(item.to_owned())
                 .or_default()
                 .push(HomeModeDeclaration {
                     source: source.to_owned(),
