@@ -369,7 +369,7 @@ async function setupFadogenShim(): Promise<void> {
   const binaryName = isWindows ? "fadogen-shim.exe" : "fadogen-shim";
   const resourcePath = path.join(RESOURCES_DIR, binaryName);
 
-  const result = Bun.spawnSync(["cargo", "build", "-p", "fadogen-shim", "--release", "--locked"], {
+  const result = Bun.spawnSync(["cargo", "build", "-p", "fadogen-shim", "--release"], {
     cwd: "src-tauri",
     stdio: ["inherit", "inherit", "inherit"],
   });
