@@ -59,7 +59,9 @@ fn user_path() -> Option<OsString> {
 }
 
 /// Builds a `vp` command whose `PATH` starts with the directory `vp` was found
-/// in, so the shims it manages resolve for its subprocesses.
+/// in, so the shims it manages resolve for its subprocesses. `NO_COLOR` asks vp
+/// and the tools it runs for plain output; callers still pass what they show
+/// through `strip_ansi`, since a tool may color anyway.
 pub fn vp_cmd() -> Result<Command> {
     let binary = vp_executable()
         .ok_or_else(|| ServiceError::NotInstalled(super::model::DISPLAY_NAME.into()))?;
@@ -69,6 +71,7 @@ pub fn vp_cmd() -> Result<Command> {
 /// The vp Command of an already located executable.
 pub fn vp_cmd_at(binary: &Path) -> Command {
     let mut cmd = silent_cmd(binary);
+    cmd.env("NO_COLOR", "1");
 
     // Uses the platform path separator (`:` on Unix, `;` on Windows).
     if let (Some(bin_dir), Some(path)) = (binary.parent(), std::env::var_os("PATH")) {
@@ -504,6 +507,16 @@ fn install_windows() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vp_commands_ask_for_uncolored_output() {
+        let cmd = vp_cmd_at(Path::new("/opt/vp/bin/vp"));
+        let no_color = cmd
+            .get_envs()
+            .find(|(key, _)| *key == "NO_COLOR")
+            .and_then(|(_, value)| value);
+        assert_eq!(no_color, Some(std::ffi::OsStr::new("1")));
+    }
 
     /// `vp env list --json` as printed by vite-plus 0.3.1.
     const ENV_LIST_0_3_1: &str = r#"{
