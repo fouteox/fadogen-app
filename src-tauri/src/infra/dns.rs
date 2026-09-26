@@ -1,15 +1,81 @@
-//! DNS resolution and tunnel readiness utilities.
+//! DNS resolution, NS lookup and tunnel readiness utilities.
 //!
 //! Uses hickory-resolver with Cloudflare DNS (1.1.1.1 / 1.0.0.1) instead of the system resolver.
 //! This ensures reliable resolution even on networks where the local DNS cannot resolve
-//! trycloudflare.com subdomains (e.g. mobile hotspots).
+//! trycloudflare.com subdomains, such as mobile hotspots, and keeps a VPN or split-horizon
+//! resolver from answering NS queries with internal nameservers.
 
 use super::http::reqwest;
+use crate::domain::dns01::derivation::{NameserverLookup, NsAnswer, NsLookupError};
 use hickory_resolver::Resolver;
 use hickory_resolver::config::{CLOUDFLARE, ResolverConfig};
+use hickory_resolver::lookup::Lookup;
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
+use hickory_resolver::net::{DnsError, NetError};
+use hickory_resolver::proto::rr::{Name, RData, RecordType};
 use log::{debug, info, warn};
 use std::time::Duration;
+
+/// Builds a resolver that queries Cloudflare DNS directly.
+fn cloudflare_dns_resolver() -> Result<Resolver<TokioRuntimeProvider>, NetError> {
+    Resolver::builder_with_config(
+        ResolverConfig::udp_and_tcp(&CLOUDFLARE),
+        TokioRuntimeProvider::default(),
+    )
+    .build()
+}
+
+/// [`NameserverLookup`] that queries Cloudflare DNS directly.
+#[expect(dead_code, reason = "the DNS-01 opt-in of #260 and #261 consumes it")]
+pub struct CloudflareNameserverLookup {
+    resolver: Resolver<TokioRuntimeProvider>,
+}
+
+impl CloudflareNameserverLookup {
+    #[expect(dead_code, reason = "the DNS-01 opt-in of #260 and #261 consumes it")]
+    pub fn new() -> Result<Self, NetError> {
+        Ok(Self {
+            resolver: cloudflare_dns_resolver()?,
+        })
+    }
+}
+
+impl NameserverLookup for CloudflareNameserverLookup {
+    async fn nameservers(&self, name: &str) -> Result<NsAnswer, NsLookupError> {
+        let queried = Name::from_ascii(format!("{name}."))
+            .map_err(|e| NsLookupError::Failed(e.to_string()))?;
+        let lookup = self.resolver.lookup(queried.clone(), RecordType::NS).await;
+        ns_answer(&queried, lookup)
+    }
+}
+
+/// Reads the answer to an NS query for `queried`. Only NS records owned by
+/// `queried` itself count: a CNAME followed by the resolver would otherwise
+/// lend `queried` the nameservers of its target. A name that does not exist
+/// or carries no NS record is no apex, and any other error is a failure.
+fn ns_answer(queried: &Name, lookup: Result<Lookup, NetError>) -> Result<NsAnswer, NsLookupError> {
+    match lookup {
+        Ok(lookup) => {
+            let nameservers: Vec<String> = lookup
+                .answers()
+                .iter()
+                .filter(|record| record.name == *queried)
+                .filter_map(|record| match &record.data {
+                    RData::NS(ns) => Some(ns.0.to_string()),
+                    _ => None,
+                })
+                .collect();
+            if nameservers.is_empty() {
+                Ok(NsAnswer::NotDelegated)
+            } else {
+                Ok(NsAnswer::Delegated(nameservers))
+            }
+        }
+        Err(NetError::Dns(DnsError::NoRecordsFound(_))) => Ok(NsAnswer::NotDelegated),
+        Err(NetError::Timeout) => Err(NsLookupError::Timeout),
+        Err(e) => Err(NsLookupError::Failed(e.to_string())),
+    }
+}
 
 /// Waits for a tunnel to become fully reachable (DNS + HTTP).
 ///
@@ -26,17 +92,13 @@ pub async fn wait_for_tunnel_ready(hostname: &str, max_attempts: u32, interval_m
 ///
 /// Best-effort: logs a warning on timeout but never returns an error.
 async fn wait_for_dns_propagation(hostname: &str, max_attempts: u32, interval_ms: u64) {
-    let provider = TokioRuntimeProvider::default();
-    let resolver =
-        match Resolver::builder_with_config(ResolverConfig::udp_and_tcp(&CLOUDFLARE), provider)
-            .build()
-        {
-            Ok(r) => r,
-            Err(e) => {
-                warn!("[DNS] Failed to build Cloudflare resolver: {e}, skipping DNS wait");
-                return;
-            }
-        };
+    let resolver = match cloudflare_dns_resolver() {
+        Ok(r) => r,
+        Err(e) => {
+            warn!("[DNS] Failed to build Cloudflare resolver: {e}, skipping DNS wait");
+            return;
+        }
+    };
 
     for attempt in 1..=max_attempts {
         if resolver.lookup_ip(hostname).await.is_ok() {
@@ -106,6 +168,117 @@ mod tests {
         Resolver::builder_with_config(ResolverConfig::udp_and_tcp(&CLOUDFLARE), provider)
             .build()
             .expect("failed to build Cloudflare resolver")
+    }
+
+    use hickory_resolver::net::NoRecords;
+    use hickory_resolver::proto::op::{Query, ResponseCode};
+    use hickory_resolver::proto::rr::Record;
+    use hickory_resolver::proto::rr::rdata::{CNAME, NS};
+
+    fn name(name: &str) -> Name {
+        Name::from_ascii(name).expect("valid name")
+    }
+
+    fn ns_lookup(queried: &str, records: Vec<Record>) -> Result<Lookup, NetError> {
+        Ok(Lookup::new_with_max_ttl(
+            Query::query(name(queried), RecordType::NS),
+            records,
+        ))
+    }
+
+    fn ns_record(owner: &str, nameserver: &str) -> Record {
+        Record::from_rdata(name(owner), 300, RData::NS(NS(name(nameserver))))
+    }
+
+    fn no_records(queried: &str, code: ResponseCode) -> Result<Lookup, NetError> {
+        Err(NetError::Dns(DnsError::NoRecordsFound(NoRecords::new(
+            Query::query(name(queried), RecordType::NS),
+            code,
+        ))))
+    }
+
+    #[test]
+    fn ns_records_owned_by_the_queried_name_delegate_it() {
+        let answer = ns_answer(
+            &name("example.com."),
+            ns_lookup(
+                "example.com.",
+                vec![
+                    ns_record("example.com.", "ada.ns.cloudflare.com."),
+                    ns_record("Example.COM.", "bob.ns.cloudflare.com."),
+                ],
+            ),
+        );
+
+        assert_eq!(
+            answer,
+            Ok(NsAnswer::Delegated(vec![
+                "ada.ns.cloudflare.com.".to_owned(),
+                "bob.ns.cloudflare.com.".to_owned(),
+            ]))
+        );
+    }
+
+    #[test]
+    fn ns_records_of_a_cname_target_do_not_delegate_the_alias() {
+        let answer = ns_answer(
+            &name("www.example.com."),
+            ns_lookup(
+                "www.example.com.",
+                vec![
+                    Record::from_rdata(
+                        name("www.example.com."),
+                        300,
+                        RData::CNAME(CNAME(name("example.net."))),
+                    ),
+                    ns_record("example.net.", "ns1.digitalocean.com."),
+                ],
+            ),
+        );
+
+        assert_eq!(answer, Ok(NsAnswer::NotDelegated));
+    }
+
+    #[test]
+    fn a_name_without_ns_records_is_no_apex() {
+        let answer = ns_answer(
+            &name("app.example.com."),
+            no_records("app.example.com.", ResponseCode::NoError),
+        );
+
+        assert_eq!(answer, Ok(NsAnswer::NotDelegated));
+    }
+
+    #[test]
+    fn a_name_that_does_not_exist_is_no_apex() {
+        let answer = ns_answer(
+            &name("app.example.com."),
+            no_records("app.example.com.", ResponseCode::NXDomain),
+        );
+
+        assert_eq!(answer, Ok(NsAnswer::NotDelegated));
+    }
+
+    #[test]
+    fn a_timeout_is_reported_as_such() {
+        let answer = ns_answer(&name("example.com."), Err(NetError::Timeout));
+
+        assert_eq!(answer, Err(NsLookupError::Timeout));
+    }
+
+    #[test]
+    fn a_server_failure_is_a_failed_lookup() {
+        let answer = ns_answer(
+            &name("example.com."),
+            Err(NetError::Dns(DnsError::ResponseCode(
+                ResponseCode::ServFail,
+            ))),
+        );
+
+        assert!(
+            matches!(answer, Err(NsLookupError::Failed(_))),
+            "{answer:?}"
+        );
     }
 
     #[tokio::test]
