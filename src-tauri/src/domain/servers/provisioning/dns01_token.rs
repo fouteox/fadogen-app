@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 use super::model::ProvisioningEvent;
 use super::post_provision::{self, SecretFile};
 use super::service::{MANAGED_USER, require_acme_email};
-use crate::domain::dns01::provider::Dns01Provider;
+use crate::domain::dns01::provider::{Dns01Credential, Dns01Provider, normalize_zone};
 use crate::domain::servers::error::{Result, ServerError};
 use crate::domain::teams::model::Server;
 
@@ -20,12 +20,23 @@ pub const DNS01_TOKEN_PLAYBOOK: &str = "playbooks/configure-dns01-token.yml";
 /// Extra-var set to the absolute path of the token's private run file.
 const TOKEN_FILE_VAR: &str = "fadogen_dns01_token_file";
 
+/// The credential `provider` and `zone` name, the zone normalized as the
+/// derivation of a site's provider names it, or refused when it is no DNS name.
+pub fn credential(provider: Dns01Provider, zone: &str) -> Result<Dns01Credential> {
+    let zone = normalize_zone(zone).ok_or_else(|| {
+        ServerError::InvalidInput(format!("{zone} is not the DNS name of a zone"))
+    })?;
+    Ok(Dns01Credential { provider, zone })
+}
+
 /// The playbook's variables and the private file carrying `token`, refused
 /// when the provider's module would refuse it. The error never quotes it.
 fn token_run(
     provider: Dns01Provider,
+    zone: &str,
     token: &str,
 ) -> Result<(BTreeMap<String, String>, Vec<SecretFile>)> {
+    let credential = credential(provider, zone)?;
     if !provider.accepts_token(token) {
         return Err(ServerError::InvalidInput(format!(
             "The token is not a {} API token",
@@ -35,8 +46,8 @@ fn token_run(
     let vars = BTreeMap::from([
         ("fadogen_target_user".to_string(), MANAGED_USER.to_string()),
         (
-            "fadogen_dns01_token_name".to_string(),
-            provider.token_file_name(),
+            "fadogen_dns01_token_path".to_string(),
+            provider.token_path(&credential.zone),
         ),
     ]);
     let secret = SecretFile {
@@ -58,13 +69,14 @@ fn require_provisioned(server: &Server) -> Result<()> {
     Ok(())
 }
 
-/// Deposits `token` for `provider` on `server` and forces the production
+/// Deposits `token` for `credential` on `server` and forces the production
 /// proxy, when running, to reload so its modules read the file again.
-/// Depositing again replaces the file.
+/// Depositing again for the same zone replaces its file, and leaves the files
+/// of other zones as they are.
 pub async fn deposit_token<F>(
     pool: &SqlitePool,
     server: &Server,
-    provider: Dns01Provider,
+    credential: &Dns01Credential,
     token: &str,
     acme_email: Option<&str>,
     cancel: &CancellationToken,
@@ -75,7 +87,7 @@ where
 {
     require_provisioned(server)?;
     require_acme_email(acme_email)?;
-    let (vars, secrets) = token_run(provider, token)?;
+    let (vars, secrets) = token_run(credential.provider, &credential.zone, token)?;
     post_provision::run_playbooks_as_admin(
         pool,
         server,
@@ -99,7 +111,7 @@ mod tests {
 
     #[test]
     fn the_token_leaves_only_in_its_private_file() {
-        let (vars, secrets) = token_run(Dns01Provider::Cloudflare, TOKEN).unwrap();
+        let (vars, secrets) = token_run(Dns01Provider::Cloudflare, "example.com", TOKEN).unwrap();
         let staged = stage_run(ROOT, "id", &[DNS01_TOKEN_PLAYBOOK], &vars, &secrets).unwrap();
 
         let carriers: Vec<_> = staged
@@ -127,9 +139,12 @@ mod tests {
     }
 
     #[test]
-    fn the_playbook_learns_the_file_name_of_the_provider() {
-        let (vars, _) = token_run(Dns01Provider::Cloudflare, TOKEN).unwrap();
-        assert_eq!(vars["fadogen_dns01_token_name"], "cloudflare.token");
+    fn the_playbook_learns_the_file_of_the_provider_and_zone() {
+        let (vars, _) = token_run(Dns01Provider::Cloudflare, "Example.COM.", TOKEN).unwrap();
+        assert_eq!(
+            vars["fadogen_dns01_token_path"],
+            "cloudflare/example.com.token"
+        );
         assert_eq!(vars["fadogen_target_user"], "deploy");
     }
 
@@ -155,9 +170,22 @@ mod tests {
     }
 
     #[test]
+    fn a_zone_that_is_no_dns_name_is_refused() {
+        for zone in ["com", "../example.com", "a/b.example.com"] {
+            let error = token_run(Dns01Provider::Cloudflare, zone, TOKEN).err();
+            assert!(
+                matches!(error, Some(ServerError::InvalidInput(_))),
+                "{zone}"
+            );
+        }
+    }
+
+    #[test]
     fn a_token_the_module_would_refuse_never_leaves_nor_shows_in_the_error() {
         let token = format!("{TOKEN} ");
-        let error = token_run(Dns01Provider::Cloudflare, &token).err().unwrap();
+        let error = token_run(Dns01Provider::Cloudflare, "example.com", &token)
+            .err()
+            .unwrap();
         assert!(matches!(error, ServerError::InvalidInput(_)));
         assert!(!error.to_string().contains(TOKEN));
     }

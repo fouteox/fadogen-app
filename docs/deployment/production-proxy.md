@@ -44,13 +44,14 @@ a later DNS-01 feature supplies configuration and credentials.
   changing the proxy image, Unit, sockets, renderer, or base configuration is
   refused before replacement: a live proxy upgrade requires a separate
   maintenance operation. Site deployments reload Caddy without restarting it.
-- A DNS-01 token lives in `.config/fadogen/caddy/dns01/<module>.token`, owned by
-  `deploy` in mode 0600 inside a 0700 directory, and reaches Caddy as
-  `/etc/caddy/dns01/<module>.token`, which a TLS policy names by `{file.*}`. It is
-  deposited by `configure-dns01-token.yml` from a private run file, never argv
-  or a plain extra-var, and nothing else in the bundle touches that directory.
-  The proxy is never recreated for it: the deposit loads the current
-  configuration again under the deployment lock, with
+- A DNS-01 token is limited to the DNS of one zone, so each zone has its own
+  file, `.config/fadogen/caddy/dns01/<module>/<zone>.token`, owned by `deploy`
+  in mode 0600 inside 0700 directories. It reaches Caddy as
+  `/etc/caddy/dns01/<module>/<zone>.token`, which a TLS policy names by
+  `{file.*}`. It is deposited by `configure-dns01-token.yml` from a private run
+  file, never argv or a plain extra-var, and nothing else in the bundle touches
+  that directory. The proxy is never recreated for it: the deposit loads the
+  current configuration again under the deployment lock, with
   `Cache-Control: must-revalidate`, since Caddy ignores an identical `/load`
   otherwise and a changed token file leaves the configuration identical. A token the pinned
   module would refuse is refused by the app first, the module quoting a refused

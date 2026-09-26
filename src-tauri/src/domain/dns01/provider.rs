@@ -25,10 +25,11 @@ impl Dns01Provider {
         }
     }
 
-    /// The name of the file holding this provider's token in the production
-    /// Caddy's configuration directory.
-    pub fn token_file_name(self) -> String {
-        format!("{}.token", self.caddy_module())
+    /// The path of the file holding this provider's token for `zone`,
+    /// relative to the DNS-01 directory of the production Caddy. A token is
+    /// limited to the DNS of one zone, so each zone has its own file.
+    pub fn token_path(self, zone: &str) -> String {
+        format!("{}/{zone}.token", self.caddy_module())
     }
 
     /// Whether the pinned module accepts `token` at its provisioning. The
@@ -51,6 +52,31 @@ impl Dns01Provider {
             },
         }
     }
+}
+
+/// A DNS-01 token deposited on a server: its provider and the zone its DNS
+/// authority is limited to.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
+pub struct Dns01Credential {
+    pub provider: Dns01Provider,
+    pub zone: String,
+}
+
+/// `zone` as the derivation names it, lowercase and without the root dot, or
+/// `None` when it is no DNS name of at least two labels. The result names a
+/// file, so it carries only letters, digits, hyphens and dots.
+pub fn normalize_zone(zone: &str) -> Option<String> {
+    let zone = zone.strip_suffix('.').unwrap_or(zone).to_ascii_lowercase();
+    let labels: Vec<&str> = zone.split('.').collect();
+    let valid_label = |label: &&str| {
+        (1..=63).contains(&label.len())
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    };
+    (labels.len() >= 2 && zone.len() <= 253 && labels.iter().all(valid_label)).then_some(zone)
 }
 
 /// A DNS host recognized from the nameservers of a zone.
@@ -174,10 +200,64 @@ mod tests {
     }
 
     #[test]
-    fn a_token_file_is_named_by_its_caddy_module() {
+    fn a_token_file_is_named_by_its_caddy_module_and_its_zone() {
         assert_eq!(
-            Dns01Provider::Cloudflare.token_file_name(),
-            "cloudflare.token"
+            Dns01Provider::Cloudflare.token_path("example.com"),
+            "cloudflare/example.com.token"
+        );
+    }
+
+    #[test]
+    fn a_zone_is_normalized_as_the_derivation_names_it() {
+        assert_eq!(
+            normalize_zone("Example.COM.").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(
+            normalize_zone("xn--bcher-kva.example").as_deref(),
+            Some("xn--bcher-kva.example")
+        );
+        assert_eq!(
+            normalize_zone("eu.example.co.uk").as_deref(),
+            Some("eu.example.co.uk")
+        );
+    }
+
+    #[test]
+    fn a_zone_that_is_no_dns_name_never_names_a_file() {
+        for zone in [
+            String::new(),
+            "com".into(),
+            ".".into(),
+            "a..example.com".into(),
+            "../example.com".into(),
+            "example.com/..".into(),
+            "a/b.example.com".into(),
+            "-a.example.com".into(),
+            "a-.example.com".into(),
+            "exa mple.com".into(),
+            "exämple.com".into(),
+            format!("{}.com", "a".repeat(64)),
+            format!("{}com", "a.".repeat(127)),
+        ] {
+            assert_eq!(normalize_zone(&zone), None, "{zone:?}");
+        }
+    }
+
+    #[test]
+    fn a_credential_serializes_its_provider_and_zone() {
+        let credential = Dns01Credential {
+            provider: Dns01Provider::Cloudflare,
+            zone: "example.com".into(),
+        };
+        let value = serde_json::to_value(&credential).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"provider": "cloudflare", "zone": "example.com"})
+        );
+        assert_eq!(
+            serde_json::from_value::<Dns01Credential>(value).unwrap(),
+            credential
         );
     }
 

@@ -60,9 +60,9 @@ export function ServerInfoCard({ server }: ServerInfoCardProps) {
         {server.tunnel === null && (
           <InfoRow label={t("DNS providers")}>
             <div className="flex flex-wrap items-center gap-1.5">
-              {dnsProviders.map((code) => (
-                <Badge key={code} variant="secondary" className="text-[11px]">
-                  {code}
+              {dnsProviders.map(({ provider, zone }) => (
+                <Badge key={`${provider}/${zone}`} variant="secondary" className="text-[11px]">
+                  {provider} · {zone}
                 </Badge>
               ))}
               <span className="text-muted-foreground text-xs">

@@ -428,11 +428,10 @@ pub struct Server {
     /// Cloudflare Tunnel configuration, when zero-trust SSH access is requested.
     /// `None` for a server reached directly over SSH.
     pub tunnel: Option<ServerTunnel>,
-    /// DNS-01 providers whose dedicated token is deposited on this server for
-    /// the ACME challenge, each once, serialized by its Caddy module name.
-    /// Empty for freshly provisioned servers.
+    /// DNS-01 tokens deposited on this server for the ACME challenge, one per
+    /// provider and zone. Empty for freshly provisioned servers.
     #[serde(default)]
-    pub dns_providers: Vec<crate::domain::dns01::provider::Dns01Provider>,
+    pub dns_providers: Vec<crate::domain::dns01::provider::Dns01Credential>,
     /// The team rotation generation this server's SSH keys were last rotated at.
     /// The server is exposed (a removed member still holds its keys) while this is
     /// behind the team's current generation. A provisioned server catches up via

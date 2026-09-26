@@ -389,13 +389,15 @@ export const commands = {
 	/**  Cancels an in-flight provisioning run for `server_id`, if any. */
 	cancelProvisioning: (serverId: string) => typedError<null, AppError>(__TAURI_INVOKE("cancel_provisioning", { serverId })),
 	/**
-	 *  Deposits a dedicated DNS-01 token for `provider` on a provisioned server, in
-	 *  the production proxy's configuration directory, then records the provider
-	 *  on the server. The token is typed by the user for this challenge, never an
-	 *  integration's credential, and the team blob never holds it. Depositing again
-	 *  replaces the file. Progress and logs stream over the provisioning events.
+	 *  Deposits a dedicated DNS-01 token for `provider` and `zone` on a
+	 *  provisioned server, in the production proxy's configuration directory, then
+	 *  records the credential on the server. The token is typed by the user for
+	 *  this challenge and limited to the DNS of `zone`, never an integration's
+	 *  credential, and the team blob never holds it. Depositing again for the same
+	 *  zone replaces its file. Progress and logs stream over the provisioning
+	 *  events.
 	 */
-	configureServerDnsProvider: (serverId: string, provider: Dns01Provider, token: string) => typedError<null, AppError>(__TAURI_INVOKE("configure_server_dns_provider", { serverId, provider, token })),
+	configureServerDnsProvider: (serverId: string, provider: Dns01Provider, zone: string, token: string) => typedError<null, AppError>(__TAURI_INVOKE("configure_server_dns_provider", { serverId, provider, zone, token })),
 	/**
 	 *  Retries the SSH-key rotation for a server that previously failed (or is still
 	 *  pending), the manual counterpart to the automatic post-removal trigger.
@@ -830,6 +832,15 @@ export type DevMode =
  *  the one native service both modes share (ADR 0002).
  */
 "container";
+
+/**
+ *  A DNS-01 token deposited on a server: its provider and the zone its DNS
+ *  authority is limited to.
+ */
+export type Dns01Credential = {
+	provider: Dns01Provider,
+	zone: string,
+};
 
 /**
  *  A DNS-01 provider the production Caddy serves: its image carries the
@@ -1580,11 +1591,10 @@ export type Server = {
 	 */
 	tunnel: ServerTunnel | null,
 	/**
-	 *  DNS-01 providers whose dedicated token is deposited on this server for
-	 *  the ACME challenge, each once, serialized by its Caddy module name.
-	 *  Empty for freshly provisioned servers.
+	 *  DNS-01 tokens deposited on this server for the ACME challenge, one per
+	 *  provider and zone. Empty for freshly provisioned servers.
 	 */
-	dnsProviders?: Dns01Provider[],
+	dnsProviders?: Dns01Credential[],
 	/**
 	 *  The team rotation generation this server's SSH keys were last rotated at.
 	 *  The server is exposed (a removed member still holds its keys) while this is

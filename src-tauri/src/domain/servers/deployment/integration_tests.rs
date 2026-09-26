@@ -463,12 +463,13 @@ async fn dns01_token_over_real_ssh() {
     )
     .unwrap();
 
+    let credential = dns01_token::credential(Dns01Provider::Cloudflare, "example.com").unwrap();
     let token_a = format!("measuredTokenA{}", "a".repeat(26));
     let mut transcript = Vec::new();
     dns01_token::deposit_token(
         &db,
         &server,
-        Dns01Provider::Cloudflare,
+        &credential,
         &token_a,
         Some("ops@example.com"),
         &CancellationToken::new(),
@@ -481,14 +482,16 @@ async fn dns01_token_over_real_ssh() {
     )
     .await
     .unwrap();
-    let token = ".config/fadogen/caddy/dns01/cloudflare.token";
+    let token = ".config/fadogen/caddy/dns01/cloudflare/example.com.token";
     assert_eq!(
         checked(
             &ssh,
-            &format!("stat -c '%U %G %a' .config/fadogen/caddy/dns01 {token}")
+            &format!(
+                "stat -c '%U %G %a' .config/fadogen/caddy/dns01 .config/fadogen/caddy/dns01/cloudflare {token}"
+            )
         )
         .await,
-        "deploy deploy 700\ndeploy deploy 600"
+        "deploy deploy 700\ndeploy deploy 700\ndeploy deploy 600"
     );
     assert_eq!(checked(&ssh, &format!("cat {token}")).await, token_a);
     assert!(
@@ -512,7 +515,7 @@ async fn dns01_token_over_real_ssh() {
         "subjects": ["dns01-bench.example.com"],
         "issuers": [{"module": "acme", "challenges": {"dns": {"provider": {
             "name": "cloudflare",
-            "api_token": "{file./etc/caddy/dns01/cloudflare.token}"
+            "api_token": "{file./etc/caddy/dns01/cloudflare/example.com.token}"
         }}}}]
     });
     let policies = bench["apps"]
@@ -575,7 +578,7 @@ async fn dns01_token_over_real_ssh() {
     dns01_token::deposit_token(
         &db,
         &server,
-        Dns01Provider::Cloudflare,
+        &credential,
         &token_b,
         Some("ops@example.com"),
         &CancellationToken::new(),
@@ -590,6 +593,31 @@ async fn dns01_token_over_real_ssh() {
         "the deposit's reload was not ignored"
     );
     eprintln!("MEASURED: the deposit's reload loaded the configuration again, none ignored");
+
+    // A token for another zone gets its own file and leaves this one as is.
+    let other = dns01_token::credential(Dns01Provider::Cloudflare, "example.org").unwrap();
+    let token_c = format!("measuredTokenC{}", "c".repeat(26));
+    dns01_token::deposit_token(
+        &db,
+        &server,
+        &other,
+        &token_c,
+        Some("ops@example.com"),
+        &CancellationToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(checked(&ssh, &format!("cat {token}")).await, token_b);
+    assert_eq!(
+        checked(
+            &ssh,
+            "cat .config/fadogen/caddy/dns01/cloudflare/example.org.token"
+        )
+        .await,
+        token_c
+    );
+    eprintln!("MEASURED: a second zone's token has its own file, the first one kept");
     let (status, body) = load(&ssh, &original, true).await;
     assert_eq!(
         status, "200",
@@ -615,7 +643,7 @@ async fn dns01_token_over_real_ssh() {
             .trim()
             .to_string(),
     );
-    server.dns_providers = vec![Dns01Provider::Cloudflare];
+    server.dns_providers = vec![credential, other];
     provisioning::reprovision(&db, server, CancellationToken::new(), |event| {
         // This VM was prepared by hand, never by the provisioning playbooks,
         // so its first re-provisioning converges; report what it changed.

@@ -208,16 +208,19 @@ pub async fn provision_server(server_id: String, state: State<'_, AppState>) -> 
     synchronized.and(broadcast_and_notify(&state, &team_id, Some(blob_update)).await)
 }
 
-/// Deposits a dedicated DNS-01 token for `provider` on a provisioned server, in
-/// the production proxy's configuration directory, then records the provider
-/// on the server. The token is typed by the user for this challenge, never an
-/// integration's credential, and the team blob never holds it. Depositing again
-/// replaces the file. Progress and logs stream over the provisioning events.
+/// Deposits a dedicated DNS-01 token for `provider` and `zone` on a
+/// provisioned server, in the production proxy's configuration directory, then
+/// records the credential on the server. The token is typed by the user for
+/// this challenge and limited to the DNS of `zone`, never an integration's
+/// credential, and the team blob never holds it. Depositing again for the same
+/// zone replaces its file. Progress and logs stream over the provisioning
+/// events.
 #[tauri::command]
 #[specta::specta]
 pub async fn configure_server_dns_provider(
     server_id: String,
     provider: Dns01Provider,
+    zone: String,
     token: String,
     state: State<'_, AppState>,
 ) -> Result<()> {
@@ -228,6 +231,8 @@ pub async fn configure_server_dns_provider(
         .get_server_for_admin(&team_id, &server_id, "Configure a DNS-01 provider")
         .await?;
 
+    let credential = provisioning::dns01_token::credential(provider, &zone)?;
+
     // Never races a provisioning run on the same server.
     let (_run_guard, cancel) = ProvisioningGuard::register(&state.provisioning, &server_id)?;
     let acme_email = settings_repo::get_acme_email(&state.db).await?;
@@ -237,7 +242,7 @@ pub async fn configure_server_dns_provider(
     provisioning::dns01_token::deposit_token(
         &state.db,
         &server,
-        provider,
+        &credential,
         &token,
         acme_email.as_deref(),
         &cancel,
@@ -263,7 +268,7 @@ pub async fn configure_server_dns_provider(
     // Recorded once the file is on the server, so the blob never names a
     // provider whose token is missing.
     let blob_update = service
-        .register_dns01_provider(&team_id, &server_id, provider)
+        .register_dns01_credential(&team_id, &server_id, credential)
         .await?;
     broadcast_and_notify(&state, &team_id, Some(blob_update)).await
 }
