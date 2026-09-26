@@ -223,7 +223,10 @@ pub async fn configure_server_dns_provider(
 ) -> Result<()> {
     let team_id = require_current_team_id(&state).await?;
     let service = ServerService::new(service_with_key(&state)?);
-    let server = service.get_server(&team_id, &server_id).await?;
+    // Refused before the host changes: the blob write comes after the deposit.
+    let server = service
+        .get_server_for_admin(&team_id, &server_id, "Configure a DNS-01 provider")
+        .await?;
 
     // Never races a provisioning run on the same server.
     let (_run_guard, cancel) = ProvisioningGuard::register(&state.provisioning, &server_id)?;
