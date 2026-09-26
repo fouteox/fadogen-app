@@ -34,6 +34,10 @@ fn collect(dir: &'static Dir<'static>, out: &mut Vec<RemoteFile>) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use yaml_rust2::{Yaml, YamlLoader, yaml::Hash};
+
     use super::*;
 
     #[test]
@@ -84,6 +88,154 @@ mod tests {
 
         assert!(!paths.iter().any(|p| p.starts_with("roles/traefik/")));
         assert!(!paths.contains(&"playbooks/add-dns-provider.yml"));
+    }
+
+    /// Where a task of the bundle asserts a mode on a path of deploy's home.
+    struct HomeModeDeclaration {
+        source: String,
+        mode: String,
+    }
+
+    const DEPLOY_HOME: &str = "/home/{{ fadogen_target_user }}";
+
+    /// Every mode the file module asserts under deploy's home, keyed by the
+    /// path relative to that home, the home itself being the empty path.
+    /// Tasks are found at any depth, so `block:` and play `tasks:` are covered,
+    /// and a literal `loop` is expanded over `{{ item }}`.
+    fn deploy_home_modes() -> BTreeMap<String, Vec<HomeModeDeclaration>> {
+        let mut modes = BTreeMap::new();
+        for file in bundle() {
+            let path = file.relative_path.as_str();
+            let source = if let Some(role) = path.strip_prefix("roles/") {
+                if !path.contains("/tasks/") {
+                    continue;
+                }
+                role.split('/').next().unwrap_or(role).to_owned()
+            } else if path.starts_with("playbooks/") {
+                path.to_owned()
+            } else {
+                continue;
+            };
+            if !path.ends_with(".yml") {
+                continue;
+            }
+            let text = std::str::from_utf8(file.contents).expect("tasks are UTF-8");
+            let documents = YamlLoader::load_from_str(text)
+                .unwrap_or_else(|err| panic!("{path} is not valid YAML: {err}"));
+            for document in &documents {
+                collect_home_modes(document, &source, &mut modes);
+            }
+        }
+        modes
+    }
+
+    fn collect_home_modes(
+        node: &Yaml,
+        source: &str,
+        modes: &mut BTreeMap<String, Vec<HomeModeDeclaration>>,
+    ) {
+        match node {
+            Yaml::Array(items) => {
+                for item in items {
+                    collect_home_modes(item, source, modes);
+                }
+            }
+            Yaml::Hash(task) => {
+                let module = task
+                    .get(&Yaml::from_str("ansible.builtin.file"))
+                    .or_else(|| task.get(&Yaml::from_str("file")));
+                if let Some(Yaml::Hash(args)) = module {
+                    record_home_mode(task, args, source, modes);
+                }
+                for value in task.values() {
+                    collect_home_modes(value, source, modes);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn record_home_mode(
+        task: &Hash,
+        args: &Hash,
+        source: &str,
+        modes: &mut BTreeMap<String, Vec<HomeModeDeclaration>>,
+    ) {
+        let (Some(path), Some(mode)) = (
+            args.get(&Yaml::from_str("path")).and_then(Yaml::as_str),
+            args.get(&Yaml::from_str("mode")),
+        ) else {
+            return;
+        };
+        let Some(relative) = path.trim().strip_prefix(DEPLOY_HOME) else {
+            return;
+        };
+        let mode = match mode {
+            Yaml::String(mode) => mode.clone(),
+            Yaml::Integer(mode) => mode.to_string(),
+            other => panic!("{source} declares a non-scalar mode {other:?} on {path}"),
+        };
+        let items: Vec<String> = if relative.contains("{{ item }}") {
+            let Some(Yaml::Array(items)) = task.get(&Yaml::from_str("loop")) else {
+                panic!("{source} loops over {path} without a literal loop to expand");
+            };
+            items
+                .iter()
+                .map(|item| {
+                    let item = item
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{source} loops over a non-string {item:?}"));
+                    relative.replace("{{ item }}", item)
+                })
+                .collect()
+        } else {
+            vec![relative.to_owned()]
+        };
+        for item in items {
+            assert!(
+                !item.contains("{{"),
+                "{source} templates {path} in a way this scan cannot resolve"
+            );
+            modes
+                .entry(item.trim_matches('/').to_owned())
+                .or_default()
+                .push(HomeModeDeclaration {
+                    source: source.to_owned(),
+                    mode: mode.clone(),
+                });
+        }
+    }
+
+    #[test]
+    fn scan_sees_the_config_directory_from_both_roles() {
+        // Guards the scan itself: `.config` is created by the podman role and
+        // by the production proxy role, so an empty result means the parser
+        // stopped seeing the tasks, not that the modes agree.
+        let modes = deploy_home_modes();
+        let sources: Vec<&str> = modes
+            .get(".config")
+            .map(|declarations| declarations.iter().map(|d| d.source.as_str()).collect())
+            .unwrap_or_default();
+        assert!(sources.contains(&"podman"), "found {sources:?}");
+        assert!(sources.contains(&"production_proxy"), "found {sources:?}");
+    }
+
+    #[test]
+    fn every_deploy_home_path_has_a_single_mode() {
+        // Two tasks asserting different modes on one directory flip it on every
+        // run, which breaks the change-free second re-provisioning pass.
+        for (path, declarations) in deploy_home_modes() {
+            let first = &declarations[0].mode;
+            assert!(
+                declarations.iter().all(|d| &d.mode == first),
+                "~/{path} is declared with conflicting modes: {}",
+                declarations
+                    .iter()
+                    .map(|d| format!("{} by {}", d.mode, d.source))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
     }
 
     #[test]

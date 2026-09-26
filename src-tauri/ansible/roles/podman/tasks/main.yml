@@ -99,13 +99,17 @@
 
 # Each level is created explicitly so every directory belongs to deploy (the
 # file module would leave root-owned intermediate directories in its home).
+# Only deploy reads them: its user manager runs the Quadlet generator and
+# rootless Podman resolves the Units' bind mounts as deploy. The mode matches
+# the production proxy role, which creates `.config` too, so neither role
+# flips it back on a later run.
 - name: Create deploy's user Quadlet directory
   ansible.builtin.file:
     path: "/home/{{ fadogen_target_user }}/{{ item }}"
     state: directory
     owner: "{{ fadogen_target_user }}"
     group: "{{ fadogen_target_user }}"
-    mode: "0755"
+    mode: "0700"
   loop:
     - .config
     - .config/containers
