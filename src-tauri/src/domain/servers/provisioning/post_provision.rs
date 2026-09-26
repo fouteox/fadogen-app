@@ -367,6 +367,7 @@ mod tests {
         assert!(marker.exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn cancellation_marks_staging_even_when_unit_is_not_registered_yet() {
         use std::os::unix::fs::PermissionsExt;
