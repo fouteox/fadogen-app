@@ -294,10 +294,6 @@ pub async fn reprovision_server(server_id: String, state: State<'_, AppState>) -
     // reprovision is already in flight for this server (both share the map).
     let (_run_guard, cancel) = ProvisioningGuard::register(&state.provisioning, &server_id)?;
 
-    // A server carrying a DNS-01 provider keeps requiring the global ACME
-    // email; see `require_acme_for_existing_dns`.
-    let acme_email = settings_repo::get_acme_email(&state.db).await?;
-
     let mut synchronized = Ok(());
     if let Ok(blob_update) = service
         .set_server_status(&team_id, &server_id, ServerStatus::Provisioning)
@@ -309,23 +305,21 @@ pub async fn reprovision_server(server_id: String, state: State<'_, AppState>) -
     let emitter = state.emitter.clone();
     let event_server_id = server_id.clone();
     let result =
-        provisioning::service::reprovision(&state.db, server, acme_email, cancel, move |event| {
-            match event {
-                ProvisioningEvent::Progress(progress) => emitter.emit_serialized(
-                    events::PROVISIONING_PROGRESS,
-                    &ev::ProvisioningProgress {
-                        server_id: event_server_id.clone(),
-                        progress,
-                    },
-                ),
-                ProvisioningEvent::Log(line) => emitter.emit_serialized(
-                    events::PROVISIONING_LOG,
-                    &ev::ProvisioningLog {
-                        server_id: event_server_id.clone(),
-                        line,
-                    },
-                ),
-            }
+        provisioning::service::reprovision(&state.db, server, cancel, move |event| match event {
+            ProvisioningEvent::Progress(progress) => emitter.emit_serialized(
+                events::PROVISIONING_PROGRESS,
+                &ev::ProvisioningProgress {
+                    server_id: event_server_id.clone(),
+                    progress,
+                },
+            ),
+            ProvisioningEvent::Log(line) => emitter.emit_serialized(
+                events::PROVISIONING_LOG,
+                &ev::ProvisioningLog {
+                    server_id: event_server_id.clone(),
+                    line,
+                },
+            ),
         })
         .await;
 
