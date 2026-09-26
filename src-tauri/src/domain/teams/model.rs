@@ -429,7 +429,9 @@ pub struct Server {
     /// `None` for a server reached directly over SSH.
     pub tunnel: Option<ServerTunnel>,
     /// DNS-01 tokens deposited on this server for the ACME challenge, one per
-    /// provider and zone. Empty for freshly provisioned servers.
+    /// provider and zone. Empty for freshly provisioned servers. The CRDT keeps
+    /// them apart from the server's record, keyed by provider and zone, so
+    /// concurrent recordings merge.
     #[serde(default)]
     pub dns_providers: Vec<crate::domain::dns01::provider::Dns01Credential>,
     /// The team rotation generation this server's SSH keys were last rotated at.
