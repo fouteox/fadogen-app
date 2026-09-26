@@ -20,7 +20,9 @@ Le reste à faire et le scope différé vivent dans les GitHub Issues du dépôt
 `make test` lance tout ce qui tourne sans intervention : les tests Rust, les bancs des services
 natifs, les tests front et les tests Python du provisioning. Ces derniers tournent dans un venv
 épinglé sur ansible-core 2.21.0, comme le workflow Production proxy, construit sous
-`src-tauri/.fixtures/python-tests` au premier lancement puis réutilisé hors ligne. `make check`
+`src-tauri/.fixtures/python-tests` au premier lancement ou par `make fixtures`, puis réutilisé hors
+ligne. Ce venv demande Python 3.12 ou plus : si `python3` est plus ancien, passer `PYTHON=python3.12`.
+Windows natif saute ces tests, le code qu'ils couvrent ne tournant que sous POSIX. `make check`
 fait les gardes, formatage, lints et types, et `make verify` les deux. `make help` liste le reste, dont les bancs qui demandent Podman ou une VM Tart. Parmi eux, `make test-linux-bench` joue le code du mode conteneur sur une VM Linux jetable : voir `docs/testing/container-mode-linux-code-bench.md`.
 
 Rust, depuis `src-tauri/` : `cargo check`, `cargo test`, `cargo clippy`, `cargo fmt --check`.
