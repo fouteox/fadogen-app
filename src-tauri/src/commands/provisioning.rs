@@ -238,7 +238,11 @@ pub async fn reprovision_server(server_id: String, state: State<'_, AppState>) -
     let team_id = require_current_team_id(&state).await?;
     let service = ServerService::new(service_with_key(&state)?);
 
-    let server = service.get_server(&team_id, &server_id).await?;
+    // Refused before the host changes: both status writes around the run are
+    // best effort and would let a member's run through.
+    let server = service
+        .get_server_for_admin(&team_id, &server_id, "Re-provision a server")
+        .await?;
     if server.managed_username.is_none() {
         return Err(ServerError::InvalidInput(
             "Server is not provisioned yet. Provision it first".to_string(),
