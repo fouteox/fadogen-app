@@ -14,17 +14,10 @@ VM_LOGS ?= /tmp/fadogen-deployment-qualification
 LINUX_BENCH_DISTRO ?= debian
 LINUX_BENCH_LOGS ?= /tmp/fadogen-linux-code-bench
 
-# The Python runtime of the provisioning tests, pinned like the Production proxy
-# workflow pins it, and kept with the other test caches. ansible-core 2.21 needs
-# Python 3.12 or newer: point PYTHON at one when python3 is older.
-PYTHON ?= python3
-PYTHON_TESTS_VENV := src-tauri/.fixtures/python-tests
-ANSIBLE_CORE_PIN := ansible-core==2.21.0
-
 .DEFAULT_GOAL := help
 
 .PHONY: help verify check check-rust check-front test test-rust test-services test-front test-python \
-	python-tests-venv fixtures test-generation test-containers test-vm test-linux-bench reset
+	fixtures test-generation test-containers test-vm test-linux-bench reset
 
 help:
 	@echo "make test              Every test that runs unattended on any machine"
@@ -56,43 +49,28 @@ test-services:
 test-front:
 	vp exec bun test
 
-# The provisioning tests the Production proxy workflow runs. The code they cover
-# runs on a POSIX controller and imports fcntl, so native Windows skips them.
+# The provisioning tests, in the environment pyproject.toml and uv.lock pin, the
+# one the Production proxy workflow uses. uv builds it under .venv on the first
+# run and reuses it offline afterwards. The code they cover runs on a POSIX
+# controller and imports fcntl, so native Windows skips them.
 ifeq ($(OS),Windows_NT)
 test-python:
 	@echo "test-python: skipped on native Windows, the provisioning code is POSIX-only"
 else
-test-python: python-tests-venv
-	$(PYTHON_TESTS_VENV)/bin/python -m unittest discover -s scripts/tests -p 'test_*.py'
-	$(PYTHON_TESTS_VENV)/bin/python -m unittest discover -s src-tauri/src/domain/servers/deployment -p 'test_*.py'
+test-python:
+	uv run --locked python -m unittest discover -s scripts/tests -p 'test_*.py'
+	uv run --locked python -m unittest discover -s src-tauri/src/domain/servers/deployment -p 'test_*.py'
 endif
 
-# Built on the first run and rebuilt only when the pin or the interpreter
-# changes, or when the venv no longer starts, so later runs stay offline. The
-# interpreter is named by its resolved path, version and architecture.
-python-tests-venv:
-	@$(PYTHON) -c 'import sys; sys.exit(sys.version_info < (3, 12))' || { \
-		echo "$(ANSIBLE_CORE_PIN) needs Python 3.12 or newer, $(PYTHON) is $$($(PYTHON) --version 2>&1)." >&2; \
-		echo "Run make with PYTHON set to a newer interpreter, for example PYTHON=python3.12." >&2; \
-		exit 1; }
-	@want="$(ANSIBLE_CORE_PIN) $$($(PYTHON) -c 'import os, platform, sys; print(os.path.realpath(sys.executable), platform.python_version(), platform.machine())')"; \
-	if [ "$$(cat $(PYTHON_TESTS_VENV)/.pin 2>/dev/null)" != "$$want" ] || \
-		! $(PYTHON_TESTS_VENV)/bin/python -c '' 2>/dev/null; then \
-		rm -rf $(PYTHON_TESTS_VENV) && \
-		$(PYTHON) -m venv $(PYTHON_TESTS_VENV) && \
-		$(PYTHON_TESTS_VENV)/bin/pip install --quiet --disable-pip-version-check $(ANSIBLE_CORE_PIN) && \
-		echo "$$want" > $(PYTHON_TESTS_VENV)/.pin; \
-	fi
-
-# Pre-fills src-tauri/.fixtures so `make test` runs offline afterwards, and
-# fails if a published archive stops matching the checksum of its metadata.
-ifeq ($(OS),Windows_NT)
+# Pre-fills src-tauri/.fixtures and the Python environment so `make test` runs
+# offline afterwards, and fails if a published archive stops matching the
+# checksum of its metadata.
 fixtures:
-else
-fixtures: python-tests-venv
-endif
 	cd src-tauri && FADOGEN_SERVICE_FIXTURES=1 \
 		cargo test --locked --lib published_service_builds_land_in_the_fixture_cache -- --ignored --nocapture
+ifneq ($(OS),Windows_NT)
+	uv sync --locked
+endif
 
 # Runs the app's own Laravel pipeline against the published PHP and Composer,
 # in a temporary directory. `make test` leaves it out because it needs the
