@@ -108,7 +108,7 @@ mod tests {
         for file in bundle() {
             let path = file.relative_path.as_str();
             let source = if let Some(role) = path.strip_prefix("roles/") {
-                if !path.contains("/tasks/") {
+                if !path.contains("/tasks/") && !path.contains("/handlers/") {
                     continue;
                 }
                 role.split('/').next().unwrap_or(role).to_owned()
@@ -162,7 +162,11 @@ mod tests {
         source: &str,
         modes: &mut BTreeMap<String, Vec<HomeModeDeclaration>>,
     ) {
-        let Some(path) = args.get(&Yaml::from_str("path")).and_then(Yaml::as_str) else {
+        // `dest` and `name` are the file module's aliases of `path`.
+        let Some(path) = ["path", "dest", "name"]
+            .into_iter()
+            .find_map(|key| args.get(&Yaml::from_str(key)).and_then(Yaml::as_str))
+        else {
             return;
         };
         let Some(relative) = path.trim().strip_prefix(DEPLOY_HOME) else {
