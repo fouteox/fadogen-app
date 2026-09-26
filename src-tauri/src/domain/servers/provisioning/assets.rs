@@ -195,6 +195,19 @@ mod tests {
         }
     }
 
+    /// Template expressions a scanned path may keep besides deploy's home and
+    /// a literal loop's `{{ item }}`. Each renders as one path level, never a
+    /// `/` or a `..`, so it cannot carry a path into or out of deploy's home.
+    const TRUSTED_EXPRESSIONS: [&str; 3] = [
+        // The admin account, a user name distinct from deploy.
+        "{{ fadogen_admin_user }}",
+        // A numeric uid read from `id -u`.
+        "{{ rootless_network_uid.stdout | trim }}",
+        // The dns01_token role asserts `<module>/<zone>.token`, so its dirname
+        // is the module alone.
+        "{{ fadogen_dns01_token_path | dirname }}",
+    ];
+
     fn record_home_mode(
         task: &Hash,
         args: &Hash,
@@ -208,32 +221,79 @@ mod tests {
         else {
             panic!("{source} has a file action whose target this scan cannot read");
         };
-        // Checked on the whole path, so a non-canonical spelling cannot hide
-        // deploy's home from the prefix match below.
-        assert!(
-            !path
-                .trim()
-                .split('/')
-                .skip(1)
-                .any(|part| matches!(part, "" | "." | ".."))
-                || path.trim() == "/",
-            "{source} spells {path} in a non-canonical form"
-        );
-        let Some(relative) = path.trim().strip_prefix(DEPLOY_HOME) else {
-            // Any other spelling of deploy's home would escape both checks.
-            assert!(
-                !path.contains("fadogen_target_user") && !path.trim().starts_with("/home/deploy"),
-                "{source} spells deploy's home in {path} other than as {DEPLOY_HOME}"
-            );
-            return;
+        let path = path.trim();
+        let state = match args.get(&Yaml::from_str("state")) {
+            None => None,
+            Some(Yaml::String(state))
+                if ["absent", "directory", "file", "touch"].contains(&state.as_str()) =>
+            {
+                Some(state.as_str())
+            }
+            // A link gives an inode a second name, which a later task could
+            // set a mode on without the comparison seeing both.
+            Some(other) => {
+                panic!("{source} gives {path} a state {other:?} this scan cannot resolve")
+            }
         };
-        let state = args.get(&Yaml::from_str("state")).and_then(Yaml::as_str);
-        assert!(
-            state.is_none_or(|state| {
-                ["absent", "directory", "file", "hard", "link", "touch"].contains(&state)
-            }),
-            "{source} gives {path} a state this scan cannot resolve"
-        );
+        let rendered: Vec<String> = if path.contains("{{ item }}") {
+            let Some(Yaml::Array(items)) = task.get(&Yaml::from_str("loop")) else {
+                panic!("{source} loops over {path} without a literal loop to expand");
+            };
+            items
+                .iter()
+                .map(|item| {
+                    let item = item
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{source} loops over a non-string {item:?}"));
+                    path.replace("{{ item }}", item)
+                })
+                .collect()
+        } else {
+            vec![path.to_owned()]
+        };
+        let mut relatives = Vec::new();
+        for rendered in &rendered {
+            // The file module expands `~user` and environment variables after
+            // YAML parsing, so such a path could name deploy's home unseen.
+            assert!(
+                !rendered.starts_with('~') && !rendered.contains('$'),
+                "{source} leaves {rendered} to user or variable expansion"
+            );
+            // Two spellings of one path would hold one mode each and never
+            // meet in the comparison, or hide deploy's home from the prefix.
+            assert!(
+                rendered == "/"
+                    || !rendered
+                        .split('/')
+                        .skip(1)
+                        .any(|part| matches!(part, "" | "." | "..")),
+                "{source} spells {rendered} in a non-canonical form"
+            );
+            let relative = rendered.strip_prefix(DEPLOY_HOME);
+            // Any template left renders after this scan, so it could move the
+            // path into deploy's home or between two of its keys.
+            let untrusted = TRUSTED_EXPRESSIONS
+                .iter()
+                .fold(relative.unwrap_or(rendered).to_owned(), |rest, trusted| {
+                    rest.replace(trusted, "")
+                });
+            assert!(
+                !untrusted.contains('{'),
+                "{source} templates {rendered} in a way this scan cannot resolve"
+            );
+            match relative {
+                Some(relative) => relatives.push(relative.trim_matches('/').to_owned()),
+                // Any other spelling of deploy's home would escape both checks.
+                None => assert!(
+                    !rendered.contains("fadogen_target_user")
+                        && !rendered.starts_with("/home/deploy"),
+                    "{source} spells deploy's home in {rendered} other than as {DEPLOY_HOME}"
+                ),
+            }
+        }
+        if relatives.is_empty() {
+            return;
+        }
         let directory = state == Some("directory");
         // A recursive mode reaches paths the scan keys separately, so a task on
         // one of them could flip it without the comparison seeing both.
@@ -259,41 +319,9 @@ mod tests {
             !mode.contains('{'),
             "{source} templates the mode of {path}, which this scan cannot resolve"
         );
-        let items: Vec<String> = if relative.contains("{{ item }}") {
-            let Some(Yaml::Array(items)) = task.get(&Yaml::from_str("loop")) else {
-                panic!("{source} loops over {path} without a literal loop to expand");
-            };
-            items
-                .iter()
-                .map(|item| {
-                    let item = item
-                        .as_str()
-                        .unwrap_or_else(|| panic!("{source} loops over a non-string {item:?}"));
-                    relative.replace("{{ item }}", item)
-                })
-                .collect()
-        } else {
-            vec![relative.to_owned()]
-        };
-        for item in items {
-            // Any brace left is a Jinja delimiter the scan cannot render. Only
-            // the leaf may keep one, such as the DNS module level of the
-            // dns01_token role: its ancestors stay literal and compared, and
-            // the leaf is keyed by its source text and still owner-only.
-            let parent = item.rsplit_once('/').map_or("", |(parent, _)| parent);
-            assert!(
-                !parent.contains('{'),
-                "{source} templates {path} in a way this scan cannot resolve"
-            );
-            let item = item.trim_matches('/');
-            // Two spellings of one path would hold one mode each and never
-            // meet in the comparison.
-            assert!(
-                item.is_empty() || item.split('/').all(|part| !matches!(part, "" | "." | "..")),
-                "{source} spells {path} in a non-canonical form"
-            );
+        for relative in relatives {
             modes
-                .entry(item.to_owned())
+                .entry(relative)
                 .or_default()
                 .push(HomeModeDeclaration {
                     source: source.to_owned(),
