@@ -99,6 +99,9 @@ mod tests {
 
     const DEPLOY_HOME: &str = "/home/{{ fadogen_target_user }}";
 
+    /// Every name Ansible resolves to the file module.
+    const FILE_MODULE: [&str; 3] = ["file", "ansible.builtin.file", "ansible.legacy.file"];
+
     /// Every mode the file module asserts under deploy's home, keyed by the
     /// path relative to that home, the home itself being the empty path.
     /// Tasks are found at any depth, so `block:` and play `tasks:` are covered,
@@ -143,9 +146,9 @@ mod tests {
             }
             Yaml::Hash(task) => {
                 reject_indirect_file_action(task, source);
-                let module = task
-                    .get(&Yaml::from_str("ansible.builtin.file"))
-                    .or_else(|| task.get(&Yaml::from_str("file")));
+                let module = FILE_MODULE
+                    .iter()
+                    .find_map(|name| task.get(&Yaml::from_str(name)));
                 match module {
                     Some(Yaml::Hash(args)) => {
                         // Ansible merges task-level `args` into the module's.
@@ -180,7 +183,7 @@ mod tests {
                 _ => None,
             };
             assert!(
-                !matches!(module, Some("file" | "ansible.builtin.file")),
+                !module.is_some_and(|module| FILE_MODULE.contains(&module)),
                 "{source} writes a file action through {key}"
             );
         }
@@ -215,6 +218,12 @@ mod tests {
             "{source} gives {path} a state this scan cannot resolve"
         );
         let directory = state == Some("directory");
+        // A recursive mode reaches paths the scan keys separately, so a task on
+        // one of them could flip it without the comparison seeing both.
+        assert!(
+            !args.contains_key(&Yaml::from_str("recurse")),
+            "{source} sets a mode recursively under {path}"
+        );
         // A directory created without a mode takes whatever the umask gives,
         // which neither check could see.
         let Some(mode) = args.get(&Yaml::from_str("mode")) else {
