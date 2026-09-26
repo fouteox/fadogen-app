@@ -1582,8 +1582,7 @@ export type Server = {
 	/**
 	 *  DNS-01 providers whose dedicated token is deposited on this server for
 	 *  the ACME challenge, each once, serialized by its Caddy module name.
-	 *  Empty for tunneled servers, which the production proxy does not serve,
-	 *  and for freshly provisioned servers.
+	 *  Empty for freshly provisioned servers.
 	 */
 	dnsProviders?: Dns01Provider[],
 	/**

@@ -47,17 +47,12 @@ fn token_run(
     Ok((vars, vec![secret]))
 }
 
-/// Refuses a server the production proxy cannot serve: one not provisioned
-/// yet, or one behind a Cloudflare tunnel, whose edge terminates TLS.
-fn require_proxy_server(server: &Server) -> Result<()> {
+/// Refuses a server not provisioned yet. A tunneled server takes a token too:
+/// its exposed sites coexist with its tunneled ones (ADR 0021).
+fn require_provisioned(server: &Server) -> Result<()> {
     if server.managed_username.as_deref() != Some(MANAGED_USER) {
         return Err(ServerError::InvalidInput(
             "Server is not provisioned yet. Provision it first".to_string(),
-        ));
-    }
-    if server.tunnel.is_some() {
-        return Err(ServerError::InvalidInput(
-            "A tunneled server gets its certificates from Cloudflare's edge".to_string(),
         ));
     }
     Ok(())
@@ -78,7 +73,7 @@ pub async fn deposit_token<F>(
 where
     F: FnMut(ProvisioningEvent),
 {
-    require_proxy_server(server)?;
+    require_provisioned(server)?;
     require_acme_email(acme_email)?;
     let (vars, secrets) = token_run(provider, token)?;
     post_provision::run_playbooks_as_admin(
@@ -139,22 +134,24 @@ mod tests {
     }
 
     #[test]
-    fn only_a_provisioned_server_reached_directly_takes_a_token() {
+    fn a_provisioned_server_takes_a_token_whatever_its_ssh_path() {
         let mut server: Server = serde_json::from_value(serde_json::json!({
             "id": "srv", "name": "srv", "ip": "203.0.113.1", "status": "ready",
             "managedUsername": "deploy", "createdAt": "2026-09-26T00:00:00Z"
         }))
         .unwrap();
-        assert!(require_proxy_server(&server).is_ok());
+        assert!(require_provisioned(&server).is_ok());
         server.managed_username = None;
-        assert!(require_proxy_server(&server).is_err(), "not provisioned");
+        assert!(require_provisioned(&server).is_err(), "not provisioned");
         server.managed_username = Some(MANAGED_USER.to_string());
         server.tunnel = serde_json::from_value(serde_json::json!({
             "integrationId": "int", "zoneId": "z", "zoneName": "example.com",
             "sshSubdomain": "ssh"
         }))
         .unwrap();
-        assert!(require_proxy_server(&server).is_err(), "tunneled");
+        // Exposed and tunneled sites share a server (ADR 0021): the tunnel
+        // carrying SSH does not keep an exposed site from DNS-01.
+        assert!(require_provisioned(&server).is_ok(), "tunneled");
     }
 
     #[test]
