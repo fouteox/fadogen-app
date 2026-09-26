@@ -308,8 +308,6 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
     // ServerError
     case "serverValidation":
       return i18n.t("Server validation failed: {{detail}}", { detail: interp(args.detail) });
-    case "dnsProviderUnavailable":
-      return i18n.t("Configuring a DNS provider will be available with site deployment");
     default:
       return null;
   }

@@ -1,0 +1,52 @@
+---
+- name: Require the token's private run file and its destination name
+  ansible.builtin.assert:
+    that:
+      - fadogen_target_user == 'deploy'
+      - fadogen_dns01_token_file is defined
+      # <module>/<zone>.token, the zone a DNS name of non-empty labels.
+      - fadogen_dns01_token_path is match('^[a-z0-9]+/[a-z0-9-]+(\.[a-z0-9-]+)+\.token$')
+    fail_msg: Supply the DNS-01 token through its private run file.
+
+# The production proxy mounts its configuration directory on /etc/caddy, so a
+# TLS policy names the token by `{file./etc/caddy/dns01/<module>/<zone>.token}`.
+# Each level is created with its owner, the file module setting only the leaf.
+# `.config` belongs to the provisioning's podman role, which sets its mode.
+- name: Create every owned level of the token directory
+  ansible.builtin.file:
+    path: /home/{{ fadogen_target_user }}/{{ item }}
+    state: directory
+    owner: "{{ fadogen_target_user }}"
+    group: "{{ fadogen_target_user }}"
+    mode: "0700"
+  loop:
+    - .config/fadogen
+    - .config/fadogen/caddy
+    - .config/fadogen/caddy/dns01
+    - .config/fadogen/caddy/dns01/{{ fadogen_dns01_token_path | dirname }}
+
+- name: Deposit the token readable by the deployment account only
+  ansible.builtin.copy:
+    src: "{{ fadogen_dns01_token_file }}"
+    remote_src: true
+    dest: /home/{{ fadogen_target_user }}/.config/fadogen/caddy/dns01/{{ fadogen_dns01_token_path }}
+    owner: "{{ fadogen_target_user }}"
+    group: "{{ fadogen_target_user }}"
+    mode: "0600"
+  no_log: true
+
+- name: Check whether the production proxy is prepared
+  ansible.builtin.stat:
+    path: /home/{{ fadogen_target_user }}/.config/fadogen/caddy/admin.sock
+  register: dns01_token_proxy_admin
+
+# Never recreates the proxy. A proxy not prepared or not running reads the
+# file when it starts.
+- name: Force the running proxy to read its token files again
+  ansible.builtin.script:
+    cmd: fadogen-caddy-force-reload
+    executable: python3
+  become: true
+  become_user: "{{ fadogen_target_user }}"
+  when: dns01_token_proxy_admin.stat.exists
+  changed_when: true
