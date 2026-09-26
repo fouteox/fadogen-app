@@ -14,9 +14,14 @@ VM_LOGS ?= /tmp/fadogen-deployment-qualification
 LINUX_BENCH_DISTRO ?= debian
 LINUX_BENCH_LOGS ?= /tmp/fadogen-linux-code-bench
 
+# The Python runtime of the provisioning tests, pinned like the Production proxy
+# workflow pins it, and kept with the other test caches.
+PYTHON_TESTS_VENV := src-tauri/.fixtures/python-tests
+ANSIBLE_CORE_PIN := ansible-core==2.21.0
+
 .DEFAULT_GOAL := help
 
-.PHONY: help verify check check-rust check-front test test-rust test-services test-front \
+.PHONY: help verify check check-rust check-front test test-rust test-services test-front test-python \
 	fixtures test-generation test-containers test-vm test-linux-bench reset
 
 help:
@@ -33,7 +38,7 @@ help:
 	@echo "make reset             Delete the dev application data"
 
 # Nothing here needs a service installed, a container engine or a VM.
-test: test-rust test-services test-front
+test: test-rust test-services test-front test-python
 
 test-rust:
 	cd src-tauri && cargo test --workspace --locked
@@ -48,6 +53,20 @@ test-services:
 
 test-front:
 	vp exec bun test
+
+# The provisioning tests the Production proxy workflow runs. The venv is built
+# on the first run and rebuilt only when the pin or the interpreter changes, so
+# later runs stay offline.
+test-python:
+	@want="$(ANSIBLE_CORE_PIN) python $$(python3 -c 'import sys; print(sys.version.split()[0])')"; \
+	if [ "$$(cat $(PYTHON_TESTS_VENV)/.pin 2>/dev/null)" != "$$want" ]; then \
+		rm -rf $(PYTHON_TESTS_VENV) && \
+		python3 -m venv $(PYTHON_TESTS_VENV) && \
+		$(PYTHON_TESTS_VENV)/bin/pip install --quiet --disable-pip-version-check $(ANSIBLE_CORE_PIN) && \
+		echo "$$want" > $(PYTHON_TESTS_VENV)/.pin; \
+	fi
+	$(PYTHON_TESTS_VENV)/bin/python -m unittest discover -s scripts/tests -p 'test_*.py'
+	$(PYTHON_TESTS_VENV)/bin/python -m unittest discover -s src-tauri/src/domain/servers/deployment -p 'test_*.py'
 
 # Pre-fills src-tauri/.fixtures so `make test` runs offline afterwards, and
 # fails if a published archive stops matching the checksum of its metadata.
