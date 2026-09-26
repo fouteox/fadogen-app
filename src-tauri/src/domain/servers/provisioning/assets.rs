@@ -162,10 +162,7 @@ mod tests {
         source: &str,
         modes: &mut BTreeMap<String, Vec<HomeModeDeclaration>>,
     ) {
-        let (Some(path), Some(mode)) = (
-            args.get(&Yaml::from_str("path")).and_then(Yaml::as_str),
-            args.get(&Yaml::from_str("mode")),
-        ) else {
+        let Some(path) = args.get(&Yaml::from_str("path")).and_then(Yaml::as_str) else {
             return;
         };
         let Some(relative) = path.trim().strip_prefix(DEPLOY_HOME) else {
@@ -173,6 +170,15 @@ mod tests {
         };
         let directory =
             args.get(&Yaml::from_str("state")).and_then(Yaml::as_str) == Some("directory");
+        // A directory created without a mode takes whatever the umask gives,
+        // which neither check could see.
+        let Some(mode) = args.get(&Yaml::from_str("mode")) else {
+            assert!(
+                !directory,
+                "{source} creates {path} without an explicit mode"
+            );
+            return;
+        };
         let mode = match mode {
             Yaml::String(mode) => mode.clone(),
             Yaml::Integer(mode) => mode.to_string(),
