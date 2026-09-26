@@ -1,11 +1,12 @@
 //! Shell integration module.
 //!
 //! Provides cross-platform shell integration via shims:
-//! - Installs version-aware shims for managed tools (php -> fadogen-shim)
-//! - Configures PATH to include the bin directory
+//! - Installs the version-aware `php` shim, a copy of fadogen-shim
+//! - Puts the bin directory first on PATH
 //! - Node.js shims (node, npm, npx) are managed by vp (`vp env setup`)
 
 mod extract;
+mod files;
 mod integration;
 mod wrappers;
 
@@ -14,9 +15,19 @@ pub use extract::ensure_fadogen_shim_extracted;
 use crate::domain::services::error::Result;
 use crate::infra::paths;
 
+/// The user's login shell: `$SHELL`, else the platform default.
+#[cfg(unix)]
+pub fn login_shell() -> std::path::PathBuf {
+    let default_shell = if cfg!(target_os = "macos") {
+        "/bin/zsh"
+    } else {
+        "/bin/sh"
+    };
+    std::env::var_os("SHELL").map_or_else(|| default_shell.into(), std::path::PathBuf::from)
+}
+
 /// Sets up shell integration at application startup.
 pub fn setup_on_startup() -> Result<()> {
-    // Install shims (php -> fadogen-shim)
     wrappers::install_all_shims(&paths::bin_dir()?)?;
 
     // Enable shell integration (add bin_dir to PATH)

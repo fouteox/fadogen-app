@@ -1,76 +1,230 @@
 //! Shell configuration integration.
 //!
-//! Manages PATH integration for shims on all platforms:
-//! - Unix: Adds bin_dir to PATH via shell config files (.zshenv, .bash_profile, etc.)
-//! - Windows: Adds bin_dir to user PATH via registry
+//! Puts the shims' bin directory first on the user's PATH:
+//! - Unix: a generated POSIX `env` script, sourced from the login shell's
+//!   startup files, or a fish `conf.d` snippet
+//! - Windows: the user `Path` in the registry
 
 use crate::domain::services::error::ServiceError;
 use crate::infra::paths;
 
 type Result<T> = crate::domain::services::error::Result<T>;
 
-#[cfg(unix)]
-use std::path::Path;
-
-#[cfg(unix)]
-const FADOGEN_MARKER: &str = "# Fadogen PATH";
-
 // ============================================================================
 // UNIX IMPLEMENTATION
 // ============================================================================
 
 #[cfg(unix)]
-fn generate_path_config(bin_dir: &Path) -> String {
+use super::files::{Mode, install_file};
+#[cfg(unix)]
+use std::path::{Path, PathBuf};
+
+/// Heads the block that sources the env script in a startup file.
+#[cfg(unix)]
+const FADOGEN_MARKER: &str = "# Fadogen";
+
+/// The shell families whose startup files differ.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shell {
+    Bash,
+    Zsh,
+    Fish,
+    /// Any other shell reads `~/.profile` when it reads anything.
+    Other,
+}
+
+#[cfg(unix)]
+impl Shell {
+    fn from_path(shell: &Path) -> Self {
+        match shell.file_name().and_then(|name| name.to_str()) {
+            Some("bash") => Self::Bash,
+            Some("zsh") => Self::Zsh,
+            Some("fish") => Self::Fish,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Where the shells look for their startup files.
+#[cfg(unix)]
+struct ShellDirs {
+    home: PathBuf,
+    /// `$ZDOTDIR`, where zsh reads its startup files instead of `$HOME`.
+    zdotdir: Option<PathBuf>,
+    /// `$XDG_CONFIG_HOME`, where fish reads its configuration.
+    xdg_config_home: Option<PathBuf>,
+}
+
+#[cfg(unix)]
+impl ShellDirs {
+    fn from_env() -> Result<Self> {
+        // A relative value is invalid for both variables and is ignored.
+        let absolute = |name: &str| {
+            std::env::var_os(name)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+        };
+        Ok(Self {
+            home: dirs::home_dir()
+                .ok_or_else(|| ServiceError::Shell("Cannot determine home directory".into()))?,
+            zdotdir: absolute("ZDOTDIR"),
+            xdg_config_home: absolute("XDG_CONFIG_HOME"),
+        })
+    }
+
+    /// The startup files that source the env script for a POSIX-family shell.
+    ///
+    /// - zsh: `.zprofile`, read by login shells after macOS's `path_helper`
+    ///   reorders PATH in `/etc/zprofile`, and `.zshrc` for the interactive
+    ///   shells that are not login shells
+    /// - bash: the one login file bash reads, the first existing of
+    ///   `.bash_profile`, `.bash_login` and `.profile`, never a new
+    ///   `.bash_profile` that would hide an existing `.profile`, plus an
+    ///   existing `.bashrc`
+    /// - any other shell: `.profile`
+    fn startup_files(&self, shell: Shell) -> Vec<PathBuf> {
+        let home = &self.home;
+        match shell {
+            Shell::Zsh => {
+                let dir = self.zdotdir.as_ref().unwrap_or(home);
+                vec![dir.join(".zprofile"), dir.join(".zshrc")]
+            }
+            Shell::Bash => {
+                let login = [".bash_profile", ".bash_login", ".profile"]
+                    .into_iter()
+                    .map(|name| home.join(name))
+                    .find(|path| path.exists())
+                    .unwrap_or_else(|| home.join(".bash_profile"));
+                let bashrc = home.join(".bashrc");
+                std::iter::once(login)
+                    .chain(bashrc.exists().then_some(bashrc))
+                    .collect()
+            }
+            Shell::Fish | Shell::Other => vec![home.join(".profile")],
+        }
+    }
+
+    /// The fish snippet, which fish sources from its `conf.d` at startup.
+    fn fish_conf(&self) -> PathBuf {
+        self.xdg_config_home
+            .clone()
+            .unwrap_or_else(|| self.home.join(".config"))
+            .join("fish")
+            .join("conf.d")
+            .join("fadogen.fish")
+    }
+}
+
+/// Quotes `value` as one POSIX shell word.
+#[cfg(unix)]
+fn sh_quote(value: &Path) -> String {
+    format!("'{}'", value.display().to_string().replace('\'', r"'\''"))
+}
+
+/// Quotes `value` as one fish word.
+#[cfg(unix)]
+fn fish_quote(value: &Path) -> String {
+    let escaped = value
+        .display()
+        .to_string()
+        .replace('\\', r"\\")
+        .replace('\'', r"\'");
+    format!("'{escaped}'")
+}
+
+/// A POSIX script that puts `bin_dir` first on PATH. A PATH that already
+/// starts with it is left alone, so nested shells do not stack copies; a
+/// PATH holding it further down, as `path_helper` leaves it in a nested
+/// login shell, gets it back in front.
+#[cfg(unix)]
+fn posix_env_script(bin_dir: &Path) -> String {
+    let bin = sh_quote(bin_dir);
     format!(
-        r#"# Fadogen PATH
-export PATH="{}:$PATH"
-"#,
-        bin_dir.display()
+        "# Generated by Fadogen: puts its bin directory first on PATH.\n\
+         case \"${{PATH}}\" in\n    \
+             {bin}|{bin}:*) ;;\n    \
+             *) export PATH={bin}\"${{PATH:+:${{PATH}}}}\" ;;\n\
+         esac\n"
     )
 }
 
+/// The fish snippet: `fish_add_path` moves the directory to the front
+/// without duplicating it, for this session only.
 #[cfg(unix)]
-fn has_fadogen_config(content: &str) -> bool {
-    content.contains(FADOGEN_MARKER)
+fn fish_script(bin_dir: &Path) -> String {
+    format!(
+        "# Generated by Fadogen: puts its bin directory first on PATH.\n\
+         fish_add_path --global --move --path {}\n",
+        fish_quote(bin_dir)
+    )
 }
 
+/// `content` with a Fadogen block sourcing `line`, or `None` when it already
+/// holds that exact block. A Fadogen block naming another script, left by
+/// another build of the app, is replaced.
 #[cfg(unix)]
-fn remove_fadogen_config(content: &str) -> String {
-    let mut result = Vec::new();
-    let mut skip_next = false;
-
-    for line in content.lines() {
-        if line.contains(FADOGEN_MARKER) {
-            skip_next = true;
+fn with_source_line(content: &str, line: &str) -> Option<String> {
+    let mut lines = content.lines().peekable();
+    let mut kept = Vec::new();
+    while let Some(current) = lines.next() {
+        if current == FADOGEN_MARKER {
+            if lines.peek() == Some(&line) {
+                return None;
+            }
+            lines.next_if(|next| next.starts_with(". "));
             continue;
         }
-        if skip_next {
-            skip_next = false;
-            // Skip the export PATH line that follows the marker
-            if line.trim().starts_with("export PATH=") {
-                continue;
-            }
-        }
-        result.push(line);
+        kept.push(current);
     }
 
-    let mut output = result.join("\n");
-    // Clean up trailing newlines
-    while output.ends_with("\n\n") {
-        output.pop();
+    let mut output = kept.join("\n").trim_end().to_string();
+    if !output.is_empty() {
+        output.push_str("\n\n");
     }
-    if !output.ends_with('\n') && !output.is_empty() {
-        output.push('\n');
+    output.push_str(&format!("{FADOGEN_MARKER}\n{line}\n"));
+    Some(output)
+}
+
+/// Adds the Fadogen block to the startup file `rc`, after backing it up.
+/// A symlinked file belongs to a dotfile manager, or to a read-only store
+/// under home-manager, and is left alone, as is a file that cannot be read.
+#[cfg(unix)]
+fn add_source_line(rc: &Path, line: &str) -> Result<()> {
+    if rc.is_symlink() {
+        log::warn!(
+            "[Shell] {} is a symlink, add this line to it yourself: {line}",
+            rc.display()
+        );
+        return Ok(());
     }
-    output
+    let existing = match std::fs::read_to_string(rc) {
+        Ok(content) => Some(content),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(ServiceError::Shell(format!(
+                "Cannot read {}: {e}",
+                rc.display()
+            )));
+        }
+    };
+    let Some(updated) = with_source_line(existing.as_deref().unwrap_or_default(), line) else {
+        return Ok(());
+    };
+
+    if existing.is_some() {
+        create_backup(rc)?;
+    }
+    if let Some(parent) = rc.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(rc, updated)?;
+    log::info!("[Shell] Enabled integration in {}", rc.display());
+    Ok(())
 }
 
 #[cfg(unix)]
 fn create_backup(config_path: &Path) -> Result<()> {
-    if !config_path.exists() {
-        return Ok(());
-    }
-
     let backup_dir = paths::shell_backups_dir()?;
     std::fs::create_dir_all(&backup_dir)?;
 
@@ -87,59 +241,31 @@ fn create_backup(config_path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Determines the shell config file to modify based on the user's shell.
-#[cfg(unix)]
-fn get_shell_config_path() -> Result<(std::path::PathBuf, String)> {
-    let home = dirs::home_dir()
-        .ok_or_else(|| ServiceError::Shell("Cannot determine home directory".into()))?;
-
-    // Detect shell from SHELL env var or use zsh as default (most common on macOS)
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
-
-    if shell.contains("fish") {
-        let config_path = home.join(".config/fish/conf.d/fadogen.fish");
-        Ok((config_path, "fish".to_string()))
-    } else if shell.contains("bash") {
-        let config_path = home.join(".bash_profile");
-        Ok((config_path, "bash".to_string()))
-    } else {
-        // Default to zsh (most common on macOS)
-        let config_path = home.join(".zshenv");
-        Ok((config_path, "zsh".to_string()))
-    }
-}
-
 #[cfg(unix)]
 fn enable_shell_integration_unix() -> Result<()> {
     let bin_dir = paths::bin_dir()?;
-    let (config_path, _shell_type) = get_shell_config_path()?;
+    let dirs = ShellDirs::from_env()?;
+    let shell = Shell::from_path(&super::login_shell());
 
-    if let Some(parent) = config_path.parent() {
-        std::fs::create_dir_all(parent)?;
+    if shell == Shell::Fish {
+        install_file(
+            &dirs.fish_conf(),
+            fish_script(&bin_dir).as_bytes(),
+            Mode::Regular,
+        )?;
+        return Ok(());
     }
 
-    let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
-    create_backup(&config_path)?;
-
-    // Remove old config if present
-    let cleaned = if has_fadogen_config(&existing) {
-        remove_fadogen_config(&existing)
-    } else {
-        existing
-    };
-
-    // Generate new config (simple PATH export)
-    let config_snippet = generate_path_config(&bin_dir);
-
-    let new_content = if cleaned.is_empty() {
-        config_snippet
-    } else {
-        format!("{}\n{}", cleaned.trim_end(), config_snippet)
-    };
-
-    std::fs::write(&config_path, new_content)?;
-    log::info!("[Shell] Enabled integration in {}", config_path.display());
-
+    let env_script = paths::shell_env_script()?;
+    install_file(
+        &env_script,
+        posix_env_script(&bin_dir).as_bytes(),
+        Mode::Regular,
+    )?;
+    let line = format!(". {}", sh_quote(&env_script));
+    for rc in dirs.startup_files(shell) {
+        add_source_line(&rc, &line)?;
+    }
     Ok(())
 }
 
@@ -147,34 +273,63 @@ fn enable_shell_integration_unix() -> Result<()> {
 // WINDOWS IMPLEMENTATION
 // ============================================================================
 
+/// `path` with `entry` in front, or `None` when it already lists `entry`,
+/// compared as Windows does: case-insensitively, trailing `\` ignored.
+#[cfg(any(windows, test))]
+fn prepend_path_entry(path: &str, entry: &str) -> Option<String> {
+    let normalize = |p: &str| p.trim().trim_end_matches('\\').to_lowercase();
+    let wanted = normalize(entry);
+    if path.split(';').any(|p| normalize(p) == wanted) {
+        return None;
+    }
+    Some(if path.is_empty() {
+        entry.to_string()
+    } else {
+        format!("{entry};{path}")
+    })
+}
+
+/// Prepends the bin directory to the user `Path`. The value is written back
+/// as `REG_EXPAND_SZ`, the type that keeps its `%USERPROFILE%`-style entries
+/// expanding, and is left untouched when it cannot be read as a string.
 #[cfg(windows)]
 fn enable_shell_integration_windows() -> Result<()> {
     use winreg::RegKey;
-    use winreg::enums::*;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_EXPAND_SZ, REG_SZ};
+    use winreg::types::{FromRegValue, ToRegValue};
 
     let bin_dir = paths::bin_dir()?;
-    let bin_str = bin_dir.to_string_lossy().to_string();
+    let bin_str = bin_dir.to_string_lossy();
 
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let env = hkcu
+    let env = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey_with_flags("Environment", KEY_READ | KEY_WRITE)
         .map_err(|e| ServiceError::Shell(format!("Failed to open registry: {}", e)))?;
 
-    let current: String = env.get_value("Path").unwrap_or_default();
-
-    // Check if already present (case-insensitive on Windows)
-    if current.split(';').any(|p| p.eq_ignore_ascii_case(&bin_str)) {
-        return Ok(());
-    }
-
-    // Prepend bin_dir to PATH
-    let new_path = if current.is_empty() {
-        bin_str
-    } else {
-        format!("{};{}", bin_str, current)
+    let current = match env.get_raw_value("Path") {
+        Ok(value) if matches!(value.vtype, REG_SZ | REG_EXPAND_SZ) => {
+            String::from_reg_value(&value)?
+        }
+        Ok(value) => {
+            log::warn!(
+                "[Shell] The user Path is a {:?}, not a string; leaving it unchanged",
+                value.vtype
+            );
+            return Ok(());
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return Err(ServiceError::Shell(format!(
+                "Failed to read the user Path: {e}"
+            )));
+        }
     };
 
-    env.set_value("Path", &new_path)
+    let Some(new_path) = prepend_path_entry(&current, &bin_str) else {
+        return Ok(());
+    };
+    let mut value = new_path.to_reg_value();
+    value.vtype = REG_EXPAND_SZ;
+    env.set_raw_value("Path", &value)
         .map_err(|e| ServiceError::Shell(format!("Failed to set PATH: {}", e)))?;
 
     broadcast_environment_change();
@@ -217,52 +372,260 @@ pub(crate) fn enable_shell_integration() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn prepends_a_missing_entry() {
+        assert_eq!(
+            prepend_path_entry(r"C:\Windows;%USERPROFILE%\bin", r"C:\Fadogen\bin").as_deref(),
+            Some(r"C:\Fadogen\bin;C:\Windows;%USERPROFILE%\bin")
+        );
+    }
+
+    #[test]
+    fn an_empty_path_becomes_the_entry() {
+        assert_eq!(
+            prepend_path_entry("", r"C:\Fadogen\bin").as_deref(),
+            Some(r"C:\Fadogen\bin")
+        );
+    }
+
+    #[test]
+    fn a_listed_entry_is_matched_as_windows_does() {
+        let path = r"C:\Windows;c:\fadogen\BIN\;C:\Git\bin";
+        assert_eq!(prepend_path_entry(path, r"C:\Fadogen\bin"), None);
+    }
+
     #[cfg(unix)]
     mod unix_tests {
         use super::super::*;
+        use std::process::Command;
+        use tempfile::TempDir;
 
-        #[test]
-        fn test_has_fadogen_config() {
-            assert!(has_fadogen_config("# Fadogen PATH\nexport PATH=..."));
-            assert!(!has_fadogen_config("export PATH=/usr/bin"));
-            assert!(!has_fadogen_config(""));
+        const LINE: &str = ". '/app/shell/env'";
+
+        fn dirs(home: &Path) -> ShellDirs {
+            ShellDirs {
+                home: home.to_path_buf(),
+                zdotdir: None,
+                xdg_config_home: None,
+            }
+        }
+
+        /// Sources the env script for `bin` under `path` and returns the PATH.
+        fn path_after_sourcing(bin: &Path, path: &str) -> String {
+            let temp = TempDir::new().unwrap();
+            let script = temp.path().join("env");
+            std::fs::write(&script, posix_env_script(bin)).unwrap();
+            let output = Command::new("/bin/sh")
+                .arg("-c")
+                .arg(r#". "$1" && printf '%s' "$PATH""#)
+                .arg("sh")
+                .arg(&script)
+                .env("PATH", path)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
         }
 
         #[test]
-        fn test_remove_fadogen_config() {
-            let content = "export FOO=bar\n\n# Fadogen PATH\nexport PATH=\"/fadogen/bin:$PATH\"\n\nexport BAZ=qux\n";
-            let result = remove_fadogen_config(content);
-
-            assert!(!result.contains("Fadogen PATH"));
-            assert!(!result.contains("/fadogen/bin"));
-            assert!(result.contains("FOO=bar"));
-            assert!(result.contains("BAZ=qux"));
+        fn detects_the_shell_from_its_path() {
+            assert_eq!(Shell::from_path(Path::new("/bin/bash")), Shell::Bash);
+            assert_eq!(
+                Shell::from_path(Path::new("/opt/homebrew/bin/zsh")),
+                Shell::Zsh
+            );
+            assert_eq!(
+                Shell::from_path(Path::new("/usr/local/bin/fish")),
+                Shell::Fish
+            );
+            assert_eq!(Shell::from_path(Path::new("/bin/dash")), Shell::Other);
+            assert_eq!(Shell::from_path(Path::new("/bin/bashful")), Shell::Other);
         }
 
         #[test]
-        fn test_generate_path_config() {
-            let config = generate_path_config(Path::new("/app/bin"));
-            assert!(config.contains("# Fadogen PATH"));
-            assert!(config.contains("export PATH=\"/app/bin:$PATH\""));
+        fn the_env_script_prepends_the_bin_directory() {
+            let bin = Path::new("/Users/me/Library/Application Support/app/bin");
+            assert_eq!(
+                path_after_sourcing(bin, "/usr/bin:/bin"),
+                format!("{}:/usr/bin:/bin", bin.display())
+            );
         }
-    }
 
-    #[cfg(windows)]
-    mod windows_tests {
         #[test]
-        fn test_path_operations() {
-            let bin_dir = r"C:\Fadogen\bin";
-            let existing = r"C:\Windows\System32;C:\Git\bin";
+        fn the_env_script_keeps_a_path_that_starts_with_it() {
+            let bin = Path::new("/app/bin");
+            assert_eq!(
+                path_after_sourcing(bin, "/app/bin:/usr/bin"),
+                "/app/bin:/usr/bin"
+            );
+        }
 
-            let prepended = format!("{};{}", bin_dir, existing);
-            assert!(prepended.starts_with(bin_dir));
+        /// A nested login shell on macOS, after `path_helper` moved it back.
+        #[test]
+        fn the_env_script_moves_it_back_in_front() {
+            let bin = Path::new("/app/bin");
+            assert_eq!(
+                path_after_sourcing(bin, "/usr/local/bin:/app/bin"),
+                "/app/bin:/usr/local/bin:/app/bin"
+            );
+        }
 
-            let with_fadogen = format!("{};{}", bin_dir.to_lowercase(), existing);
-            let removed: Vec<&str> = with_fadogen
-                .split(';')
-                .filter(|p| !p.eq_ignore_ascii_case(bin_dir))
-                .collect();
-            assert!(!removed.iter().any(|p| p.contains("Fadogen")));
+        #[test]
+        fn the_env_script_handles_an_empty_path_and_quotes() {
+            let bin = Path::new("/it's here/bin");
+            assert_eq!(path_after_sourcing(bin, ""), "/it's here/bin");
+        }
+
+        #[test]
+        fn the_fish_snippet_moves_the_directory_to_the_front() {
+            let script = fish_script(Path::new("/it's/bin"));
+            assert!(script.contains(r"fish_add_path --global --move --path '/it\'s/bin'"));
+        }
+
+        #[test]
+        fn zsh_sources_it_from_zprofile_and_zshrc() {
+            let temp = TempDir::new().unwrap();
+            let home = temp.path();
+            assert_eq!(
+                dirs(home).startup_files(Shell::Zsh),
+                vec![home.join(".zprofile"), home.join(".zshrc")]
+            );
+
+            let zdotdir = home.join(".config/zsh");
+            let dirs = ShellDirs {
+                zdotdir: Some(zdotdir.clone()),
+                ..dirs(home)
+            };
+            assert_eq!(
+                dirs.startup_files(Shell::Zsh),
+                vec![zdotdir.join(".zprofile"), zdotdir.join(".zshrc")]
+            );
+        }
+
+        /// Debian and Ubuntu ship `.profile` and `.bashrc` only.
+        #[test]
+        fn bash_never_hides_an_existing_profile() {
+            let temp = TempDir::new().unwrap();
+            let home = temp.path();
+            std::fs::write(home.join(".profile"), "").unwrap();
+            std::fs::write(home.join(".bashrc"), "").unwrap();
+
+            assert_eq!(
+                dirs(home).startup_files(Shell::Bash),
+                vec![home.join(".profile"), home.join(".bashrc")]
+            );
+        }
+
+        #[test]
+        fn bash_prefers_the_login_file_bash_reads_first() {
+            let temp = TempDir::new().unwrap();
+            let home = temp.path();
+            std::fs::write(home.join(".bash_login"), "").unwrap();
+            std::fs::write(home.join(".profile"), "").unwrap();
+
+            assert_eq!(
+                dirs(home).startup_files(Shell::Bash),
+                vec![home.join(".bash_login")]
+            );
+        }
+
+        #[test]
+        fn bash_creates_bash_profile_when_no_login_file_exists() {
+            let temp = TempDir::new().unwrap();
+            let home = temp.path();
+            assert_eq!(
+                dirs(home).startup_files(Shell::Bash),
+                vec![home.join(".bash_profile")]
+            );
+        }
+
+        #[test]
+        fn other_shells_read_profile() {
+            let temp = TempDir::new().unwrap();
+            let home = temp.path();
+            assert_eq!(
+                dirs(home).startup_files(Shell::Other),
+                vec![home.join(".profile")]
+            );
+        }
+
+        #[test]
+        fn the_fish_snippet_follows_xdg_config_home() {
+            let home = Path::new("/home/me");
+            assert_eq!(
+                dirs(home).fish_conf(),
+                home.join(".config/fish/conf.d/fadogen.fish")
+            );
+            let dirs = ShellDirs {
+                xdg_config_home: Some(PathBuf::from("/xdg")),
+                ..dirs(home)
+            };
+            assert_eq!(dirs.fish_conf(), Path::new("/xdg/fish/conf.d/fadogen.fish"));
+        }
+
+        #[test]
+        fn appends_the_block_after_the_user_content() {
+            assert_eq!(
+                with_source_line("export FOO=bar\n", LINE).as_deref(),
+                Some("export FOO=bar\n\n# Fadogen\n. '/app/shell/env'\n")
+            );
+            assert_eq!(
+                with_source_line("", LINE).as_deref(),
+                Some("# Fadogen\n. '/app/shell/env'\n")
+            );
+        }
+
+        #[test]
+        fn a_present_block_needs_no_write() {
+            let content = "export FOO=bar\n\n# Fadogen\n. '/app/shell/env'\n\nalias ll='ls -l'\n";
+            assert_eq!(with_source_line(content, LINE), None);
+        }
+
+        #[test]
+        fn replaces_the_block_of_another_build() {
+            let content = "# Fadogen\n. '/dev/shell/env'\nalias ll='ls -l'\n";
+            assert_eq!(
+                with_source_line(content, LINE).as_deref(),
+                Some("alias ll='ls -l'\n\n# Fadogen\n. '/app/shell/env'\n")
+            );
+        }
+
+        #[test]
+        fn leaves_a_symlinked_startup_file_alone() {
+            let temp = TempDir::new().unwrap();
+            let target = temp.path().join("dotfiles-zshrc");
+            let rc = temp.path().join(".zshrc");
+            std::fs::write(&target, "managed\n").unwrap();
+            std::os::unix::fs::symlink(&target, &rc).unwrap();
+
+            add_source_line(&rc, LINE).unwrap();
+
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), "managed\n");
+        }
+
+        #[test]
+        fn an_unreadable_startup_file_is_not_overwritten() {
+            let temp = TempDir::new().unwrap();
+            let rc = temp.path().join(".profile");
+            std::fs::write(&rc, b"caf\xe9\n").unwrap();
+
+            assert!(add_source_line(&rc, LINE).is_err());
+            assert_eq!(std::fs::read(&rc).unwrap(), b"caf\xe9\n");
+        }
+
+        #[test]
+        fn creates_a_missing_startup_file() {
+            let temp = TempDir::new().unwrap();
+            let rc = temp.path().join(".zprofile");
+
+            add_source_line(&rc, LINE).unwrap();
+
+            assert_eq!(
+                std::fs::read_to_string(&rc).unwrap(),
+                "# Fadogen\n. '/app/shell/env'\n"
+            );
         }
     }
 }
