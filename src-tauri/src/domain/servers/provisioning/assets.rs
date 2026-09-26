@@ -151,6 +151,12 @@ mod tests {
                     .find_map(|name| task.get(&Yaml::from_str(name)));
                 match module {
                     Some(Yaml::Hash(args)) => {
+                        // A YAML merge key would hand the module arguments this
+                        // scan never reads.
+                        assert!(
+                            !args.contains_key(&Yaml::from_str("<<")),
+                            "{source} merges a file action's arguments from an anchor"
+                        );
                         // Ansible merges task-level `args` into the module's.
                         assert!(
                             !task.contains_key(&Yaml::from_str("args")),
@@ -271,7 +277,7 @@ mod tests {
         };
         for item in items {
             assert!(
-                !item.contains("{{"),
+                !item.contains("{{") && !item.contains("{%"),
                 "{source} templates {path} in a way this scan cannot resolve"
             );
             let item = item.trim_matches('/');
