@@ -45,8 +45,9 @@ and playbooks.
 
 Measured with Tart 2.38.0 on macOS 27.0, in a Debian 13 arm64 VM with Podman
 5.4.2, and the Caddy 2.11.4 image built from this tree with the pinned
-`caddy-dns/cloudflare` module. The DNS-01 scenario passed in 86 seconds, and the
-whole qualification around it passed, reboot included.
+`caddy-dns/cloudflare` module, on commit `bc5fea23` on 2026-09-26. The DNS-01
+scenario passed in 56 seconds, and the whole qualification around it passed,
+reboot included, with 46,162 HTTPS requests and zero failures.
 
 - The token file is `deploy:deploy` in mode `0600`, in a `deploy:deploy`
   directory in mode `0700`, and holds exactly the deposited value. The proxy
