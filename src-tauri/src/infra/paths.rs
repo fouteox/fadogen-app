@@ -477,6 +477,7 @@ pub fn shell_backups_dir() -> Result<PathBuf> {
 
 /// The POSIX script the shell startup files source to put `bin_dir()` on PATH.
 /// Outside `bin_dir()`, where a file named `env` would shadow `/usr/bin/env`.
+#[cfg(unix)]
 pub fn shell_env_script() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("shell").join("env"))
 }
