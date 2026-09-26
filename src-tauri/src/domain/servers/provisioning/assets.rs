@@ -219,6 +219,21 @@ mod tests {
                 || path.trim() == "/",
             "{source} spells {path} in a non-canonical form"
         );
+        // The file module expands `~user` and environment variables after
+        // YAML parsing, so such a path could name deploy's home unseen.
+        assert!(
+            !path.trim().starts_with('~') && !path.contains('$'),
+            "{source} leaves {path} to user or variable expansion"
+        );
+        // A link shares its mode with another name the scan keys separately,
+        // so two declarations on one inode would never meet.
+        assert!(
+            !(matches!(
+                args.get(&Yaml::from_str("state")).and_then(Yaml::as_str),
+                Some("hard" | "link")
+            ) && args.contains_key(&Yaml::from_str("mode"))),
+            "{source} sets a mode through a link at {path}"
+        );
         let Some(relative) = path.trim().strip_prefix(DEPLOY_HOME) else {
             // Any other spelling of deploy's home would escape both checks.
             assert!(
