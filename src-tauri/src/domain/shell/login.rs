@@ -1,0 +1,186 @@
+//! The user's login shell and what it configures.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The user's login shell: `$SHELL`, else the account's shell from the user
+/// database, which a desktop session may not export, else the platform
+/// default.
+pub fn login_shell() -> PathBuf {
+    pick_login_shell(std::env::var_os("SHELL"), account_shell)
+}
+
+fn pick_login_shell(
+    shell_env: Option<OsString>,
+    account_shell: impl FnOnce() -> Option<PathBuf>,
+) -> PathBuf {
+    shell_env
+        .filter(|shell| !shell.is_empty())
+        .map(PathBuf::from)
+        .or_else(account_shell)
+        .unwrap_or_else(|| {
+            if cfg!(target_os = "macos") {
+                "/bin/zsh".into()
+            } else {
+                "/bin/sh".into()
+            }
+        })
+}
+
+/// The shell recorded for the current user in the user database.
+fn account_shell() -> Option<PathBuf> {
+    let user = nix::unistd::User::from_uid(nix::unistd::Uid::current()).ok()??;
+    (!user.shell.as_os_str().is_empty()).then_some(user.shell)
+}
+
+/// Reads the environment variable `name` as `shell` configures it for an
+/// interactive login shell, without touching this process's environment.
+/// Returns `None` when the variable is empty or unset, or when the shell
+/// fails or does not answer within `timeout`.
+pub fn login_shell_var(shell: &Path, name: &str, timeout: Duration) -> Option<OsString> {
+    use std::io::Read;
+    use std::os::unix::ffi::OsStringExt;
+    use std::process::Stdio;
+    use std::time::Instant;
+
+    const MARKER: &str = "__FADOGEN_LOGIN_VAR__";
+    let mut child = crate::infra::command::silent_cmd(shell)
+        .arg("-ilc")
+        .arg(format!("printf '{MARKER}%s{MARKER}' \"${{{name}}}\""))
+        // Keeps Oh My Zsh from blocking on its update prompt.
+        .env("DISABLE_AUTO_UPDATE", "true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+
+    // Drain stdout on its own thread so a chatty profile cannot fill the pipe
+    // and stall the shell before it exits.
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        stdout.read_to_end(&mut buffer).map(|_| buffer)
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // Timed out or unwaitable: stop the shell and abandon the reader,
+            // which a process spawned by the profile may keep blocked.
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+
+    let stdout = reader.join().ok()?.ok()?;
+    let marker = MARKER.as_bytes();
+    let start = find(&stdout, marker)? + marker.len();
+    let end = start + find(&stdout[start..], marker)?;
+    let value = &stdout[start..end];
+    (!value.is_empty()).then(|| OsString::from_vec(value.to_vec()))
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn install_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_shell_variable_wins() {
+        assert_eq!(
+            pick_login_shell(Some("/bin/zsh".into()), || Some("/bin/bash".into())),
+            Path::new("/bin/zsh")
+        );
+    }
+
+    #[test]
+    fn without_the_variable_the_account_shell_is_used() {
+        assert_eq!(
+            pick_login_shell(None, || Some("/usr/bin/fish".into())),
+            Path::new("/usr/bin/fish")
+        );
+        assert_eq!(
+            pick_login_shell(Some("".into()), || Some("/usr/bin/fish".into())),
+            Path::new("/usr/bin/fish")
+        );
+    }
+
+    #[test]
+    fn the_account_database_names_a_shell() {
+        assert!(account_shell().is_some_and(|shell| shell.is_absolute()));
+    }
+
+    #[test]
+    fn reads_a_variable_configured_by_the_login_shell() {
+        let root = tempfile::tempdir().unwrap();
+        // Stands in for a user shell: profile noise on stdout, then the command
+        // it was asked to run by `-ilc <command>`, under the configured variables.
+        let shell = install_script(
+            root.path(),
+            "fake-shell",
+            "#!/bin/sh\necho 'Welcome back!'\nPATH=/opt/vite-plus/bin:/usr/bin:/bin\nZDOTDIR='/home/me/.config/zsh'\nexport PATH ZDOTDIR\neval \"$2\"\n",
+        );
+
+        assert_eq!(
+            login_shell_var(&shell, "PATH", Duration::from_secs(5)),
+            Some("/opt/vite-plus/bin:/usr/bin:/bin".into())
+        );
+        assert_eq!(
+            login_shell_var(&shell, "ZDOTDIR", Duration::from_secs(5)),
+            Some("/home/me/.config/zsh".into())
+        );
+    }
+
+    #[test]
+    fn an_unset_variable_reads_as_none() {
+        let root = tempfile::tempdir().unwrap();
+        let shell = install_script(root.path(), "fake-shell", "#!/bin/sh\neval \"$2\"\n");
+
+        assert_eq!(
+            login_shell_var(&shell, "FADOGEN_UNSET_VARIABLE", Duration::from_secs(5)),
+            None
+        );
+    }
+
+    #[test]
+    fn gives_up_on_a_login_shell_that_does_not_answer_in_time() {
+        let root = tempfile::tempdir().unwrap();
+        // A profile that blocks on a network call or a prompt waiting for input.
+        let shell = install_script(
+            root.path(),
+            "slow-shell",
+            "#!/bin/sh\nsleep 3\neval \"$2\"\n",
+        );
+
+        let started = std::time::Instant::now();
+        let path = login_shell_var(&shell, "PATH", Duration::from_millis(200));
+
+        assert_eq!(path, None);
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+}

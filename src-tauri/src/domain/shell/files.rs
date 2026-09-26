@@ -11,13 +11,25 @@ pub(super) enum Mode {
     Regular,
 }
 
-/// Puts `contents` at `target` unless it already holds them, and reports
-/// whether it wrote. The new file is staged next to the target and renamed
-/// over it, so a reader never sees a partial file and a hard link sharing
-/// the old one is left alone.
+impl Mode {
+    /// The Unix permissions of a file installed with this mode.
+    #[cfg(unix)]
+    fn permissions(self) -> std::fs::Permissions {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::Permissions::from_mode(match self {
+            Mode::Executable => 0o755,
+            Mode::Regular => 0o644,
+        })
+    }
+}
+
+/// Puts `contents` at `target` with `mode` unless it already holds them, and
+/// reports whether it changed anything. The new file is staged next to the
+/// target and renamed over it, so a reader never sees a partial file and a
+/// hard link sharing the old one is left alone.
 pub(super) fn install_file(target: &Path, contents: &[u8], mode: Mode) -> io::Result<bool> {
     if std::fs::read(target).is_ok_and(|current| current == contents) {
-        return Ok(false);
+        return repair_mode(target, mode);
     }
     let dir = target
         .parent()
@@ -27,23 +39,32 @@ pub(super) fn install_file(target: &Path, contents: &[u8], mode: Mode) -> io::Re
     let mut staged = tempfile::NamedTempFile::new_in(dir)?;
     staged.write_all(contents)?;
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let bits = match mode {
-            Mode::Executable => 0o755,
-            Mode::Regular => 0o644,
-        };
-        staged
-            .as_file()
-            .set_permissions(std::fs::Permissions::from_mode(bits))?;
-    }
-    #[cfg(not(unix))]
-    let _ = mode;
+    staged.as_file().set_permissions(mode.permissions())?;
 
     #[cfg(windows)]
     move_aside(target)?;
     staged.persist(target).map_err(|e| e.error)?;
     Ok(true)
+}
+
+/// Restores the mode of a file whose contents are already right: a copy of
+/// the app data that drops Unix modes keeps the bytes but not the
+/// executable bit.
+#[cfg(unix)]
+fn repair_mode(target: &Path, mode: Mode) -> io::Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+    let wanted = mode.permissions();
+    if std::fs::metadata(target)?.permissions().mode() & 0o777 == wanted.mode() {
+        return Ok(false);
+    }
+    std::fs::set_permissions(target, wanted)?;
+    Ok(true)
+}
+
+/// Windows runs a file by its extension and has no mode to repair.
+#[cfg(not(unix))]
+fn repair_mode(_target: &Path, _mode: Mode) -> io::Result<bool> {
+    Ok(false)
 }
 
 /// Windows refuses to replace a file a running process maps, `php.exe`
@@ -118,6 +139,21 @@ mod tests {
 
         assert_eq!(std::fs::read(&shared).unwrap(), b"binary");
         assert_eq!(std::fs::read(&target).unwrap(), b"wrapper");
+    }
+
+    /// Restoring app data with a tool that drops Unix modes keeps the bytes.
+    #[cfg(unix)]
+    #[test]
+    fn repairs_a_lost_executable_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("php");
+        install_file(&target, b"shim", Mode::Executable).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert!(install_file(&target, b"shim", Mode::Executable).unwrap());
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
     }
 
     #[cfg(unix)]

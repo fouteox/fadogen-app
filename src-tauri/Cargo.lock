@@ -2322,6 +2322,7 @@ dependencies = [
  "log",
  "loro",
  "netstat2",
+ "nix",
  "notify",
  "notify-debouncer-full",
  "parking_lot",
