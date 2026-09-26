@@ -4,7 +4,7 @@
 name = "fadogen-provisioning-tests"
 version = "0.0.0"
 requires-python = "==3.14.*"
-dependencies = ["ansible-core==2.21.0"]
+dependencies = ["ansible-core==2.21.1rc1"]
 
 [tool.uv]
 package = false
