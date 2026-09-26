@@ -58,8 +58,8 @@ pub fn strip_ansi(text: &str) -> String {
 mod tests {
     use super::*;
 
-    /// vp colors its diagnostics even without a TTY, and the app shows that
-    /// text verbatim in its error banner.
+    /// A tool that vp runs may color its diagnostics despite `NO_COLOR`, and
+    /// the app shows that text verbatim in its error banner.
     #[test]
     fn strip_ansi_removes_color_and_style_sequences() {
         let colored = "\x1b[1m\x1b[31merror:\x1b[39m\x1b[0m yarn v1.0.0 is not installed";
