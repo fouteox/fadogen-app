@@ -614,7 +614,10 @@ mod tests {
             admin_private_key: Some("ADMIN".to_string()),
             admin_public_key: Some("ADMINPUB".to_string()),
             tunnel: None,
-            dns_providers: vec![crate::domain::dns01::provider::Dns01Provider::Cloudflare],
+            dns_providers: vec![crate::domain::dns01::provider::Dns01Credential {
+                provider: crate::domain::dns01::provider::Dns01Provider::Cloudflare,
+                zone: "example.com".to_string(),
+            }],
             rotated_generation: 0,
             rotation_in_progress: false,
             rotation_error: None,

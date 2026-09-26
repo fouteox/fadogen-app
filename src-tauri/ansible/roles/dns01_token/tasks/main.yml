@@ -4,11 +4,12 @@
     that:
       - fadogen_target_user == 'deploy'
       - fadogen_dns01_token_file is defined
-      - fadogen_dns01_token_name is match('^[a-z0-9]+\.token$')
+      # <module>/<zone>.token, the zone a DNS name of non-empty labels.
+      - fadogen_dns01_token_path is match('^[a-z0-9]+/[a-z0-9-]+(\.[a-z0-9-]+)+\.token$')
     fail_msg: Supply the DNS-01 token through its private run file.
 
 # The production proxy mounts its configuration directory on /etc/caddy, so a
-# TLS policy names the token by `{file./etc/caddy/dns01/<provider>.token}`.
+# TLS policy names the token by `{file./etc/caddy/dns01/<module>/<zone>.token}`.
 # Each level is created with its owner, the file module setting only the leaf.
 # `.config` belongs to the provisioning's podman role, which sets its mode.
 - name: Create every owned level of the token directory
@@ -22,12 +23,13 @@
     - .config/fadogen
     - .config/fadogen/caddy
     - .config/fadogen/caddy/dns01
+    - .config/fadogen/caddy/dns01/{{ fadogen_dns01_token_path | dirname }}
 
 - name: Deposit the token readable by the deployment account only
   ansible.builtin.copy:
     src: "{{ fadogen_dns01_token_file }}"
     remote_src: true
-    dest: /home/{{ fadogen_target_user }}/.config/fadogen/caddy/dns01/{{ fadogen_dns01_token_name }}
+    dest: /home/{{ fadogen_target_user }}/.config/fadogen/caddy/dns01/{{ fadogen_dns01_token_path }}
     owner: "{{ fadogen_target_user }}"
     group: "{{ fadogen_target_user }}"
     mode: "0600"

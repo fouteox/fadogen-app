@@ -26,7 +26,7 @@ and playbooks.
    are read with `stat` as `deploy`. The proxy container's identifier is taken
    before and after.
 2. A bench configuration, the current one with a TLS automation policy whose
-   ACME issuer names `{file./etc/caddy/dns01/cloudflare.token}` as the
+   ACME issuer names `{file./etc/caddy/dns01/cloudflare/example.com.token}` as the
    Cloudflare `api_token`, is loaded through the admin socket. No route serves
    its subject, so no certificate is requested.
 3. Only the file changes, to a value the pinned `caddy-dns/cloudflare` module
@@ -36,8 +36,9 @@ and playbooks.
    load it ignores, and the test counts those lines.
 4. A second valid token is deposited through `deposit_token`, whose playbook
    reloads the current configuration. The count of ignored loads must not move.
-   The production configuration is then restored and the container identifier
-   compared.
+   A token for a second zone is then deposited, and must get its own file and
+   leave the first one as it is. The production configuration is restored and
+   the container identifier compared.
 5. The server is re-provisioned through the app's `reprovision`, then the token
    file's owner, mode, modification time and digest are compared.
 

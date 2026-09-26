@@ -492,13 +492,14 @@ impl ServerService {
         Ok(blob_update)
     }
 
-    /// Records that `provider`'s DNS-01 token is deposited on the server, once:
-    /// registering it again after a token replacement leaves the list as is.
-    pub async fn register_dns01_provider(
+    /// Records that a DNS-01 token for `credential` is deposited on the
+    /// server, once: registering it again after a token replacement leaves the
+    /// list as is.
+    pub async fn register_dns01_credential(
         &self,
         team_id: &str,
         server_id: &str,
-        provider: crate::domain::dns01::provider::Dns01Provider,
+        credential: crate::domain::dns01::provider::Dns01Credential,
     ) -> Result<BlobUpdate> {
         let sid = server_id.to_string();
         let ((), blob_update) = self
@@ -513,8 +514,8 @@ impl ServerService {
                             "Server {sid} not found"
                         ))
                     })?;
-                if !server.dns_providers.contains(&provider) {
-                    server.dns_providers.push(provider);
+                if !server.dns_providers.contains(&credential) {
+                    server.dns_providers.push(credential);
                 }
                 Ok(())
             })
@@ -1304,8 +1305,8 @@ mod tunnel_rotation_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_dns01_provider_joins_the_server_once_and_the_gesture_replays() {
-        use crate::domain::dns01::provider::Dns01Provider;
+    async fn each_dns01_zone_joins_the_server_once_and_the_gesture_replays() {
+        use crate::domain::dns01::provider::{Dns01Credential, Dns01Provider};
         let (_dir, pool, team_id, secret) = setup().await;
         let team = TeamService::with_key(pool.clone(), secret.clone());
         let service = ServerService::new(TeamService::with_key(pool.clone(), secret.clone()));
@@ -1317,18 +1318,29 @@ mod tunnel_rotation_tests {
         })
         .await
         .expect("inject server");
+        let zone = |zone: &str| Dns01Credential {
+            provider: Dns01Provider::Cloudflare,
+            zone: zone.into(),
+        };
 
-        for _ in 0..2 {
+        for credential in [
+            zone("example.com"),
+            zone("example.com"),
+            zone("example.org"),
+        ] {
             service
-                .register_dns01_provider(&team_id, "srv-1", Dns01Provider::Cloudflare)
+                .register_dns01_credential(&team_id, "srv-1", credential)
                 .await
-                .expect("register the provider");
-            let server = service.get_server(&team_id, "srv-1").await.unwrap();
-            assert_eq!(server.dns_providers, vec![Dns01Provider::Cloudflare]);
+                .expect("register the credential");
         }
+        let server = service.get_server(&team_id, "srv-1").await.unwrap();
+        assert_eq!(
+            server.dns_providers,
+            vec![zone("example.com"), zone("example.org")]
+        );
 
         let missing = service
-            .register_dns01_provider(&team_id, "srv-2", Dns01Provider::Cloudflare)
+            .register_dns01_credential(&team_id, "srv-2", zone("example.com"))
             .await;
         assert!(missing.is_err(), "an unknown server is refused");
     }
