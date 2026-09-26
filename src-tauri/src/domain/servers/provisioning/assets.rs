@@ -87,6 +87,33 @@ mod tests {
     }
 
     #[test]
+    fn only_the_deposit_touches_the_dns01_token_and_no_task_removes_proxy_files() {
+        // Re-provisioning and a new proxy preparation keep the deposited
+        // DNS-01 token: no other role names its directory, and no task
+        // removes anything under the proxy's configuration directory.
+        for file in bundle() {
+            let contents = String::from_utf8_lossy(file.contents);
+            if contents.contains("fadogen/caddy/dns01") {
+                assert!(
+                    file.relative_path.starts_with("roles/dns01_token/"),
+                    "{} names the DNS-01 token directory",
+                    file.relative_path
+                );
+            }
+            if file.relative_path.ends_with(".yml") && contents.contains("fadogen/caddy") {
+                assert!(
+                    !contents.contains("state: absent"),
+                    "{} removes a path near the proxy configuration",
+                    file.relative_path
+                );
+            }
+        }
+        let files = bundle();
+        let paths: Vec<&str> = files.iter().map(|f| f.relative_path.as_str()).collect();
+        assert!(paths.contains(&"playbooks/configure-dns01-token.yml"));
+    }
+
+    #[test]
     fn bundle_files_are_non_empty() {
         let files = bundle();
         assert!(!files.is_empty());
