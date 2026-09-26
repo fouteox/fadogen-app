@@ -256,7 +256,7 @@ mod tests {
             other => panic!("{source} declares a non-scalar mode {other:?} on {path}"),
         };
         assert!(
-            !mode.contains("{{") && !mode.contains("{%"),
+            !mode.contains('{'),
             "{source} templates the mode of {path}, which this scan cannot resolve"
         );
         let items: Vec<String> = if relative.contains("{{ item }}") {
@@ -277,7 +277,8 @@ mod tests {
         };
         for item in items {
             assert!(
-                !item.contains("{{") && !item.contains("{%"),
+                // Any brace left is a Jinja delimiter the scan cannot render.
+                !item.contains('{'),
                 "{source} templates {path} in a way this scan cannot resolve"
             );
             let item = item.trim_matches('/');
