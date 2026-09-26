@@ -160,8 +160,7 @@ pub fn clear(
             Err(e) => return Err(e),
         }
     }
-    #[cfg(unix)]
-    if removed {
+    if cfg!(unix) && removed {
         std::fs::File::open(directory(reference_dir))?.sync_all()?;
     }
     Ok(())
