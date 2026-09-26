@@ -428,10 +428,11 @@ pub struct Server {
     /// Cloudflare Tunnel configuration, when zero-trust SSH access is requested.
     /// `None` for a server reached directly over SSH.
     pub tunnel: Option<ServerTunnel>,
-    /// lego DNS provider codes registered on this server for the ACME DNS-01
-    /// challenge (e.g. `cloudflare`, `digitalocean`). Preserved for the site
-    /// deployment flow, which will accumulate one code per DNS host serving a
-    /// deployed site; nothing consumes them until then. Empty for tunneled
+    /// DNS-01 providers registered on this server for the ACME challenge, by
+    /// their Caddy module name `Dns01Provider::caddy_module`, such as
+    /// `cloudflare`. Preserved for the site deployment flow, which will
+    /// accumulate one provider per DNS host serving a deployed site; nothing
+    /// consumes them until then. Empty for tunneled
     /// servers (Cloudflare terminates TLS at its edge) and for freshly
     /// provisioned servers.
     #[serde(default)]
