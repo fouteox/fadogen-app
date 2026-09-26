@@ -38,3 +38,6 @@ src-tauri/resources/
 # Python bytecode
 __pycache__/
 *.py[cod]
+
+# The uv environment of the provisioning tests
+.venv/
