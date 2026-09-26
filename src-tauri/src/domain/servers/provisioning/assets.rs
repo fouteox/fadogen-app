@@ -145,8 +145,12 @@ mod tests {
                 let module = task
                     .get(&Yaml::from_str("ansible.builtin.file"))
                     .or_else(|| task.get(&Yaml::from_str("file")));
-                if let Some(Yaml::Hash(args)) = module {
-                    record_home_mode(task, args, source, modes);
+                match module {
+                    Some(Yaml::Hash(args)) => record_home_mode(task, args, source, modes),
+                    Some(other) => {
+                        panic!("{source} writes a file action as {other:?}, not as a mapping")
+                    }
+                    None => {}
                 }
                 for value in task.values() {
                     collect_home_modes(value, source, modes);
@@ -172,13 +176,17 @@ mod tests {
         let Some(relative) = path.trim().strip_prefix(DEPLOY_HOME) else {
             // Any other spelling of deploy's home would escape both checks.
             assert!(
-                !path.contains("fadogen_target_user"),
+                !path.contains("fadogen_target_user") && !path.trim().starts_with("/home/deploy"),
                 "{source} spells deploy's home in {path} other than as {DEPLOY_HOME}"
             );
             return;
         };
-        let directory =
-            args.get(&Yaml::from_str("state")).and_then(Yaml::as_str) == Some("directory");
+        let state = args.get(&Yaml::from_str("state")).and_then(Yaml::as_str);
+        assert!(
+            !state.is_some_and(|state| state.contains("{{")),
+            "{source} templates the state of {path}, which this scan cannot resolve"
+        );
+        let directory = state == Some("directory");
         // A directory created without a mode takes whatever the umask gives,
         // which neither check could see.
         let Some(mode) = args.get(&Yaml::from_str("mode")) else {
