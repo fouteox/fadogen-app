@@ -202,6 +202,17 @@ mod tests {
         else {
             panic!("{source} has a file action whose target this scan cannot read");
         };
+        // Checked on the whole path, so a non-canonical spelling cannot hide
+        // deploy's home from the prefix match below.
+        assert!(
+            !path
+                .trim()
+                .split('/')
+                .skip(1)
+                .any(|part| matches!(part, "" | "." | ".."))
+                || path.trim() == "/",
+            "{source} spells {path} in a non-canonical form"
+        );
         let Some(relative) = path.trim().strip_prefix(DEPLOY_HOME) else {
             // Any other spelling of deploy's home would escape both checks.
             assert!(
