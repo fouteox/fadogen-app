@@ -58,11 +58,19 @@ pub fn login_shell_var(shell: &Path, name: &str, timeout: Duration) -> Option<Os
         .ok()?;
 
     // Drain stdout on its own thread so a chatty profile cannot fill the pipe
-    // and stall the shell before it exits.
+    // and stall the shell before it exits. The chunks go through a channel: a
+    // process the profile starts in the background can hold the pipe open
+    // long after the shell exits, so the answer is taken once complete rather
+    // than at end of file.
     let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut buffer = Vec::new();
-        stdout.read_to_end(&mut buffer).map(|_| buffer)
+    let (chunks, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buffer = [0; 4096];
+        while let Ok(read @ 1..) = stdout.read(&mut buffer) {
+            if chunks.send(buffer[..read].to_vec()).is_err() {
+                break;
+            }
+        }
     });
 
     let deadline = Instant::now() + timeout;
@@ -85,12 +93,21 @@ pub fn login_shell_var(shell: &Path, name: &str, timeout: Duration) -> Option<Os
         return None;
     }
 
-    let stdout = reader.join().ok()?.ok()?;
-    let marker = MARKER.as_bytes();
-    let start = find(&stdout, marker)? + marker.len();
-    let end = start + find(&stdout[start..], marker)?;
-    let value = &stdout[start..end];
-    (!value.is_empty()).then(|| OsString::from_vec(value.to_vec()))
+    let mut output = Vec::new();
+    loop {
+        if let Some(value) = between_markers(&output, MARKER.as_bytes()) {
+            return (!value.is_empty()).then(|| OsString::from_vec(value.to_vec()));
+        }
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        output.extend(received.recv_timeout(remaining).ok()?);
+    }
+}
+
+/// The bytes between the first two occurrences of `marker` in `output`.
+fn between_markers<'a>(output: &'a [u8], marker: &[u8]) -> Option<&'a [u8]> {
+    let start = find(output, marker)? + marker.len();
+    let end = start + find(&output[start..], marker)?;
+    Some(&output[start..end])
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -182,6 +199,24 @@ mod tests {
             login_shell_var(&shell, "FADOGEN_UNSET_VARIABLE", Duration::from_secs(5)),
             None
         );
+    }
+
+    /// A profile that starts a background process keeps stdout open after
+    /// the shell exits.
+    #[test]
+    fn reads_the_answer_while_a_background_process_holds_stdout() {
+        let root = tempfile::tempdir().unwrap();
+        let shell = install_script(
+            root.path(),
+            "daemon-shell",
+            "#!/bin/sh\nsleep 5 &\nZDOTDIR=/z\nexport ZDOTDIR\neval \"$2\"\n",
+        );
+
+        let started = std::time::Instant::now();
+        let value = login_shell_var(&shell, "ZDOTDIR", Duration::from_secs(2));
+
+        assert_eq!(value, Some("/z".into()));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
