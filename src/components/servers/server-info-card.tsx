@@ -55,24 +55,20 @@ export function ServerInfoCard({ server }: ServerInfoCardProps) {
           )}
         </InfoRow>
 
-        {/* DNS resolvers only concern a directly-reachable server; a tunnel
-            server terminates TLS at Cloudflare's edge. Configuring one is
-            disabled until site deployment, so surface the reason instead of
-            an action. */}
-        {server.tunnel === null && (
-          <InfoRow label={t("DNS providers")}>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {dnsProviders.map((code) => (
-                <Badge key={code} variant="secondary" className="text-[11px]">
-                  {code}
-                </Badge>
-              ))}
-              <span className="text-muted-foreground text-xs">
-                {t("Configuration will be available with site deployment.")}
-              </span>
-            </div>
-          </InfoRow>
-        )}
+        {/* Exposed sites take DNS-01 whatever carries SSH. The opt-in of a site
+            is what configures a DNS-01 provider, so this row shows no action. */}
+        <InfoRow label={t("DNS providers")}>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {dnsProviders.map(({ provider, zone }) => (
+              <Badge key={`${provider}/${zone}`} variant="secondary" className="text-[11px]">
+                {provider} · {zone}
+              </Badge>
+            ))}
+            <span className="text-muted-foreground text-xs">
+              {t("Configuration will be available with site deployment.")}
+            </span>
+          </div>
+        </InfoRow>
 
         <InfoRow label={t("Added")}>{formatShortDate(server.createdAt)}</InfoRow>
       </dl>

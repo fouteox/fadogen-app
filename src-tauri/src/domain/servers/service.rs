@@ -503,6 +503,39 @@ impl ServerService {
         Ok(blob_update)
     }
 
+    /// Records that a DNS-01 token for `credential` is deposited on the
+    /// server, once: registering it again after a token replacement leaves the
+    /// list as is.
+    pub async fn register_dns01_credential(
+        &self,
+        team_id: &str,
+        server_id: &str,
+        credential: crate::domain::dns01::provider::Dns01Credential,
+    ) -> Result<BlobUpdate> {
+        let sid = server_id.to_string();
+        let ((), blob_update) = self
+            .team_service
+            .mutate_as_admin(team_id, move |payload, _| {
+                let server = payload
+                    .servers
+                    .iter_mut()
+                    .find(|s| s.id == sid)
+                    .ok_or_else(|| {
+                        crate::domain::teams::error::TeamError::InvalidInput(format!(
+                            "Server {sid} not found"
+                        ))
+                    })?;
+                if !server.dns_providers.contains(&credential) {
+                    server.dns_providers.push(credential);
+                }
+                Ok(())
+            })
+            .await
+            .map_err(ServerError::from)?;
+
+        Ok(blob_update)
+    }
+
     /// Ids of servers still exposed at the current generation that a background
     /// rotation task must (re)run for: every **provisioned** server (SSH keys +,
     /// if tunneled, the connector token rotate over the network), an
@@ -1286,6 +1319,47 @@ mod tunnel_rotation_tests {
             ),
             "a member is refused before any host action: {refused:?}"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn each_dns01_zone_joins_the_server_once_and_the_gesture_replays() {
+        use crate::domain::dns01::provider::{Dns01Credential, Dns01Provider};
+        let (_dir, pool, team_id, secret) = setup().await;
+        let team = TeamService::with_key(pool.clone(), secret.clone());
+        let service = ServerService::new(TeamService::with_key(pool.clone(), secret.clone()));
+        team.mutate_as_admin(&team_id, |p, _| {
+            let mut server = tunneled_server("srv-1", true, 0, false);
+            server.tunnel = None;
+            p.servers.push(server);
+            Ok(())
+        })
+        .await
+        .expect("inject server");
+        let zone = |zone: &str| Dns01Credential {
+            provider: Dns01Provider::Cloudflare,
+            zone: zone.into(),
+        };
+
+        for credential in [
+            zone("example.com"),
+            zone("example.com"),
+            zone("example.org"),
+        ] {
+            service
+                .register_dns01_credential(&team_id, "srv-1", credential)
+                .await
+                .expect("register the credential");
+        }
+        let server = service.get_server(&team_id, "srv-1").await.unwrap();
+        assert_eq!(
+            server.dns_providers,
+            vec![zone("example.com"), zone("example.org")]
+        );
+
+        let missing = service
+            .register_dns01_credential(&team_id, "srv-2", zone("example.com"))
+            .await;
+        assert!(missing.is_err(), "an unknown server is refused");
     }
 
     /// The provider creates a billed server before the blob write that would

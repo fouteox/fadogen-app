@@ -9,6 +9,7 @@
 pub mod assets;
 pub mod bootstrap;
 pub mod bootstrap_rotation;
+pub mod dns01_token;
 pub mod key_rotation;
 pub mod known_hosts;
 pub mod model;

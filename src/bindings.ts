@@ -389,14 +389,15 @@ export const commands = {
 	/**  Cancels an in-flight provisioning run for `server_id`, if any. */
 	cancelProvisioning: (serverId: string) => typedError<null, AppError>(__TAURI_INVOKE("cancel_provisioning", { serverId })),
 	/**
-	 *  Configures a DNS provider on a provisioned server, **disabled until site
-	 *  deployment**, which is what derives the provider from a linked domain and
-	 *  consumes the ACME DNS-01 resolver. The command stays declared so the
-	 *  bindings and the UI keep a stable surface, but it always refuses with the
-	 *  typed [`ServerError::DnsProviderUnavailable`]; providers already registered
-	 *  on a server are preserved in the team blob for that future flow.
+	 *  Deposits a dedicated DNS-01 token for `provider` and `zone` on a
+	 *  provisioned server, in the production proxy's configuration directory, then
+	 *  records the credential on the server. The token is typed by the user for
+	 *  this challenge and limited to the DNS of `zone`, never an integration's
+	 *  credential, and the team blob never holds it. Depositing again for the same
+	 *  zone replaces its file. Progress and logs stream over the provisioning
+	 *  events.
 	 */
-	configureServerDnsProvider: (serverId: string, integrationId: string) => typedError<null, AppError>(__TAURI_INVOKE("configure_server_dns_provider", { serverId, integrationId })),
+	configureServerDnsProvider: (serverId: string, provider: Dns01Provider, zone: string, token: string) => typedError<null, AppError>(__TAURI_INVOKE("configure_server_dns_provider", { serverId, provider, zone, token })),
 	/**
 	 *  Retries the SSH-key rotation for a server that previously failed (or is still
 	 *  pending), the manual counterpart to the automatic post-removal trigger.
@@ -831,6 +832,23 @@ export type DevMode =
  *  the one native service both modes share (ADR 0002).
  */
 "container";
+
+/**
+ *  A DNS-01 token deposited on a server: its provider and the zone its DNS
+ *  authority is limited to.
+ */
+export type Dns01Credential = {
+	provider: Dns01Provider,
+	zone: string,
+};
+
+/**
+ *  A DNS-01 provider the production Caddy serves: its image carries the
+ *  `caddy-dns` module, and its API issues a token limited to the DNS of one
+ *  zone. Distinct from `IntegrationCapability::Dns`, which is the authority
+ *  of an integration's credential over zones. Serialized as its Caddy module.
+ */
+export type Dns01Provider = "cloudflare";
 
 /**  Generic download progress for all services. */
 export type DownloadProgress = {
@@ -1573,15 +1591,10 @@ export type Server = {
 	 */
 	tunnel: ServerTunnel | null,
 	/**
-	 *  DNS-01 providers registered on this server for the ACME challenge, by
-	 *  their Caddy module name `Dns01Provider::caddy_module`, such as
-	 *  `cloudflare`. Preserved for the site deployment flow, which will
-	 *  accumulate one provider per DNS host serving a deployed site; nothing
-	 *  consumes them until then. Empty for tunneled
-	 *  servers (Cloudflare terminates TLS at its edge) and for freshly
-	 *  provisioned servers.
+	 *  DNS-01 tokens deposited on this server for the ACME challenge, one per
+	 *  provider and zone. Empty for freshly provisioned servers.
 	 */
-	dnsProviders?: string[],
+	dnsProviders?: Dns01Credential[],
 	/**
 	 *  The team rotation generation this server's SSH keys were last rotated at.
 	 *  The server is exposed (a removed member still holds its keys) while this is

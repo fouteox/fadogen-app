@@ -34,7 +34,9 @@ jobs:
       - name: Check the production provisioning playbook
         env:
           ANSIBLE_ROLES_PATH: src-tauri/ansible/roles
-        run: uv run --locked ansible-playbook --syntax-check -i localhost, src-tauri/ansible/playbooks/configure-production-proxy.yml
+        run: |
+          uv run --locked ansible-playbook --syntax-check -i localhost, src-tauri/ansible/playbooks/configure-production-proxy.yml
+          uv run --locked ansible-playbook --syntax-check -i localhost, src-tauri/ansible/playbooks/configure-dns01-token.yml
 
   image:
     runs-on: ubuntu-24.04

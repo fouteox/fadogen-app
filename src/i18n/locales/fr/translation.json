@@ -127,7 +127,6 @@
   "Configure a VPS integration first.": "Configurez d'abord une intégration VPS.",
   "Configure how the app starts and runs": "Configurer le démarrage et l'exécution de l'application",
   "Configure PHP runtime limits for this version.": "Configurez les limites d'exécution PHP pour cette version.",
-  "Configuring a DNS provider will be available with site deployment": "La configuration d'un fournisseur DNS sera disponible avec le déploiement de sites",
   "Configuring environment...": "Configuration de l'environnement...",
   "Configuring proxies...": "Configuration des proxies...",
   "Configuring tests...": "Configuration des tests...",
