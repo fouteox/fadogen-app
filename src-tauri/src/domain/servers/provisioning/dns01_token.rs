@@ -24,7 +24,9 @@ const TOKEN_FILE_VAR: &str = "fadogen_dns01_token_file";
 /// derivation of a site's provider names it, or refused when it is no DNS name.
 pub fn credential(provider: Dns01Provider, zone: &str) -> Result<Dns01Credential> {
     let zone = normalize_zone(zone).ok_or_else(|| {
-        ServerError::InvalidInput(format!("{zone} is not the DNS name of a zone"))
+        ServerError::InvalidInput(format!(
+            "{zone} is not the DNS name of a zone, or too long to name its token file"
+        ))
     })?;
     Ok(Dns01Credential { provider, zone })
 }

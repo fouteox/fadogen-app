@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cleanup, screen } from "@testing-library/react";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { ServerInfoCard } from "@/components/servers/server-info-card";
 import { integrationQueries } from "@/lib/queries/integrations";
 import { renderWithProviders, testQueryClient } from "@/test/render";
@@ -34,15 +35,40 @@ const server: Server = {
   createdAt: "2026-09-26T00:00:00Z",
 };
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  clearMocks();
+});
+
+async function renderCard(card: Server) {
+  mockIPC(() => null);
+  const client = testQueryClient();
+  client.setQueryData(integrationQueries.providers().queryKey, []);
+  await renderWithProviders(<ServerInfoCard server={card} />, { client });
+}
 
 describe("ServerInfoCard", () => {
   test("shows each DNS-01 credential with its provider and zone", async () => {
-    const client = testQueryClient();
-    client.setQueryData(integrationQueries.providers().queryKey, []);
-    await renderWithProviders(<ServerInfoCard server={server} />, { client });
+    await renderCard(server);
 
     expect(screen.getByText("cloudflare · example.com")).toBeDefined();
     expect(screen.getByText("cloudflare · example.org")).toBeDefined();
+  });
+
+  test("shows them on a server whose tunnel carries SSH, its exposed sites taking DNS-01", async () => {
+    await renderCard({
+      ...server,
+      tunnel: {
+        integrationId: "int",
+        zoneId: "z",
+        zoneName: "example.net",
+        sshSubdomain: "ssh",
+        tunnelId: "t",
+        tunnelToken: null,
+        dnsRecordId: null,
+      },
+    });
+
+    expect(screen.getByText("cloudflare · example.com")).toBeDefined();
   });
 });
