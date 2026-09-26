@@ -32,7 +32,7 @@ if ! command -v uv >/dev/null 2>&1; then
   curl -LsSf https://astral.sh/uv/install.sh | sh
   export PATH="$HOME/.local/bin:$PATH"
 fi
-uv tool install 'ansible-core==2.21.0'
+uv tool install 'ansible-core==2.21.4'
 if ! command -v python3 >/dev/null 2>&1; then
   if [ "$(id -u)" = 0 ]; then
     apt-get update
@@ -118,7 +118,7 @@ mod tests {
     fn bootstrap_script_installs_uv_and_pinned_ansible_core() {
         let script = bootstrap_script(None);
         assert!(script.contains("astral.sh/uv/install.sh"));
-        assert!(script.contains("uv tool install 'ansible-core==2.21.0'"));
+        assert!(script.contains("uv tool install 'ansible-core==2.21.4'"));
         assert!(script.contains("ansible-playbook --version"));
     }
 

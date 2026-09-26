@@ -20,7 +20,7 @@ Le reste à faire et le scope différé vivent dans les GitHub Issues du dépôt
 `make test` lance tout ce qui tourne sans intervention : les tests Rust, les bancs des services
 natifs, les tests front et les tests Python du provisioning. Ces derniers demandent uv et tournent
 par `uv run --locked` dans l'environnement que fixent `pyproject.toml` et `uv.lock`, Python 3.14 et
-ansible-core 2.21.0, le même que le workflow Production proxy. uv le construit sous `.venv` au
+ansible-core 2.21.4, le même que le workflow Production proxy. uv le construit sous `.venv` au
 premier lancement ou par `make fixtures`, en téléchargeant Python au besoin, puis le réutilise hors
 ligne. Windows natif saute ces tests, le code qu'ils couvrent ne tournant que sous POSIX. `make check`
 fait les gardes, formatage, lints et types, et `make verify` les deux. `make help` liste le reste, dont les bancs qui demandent Podman ou une VM Tart. Parmi eux, `make test-linux-bench` joue le code du mode conteneur sur une VM Linux jetable : voir `docs/testing/container-mode-linux-code-bench.md`.
