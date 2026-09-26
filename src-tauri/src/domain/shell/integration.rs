@@ -218,8 +218,9 @@ fn resolve_zdotdir(
 
 /// Adds the Fadogen block to the startup file `rc`, after backing it up.
 /// A symlinked file belongs to a dotfile manager, or to a read-only store
-/// under home-manager, and is left alone, as is a file that cannot be read;
-/// either is skipped so the other startup files are still configured.
+/// under home-manager, and is left alone, as is a file that cannot be read
+/// or written; each is skipped so the other startup files are still
+/// configured.
 #[cfg(unix)]
 fn add_source_line(rc: &Path, line: &str) -> Result<()> {
     let leave_alone = |reason: &str| {
@@ -244,10 +245,13 @@ fn add_source_line(rc: &Path, line: &str) -> Result<()> {
     if existing.is_some() {
         create_backup(rc)?;
     }
-    if let Some(parent) = rc.parent() {
-        std::fs::create_dir_all(parent)?;
+    let written = rc
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(rc, updated));
+    if let Err(e) = written {
+        return leave_alone(&format!("cannot be written: {e}"));
     }
-    std::fs::write(rc, updated)?;
     log::info!("[Shell] Enabled integration in {}", rc.display());
     Ok(())
 }
@@ -732,6 +736,18 @@ mod tests {
 
             assert!(add_source_line(&rc, LINE).is_ok());
             assert_eq!(std::fs::read(&rc).unwrap(), b"caf\xe9\n");
+        }
+
+        #[test]
+        fn a_read_only_startup_file_is_skipped_untouched() {
+            use std::os::unix::fs::PermissionsExt;
+            let temp = TempDir::new().unwrap();
+            let rc = temp.path().join(".zprofile");
+            std::fs::write(&rc, "export FOO=bar\n").unwrap();
+            std::fs::set_permissions(&rc, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+            assert!(add_source_line(&rc, LINE).is_ok());
+            assert_eq!(std::fs::read_to_string(&rc).unwrap(), "export FOO=bar\n");
         }
 
         #[test]
