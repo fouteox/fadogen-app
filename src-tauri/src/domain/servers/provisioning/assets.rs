@@ -276,9 +276,13 @@ mod tests {
             vec![relative.to_owned()]
         };
         for item in items {
+            // Any brace left is a Jinja delimiter the scan cannot render. Only
+            // the leaf may keep one, such as the DNS module level of the
+            // dns01_token role: its ancestors stay literal and compared, and
+            // the leaf is keyed by its source text and still owner-only.
+            let parent = item.rsplit_once('/').map_or("", |(parent, _)| parent);
             assert!(
-                // Any brace left is a Jinja delimiter the scan cannot render.
-                !item.contains('{'),
+                !parent.contains('{'),
                 "{source} templates {path} in a way this scan cannot resolve"
             );
             let item = item.trim_matches('/');
