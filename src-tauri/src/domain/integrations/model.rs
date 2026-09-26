@@ -215,3 +215,36 @@ impl FromStr for IntegrationType {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use IntegrationCapability::{Backup, Dns, Tunnel, VpsProvider};
+
+    /// The capabilities each integration declares, pinned: the DNS
+    /// capability is the authority of the credential over zones that the
+    /// incident recovery of ADR 0023 reads, so its list must not drift.
+    fn expected_capabilities(integration: IntegrationType) -> Vec<IntegrationCapability> {
+        match integration {
+            IntegrationType::Cloudflare => vec![Dns, Tunnel, Backup],
+            IntegrationType::DigitalOcean => vec![Dns, VpsProvider],
+            IntegrationType::Hetzner => vec![VpsProvider],
+            IntegrationType::HetznerDns => vec![Dns],
+            IntegrationType::Vultr => vec![Dns, VpsProvider],
+            IntegrationType::Linode => vec![Dns, VpsProvider],
+            IntegrationType::Bunny => vec![Dns],
+            IntegrationType::Scaleway => vec![Backup],
+        }
+    }
+
+    #[test]
+    fn every_integration_declares_its_pinned_capabilities() {
+        for integration in IntegrationType::ALL {
+            assert_eq!(
+                integration.capabilities(),
+                expected_capabilities(*integration),
+                "{integration:?}"
+            );
+        }
+    }
+}
