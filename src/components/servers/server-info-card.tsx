@@ -55,22 +55,20 @@ export function ServerInfoCard({ server }: ServerInfoCardProps) {
           )}
         </InfoRow>
 
-        {/* Shown for a directly reachable server only. The opt-in of a site
+        {/* Exposed sites take DNS-01 whatever carries SSH. The opt-in of a site
             is what configures a DNS-01 provider, so this row shows no action. */}
-        {server.tunnel === null && (
-          <InfoRow label={t("DNS providers")}>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {dnsProviders.map(({ provider, zone }) => (
-                <Badge key={`${provider}/${zone}`} variant="secondary" className="text-[11px]">
-                  {provider} · {zone}
-                </Badge>
-              ))}
-              <span className="text-muted-foreground text-xs">
-                {t("Configuration will be available with site deployment.")}
-              </span>
-            </div>
-          </InfoRow>
-        )}
+        <InfoRow label={t("DNS providers")}>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {dnsProviders.map(({ provider, zone }) => (
+              <Badge key={`${provider}/${zone}`} variant="secondary" className="text-[11px]">
+                {provider} · {zone}
+              </Badge>
+            ))}
+            <span className="text-muted-foreground text-xs">
+              {t("Configuration will be available with site deployment.")}
+            </span>
+          </div>
+        </InfoRow>
 
         <InfoRow label={t("Added")}>{formatShortDate(server.createdAt)}</InfoRow>
       </dl>

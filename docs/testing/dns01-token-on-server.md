@@ -46,12 +46,14 @@ and playbooks.
 
 Measured with Tart 2.38.0 on macOS 27.0, in a Debian 13 arm64 VM with Podman
 5.4.2, and the Caddy 2.11.4 image built from this tree with the pinned
-`caddy-dns/cloudflare` module, on commit `bc5fea23` on 2026-09-26. The DNS-01
-scenario passed in 56 seconds, and the whole qualification around it passed,
-reboot included, with 46,162 HTTPS requests and zero failures.
+`caddy-dns/cloudflare` module, on commit `a219ac69` on 2026-09-26. The DNS-01
+scenario passed in 88 seconds, and the whole qualification around it passed,
+reboot included, with 46,218 HTTPS requests and zero failures.
 
-- The token file is `deploy:deploy` in mode `0600`, in a `deploy:deploy`
-  directory in mode `0700`, and holds exactly the deposited value. The proxy
+- The token file of a zone is `deploy:deploy` in mode `0600`, in
+  `deploy:deploy` directories in mode `0700`, and holds exactly the deposited
+  value. A second zone's token gets its own file and leaves the first one as
+  it is. The proxy
   container keeps its identifier across the deposit.
 - The bench policy naming the token by `{file.*}` loads with HTTP 200.
 - After a change of the file alone, the identical load without

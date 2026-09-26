@@ -62,9 +62,13 @@ pub struct Dns01Credential {
     pub zone: String,
 }
 
+/// The longest zone whose `<zone>.token` fits a 255-byte file name.
+const MAX_ZONE_LEN: usize = 255 - ".token".len();
+
 /// `zone` as the derivation names it, lowercase and without the root dot, or
 /// `None` when it is no DNS name of at least two labels. The result names a
-/// file, so it carries only letters, digits, hyphens and dots.
+/// file, so it carries only letters, digits, hyphens and dots, and leaves room
+/// for the `.token` suffix within the file name limit.
 pub fn normalize_zone(zone: &str) -> Option<String> {
     let zone = zone.strip_suffix('.').unwrap_or(zone).to_ascii_lowercase();
     let labels: Vec<&str> = zone.split('.').collect();
@@ -76,7 +80,8 @@ pub fn normalize_zone(zone: &str) -> Option<String> {
             && !label.starts_with('-')
             && !label.ends_with('-')
     };
-    (labels.len() >= 2 && zone.len() <= 253 && labels.iter().all(valid_label)).then_some(zone)
+    (labels.len() >= 2 && zone.len() <= MAX_ZONE_LEN && labels.iter().all(valid_label))
+        .then_some(zone)
 }
 
 /// A DNS host recognized from the nameservers of a zone.
@@ -242,6 +247,34 @@ mod tests {
         ] {
             assert_eq!(normalize_zone(&zone), None, "{zone:?}");
         }
+    }
+
+    #[test]
+    fn a_zone_names_a_token_file_within_the_file_name_limit() {
+        // Four labels of 61 then one of n - 248, dots included: `zone(n)` is n bytes.
+        let zone = |len: usize| {
+            format!(
+                "{}.{}",
+                vec!["a".repeat(61); 4].join("."),
+                "b".repeat(len - 248)
+            )
+        };
+        assert_eq!(zone(249).len(), 249);
+        let longest = normalize_zone(&zone(249)).expect("249 bytes fit");
+        assert_eq!(
+            Dns01Provider::Cloudflare
+                .token_path(&longest)
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .len(),
+            255
+        );
+        assert_eq!(
+            normalize_zone(&zone(250)),
+            None,
+            "250 bytes overflow NAME_MAX"
+        );
     }
 
     #[test]
