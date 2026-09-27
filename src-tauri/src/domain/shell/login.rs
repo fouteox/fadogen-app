@@ -35,8 +35,8 @@ fn account_shell() -> Option<PathBuf> {
 }
 
 /// Reads the environment variable `name` as `shell` configures it when run
-/// with `flags`, `-ilc` for an interactive login shell, without touching this
-/// process's environment. Returns `None` when the variable is empty or unset,
+/// with `flags`, `-ilc` for an interactive login shell or `-fc` for a zsh
+/// that reads no user file, without touching this process's environment. Returns `None` when the variable is empty or unset,
 /// or when the shell fails or does not answer within `timeout`.
 pub fn login_shell_var(
     shell: &Path,
