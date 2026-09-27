@@ -93,6 +93,11 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
                         message: format!("Failed to extract bundled binaries: {}", e),
                     },
                 );
+                // No shell setup follows: its readers stop waiting on nothing.
+                app_handle
+                    .state::<AppState>()
+                    .shell_warnings
+                    .send_replace(Some(Vec::new()));
                 return;
             }
 

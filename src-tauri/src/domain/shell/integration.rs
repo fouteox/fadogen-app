@@ -206,13 +206,13 @@ impl ShellDirs {
         base.join("nushell").join("config.nu")
     }
 
-    /// The usual startup file of the uncovered shell `name`, one that its
-    /// `-c` mode reads too where there is one, and the line that puts
-    /// `shims_dir` first on PATH there. An unknown shell gets no file, and
-    /// the directory itself stands for the line.
-    fn uncovered_line(&self, name: &str, shims_dir: &Path) -> (Option<PathBuf>, String) {
+    /// The warning for the uncovered shell `name`: its usual startup file,
+    /// one that its `-c` mode reads too where there is one, and the line
+    /// that puts `shims_dir` first on PATH there. An unknown shell gets no
+    /// file, and the directory itself stands for the line.
+    fn uncovered_warning(&self, name: &str, shims_dir: &Path) -> ShellWarning {
         let home = &self.home;
-        match name {
+        let (path, line) = match name {
             // tcsh reads `.cshrc` when `.tcshrc` is missing, so a new
             // `.tcshrc` would hide an existing `.cshrc`.
             "tcsh" | "csh" => {
@@ -241,6 +241,13 @@ impl ShellDirs {
                 format!("set paths = [{} $@paths]", doubled_quote(shims_dir)),
             ),
             _ => (None, shims_dir.display().to_string()),
+        };
+        ShellWarning {
+            path,
+            line,
+            reason: ShellWarningReason::UncoveredShell {
+                shell: name.to_string(),
+            },
         }
     }
 }
@@ -500,13 +507,7 @@ fn install_for(shell: &Shell, dirs: &ShellDirs) -> Result<Vec<ShellWarning>> {
             )?;
             Ok(Vec::new())
         }
-        Shell::Uncovered(name) => {
-            let (path, line) = dirs.uncovered_line(name, &paths::shims_dir()?);
-            let reason = ShellWarningReason::UncoveredShell {
-                shell: name.clone(),
-            };
-            Ok(vec![ShellWarning { path, line, reason }])
-        }
+        Shell::Uncovered(name) => Ok(vec![dirs.uncovered_warning(name, &paths::shims_dir()?)]),
         Shell::Bash | Shell::Zsh | Shell::Sh => {
             let line = source_line(&install_env_script()?);
             let mut warnings = Vec::new();
