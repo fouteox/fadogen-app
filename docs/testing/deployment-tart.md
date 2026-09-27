@@ -83,6 +83,12 @@ image's `admin` account, whose password-less sudo reaches `root` and `deploy`.
 - Removing one site revokes new CI authentication, rejects the already
   authenticated CI session, and prevents a stale app from recreating that UUID.
   The other site continues serving. A deliberately wrong SSH pin is rejected.
+- The server is re-provisioned twice through the app's real admin runner. The
+  first pass converges the hand-prepared VM. The second may change no task of
+  the `podman`, `rootless_network` and `firewall` roles, nor the task that
+  protects deploy's home, which must end `deploy:deploy` in mode `0700`. Every
+  task either pass changed is logged. The server has no tunnel, so the
+  connector's own second pass is not covered.
 - With Pebble and its DNS fixture stopped, restarting Caddy must reuse the stored
   certificate. Then the controller powers the VM off from inside the guest, boots
   it again, checks that the kernel boot identity changed, and verifies HTTPS and
@@ -124,6 +130,21 @@ manager continues to define what “online” means.
 
 References: [Quadlet's implicit network dependencies](https://docs.podman.io/en/v5.4.2/markdown/podman-systemd.unit.5.html#implicit-network-dependencies),
 [systemd network synchronization](https://systemd.io/NETWORK_ONLINE/).
+
+## Re-provisioning convergence, 2026-09-27
+
+Measured with Tart 2.38.0 on macOS 27.0, in a Debian 13 arm64 VM, on the tree of
+#286 over `3e6a30e2`. The whole qualification passed, reboot included.
+
+- The DNS-01 token scenario's re-provisioning, the first over the hand-prepared
+  VM, changed fourteen tasks, among them the podman role's subordinate ranges
+  and its `podman system migrate`, plus Galaxy security, pip and NTP tasks.
+- The two re-provisionings that follow changed no task at all, in 33 seconds
+  for both. Deploy's home ended `deploy:deploy` in mode `0700`.
+- The task that protects deploy's home reported no change on any pass: the
+  bootstrap's `useradd -m` had already left the home in `0700` on this image.
+  The bench therefore proves that the task is idempotent, not that it corrects
+  a home in `0755`, which the bundle's unit tests guard by declaration.
 
 ## Results on Tart, 2026-09-15
 
