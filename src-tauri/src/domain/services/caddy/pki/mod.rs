@@ -11,6 +11,9 @@ pub use crate::shared::constants::pki::CA_NAME;
 
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
+#[cfg(any(target_os = "linux", test))]
+#[cfg(unix)]
+mod linux_command;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "windows")]
