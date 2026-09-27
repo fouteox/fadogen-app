@@ -1,14 +1,15 @@
-//! Fadogen Shim - Version-aware tool router.
+//! Fadogen Shim - Version-aware PHP router.
 //!
-//! This binary is copied/hardlinked under different names (php, node, etc.)
-//! and routes to the correct version based on .tool-versions file in the current
-//! directory or its parents.
+//! This binary is installed as `php` in the app's bin directory and runs the
+//! PHP CLI of the version the current directory asks for.
 //!
 //! Flow:
-//! 1. Detect tool name from argv[0] (e.g., "php", "node")
-//! 2. Search for .tool-versions file from CWD upward
-//! 3. Parse `<tool> <version>` line for version
-//! 4. Execute real binary with all args forwarded
+//! 1. Search for a `.tool-versions` file from the CWD upward and read its
+//!    `php <version>` line, else read `php.default` next to the shim
+//! 2. Point `PHP_INI_SCAN_DIR` at that version's config directory
+//! 3. Hand over to `<bin>/php<short>/php-cli` with all arguments forwarded:
+//!    `exec` on Unix, so signals and the exit status belong to PHP itself;
+//!    spawn and wait on Windows, which has no `exec`
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ const EXE_EXT: &str = ".exe";
 const EXE_EXT: &str = "";
 
 fn is_debug() -> bool {
-    env::var("FADOGEN_SHIM_DEBUG").is_ok()
+    env::var_os("FADOGEN_SHIM_DEBUG").is_some()
 }
 
 macro_rules! debug {
@@ -32,49 +33,68 @@ macro_rules! debug {
 }
 
 fn main() {
-    let tool = detect_tool_name();
     let bin_dir = detect_bin_dir();
-    debug!("tool={}, bin_dir={}", tool, bin_dir.display());
+    debug!("bin_dir={}", bin_dir.display());
 
-    let version = find_tool_version(tool_versions_key(&tool))
-        .or_else(|| find_default_version(&bin_dir, default_marker_key(&tool)));
-    debug!("resolved version={:?}", version);
+    let Some(version) = find_tool_version("php").or_else(|| find_default_version(&bin_dir)) else {
+        eprintln!("fadogen-shim: no PHP version specified. Use .tool-versions or set a default.");
+        exit(1);
+    };
+    debug!("resolved version={version}");
 
-    let real_binary = resolve_binary_path(&bin_dir, &tool, version.as_deref());
+    let real_binary = resolve_binary_path(&bin_dir, &version);
     debug!("executing {}", real_binary.display());
 
     let mut cmd = Command::new(&real_binary);
+    cmd.args(env::args_os().skip(1));
 
-    // PHP needs PHP_INI_SCAN_DIR to find php.ini
-    if tool == "php"
-        && let Some(v) = &version
-    {
-        let config_dir = resolve_php_config_dir(&bin_dir, v);
-        if config_dir.exists() {
-            // Trailing slash required for PHP_INI_SCAN_DIR
-            let env_value = format!("{}/", config_dir.display());
-            cmd.env("PHP_INI_SCAN_DIR", &env_value);
-        }
+    let config_dir = resolve_php_config_dir(&bin_dir, &version);
+    if config_dir.exists() {
+        // Trailing slash required for PHP_INI_SCAN_DIR
+        cmd.env("PHP_INI_SCAN_DIR", format!("{}/", config_dir.display()));
     }
 
-    let status = cmd.args(env::args().skip(1)).status().unwrap_or_else(|e| {
-        eprintln!(
-            "fadogen-shim: failed to execute {}: {}",
-            real_binary.display(),
-            e
-        );
-        exit(1);
-    });
-
-    exit(status.code().unwrap_or(1));
+    let error = hand_over(cmd);
+    eprintln!(
+        "fadogen-shim: failed to execute {}: {}",
+        real_binary.display(),
+        error
+    );
+    exit(1);
 }
 
-/// Detects the tool name from the executable path (argv[0]).
-fn detect_tool_name() -> String {
-    env::current_exe()
-        .ok()
-        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
-        .unwrap_or_else(|| "unknown".into())
+/// Replaces this process with `cmd`, returning only when that fails.
+#[cfg(unix)]
+fn hand_over(mut cmd: Command) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    cmd.exec()
+}
+
+/// Runs `cmd` to completion and exits with its code. Ctrl+C reaches every
+/// process of the console, so the shim ignores it and lets PHP decide.
+#[cfg(windows)]
+fn hand_over(mut cmd: Command) -> std::io::Error {
+    ignore_console_interrupts();
+    match cmd.status() {
+        Ok(status) => exit(status.code().unwrap_or(1)),
+        Err(error) => error,
+    }
+}
+
+/// Registers a console control handler that swallows Ctrl+C and Ctrl+Break.
+/// A handler, unlike the `NULL` routine, is not inherited by child processes.
+#[cfg(windows)]
+fn ignore_console_interrupts() {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    use windows_sys::core::BOOL;
+
+    unsafe extern "system" fn swallow(_ctrl_type: u32) -> BOOL {
+        1
+    }
+    // SAFETY: registers a static handler that touches no state.
+    unsafe {
+        SetConsoleCtrlHandler(Some(swallow), 1);
+    }
 }
 
 /// Detects the bin directory from the executable location.
@@ -83,22 +103,6 @@ fn detect_bin_dir() -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."))
-}
-
-/// Maps binary name to the key used in .tool-versions (asdf format).
-fn tool_versions_key(tool: &str) -> &str {
-    match tool {
-        "node" | "npm" | "npx" => "nodejs",
-        _ => tool,
-    }
-}
-
-/// Maps binary name to the default marker file key.
-fn default_marker_key(tool: &str) -> &str {
-    match tool {
-        "node" | "npm" | "npx" => "node",
-        _ => tool,
-    }
 }
 
 /// Resolves the PHP config directory for a version.
@@ -137,7 +141,7 @@ fn find_tool_version(tool: &str) -> Option<String> {
 }
 
 /// Parses .tool-versions file content to extract version for a tool.
-/// Format: `<tool> <version>` per line (e.g., "php 8.4", "node 22").
+/// Format: `<tool> <version>` per line, such as `php 8.4`.
 fn parse_tool_versions(content: &str, tool: &str) -> Option<String> {
     content
         .lines()
@@ -152,84 +156,26 @@ fn parse_tool_versions(content: &str, tool: &str) -> Option<String> {
         })
 }
 
-/// Finds the default version by reading the marker file.
-fn find_default_version(bin_dir: &Path, tool: &str) -> Option<String> {
-    let default_marker = bin_dir.join(format!("{}.default", tool));
+/// Finds the default version by reading the `php.default` marker file.
+fn find_default_version(bin_dir: &Path) -> Option<String> {
+    let default_marker = bin_dir.join("php.default");
     let result = std::fs::read_to_string(&default_marker)
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     match &result {
-        Some(v) => debug!("{}.default = {}", tool, v),
-        None => debug!("{}.default not found or empty", tool),
+        Some(v) => debug!("php.default = {}", v),
+        None => debug!("php.default not found or empty"),
     }
     result
 }
 
-/// Resolves the path to the real binary for a tool and version.
-fn resolve_binary_path(bin_dir: &Path, tool: &str, version: Option<&str>) -> PathBuf {
-    match (tool, version) {
-        // PHP
-        ("php", Some(v)) => {
-            let short = v.replace('.', "");
-            bin_dir
-                .join(format!("php{short}"))
-                .join(format!("php-cli{EXE_EXT}"))
-        }
-        ("php", None) => {
-            eprintln!(
-                "fadogen-shim: no PHP version specified. Use .tool-versions or set a default."
-            );
-            exit(1);
-        }
-
-        // Node.js tools (node, npm, npx)
-        ("node" | "npm" | "npx", Some(v)) => {
-            let major = extract_major_version(v);
-            resolve_node_binary(bin_dir, major, tool)
-        }
-        ("node" | "npm" | "npx", None) => find_node_tool_binary(bin_dir, tool),
-
-        // Bun (single version, no version management)
-        ("bun" | "bunx", _) => bin_dir.join(format!("{tool}{EXE_EXT}")),
-
-        // Unknown tool - try direct path
-        _ => bin_dir.join(format!("{tool}{EXE_EXT}")),
-    }
-}
-
-/// Resolves path to a Node.js binary (node, npm, npx) for a specific version.
-fn resolve_node_binary(bin_dir: &Path, major: &str, name: &str) -> PathBuf {
-    #[cfg(windows)]
-    {
-        let ext = if name == "node" { ".exe" } else { ".cmd" };
-        bin_dir
-            .join(format!("node{major}"))
-            .join(format!("{name}{ext}"))
-    }
-    #[cfg(not(windows))]
-    {
-        bin_dir.join(format!("node{major}")).join("bin").join(name)
-    }
-}
-
-/// Finds a Node.js tool binary (node, npm, npx) using the default version marker.
-fn find_node_tool_binary(bin_dir: &Path, name: &str) -> PathBuf {
-    match find_default_version(bin_dir, "node") {
-        Some(ver) => resolve_node_binary(bin_dir, &ver, name),
-        None => {
-            eprintln!(
-                "fadogen-shim: no Node.js version specified. Use .tool-versions or set a default."
-            );
-            exit(1);
-        }
-    }
-}
-
-/// Extracts major version from a version string.
-/// "22.1.0" -> "22", "22" -> "22"
-fn extract_major_version(version: &str) -> &str {
-    version.split('.').next().unwrap_or(version)
+/// Resolves the path to the PHP CLI of a version.
+fn resolve_binary_path(bin_dir: &Path, version: &str) -> PathBuf {
+    let short = version.replace('.', "");
+    bin_dir
+        .join(format!("php{short}"))
+        .join(format!("php-cli{EXE_EXT}"))
 }
 
 #[cfg(test)]
@@ -259,20 +205,12 @@ php 8.3
 nodejs 22
 "#;
         assert_eq!(parse_tool_versions(content, "php"), Some("8.3".to_string()));
-        assert_eq!(
-            parse_tool_versions(content, "nodejs"),
-            Some("22".to_string())
-        );
     }
 
     #[test]
     fn test_parse_tool_versions_tabs_and_spaces() {
         let content = "php	8.4\nnodejs    22";
         assert_eq!(parse_tool_versions(content, "php"), Some("8.4".to_string()));
-        assert_eq!(
-            parse_tool_versions(content, "nodejs"),
-            Some("22".to_string())
-        );
     }
 
     #[test]
@@ -282,48 +220,13 @@ nodejs 22
     }
 
     #[test]
-    fn test_extract_major_version() {
-        assert_eq!(extract_major_version("22"), "22");
-        assert_eq!(extract_major_version("8"), "8");
-    }
-
-    #[test]
     fn test_resolve_binary_path_php() {
         let bin_dir = Path::new("/app/bin");
 
-        let path = resolve_binary_path(bin_dir, "php", Some("8.4"));
+        let path = resolve_binary_path(bin_dir, "8.4");
         #[cfg(windows)]
         assert_eq!(path, Path::new("/app/bin/php84/php-cli.exe"));
         #[cfg(not(windows))]
         assert_eq!(path, Path::new("/app/bin/php84/php-cli"));
-    }
-
-    #[test]
-    fn test_resolve_binary_path_node() {
-        let bin_dir = Path::new("/app/bin");
-
-        let path = resolve_binary_path(bin_dir, "node", Some("22"));
-        #[cfg(windows)]
-        assert_eq!(path, Path::new("/app/bin/node22/node.exe"));
-        #[cfg(not(windows))]
-        assert_eq!(path, Path::new("/app/bin/node22/bin/node"));
-    }
-
-    #[test]
-    fn test_tool_versions_key() {
-        assert_eq!(tool_versions_key("node"), "nodejs");
-        assert_eq!(tool_versions_key("npm"), "nodejs");
-        assert_eq!(tool_versions_key("npx"), "nodejs");
-        assert_eq!(tool_versions_key("php"), "php");
-        assert_eq!(tool_versions_key("bun"), "bun");
-    }
-
-    #[test]
-    fn test_default_marker_key() {
-        assert_eq!(default_marker_key("node"), "node");
-        assert_eq!(default_marker_key("npm"), "node");
-        assert_eq!(default_marker_key("npx"), "node");
-        assert_eq!(default_marker_key("php"), "php");
-        assert_eq!(default_marker_key("bun"), "bun");
     }
 }

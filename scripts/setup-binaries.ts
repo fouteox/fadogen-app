@@ -359,16 +359,15 @@ async function setupComposer(): Promise<void> {
 // === Fadogen Shim Setup ===
 
 /**
- * Builds fadogen-shim and copies to resources/ for Tauri bundling.
+ * Builds fadogen-shim and copies it to resources/ for Tauri bundling. Cargo
+ * runs every time and rebuilds only when the crate changed, so an edit to the
+ * shim always reaches the bundled copy; the copy is rewritten only when the
+ * build differs from it.
  */
 async function setupFadogenShim(): Promise<void> {
   const isWindows = process.platform === "win32";
   const binaryName = isWindows ? "fadogen-shim.exe" : "fadogen-shim";
   const resourcePath = path.join(RESOURCES_DIR, binaryName);
-
-  if (!shouldSetup(resourcePath, "fadogen-shim", null)) return;
-
-  console.log("  → Building fadogen-shim...");
 
   const result = Bun.spawnSync(["cargo", "build", "-p", "fadogen-shim", "--release"], {
     cwd: "src-tauri",
@@ -379,11 +378,15 @@ async function setupFadogenShim(): Promise<void> {
     throw new Error("Failed to build fadogen-shim");
   }
 
-  const builtPath = path.join("src-tauri", "target", "release", binaryName);
-  await Bun.write(resourcePath, Bun.file(builtPath));
+  const built = fs.readFileSync(path.join("src-tauri", "target", "release", binaryName));
+  if (fs.existsSync(resourcePath) && built.equals(fs.readFileSync(resourcePath))) {
+    console.log("  ✓ fadogen-shim");
+    return;
+  }
+  fs.writeFileSync(resourcePath, built);
   makeExecutable(resourcePath);
 
-  console.log("  ✓ fadogen-shim");
+  console.log("  ↻ fadogen-shim (rebuilt)");
 }
 
 // === CA Certificates Setup ===

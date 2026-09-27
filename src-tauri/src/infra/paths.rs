@@ -3,7 +3,7 @@
 //! Uses Tauri's path resolver which respects app sandbox containers.
 //! The app identifier determines all derived paths:
 //! - Dev (`debug_assertions`): `app.fadogen.app.dev`, isolated data directory
-//! - Production: `app.fadogen.app`, standard data directory
+//! - Production: `app.fadogen.dev`, standard data directory
 
 use super::error::{InfraError, Result};
 use std::path::PathBuf;
@@ -109,11 +109,13 @@ pub fn exe_extension() -> &'static str {
     ""
 }
 
-/// Must be called once during app setup.
+/// Must be called once during app setup. The directory is the local one,
+/// which only differs on Windows: `%LOCALAPPDATA%` rather than the roaming
+/// `%APPDATA%`, since binaries and service data are machine specific.
 pub fn init_app_data_dir(app: &AppHandle) -> Result<()> {
     let path = app
         .path()
-        .app_data_dir()
+        .app_local_data_dir()
         .map_err(|e| InfraError::Path(format!("Could not determine app data directory: {}", e)))?;
 
     APP_DATA_DIR
@@ -471,6 +473,13 @@ pub fn scripts_dir() -> Result<PathBuf> {
 
 pub fn shell_backups_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join("shell_backups"))
+}
+
+/// The POSIX script the shell startup files source to put `bin_dir()` on PATH.
+/// Outside `bin_dir()`, where a file named `env` would shadow `/usr/bin/env`.
+#[cfg(unix)]
+pub fn shell_env_script() -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("shell").join("env"))
 }
 
 /// Returns the shared binaries directory for datastore services.
