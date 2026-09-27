@@ -129,6 +129,13 @@ export const commands = {
 	 *  (ADR 0025).
 	 */
 	copyDue: CopyDue,
+	/**
+	 *  Whether the project's tree carries the Laravel schema dump Fadogen
+	 *  loads into an empty database: `migrate:fresh`, and `db:wipe` then
+	 *  `migrate`, cannot reload it from the PHP member, which has no
+	 *  database client, so the page says how to get it back (issue #153).
+	 */
+	carriesSchemaDump: boolean,
 } | null, AppError>(__TAURI_INVOKE("get_project_container_state", { projectId })),
 	/**
 	 *  Switches one project's pod on or off without leaving the Container mode
@@ -1451,6 +1458,13 @@ export type ProjectPodState = {
 	 *  (ADR 0025).
 	 */
 	copyDue: CopyDue,
+	/**
+	 *  Whether the project's tree carries the Laravel schema dump Fadogen
+	 *  loads into an empty database: `migrate:fresh`, and `db:wipe` then
+	 *  `migrate`, cannot reload it from the PHP member, which has no
+	 *  database client, so the page says how to get it back (issue #153).
+	 */
+	carriesSchemaDump: boolean,
 };
 
 /**  What ties a Unit to the project that deposited it. */

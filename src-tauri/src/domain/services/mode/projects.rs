@@ -80,6 +80,9 @@ pub struct ProjectPod {
     pub volume_key: String,
     /// Database member, derived from the project's `.env` (issue #48).
     pub database: Option<ProjectDatabase>,
+    /// The Laravel connection the database member serves, which names the
+    /// schema dump loaded into it while it has no table (issue #153).
+    pub schema_connection: Option<String>,
     /// Cache member, derived from the project's `.env`; the Redis/Valkey
     /// flavour follows the installed native cache.
     pub cache: Option<ProjectCache>,
@@ -555,6 +558,10 @@ async fn resolve_pod(
         derived.shared.uses_fadogen_typesense(),
         derived.shared.uses_fadogen_garage(),
     );
+    let schema_connection = derived
+        .database
+        .as_ref()
+        .and_then(|database| database.schema_connection.clone());
     let database = match derived.database {
         Some(derived_database) => Some(
             resolve_database(
@@ -657,6 +664,7 @@ async fn resolve_pod(
         octane: project.octane,
         volume_key,
         database,
+        schema_connection,
         cache,
         typesense: derived.shared.typesense,
         typesense_member,
@@ -1330,6 +1338,11 @@ pub struct ProjectPodState {
     /// standing: the page warns, and offers the gesture that copies
     /// (ADR 0025).
     pub copy_due: super::copy_due::CopyDue,
+    /// Whether the project's tree carries the Laravel schema dump Fadogen
+    /// loads into an empty database: `migrate:fresh`, and `db:wipe` then
+    /// `migrate`, cannot reload it from the PHP member, which has no
+    /// database client, so the page says how to get it back (issue #153).
+    pub carries_schema_dump: bool,
 }
 
 /// What a project's page reads of its own deposit: whether its pod is
@@ -1355,13 +1368,37 @@ pub async fn recorded_pod_state(
         ))
     })?;
     let copy_due = super::copy_due::of_project(reference_dir, &slug, &identity)?;
-    Ok(
-        desired_state(reference_dir, &slug, &identity)?.map(|switched_on| ProjectPodState {
-            switched_on,
-            identity,
-            copy_due,
-        }),
-    )
+    let Some(switched_on) = desired_state(reference_dir, &slug, &identity)? else {
+        return Ok(None);
+    };
+    Ok(Some(ProjectPodState {
+        switched_on,
+        identity,
+        copy_due,
+        carries_schema_dump: carries_schema_dump(&project),
+    }))
+}
+
+/// Whether the project's `.env` names a Laravel connection whose SQL dump
+/// its tree carries, which the load reads the same way. An unreadable
+/// `.env` only costs the page its note.
+fn carries_schema_dump(project: &Project) -> bool {
+    let path = Path::new(&project.path);
+    match derive_services_from_env(path, &project.name) {
+        Ok(derived) => derived
+            .database
+            .and_then(|database| database.schema_connection)
+            .is_some_and(|connection| {
+                matches!(
+                    super::schema_dump::choose(path, &connection),
+                    super::schema_dump::SchemaDump::Sql(_)
+                )
+            }),
+        Err(e) => {
+            log::warn!("[Mode] Schema dump of {} not read: {e}", project.name);
+            false
+        }
+    }
 }
 
 /// The current birth flag and its revision. The revision doubles as the
@@ -4766,6 +4803,7 @@ mod tests {
             octane: false,
             volume_key: "aaaa1111".into(),
             database: None,
+            schema_connection: None,
             cache: None,
             typesense: false,
             typesense_member: None,
@@ -5312,6 +5350,7 @@ mod tests {
                 options: Vec::new(),
                 url_scheme: None,
             }),
+            schema_connection: None,
             cache: None,
             typesense: false,
             typesense_member: None,

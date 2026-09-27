@@ -1465,13 +1465,25 @@ be consumed: {e}",
                             // would hide it from every future launch
                             // (review of PR #63).
                             if fully_deposited && shared_network_deposited {
-                                if let Err(e) = mode::database::finish(
+                                // The schema dump rides on the same boundary
+                                // as the gesture's (issue #153): a launch has
+                                // no copy to wait for, so it follows the
+                                // reconciliation directly.
+                                let finished = match mode::database::finish(
                                     &state.podman,
                                     &unit_paths.reference_dir,
                                     pod,
                                 )
                                 .await
                                 {
+                                    Ok(()) => {
+                                        mode::schema_dump::load_into_member(&state.podman, pod)
+                                            .await
+                                            .map(|_| ())
+                                    }
+                                    Err(e) => Err(e),
+                                };
+                                if let Err(e) = finished {
                                     let error: AppError =
                                         ServiceError::InitFailed(e.to_string()).into();
                                     state

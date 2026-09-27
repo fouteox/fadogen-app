@@ -103,3 +103,17 @@ change, preservation of old data and accounts, database and password changes,
 passwordless root login and later rotation, plus deliberately wrong passwords
 over TCP. The Linux OCI test does not qualify the macOS Machine/systemd or
 arm64 image paths; unit tests cover transport and orchestration separately.
+
+The same runner loads a Laravel schema dump into the pinned images (issue
+#153):
+
+```sh
+FADOGEN_DISPOSABLE_DATABASE_TESTS=1 cargo test --locked --lib \
+  pinned_images_load_a_laravel_schema_dump_as_the_project -- --ignored --nocapture
+```
+
+It writes the dump with the commands of Laravel 12.58's `schema:dump`, loads it
+into an empty database under the project's login, checks that the login writes
+to the loaded tables and that PostgreSQL gives them to the owner role, that a
+database with a table is never loaded again, and that a dump breaking halfway
+leaves no table behind.
