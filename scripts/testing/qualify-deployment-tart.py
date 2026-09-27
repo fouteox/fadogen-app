@@ -124,6 +124,7 @@ def main():
             # Native scp avoids streaming files through the guest agent.
             run('scp', *options, '-r', str(REPO / 'containers/caddy'), target + ':qualification/containers/')
             run('scp', *options, str(REPO / 'scripts/testing/prepare-deployment-vm.py'), target + ':qualification/')
+            run('scp', *options, str(REPO / 'scripts/testing/websocket-probe.py'), target + ':qualification/')
             run('scp', *options, '-r', str(REPO / 'scripts/testing/dns01-bench'), target + ':qualification/')
             # The bench image adds the acmeproxy DNS module, which only the
             # DNS-01 issuance scenario names. The production modules are kept.
