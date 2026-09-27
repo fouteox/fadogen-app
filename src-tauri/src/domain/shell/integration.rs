@@ -309,13 +309,12 @@ fn posix_env_script(shims_dir: &Path) -> String {
     )
 }
 
-/// The fish snippet: `fish_add_path` moves the directory to the front
-/// without duplicating it, for this session only.
+/// The fish line: `fish_add_path` moves the directory to the front without
+/// duplicating it, for this session only.
 #[cfg(unix)]
-fn fish_script(shims_dir: &Path) -> String {
+fn fish_line(shims_dir: &Path) -> String {
     format!(
-        "{GENERATED_HEADER}\n\
-         fish_add_path --global --move --path {}\n",
+        "fish_add_path --global --move --path {}",
         backslash_quote(shims_dir)
     )
 }
@@ -442,15 +441,20 @@ fn create_backup(config_path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Writes the fish snippet at `conf`.
+/// Writes at `target` the file the app generates for a shell, which runs
+/// `line`. A file that cannot be written, in a read-only directory for one,
+/// comes back as a warning that carries `line` for the user.
 #[cfg(unix)]
-fn install_fish_snippet(conf: &Path) -> Result<()> {
-    install_file(
-        conf,
-        fish_script(&paths::shims_dir()?).as_bytes(),
-        Mode::Regular,
-    )?;
-    Ok(())
+fn install_generated(target: &Path, line: &str) -> Option<ShellWarning> {
+    let script = format!("{GENERATED_HEADER}\n{line}\n");
+    let error = install_file(target, script.as_bytes(), Mode::Regular).err()?;
+    Some(ShellWarning {
+        path: Some(target.to_path_buf()),
+        line: line.to_string(),
+        reason: ShellWarningReason::Unwritable {
+            detail: error.to_string(),
+        },
+    })
 }
 
 /// Writes the env script and returns its path.
@@ -487,8 +491,8 @@ fn enable_shell_integration_unix() -> Result<Vec<ShellWarning>> {
 fn install_for(shell: &Shell, dirs: &ShellDirs) -> Result<Vec<ShellWarning>> {
     match shell {
         Shell::Fish => {
-            install_fish_snippet(&dirs.fish_conf())?;
-            Ok(Vec::new())
+            let line = fish_line(&paths::shims_dir()?);
+            Ok(Vec::from_iter(install_generated(&dirs.fish_conf(), &line)))
         }
         Shell::Nu => {
             let line = nu_line(&paths::shims_dir()?);
@@ -499,13 +503,10 @@ fn install_for(shell: &Shell, dirs: &ShellDirs) -> Result<Vec<ShellWarning>> {
                     reason: ShellWarningReason::NuUnanswered,
                 }]);
             };
-            let script = format!("{GENERATED_HEADER}\n{line}\n");
-            install_file(
+            Ok(Vec::from_iter(install_generated(
                 &autoload.join("fadogen.nu"),
-                script.as_bytes(),
-                Mode::Regular,
-            )?;
-            Ok(Vec::new())
+                &line,
+            )))
         }
         Shell::Uncovered(name) => Ok(vec![dirs.uncovered_warning(name, &paths::shims_dir()?)]),
         Shell::Bash | Shell::Zsh | Shell::Sh => {
@@ -781,8 +782,10 @@ mod tests {
 
         #[test]
         fn the_fish_snippet_moves_the_directory_to_the_front() {
-            let script = fish_script(Path::new("/it's/bin"));
-            assert!(script.contains(r"fish_add_path --global --move --path '/it\'s/bin'"));
+            assert_eq!(
+                fish_line(Path::new("/it's/bin")),
+                r"fish_add_path --global --move --path '/it\'s/bin'"
+            );
         }
 
         /// A nushell single-quoted string has no escape for a quote.
@@ -1000,9 +1003,12 @@ mod tests {
             let temp = TempDir::new().unwrap();
             let conf = temp.path().join("fadogen.fish");
 
-            install_fish_snippet(&conf).unwrap();
+            assert_eq!(install_generated(&conf, &fish_line(&shims)), None);
 
-            assert_eq!(std::fs::read_to_string(conf).unwrap(), fish_script(&shims));
+            assert_eq!(
+                std::fs::read_to_string(conf).unwrap(),
+                format!("{GENERATED_HEADER}\n{}\n", fish_line(&shims))
+            );
         }
 
         /// Each uncovered shell is told its usual startup file and a line in
@@ -1112,6 +1118,42 @@ mod tests {
                 )),
                 "{script}"
             );
+        }
+
+        /// A read-only directory keeps the generated file out: the user
+        /// gets its line rather than a PATH left as it was in silence.
+        #[test]
+        fn an_unwritable_generated_file_comes_back_as_a_warning() {
+            use std::os::unix::fs::PermissionsExt;
+            let shims = shims();
+            let home = TempDir::new().unwrap();
+            let conf_d = home.path().join(".config/fish/conf.d");
+            let autoload = home.path().join("autoload");
+            for dir in [&conf_d, &autoload] {
+                std::fs::create_dir_all(dir).unwrap();
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            }
+            let (_root, nu) = nu_answering(&autoload, "");
+
+            let fish = install_for(&Shell::Fish, &dirs(home.path())).unwrap();
+            let nushell = install_for_nu(&nu, home.path(), Duration::from_secs(5));
+
+            for (warnings, path, line) in [
+                (
+                    fish,
+                    conf_d.join("fadogen.fish"),
+                    format!("fish_add_path --global --move --path '{}'", shims.display()),
+                ),
+                (nushell, autoload.join("fadogen.nu"), nu_line(&shims)),
+            ] {
+                assert_eq!(warnings.len(), 1, "{}", path.display());
+                assert_eq!(warnings[0].path.as_ref(), Some(&path));
+                assert_eq!(warnings[0].line, line);
+                assert!(matches!(
+                    warnings[0].reason,
+                    ShellWarningReason::Unwritable { .. }
+                ));
+            }
         }
 
         /// Without an answer from `nu`, no directory is guessed: the user
