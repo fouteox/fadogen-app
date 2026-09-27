@@ -416,6 +416,17 @@ export const commands = {
 	/**  Updates application settings with partial data. */
 	updateSettings: (updates: SettingsUpdate) => typedError<Settings, AppError>(__TAURI_INVOKE("update_settings", { updates })),
 	/**
+	 *  The startup files the user still has to complete by hand, once the
+	 *  startup setup has run: a file that now holds its line, and the uncovered
+	 *  shell the user said was done, are left out.
+	 */
+	getShellWarnings: () => typedError<ShellWarning[], AppError>(__TAURI_INVOKE("get_shell_warnings")),
+	/**
+	 *  Records that the user added the line for their uncovered login shell,
+	 *  which hides its warning until the login shell changes.
+	 */
+	dismissUncoveredShell: () => typedError<null, AppError>(__TAURI_INVOKE("dismiss_uncovered_shell")),
+	/**
 	 *  Generates a new identity (mnemonic + derived age keypair).
 	 * 
 	 *  Returns the public key and mnemonic phrase (private key is saved to keychain).
@@ -1903,6 +1914,52 @@ export type SettingsUpdate = {
  *  exists for the platform (ADR 0025).
  */
 export type SharedService = "typesense" | "garage";
+
+/**
+ *  A startup file the user has to complete by hand for the shims directory
+ *  to come first on PATH in their terminals.
+ */
+export type ShellWarning = {
+	/**
+	 *  The file that takes the line, `None` for a shell whose startup
+	 *  files the app does not know.
+	 */
+	path: string | null,
+	/**
+	 *  The exact line to add, or the directory to put first on PATH when
+	 *  the shell is unknown.
+	 */
+	line: string,
+	reason: ShellWarningReason,
+};
+
+/**
+ *  Why the app did not write the line itself. Only the Unix integration
+ *  writes startup files, so no warning exists on Windows, whose integration
+ *  is the user `Path`.
+ */
+export type ShellWarningReason = 
+/**
+ *  The login shell is not a covered shell. The user says when the line
+ *  is in place, for this shell only.
+ */
+{ kind: "uncoveredShell"; 
+/**  The shell, named as its binary is. */
+shell: string } | 
+/**
+ *  The file is a symlink, owned by a dotfile manager or a read-only
+ *  store.
+ */
+{ kind: "symlink" } | 
+/**  The file could not be read. */
+{ kind: "unreadable"; detail: string } | 
+/**  The file could not be written. */
+{ kind: "unwritable"; detail: string } | 
+/**
+ *  `nu` did not name its vendor autoload directory: it is missing,
+ *  failed or did not answer in time.
+ */
+{ kind: "nuUnanswered" };
 
 export type SiteDeployment = {
 	id: string,

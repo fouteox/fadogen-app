@@ -8,6 +8,7 @@ import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { PhpConfigDialog } from "@/components/php-config-dialog";
+import { ShellWarningsCard } from "@/components/shell-warnings-card";
 import { ToolVersionRow } from "@/components/tool-version-row";
 import { phpQueries, composerQueries } from "@/lib/queries/php";
 import { usePhpRuntime } from "@/hooks/queries/use-php";
@@ -73,6 +74,8 @@ function PhpPage() {
         <ErrorBanner error={error} className="mb-4" />
 
         <div className="space-y-6">
+          <ShellWarningsCard />
+
           {/* Composer Section */}
           {composerInfo && (
             <div className="space-y-2">
