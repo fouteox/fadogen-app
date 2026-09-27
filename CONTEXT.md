@@ -64,6 +64,16 @@ _Avoid_ : prérequis, migration, assistant
 Adresse fixe propre à chaque OS, par laquelle un pod joint les services liés au loopback de la machine de l'utilisateur.
 _Avoid_ : host gateway, IP de l'hôte
 
+### Poste de développement
+
+**Intégration shell** :
+Ce que Fadogen configure dans l'environnement de l'utilisateur, ses fichiers de démarrage de shell ou son `Path` Windows, pour que ses terminaux trouvent en premier le `php` et le `composer` de Fadogen.
+_Avoid_ : intégration PATH, shims, setup shell
+
+**Shell couvert** :
+Shell de login dont Fadogen connaît les fichiers de démarrage, et dans lequel il sait donc écrire l'intégration shell.
+_Avoid_ : shell supporté, shell compatible
+
 ### Déploiement
 
 **Site déployé** :
