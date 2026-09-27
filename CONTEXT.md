@@ -67,11 +67,11 @@ _Avoid_ : host gateway, IP de l'hôte
 ### Poste de développement
 
 **Intégration shell** :
-Ce que Fadogen configure dans l'environnement de l'utilisateur, ses fichiers de démarrage de shell ou son `Path` Windows, pour que ses terminaux trouvent en premier le `php` et le `composer` de Fadogen.
+Ce que Fadogen configure dans l'environnement de l'utilisateur, ses fichiers de démarrage de shell ou son `Path` Windows, pour que ses terminaux trouvent en premier le `php` et le `composer` de Fadogen. Sous Unix, elle configure le shell de login, puis fish et nushell dès qu'ils sont installés, qu'un terminal peut lancer directement.
 _Avoid_ : intégration PATH, shims, setup shell
 
 **Shell couvert** :
-Shell de login dont Fadogen connaît les fichiers de démarrage, et dans lequel il sait donc écrire l'intégration shell.
+Shell dont Fadogen connaît les fichiers de démarrage, et dans lequel il sait donc écrire l'intégration shell. fish et nushell sont intégrés dès qu'ils sont installés, bash, zsh et la famille sh seulement comme shell de login.
 _Avoid_ : shell supporté, shell compatible
 
 ### Déploiement
