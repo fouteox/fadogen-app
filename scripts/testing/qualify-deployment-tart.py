@@ -14,6 +14,8 @@ import uuid
 
 REPO = Path(__file__).resolve().parents[2]
 IMAGE = 'ghcr.io/cirruslabs/debian:trixie'
+# The bench-only DNS module the DNS-01 issuance scenario presents its TXT record with.
+ACMEPROXY = 'd26f4e3437db40f4210a1d61ca30bbd1f70b1e20'
 BOOTSTRAP = r'''
 export DEBIAN_FRONTEND=noninteractive
 # vmnet's DNS forwarder can fail names such as ghcr.io, so the VM queries the Mac's resolvers directly.
@@ -122,6 +124,18 @@ def main():
             # Native scp avoids streaming files through the guest agent.
             run('scp', *options, '-r', str(REPO / 'containers/caddy'), target + ':qualification/containers/')
             run('scp', *options, str(REPO / 'scripts/testing/prepare-deployment-vm.py'), target + ':qualification/')
+            run('scp', *options, '-r', str(REPO / 'scripts/testing/dns01-bench'), target + ':qualification/')
+            # The bench image adds the acmeproxy DNS module, which only the
+            # DNS-01 issuance scenario names. The production modules are kept.
+            containerfile = (REPO / 'containers/caddy/Containerfile').read_text()
+            production = '    --with github.com/caddy-dns/hetzner/v2@8dd9e5b6f483e37d4fb64e06727637d67147d6ed\n'
+            if production not in containerfile:
+                raise RuntimeError('The Caddy Containerfile no longer ends its module list as the bench expects')
+            bench = containerfile.replace(production, production.rstrip('\n') + ' \\\n'
+                                          + '    --with github.com/caddy-dns/acmeproxy@' + ACMEPROXY + '\n')
+            bench += 'RUN caddy list-modules | grep -Fx dns.providers.acmeproxy\n'
+            (keys / 'Containerfile.bench').write_text(bench)
+            run('scp', *options, str(keys / 'Containerfile.bench'), target + ':qualification/containers/caddy/')
             revision = run('git', 'rev-parse', 'HEAD', cwd=REPO, capture=True).strip()
             proxy_image = 'ghcr.io/qualification/fadogen-caddy:sha-' + revision
             print('Building the actual Caddy image and preparing registry/ACME fixtures', flush=True)
@@ -130,7 +144,7 @@ def main():
             with (output / 'fixture.log').open('w') as log:
                 deploy('podman build --build-arg BUILDPLATFORM=linux/' + target_arch
                        + ' --build-arg TARGETOS=linux --build-arg TARGETARCH=' + target_arch
-                       + ' -t ' + proxy_image + ' -f qualification/containers/caddy/Containerfile qualification/containers/caddy',
+                       + ' -t ' + proxy_image + ' -f qualification/containers/caddy/Containerfile.bench qualification/containers/caddy',
                        stdout=log, stderr=subprocess.STDOUT)
                 deploy('FADOGEN_DISPOSABLE_DEPLOYMENT_TESTS=1 python3 qualification/prepare-deployment-vm.py',
                        stdout=log, stderr=subprocess.STDOUT)
@@ -150,6 +164,7 @@ def main():
                 ('shared_site_creation_and_removal_converge_over_real_gossip', []),
                 ('deployment_over_real_ssh_and_acme', ['--ignored']),
                 ('site_secrets_over_real_ssh', ['--ignored']),
+                ('dns01_issuance_over_real_ssh', ['--ignored']),
                 # Last: it re-provisions the server, which the reboot check below then covers.
                 ('dns01_token_over_real_ssh', ['--ignored']),
             ]:
@@ -186,7 +201,7 @@ def main():
                          "test \"$(podman inspect qualification-dns --format '{{.State.Running}}')\" = false && "
                          'systemctl --user is-active caddy.socket caddy.service', capture=True)
             (output / 'reboot.log').write_text('Boot identity changed; HTTPS verified with ACME and DNS stopped.\n' + status)
-            print('PASS: SSH, HTTP-01, traffic, revocation, secrets, DNS-01 token, QUIC gossip and CA-offline reboot. Logs: ' + str(output))
+            print('PASS: SSH, HTTP-01, traffic, revocation, secrets, DNS-01 issuance and token, QUIC gossip and CA-offline reboot. Logs: ' + str(output))
         finally:
             if machine is not None and machine.poll() is None:
                 subprocess.run(['tart', 'stop', name], timeout=180)

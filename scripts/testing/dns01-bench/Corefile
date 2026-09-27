@@ -1,0 +1,4 @@
+example.net:8054 {
+    bind 127.0.0.1
+    file /etc/coredns/example.net.db
+}
