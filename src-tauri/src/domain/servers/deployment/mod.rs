@@ -266,7 +266,11 @@ mod tests {
 
     #[test]
     fn a_dns01_binding_accepts_an_address() {
-        for email in ["ops@example.com", "ops+tls@sub.example.co.uk", "Ops@Example.COM"] {
+        for email in [
+            "ops@example.com",
+            "ops+tls@sub.example.co.uk",
+            "Ops@Example.COM",
+        ] {
             let mut site = bound("example.com");
             site.dns01.as_mut().unwrap().acme_email = email.into();
             assert!(site.validate().is_ok(), "{email:?}");
