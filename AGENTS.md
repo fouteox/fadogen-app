@@ -25,6 +25,8 @@ premier lancement ou par `make fixtures`, en téléchargeant Python au besoin, p
 ligne. Windows natif saute ces tests, le code qu'ils couvrent ne tournant que sous POSIX. `make check`
 fait les gardes, formatage, lints et types, et `make verify` les deux. `make help` liste le reste, dont les bancs qui demandent Podman ou une VM Tart. Parmi eux, `make test-linux-bench` joue le code du mode conteneur sur une VM Linux jetable : voir `docs/testing/container-mode-linux-code-bench.md`.
 
+Le workflow Cross-target check, `.github/workflows/cross-target-check.yml`, joue `cargo check` et `cargo clippy --all-targets` sur macOS et sur Windows, que `ci.yml` ne compile pas. Il ne part qu'à la main, lancé par le mainteneur, chaque minute étant facturée.
+
 Rust, depuis `src-tauri/` : `cargo check`, `cargo test`, `cargo clippy`, `cargo fmt --check`.
 
 Frontend : `vp exec tsc --noEmit`, `vp run lint` et `vp run lint:fix`, `vp run format` et `vp run format:check`.
