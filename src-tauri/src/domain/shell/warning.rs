@@ -63,12 +63,18 @@ impl ShellWarningReason {
 }
 
 impl ShellWarning {
-    /// Whether its file, read through a symlink, now holds the line.
+    /// Whether its file, read through a symlink, now holds the line as a
+    /// line of its own, indented or not: a comment or a longer line that
+    /// quotes it runs nothing.
     fn line_in_place(&self) -> bool {
         self.path
             .as_deref()
             .and_then(|path| std::fs::read(path).ok())
-            .is_some_and(|content| String::from_utf8_lossy(&content).contains(&self.line))
+            .is_some_and(|content| {
+                String::from_utf8_lossy(&content)
+                    .lines()
+                    .any(|line| line.trim() == self.line)
+            })
     }
 }
 
@@ -95,6 +101,27 @@ pub fn outstanding(warnings: &[ShellWarning], dismissed_shell: Option<&str>) -> 
 #[cfg(all(unix, test))]
 mod tests {
     use super::*;
+
+    /// Only a line the shell runs counts: a comment, or a longer line that
+    /// quotes the command, leaves the warning owed.
+    #[test]
+    fn the_line_counts_only_as_a_whole_line() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let rc = temp.path().join(".zshrc");
+        let line = "if [ -r '/app/env' ]; then . '/app/env'; fi";
+        let warnings = [ShellWarning {
+            path: Some(rc.clone()),
+            line: line.into(),
+            reason: ShellWarningReason::Symlink,
+        }];
+
+        for owed in [format!("# {line}\n"), format!("echo \"{line}\"\n")] {
+            std::fs::write(&rc, &owed).unwrap();
+            assert_eq!(outstanding(&warnings, None), warnings, "{owed}");
+        }
+        std::fs::write(&rc, format!("export FOO=bar\n  {line}\n")).unwrap();
+        assert_eq!(outstanding(&warnings, None), vec![]);
+    }
 
     fn uncovered(shell: &str) -> ShellWarning {
         ShellWarning {
