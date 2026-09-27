@@ -1484,8 +1484,18 @@ be consumed: {e}",
                                     Err(e) => Err(e),
                                 };
                                 if let Err(e) = finished {
-                                    let error: AppError =
-                                        ServiceError::InitFailed(e.to_string()).into();
+                                    // A failed load keeps its own kind, which
+                                    // the page translates.
+                                    let error: AppError = match &e {
+                                        ServiceError::SchemaLoadFailed { name, detail } => {
+                                            ServiceError::SchemaLoadFailed {
+                                                name: name.clone(),
+                                                detail: detail.clone(),
+                                            }
+                                            .into()
+                                        }
+                                        _ => ServiceError::InitFailed(e.to_string()).into(),
+                                    };
                                     state
                                         .record_project_reconciliation_error(
                                             &pod.project_id,

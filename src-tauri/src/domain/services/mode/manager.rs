@@ -1033,6 +1033,9 @@ written: {e}",
                             // the load with it.
                             Ok(()) => {
                                 if let Err(e) = schema_dump::load_into_member(podman, &pod).await {
+                                    // Its detail is a fixed phase, never
+                                    // what a client said.
+                                    log::warn!("[Mode] {e}");
                                     first_failure.get_or_insert(e);
                                 }
                             }
