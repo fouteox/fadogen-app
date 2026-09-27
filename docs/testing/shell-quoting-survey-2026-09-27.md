@@ -187,7 +187,7 @@ de quotage qui ne sont pas `shell_quote` : `sh_quote` et `fish_quote`, `domain/s
 
 Hors contrat shell mais relu au passage : `projects/generation/steps/database.rs` 152, 170 et 185
 passent du SQL en argument d'un client, sans shell, et `ensure_bare_identifier`,
-`database.rs:109`, limite le nom de base à `[a-z0-9_]` avant. Les lignes `Exec=` des Quadlet vont
+`database.rs:111`, limite le nom de base à `[a-z0-9_]` avant. Les lignes `Exec=` des Quadlet vont
 au découpeur de systemd, pas à un shell, et `quadlet.rs` les quote par `quote_word`.
 
 ## Valeurs externes qui entrent dans un texte de shell
