@@ -33,6 +33,7 @@ const PAGES = [
     emptyTitle: "Garage S3 Storage",
     config: {
       version: "2.1.0",
+      archiveSha256: "a".repeat(64),
       s3Port: 3900,
       autoStart: true,
       isInitialized: true,
@@ -45,19 +46,27 @@ const PAGES = [
     id: "typesense",
     page: typesensePage,
     emptyTitle: "Typesense Search Server",
-    config: { version: "29.0", port: 8108, autoStart: true, installedAt: "2026-09-25T00:00:00Z" },
+    config: {
+      version: "29.0",
+      archiveSha256: "a".repeat(64),
+      port: 8108,
+      autoStart: true,
+      installedAt: "2026-09-25T00:00:00Z",
+    },
   },
 ] as const;
 
 type Page = (typeof PAGES)[number];
 
-function statusOf(page: Page, status: ServiceRunStatus) {
+/** `published` is the version the catalogue offers when it differs from
+ *  the installed archive, the same version for a repackaged one. */
+function statusOf(page: Page, status: ServiceRunStatus, published?: string) {
   return {
     status,
     startupError: null,
     config: status === "not_installed" ? null : page.config,
-    latestVersion: null,
-    updateAvailable: false,
+    latestVersion: published ?? null,
+    updateAvailable: published !== undefined,
   };
 }
 
@@ -72,7 +81,11 @@ async function renderPage(
   page: Page,
   status: ServiceRunStatus,
   builds: NativeBuilds | Promise<NativeBuilds> | (() => never),
-  { language = "en", cached }: { language?: string; cached?: NativeBuilds } = {},
+  {
+    language = "en",
+    cached,
+    published,
+  }: { language?: string; cached?: NativeBuilds; published?: string } = {},
 ) {
   const seeded =
     cached ?? (typeof builds === "object" && !(builds instanceof Promise) ? builds : undefined);
@@ -82,7 +95,7 @@ async function renderPage(
       case "get_native_builds":
         return typeof builds === "function" ? builds() : builds;
       case `get_${page.id}_status`:
-        return statusOf(page, status);
+        return statusOf(page, status, published);
       case `get_${page.id}_credentials`:
         return CREDENTIALS;
       case `get_${page.id}_logs`:
@@ -92,7 +105,7 @@ async function renderPage(
     }
   });
   const client = testQueryClient();
-  client.setQueryData(singletonServiceKeys[page.id](), statusOf(page, status));
+  client.setQueryData(singletonServiceKeys[page.id](), statusOf(page, status, published));
   client.setQueryData(singletonServiceKeys.logs(page.id), []);
   client.setQueryData(singletonServiceKeys.credentials(page.id), CREDENTIALS);
   if (seeded) client.setQueryData(modeKeys.nativeBuilds(), seeded);
@@ -180,6 +193,39 @@ describe.each([...PAGES])("the $name page", (page) => {
       expect(client.getQueryState(modeKeys.nativeBuilds())?.status).toBe("error"),
     );
     expect(concludes(page)).toBe(false);
+  });
+});
+
+describe.each([...PAGES])("the $name page, when the catalogue publishes an update", (page) => {
+  test.each([
+    ["en", "Package update available", "Update"],
+    ["fr", "Mise à jour du paquet disponible", "Mettre à jour"],
+  ])(
+    "names a repackaged archive at the same version a package update in %s",
+    async (language, label, action) => {
+      const version = page.config.version;
+      await renderPage(page, "running", MACOS_BUILDS, { language, published: version });
+
+      expect(shown(label)).toBe(true);
+      expect(offered(action)).toBe(true);
+      expect(shown(`(${version} → ${version})`)).toBe(false);
+    },
+  );
+
+  test("shows the version change for a newer release", async () => {
+    const version = page.config.version;
+    await renderPage(page, "running", MACOS_BUILDS, { published: "99.0" });
+
+    expect(shown(`(${version} → 99.0)`)).toBe(true);
+    expect(shown("Package update available")).toBe(false);
+    expect(offered("Update")).toBe(true);
+  });
+
+  test("offers no update when the installed archive is the published one", async () => {
+    await renderPage(page, "running", MACOS_BUILDS);
+
+    expect(shown("Package update available")).toBe(false);
+    expect(offered("Update")).toBe(false);
   });
 });
 

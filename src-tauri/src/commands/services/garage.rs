@@ -19,12 +19,13 @@ pub(crate) struct GarageOps;
 
 crate::singleton_ops_impl!(
     GarageOps, GarageConfig, ServiceId::Garage, GARAGE_DEFAULT_S3_PORT,
-    build_config: |version, port, auto_start| {
+    build_config: |version, archive_sha256, port, auto_start| {
         let rpc_secret = config::generate_rpc_secret()?;
         config::generate_config(port, &rpc_secret)?;
 
         Ok(GarageConfig {
             version,
+            archive_sha256,
             s3_port: port,
             auto_start,
             is_initialized: false,

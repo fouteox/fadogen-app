@@ -9,5 +9,7 @@ pub mod mode;
 pub mod php;
 pub mod reverb;
 pub(crate) mod singleton_dispatch;
+#[cfg(test)]
+mod singleton_update_tests;
 pub mod typesense;
 pub mod vp;

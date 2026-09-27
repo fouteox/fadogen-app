@@ -54,6 +54,7 @@ mod tests {
             &pool,
             &GarageConfig {
                 version: "2.1.0".into(),
+                archive_sha256: "a".repeat(64),
                 s3_port,
                 auto_start: false,
                 is_initialized: true,
