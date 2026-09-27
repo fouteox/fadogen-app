@@ -742,33 +742,37 @@ echo OK
         bin
     }
 
+    /// Held by every phase a test runs: the reserve lives in the fixed
+    /// `RESERVE_DIR` of the host running the tests, which each phase wipes
+    /// and fills, and two of them at once would trip over each other.
+    static RESERVE_DIR_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     /// One phase's script run by a real shell against the fake servers,
     /// with every command it gave them. `refuse_replication` has them turn
     /// down any `REPLICAOF` but the one that makes a master again.
     async fn run_phase(
-        copy: &CacheCopy<'_>,
-        phase: Phase,
+        script: &str,
         keys: &[(u32, &str)],
         refuse_replication: bool,
     ) -> (std::process::Output, Vec<String>) {
         let dir = tempfile::tempdir().unwrap();
         let bin = fake_servers(dir.path(), keys);
         let mut command = tokio::process::Command::new("sh");
-        command
-            .arg("-c")
-            .arg(cache_script(copy, phase, Some(EMPTY_BACKUP)))
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    bin.display(),
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            );
+        command.arg("-c").arg(script).env(
+            "PATH",
+            format!(
+                "{}:{}",
+                bin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        );
         if refuse_replication {
             command.env("FAKE_REFUSES_REPLICATION", "1");
         }
-        let output = command.output().await.unwrap();
+        let output = {
+            let _reserve_dir = RESERVE_DIR_LOCK.lock().await;
+            command.output().await.unwrap()
+        };
         let calls = std::fs::read_to_string(dir.path().join("calls"))
             .unwrap_or_default()
             .lines()
@@ -780,12 +784,12 @@ echo OK
     /// Every command one phase gave a server. A phase that does not run at
     /// all is a failure of its own.
     async fn calls_of(copy: &CacheCopy<'_>, phase: Phase, keys: &[(u32, &str)]) -> Vec<String> {
-        let (output, calls) = run_phase(copy, phase, keys, false).await;
+        let script = cache_script(copy, phase, Some(EMPTY_BACKUP));
+        let (output, calls) = run_phase(&script, keys, false).await;
         assert!(
             output.status.success(),
-            "{phase:?} did not run: {}\n{}",
-            String::from_utf8_lossy(&output.stderr),
-            cache_script(copy, phase, Some(EMPTY_BACKUP))
+            "{phase:?} did not run: {}\n{script}",
+            String::from_utf8_lossy(&output.stderr)
         );
         calls
     }
@@ -994,7 +998,12 @@ echo OK
         let mut copy = copy(CopyDirection::ToContainer, &prefixes, dir.path());
         copy.member.username = &username;
         copy.member.password = &password;
-        let (output, calls) = run_phase(&copy, Phase::Load, KEYS, true).await;
+        let (output, calls) = run_phase(
+            &cache_script(&copy, Phase::Load, Some(EMPTY_BACKUP)),
+            KEYS,
+            true,
+        )
+        .await;
         assert!(
             !output.status.success(),
             "a refused replication fails the phase"
