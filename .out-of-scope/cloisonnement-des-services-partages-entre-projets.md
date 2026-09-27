@@ -5,12 +5,14 @@ Les services natifs partagés ne cloisonnent pas les projets entre eux. Tout pro
 ## Ce que le code fait
 
 - Les bases natives acceptent `root` sans mot de passe : PostgreSQL est initialisé en `--auth-local=trust` et `--auth-host=trust`, MariaDB en `--auth-root-authentication-method=normal`.
-- Garage n'a qu'une clé, importée à l'initialisation du cluster, qui reçoit `read`, `write` et `owner` sur le bucket de chaque projet.
-- Typesense démarre avec sa clé d'administration, et c'est elle que chaque `.env` reçoit.
+- Là où la plateforme sert un binaire natif de Garage, il n'a qu'une clé, importée à l'initialisation du cluster, qui reçoit `read`, `write` et `owner` sur le bucket de chaque projet.
+- Là où elle sert un binaire natif de Typesense, il démarre avec sa clé d'administration, et c'est elle que chaque `.env` reçoit.
 - Reverb sert une seule application, aux identifiants constants.
 - Redis et Valkey natifs tournent sans mot de passe.
 - Mailpit tourne sans authentification, ni sur son SMTP ni sur son interface, et reçoit dans une seule boîte le courrier de tous les projets.
-- PHP-FPM sert chaque version par un seul pool, `fadogen_<version>`, en TCP sur `127.0.0.1` sans authentification ni restriction de chemin : une requête FastCGI qui l'atteint peut exécuter un script de n'importe quel projet natif de cette version, voisin compris.
+- PHP écoute en FastCGI sur `127.0.0.1`, un processus par version, sans authentification ni restriction de chemin : sous macOS et Linux, PHP-FPM par un seul pool `fadogen_<version>` ; sous Windows, `php-cgi -b`. Une requête FastCGI qui l'atteint peut exécuter un script de n'importe quel projet natif de cette version, voisin compris.
+
+Là où la plateforme ne sert aucun binaire natif de Typesense ou de Garage, Windows aujourd'hui, chaque pod qui en a besoin porte le service en membre, joint par son propre loopback ; ce membre sort de cet inventaire.
 
 La liste est complète exprès : une liste partielle laisserait croire le reste cloisonné.
 
@@ -18,7 +20,7 @@ La liste est complète exprès : une liste partielle laisserait croire le reste 
 
 Des identifiants par projet ne protégeraient pas contre un projet hostile. Un projet natif tourne sous le compte de l'utilisateur et lit le `.env` de ses voisins sur le disque. Un projet conteneur n'est pas mieux enfermé : l'ADR 0025 écrit que le pod n'est pas une frontière de sécurité, son arbre étant monté en lecture-écriture et exécuté sur l'hôte par le shim `php`.
 
-Il ne resterait qu'une défense contre l'accident, un projet qui écrirait par erreur dans les données d'un autre, et des identifiants ne la donneraient qu'en partie. Pour la base et le bucket, l'accident demande déjà de réécrire sa configuration à la main, le `.env` que Fadogen écrit les nommant pour le seul projet.
+Il ne resterait qu'une défense contre l'accident, un projet qui écrirait par erreur dans les données d'un autre, et des identifiants ne la donneraient qu'en partie. Pour la base, l'accident demande déjà de réécrire sa configuration à la main, le `.env` que Fadogen écrit la nommant d'après l'hôte du projet. Le bucket suit l'hôte de même, à deux exceptions près : `bucket_name` complète un nom de moins de trois caractères par `-app` et tronque un nom de plus de 63, si bien que deux projets nommés `a` et `a-app` reçoivent le même bucket sans retouche. Ce défaut de nommage se corrige à la génération, et des identifiants par projet ne le supprimeraient pas.
 
 Pour Redis, Valkey et Typesense, il arrive sans aucune retouche. Fadogen n'écrit ni `APP_NAME`, dont Laravel tire les préfixes de ses clés Redis et de son cache, ni `SCOUT_PREFIX`, vide par défaut, dont Scout préfixe ses collections. Deux projets Laravel qui gardent l'`APP_NAME=Laravel` de leur squelette partagent donc leurs clés, et deux projets qui indexent un modèle de même nom partagent sa collection. Ce recouvrement tient à l'espace de noms et non aux identifiants : une clé Typesense cadrée par collection refuserait l'écriture au second projet sans lui donner de collection à lui. Le corriger demanderait des préfixes par projet écrits à la génération, question distincte de ce refus.
 
