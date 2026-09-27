@@ -49,6 +49,10 @@ export const updatePhpConfig = (version: string, config: PhpConfig) =>
 export const openPhpConfigDir = (version: string) =>
   commands.openPhpConfigDir(version).then(unwrap);
 
+// Shell integration
+export const getShellWarnings = () => commands.getShellWarnings().then(unwrap);
+export const dismissUncoveredShell = () => commands.dismissUncoveredShell().then(unwrap);
+
 // Composer
 export const getComposerInfo = (checkUpdates: boolean | null = false) =>
   commands.getComposerInfo(checkUpdates).then(unwrap);

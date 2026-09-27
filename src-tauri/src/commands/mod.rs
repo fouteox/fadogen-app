@@ -11,6 +11,7 @@ pub mod provisioning;
 pub mod servers;
 pub mod services;
 pub mod settings;
+pub mod shell;
 pub mod teams;
 
 pub use metadata::fetch_all_metadata;

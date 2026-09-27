@@ -3,6 +3,11 @@ export const phpKeys = {
   versions: () => [...phpKeys.all, "versions"] as const,
 };
 
+export const shellKeys = {
+  all: ["shell"] as const,
+  warnings: () => [...shellKeys.all, "warnings"] as const,
+};
+
 export const composerKeys = {
   all: ["composer"] as const,
   info: () => [...composerKeys.all, "info"] as const,
