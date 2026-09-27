@@ -433,7 +433,7 @@ async fn proxy_id(ssh: &SshClient) -> String {
 #[ignore = "requires the opt-in disposable VM SSH/ACME fixture"]
 async fn dns01_token_over_real_ssh() {
     use crate::domain::dns01::provider::Dns01Provider;
-    use crate::domain::servers::provisioning::{dns01_token, service as provisioning};
+    use crate::domain::servers::provisioning::dns01_token;
 
     let Connected {
         fixture,
@@ -634,30 +634,12 @@ async fn dns01_token_over_real_ssh() {
         &format!("stat -c '%U %G %a %Y' {token}; sha256sum {token}"),
     )
     .await;
-    server.managed_public_key = Some(
-        std::fs::read_to_string(fixture.deploy_key.with_extension("pub"))
-            .unwrap()
-            .trim()
-            .to_string(),
-    );
-    server.admin_public_key = Some(
-        std::fs::read_to_string(fixture.admin_key.with_extension("pub"))
-            .unwrap()
-            .trim()
-            .to_string(),
-    );
     server.dns_providers = vec![credential, other];
-    provisioning::reprovision(&db, server, CancellationToken::new(), |event| {
-        // This VM was prepared by hand, never by the provisioning playbooks,
-        // so its first re-provisioning converges; report what it changed.
-        if let crate::domain::servers::provisioning::model::ProvisioningEvent::Log(line) = event
-            && (line.starts_with("TASK [") || line.starts_with("changed:"))
-        {
-            eprintln!("REPROVISION: {line}");
-        }
-    })
-    .await
-    .unwrap();
+    // This VM was prepared by hand, never by the provisioning playbooks, so
+    // its first re-provisioning converges; report what it changed.
+    for task in reprovision(&db, server, &fixture).await {
+        eprintln!("REPROVISION: changed {task}");
+    }
     assert_eq!(
         checked(
             &ssh,
@@ -670,6 +652,84 @@ async fn dns01_token_over_real_ssh() {
     eprintln!("MEASURED: re-provisioning kept the token file, its owner, mode, time and digest");
     eprintln!(
         "QUALIFIED: DNS-01 token deposit, {{file.*}} resolution, forced reload and re-provisioning"
+    );
+}
+
+/// Re-provisions `server` through the app's real admin runner, with the
+/// fixture's public keys, and returns every task header that reported a
+/// change, in order.
+async fn reprovision(db: &sqlx::SqlitePool, mut server: Server, fixture: &Fixture) -> Vec<String> {
+    use crate::domain::servers::provisioning::{model::ProvisioningEvent, service};
+
+    let public = |key: &PathBuf| {
+        Some(
+            std::fs::read_to_string(key.with_extension("pub"))
+                .unwrap()
+                .trim()
+                .to_string(),
+        )
+    };
+    server.managed_public_key = public(&fixture.deploy_key);
+    server.admin_public_key = public(&fixture.admin_key);
+    let mut task = String::new();
+    let mut changed = Vec::new();
+    service::reprovision(db, server, CancellationToken::new(), |event| {
+        if let ProvisioningEvent::Log(line) = event {
+            if let Some(header) = line
+                .strip_prefix("TASK [")
+                .or_else(|| line.strip_prefix("RUNNING HANDLER ["))
+            {
+                task = header.split(']').next().unwrap_or(header).to_owned();
+            } else if line.starts_with("changed:") && changed.last() != Some(&task) {
+                changed.push(task.clone());
+            }
+        }
+    })
+    .await
+    .unwrap();
+    changed
+}
+
+#[tokio::test]
+#[ignore = "requires the opt-in disposable VM SSH/ACME fixture"]
+async fn reprovisioning_converges_over_real_ssh() {
+    let Connected {
+        fixture,
+        db,
+        server,
+        ssh,
+        ..
+    } = connect_fixture().await;
+    for task in reprovision(&db, server.clone(), &fixture).await {
+        eprintln!("MEASURED: the first re-provisioning changed {task}");
+    }
+    let changed = reprovision(&db, server, &fixture).await;
+    for task in &changed {
+        eprintln!("MEASURED: the second re-provisioning changed {task}");
+    }
+    // The second pass must leave the rootless runtime and the firewall as
+    // they are, so a running proxy or connector is never restarted.
+    let disruptive: Vec<&String> = changed
+        .iter()
+        .filter(|task| {
+            ["podman : ", "rootless_network : ", "firewall : "]
+                .iter()
+                .any(|role| task.starts_with(role))
+                || task.as_str() == "Protect the deploy home"
+        })
+        .collect();
+    assert!(
+        disruptive.is_empty(),
+        "the second re-provisioning changed {disruptive:?}"
+    );
+    assert_eq!(
+        checked(&ssh, "stat -c '%U %G %a' /home/deploy")
+            .await
+            .trim(),
+        "deploy deploy 700"
+    );
+    eprintln!(
+        "QUALIFIED: a second re-provisioning changes neither Podman, the firewall nor deploy's home"
     );
 }
 

@@ -165,8 +165,9 @@ def main():
                 ('deployment_over_real_ssh_and_acme', ['--ignored']),
                 ('site_secrets_over_real_ssh', ['--ignored']),
                 ('dns01_issuance_over_real_ssh', ['--ignored']),
-                # Last: it re-provisions the server, which the reboot check below then covers.
                 ('dns01_token_over_real_ssh', ['--ignored']),
+                # Last: it re-provisions the server twice, which the reboot check below then covers.
+                ('reprovisioning_converges_over_real_ssh', ['--ignored']),
             ]:
                 with (output / (test + '.log')).open('w') as log:
                     run('cargo', 'test', '--manifest-path', str(REPO / 'src-tauri/Cargo.toml'),
