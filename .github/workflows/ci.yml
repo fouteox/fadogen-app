@@ -199,7 +199,8 @@ jobs:
                  patchelf \
                  libcap2-bin \
                  podman \
-                 xdg-utils; then
+                 xdg-utils \
+                 zsh; then
               exit 0
             fi
             echo "::warning::apt-get failed (attempt ${attempt}/3)"
