@@ -10,21 +10,24 @@ mod files;
 mod integration;
 #[cfg(unix)]
 mod login;
+mod warning;
 mod wrappers;
 
 pub use extract::ensure_fadogen_shim_extracted;
 #[cfg(unix)]
 pub use login::{login_shell, login_shell_var};
+pub use warning::{ShellWarning, outstanding, uncovered_shell};
 
 use crate::domain::services::error::Result;
 use crate::infra::paths;
 
-/// Sets up shell integration at application startup.
-pub fn setup_on_startup() -> Result<()> {
+/// Sets up shell integration at application startup and returns the
+/// startup files the user has to complete by hand.
+pub fn setup_on_startup() -> Result<Vec<ShellWarning>> {
     wrappers::install_all_shims(&paths::bin_dir()?, &paths::shims_dir()?)?;
 
-    integration::enable_shell_integration()?;
+    let warnings = integration::enable_shell_integration()?;
 
     log::info!("[Shell] Integration setup complete");
-    Ok(())
+    Ok(warnings)
 }

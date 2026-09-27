@@ -93,6 +93,11 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
                         message: format!("Failed to extract bundled binaries: {}", e),
                     },
                 );
+                // No shell setup follows: its readers stop waiting on nothing.
+                app_handle
+                    .state::<AppState>()
+                    .shell_warnings
+                    .send_replace(Some(Vec::new()));
                 return;
             }
 
@@ -106,9 +111,14 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
             }
 
             // Phase 2: Depends on extraction being complete
-            if let Err(e) = shell::setup_on_startup() {
+            let shell_warnings = shell::setup_on_startup().unwrap_or_else(|e| {
                 log::warn!("[App] Shell integration setup failed: {}", e);
-            }
+                Vec::new()
+            });
+            app_handle
+                .state::<AppState>()
+                .shell_warnings
+                .send_replace(Some(shell_warnings));
 
             // Phase 2b: Ensure vp shims are set up (non-blocking)
             if let Err(e) = vp::service::ensure_shims().await {
