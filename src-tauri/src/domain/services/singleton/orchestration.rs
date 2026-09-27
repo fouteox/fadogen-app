@@ -244,6 +244,7 @@ pub async fn update_service<S: SingletonOps>(
     .await
 }
 
+/// [`update_service`] with the published metadata and the installer injected.
 pub(crate) async fn update_service_with<S: SingletonOps>(
     ops: &S,
     emitter: &EventEmitter,

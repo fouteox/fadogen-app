@@ -2,10 +2,10 @@
 //!
 //! Two variants:
 //! - Base: generates 5 common functions (`is_installed`, `unregister`, `update_config`,
-//!   `update_version`, `should_auto_start`). Used by Garage which has extra columns.
+//!   `update_package`, `should_auto_start`). Used by Garage which has extra columns.
 //! - Standard: additionally generates `get_config`, `register`, and the internal Row
-//!   type for services with the standard 4-column schema (version, port, auto_start,
-//!   installed_at). Used by Reverb and Typesense.
+//!   type for services with the standard 5-column schema (version, archive_sha256,
+//!   port, auto_start, installed_at). Used by Reverb and Typesense.
 
 /// Generates repository functions for a singleton service table.
 ///
@@ -16,7 +16,8 @@
 ///
 /// ## Standard, `singleton_repository!("table", "port_col", ConfigType)`
 /// Generates all 7 functions plus the internal Row struct. The `ConfigType` must have
-/// public fields `version: String`, `port: u16`, `auto_start: bool`, `installed_at: String`.
+/// public fields `version: String`, `archive_sha256: String`, `port: u16`,
+/// `auto_start: bool`, `installed_at: String`.
 macro_rules! singleton_repository {
     // Standard variant: generates the full repository for the 5-column schema.
     ($table:literal, $port_col:literal, $Config:ident) => {
