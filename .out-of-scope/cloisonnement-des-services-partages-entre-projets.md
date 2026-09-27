@@ -8,12 +8,18 @@ Les services natifs partagés ne cloisonnent pas les projets entre eux. Tout pro
 - Garage n'a qu'une clé, importée à l'initialisation du cluster, qui reçoit `read`, `write` et `owner` sur le bucket de chaque projet.
 - Typesense démarre avec sa clé d'administration, et c'est elle que chaque `.env` reçoit.
 - Reverb sert une seule application, aux identifiants constants.
+- Redis et Valkey natifs tournent sans mot de passe.
+- Mailpit tourne sans authentification, ni sur son SMTP ni sur son interface, et reçoit dans une seule boîte le courrier de tous les projets.
+
+La liste est complète exprès : une liste partielle laisserait croire le reste cloisonné.
 
 ## Pourquoi c'est hors périmètre
 
 Des identifiants par projet ne protégeraient pas contre un projet hostile. Un projet natif tourne sous le compte de l'utilisateur et lit le `.env` de ses voisins sur le disque. Un projet conteneur n'est pas mieux enfermé : l'ADR 0025 écrit que le pod n'est pas une frontière de sécurité, son arbre étant monté en lecture-écriture et exécuté sur l'hôte par le shim `php`.
 
-Il ne resterait qu'une défense contre l'accident, un projet qui écrirait par erreur dans les données d'un autre. Cet accident demande déjà de réécrire sa configuration à la main, le `.env` que Fadogen écrit nommant la base et le bucket du seul projet.
+Il ne resterait qu'une défense contre l'accident, un projet qui écrirait par erreur dans les données d'un autre, et des identifiants ne la donneraient qu'en partie. Pour la base et le bucket, l'accident demande déjà de réécrire sa configuration à la main, le `.env` que Fadogen écrit les nommant pour le seul projet.
+
+Pour Redis, Valkey et Typesense, il arrive sans aucune retouche. Fadogen n'écrit ni `APP_NAME`, dont Laravel tire les préfixes de ses clés Redis et de son cache, ni `SCOUT_PREFIX`, vide par défaut, dont Scout préfixe ses collections. Deux projets Laravel qui gardent l'`APP_NAME=Laravel` de leur squelette partagent donc leurs clés, et deux projets qui indexent un modèle de même nom partagent sa collection. Ce recouvrement tient à l'espace de noms et non aux identifiants : une clé Typesense cadrée par collection refuserait l'écriture au second projet sans lui donner de collection à lui. Le corriger demanderait des préfixes par projet écrits à la génération, question distincte de ce refus.
 
 Le coût, lui, n'est pas du même ordre :
 
