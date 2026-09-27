@@ -2,7 +2,9 @@
 
 use super::config::SingletonConfig;
 use super::ops::{SingletonHooks, SingletonIdentity, SingletonOps, SingletonRepository};
-use super::types::{ServiceRunStatus, ServiceStatusResponse, StandardServiceState};
+use super::types::{
+    ServiceMetadata, ServiceRunStatus, ServiceStatusResponse, StandardServiceState,
+};
 use crate::domain::services::caddy;
 use crate::domain::services::core::installable;
 use crate::domain::services::core::process::stop_service;
@@ -33,11 +35,7 @@ pub async fn get_status<S: SingletonOps>(
     };
 
     let (latest_version, update_available) = match (&config, &metadata) {
-        (Some(cfg), Some(meta)) => {
-            let normalized = meta.latest.clone();
-            let update = cfg.version() != normalized;
-            (Some(normalized), update)
-        }
+        (Some(cfg), Some(meta)) => (Some(meta.latest.clone()), cfg.has_update(meta)),
         _ => (None, false),
     };
 
@@ -74,9 +72,9 @@ pub async fn install<S: SingletonOps>(
     let metadata = ops.fetch_metadata().await?;
     installable::download_and_install(ops, emitter, &metadata.latest.clone(), &metadata).await?;
 
-    let version = metadata.latest.clone();
     let config = ops.build_config(
-        version,
+        metadata.latest.clone(),
+        metadata.sha256.clone(),
         port.unwrap_or(ops.default_port()),
         auto_start.unwrap_or(true),
     )?;
@@ -221,28 +219,57 @@ pub async fn check_update<S: SingletonOps>(
     let metadata = ops.fetch_metadata().await?;
     *state.metadata.write().await = Some(metadata.clone());
 
-    let normalized = metadata.latest.clone();
-    if config.version() != normalized {
-        Ok(Some(normalized))
-    } else {
-        Ok(None)
-    }
+    Ok(config
+        .has_update(&metadata)
+        .then(|| metadata.latest.clone()))
 }
 
-/// Updates a singleton service to the latest version.
+/// Updates a singleton service to the published version and archive.
 pub async fn update_service<S: SingletonOps>(
     ops: &S,
     emitter: &EventEmitter,
     pool: &SqlitePool,
     state: &StandardServiceState,
 ) -> Result<ServiceStatusResponse<S::Config>> {
+    update_service_with(
+        ops,
+        emitter,
+        pool,
+        state,
+        ops.fetch_metadata(),
+        async |metadata| {
+            installable::download_and_install(ops, emitter, &metadata.latest, metadata).await
+        },
+    )
+    .await
+}
+
+/// [`update_service`] with the published metadata and the installer injected.
+pub(crate) async fn update_service_with<S: SingletonOps>(
+    ops: &S,
+    emitter: &EventEmitter,
+    pool: &SqlitePool,
+    state: &StandardServiceState,
+    metadata: impl Future<Output = Result<ServiceMetadata>>,
+    install: impl AsyncFnOnce(&ServiceMetadata) -> Result<()>,
+) -> Result<ServiceStatusResponse<S::Config>> {
     let service = SingletonIdentity::service_id(ops);
 
-    if !ops.is_installed(pool).await? {
+    let Some(config) = ops.get_config(pool).await? else {
         return Err(ServiceError::NotFound(format!(
             "{} not installed",
             service.display_name()
         )));
+    };
+
+    // Metadata is resolved before anything is stopped: a failed read, or an
+    // archive identical to the installed one, leaves a running service alone.
+    let metadata = metadata.await?;
+    *state.metadata.write().await = Some(metadata.clone());
+
+    if !config.has_update(&metadata) {
+        info!("[{}] Already up to date", service.display_name());
+        return get_status(ops, pool, state).await;
     }
 
     emit_install_phase(emitter, service.as_str(), InstallPhase::Requested);
@@ -252,13 +279,13 @@ pub async fn update_service<S: SingletonOps>(
         ops.stop_process(state.running.clone()).await;
     }
 
-    let metadata = ops.fetch_metadata().await?;
-    installable::download_and_install(ops, emitter, &metadata.latest.clone(), &metadata).await?;
+    install(&metadata).await?;
 
+    // Recorded only once the archive is installed, so a failure keeps the
+    // previous version and checksum.
     let new_version = metadata.latest.clone();
-    ops.update_version_db(pool, &new_version).await?;
-
-    *state.metadata.write().await = Some(metadata);
+    ops.update_package_db(pool, &new_version, &metadata.sha256)
+        .await?;
 
     info!(
         "[{}] Updated to version {}",
@@ -320,6 +347,7 @@ mod tests {
         fn config(auto_start: bool) -> StandardSingletonConfig {
             StandardSingletonConfig {
                 version: "1.0.0".into(),
+                archive_sha256: "a".repeat(64),
                 port: 8080,
                 auto_start,
                 installed_at: "2026-09-16T00:00:00Z".into(),
@@ -341,11 +369,13 @@ mod tests {
         fn build_config(
             &self,
             version: String,
+            archive_sha256: String,
             port: u16,
             auto_start: bool,
         ) -> Result<StandardSingletonConfig> {
             Ok(StandardSingletonConfig {
                 version,
+                archive_sha256,
                 port,
                 auto_start,
                 installed_at: "2026-09-16T00:00:00Z".into(),
@@ -383,7 +413,12 @@ mod tests {
             unimplemented!("the fake owns no row")
         }
 
-        async fn update_version_db(&self, _pool: &SqlitePool, _version: &str) -> Result<()> {
+        async fn update_package_db(
+            &self,
+            _pool: &SqlitePool,
+            _version: &str,
+            _archive_sha256: &str,
+        ) -> Result<()> {
             unimplemented!("the fake owns no row")
         }
     }

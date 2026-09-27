@@ -1,4 +1,4 @@
-import i18n from "i18next";
+import i18n, { type TFunction } from "i18next";
 import type { InstallPhase } from "@/bindings";
 import { SERVICE_STATUS, type ServiceStatus } from "@/types";
 import { cn } from "@/lib/utils";
@@ -31,6 +31,19 @@ interface ServiceActivity {
  */
 export function isServiceBusy({ status, operating, projectGenerating }: ServiceActivity): boolean {
   return projectGenerating || operating || (status !== undefined && isTransientStatus(status));
+}
+
+/**
+ * What an installed service says of the update its catalogue publishes: a
+ * repackaged archive at the installed version is a package update, a newer
+ * release shows the version change.
+ */
+export function getUpdateLabel(
+  t: TFunction,
+  installed: string | undefined,
+  published: string | null,
+): string {
+  return published === installed ? t("Package update available") : `(${installed} → ${published})`;
 }
 
 export function getInstallPhaseLabel(phase: InstallPhase): string {

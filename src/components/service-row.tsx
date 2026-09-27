@@ -9,6 +9,7 @@ import {
   getServiceStatusLabel,
   getServiceStatusBadgeClasses,
   getServiceStatusBadgeVariant,
+  getUpdateLabel,
   isServiceBusy,
   isTransientStatus,
 } from "@/lib/service-status";
@@ -63,9 +64,7 @@ export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
         </Badge>
         {service.updateAvailable && !isInstalling && (
           <span className="text-xs italic text-muted-foreground">
-            {service.latestMinor === service.minor
-              ? t("Package update available")
-              : `(${service.minor} → ${service.latestMinor})`}
+            {getUpdateLabel(t, service.minor, service.latestMinor)}
           </span>
         )}
       </div>

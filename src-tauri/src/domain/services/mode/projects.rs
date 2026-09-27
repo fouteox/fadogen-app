@@ -3852,6 +3852,7 @@ mod tests {
             pool,
             &crate::domain::services::reverb::model::ReverbConfig {
                 version: "1.10.2".into(),
+                archive_sha256: "a".repeat(64),
                 port,
                 auto_start: true,
                 installed_at: crate::infra::now_rfc3339(),

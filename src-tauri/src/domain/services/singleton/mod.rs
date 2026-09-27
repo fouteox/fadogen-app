@@ -20,3 +20,5 @@ pub use types::{
     ServiceStatusResponse, SingletonServiceState, StandardServiceState, clear_logs, get_logs,
     refresh_singleton_metadata,
 };
+#[cfg(test)]
+pub(crate) use {ops::SingletonOps, orchestration::update_service_with};

@@ -34,6 +34,7 @@ function garageStatus(status: ServiceRunStatus): GarageStatusResponse {
         ? null
         : {
             version: "2.1.0",
+            archiveSha256: "a".repeat(64),
             s3Port: 3900,
             autoStart: true,
             isInitialized: true,

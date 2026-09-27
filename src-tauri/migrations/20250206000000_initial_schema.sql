@@ -142,6 +142,7 @@ CREATE INDEX IF NOT EXISTS idx_services_auto_start ON installed_services(auto_st
 CREATE TABLE IF NOT EXISTS installed_reverb (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     version TEXT NOT NULL,
+    archive_sha256 TEXT NOT NULL,
     port INTEGER NOT NULL DEFAULT 8080,
     auto_start INTEGER NOT NULL DEFAULT 1,
     installed_at TEXT NOT NULL
@@ -150,6 +151,7 @@ CREATE TABLE IF NOT EXISTS installed_reverb (
 CREATE TABLE IF NOT EXISTS installed_garage (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     version TEXT NOT NULL,
+    archive_sha256 TEXT NOT NULL,
     s3_port INTEGER NOT NULL DEFAULT 3900,
     auto_start INTEGER NOT NULL DEFAULT 1,
     is_initialized INTEGER NOT NULL DEFAULT 0,
@@ -160,6 +162,7 @@ CREATE TABLE IF NOT EXISTS installed_garage (
 CREATE TABLE IF NOT EXISTS installed_typesense (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     version TEXT NOT NULL,
+    archive_sha256 TEXT NOT NULL,
     port INTEGER NOT NULL DEFAULT 8108,
     auto_start INTEGER NOT NULL DEFAULT 1,
     installed_at TEXT NOT NULL

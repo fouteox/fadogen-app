@@ -887,6 +887,7 @@ export type FpmStatus = "stopped" | "running" | "not_installed";
 /**  Garage configuration stored in database. */
 export type GarageConfig = {
 	version: string,
+	archiveSha256: string,
 	s3Port: number,
 	autoStart: boolean,
 	isInitialized: boolean,
@@ -1945,11 +1946,13 @@ export type SshAgentIdentity = {
 };
 
 /**
- *  Standard configuration for singleton services with the 4-column schema
- *  (version, port, auto_start, installed_at). Used by Reverb and Typesense.
+ *  Standard configuration for singleton services with the 5-column schema
+ *  (version, archive_sha256, port, auto_start, installed_at). Used by Reverb
+ *  and Typesense.
  */
 export type StandardSingletonConfig = {
 	version: string,
+	archiveSha256: string,
 	port: number,
 	autoStart: boolean,
 	installedAt: string,
