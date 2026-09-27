@@ -27,33 +27,37 @@ const SIGTERM: i32 = 15;
 struct Install {
     _root: tempfile::TempDir,
     php: PathBuf,
+    storage: PathBuf,
     out: PathBuf,
     config: PathBuf,
 }
 
-/// Lays out `<app>/bin/php` (the shim), `<app>/bin/php.default` naming 8.4,
+/// Lays out the shim at `<app>/shell/bin/php`, the directory put on PATH,
+/// and the storage it reads: `<app>/bin/php.default` naming 8.4,
 /// `<app>/bin/php84/php-cli` and `<app>/config/php/84`.
 fn install() -> Install {
     let root = tempfile::tempdir().unwrap();
     let app = root.path().join("app data");
-    let bin = app.join("bin");
+    let shims = app.join("shell").join("bin");
+    let storage = app.join("bin");
     let config = app.join("config").join("php").join("84");
     let out = root.path().join("out");
-    for dir in [&bin.join("php84"), &config, &out] {
+    for dir in [&shims, &storage.join("php84"), &config, &out] {
         fs::create_dir_all(dir).unwrap();
     }
 
-    let php = bin.join("php");
+    let php = shims.join("php");
     fs::copy(env!("CARGO_BIN_EXE_fadogen-shim"), &php).unwrap();
-    fs::write(bin.join("php.default"), "8.4\n").unwrap();
+    fs::write(storage.join("php.default"), "8.4\n").unwrap();
 
-    let cli = bin.join("php84").join("php-cli");
+    let cli = storage.join("php84").join("php-cli");
     fs::write(&cli, FAKE_PHP_CLI).unwrap();
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
 
     Install {
         _root: root,
         php,
+        storage,
         out,
         config,
     }
@@ -108,7 +112,7 @@ fn points_php_at_the_version_config_directory() {
 #[test]
 fn prefers_the_project_version_over_the_default() {
     let install = install();
-    let bin = install.php.parent().unwrap();
+    let bin = &install.storage;
     fs::create_dir_all(bin.join("php83")).unwrap();
     fs::copy(
         bin.join("php84").join("php-cli"),
