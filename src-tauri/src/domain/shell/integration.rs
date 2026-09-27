@@ -830,7 +830,9 @@ mod tests {
         #[test]
         fn only_fish_and_nushell_are_integrated_besides_the_login_shell() {
             let bin = TempDir::new().unwrap();
-            for name in ["bash", "zsh", "sh", "dash", "ksh", "fish", "nu", "tcsh"] {
+            for name in [
+                "bash", "zsh", "sh", "dash", "ksh", "mksh", "yash", "fish", "nu", "tcsh",
+            ] {
                 install_script(bin.path(), name, "#!/bin/sh\n");
             }
             let path = bin.path().as_os_str();
@@ -1197,19 +1199,16 @@ mod tests {
         /// it prints the last vendor autoload directory, `dir`, where nu
         /// would, after running `before`.
         fn nu_answering(dir: &Path, before: &str) -> (TempDir, PathBuf) {
-            use std::os::unix::fs::PermissionsExt;
             let root = TempDir::new().unwrap();
-            let nu = root.path().join("nu");
-            std::fs::write(
-                &nu,
-                format!(
+            let nu = install_script(
+                root.path(),
+                "nu",
+                &format!(
                     "#!/bin/sh\n{before}\n[ \"$1\" = -c ] || exit 2\n\
                      printf '%s\\n' \"$2\" | sed -n 's#^print \\$\"\\(.*\\)(\\$nu\\.vendor-autoload-dirs | last)\\(.*\\)\"$#\\1{}\\2#p'\n",
                     dir.display()
                 ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&nu, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
             (root, nu)
         }
 
@@ -1315,18 +1314,15 @@ mod tests {
         /// A stand-in for the user's zsh that runs it from `home` under a
         /// bare environment, as the app runs the user's zsh from its own.
         fn zsh_in(home: &Path) -> (TempDir, PathBuf) {
-            use std::os::unix::fs::PermissionsExt;
             let root = TempDir::new().unwrap();
-            let shell = root.path().join("zsh");
-            std::fs::write(
-                &shell,
-                format!(
+            let shell = install_script(
+                root.path(),
+                "zsh",
+                &format!(
                     "#!/bin/sh\nexec env -i HOME={} PATH={BARE_PATH} zsh \"$@\"\n",
                     sh_quote(home)
                 ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
             (root, shell)
         }
 
@@ -1468,10 +1464,8 @@ mod tests {
             );
         }
 
-        /// The login shell, `/bin/sh`, writes `.profile` and nothing else.
-        fn sh_login() -> PathBuf {
-            PathBuf::from("/bin/sh")
-        }
+        /// A login shell that writes `.profile` and nothing else.
+        const SH_LOGIN: &str = "/bin/sh";
 
         #[test]
         fn nushell_on_the_path_loads_a_file_from_the_directory_it_names() {
@@ -1481,7 +1475,7 @@ mod tests {
             let (nu_root, _nu) = nu_answering(&autoload, "");
 
             let warnings = integrate(
-                &sh_login(),
+                Path::new(SH_LOGIN),
                 nu_root.path().as_os_str(),
                 home.path(),
                 None,
@@ -1511,7 +1505,7 @@ mod tests {
                 let (nu_root, _nu) = nu_answering(&autoload, before);
 
                 let warnings = integrate(
-                    &sh_login(),
+                    Path::new(SH_LOGIN),
                     nu_root.path().as_os_str(),
                     home.path(),
                     None,
@@ -1533,40 +1527,40 @@ mod tests {
             }
         }
 
-        /// fish or nushell as the login shell, and on the PATH as well, the
-        /// usual case, is integrated once: one file, one warning at most.
+        /// fish as the login shell, and on the PATH as well, the usual case,
+        /// is integrated once: one file, one warning at most.
         #[test]
-        fn a_login_shell_on_the_path_is_integrated_once() {
+        fn a_fish_login_shell_on_the_path_is_integrated_once() {
             use std::os::unix::fs::PermissionsExt;
-            let home = TempDir::new().unwrap();
-            let conf_d = home.path().join(".config/fish/conf.d");
-            let (fish_bin, fish_path) = path_with_fish();
+            let (fish_bin, path) = path_with_fish();
             let fish = fish_bin.path().join("fish");
+            let home = TempDir::new().unwrap();
+            let read_only = TempDir::new().unwrap();
+            let read_only_conf_d = read_only.path().join(".config/fish/conf.d");
+            std::fs::create_dir_all(&read_only_conf_d).unwrap();
+            std::fs::set_permissions(&read_only_conf_d, std::fs::Permissions::from_mode(0o555))
+                .unwrap();
 
             let warnings =
-                integrate(&fish, &fish_path, home.path(), None, Duration::from_secs(5)).unwrap();
-            assert_eq!(warnings, vec![]);
-            assert_eq!(std::fs::read_dir(&conf_d).unwrap().count(), 1);
+                integrate(&fish, &path, home.path(), None, Duration::from_secs(5)).unwrap();
+            let unwritable =
+                integrate(&fish, &path, read_only.path(), None, Duration::from_secs(5)).unwrap();
 
-            let read_only = TempDir::new().unwrap();
-            let conf_d = read_only.path().join(".config/fish/conf.d");
-            std::fs::create_dir_all(&conf_d).unwrap();
-            std::fs::set_permissions(&conf_d, std::fs::Permissions::from_mode(0o555)).unwrap();
-            let warnings = integrate(
-                &fish,
-                &fish_path,
-                read_only.path(),
-                None,
-                Duration::from_secs(5),
-            )
-            .unwrap();
-            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert_eq!(warnings, vec![]);
+            let conf_d = home.path().join(".config/fish/conf.d");
+            assert_eq!(std::fs::read_dir(conf_d).unwrap().count(), 1);
+            assert_eq!(unwritable.len(), 1, "{unwritable:?}");
             assert!(matches!(
-                warnings[0].reason,
+                unwritable[0].reason,
                 ShellWarningReason::Unwritable { .. }
             ));
+        }
 
+        #[test]
+        fn a_nushell_login_shell_on_the_path_is_warned_about_once() {
+            let home = TempDir::new().unwrap();
             let (nu_root, nu) = nu_answering(&home.path().join("autoload"), "exit 1");
+
             let warnings = integrate(
                 &nu,
                 nu_root.path().as_os_str(),
@@ -1575,6 +1569,7 @@ mod tests {
                 Duration::from_secs(5),
             )
             .unwrap();
+
             assert_eq!(warnings.len(), 1, "{warnings:?}");
             assert_eq!(warnings[0].reason, ShellWarningReason::NuUnanswered);
         }
