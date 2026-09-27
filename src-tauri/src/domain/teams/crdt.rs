@@ -1056,6 +1056,7 @@ mod tests {
                 blue_port: 18080,
                 green_port: 18081,
                 health_path: "/ready".into(),
+                dns01: None,
             },
         }
     }

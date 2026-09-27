@@ -2,10 +2,12 @@
 """Rootless deployment executor. Unit structure is supplied by Fadogen's Rust emitter."""
 import fcntl
 import contextlib
+import http.client
 import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -69,6 +71,19 @@ def durable_unlink(path):
 
 def https_routes(configuration):
     return configuration.get('apps', {}).get('http', {}).get('servers', {}).get('https', {}).get('routes', [])
+
+
+class AdminConnection(http.client.HTTPConnection):
+    """HTTP over the production proxy's admin socket."""
+
+    def __init__(self, path):
+        super().__init__('localhost', timeout=30)
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -146,10 +161,23 @@ class Deployment:
             rendered += '\n[Install]\nWantedBy=default.target\n'
         atomic_write(self.unit(color), rendered)
 
+    def admin(self, method, path, body=None):
+        connection = AdminConnection(str(self.root / 'caddy/admin.sock'))
+        try:
+            connection.request(method, path, body=body,
+                               headers={'Content-Type': 'application/json'} if body is not None else {})
+            response = connection.getresponse()
+            data = response.read()
+        finally:
+            connection.close()
+        if response.status != 200:
+            # The body is left out: a DNS module refusing its token quotes it.
+            raise RuntimeError(f'The production proxy refused {method} {path}: HTTP {response.status}')
+        return data
+
     def read_configurations(self):
         intended = json.loads(self.run(str(self.home / '.local/bin/fadogen-caddy-render')))
-        current = json.loads(self.run('curl', '--fail', '--silent', '--show-error', '--max-time', '30',
-                                     '--unix-socket', str(self.root / 'caddy/admin.sock'), 'http://localhost/config/'))
+        current = json.loads(self.admin('GET', '/config/'))
         if not isinstance(intended, dict) or not isinstance(current, dict):
             raise RuntimeError('Cannot establish the production proxy configuration')
         return intended, current
@@ -191,10 +219,7 @@ class Deployment:
 
     def reload(self):
         configuration = self.run(str(self.home / '.local/bin/fadogen-caddy-render'))
-        self.run('curl', '--fail', '--silent', '--show-error', '--max-time', '30',
-                 '--unix-socket', str(self.root / 'caddy/admin.sock'),
-                 '-H', 'Content-Type: application/json', '--data-binary', '@-',
-                 'http://localhost/load', input=configuration)
+        self.admin('POST', '/load', configuration.encode())
 
     def health(self, color):
         deadline = time.monotonic() + 180

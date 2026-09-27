@@ -33,11 +33,21 @@ impl DeploymentSite {
     }
 }
 
+use crate::domain::dns01::binding::{Dns01Error, Dns01Request, bind_dns01};
 use crate::domain::teams::{
     envelope::TeamPayload,
     error::{Result, TeamError},
     service::{BlobUpdate, TeamService},
 };
+
+/// Why a site was not linked.
+#[derive(Debug, thiserror::Error)]
+pub enum SiteLinkError {
+    #[error(transparent)]
+    Team(#[from] TeamError),
+    #[error(transparent)]
+    Dns01(#[from] Dns01Error),
+}
 
 pub struct DeploymentSiteService {
     teams: TeamService,
@@ -49,17 +59,27 @@ impl DeploymentSiteService {
     }
 
     /// The supplied id is a human-readable name; remote identities are fresh UUIDs.
+    /// A site taking DNS-01 is bound against the server as the blob holds
+    /// it, and a refusal leaves the blob untouched.
     pub async fn link(
         &self,
         team_id: &str,
         server_id: &str,
-        configuration: SiteRequest,
+        mut configuration: SiteRequest,
         project_name: String,
-    ) -> Result<(DeploymentSite, BlobUpdate)> {
+        dns01: Option<Dns01Request>,
+    ) -> std::result::Result<(DeploymentSite, BlobUpdate), SiteLinkError> {
+        if configuration.dns01.is_some() {
+            return Err(TeamError::InvalidInput(
+                "A site's DNS-01 binding is derived when the site is linked".into(),
+            )
+            .into());
+        }
         configuration
             .validate()
             .map_err(|e| TeamError::InvalidInput(e.to_string()))?;
-        self.teams.mutate_as_admin_within_growth_budget(team_id, |payload, _| {
+        let mut refused = None;
+        let linked = self.teams.mutate_as_admin_within_growth_budget(team_id, |payload, _| {
             let server = payload.servers.iter().find(|s| s.id == server_id)
                 .ok_or_else(|| TeamError::InvalidInput("Server not found".into()))?;
             if server.managed_username.as_deref() != Some("deploy") || server.tunnel.is_some() {
@@ -71,6 +91,19 @@ impl DeploymentSiteService {
                  ports.contains(&site.configuration.blue_port) || ports.contains(&site.configuration.green_port))) {
                 return Err(TeamError::InvalidInput("Site name, domain or ports already belong to another production environment".into()));
             }
+            if let Some(request) = dns01 {
+                match bind_dns01(request.derivation, &server.dns_providers, request.acme_email.as_deref()) {
+                    Ok(bound) => configuration.dns01 = Some(bound),
+                    Err(refusal) => {
+                        let reason = refusal.to_string();
+                        refused = Some(refusal);
+                        return Err(TeamError::InvalidInput(reason));
+                    }
+                }
+                configuration
+                    .validate()
+                    .map_err(|e| TeamError::InvalidInput(e.to_string()))?;
+            }
             let site = DeploymentSite {
                 id: uuid::Uuid::new_v4().to_string(), server_id: server_id.into(),
                 environment: DeploymentEnvironment::Production, project_name, configuration,
@@ -78,7 +111,11 @@ impl DeploymentSiteService {
             };
             payload.deployment_sites.push(site.clone());
             Ok(site)
-        }).await
+        }).await;
+        match (linked, refused) {
+            (Err(_), Some(refusal)) => Err(refusal.into()),
+            (linked, _) => Ok(linked?),
+        }
     }
 
     /// Loading a shared target never looks up its originating local checkout.

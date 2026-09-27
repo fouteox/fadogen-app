@@ -18,7 +18,7 @@ async fn issuance_is_persisted_encrypted_before_publication_and_replays_the_same
     let (db, key, team, server) = shared_tests::setup().await;
     let teams = || TeamService::with_key(db.clone(), key.clone());
     let (site, _) = DeploymentSiteService::new(teams())
-        .link(&team, &server, shared_tests::request(), "App".into())
+        .link(&team, &server, shared_tests::request(), "App".into(), None)
         .await
         .unwrap();
     let secrets = SiteSecretService::new(teams());
@@ -45,7 +45,7 @@ async fn concurrent_issuances_and_incidents_survive_merge_without_mixing_values(
     let (db, key, team, server) = shared_tests::setup().await;
     let teams = TeamService::with_key(db.clone(), key.clone());
     let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
-        .link(&team, &server, shared_tests::request(), "App".into())
+        .link(&team, &server, shared_tests::request(), "App".into(), None)
         .await
         .unwrap();
     let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
@@ -127,7 +127,13 @@ async fn incidents_block_the_affected_scope_and_ssh_rotation_never_settles_recov
     let teams = TeamService::with_key(db.clone(), key.clone());
     let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()));
     let (first, _) = sites
-        .link(&team, &server, shared_tests::request(), "First".into())
+        .link(
+            &team,
+            &server,
+            shared_tests::request(),
+            "First".into(),
+            None,
+        )
         .await
         .unwrap();
     let mut request = shared_tests::request();
@@ -137,7 +143,7 @@ async fn incidents_block_the_affected_scope_and_ssh_rotation_never_settles_recov
     request.blue_port += 2;
     request.green_port += 2;
     let (second, _) = sites
-        .link(&team, &server, request, "Second".into())
+        .link(&team, &server, request, "Second".into(), None)
         .await
         .unwrap();
     let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
@@ -258,7 +264,7 @@ async fn prior_team_exposure_and_site_removal_block_initial_publication() {
     let teams = TeamService::with_key(db.clone(), key.clone());
     let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()));
     let (site, _) = sites
-        .link(&team, &server, shared_tests::request(), "App".into())
+        .link(&team, &server, shared_tests::request(), "App".into(), None)
         .await
         .unwrap();
     let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
@@ -298,7 +304,7 @@ async fn member_cannot_issue_publish_or_declare_incidents() {
     let (db, key, team, server) = shared_tests::setup().await;
     let teams = TeamService::with_key(db.clone(), key.clone());
     let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
-        .link(&team, &server, shared_tests::request(), "App".into())
+        .link(&team, &server, shared_tests::request(), "App".into(), None)
         .await
         .unwrap();
     SiteSecretService::new(TeamService::with_key(db.clone(), key))
@@ -412,7 +418,7 @@ async fn provider_credential_incident_covers_every_site_of_the_team() {
         request.project_id = format!("site-{index}");
         request.domain = format!("site-{index}.example.com");
         let (site, _) = sites
-            .link(&team, server, request, format!("Site {index}"))
+            .link(&team, server, request, format!("Site {index}"), None)
             .await
             .unwrap();
         linked.push((server.clone(), site.id));
@@ -474,7 +480,7 @@ async fn host_compromise_is_declared_on_a_server_whose_record_was_deleted() {
         .unwrap();
     let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()));
     let (remaining, _) = sites
-        .link(&team, &server, shared_tests::request(), "App".into())
+        .link(&team, &server, shared_tests::request(), "App".into(), None)
         .await
         .unwrap();
     let mut request = shared_tests::request();
@@ -482,7 +488,7 @@ async fn host_compromise_is_declared_on_a_server_whose_record_was_deleted() {
     request.project_id = "compromised".into();
     request.domain = "compromised.example.com".into();
     let (removed, _) = sites
-        .link(&team, &compromised, request, "Compromised".into())
+        .link(&team, &compromised, request, "Compromised".into(), None)
         .await
         .unwrap();
     // The sites of the compromised machine are removed and its record deleted before its
@@ -523,7 +529,7 @@ async fn host_compromise_is_refused_on_a_server_nothing_names() {
     use crate::domain::teams::repository::TeamRepository;
     let (db, key, team, server) = shared_tests::setup().await;
     let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
-        .link(&team, &server, shared_tests::request(), "App".into())
+        .link(&team, &server, shared_tests::request(), "App".into(), None)
         .await
         .unwrap();
     let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
@@ -568,7 +574,7 @@ async fn blocked_site_secrets_list_active_sites_holding_an_emission_and_why() {
         request.blue_port += 2 * index as u16;
         request.green_port += 2 * index as u16;
         let (site, _) = sites
-            .link(&team, &server, request, format!("Case {index}"))
+            .link(&team, &server, request, format!("Case {index}"), None)
             .await
             .unwrap();
         linked.push(site.id);
@@ -666,7 +672,7 @@ async fn a_site_whose_removal_was_requested_is_not_listed_as_blocked() {
     let teams = TeamService::with_key(db.clone(), key.clone());
     let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()));
     let (site, _) = sites
-        .link(&team, &server, shared_tests::request(), "App".into())
+        .link(&team, &server, shared_tests::request(), "App".into(), None)
         .await
         .unwrap();
     let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
@@ -720,7 +726,7 @@ async fn a_site_whose_removal_was_requested_is_not_listed_as_blocked() {
 async fn issuance_stops_where_the_publisher_would_reject_the_predecessors() {
     let (db, key, team, server) = shared_tests::setup().await;
     let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
-        .link(&team, &server, shared_tests::request(), "App".into())
+        .link(&team, &server, shared_tests::request(), "App".into(), None)
         .await
         .unwrap();
     let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
@@ -768,7 +774,7 @@ async fn a_publication_names_its_site_by_the_uuid_the_publisher_accepts() {
     let request = shared_tests::request();
     let label = request.id.clone();
     let (site, _) = DeploymentSiteService::new(teams())
-        .link(&team, &server, request, "App".into())
+        .link(&team, &server, request, "App".into(), None)
         .await
         .unwrap();
     let secrets = SiteSecretService::new(teams());
@@ -812,7 +818,7 @@ async fn growth_writes_stop_at_the_budget_while_removals_and_incidents_persist()
     let (db, key, team, server) = shared_tests::setup().await;
     let teams = || TeamService::with_key(db.clone(), key.clone());
     let (site, _) = DeploymentSiteService::new(teams())
-        .link(&team, &server, shared_tests::request(), "App".into())
+        .link(&team, &server, shared_tests::request(), "App".into(), None)
         .await
         .unwrap();
     let (leaving, leaving_identity) = new_member();
@@ -845,7 +851,7 @@ async fn growth_writes_stop_at_the_budget_while_removals_and_incidents_persist()
     other_site.green_port = 18091;
     refused(
         DeploymentSiteService::new(past_budget())
-            .link(&team, &server, other_site, "Other".into())
+            .link(&team, &server, other_site, "Other".into(), None)
             .await
             .unwrap_err()
             .to_string(),
@@ -925,7 +931,7 @@ async fn emissions_record_direct_parents_and_publication_derives_the_ancestry() 
     let (db, key, team, server) = shared_tests::setup().await;
     let teams = TeamService::with_key(db.clone(), key.clone());
     let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
-        .link(&team, &server, shared_tests::request(), "App".into())
+        .link(&team, &server, shared_tests::request(), "App".into(), None)
         .await
         .unwrap();
     let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
@@ -955,7 +961,7 @@ async fn emissions_record_direct_parents_and_publication_derives_the_ancestry() 
 async fn incident_declaration_waits_for_an_in_flight_publication() {
     let (db, key, team, server) = shared_tests::setup().await;
     let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
-        .link(&team, &server, shared_tests::request(), "App".into())
+        .link(&team, &server, shared_tests::request(), "App".into(), None)
         .await
         .unwrap();
     let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
@@ -1005,7 +1011,7 @@ async fn member_removal_waits_for_an_in_flight_publication() {
     let (db, key, team, server) = shared_tests::setup().await;
     let teams = TeamService::with_key(db.clone(), key.clone());
     let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
-        .link(&team, &server, shared_tests::request(), "App".into())
+        .link(&team, &server, shared_tests::request(), "App".into(), None)
         .await
         .unwrap();
     let member = crypto::test_helpers::generate_secret_key();
@@ -1071,7 +1077,7 @@ async fn deployment_channel_incident_covers_every_site_of_the_repository() {
         request.blue_port += 2 * index as u16;
         request.green_port += 2 * index as u16;
         let (site, _) = sites
-            .link(&team, &server, request, format!("Channel {index}"))
+            .link(&team, &server, request, format!("Channel {index}"), None)
             .await
             .unwrap();
         linked.push(site.id);
@@ -1137,7 +1143,7 @@ async fn provider_credential_incident_survives_the_deletion_of_its_integration()
         request.project_id = format!("provider-{index}");
         request.domain = format!("provider-{index}.example.com");
         let (site, _) = sites
-            .link(&team, server, request, format!("Provider {index}"))
+            .link(&team, server, request, format!("Provider {index}"), None)
             .await
             .unwrap();
         linked.push((server.clone(), site.id));
@@ -1197,7 +1203,7 @@ async fn host_compromise_blocks_every_site_of_the_team() {
         request.project_id = format!("site-{index}");
         request.domain = format!("site-{index}.example.com");
         let (site, _) = sites
-            .link(&team, record, request, format!("Site {index}"))
+            .link(&team, record, request, format!("Site {index}"), None)
             .await
             .unwrap();
         linked.push((record.clone(), site.id));
@@ -1270,7 +1276,7 @@ async fn provider_credential_incident_names_an_integration_deleted_with_its_serv
         .await
         .unwrap();
     let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
-        .link(&team, &server, shared_tests::request(), "App".into())
+        .link(&team, &server, shared_tests::request(), "App".into(), None)
         .await
         .unwrap();
     // The administrator deletes the stolen integration with the servers it created before

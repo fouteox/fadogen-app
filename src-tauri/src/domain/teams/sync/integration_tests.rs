@@ -184,7 +184,7 @@ async fn shared_site_creation_and_removal_converge_over_real_gossip() {
         .unwrap();
     let a_sites = DeploymentSiteService::new(TeamService::with_key(a_db, secret.clone()));
     let (site, linked) = a_sites
-        .link(&team, &server, shared_tests::request(), "App".into())
+        .link(&team, &server, shared_tests::request(), "App".into(), None)
         .await
         .unwrap();
     a.broadcast_blob(&team, &linked.0, linked.1, &secret)
@@ -353,7 +353,7 @@ async fn site_secret_histories_grown_offline_converge_and_carry_a_later_incident
     const OFFLINE_ISSUANCES: usize = 45;
     let (a_db, secret, team, server) = shared_tests::setup().await;
     let (site, _) = DeploymentSiteService::new(TeamService::with_key(a_db.clone(), secret.clone()))
-        .link(&team, &server, shared_tests::request(), "App".into())
+        .link(&team, &server, shared_tests::request(), "App".into(), None)
         .await
         .unwrap();
     let b_db = second_device(&a_db, &team).await;

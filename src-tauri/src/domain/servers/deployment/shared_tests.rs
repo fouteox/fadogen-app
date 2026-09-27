@@ -1,6 +1,11 @@
 use super::{
     SiteRequest,
-    shared::{DeploymentEnvironment, DeploymentSiteService},
+    shared::{DeploymentEnvironment, DeploymentSiteService, SiteLinkError},
+};
+use crate::domain::dns01::{
+    binding::{Dns01Error, Dns01Request, SiteDns01},
+    derivation::{Dns01Derivation, Dns01Refusal},
+    provider::{Dns01Credential, Dns01Provider, DnsHost, UnservedReason},
 };
 use crate::domain::{
     identity::service::derive_public_key,
@@ -74,6 +79,7 @@ pub(crate) fn request() -> SiteRequest {
         blue_port: 18080,
         green_port: 18081,
         health_path: "/".into(),
+        dns01: None,
     }
 }
 
@@ -82,7 +88,7 @@ async fn shared_site_is_usable_on_a_second_device_without_the_local_checkout() {
     let (db, secret, team, server) = setup().await;
     let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), secret.clone()));
     let (linked, (blob, _)) = sites
-        .link(&team, &server, request(), "My app".into())
+        .link(&team, &server, request(), "My app".into(), None)
         .await
         .unwrap();
     let anchor: String = sqlx::query_scalar("SELECT trusted_genesis_hash FROM teams WHERE id = ?")
@@ -129,17 +135,17 @@ async fn shared_site_reserves_target_until_removal_and_never_reuses_identity() {
     let sites = DeploymentSiteService::new(teams());
     assert!(
         sites
-            .link(&team, "missing", request(), "App".into())
+            .link(&team, "missing", request(), "App".into(), None)
             .await
             .is_err()
     );
     let (linked, _) = sites
-        .link(&team, &server, request(), "App".into())
+        .link(&team, &server, request(), "App".into(), None)
         .await
         .unwrap();
     assert!(
         sites
-            .link(&team, &server, request(), "App".into())
+            .link(&team, &server, request(), "App".into(), None)
             .await
             .is_err()
     );
@@ -168,7 +174,7 @@ async fn shared_site_reserves_target_until_removal_and_never_reuses_identity() {
     assert!(sites.get_active(&team, &server, &linked.id).await.is_err());
     assert!(
         sites
-            .link(&team, &server, request(), "App".into())
+            .link(&team, &server, request(), "App".into(), None)
             .await
             .is_err()
     );
@@ -177,7 +183,7 @@ async fn shared_site_reserves_target_until_removal_and_never_reuses_identity() {
         .await
         .unwrap();
     let (replacement, _) = sites
-        .link(&team, &server, request(), "App".into())
+        .link(&team, &server, request(), "App".into(), None)
         .await
         .unwrap();
     assert_ne!(replacement.id, linked.id);
@@ -198,7 +204,7 @@ async fn team_member_cannot_create_deploy_or_remove_shared_sites() {
     let teams = TeamService::with_key(db.clone(), secret.clone());
     let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), secret));
     let (linked, _) = sites
-        .link(&team, &server, request(), "App".into())
+        .link(&team, &server, request(), "App".into(), None)
         .await
         .unwrap();
     let member = crypto::test_helpers::generate_secret_key();
@@ -216,7 +222,7 @@ async fn team_member_cannot_create_deploy_or_remove_shared_sites() {
     let sites = DeploymentSiteService::new(TeamService::with_key(db, member));
     assert!(
         sites
-            .link(&team, &server, request(), "App".into())
+            .link(&team, &server, request(), "App".into(), None)
             .await
             .is_err()
     );
@@ -233,4 +239,140 @@ async fn team_member_cannot_create_deploy_or_remove_shared_sites() {
             .await
             .is_err()
     );
+}
+
+fn cloudflare(zone: &str) -> Dns01Request {
+    Dns01Request {
+        derivation: Ok(Dns01Derivation {
+            provider: Dns01Provider::Cloudflare,
+            zone: zone.into(),
+        }),
+        acme_email: Some("ops@example.com".into()),
+    }
+}
+
+async fn deposit(db: &SqlitePool, secret: &str, team: &str, server: &str, zone: &str) {
+    ServerService::new(TeamService::with_key(db.clone(), secret.to_owned()))
+        .register_dns01_credential(
+            team,
+            server,
+            Dns01Credential {
+                provider: Dns01Provider::Cloudflare,
+                zone: zone.into(),
+            },
+        )
+        .await
+        .unwrap();
+}
+
+async fn linked_sites(db: &SqlitePool, secret: &str, team: &str) -> usize {
+    TeamService::with_key(db.clone(), secret.to_owned())
+        .get_team(team)
+        .await
+        .unwrap()
+        .deployment_sites
+        .len()
+}
+
+#[tokio::test]
+async fn a_site_taking_dns01_keeps_its_binding_in_its_configuration() {
+    let (db, secret, team, server) = setup().await;
+    deposit(&db, &secret, &team, &server, "example.com").await;
+    let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), secret.clone()));
+    let (linked, _) = sites
+        .link(
+            &team,
+            &server,
+            request(),
+            "App".into(),
+            Some(cloudflare("example.com")),
+        )
+        .await
+        .unwrap();
+    let expected = SiteDns01 {
+        provider: Dns01Provider::Cloudflare,
+        zone: "example.com".into(),
+        acme_email: "ops@example.com".into(),
+    };
+    assert_eq!(linked.configuration.dns01.as_ref(), Some(&expected));
+    let restored = sites.get_active(&team, &server, &linked.id).await.unwrap();
+    assert_eq!(restored.request().dns01, Some(expected));
+}
+
+#[tokio::test]
+async fn a_site_without_the_token_of_its_zone_is_not_linked() {
+    let (db, secret, team, server) = setup().await;
+    deposit(&db, &secret, &team, &server, "example.org").await;
+    let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), secret.clone()));
+    let refused = sites
+        .link(
+            &team,
+            &server,
+            request(),
+            "App".into(),
+            Some(cloudflare("example.com")),
+        )
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(SiteLinkError::Dns01(Dns01Error::TokenMissing { ref zone, .. })) if zone == "example.com"
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(linked_sites(&db, &secret, &team).await, 0);
+}
+
+#[tokio::test]
+async fn a_site_whose_zone_no_provider_serves_is_not_linked() {
+    let (db, secret, team, server) = setup().await;
+    deposit(&db, &secret, &team, &server, "example.com").await;
+    let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), secret.clone()));
+    let refusal = Dns01Refusal::UnservedHost {
+        zone: "example.com".into(),
+        host: DnsHost::Hetzner,
+        reason: UnservedReason::NoZoneScopedToken,
+    };
+    let refused = sites
+        .link(
+            &team,
+            &server,
+            request(),
+            "App".into(),
+            Some(Dns01Request {
+                derivation: Err(refusal.clone()),
+                acme_email: Some("ops@example.com".into()),
+            }),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(SiteLinkError::Dns01(Dns01Error::Derivation(ref r))) if *r == refusal),
+        "{refused:?}"
+    );
+    assert_eq!(linked_sites(&db, &secret, &team).await, 0);
+}
+
+#[tokio::test]
+async fn a_request_never_supplies_its_own_dns01_binding() {
+    let (db, secret, team, server) = setup().await;
+    deposit(&db, &secret, &team, &server, "example.com").await;
+    let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), secret.clone()));
+    let supplied = SiteRequest {
+        dns01: Some(SiteDns01 {
+            provider: Dns01Provider::Cloudflare,
+            zone: "example.com".into(),
+            acme_email: "ops@example.com".into(),
+        }),
+        ..request()
+    };
+    for dns01 in [None, Some(cloudflare("example.com"))] {
+        let refused = sites
+            .link(&team, &server, supplied.clone(), "App".into(), dns01)
+            .await;
+        assert!(
+            matches!(refused, Err(SiteLinkError::Team(_))),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(linked_sites(&db, &secret, &team).await, 0);
 }
