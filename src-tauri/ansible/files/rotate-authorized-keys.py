@@ -1,4 +1,4 @@
-"""Atomically rotate an app SSH key under the site's deployment lock."""
+"""Atomically rotate an app SSH key under the site's deployment lock, or verify one."""
 import fcntl
 import json
 import os
@@ -6,6 +6,16 @@ from pathlib import Path
 import sys
 import tempfile
 import time
+
+
+def read_authorized_keys(home):
+    path = home / '.ssh/authorized_keys'
+    return path, path.read_text() if path.exists() else ''
+
+
+def authorizes(home, key):
+    # rotate writes each key as a line of its own, so a present key is a whole line.
+    return key in read_authorized_keys(home)[1].splitlines()
 
 
 def rotate(home, new_key, old_key=None):
@@ -24,8 +34,7 @@ def rotate(home, new_key, old_key=None):
                 if time.monotonic() >= deadline:
                     raise RuntimeError('Timed out waiting for the deployment lock')
                 time.sleep(.25)
-        path = home / '.ssh/authorized_keys'
-        original = path.read_text() if path.exists() else ''
+        path, original = read_authorized_keys(home)
         lines = original.splitlines()
         if new_key not in lines:
             lines.append(new_key)
@@ -53,4 +62,8 @@ def rotate(home, new_key, old_key=None):
 
 if __name__ == '__main__':
     request = json.load(sys.stdin)
-    print('changed' if rotate(Path.home(), request['new'], request.get('old')) else 'unchanged')
+    if sys.argv[1:] == ['verify']:
+        if not authorizes(Path.home(), request['new']):
+            sys.exit(f"FATAL ERROR: new {request['account']} key missing from authorized_keys")
+    else:
+        print('changed' if rotate(Path.home(), request['new'], request.get('old')) else 'unchanged')
