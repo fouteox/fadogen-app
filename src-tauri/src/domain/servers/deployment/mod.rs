@@ -85,11 +85,15 @@ impl SiteRequest {
                 self.domain == zone || self.domain.ends_with(&format!(".{zone}"))
             });
             let email = &dns01.acme_email;
+            // One `@`, a local part, and a domain of valid DNS labels.
             let usable_email = email.len() <= 254
                 && email.chars().all(|c| c.is_ascii_graphic())
-                && email
-                    .split_once('@')
-                    .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'));
+                && email.split_once('@').is_some_and(|(local, domain)| {
+                    !local.is_empty()
+                        && !domain.contains('@')
+                        && !domain.ends_with('.')
+                        && normalize_zone(domain).is_some()
+                });
             if !served || !usable_email {
                 return Err(ServerError::InvalidInput(
                     "Invalid DNS-01 binding: its zone must serve the site's hostname, and its ACME email must be an address".into(),
@@ -261,8 +265,28 @@ mod tests {
     }
 
     #[test]
+    fn a_dns01_binding_accepts_an_address() {
+        for email in ["ops@example.com", "ops+tls@sub.example.co.uk", "Ops@Example.COM"] {
+            let mut site = bound("example.com");
+            site.dns01.as_mut().unwrap().acme_email = email.into();
+            assert!(site.validate().is_ok(), "{email:?}");
+        }
+    }
+
+    #[test]
     fn a_dns01_binding_carries_a_usable_email() {
-        for email in ["", "ops", "ops@example.com\n", "ops @example.com"] {
+        for email in [
+            "",
+            "ops",
+            "ops@example.com\n",
+            "ops @example.com",
+            "ops@.com",
+            "ops@example.com@extra",
+            "ops@com",
+            "ops@-example.com",
+            "ops@exa..mple.com",
+            "@example.com",
+        ] {
             let mut site = bound("example.com");
             site.dns01.as_mut().unwrap().acme_email = email.into();
             assert!(site.validate().is_err(), "{email:?}");
