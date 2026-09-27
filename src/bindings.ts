@@ -1592,7 +1592,9 @@ export type Server = {
 	tunnel: ServerTunnel | null,
 	/**
 	 *  DNS-01 tokens deposited on this server for the ACME challenge, one per
-	 *  provider and zone. Empty for freshly provisioned servers.
+	 *  provider and zone. Empty for freshly provisioned servers. The CRDT keeps
+	 *  them apart from the server's record, keyed by provider and zone, so
+	 *  concurrent recordings merge.
 	 */
 	dnsProviders?: Dns01Credential[],
 	/**
