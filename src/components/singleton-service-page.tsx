@@ -37,6 +37,7 @@ import { useQueryLiveLogs } from "@/hooks/use-query-live-logs";
 import type { singletonServiceQueries } from "@/lib/queries/singleton-service";
 import { modeQueries } from "@/lib/queries/mode";
 import { nativeServiceHost, type SharedNativeBuild } from "@/lib/native-builds";
+import { getUpdateLabel } from "@/lib/service-status";
 
 interface BaseSingletonStatus {
   status: string;
@@ -255,9 +256,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
               )}
               {service.status?.updateAvailable && service.status?.latestVersion && (
                 <span className="text-xs italic text-muted-foreground">
-                  {service.status.latestVersion === service.status.config?.version
-                    ? t("Package update available")
-                    : `(${service.status.config?.version} → ${service.status.latestVersion})`}
+                  {getUpdateLabel(t, service.status.config?.version, service.status.latestVersion)}
                 </span>
               )}
             </div>

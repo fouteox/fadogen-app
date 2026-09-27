@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { testI18n } from "@/test/render";
 import { SERVICE_STATUS } from "@/types";
-import { isServiceBusy } from "./service-status";
+import { getUpdateLabel, isServiceBusy } from "./service-status";
 
 const SETTLED_STATUSES = [SERVICE_STATUS.RUNNING, SERVICE_STATUS.STOPPED, SERVICE_STATUS.ERROR];
 
@@ -42,5 +43,23 @@ describe("the gestures of a database or a cache", () => {
     expect(isServiceBusy({ status: undefined, operating: false, projectGenerating: false })).toBe(
       false,
     );
+  });
+});
+
+describe("what an installed service says of its published update", () => {
+  test.each([
+    ["en", "Package update available"],
+    ["fr", "Mise à jour du paquet disponible"],
+  ])(
+    "a repackaged archive at the same version reads in %s as a package update",
+    async (language, label) => {
+      const { t } = await testI18n(language);
+      expect(getUpdateLabel(t, "11.3.5", "11.3.5")).toBe(label);
+    },
+  );
+
+  test("a newer release shows the version change", async () => {
+    const { t } = await testI18n();
+    expect(getUpdateLabel(t, "11.3.5", "11.3.6")).toBe("(11.3.5 → 11.3.6)");
   });
 });
