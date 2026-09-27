@@ -5,8 +5,8 @@ shell relira, d'où vient cette valeur et ce qui la protège aujourd'hui, puis c
 chacune des quatre pistes du ticket. Il ne choisit aucune piste : le choix revient au mainteneur.
 Aucun fichier de `src-tauri/src` ni de `src/` ne change avec lui.
 
-Le relevé a trouvé trois défauts, chacun ouvert à part : #290, #291 et #292. Ils sont décrits à la
-fin, avec les autres sites douteux.
+Le relevé a trouvé trois défauts de quoting, chacun ouvert à part : #290, #291 et #292. Un quatrième
+point, hors quoting, est ouvert en #294. Tous sont décrits à la fin, avec les autres sites douteux.
 
 ## Méthode
 
@@ -263,13 +263,13 @@ cette option : #290 est entré par la PR #174, fusionnée le 2026-09-17, après 
 
 ## Sites douteux
 
-| Site                                        | Doute                                                                                                                                                                                                 | Suite      |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
-| `cache_copy.rs:480`                         | mot de passe et utilisateur Redis du `.env` sortis de leurs guillemets par un `trap`, reproduit sous `/bin/sh`                                                                                        | #290       |
-| `caddy/pki/linux.rs:90` et `:101`           | chemins sous `$HOME` entre apostrophes sans échappement, dans un `sh -c` root                                                                                                                         | #291       |
-| `rotate-keys.yml:70` et `:72`               | clés du blob d'équipe entre guillemets doubles dans un shell root, sans `\| quote`                                                                                                                    | #292       |
-| `vp/service.rs:447-458`                     | script tiers écrit sous un nom fixe dans `std::env::temp_dir()`, `/tmp` sous Linux, puis lancé par `bash`, sans somme de contrôle. Ce n'est pas un défaut de quoting et le relevé n'ouvre pas d'issue | à trancher |
-| `deployment/service.rs:187-189`             | commande forcée d'`authorized_keys` relue par un shell à chaque connexion ; valeurs validées et ré-sérialisées, pas de faille                                                                         | aucune     |
-| `bootstrap_rotation.rs:234`                 | valeur du blob passée à `awk -v`, qui interprète les antislashs ; n'affecte qu'une comparaison                                                                                                        | aucune     |
-| `post_provision.rs:302-311`, `systemd_word` | échappe `\ " % $` mais pas le saut de ligne ; la valeur est le `$HOME` du serveur visé lui-même                                                                                                       | aucune     |
-| `shell/integration.rs:371-374`, Windows     | `bin_dir` écrit en `REG_EXPAND_SZ` sans échapper `%` ; ce n'est pas un shell                                                                                                                          | aucune     |
+| Site                                        | Doute                                                                                                                                                                 | Suite  |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| `cache_copy.rs:480`                         | mot de passe et utilisateur Redis du `.env` sortis de leurs guillemets par un `trap`, reproduit sous `/bin/sh`                                                        | #290   |
+| `caddy/pki/linux.rs:90` et `:101`           | chemins sous `$HOME` entre apostrophes sans échappement, dans un `sh -c` root                                                                                         | #291   |
+| `rotate-keys.yml:70` et `:72`               | clés du blob d'équipe entre guillemets doubles dans un shell root, sans `\| quote`                                                                                    | #292   |
+| `vp/service.rs:447-458`                     | script tiers écrit sous un nom fixe dans `std::env::temp_dir()`, `/tmp` sous Linux, puis lancé par `bash`, sans somme de contrôle ; ce n'est pas un défaut de quoting | #294   |
+| `deployment/service.rs:187-189`             | commande forcée d'`authorized_keys` relue par un shell à chaque connexion ; valeurs validées et ré-sérialisées, pas de faille                                         | aucune |
+| `bootstrap_rotation.rs:234`                 | valeur du blob passée à `awk -v`, qui interprète les antislashs ; n'affecte qu'une comparaison                                                                        | aucune |
+| `post_provision.rs:302-311`, `systemd_word` | échappe `\ " % $` mais pas le saut de ligne ; la valeur est le `$HOME` du serveur visé lui-même                                                                       | aucune |
+| `shell/integration.rs:371-374`, Windows     | `bin_dir` écrit en `REG_EXPAND_SZ` sans échapper `%` ; ce n'est pas un shell                                                                                          | aucune |
