@@ -217,6 +217,7 @@ mod tests {
             eprintln!("no php to run the composer wrapper with, skipped");
             return;
         };
+        assert!(output.status.success(), "{output:?}");
         assert_eq!(String::from_utf8_lossy(&output.stdout), "stored phar");
     }
 

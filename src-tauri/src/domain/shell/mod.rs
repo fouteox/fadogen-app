@@ -23,7 +23,6 @@ use crate::infra::paths;
 pub fn setup_on_startup() -> Result<()> {
     wrappers::install_all_shims(&paths::bin_dir()?, &paths::shims_dir()?)?;
 
-    // Enable shell integration (add shims_dir to PATH)
     integration::enable_shell_integration()?;
 
     log::info!("[Shell] Integration setup complete");

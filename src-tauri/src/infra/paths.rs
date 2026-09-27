@@ -484,6 +484,8 @@ pub fn shell_backups_dir() -> Result<PathBuf> {
 /// The directory the shell integration puts first on PATH under `app_data`.
 /// It holds only the `php` shim and the composer wrapper, so no binary of
 /// the storage, `caddy` or `cloudflared` for one, shadows the user's own.
+/// The shim, by `detect_bin_dir` in `fadogen-shim`, and the composer
+/// wrappers of `domain::shell` reach the storage from it as `../../bin`.
 pub fn shims_dir_in(app_data: &std::path::Path) -> PathBuf {
     app_data.join("shell").join("bin")
 }
