@@ -287,6 +287,10 @@ pub struct AppState {
     /// `parking_lot`: written from the synchronous emit path.
     pub image_pull_live:
         Arc<parking_lot::RwLock<std::collections::BTreeMap<u64, serde_json::Value>>>,
+    /// The startup files the shell integration left to the user, `None`
+    /// until the startup setup has run, which the commands that read them
+    /// wait for.
+    pub shell_warnings: tokio::sync::watch::Sender<Option<Vec<crate::domain::shell::ShellWarning>>>,
 }
 
 pub struct ProjectsState {
@@ -405,6 +409,7 @@ impl AppState {
             network_online_warning: Arc::new(RwLock::new(None)),
             user_mode_networking_warning: Arc::new(RwLock::new(None)),
             image_pull_live,
+            shell_warnings: tokio::sync::watch::Sender::new(None),
         }
     }
 }

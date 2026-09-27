@@ -36,12 +36,33 @@ fn account_shell() -> Option<PathBuf> {
 
 /// Reads the environment variable `name` as `shell` configures it when run
 /// with `flags`, `-ilc` for an interactive login shell or `-fc` for a zsh
-/// that reads no user file, without touching this process's environment. Returns `None` when the variable is empty or unset,
-/// or when the shell fails or does not answer within `timeout`.
+/// that reads no user file, without touching this process's environment.
+/// Returns `None` when the variable is empty or unset, or when the shell
+/// fails or does not answer within `timeout`.
 pub fn login_shell_var(
     shell: &Path,
     flags: &str,
     name: &str,
+    timeout: Duration,
+) -> Option<OsString> {
+    // `$NAME`, not `${NAME}`: fish rejects braces around a variable.
+    ask_shell(
+        shell,
+        flags,
+        |marker| format!("printf '{marker}%s{marker}' \"${name}\""),
+        timeout,
+    )
+}
+
+/// Runs `shell` with `flags` and the command `print` builds, which must
+/// print its answer between two copies of the marker it is given, so that
+/// what the startup files print around it is ignored. Returns `None` when
+/// the answer is empty, or when the shell fails or does not answer within
+/// `timeout`.
+pub(super) fn ask_shell(
+    shell: &Path,
+    flags: &str,
+    print: impl FnOnce(&str) -> String,
     timeout: Duration,
 ) -> Option<OsString> {
     use std::io::Read;
@@ -49,11 +70,10 @@ pub fn login_shell_var(
     use std::process::Stdio;
     use std::time::Instant;
 
-    const MARKER: &str = "__FADOGEN_LOGIN_VAR__";
+    const MARKER: &str = "__FADOGEN_SHELL_ANSWER__";
     let mut child = crate::infra::command::silent_cmd(shell)
         .arg(flags)
-        // `$NAME`, not `${NAME}`: fish rejects braces around a variable.
-        .arg(format!("printf '{MARKER}%s{MARKER}' \"${name}\""))
+        .arg(print(MARKER))
         // Keeps Oh My Zsh from blocking on its update prompt.
         .env("DISABLE_AUTO_UPDATE", "true")
         .stdin(Stdio::null())

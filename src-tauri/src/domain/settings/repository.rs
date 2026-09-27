@@ -63,6 +63,25 @@ pub async fn get_acme_email(pool: &SqlitePool) -> Result<Option<String>> {
     )
 }
 
+/// Gets the uncovered login shell the user said they configured by hand.
+pub async fn get_dismissed_uncovered_shell(pool: &SqlitePool) -> Result<Option<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT dismissed_uncovered_shell FROM settings WHERE id = 1")
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
+/// Records that the user configured the uncovered login shell `shell` by
+/// hand, replacing the shell recorded before.
+pub async fn set_dismissed_uncovered_shell(pool: &SqlitePool, shell: &str) -> Result<()> {
+    sqlx::query("UPDATE settings SET dismissed_uncovered_shell = ? WHERE id = 1")
+        .bind(shell)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// Records the mode a creation chose, so the next form opens on it.
 pub async fn set_last_project_mode(pool: &SqlitePool, mode: DevMode) -> Result<()> {
     sqlx::query("UPDATE settings SET last_project_mode = ? WHERE id = 1")
@@ -165,6 +184,25 @@ mod tests {
         // A draw whose write lands after a later draw's leaves the later sequence recorded.
         set_announcement_sequence(&pool, 7).await.unwrap();
         assert_eq!(get_announcement_sequence(&pool).await.unwrap(), 10);
+    }
+
+    #[tokio::test]
+    async fn the_dismissed_uncovered_shell_is_the_last_one_recorded() {
+        let (_dir, pool) = test_pool().await;
+        assert_eq!(get_dismissed_uncovered_shell(&pool).await.unwrap(), None);
+
+        set_dismissed_uncovered_shell(&pool, "tcsh").await.unwrap();
+        set_dismissed_uncovered_shell(&pool, "elvish")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            get_dismissed_uncovered_shell(&pool)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("elvish")
+        );
     }
 
     #[tokio::test]

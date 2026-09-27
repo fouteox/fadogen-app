@@ -209,6 +209,9 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             // Settings commands
             crate::commands::settings::get_settings,
             crate::commands::settings::update_settings,
+            // Shell integration commands
+            crate::commands::shell::get_shell_warnings,
+            crate::commands::shell::dismiss_uncovered_shell,
             // Identity commands
             crate::commands::identity::generate_age_key,
             crate::commands::identity::import_from_mnemonic,
