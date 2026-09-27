@@ -43,3 +43,26 @@ Both streams closed at the reload instant, the other site's included, and the
 scenario failed its first stream assertion. The old colour stopped only at the
 drain's 60-second deadline although no stream remained. The drain counts idle
 keep-alive connections as established, which this run did not isolate.
+
+## After the change, 2026-09-27
+
+Measured on commit `7fb088ed`, whose executor sets `stream_close_delay` to the
+drain's 60 seconds on each site route, on the same Tart, macOS and VM image. The
+whole deployment qualification passed on that commit, reboot included.
+
+| Measure                                    | Result                   |
+| ------------------------------------------ | ------------------------ |
+| Switch reload after the deployment started | 0.72 s                   |
+| WebSocket of the switching site, last echo | 59.95 s after the reload |
+| WebSocket of the switching site closed     | 60.20 s after the reload |
+| WebSocket of the other site, last echo     | 60.00 s after the reload |
+| WebSocket of the other site closed         | 60.25 s after the reload |
+| Old colour stopped                         | 60.43 s after the reload |
+| Deployment returned                        | 60.60 s after the reload |
+
+Neither stream closed at the reload. Both kept echoing, 245 and 244 frames, and
+closed once the 60-second delay expired. The switching site's WebSocket was the
+connection it opened before the switch, so the old colour served it until the
+drain stopped that colour, 0.23 s after the stream closed. An earlier run on the
+same executor, before the bench's assertions were tightened, measured the same
+figures within 0.05 s.

@@ -76,7 +76,10 @@ image's `admin` account, whose password-less sudo reaches `root` and `deploy`.
 - Both sites receive HTTPS traffic through green deployment, failed readiness,
   rollback and a deployment using the restricted CI key. Shell commands, rollback
   and removal are refused for that key. Retirement retains the production drain
-  deadline; arbitrary long-lived connections are outside the assertion.
+  deadline. During the green release, a WebSocket on each site must outlive the
+  switch reload by the routes' close delay, and the switching site's must stay on
+  its old colour until the drain stops it. [Its note](blue-green-websockets.md)
+  details it.
 - A site linked with the DNS-01 opt-in obtains its certificate for a name that
   points elsewhere, through the policy the app rendered with only its issuer
   retargeted to the local authority. [Its note](dns01-issuance.md) details it.
