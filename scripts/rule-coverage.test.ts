@@ -120,6 +120,16 @@ const EXCLUSION_REASONS: { pattern: string; because: string }[] = [
     because:
       "raw GitHub Actions run logs kept verbatim as evidence, cited line by line by the Windows WSL bench note and ADR 0025, never rewritten",
   },
+  {
+    pattern: "scripts/tests/golden/**",
+    because:
+      "golden renderer output compared byte for byte, reviewed through the tests that read it",
+  },
+  {
+    pattern: "src-tauri/src/domain/servers/deployment/testdata/**",
+    because:
+      "golden site configuration compared byte for byte, reviewed through the test that reads it",
+  },
 ];
 
 const UNCOVERED_EXEMPTIONS: { file: string; because: string }[] = [

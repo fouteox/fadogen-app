@@ -57,6 +57,15 @@ def main():
     root = run('curl', '--retry', '20', '--retry-connrefused', '--retry-delay', '1', '--fail', '--silent', '--show-error',
         '--cacert', str(test / 'certs/pebble.minica.pem'), 'https://localhost:15000/roots/0')
     (fixture / 'root.pem').write_text(root + '\n')
+    # DNS-01: the proxy's acmeproxy module presents its TXT record through this
+    # shim to the challenge server Pebble queries, and certmagic finds the zone
+    # through an authoritative server answering its SOA.
+    bench = fixture / 'dns01-bench'
+    run('podman', 'run', '-d', '--name', 'qualification-dns01-shim', '--network', 'host',
+        '-v', str(bench / 'acmeproxy-shim.py') + ':/shim.py:ro', 'docker.io/library/python:3.13-alpine',
+        'python', '-u', '/shim.py')
+    run('podman', 'run', '-d', '--name', 'qualification-dns01-zone', '--network', 'host',
+        '-v', str(bench) + ':/etc/coredns:ro', 'docker.io/coredns/coredns:1.14.7', '-conf', '/etc/coredns/Corefile')
     print('Registry images and real local ACME fixtures are ready')
 
 
