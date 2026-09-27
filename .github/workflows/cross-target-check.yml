@@ -1,0 +1,123 @@
+name: Cross-target check
+
+# Compiles and lints the backend on macOS and on Windows, the two targets that
+# ci.yml, which runs on Linux only, never builds. Without this workflow a
+# release tag is the first moment either one is compiled (#103).
+#
+# This repository is private, so every runner minute is billed. Per-minute
+# prices read on 2026-09-27 in GitHub's "Actions runner pricing" reference,
+# https://docs.github.com/en/billing/reference/actions-runner-pricing:
+# macOS 3-core or 4-core $0.062, Windows 2-core x64 $0.010, against $0.006 for
+# Linux 2-core x64. Starting a run is the maintainer's call, which is why
+# `workflow_dispatch` is the only trigger and no ruleset requires this check.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Which target to check
+        type: choice
+        required: true
+        default: both
+        options:
+          - both
+          - macos
+          - windows
+
+concurrency:
+  group: cross-target-check-${{ github.ref }}-${{ inputs.target }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# Bash on both runners so the stub step and the cargo lines read the same
+# everywhere. On Windows this is the Git Bash the image ships, and it passes
+# the `--` of the clippy line through untouched.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    # One job per target. The list is built from the input rather than
+    # filtered afterwards: a job-level `if` cannot read the matrix, and an
+    # unmatched `include` entry would add a job instead of dropping one.
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.target == 'both' && '["macos","windows"]' || format('["{0}"]', inputs.target)) }}
+    name: check (${{ matrix.target }})
+    # The runners release.yml builds these targets on. Both compile for their
+    # own host, aarch64-apple-darwin and x86_64-pc-windows-msvc, so no
+    # `--target` is passed and no extra toolchain target is installed.
+    runs-on: ${{ matrix.target == 'macos' && 'macos-26' || 'windows-latest' }}
+    timeout-minutes: 60
+    env:
+      RUSTUP_MAX_RETRIES: 10
+      # As in ci.yml, which drops debug info to keep the target directory and
+      # its cache small. Nothing here runs a debugger.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # Same pin and reasoning as ci.yml: the SHA freezes the action on its
+      # `stable` branch, and the compiler is whatever stable is on the day,
+      # as for the shipped binaries. rustfmt is left out: formatting does not
+      # depend on the target, and ci.yml checks it.
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        timeout-minutes: 10
+        with:
+          components: clippy
+
+      # Same settings as ci.yml. Both targets run under the one job id `check`,
+      # but the action also keys the cache on the rustc host triple, so they
+      # never share one.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+
+      # aws-lc-sys assembles its x86_64 Windows sources with NASM and panics
+      # when it finds none. Measured with cargo-xwin from macOS; the runner
+      # image is not relied on to ship NASM, so the prebuilt objects the crate
+      # publishes are used instead.
+      - name: Use the prebuilt NASM objects of aws-lc-sys
+        if: runner.os == 'Windows'
+        run: echo "AWS_LC_SYS_PREBUILT_NASM=1" >> "$GITHUB_ENV"
+
+      # The bundle.resources globs of tauri.conf.json must each match a file,
+      # in `cargo check` too. Same stub as ci.yml, for the same reason: the
+      # globs only look at names, and nothing below reads the contents.
+      - name: Stub bundled resources
+        id: resources
+        run: |
+          mkdir -p src-tauri/resources
+          touch src-tauri/resources/php-ci.placeholder \
+                src-tauri/resources/caddy \
+                src-tauri/resources/cloudflared \
+                src-tauri/resources/cacert.pem \
+                src-tauri/resources/mailpit \
+                src-tauri/resources/composer.phar \
+                src-tauri/resources/fadogen-shim
+
+      # `--workspace` and `--locked` for the reasons ci.yml gives next to its
+      # own cargo steps. Clippy runs even when the check failed, so one run
+      # reports both kinds of defect.
+      - name: Cargo check
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        timeout-minutes: 30
+        working-directory: src-tauri
+        run: cargo check --workspace --locked
+
+      # `--all-targets` compiles the tests as well, so a `cfg(windows)` or
+      # `cfg(target_os = "macos")` branch reached only from a test is covered.
+      # Nothing is run: running the suite on Windows is left to #233.
+      - name: Clippy
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        timeout-minutes: 30
+        working-directory: src-tauri
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
