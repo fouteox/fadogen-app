@@ -459,6 +459,11 @@ fn migrate(copy: &CacheCopy<'_>, from: &str, to: Side) -> String {
 /// lands, then a master again. The trap is what keeps a member out of the
 /// read-only state a failure would otherwise leave it in, its project
 /// would come back to a cache refusing every write.
+///
+/// The trap names a function instead of carrying the release itself: its
+/// action is text the shell reads again when it fires, and the replica's
+/// client, with the identity the `.env` gives it, is written once, at the
+/// same quoting level as every other line.
 fn replicate(copy: &CacheCopy<'_>, replica: &str, of: Side) -> String {
     let member = &copy.member;
     let mut script = String::new();
@@ -477,7 +482,8 @@ fn replicate(copy: &CacheCopy<'_>, replica: &str, of: Side) -> String {
         ));
     }
     script.push_str(&format!(
-        "trap '{replica} REPLICAOF NO ONE >/dev/null 2>&1 || true' EXIT\n{replica} REPLICAOF {} \
+        "release_replica() {{ {replica} REPLICAOF NO ONE >/dev/null 2>&1 || true; }}\ntrap \
+         release_replica EXIT\n{replica} REPLICAOF {} \
          >/dev/null\ni=0\nuntil {replica} INFO replication | grep -q \
          'master_link_status:up'; do i=$((i+1)); [ \"$i\" -lt 300 ] || exit 11; sleep 1; \
          done\n{replica} REPLICAOF NO ONE >/dev/null\ntrap - EXIT\n",
@@ -678,7 +684,11 @@ mod tests {
         std::fs::write(dir.join("keys"), listing).unwrap();
         let client = format!(
             r#"#!/bin/sh
-printf '%s\n' "$*" >> "{log}"
+printf '%s\n' "${{REDISCLI_AUTH+REDISCLI_AUTH=$REDISCLI_AUTH }}$*" >> "{log}"
+case "$*" in
+  *'REPLICAOF NO ONE'*) ;;
+  *REPLICAOF*) [ -z "$FAKE_REFUSES_REPLICATION" ] || {{ echo ERR; exit 1; }} ;;
+esac
 db=0
 pattern=
 scan=
@@ -732,15 +742,21 @@ echo OK
         bin
     }
 
-    /// Every command one phase gave a server, the script run by a real
-    /// shell. A phase that does not run at all is a failure of its own.
-    async fn calls_of(copy: &CacheCopy<'_>, phase: Phase, keys: &[(u32, &str)]) -> Vec<String> {
+    /// One phase's script run by a real shell against the fake servers,
+    /// with every command it gave them. `refuse_replication` has them turn
+    /// down any `REPLICAOF` but the one that makes a master again.
+    async fn run_phase(
+        copy: &CacheCopy<'_>,
+        phase: Phase,
+        keys: &[(u32, &str)],
+        refuse_replication: bool,
+    ) -> (std::process::Output, Vec<String>) {
         let dir = tempfile::tempdir().unwrap();
         let bin = fake_servers(dir.path(), keys);
-        let script = cache_script(copy, phase, Some(EMPTY_BACKUP));
-        let output = tokio::process::Command::new("sh")
+        let mut command = tokio::process::Command::new("sh");
+        command
             .arg("-c")
-            .arg(&script)
+            .arg(cache_script(copy, phase, Some(EMPTY_BACKUP)))
             .env(
                 "PATH",
                 format!(
@@ -748,20 +764,30 @@ echo OK
                     bin.display(),
                     std::env::var("PATH").unwrap_or_default()
                 ),
-            )
-            .output()
-            .await
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{phase:?} did not run: {}\n{script}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        std::fs::read_to_string(dir.path().join("calls"))
+            );
+        if refuse_replication {
+            command.env("FAKE_REFUSES_REPLICATION", "1");
+        }
+        let output = command.output().await.unwrap();
+        let calls = std::fs::read_to_string(dir.path().join("calls"))
             .unwrap_or_default()
             .lines()
             .map(str::to_string)
-            .collect()
+            .collect();
+        (output, calls)
+    }
+
+    /// Every command one phase gave a server. A phase that does not run at
+    /// all is a failure of its own.
+    async fn calls_of(copy: &CacheCopy<'_>, phase: Phase, keys: &[(u32, &str)]) -> Vec<String> {
+        let (output, calls) = run_phase(copy, phase, keys, false).await;
+        assert!(
+            output.status.success(),
+            "{phase:?} did not run: {}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+            cache_script(copy, phase, Some(EMPTY_BACKUP))
+        );
+        calls
     }
 
     /// An empty gzip stream, base64-encoded: the smallest thing a restore
@@ -925,6 +951,61 @@ echo OK
                 );
             }
         }
+    }
+
+    /// A member identity carrying everything a shell would read as code:
+    /// the `.env` may hold any password and any user name (issue #290).
+    fn hostile_identity(witness: &Path) -> (String, String) {
+        (
+            "o'brien $HOME".to_string(),
+            format!("it's $HOME $(touch {})", witness.display()),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_member_identity_cannot_break_out_of_the_cache_scripts() {
+        let dir = tempfile::tempdir().unwrap();
+        let witness = dir.path().join("broke-out");
+        let (username, password) = hostile_identity(&witness);
+        let prefixes = prefixes();
+        for direction in [CopyDirection::ToContainer, CopyDirection::ToNative] {
+            for phase in [Phase::Backup, Phase::Load, Phase::Restore] {
+                let mut copy = copy(direction, &prefixes, dir.path());
+                copy.member.username = &username;
+                copy.member.password = &password;
+                calls_of(&copy, phase, KEYS).await;
+                assert!(
+                    !witness.exists(),
+                    "{direction:?} {phase:?} let the member identity run a command of its own"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_replication_releases_the_member_with_its_identity_intact() {
+        // The trap is what brings the member back to a master when the
+        // synchronization never lands, and it reaches the member with the
+        // very identity every other command carries.
+        let dir = tempfile::tempdir().unwrap();
+        let witness = dir.path().join("broke-out");
+        let (username, password) = hostile_identity(&witness);
+        let prefixes = prefixes();
+        let mut copy = copy(CopyDirection::ToContainer, &prefixes, dir.path());
+        copy.member.username = &username;
+        copy.member.password = &password;
+        let (output, calls) = run_phase(&copy, Phase::Load, KEYS, true).await;
+        assert!(
+            !output.status.success(),
+            "a refused replication fails the phase"
+        );
+        assert!(
+            calls.contains(&format!(
+                "REDISCLI_AUTH={password} -h 127.0.0.1 -p 6379 --user {username} REPLICAOF NO ONE"
+            )),
+            "{calls:?}"
+        );
+        assert!(!witness.exists());
     }
 
     #[test]
