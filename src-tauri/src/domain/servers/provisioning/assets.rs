@@ -34,7 +34,7 @@ fn collect(dir: &'static Dir<'static>, out: &mut Vec<RemoteFile>) {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use yaml_rust2::{Yaml, YamlLoader, yaml::Hash};
 
@@ -91,6 +91,7 @@ mod tests {
     }
 
     /// Where a task of the bundle asserts a mode on a path of deploy's home.
+    #[derive(Clone)]
     struct HomeModeDeclaration {
         source: String,
         mode: String,
@@ -102,50 +103,140 @@ mod tests {
     /// Every name Ansible resolves to the file module.
     const FILE_MODULE: [&str; 3] = ["file", "ansible.builtin.file", "ansible.legacy.file"];
 
-    /// Every mode the file module asserts under deploy's home, keyed by the
-    /// path relative to that home, the home itself being the empty path.
+    /// What the scan reads from one playbook or role tasks file.
+    #[derive(Clone, Default)]
+    struct TaskScan {
+        /// Every mode the file module asserts under deploy's home, keyed by
+        /// the path relative to that home, the home itself being the empty path.
+        home_modes: BTreeMap<String, Vec<HomeModeDeclaration>>,
+        /// Every role played through `roles:`, `import_role` or `include_role`.
+        roles: BTreeSet<String>,
+        /// Whether a task runs `podman secret create`.
+        stores_podman_secret: bool,
+    }
+
+    impl TaskScan {
+        fn merge(&mut self, other: TaskScan) {
+            for (path, declarations) in other.home_modes {
+                self.home_modes
+                    .entry(path)
+                    .or_default()
+                    .extend(declarations);
+            }
+            self.roles.extend(other.roles);
+            self.stores_podman_secret |= other.stores_podman_secret;
+        }
+
+        /// Whether the scanned tasks create deploy's home itself in the
+        /// owner-only mode, the scan having refused any other owner.
+        fn protects_deploy_home(&self) -> bool {
+            self.home_modes.get("").is_some_and(|declarations| {
+                declarations.iter().any(|d| d.directory && d.mode == "0700")
+            })
+        }
+    }
+
+    /// Scans one playbook or role tasks file, named `source` in every refusal.
     /// Tasks are found at any depth, so `block:` and play `tasks:` are covered,
     /// and a literal `loop` is expanded over `{{ item }}`.
-    fn deploy_home_modes() -> BTreeMap<String, Vec<HomeModeDeclaration>> {
-        let mut modes = BTreeMap::new();
+    fn scan_tasks(text: &str, source: &str) -> TaskScan {
+        let documents = YamlLoader::load_from_str(text)
+            .unwrap_or_else(|err| panic!("{source} is not valid YAML: {err}"));
+        let mut scan = TaskScan::default();
+        for document in &documents {
+            collect_tasks(document, source, &mut scan);
+        }
+        scan
+    }
+
+    /// The bundle's playbooks keyed by path, and its roles' tasks and handlers
+    /// merged per role name.
+    struct BundleScan {
+        playbooks: BTreeMap<String, TaskScan>,
+        roles: BTreeMap<String, TaskScan>,
+    }
+
+    fn scan_bundle() -> BundleScan {
+        let mut scan = BundleScan {
+            playbooks: BTreeMap::new(),
+            roles: BTreeMap::new(),
+        };
         for file in bundle() {
             let path = file.relative_path.as_str();
-            let source = if let Some(role) = path.strip_prefix("roles/") {
-                if !path.contains("/tasks/") && !path.contains("/handlers/") {
-                    continue;
-                }
-                role.split('/').next().unwrap_or(role).to_owned()
-            } else if path.starts_with("playbooks/") {
-                path.to_owned()
-            } else {
-                continue;
-            };
             if !path.ends_with(".yml") && !path.ends_with(".yaml") {
                 continue;
             }
             let text = std::str::from_utf8(file.contents).expect("tasks are UTF-8");
-            let documents = YamlLoader::load_from_str(text)
-                .unwrap_or_else(|err| panic!("{path} is not valid YAML: {err}"));
-            for document in &documents {
-                collect_home_modes(document, &source, &mut modes);
+            if let Some(role_path) = path.strip_prefix("roles/") {
+                if !path.contains("/tasks/") && !path.contains("/handlers/") {
+                    continue;
+                }
+                let role = role_path.split('/').next().unwrap_or(role_path);
+                scan.roles
+                    .entry(role.to_owned())
+                    .or_default()
+                    .merge(scan_tasks(text, role));
+            } else if path.starts_with("playbooks/") {
+                scan.playbooks
+                    .insert(path.to_owned(), scan_tasks(text, path));
             }
         }
-        modes
+        scan
     }
 
-    fn collect_home_modes(
-        node: &Yaml,
-        source: &str,
-        modes: &mut BTreeMap<String, Vec<HomeModeDeclaration>>,
-    ) {
+    impl BundleScan {
+        /// Every mode the file module asserts under deploy's home across the
+        /// whole bundle.
+        fn deploy_home_modes(self) -> BTreeMap<String, Vec<HomeModeDeclaration>> {
+            let mut all = TaskScan::default();
+            for scan in self.playbooks.into_values().chain(self.roles.into_values()) {
+                all.merge(scan);
+            }
+            all.home_modes
+        }
+
+        /// What a run of `playbook` plays: its own tasks and those of every
+        /// bundled role it reaches. A namespaced role comes from Galaxy and is
+        /// not scanned.
+        fn played(&self, playbook: &str) -> TaskScan {
+            let mut played = TaskScan::default();
+            played.merge(
+                self.playbooks
+                    .get(playbook)
+                    .unwrap_or_else(|| panic!("{playbook} is not in the bundle"))
+                    .clone(),
+            );
+            let mut seen = BTreeSet::new();
+            let mut pending: Vec<String> = played.roles.iter().cloned().collect();
+            while let Some(role) = pending.pop() {
+                if !seen.insert(role.clone()) {
+                    continue;
+                }
+                let Some(scan) = self.roles.get(&role) else {
+                    assert!(
+                        role.contains('.'),
+                        "{playbook} plays {role}, absent from the bundle"
+                    );
+                    continue;
+                };
+                pending.extend(scan.roles.iter().cloned());
+                played.merge(scan.clone());
+            }
+            played
+        }
+    }
+
+    fn collect_tasks(node: &Yaml, source: &str, scan: &mut TaskScan) {
         match node {
             Yaml::Array(items) => {
                 for item in items {
-                    collect_home_modes(item, source, modes);
+                    collect_tasks(item, source, scan);
                 }
             }
             Yaml::Hash(task) => {
                 reject_indirect_file_action(task, source);
+                collect_roles(task, source, &mut scan.roles);
+                scan.stores_podman_secret |= creates_podman_secret(task);
                 let module = FILE_MODULE
                     .iter()
                     .find_map(|name| task.get(&Yaml::from_str(name)));
@@ -162,7 +253,7 @@ mod tests {
                             !task.contains_key(&Yaml::from_str("args")),
                             "{source} splits a file action's arguments into task-level args"
                         );
-                        record_home_mode(task, args, source, modes);
+                        record_home_mode(task, args, source, &mut scan.home_modes);
                     }
                     Some(other) => {
                         panic!("{source} writes a file action as {other:?}, not as a mapping")
@@ -170,11 +261,88 @@ mod tests {
                     None => {}
                 }
                 for value in task.values() {
-                    collect_home_modes(value, source, modes);
+                    collect_tasks(value, source, scan);
                 }
             }
             _ => {}
         }
+    }
+
+    /// Every name Ansible resolves to a role import or include.
+    const ROLE_MODULES: [&str; 6] = [
+        "import_role",
+        "include_role",
+        "ansible.builtin.import_role",
+        "ansible.builtin.include_role",
+        "ansible.legacy.import_role",
+        "ansible.legacy.include_role",
+    ];
+
+    /// Records the roles a play lists and those a task imports or includes.
+    fn collect_roles(task: &Hash, source: &str, roles: &mut BTreeSet<String>) {
+        let mut named = Vec::new();
+        if let Some(Yaml::Array(entries)) = task.get(&Yaml::from_str("roles")) {
+            for entry in entries {
+                named.push(match entry {
+                    Yaml::Hash(entry) => entry
+                        .get(&Yaml::from_str("role"))
+                        .or_else(|| entry.get(&Yaml::from_str("name"))),
+                    other => Some(other),
+                });
+            }
+        }
+        for module in ROLE_MODULES {
+            if let Some(args) = task.get(&Yaml::from_str(module)) {
+                named.push(
+                    args.as_hash()
+                        .and_then(|args| args.get(&Yaml::from_str("name"))),
+                );
+            }
+        }
+        for name in named {
+            let name = name
+                .and_then(Yaml::as_str)
+                .filter(|name| !name.contains('{'))
+                .unwrap_or_else(|| panic!("{source} plays a role this scan cannot name"));
+            roles.insert(name.to_owned());
+        }
+    }
+
+    /// Every name Ansible resolves to a module that runs a command.
+    const COMMAND_MODULES: [&str; 6] = [
+        "command",
+        "shell",
+        "ansible.builtin.command",
+        "ansible.builtin.shell",
+        "ansible.legacy.command",
+        "ansible.legacy.shell",
+    ];
+
+    /// Whether the task runs `podman secret create`, in free form, `cmd` or
+    /// `argv`.
+    fn creates_podman_secret(task: &Hash) -> bool {
+        COMMAND_MODULES
+            .iter()
+            .filter_map(|module| task.get(&Yaml::from_str(module)))
+            .any(|args| {
+                let words: Vec<&str> = match args {
+                    Yaml::String(line) => line.split_whitespace().collect(),
+                    Yaml::Hash(args) => match (
+                        args.get(&Yaml::from_str("argv")),
+                        args.get(&Yaml::from_str("cmd")).and_then(Yaml::as_str),
+                    ) {
+                        (Some(Yaml::Array(argv)), _) => {
+                            argv.iter().filter_map(Yaml::as_str).collect()
+                        }
+                        (_, Some(line)) => line.split_whitespace().collect(),
+                        _ => Vec::new(),
+                    },
+                    _ => Vec::new(),
+                };
+                words
+                    .windows(3)
+                    .any(|window| window == ["podman", "secret", "create"])
+            })
     }
 
     /// The `action` and `local_action` forms name their module in a value
@@ -295,6 +463,19 @@ mod tests {
             return;
         }
         let directory = state == Some("directory");
+        // The playbooks run as root, so a directory created without deploy as
+        // its owner and group belongs to root, and deploy can no longer write
+        // under it.
+        if directory {
+            for key in ["owner", "group"] {
+                assert!(
+                    args.get(&Yaml::from_str(key))
+                        .and_then(Yaml::as_str)
+                        .is_some_and(|value| value.trim() == "{{ fadogen_target_user }}"),
+                    "{source} creates {path} without deploy as its {key}"
+                );
+            }
+        }
         // A recursive mode reaches paths the scan keys separately, so a task on
         // one of them could flip it without the comparison seeing both.
         assert!(
@@ -336,7 +517,7 @@ mod tests {
         // Guards the scan itself: `.config` is created by the podman role and
         // by the production proxy role, so an empty result means the parser
         // stopped seeing the tasks, not that the modes agree.
-        let modes = deploy_home_modes();
+        let modes = scan_bundle().deploy_home_modes();
         let sources: Vec<&str> = modes
             .get(".config")
             .map(|declarations| declarations.iter().map(|d| d.source.as_str()).collect())
@@ -345,11 +526,106 @@ mod tests {
         assert!(sources.contains(&"production_proxy"), "found {sources:?}");
     }
 
+    /// A task creating `~/.foo` in the owner-only mode, with `ownership` as
+    /// the file action's owner lines.
+    fn home_directory_task(ownership: &str) -> String {
+        format!(
+            r#"
+- name: Create a directory under deploy's home
+  ansible.builtin.file:
+    path: "/home/{{{{ fadogen_target_user }}}}/.foo"
+    state: directory
+{ownership}    mode: "0700"
+"#
+        )
+    }
+
+    #[test]
+    fn scan_accepts_a_home_directory_owned_by_deploy() {
+        let task = home_directory_task(
+            "    owner: \"{{ fadogen_target_user }}\"\n    group: \"{{ fadogen_target_user }}\"\n",
+        );
+        let scan = scan_tasks(&task, "fixture");
+        assert!(scan.home_modes.contains_key(".foo"));
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "fixture creates /home/{{ fadogen_target_user }}/.foo without deploy as its owner"
+    )]
+    fn scan_refuses_a_home_directory_without_an_owner() {
+        let task = home_directory_task("    group: \"{{ fadogen_target_user }}\"\n");
+        scan_tasks(&task, "fixture");
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "fixture creates /home/{{ fadogen_target_user }}/.foo without deploy as its owner"
+    )]
+    fn scan_refuses_a_home_directory_owned_by_root() {
+        let task =
+            home_directory_task("    owner: root\n    group: \"{{ fadogen_target_user }}\"\n");
+        scan_tasks(&task, "fixture");
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "fixture creates /home/{{ fadogen_target_user }}/.foo without deploy as its group"
+    )]
+    fn scan_refuses_a_home_directory_in_another_group() {
+        let task = home_directory_task(
+            "    owner: \"{{ fadogen_target_user }}\"\n    group: \"{{ fadogen_admin_user }}\"\n",
+        );
+        scan_tasks(&task, "fixture");
+    }
+
+    #[test]
+    fn scan_sees_the_connector_store_a_podman_secret() {
+        // Guards the ordering check below: the tunnel playbook reaches the
+        // cloudflared role, whose token is the secret the home protects, so a
+        // miss means the role closure or the command reading went blind.
+        let bundle = scan_bundle();
+        assert!(
+            bundle
+                .played("playbooks/cloudflare-tunnel.yml")
+                .stores_podman_secret
+        );
+        assert!(
+            !bundle
+                .played("playbooks/prepare-ssh.yml")
+                .stores_podman_secret
+        );
+    }
+
+    #[test]
+    fn every_provisioning_flow_protects_deploy_home_before_any_podman_secret() {
+        // The Podman secret store keeps `type=env` values in 0644 files, so
+        // the owner-only home is their real protection. The check works per
+        // playbook: a declaration in the playbook that stores the secret does
+        // not count, as the scan does not order tasks within a run.
+        let bundle = scan_bundle();
+        for (flow, playbooks) in super::super::service::provisioning_flows() {
+            let played: Vec<TaskScan> = playbooks.iter().map(|p| bundle.played(p)).collect();
+            let protected = played
+                .iter()
+                .position(TaskScan::protects_deploy_home)
+                .unwrap_or_else(|| panic!("the {flow} never creates deploy's home in 0700"));
+            if let Some(secret) = played.iter().position(|scan| scan.stores_podman_secret) {
+                assert!(
+                    protected < secret,
+                    "the {flow} stores a Podman secret in {} before {} protects deploy's home",
+                    playbooks[secret],
+                    playbooks[protected]
+                );
+            }
+        }
+    }
+
     #[test]
     fn every_deploy_home_path_has_a_single_mode() {
         // Two tasks asserting different modes on one directory flip it on every
         // run, which breaks the change-free second re-provisioning pass.
-        for (path, declarations) in deploy_home_modes() {
+        for (path, declarations) in scan_bundle().deploy_home_modes() {
             let first = &declarations[0].mode;
             assert!(
                 declarations.iter().all(|d| &d.mode == first),
@@ -368,7 +644,7 @@ mod tests {
         // Only deploy reads its home: the Quadlet generator, rootless Podman
         // and the deployment runtime all run as deploy, and the Podman secret
         // store relies on nothing else traversing it.
-        for (path, declarations) in deploy_home_modes() {
+        for (path, declarations) in scan_bundle().deploy_home_modes() {
             for declaration in declarations.iter().filter(|d| d.directory) {
                 assert_eq!(
                     declaration.mode, "0700",

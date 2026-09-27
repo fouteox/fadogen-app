@@ -43,6 +43,18 @@
         shell: /bin/bash
         createhome: true
 
+    # The user module leaves the home in the distribution's default mode. The
+    # Podman secret store under it keeps type=env values in 0644 files, so the
+    # owner-only home is their real protection. This playbook runs first in
+    # every provisioning and re-provisioning flow, before any secret is stored.
+    - name: Protect the deploy home
+      file:
+        path: "/home/{{ fadogen_target_user }}"
+        state: directory
+        owner: "{{ fadogen_target_user }}"
+        group: "{{ fadogen_target_user }}"
+        mode: "0700"
+
     - name: Ensure .ssh directory exists for target user
       file:
         path: "/home/{{ fadogen_target_user }}/.ssh"

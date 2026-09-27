@@ -22,14 +22,6 @@
       - iproute2
     state: present
 
-- name: Protect the deployment home
-  ansible.builtin.file:
-    path: /home/{{ fadogen_target_user }}
-    state: directory
-    owner: "{{ fadogen_target_user }}"
-    group: "{{ fadogen_target_user }}"
-    mode: "0700"
-
 - name: Create every owned proxy directory
   ansible.builtin.file:
     path: /home/{{ fadogen_target_user }}/{{ item }}

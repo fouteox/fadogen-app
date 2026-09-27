@@ -143,28 +143,6 @@ where
 
     let vars = provisioning_vars(managed_public, admin_public, tunnel);
 
-    let prepare = PlaybookRun {
-        remote_root: REMOTE_ROOT,
-        playbook: PREPARE_SSH_PLAYBOOK,
-        extra_vars: &vars,
-        tags: &[],
-        become_password_file: become_file,
-    };
-    let tunnel_install = PlaybookRun {
-        remote_root: REMOTE_ROOT,
-        playbook: CLOUDFLARE_TUNNEL_PLAYBOOK,
-        extra_vars: &vars,
-        tags: &[],
-        become_password_file: become_file,
-    };
-    let provision = PlaybookRun {
-        remote_root: REMOTE_ROOT,
-        playbook: PROVISION_PLAYBOOK,
-        extra_vars: &vars,
-        tags: &[],
-        become_password_file: become_file,
-    };
-
     // Drive the first run from an explicit, ordered plan. The ordering is
     // safety-critical, every reachability check must run *before* hardening
     // disables root/password login and (with a tunnel) closes the public SSH
@@ -186,10 +164,8 @@ where
         let tunnel_hostname = tunnel.map(ServerTunnel::ssh_hostname);
         for step in first_run_steps(tunnel.is_some()) {
             match step {
-                FirstRunStep::RunPrepare => {
-                    // Create the deploy + admin users and deploy their keys.
-                    runner::run_playbook(&ssh, &prepare, &cancel, &mut on_event).await?;
-                }
+                // Creates the deploy + admin users and deploys their keys.
+                FirstRunStep::RunPrepare => {}
                 FirstRunStep::ValidateDeploy => {
                     on_event(ProvisioningEvent::Progress(
                         "Verifying the deploy and admin users are reachable…".to_string(),
@@ -199,12 +175,11 @@ where
                 FirstRunStep::ValidateAdmin => {
                     validate_user(pool, &server, ADMIN_USER, admin_private).await?;
                 }
+                // Installs the cloudflared connector (token-based) on the target.
                 FirstRunStep::InstallTunnelConnector => {
-                    // Install the cloudflared connector (token-based) on the target.
                     on_event(ProvisioningEvent::Progress(
                         "Installing the Cloudflare tunnel connector…".to_string(),
                     ));
-                    runner::run_playbook(&ssh, &tunnel_install, &cancel, &mut on_event).await?;
                 }
                 FirstRunStep::VerifyTunnel => {
                     // Confirm privileged access still works THROUGH the tunnel before
@@ -218,12 +193,20 @@ where
                             .await?;
                     }
                 }
-                FirstRunStep::Harden => {
-                    // Harden the server; with a tunnel, this also closes the public
-                    // SSH port (the established session survives, ESTABLISHED,RELATED
-                    // is accepted).
-                    runner::run_playbook(&ssh, &provision, &cancel, &mut on_event).await?;
-                }
+                // Hardens the server; with a tunnel, this also closes the public
+                // SSH port (the established session survives, ESTABLISHED,RELATED
+                // is accepted).
+                FirstRunStep::Harden => {}
+            }
+            if let Some(playbook) = step.playbook() {
+                let run = PlaybookRun {
+                    remote_root: REMOTE_ROOT,
+                    playbook,
+                    extra_vars: &vars,
+                    tags: &[],
+                    become_password_file: become_file,
+                };
+                runner::run_playbook(&ssh, &run, &cancel, &mut on_event).await?;
             }
         }
         Ok::<(), ServerError>(())
@@ -260,6 +243,18 @@ enum FirstRunStep {
     VerifyTunnel,
     /// Harden the host; with a tunnel this also closes the public SSH port.
     Harden,
+}
+
+impl FirstRunStep {
+    /// The playbook this step runs once its checks and progress are done.
+    fn playbook(self) -> Option<&'static str> {
+        match self {
+            Self::RunPrepare => Some(PREPARE_SSH_PLAYBOOK),
+            Self::InstallTunnelConnector => Some(CLOUDFLARE_TUNNEL_PLAYBOOK),
+            Self::Harden => Some(PROVISION_PLAYBOOK),
+            Self::ValidateDeploy | Self::ValidateAdmin | Self::VerifyTunnel => None,
+        }
+    }
 }
 
 /// Builds the ordered first-run step sequence. `Harden` is always last, after
@@ -425,6 +420,28 @@ fn reprovision_playbooks(has_tunnel: bool) -> Vec<&'static str> {
         playbooks.push(CLOUDFLARE_TUNNEL_PLAYBOOK);
     }
     playbooks
+}
+
+/// The ordered playbooks of every provisioning flow, first run and
+/// re-provisioning, with and without a tunnel, each named for test messages.
+#[cfg(test)]
+pub(super) fn provisioning_flows() -> Vec<(String, Vec<&'static str>)> {
+    let mut flows = Vec::new();
+    for has_tunnel in [false, true] {
+        let tunnel = if has_tunnel { "with" } else { "without" };
+        flows.push((
+            format!("first run {tunnel} a tunnel"),
+            first_run_steps(has_tunnel)
+                .into_iter()
+                .filter_map(FirstRunStep::playbook)
+                .collect(),
+        ));
+        flows.push((
+            format!("re-provisioning {tunnel} a tunnel"),
+            reprovision_playbooks(has_tunnel),
+        ));
+    }
+    flows
 }
 
 /// Opens the initial connection, retrying while the host refuses or times out:
