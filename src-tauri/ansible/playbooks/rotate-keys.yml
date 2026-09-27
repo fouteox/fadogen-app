@@ -23,6 +23,16 @@
   become: true
   gather_facts: false
 
+  vars:
+    rotate_authorized_keys_script: "{{ lookup('ansible.builtin.file', playbook_dir + '/../files/rotate-authorized-keys.py') }}"
+    rotated_accounts:
+      - user: "{{ fadogen_target_user }}"
+        new: "{{ fadogen_ssh_public_key }}"
+        old: "{{ fadogen_old_ssh_public_key | default('') }}"
+      - user: "{{ fadogen_admin_user }}"
+        new: "{{ fadogen_admin_public_key }}"
+        old: "{{ fadogen_old_admin_public_key | default('') }}"
+
   tasks:
     - name: Ensure .ssh directory exists for deploy user
       file:
@@ -48,29 +58,27 @@
         argv:
           - python3
           - -c
-          - "{{ lookup('ansible.builtin.file', playbook_dir + '/../files/rotate-authorized-keys.py') }}"
+          - "{{ rotate_authorized_keys_script }}"
         stdin: "{{ {'new': item.new, 'old': item.old if (rotate_purge | default(false) | bool) else none} | to_json }}"
-      loop:
-        - user: "{{ fadogen_target_user }}"
-          new: "{{ fadogen_ssh_public_key }}"
-          old: "{{ fadogen_old_ssh_public_key | default('') }}"
-        - user: "{{ fadogen_admin_user }}"
-          new: "{{ fadogen_admin_public_key }}"
-          old: "{{ fadogen_old_admin_public_key | default('') }}"
+      loop: "{{ rotated_accounts }}"
       loop_control:
         label: "{{ item.user }}"
       register: key_rotation
       changed_when: key_rotation.stdout == 'changed'
 
+    # The keys come from the team blob, so they reach the check on stdin and
+    # never through a shell.
     - name: Verify the new SSH keys are present after the purge
-      shell: |
-        set -eu
-        admin_file="/home/{{ fadogen_admin_user }}/.ssh/authorized_keys"
-        deploy_file="/home/{{ fadogen_target_user }}/.ssh/authorized_keys"
-        grep -qF "{{ fadogen_admin_public_key }}" "$admin_file" || {
-          echo "FATAL ERROR: new admin key missing from authorized_keys"; exit 1; }
-        grep -qF "{{ fadogen_ssh_public_key }}" "$deploy_file" || {
-          echo "FATAL ERROR: new deploy key missing from authorized_keys"; exit 1; }
-        echo "✓ new SSH keys present after rotation"
+      become_user: "{{ item.user }}"
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - "{{ rotate_authorized_keys_script }}"
+          - verify
+        stdin: "{{ {'new': item.new, 'account': item.user} | to_json }}"
+      loop: "{{ rotated_accounts }}"
+      loop_control:
+        label: "{{ item.user }}"
       changed_when: false
       when: rotate_purge | default(false) | bool

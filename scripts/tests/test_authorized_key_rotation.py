@@ -1,6 +1,8 @@
 """Key rotation and site removal share the same remote file lock."""
 import fcntl
 import importlib.util
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -56,6 +58,23 @@ module.rotate(Path(sys.argv[2]), 'ssh-ed25519 AAAANEW', 'ssh-ed25519 AAAAOLD')
         output, error = process.communicate(timeout=5)
         self.assertEqual(process.returncode, 0, (output, error))
         self.assertEqual(self.keys.read_text(), 'ssh-ed25519 AAAANEW\n')
+
+    def test_verification_finds_a_key_whose_quotes_and_substitutions_no_shell_reads(self):
+        witness = self.home / 'witness'
+        key = f'ssh-ed25519 AAAA"`touch {witness}`$(touch {witness}) fadogen'
+        self.keys.write_text('ssh-ed25519 AAAAOTHER\n' + key + '\n')
+        self.assertTrue(self.rotation.authorizes(self.home, key))
+        self.assertFalse(witness.exists())
+
+    def test_verification_of_a_missing_key_fails_the_way_the_playbook_runs_it(self):
+        self.keys.write_text('ssh-ed25519 AAAAOLD\n')
+        process = subprocess.run(
+            [sys.executable, '-c', SCRIPT.read_text(), 'verify'],
+            input=json.dumps({'new': 'ssh-ed25519 AAAANEW', 'account': 'deploy'}),
+            env={**os.environ, 'HOME': str(self.home)}, capture_output=True, text=True, timeout=5)
+        self.assertEqual(process.returncode, 1, (process.stdout, process.stderr))
+        self.assertEqual(process.stderr, 'FATAL ERROR: new deploy key missing from authorized_keys\n')
+        self.assertEqual(self.keys.read_text(), 'ssh-ed25519 AAAAOLD\n')
 
 
 if __name__ == '__main__':
