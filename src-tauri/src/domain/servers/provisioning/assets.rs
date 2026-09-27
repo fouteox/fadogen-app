@@ -236,7 +236,7 @@ mod tests {
             Yaml::Hash(task) => {
                 reject_indirect_file_action(task, source);
                 collect_roles(task, source, &mut scan.roles);
-                scan.stores_podman_secret |= creates_podman_secret(task);
+                scan.stores_podman_secret |= creates_podman_secret(task, source);
                 let module = FILE_MODULE
                     .iter()
                     .find_map(|name| task.get(&Yaml::from_str(name)));
@@ -320,7 +320,15 @@ mod tests {
 
     /// Whether the task runs `podman secret create`, in free form, `cmd` or
     /// `argv`.
-    fn creates_podman_secret(task: &Hash) -> bool {
+    fn creates_podman_secret(task: &Hash, source: &str) -> bool {
+        // A secret module would store a secret this reading never sees.
+        assert!(
+            !task
+                .keys()
+                .filter_map(Yaml::as_str)
+                .any(|key| key.ends_with("podman_secret")),
+            "{source} stores a Podman secret through a module this scan cannot read"
+        );
         COMMAND_MODULES
             .iter()
             .filter_map(|module| task.get(&Yaml::from_str(module)))

@@ -164,8 +164,7 @@ where
         let tunnel_hostname = tunnel.map(ServerTunnel::ssh_hostname);
         for step in first_run_steps(tunnel.is_some()) {
             match step {
-                // Creates the deploy + admin users and deploys their keys.
-                FirstRunStep::RunPrepare => {}
+                FirstRunStep::RunPrepare | FirstRunStep::Harden => {}
                 FirstRunStep::ValidateDeploy => {
                     on_event(ProvisioningEvent::Progress(
                         "Verifying the deploy and admin users are reachable…".to_string(),
@@ -175,7 +174,6 @@ where
                 FirstRunStep::ValidateAdmin => {
                     validate_user(pool, &server, ADMIN_USER, admin_private).await?;
                 }
-                // Installs the cloudflared connector (token-based) on the target.
                 FirstRunStep::InstallTunnelConnector => {
                     on_event(ProvisioningEvent::Progress(
                         "Installing the Cloudflare tunnel connector…".to_string(),
@@ -193,10 +191,6 @@ where
                             .await?;
                     }
                 }
-                // Hardens the server; with a tunnel, this also closes the public
-                // SSH port (the established session survives, ESTABLISHED,RELATED
-                // is accepted).
-                FirstRunStep::Harden => {}
             }
             if let Some(playbook) = step.playbook() {
                 let run = PlaybookRun {
@@ -249,8 +243,12 @@ impl FirstRunStep {
     /// The playbook this step runs once its checks and progress are done.
     fn playbook(self) -> Option<&'static str> {
         match self {
+            // Creates the deploy + admin users and deploys their keys.
             Self::RunPrepare => Some(PREPARE_SSH_PLAYBOOK),
+            // Installs the token-based cloudflared connector on the target.
             Self::InstallTunnelConnector => Some(CLOUDFLARE_TUNNEL_PLAYBOOK),
+            // With a tunnel, hardening also closes the public SSH port. The
+            // established session survives, as ESTABLISHED,RELATED is accepted.
             Self::Harden => Some(PROVISION_PLAYBOOK),
             Self::ValidateDeploy | Self::ValidateAdmin | Self::VerifyTunnel => None,
         }
