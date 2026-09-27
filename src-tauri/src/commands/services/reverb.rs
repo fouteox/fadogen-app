@@ -14,9 +14,10 @@ pub(crate) struct ReverbOps;
 
 crate::singleton_ops_impl!(
     ReverbOps, ReverbConfig, ServiceId::Reverb, REVERB_DEFAULT_PORT,
-    build_config: |version, port, auto_start| {
+    build_config: |version, archive_sha256, port, auto_start| {
         Ok(ReverbConfig {
             version,
+            archive_sha256,
             port,
             auto_start,
             installed_at: crate::infra::now_rfc3339(),
