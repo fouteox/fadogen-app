@@ -5,6 +5,7 @@
 
 mod caddyfile;
 #[cfg(any(target_os = "linux", test))]
+#[cfg(unix)]
 mod capabilities;
 mod extract;
 pub mod manager;

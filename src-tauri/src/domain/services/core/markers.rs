@@ -1,8 +1,8 @@
 //! Default version marker file management.
 //!
-//! Markers are simple text files in `bin_dir()` named `{tool}.default`
-//! (e.g., `php.default`, `node.default`) that contain the version string.
-//! These are used by shell integration to determine the active version.
+//! Markers are simple text files in `bin_dir()` named `{tool}.default`,
+//! such as `php.default`, that contain the version string.
+//! `fadogen-shim` reads `php.default` when no `.tool-versions` pins PHP.
 
 use crate::domain::services::error::Result;
 use crate::infra::error::InfraError;

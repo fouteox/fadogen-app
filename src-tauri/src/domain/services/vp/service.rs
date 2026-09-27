@@ -21,14 +21,11 @@ pub fn vp_executable() -> Option<PathBuf> {
 /// The `PATH` an interactive login shell configures for the user.
 #[cfg(unix)]
 fn user_path() -> Option<OsString> {
-    let default_shell = if cfg!(target_os = "macos") {
-        "/bin/zsh"
-    } else {
-        "/bin/sh"
-    };
-    let shell =
-        std::env::var_os("SHELL").map_or_else(|| PathBuf::from(default_shell), PathBuf::from);
-    super::locate::login_shell_path(&shell, std::time::Duration::from_secs(10))
+    crate::domain::shell::login_shell_var(
+        &crate::domain::shell::login_shell(),
+        "PATH",
+        std::time::Duration::from_secs(10),
+    )
 }
 
 /// The machine then user `Path` values stored in the registry, which the

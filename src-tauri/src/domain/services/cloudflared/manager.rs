@@ -64,10 +64,10 @@ pub async fn start_tunnel_internal(
     cmd.args(["tunnel", "--url", &resolved_url, "--no-tls-verify"]);
 
     #[cfg(windows)]
-    if resolved_url != target_url {
-        if let Some(origin_host) = extract_origin_host(target_url) {
-            cmd.args(["--origin-server-name", origin_host]);
-        }
+    if resolved_url != target_url
+        && let Some(origin_host) = extract_origin_host(target_url)
+    {
+        cmd.args(["--origin-server-name", origin_host]);
     }
 
     let mut child = cmd

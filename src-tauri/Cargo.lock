@@ -2322,6 +2322,7 @@ dependencies = [
  "log",
  "loro",
  "netstat2",
+ "nix",
  "notify",
  "notify-debouncer-full",
  "parking_lot",
@@ -2368,6 +2369,10 @@ dependencies = [
 [[package]]
 name = "fadogen-shim"
 version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "fastrand"
