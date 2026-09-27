@@ -34,6 +34,9 @@ export default defineConfig({
       "src/routeTree.gen.ts",
       "src/i18n/i18next.d.ts",
       "src/i18n/resources.d.ts",
+      // Golden outputs, compared byte for byte.
+      "scripts/tests/golden/**",
+      "src-tauri/src/domain/servers/deployment/testdata/**",
     ],
   },
   plugins: [tanstackRouter({ target: "react", autoCodeSplitting: true }), react(), tailwindcss()],

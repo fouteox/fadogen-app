@@ -1,6 +1,8 @@
 //! Exposed, secret-free HTTP sites deployed as two rootless colours.
 
 use super::error::{Result, ServerError};
+use crate::domain::dns01::binding::{SiteDns01, tls_policy};
+use crate::domain::dns01::provider::normalize_zone;
 use crate::domain::units::model::{ContainerUnit, PinnedImage, PublishedPort, RestartPolicy};
 use crate::domain::units::quadlet::Quadlet;
 use serde::{Deserialize, Serialize};
@@ -27,6 +29,10 @@ pub struct SiteRequest {
     pub blue_port: u16,
     pub green_port: u16,
     pub health_path: String,
+    /// The DNS-01 binding derived when the site was linked, never supplied
+    /// by the request. `None` leaves ACME to Caddy's defaults.
+    #[serde(default)]
+    pub dns01: Option<SiteDns01>,
 }
 
 impl SiteRequest {
@@ -73,6 +79,23 @@ impl SiteRequest {
         {
             return Err(ServerError::InvalidInput("Invalid exposed HTTP site: use a hostname, GHCR owner/repository, distinct unprivileged ports and an application readiness path".into()));
         }
+        if let Some(dns01) = &self.dns01 {
+            let zone = normalize_zone(&dns01.zone).filter(|zone| *zone == dns01.zone);
+            let served = zone.is_some_and(|zone| {
+                self.domain == zone || self.domain.ends_with(&format!(".{zone}"))
+            });
+            let email = &dns01.acme_email;
+            let usable_email = email.len() <= 254
+                && email.chars().all(|c| c.is_ascii_graphic())
+                && email
+                    .split_once('@')
+                    .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'));
+            if !served || !usable_email {
+                return Err(ServerError::InvalidInput(
+                    "Invalid DNS-01 binding: its zone must serve the site's hostname, and its ACME email must be an address".into(),
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -106,9 +129,14 @@ impl SiteRequest {
             );
             units.insert(colour.into(), rendered.into());
         }
-        Ok(serde_json::json!({"id": self.id, "projectId": self.project_id, "domain": self.domain,
+        let mut configuration = serde_json::json!({"id": self.id, "projectId": self.project_id, "domain": self.domain,
             "repository": self.repository, "ports": {"blue": self.blue_port, "green": self.green_port},
-            "healthPath": self.health_path, "units": units}).to_string())
+            "healthPath": self.health_path, "units": units});
+        // The server's renderer loads this policy once the site's route is published.
+        if let Some(dns01) = &self.dns01 {
+            configuration["tls"] = tls_policy(&self.domain, dns01);
+        }
+        Ok(configuration.to_string())
     }
 }
 
@@ -125,6 +153,7 @@ pub struct SiteDeployment {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::dns01::provider::Dns01Provider;
     fn site() -> SiteRequest {
         SiteRequest {
             id: "demo".into(),
@@ -135,6 +164,7 @@ mod tests {
             blue_port: 18080,
             green_port: 18081,
             health_path: "/ready".into(),
+            dns01: None,
         }
     }
     #[test]
@@ -175,5 +205,67 @@ mod tests {
     #[test]
     fn supports_explicit_exposed_http_contract() {
         assert!(site().validate().is_ok());
+    }
+
+    fn bound(zone: &str) -> SiteRequest {
+        SiteRequest {
+            dns01: Some(SiteDns01 {
+                provider: Dns01Provider::Cloudflare,
+                zone: zone.into(),
+                acme_email: "ops@example.com".into(),
+            }),
+            ..site()
+        }
+    }
+
+    #[test]
+    fn a_site_without_dns01_renders_the_configuration_it_always_did() {
+        assert_eq!(
+            site().configuration().unwrap(),
+            include_str!("testdata/site-configuration.json")
+        );
+    }
+
+    #[test]
+    fn a_site_bound_to_dns01_adds_its_policy_and_nothing_else() {
+        let site = bound("example.com");
+        let mut configuration: serde_json::Value =
+            serde_json::from_str(&site.configuration().unwrap()).unwrap();
+        let policy = configuration
+            .as_object_mut()
+            .unwrap()
+            .remove("tls")
+            .expect("the policy");
+        assert_eq!(
+            policy,
+            tls_policy(&site.domain, site.dns01.as_ref().unwrap())
+        );
+        let unbound: serde_json::Value =
+            serde_json::from_str(include_str!("testdata/site-configuration.json")).unwrap();
+        assert_eq!(configuration, unbound);
+    }
+
+    #[test]
+    fn a_dns01_binding_serves_its_zone_or_the_apex_itself() {
+        assert!(bound("example.com").validate().is_ok());
+        assert!(bound("app.example.com").validate().is_ok());
+        for zone in [
+            "example.org",
+            "ple.com",
+            "Example.com",
+            "com",
+            "x.app.example.com",
+        ] {
+            assert!(bound(zone).validate().is_err(), "{zone}");
+        }
+    }
+
+    #[test]
+    fn a_dns01_binding_carries_a_usable_email() {
+        for email in ["", "ops", "ops@example.com\n", "ops @example.com"] {
+            let mut site = bound("example.com");
+            site.dns01.as_mut().unwrap().acme_email = email.into();
+            assert!(site.validate().is_err(), "{email:?}");
+        }
     }
 }

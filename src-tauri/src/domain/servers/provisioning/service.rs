@@ -427,16 +427,6 @@ fn reprovision_playbooks(has_tunnel: bool) -> Vec<&'static str> {
     playbooks
 }
 
-/// Refuses without the global ACME email, which every DNS-01 challenge needs.
-pub(crate) fn require_acme_email(acme_email: Option<&str>) -> Result<()> {
-    if acme_email.is_none_or(str::is_empty) {
-        return Err(ServerError::Validation(
-            "a DNS-01 provider needs the ACME email to be set".to_string(),
-        ));
-    }
-    Ok(())
-}
-
 /// Opens the initial connection, retrying while the host refuses or times out:
 /// a freshly created VPS commonly assigns its IP before sshd accepts
 /// connections. Honors `cancel` so the wait can be aborted, and reports
@@ -891,13 +881,6 @@ mod tests {
                 .all(|c| c.is_ascii_digit() || c == '.'),
             "tag must be a release version, not a channel name"
         );
-    }
-
-    #[test]
-    fn a_dns01_token_needs_the_acme_email() {
-        assert!(require_acme_email(Some("ops@example.com")).is_ok());
-        assert!(require_acme_email(None).is_err());
-        assert!(require_acme_email(Some("")).is_err());
     }
 
     #[test]

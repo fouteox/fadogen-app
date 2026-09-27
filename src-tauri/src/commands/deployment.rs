@@ -1,5 +1,9 @@
 //! Application boundary for shared, stateless production deployments.
 use crate::commands::teams::{broadcast_and_notify, require_current_team_id, service_with_key};
+use crate::domain::dns01::{
+    binding::Dns01Request,
+    derivation::{Dns01Derivation, Dns01Refusal, NsLookupError, derive_dns01_provider},
+};
 use crate::domain::projects::service::ProjectService;
 use crate::domain::servers::{
     deployment::{
@@ -11,7 +15,9 @@ use crate::domain::servers::{
     error::ServerError,
     service::ServerService,
 };
+use crate::domain::settings::repository as settings_repo;
 use crate::domain::teams::model::{Server, TeamRole};
+use crate::infra::dns::CloudflareNameserverLookup;
 use crate::{AppState, error::Result};
 use tauri::State;
 
@@ -24,6 +30,15 @@ async fn server(state: &AppState, team_id: &str, id: &str) -> Result<Server> {
         .into());
     }
     Ok(ServerService::new(teams).get_server(team_id, id).await?)
+}
+
+/// Derives the DNS-01 provider of `domain` through Cloudflare's resolvers.
+async fn derive(domain: &str) -> std::result::Result<Dns01Derivation, Dns01Refusal> {
+    let lookup = CloudflareNameserverLookup::new().map_err(|e| Dns01Refusal::ResolutionFailed {
+        name: domain.to_string(),
+        cause: NsLookupError::Failed(e.to_string()),
+    })?;
+    derive_dns01_provider(&lookup, domain).await
 }
 
 fn sites(state: &AppState) -> Result<DeploymentSiteService> {
@@ -44,11 +59,16 @@ pub async fn prepare_production_proxy(
     Ok(service::prepare_proxy(&state.db, &server, &image, &cancel).await?)
 }
 
+/// Links a site to a server. With `dns01`, the site obtains its certificate
+/// through a DNS-01 challenge, before its domain points to the server: the
+/// provider is derived from the NS records of the domain's zone, and the
+/// server must hold that provider's token for the zone.
 #[tauri::command]
 #[specta::specta]
 pub async fn link_http_site(
     server_id: String,
     site: SiteRequest,
+    dns01: bool,
     state: State<'_, AppState>,
 ) -> Result<DeploymentSite> {
     let team_id = require_current_team_id(&state).await?;
@@ -56,8 +76,16 @@ pub async fn link_http_site(
     let project = ProjectService::new(state.db.clone())
         .get_project(&site.project_id)
         .await?;
+    let dns01 = if dns01 {
+        Some(Dns01Request {
+            derivation: derive(&site.domain).await,
+            acme_email: settings_repo::get_acme_email(&state.db).await?,
+        })
+    } else {
+        None
+    };
     let (site, update) = sites(&state)?
-        .link(&team_id, &server_id, site, project.name)
+        .link(&team_id, &server_id, site, project.name, dns01)
         .await?;
     broadcast_and_notify(&state, &team_id, Some(update)).await?;
     Ok(site)

@@ -2,6 +2,9 @@ use serde::Serialize;
 use serde::ser::SerializeStruct;
 use thiserror::Error;
 
+use crate::domain::dns01::binding::Dns01Error;
+use crate::domain::dns01::derivation::Dns01Refusal;
+use crate::domain::dns01::provider::UnservedReason;
 use crate::domain::identity::error::IdentityError;
 use crate::domain::integrations::error::IntegrationError;
 use crate::domain::projects::error::ProjectError;
@@ -26,6 +29,18 @@ pub enum AppError {
     Project(#[from] ProjectError),
     #[error(transparent)]
     Server(#[from] ServerError),
+    #[error(transparent)]
+    Dns01(#[from] Dns01Error),
+}
+
+impl From<crate::domain::servers::deployment::shared::SiteLinkError> for AppError {
+    fn from(e: crate::domain::servers::deployment::shared::SiteLinkError) -> Self {
+        use crate::domain::servers::deployment::shared::SiteLinkError;
+        match e {
+            SiteLinkError::Team(e) => e.into(),
+            SiteLinkError::Dns01(e) => e.into(),
+        }
+    }
 }
 
 // Shorthand conversions so `?` works from sqlx::Error / std::io::Error
@@ -122,6 +137,18 @@ pub(crate) enum ErrorArgs {
     PathDetail {
         path: String,
         detail: String,
+    },
+    ZoneHost {
+        zone: String,
+        host: String,
+    },
+    ZoneNameservers {
+        zone: String,
+        nameservers: String,
+    },
+    ProviderZone {
+        provider: String,
+        zone: String,
     },
     None {},
 }
@@ -711,6 +738,81 @@ impl ErrorInfo for ProjectError {
     }
 }
 
+impl ErrorInfo for Dns01Error {
+    fn error_info(&self) -> (&'static str, &'static str, ErrorArgs) {
+        match self {
+            Self::Derivation(Dns01Refusal::UnservedHost {
+                zone,
+                host,
+                reason: UnservedReason::NoZoneScopedToken,
+            }) => (
+                "dns01HostWithoutZoneToken",
+                "The zone {{zone}} is hosted by {{host}}, whose API tokens cover a whole project and cannot be limited to one zone",
+                ErrorArgs::ZoneHost {
+                    zone: zone.clone(),
+                    host: host.to_string(),
+                },
+            ),
+            Self::Derivation(Dns01Refusal::UnservedHost {
+                zone,
+                host,
+                reason: UnservedReason::NoModuleInImage,
+            }) => (
+                "dns01HostWithoutModule",
+                "The zone {{zone}} is hosted by {{host}}, for which the production proxy carries no DNS module",
+                ErrorArgs::ZoneHost {
+                    zone: zone.clone(),
+                    host: host.to_string(),
+                },
+            ),
+            Self::Derivation(Dns01Refusal::UnknownHost { zone, nameservers }) => (
+                "dns01UnknownHost",
+                "The zone {{zone}} is served by unrecognized nameservers: {{nameservers}}",
+                ErrorArgs::ZoneNameservers {
+                    zone: zone.clone(),
+                    nameservers: nameservers.join(", "),
+                },
+            ),
+            Self::Derivation(Dns01Refusal::MixedHosts { zone, nameservers }) => (
+                "dns01MixedHosts",
+                "The zone {{zone}} is served by nameservers of several hosts: {{nameservers}}",
+                ErrorArgs::ZoneNameservers {
+                    zone: zone.clone(),
+                    nameservers: nameservers.join(", "),
+                },
+            ),
+            Self::Derivation(Dns01Refusal::ResolutionFailed { name, cause }) => (
+                "dns01ResolutionFailed",
+                "Resolving the nameservers of {{name}} failed: {{detail}}",
+                ErrorArgs::NameDetail {
+                    name: name.clone(),
+                    detail: cause.to_string(),
+                },
+            ),
+            Self::Derivation(Dns01Refusal::ZoneNotFound { hostname }) => (
+                "dns01ZoneNotFound",
+                "No zone carrying NS records was found for {{name}}",
+                ErrorArgs::Name {
+                    name: hostname.clone(),
+                },
+            ),
+            Self::TokenMissing { provider, zone } => (
+                "dns01TokenMissing",
+                "This server holds no {{provider}} DNS-01 token for the zone {{zone}}; deposit one first",
+                ErrorArgs::ProviderZone {
+                    provider: provider.clone(),
+                    zone: zone.clone(),
+                },
+            ),
+            Self::AcmeEmailMissing => (
+                "dns01AcmeEmailMissing",
+                "DNS-01 needs the ACME email, set it in the settings first",
+                ErrorArgs::None {},
+            ),
+        }
+    }
+}
+
 impl Serialize for AppError {
     fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
     where
@@ -724,6 +826,7 @@ impl Serialize for AppError {
             Self::Integration(e) => e.error_info(),
             Self::Project(e) => e.error_info(),
             Self::Server(e) => e.error_info(),
+            Self::Dns01(e) => e.error_info(),
         };
 
         let mut state = serializer.serialize_struct("AppError", 3)?;
@@ -763,6 +866,113 @@ pub type Result<T> = std::result::Result<T, AppError>;
 
 #[cfg(test)]
 mod tests {
+    use crate::domain::dns01::binding::Dns01Error;
+    use crate::domain::dns01::derivation::{Dns01Refusal, NsLookupError};
+    use crate::domain::dns01::provider::{DnsHost, UnservedReason};
+
+    fn serialized(error: Dns01Error) -> serde_json::Value {
+        serde_json::to_value(super::AppError::from(error)).unwrap()
+    }
+
+    /// Each DNS-01 refusal is its own kind, so the site form states the rule
+    /// the link broke, with the arguments it needs.
+    #[test]
+    fn every_dns01_refusal_serializes_as_its_own_kind() {
+        let zone = || "example.com".to_string();
+        let servers = || vec!["a.ns.example".to_string(), "b.ns.example".to_string()];
+        let cases = [
+            (
+                Dns01Error::Derivation(Dns01Refusal::UnservedHost {
+                    zone: zone(),
+                    host: DnsHost::Hetzner,
+                    reason: UnservedReason::NoZoneScopedToken,
+                }),
+                serde_json::json!({
+                    "kind": "dns01HostWithoutZoneToken",
+                    "message": "The zone {{zone}} is hosted by {{host}}, whose API tokens cover a whole project and cannot be limited to one zone",
+                    "args": {"zone": "example.com", "host": "Hetzner"}
+                }),
+            ),
+            (
+                Dns01Error::Derivation(Dns01Refusal::UnservedHost {
+                    zone: zone(),
+                    host: DnsHost::Bunny,
+                    reason: UnservedReason::NoModuleInImage,
+                }),
+                serde_json::json!({
+                    "kind": "dns01HostWithoutModule",
+                    "message": "The zone {{zone}} is hosted by {{host}}, for which the production proxy carries no DNS module",
+                    "args": {"zone": "example.com", "host": "Bunny"}
+                }),
+            ),
+            (
+                Dns01Error::Derivation(Dns01Refusal::UnknownHost {
+                    zone: zone(),
+                    nameservers: servers(),
+                }),
+                serde_json::json!({
+                    "kind": "dns01UnknownHost",
+                    "message": "The zone {{zone}} is served by unrecognized nameservers: {{nameservers}}",
+                    "args": {"zone": "example.com", "nameservers": "a.ns.example, b.ns.example"}
+                }),
+            ),
+            (
+                Dns01Error::Derivation(Dns01Refusal::MixedHosts {
+                    zone: zone(),
+                    nameservers: servers(),
+                }),
+                serde_json::json!({
+                    "kind": "dns01MixedHosts",
+                    "message": "The zone {{zone}} is served by nameservers of several hosts: {{nameservers}}",
+                    "args": {"zone": "example.com", "nameservers": "a.ns.example, b.ns.example"}
+                }),
+            ),
+            (
+                Dns01Error::Derivation(Dns01Refusal::ResolutionFailed {
+                    name: "app.example.com".into(),
+                    cause: NsLookupError::Timeout,
+                }),
+                serde_json::json!({
+                    "kind": "dns01ResolutionFailed",
+                    "message": "Resolving the nameservers of {{name}} failed: {{detail}}",
+                    "args": {"name": "app.example.com", "detail": "the DNS query timed out"}
+                }),
+            ),
+            (
+                Dns01Error::Derivation(Dns01Refusal::ZoneNotFound {
+                    hostname: "app.example.com".into(),
+                }),
+                serde_json::json!({
+                    "kind": "dns01ZoneNotFound",
+                    "message": "No zone carrying NS records was found for {{name}}",
+                    "args": {"name": "app.example.com"}
+                }),
+            ),
+            (
+                Dns01Error::TokenMissing {
+                    provider: "Cloudflare".into(),
+                    zone: zone(),
+                },
+                serde_json::json!({
+                    "kind": "dns01TokenMissing",
+                    "message": "This server holds no {{provider}} DNS-01 token for the zone {{zone}}; deposit one first",
+                    "args": {"provider": "Cloudflare", "zone": "example.com"}
+                }),
+            ),
+            (
+                Dns01Error::AcmeEmailMissing,
+                serde_json::json!({
+                    "kind": "dns01AcmeEmailMissing",
+                    "message": "DNS-01 needs the ACME email, set it in the settings first",
+                    "args": {}
+                }),
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(serialized(error), expected);
+        }
+    }
+
     /// End-to-end regression for the `serde_json::Value` recursion bug in
     /// `specta-typescript` 0.0.12.
     ///
