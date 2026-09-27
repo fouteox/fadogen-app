@@ -405,11 +405,14 @@ PY"#).await;
         );
         outcomes.push(outcome);
     }
+    let [switching_outcome, other_outcome] = <[serde_json::Value; 2]>::try_from(outcomes).unwrap();
     let closed = |outcome: &serde_json::Value| {
         (outcome["event"] == "closed").then(|| outcome["t"].as_f64().unwrap() - reload)
     };
+    // Checked before the routes are read, so a route without a close delay
+    // fails on the stream it closed rather than on its missing field.
     assert!(
-        closed(&outcomes[1]).is_none_or(|after| after >= 5.0),
+        closed(&other_outcome).is_none_or(|after| after >= 5.0),
         "another site's WebSocket closed at the switch reload"
     );
     let routes: serde_json::Value = serde_json::from_str(
@@ -421,29 +424,47 @@ PY"#).await;
         .await,
     )
     .unwrap();
-    let route = routes
-        .as_array()
-        .unwrap()
+    let delays: Vec<(String, f64)> = [switching.host, other_site.host]
         .iter()
-        .find(|route| route["match"][0]["host"][0] == "shared.example.com")
-        .unwrap();
-    let delay: f64 = route["handle"][0]["stream_close_delay"]
-        .as_str()
-        .and_then(|delay| delay.strip_suffix('s'))
-        .expect("the site's route carries a stream close delay in seconds")
-        .parse()
-        .unwrap();
+        .map(|host| {
+            let route = routes
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|route| route["match"][0]["host"][0] == *host)
+                .unwrap();
+            let delay = route["handle"][0]["stream_close_delay"]
+                .as_str()
+                .and_then(|delay| delay.strip_suffix('s'))
+                .unwrap_or_else(|| {
+                    panic!("the route of {host} carries a stream close delay in seconds")
+                })
+                .parse()
+                .unwrap();
+            (host.to_string(), delay)
+        })
+        .collect();
+    let delay = delays[0].1;
     assert!(
-        closed(&outcomes[1]).is_none_or(|after| after >= delay - 1.0),
+        delays.iter().all(|(_, other)| *other == delay),
+        "every site route carries the same close delay: {delays:?}"
+    );
+    // Caddy starts the close timer once it has received the /load.
+    assert!(
+        closed(&other_outcome).is_none_or(|after| after >= delay),
         "another site's WebSocket closed before the {delay} s delay"
     );
-    let after = closed(&outcomes[0]).expect("stopping the old colour ends its WebSocket");
+    // One probe cycle: an echo every quarter second, and the drain polls
+    // its connections every second.
+    let margin = 1.0;
+    let after = closed(&switching_outcome)
+        .expect("the switching site's WebSocket closes by the end of the drain");
     assert!(
-        outcomes[0]["lastEcho"].as_f64().unwrap() - reload >= delay - 1.0,
+        switching_outcome["lastEcho"].as_f64().unwrap() - reload >= delay - margin,
         "the switching site's WebSocket stopped echoing before the {delay} s delay"
     );
     assert!(
-        after <= blue_stopped - reload + 1.0,
+        after <= blue_stopped - reload + margin,
         "the switching site's WebSocket outlived the old colour"
     );
     eprintln!(
