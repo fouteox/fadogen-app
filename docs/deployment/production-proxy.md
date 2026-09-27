@@ -2,10 +2,11 @@
 
 The production proxy is a rootless, socket-activated Caddy container owned by
 `deploy`, on an already provisioned, directly reachable Debian 13 server. It
-implements ADR 0021 for exposed sites with automatic HTTP-01/TLS-ALPN-01 TLS.
-The first site path supports public HTTP images without application secrets,
-volumes, or migrations. Tunneled sites remain outside this slice, and a site
-does not opt into DNS-01 yet.
+implements ADR 0021 for exposed sites with automatic HTTP-01/TLS-ALPN-01 TLS,
+or, for a site linked with the DNS-01 opt-in, a DNS-01 challenge that issues its
+certificate before its domain points to the server. The first site path
+supports public HTTP images without application secrets, volumes, or
+migrations. Tunneled sites and wildcard names remain outside this slice.
 
 ## Publish prerequisite
 
@@ -21,8 +22,9 @@ No image is published merely by opening or merging a PR.
 The Containerfile pins the official Caddy 2.11.4 builder/runtime image indexes by
 digest and the Cloudflare and Hetzner DNS modules by commit. This retains the
 repository's Caddy release policy; it is not an automatic upgrade of the bundled
-proxy. Both modules are checked during the image build and remain inactive until
-a later DNS-01 feature supplies configuration and credentials.
+proxy. Both modules are checked during the image build and remain inactive
+until a site's DNS-01 policy names one with a token. Only Cloudflare serves
+DNS-01 today, a Hetzner token covering a whole project, as ADR 0021 records.
 
 ## Runtime contract
 
@@ -56,6 +58,19 @@ a later DNS-01 feature supplies configuration and credentials.
   otherwise and a changed token file leaves the configuration identical. A token the pinned
   module would refuse is refused by the app first, the module quoting a refused
   value in its error.
+- A site linked with the DNS-01 opt-in carries its binding in its immutable
+  configuration: the provider derived from the NS records of its zone, that
+  zone, whose token the server must hold, and the ACME email of the linking
+  device, frozen there so every device and the CI render the same
+  registration. Its registration, `.config/fadogen/sites/<id>.json`, then holds
+  a `tls` automation policy for its hostname only: an ACME issuer with that
+  email, and the provider's module naming the zone's token file by `{file.*}`.
+  The renderer loads it with the site's published route only, ahead of any
+  policy of the base configuration, and refuses a policy whose subjects are not
+  its route's hostnames. A site without the opt-in renders byte for byte as
+  before. Changing the opt-in means removing the site and linking it again.
+- Deployments reach the admin API over its socket and never quote a refused
+  answer, whose body carries any token a DNS module rejects.
 
 ## Evidence and limits
 
@@ -70,7 +85,8 @@ recorded in ADR 0021; it is not a live qualification of this implementation.
 
 The [local Tart integration scenario](../testing/deployment-tart.md)
 exercises the actual preparation service, custom image, SSH executor, HTTP-01
-issuance against a local Pebble CA, HTTPS traffic, client IP preservation and
+issuance against a local Pebble CA, DNS-01 issuance for a name that does not
+point to the server, described in [its note](../testing/dns01-issuance.md), HTTPS traffic, client IP preservation and
 CA-offline reboot. Public ACME and cloud-provider VPS qualification remain
 separate, as does interruption at every deployment step. The scenario creates
 no cloud resources and publishes no image.

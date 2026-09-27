@@ -60,7 +60,9 @@ image's `admin` account, whose password-less sudo reaches `root` and `deploy`.
 - The actual Rust proxy preparation service uploads and runs its admin Ansible
   bundle. A second preparation must keep the existing proxy container identity.
   The image is built from the repository's pinned Containerfile, including both
-  DNS modules, for the VM's native architecture.
+  DNS modules, for the VM's native architecture. The bench adds one module to
+  its build, the pinned `caddy-dns/acmeproxy`, which only the DNS-01 issuance
+  scenario names.
 - The actual Rust deployment service uploads and invokes its Python executor over
   native OpenSSH. Its real image pulls resolve only `ghcr.io/qualification` to a
   loopback fixture registry. Two immutable full-SHA tags alias the whoami image;
@@ -75,6 +77,9 @@ image's `admin` account, whose password-less sudo reaches `root` and `deploy`.
   rollback and a deployment using the restricted CI key. Shell commands, rollback
   and removal are refused for that key. Retirement retains the production drain
   deadline; arbitrary long-lived connections are outside the assertion.
+- A site linked with the DNS-01 opt-in obtains its certificate for a name that
+  points elsewhere, through the policy the app rendered with only its issuer
+  retargeted to the local authority. [Its note](dns01-issuance.md) details it.
 - Removing one site revokes new CI authentication, rejects the already
   authenticated CI session, and prevents a stale app from recreating that UUID.
   The other site continues serving. A deliberately wrong SSH pin is rejected.
