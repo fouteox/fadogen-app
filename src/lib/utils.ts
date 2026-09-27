@@ -308,6 +308,46 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
     // ServerError
     case "serverValidation":
       return i18n.t("Server validation failed: {{detail}}", { detail: interp(args.detail) });
+    // Dns01Error
+    case "dns01HostWithoutZoneToken":
+      return i18n.t(
+        "The zone {{zone}} is hosted by {{host}}, whose API tokens cover a whole project and cannot be limited to one zone",
+        { zone: interp(args.zone), host: interp(args.host) },
+      );
+    case "dns01HostWithoutModule":
+      return i18n.t(
+        "The zone {{zone}} is hosted by {{host}}, for which the production proxy carries no DNS module",
+        { zone: interp(args.zone), host: interp(args.host) },
+      );
+    case "dns01UnknownHost":
+      return i18n.t("The zone {{zone}} is served by unrecognized nameservers: {{nameservers}}", {
+        zone: interp(args.zone),
+        nameservers: interp(args.nameservers),
+      });
+    case "dns01MixedHosts":
+      return i18n.t(
+        "The zone {{zone}} is served by nameservers of several hosts: {{nameservers}}",
+        {
+          zone: interp(args.zone),
+          nameservers: interp(args.nameservers),
+        },
+      );
+    case "dns01ResolutionFailed":
+      return i18n.t("Resolving the nameservers of {{name}} failed: {{detail}}", {
+        name: interp(args.name),
+        detail: interp(args.detail),
+      });
+    case "dns01ZoneNotFound":
+      return i18n.t("No zone carrying NS records was found for {{name}}", {
+        name: interp(args.name),
+      });
+    case "dns01TokenMissing":
+      return i18n.t(
+        "This server holds no {{provider}} DNS-01 token for the zone {{zone}}; deposit one first",
+        { provider: interp(args.provider), zone: interp(args.zone) },
+      );
+    case "dns01AcmeEmailMissing":
+      return i18n.t("DNS-01 needs the ACME email, set it in the settings first");
     default:
       return null;
   }

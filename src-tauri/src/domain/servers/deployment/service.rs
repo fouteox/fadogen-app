@@ -98,7 +98,18 @@ pub async fn deploy(
     site: &SiteRequest,
     image: &str,
 ) -> Result<SiteDeployment> {
-    let configuration = site.configuration()?;
+    deploy_configuration(pool, server, &site.id, &site.configuration()?, image).await
+}
+
+/// Registers `configuration` as the site's, then deploys `image`. The
+/// qualification changes only the ACME issuer of a rendered configuration.
+pub(super) async fn deploy_configuration(
+    pool: &SqlitePool,
+    server: &Server,
+    site_id: &str,
+    configuration: &str,
+    image: &str,
+) -> Result<SiteDeployment> {
     let ssh = connect(pool, server).await?;
     checked(&ssh, "test -x .local/bin/fadogen-caddy-render && test -S .config/fadogen/caddy/admin.sock || { echo 'Prepare the production proxy with a published Fadogen Caddy image first' >&2; exit 1; }").await?;
     checked(
@@ -108,7 +119,7 @@ pub async fn deploy(
     .await?;
     let staged = format!(".config/fadogen/sites/.pending-{}.json", Uuid::new_v4());
     ssh.upload(&staged, configuration.as_bytes()).await?;
-    let result = run_script(&ssh, &[&site.id, image, &staged]).await;
+    let result = run_script(&ssh, &[site_id, image, &staged]).await;
     let _ = ssh.exec(&format!("rm -f {}", shell_quote(&staged))).await;
     parse(&result?)
 }

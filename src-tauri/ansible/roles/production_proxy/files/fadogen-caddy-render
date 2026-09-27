@@ -8,11 +8,23 @@ from pathlib import Path
 import tempfile
 
 
+def tls_policy(registration, hosts, name):
+    """The TLS automation policy a site registration carries, if any. It is
+    loaded with the site's published route only, and covers its hostname."""
+    if not registration.exists():
+        return None
+    policy = json.loads(registration.read_text()).get('tls')
+    if policy is not None and policy.get('subjects') != hosts:
+        raise ValueError(f'site TLS policy does not cover its hostname only: {name}')
+    return policy
+
+
 def render(directory):
     config = json.loads((directory / 'base.json').read_text())
     servers = config['apps']['http']['servers']
     routes = servers['https']['routes']
     domains = set()
+    policies = []
     for path in sorted((directory / 'sites').glob('*.json')):
         route = json.loads(path.read_text())
         hosts = [host for matcher in route.get('match', []) for host in matcher.get('host', [])]
@@ -23,6 +35,15 @@ def render(directory):
                 raise ValueError(f'duplicate hostname: {host}')
             domains.add(host)
         routes.append(route)
+        policy = tls_policy(directory.parent / 'sites' / path.name, hosts, path.name)
+        if policy is not None:
+            policies.append(policy)
+    # Caddy takes the first policy whose subjects match a name, so a site's
+    # policy comes before any of the base. Names no policy covers keep Caddy's
+    # default automation.
+    if policies:
+        automation = config['apps'].setdefault('tls', {}).setdefault('automation', {})
+        automation['policies'] = policies + automation.get('policies', [])
     # The inherited port-80 socket serves redirects and ACME HTTP-01. Do not
     # ask automatic HTTPS to open another socket on the same port.
     if domains:

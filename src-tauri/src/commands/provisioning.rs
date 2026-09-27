@@ -5,7 +5,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::AppState;
 use crate::commands::teams::{broadcast_and_notify, require_current_team_id, service_with_key};
-use crate::domain::dns01::provider::Dns01Provider;
+use crate::domain::dns01::{binding::require_acme_email, provider::Dns01Provider};
 use crate::domain::identity;
 use crate::domain::servers::error::ServerError;
 use crate::domain::servers::provisioning::{self, model::ProvisioningEvent};
@@ -232,10 +232,11 @@ pub async fn configure_server_dns_provider(
         .await?;
 
     let credential = provisioning::dns01_token::credential(provider, &zone)?;
+    // The token serves only ACME challenges, which register with this email.
+    require_acme_email(settings_repo::get_acme_email(&state.db).await?.as_deref())?;
 
     // Never races a provisioning run on the same server.
     let (_run_guard, cancel) = ProvisioningGuard::register(&state.provisioning, &server_id)?;
-    let acme_email = settings_repo::get_acme_email(&state.db).await?;
 
     let emitter = state.emitter.clone();
     let event_server_id = server_id.clone();
@@ -244,7 +245,6 @@ pub async fn configure_server_dns_provider(
         &server,
         &credential,
         &token,
-        acme_email.as_deref(),
         &cancel,
         &mut |event| match event {
             ProvisioningEvent::Progress(progress) => emitter.emit_serialized(
