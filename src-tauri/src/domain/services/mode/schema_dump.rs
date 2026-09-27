@@ -69,7 +69,7 @@ pub fn choose(tree: &Path, connection: &str) -> SchemaDump {
 /// `loaded` once the dump went in.
 pub(super) fn load_script(database: &ProjectDatabase, dump: &[u8]) -> String {
     let client = database::application_client(database, &database.password);
-    let (count, load, failed) = match database.engine {
+    let (count, load, on_failure) = match database.engine {
         // The session role the reconciliation gives the login makes the
         // owner role create every object, as it does for `migrate`, and the
         // single transaction leaves a dump that breaks nothing behind.
@@ -104,7 +104,7 @@ pub(super) fn load_script(database: &ProjectDatabase, dump: &[u8]) -> String {
          [ \"$tables\" = 0 ] || {{ echo kept; exit 0; }}\n\
          umask 077\ndump=$(mktemp)\ntrap 'rm -f \"$dump\"' EXIT\n\
          base64 -d > \"$dump\" <<'FADOGEN_SCHEMA'\n{encoded}\nFADOGEN_SCHEMA\n\
-         {load} < \"$dump\" >/dev/null 2>&1 || {failed}\necho loaded\n",
+         {load} < \"$dump\" >/dev/null 2>&1 || {on_failure}\necho loaded\n",
         ready = database::tcp_ready(database),
         count = shell_quote(count),
         encoded = encode(dump),
@@ -147,10 +147,8 @@ pub async fn load_into_member(podman: &impl PodmanPort, pod: &ProjectPod) -> Res
     database::validate(database)?;
     // Nothing proves the member runs: the identity reconciliation reads it
     // only when its receipt is stale, and the copy only when one is due.
-    let service = format!(
-        "{}.service",
-        catalog::project_database_container_name(&pod.slug)
-    );
+    let container = catalog::project_database_container_name(&pod.slug);
+    let service = format!("{container}.service");
     let bound = pod.member_start_timeout(CopyMember::Database);
     match member_wait::settled(podman, &service, bound).await {
         Ok(Settled::Active) => {}
@@ -169,7 +167,7 @@ pub async fn load_into_member(podman: &impl PodmanPort, pod: &ProjectPod) -> Res
     }
     let output = podman
         .exec_with_input(
-            &shell_quote(&catalog::project_database_container_name(&pod.slug)),
+            &shell_quote(&container),
             &["sh", "-s"],
             load_script(database, &dump).as_bytes(),
         )
@@ -186,7 +184,6 @@ pub async fn load_into_member(podman: &impl PodmanPort, pod: &ProjectPod) -> Res
         (Some(31), _) => "the dump failed halfway, and the database could not be emptied again",
         _ => "the load ended without saying what it did",
     };
-    log::warn!("[Mode] Schema dump of {} not loaded: {phase}", pod.slug);
     Err(failure(phase))
 }
 
