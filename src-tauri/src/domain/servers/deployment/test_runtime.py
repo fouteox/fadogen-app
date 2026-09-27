@@ -131,6 +131,29 @@ class RepeatedReleaseTests(unittest.TestCase):
         self.assertEqual(self.deploy.previous_image(), self.first)
         self.assertFalse(any(call[:3] == ('systemctl', '--user', 'restart') for call in self.deploy.calls))
 
+class StreamCloseDelayTests(unittest.TestCase):
+    def test_every_site_route_keeps_streams_open_until_the_drain_deadline(self):
+        from unittest.mock import patch
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        deployment = FakeDeployment(directory.name)
+        # The old colour keeps an established connection the whole time.
+        deployment.run = lambda *args, **kwargs: 'ESTAB 0 0 127.0.0.1:18080 127.0.0.1:40000\n'
+        clock = [0.0]
+        def sleep(seconds):
+            clock[0] += seconds
+        with patch.object(runtime.time, 'monotonic', lambda: clock[0]), \
+                patch.object(runtime.time, 'sleep', sleep), \
+                patch.object(runtime.sys, 'stderr'):
+            runtime.Deployment.drain(deployment, 'blue')
+        for color in deployment.site['ports']:
+            handler = deployment.route(color)['handle'][0]
+            self.assertEqual(handler['handler'], 'reverse_proxy')
+            delay = handler.get('stream_close_delay', '0s')
+            self.assertRegex(delay, r'^[0-9]+s$')
+            self.assertEqual(int(delay[:-1]), clock[0], 'a reload must keep streams open until the drain deadline')
+
+
 class RegistrationAndRecoveryTests(unittest.TestCase):
     setUp = FailureAndRollbackTests.setUp
 

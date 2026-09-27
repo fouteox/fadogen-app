@@ -15,6 +15,11 @@ import time
 import urllib.error
 import urllib.request
 
+# The drain of an old colour and the close delay of every site route share this
+# deadline: a reload keeps proxied streams, WebSockets included, open on the
+# old configuration's upstream until the drain stops that colour.
+DRAIN_SECONDS = 60
+
 
 def validate_image(image, repository):
     if not re.fullmatch(re.escape(repository) + r'(?::[0-9a-f]{40}|@sha256:[0-9a-f]{64})', image):
@@ -232,7 +237,7 @@ class Deployment:
         raise RuntimeError('Application readiness timed out; serving colour remains unchanged')
 
     def drain(self, color):
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + DRAIN_SECONDS
         while time.monotonic() < deadline:
             # Established connections conservatively include idle keep-alives.
             if not self.run('ss', '-Htn', 'state', 'established',
@@ -292,7 +297,8 @@ class Deployment:
 
     def route(self, color):
         return {'match': [{'host': [self.site['domain']]}], 'handle': [{
-            'handler': 'reverse_proxy', 'upstreams': [{'dial': '127.0.0.1:' + str(self.site['ports'][color])}]
+            'handler': 'reverse_proxy', 'upstreams': [{'dial': '127.0.0.1:' + str(self.site['ports'][color])}],
+            'stream_close_delay': str(DRAIN_SECONDS) + 's',
         }], 'terminal': True}
 
     def rollback(self):
