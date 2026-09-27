@@ -87,9 +87,6 @@ impl Installable for ComposerCompanion {
         }
         tokio::fs::rename(&extracted, &phar_path).await?;
 
-        // Restore composer wrapper (overwritten by extraction)
-        crate::domain::shell::reinstall_composer_wrapper()?;
-
         composer_repo::set_composer_version(&self.pool, &metadata.latest).await
     }
 }

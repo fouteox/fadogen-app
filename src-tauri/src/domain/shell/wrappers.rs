@@ -19,29 +19,33 @@ const EXE_EXT: &str = ".exe";
 const EXE_EXT: &str = "";
 
 /// A PHP script with a `#!/usr/bin/env php` shebang that requires
-/// composer.phar, which passes Symfony CLI's `isPHPScript()` content check.
+/// composer.phar from the storage, `<app_data>/bin` seen from
+/// `<app_data>/shell/bin`, which passes Symfony CLI's `isPHPScript()`
+/// content check.
 #[cfg(unix)]
 const COMPOSER_WRAPPER: (&str, &str, Mode) = (
     "composer",
-    "#!/usr/bin/env php\n<?php\nrequire __DIR__ . '/composer.phar';\n",
+    "#!/usr/bin/env php\n<?php\nrequire __DIR__ . '/../../bin/composer.phar';\n",
     Mode::Executable,
 );
 
-/// A batch script that runs composer.phar with the `php.exe` shim, as the
-/// `composer.bat` of Composer's Windows installer does; Symfony CLI
-/// recognizes `composer.cmd` and resolves it to the `.phar`. Delayed
-/// expansion stays off so a `!` in a path or argument is passed as is.
-/// Windows runs it by its extension, so it has no executable mode.
-#[cfg(windows)]
-const COMPOSER_WRAPPER: (&str, &str, Mode) = (
-    "composer.cmd",
-    "@echo off\r\nsetlocal DisableDelayedExpansion\r\n\"%~dp0php.exe\" \"%~dp0composer.phar\" %*\r\n",
-    Mode::Regular,
-);
+/// A batch script that runs composer.phar from the storage with the
+/// `php.exe` shim beside it, as the `composer.bat` of Composer's Windows
+/// installer does; Symfony CLI recognizes `composer.cmd` and resolves it to
+/// the `.phar`. Delayed expansion stays off so a `!` in a path or argument
+/// is passed as is.
+#[cfg(any(windows, test))]
+const COMPOSER_CMD: &str = "@echo off\r\nsetlocal DisableDelayedExpansion\r\n\"%~dp0php.exe\" \"%~dp0..\\..\\bin\\composer.phar\" %*\r\n";
 
-/// Installs the `php` shim and the composer wrapper.
-pub fn install_all_shims(bin_dir: &Path) -> Result<()> {
-    let shim_source = bin_dir.join(format!("fadogen-shim{EXE_EXT}"));
+/// Windows runs the batch script by its extension, so it has no executable
+/// mode.
+#[cfg(windows)]
+const COMPOSER_WRAPPER: (&str, &str, Mode) = ("composer.cmd", COMPOSER_CMD, Mode::Regular);
+
+/// Installs the `php` shim, a copy of the `fadogen-shim` found in the
+/// `storage` directory, and the composer wrapper into `shims_dir`.
+pub fn install_all_shims(storage: &Path, shims_dir: &Path) -> Result<()> {
+    let shim_source = storage.join(format!("fadogen-shim{EXE_EXT}"));
 
     // Skip if shim doesn't exist yet (will be installed on first build)
     if !shim_source.exists() {
@@ -53,21 +57,20 @@ pub fn install_all_shims(bin_dir: &Path) -> Result<()> {
     }
 
     let shim = std::fs::read(&shim_source)?;
-    let target = bin_dir.join(format!("php{EXE_EXT}"));
+    let target = shims_dir.join(format!("php{EXE_EXT}"));
     if install_file(&target, &shim, Mode::Executable).map_err(|e| {
         ServiceError::Shell(format!("Failed to install shim {}: {e}", target.display()))
     })? {
         log::debug!("[Shell] Installed shim: {}", target.display());
     }
 
-    install_composer_wrapper(bin_dir)
+    install_composer_wrapper(shims_dir)
 }
 
-/// Installs the composer wrapper script. The composer download extracts the
-/// raw PHAR under the wrapper's name, so it is restored afterwards.
-pub(super) fn install_composer_wrapper(bin_dir: &Path) -> Result<()> {
+/// Installs the composer wrapper script into `shims_dir`.
+fn install_composer_wrapper(shims_dir: &Path) -> Result<()> {
     let (name, content, mode) = COMPOSER_WRAPPER;
-    let target = bin_dir.join(name);
+    let target = shims_dir.join(name);
     if install_file(&target, content.as_bytes(), mode).map_err(|e| {
         ServiceError::Shell(format!(
             "Failed to write composer wrapper {}: {e}",
@@ -82,23 +85,74 @@ pub(super) fn install_composer_wrapper(bin_dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::infra::paths;
+    use std::path::PathBuf;
     use tempfile::TempDir;
 
-    fn install_with_fake_shim() -> TempDir {
-        let temp = TempDir::new().unwrap();
-        let source = temp.path().join(format!("fadogen-shim{EXE_EXT}"));
+    /// An app data root with its storage and PATH directories.
+    struct Layout {
+        _root: TempDir,
+        storage: PathBuf,
+        shims: PathBuf,
+    }
+
+    fn layout() -> Layout {
+        let root = TempDir::new().unwrap();
+        let storage = paths::bin_dir_in(root.path());
+        let shims = paths::shims_dir_in(root.path());
+        std::fs::create_dir_all(&storage).unwrap();
+        Layout {
+            _root: root,
+            storage,
+            shims,
+        }
+    }
+
+    fn install_with_fake_shim() -> Layout {
+        let layout = layout();
+        let source = layout.storage.join(format!("fadogen-shim{EXE_EXT}"));
         std::fs::write(&source, b"fake shim binary").unwrap();
-        install_all_shims(temp.path()).unwrap();
-        temp
+        install_all_shims(&layout.storage, &layout.shims).unwrap();
+        layout
+    }
+
+    /// A terminal finds only `php` and `composer` there, never a binary of
+    /// the storage such as `caddy` or `cloudflared`.
+    #[test]
+    fn the_path_directory_holds_only_php_and_the_composer_wrapper() {
+        let layout = layout();
+        assert_ne!(layout.storage, layout.shims);
+        for name in [
+            format!("fadogen-shim{EXE_EXT}"),
+            format!("caddy{EXE_EXT}"),
+            format!("cloudflared{EXE_EXT}"),
+            format!("mailpit{EXE_EXT}"),
+            "composer.phar".to_string(),
+            "php.default".to_string(),
+        ] {
+            std::fs::write(layout.storage.join(name), b"stored").unwrap();
+        }
+
+        install_all_shims(&layout.storage, &layout.shims).unwrap();
+
+        let mut names: Vec<String> = std::fs::read_dir(&layout.shims)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        #[cfg(unix)]
+        assert_eq!(names, ["composer", "php"]);
+        #[cfg(windows)]
+        assert_eq!(names, ["composer.cmd", "php.exe"]);
     }
 
     #[test]
     fn installs_the_php_shim_and_the_composer_wrapper() {
-        let temp = install_with_fake_shim();
+        let layout = install_with_fake_shim();
 
-        let php = temp.path().join(format!("php{EXE_EXT}"));
+        let php = layout.shims.join(format!("php{EXE_EXT}"));
         assert_eq!(std::fs::read(php).unwrap(), b"fake shim binary");
-        let composer = temp.path().join(COMPOSER_WRAPPER.0);
+        let composer = layout.shims.join(COMPOSER_WRAPPER.0);
         assert_eq!(
             std::fs::read_to_string(composer).unwrap(),
             COMPOSER_WRAPPER.1
@@ -111,49 +165,84 @@ mod tests {
     #[test]
     fn the_php_shim_is_a_copy_of_its_source() {
         use std::os::unix::fs::MetadataExt;
-        let temp = install_with_fake_shim();
+        let layout = install_with_fake_shim();
 
-        let ino = |name: &str| std::fs::metadata(temp.path().join(name)).unwrap().ino();
-        assert_ne!(ino("php"), ino("fadogen-shim"));
+        let ino = |path: PathBuf| std::fs::metadata(path).unwrap().ino();
+        assert_ne!(
+            ino(layout.shims.join("php")),
+            ino(layout.storage.join("fadogen-shim"))
+        );
     }
 
     #[test]
     fn test_install_shims_skips_missing_source() {
-        let temp = TempDir::new().unwrap();
+        let layout = layout();
 
-        install_all_shims(temp.path()).unwrap();
+        install_all_shims(&layout.storage, &layout.shims).unwrap();
 
-        assert!(!temp.path().join(format!("php{EXE_EXT}")).exists());
+        assert!(!layout.shims.join(format!("php{EXE_EXT}")).exists());
     }
 
     #[cfg(unix)]
     #[test]
     fn the_composer_wrapper_is_an_executable_php_script() {
         use std::os::unix::fs::PermissionsExt;
-        let temp = TempDir::new().unwrap();
+        let layout = layout();
 
-        install_composer_wrapper(temp.path()).unwrap();
+        install_composer_wrapper(&layout.shims).unwrap();
 
-        let wrapper = temp.path().join("composer");
+        let wrapper = layout.shims.join("composer");
         let content = std::fs::read_to_string(&wrapper).unwrap();
         assert!(content.starts_with("#!/usr/bin/env php\n"));
-        assert!(content.contains("require __DIR__ . '/composer.phar'"));
         let mode = std::fs::metadata(&wrapper).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
     }
 
-    /// The composer download leaves the raw PHAR under the wrapper's name.
+    /// Played by a real `php` when one runs, as Symfony CLI and the user do.
+    #[cfg(unix)]
     #[test]
-    fn restores_the_composer_wrapper_over_the_extracted_phar() {
-        let temp = TempDir::new().unwrap();
-        let wrapper = temp.path().join(COMPOSER_WRAPPER.0);
-        std::fs::write(&wrapper, b"<raw phar>").unwrap();
+    fn the_composer_wrapper_runs_the_stored_phar() {
+        let layout = layout();
+        std::fs::write(
+            layout.storage.join("composer.phar"),
+            "<?php echo 'stored phar';",
+        )
+        .unwrap();
+        install_composer_wrapper(&layout.shims).unwrap();
 
-        install_composer_wrapper(temp.path()).unwrap();
+        let run = std::process::Command::new("php")
+            .arg(layout.shims.join("composer"))
+            .output();
+        let Ok(output) = run else {
+            eprintln!("no php to run the composer wrapper with, skipped");
+            return;
+        };
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "stored phar");
+    }
 
-        assert_eq!(
-            std::fs::read_to_string(wrapper).unwrap(),
-            COMPOSER_WRAPPER.1
-        );
+    /// `composer.cmd` names its files from `%~dp0`, its own directory with a
+    /// trailing `\`: `php.exe` beside it and `composer.phar` in the storage.
+    #[test]
+    fn the_windows_composer_wrapper_runs_the_stored_phar_with_the_shim() {
+        let layout = layout();
+        let resolve = |argument: &str| {
+            let relative = argument.strip_prefix("%~dp0").unwrap();
+            relative
+                .split('\\')
+                .fold(layout.shims.clone(), |mut path, part| {
+                    if part == ".." {
+                        path.pop();
+                    } else {
+                        path.push(part);
+                    }
+                    path
+                })
+        };
+        let command = COMPOSER_CMD.lines().nth(2).unwrap();
+        let arguments: Vec<&str> = command.split('"').collect();
+
+        assert_eq!(resolve(arguments[1]), layout.shims.join("php.exe"));
+        assert_eq!(resolve(arguments[3]), layout.storage.join("composer.phar"));
+        assert_eq!(arguments[4], " %*");
     }
 }
