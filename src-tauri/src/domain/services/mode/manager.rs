@@ -20,6 +20,7 @@ use super::machine::{self, HostState};
 use super::model::{ModeStatus, ProjectSwitchSteps, UnitPaths};
 use super::native_plan::{NativeBuilds, SharedUse};
 use super::projects;
+use super::schema_dump;
 use super::units;
 
 /// Gets the complete mode status for the frontend.
@@ -1018,7 +1019,7 @@ written: {e}",
                     // it on.
                     Ok(()) if !pod.enabled => {}
                     Ok(()) => {
-                        if let Err(e) = data_copy::copy_into_member(
+                        match data_copy::copy_into_member(
                             handles,
                             &pod,
                             unit_paths,
@@ -1026,8 +1027,19 @@ written: {e}",
                         )
                         .await
                         {
-                            log::warn!("[Mode] The data of {} was not copied: {e}", pod.slug);
-                            first_failure.get_or_insert(e);
+                            // The schema dump follows the copy, which empties
+                            // and refills the member (issue #153). A copy
+                            // that failed is retried by the next gesture, and
+                            // the load with it.
+                            Ok(()) => {
+                                if let Err(e) = schema_dump::load_into_member(podman, &pod).await {
+                                    first_failure.get_or_insert(e);
+                                }
+                            }
+                            Err(e) => {
+                                log::warn!("[Mode] The data of {} was not copied: {e}", pod.slug);
+                                first_failure.get_or_insert(e);
+                            }
                         }
                     }
                     Err(e) => {
@@ -3873,6 +3885,175 @@ mod tests {
         assert!(!scripts[1].contains("host.containers.internal"));
     }
 
+    /// Gives a project's tree the schema dump `schema:dump` writes for its
+    /// `mariadb` connection.
+    fn dump_schema(project: &crate::domain::projects::Project) {
+        let schema = std::path::Path::new(&project.path).join("database/schema");
+        std::fs::create_dir_all(&schema).unwrap();
+        std::fs::write(
+            schema.join("mariadb-schema.sql"),
+            "CREATE TABLE users (id INT);\n",
+        )
+        .unwrap();
+    }
+
+    /// The script of one call, when it is a script pushed into the
+    /// project's database member.
+    fn member_script(call: &PodmanCall, container: &str) -> Option<String> {
+        match call {
+            PodmanCall::Ssh {
+                command,
+                stdin: Some(stdin),
+            } if command.len() > 4 && command[..4] == ["podman", "exec", "-i", container] => {
+                Some(String::from_utf8(stdin.clone()).unwrap())
+            }
+            _ => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_schema_dump_is_loaded_after_the_copy_of_the_entering_gesture() {
+        // The copy empties the member and refills it from the native side:
+        // a schema loaded before it would be erased by an empty native
+        // database (issue #153).
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_with_a_native_mariadb(&pool, "dumped", "12", 3306).await;
+        dump_schema(&project);
+        claim_port(&pool, &project.id, 20777).await;
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php
+            .ssh_output(ok_ssh()) // image exists mariadb
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // restart the pod service
+            .ssh_output(active()) // is-active for the identity reconciliation
+            .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(active()) // the copy reads the member it runs in
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                stdout: "H4sIAAAAAAAAA+3BMQ==\n".into(),
+                stderr: String::new(),
+            }) // the member is saved
+            .ssh_output(ok_ssh()) // the native data is loaded into it
+            .ssh_output(active()) // the load reads the member it runs in
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                stdout: "loaded\n".into(),
+                stderr: String::new(),
+            }); // the schema dump goes in
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+
+        switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
+            },
+            &project.id,
+            ProjectTarget::Container(true),
+            &mut steps,
+        )
+        .await
+        .expect("the gesture succeeds");
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 12);
+        let scripts: Vec<String> = calls
+            .iter()
+            .filter_map(|call| member_script(call, "'fadogen-dumped-db'"))
+            .collect();
+        assert_eq!(scripts.len(), 4, "identity, save, copy, then the load");
+        assert!(scripts[2].contains("mariadb-dump"), "the copy comes first");
+        assert!(scripts[3].contains("<<'FADOGEN_SCHEMA'"), "{}", scripts[3]);
+    }
+
+    #[tokio::test]
+    async fn a_gesture_that_copies_nothing_still_loads_an_empty_database() {
+        // The load does not ride on the copy: a project already in the
+        // Container mode, its database wiped by hand, gets its schema back
+        // from the next gesture that switches it on.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_with_a_native_mariadb(&pool, "wiped", "12", 3306).await;
+        dump_schema(&project);
+        claim_port(&pool, &project.id, 20777).await;
+        crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone())
+            .set_mode(&project.id, DevMode::Container)
+            .await
+            .unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php
+            .ssh_output(ok_ssh()) // image exists mariadb
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // restart the pod service
+            .ssh_output(active()) // is-active for the identity reconciliation
+            .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(active()) // the load reads the member it runs in
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(30),
+                stdout: String::new(),
+                stderr: "ERROR 1064: CREATE TABLE users".into(),
+            }); // the schema dump fails
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+
+        let error = switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
+            },
+            &project.id,
+            ProjectTarget::Container(true),
+            &mut steps,
+        )
+        .await
+        .expect_err("the failed load surfaces");
+
+        assert_eq!(podman.calls().len(), 9);
+        assert!(
+            matches!(&error, ServiceError::SchemaLoadFailed { name, .. } if name == "wiped"),
+            "{error}"
+        );
+        assert!(!error.to_string().contains("CREATE TABLE"));
+        // The failure does not undo the gesture: the pod is applied, and
+        // the project stays in the Container mode.
+        assert!(projects::has_applied_marker(&unit_paths.reference_dir, "wiped").unwrap());
+        assert_eq!(
+            project_mode(&pool, &project.id).await.unwrap(),
+            DevMode::Container
+        );
+        // The page says `migrate:fresh` cannot reload this dump.
+        let state = projects::recorded_pod_state(&pool, &project.id, &unit_paths.reference_dir)
+            .await
+            .unwrap()
+            .expect("the pod was deposited");
+        assert!(state.carries_schema_dump);
+        // A `pg_restore` archive beside it is what Laravel would load, and
+        // Fadogen does not: the page says nothing of a load it never does.
+        std::fs::write(
+            std::path::Path::new(&project.path).join("database/schema/mariadb-schema.dump"),
+            "",
+        )
+        .unwrap();
+        let state = projects::recorded_pod_state(&pool, &project.id, &unit_paths.reference_dir)
+            .await
+            .unwrap()
+            .expect("the pod was deposited");
+        assert!(!state.carries_schema_dump);
+    }
+
     #[tokio::test]
     async fn a_project_already_in_the_container_mode_never_copies_over_its_member() {
         // The data crosses at the switch, not at every gesture (ADR 0025):
@@ -3921,6 +4102,11 @@ mod tests {
 
         // An unscripted call would panic; the count says no copy ran.
         assert_eq!(podman.calls().len(), 7);
+        let state = projects::recorded_pod_state(&pool, &project.id, &unit_paths.reference_dir)
+            .await
+            .unwrap()
+            .expect("the pod was deposited");
+        assert!(!state.carries_schema_dump, "no dump in this tree");
     }
 
     #[tokio::test]

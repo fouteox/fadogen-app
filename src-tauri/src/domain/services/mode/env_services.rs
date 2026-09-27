@@ -126,6 +126,10 @@ pub struct DerivedDatabase {
     pub url_scheme: Option<String>,
     /// Which key of the `.env` carries this port.
     pub port_key: PortKey,
+    /// The Laravel connection `DB_CONNECTION` names, which names the schema
+    /// dump `migrate` loads (issue #153). `None` for a Symfony project, and
+    /// for a `.env` that names no connection.
+    pub schema_connection: Option<String>,
 }
 
 impl DerivedDatabase {
@@ -289,6 +293,10 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
             // The effective driver spelling: a ?driver= override wins over
             // the raw scheme, exactly what the reader will re-resolve.
             url_scheme: url.map(|u| u.driver.clone()),
+            schema_connection: match dialect {
+                Dialect::Laravel => get("DB_CONNECTION").map(str::to_string),
+                Dialect::Symfony => None,
+            },
         }
     });
 
@@ -863,9 +871,47 @@ MAIL_MAILER=smtp
                 options: Vec::new(),
                 url_scheme: None,
                 port_key: PortKey::Split("DB_PORT"),
+                schema_connection: Some("mariadb".into()),
             })
         );
         assert_eq!(derived.cache, None);
+    }
+
+    #[test]
+    fn the_schema_dump_is_named_after_the_laravel_connection_alone() {
+        // `migrate` names the dump after the connection, which a DB_URL
+        // does not rename: its driver picks the engine, DB_CONNECTION
+        // still picks the name.
+        let named = |env: &str, dialect| {
+            derive_services(env, dialect)
+                .database
+                .and_then(|database| database.schema_connection)
+        };
+        assert_eq!(
+            named("DB_CONNECTION=pgsql\n", Dialect::Laravel).as_deref(),
+            Some("pgsql")
+        );
+        assert_eq!(
+            named(
+                "DB_CONNECTION=tenant\nDB_URL=mysql://u:p@127.0.0.1:3306/app\n",
+                Dialect::Laravel
+            )
+            .as_deref(),
+            Some("tenant")
+        );
+        // Laravel's own default connection is sqlite, which has no member.
+        assert_eq!(
+            named("DB_URL=pgsql://u:p@127.0.0.1:5432/app\n", Dialect::Laravel),
+            None
+        );
+        // Symfony has no schema dump of Laravel's kind.
+        assert_eq!(
+            named(
+                "DB_CONNECTION=pgsql\nDATABASE_URL=postgresql://u:p@127.0.0.1:5432/app\n",
+                Dialect::Symfony
+            ),
+            None
+        );
     }
 
     #[test]
