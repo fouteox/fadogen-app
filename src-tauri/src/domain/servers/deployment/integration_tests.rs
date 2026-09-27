@@ -213,7 +213,13 @@ PY"#).await;
         .unwrap();
     let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), secret));
     let (linked, _) = sites
-        .link(&team, &server_id, shared_tests::request(), "App".into())
+        .link(
+            &team,
+            &server_id,
+            shared_tests::request(),
+            "App".into(),
+            None,
+        )
         .await
         .unwrap();
     let mut other = shared_tests::request();
@@ -222,7 +228,7 @@ PY"#).await;
     other.blue_port = 19080;
     other.green_port = 19081;
     let (retained, _) = sites
-        .link(&team, &server_id, other, "Other app".into())
+        .link(&team, &server_id, other, "Other app".into(), None)
         .await
         .unwrap();
     let image = |letter: char| {
@@ -471,7 +477,6 @@ async fn dns01_token_over_real_ssh() {
         &server,
         &credential,
         &token_a,
-        Some("ops@example.com"),
         &CancellationToken::new(),
         &mut |event| {
             if let crate::domain::servers::provisioning::model::ProvisioningEvent::Log(line) = event
@@ -580,7 +585,6 @@ async fn dns01_token_over_real_ssh() {
         &server,
         &credential,
         &token_b,
-        Some("ops@example.com"),
         &CancellationToken::new(),
         &mut |_| {},
     )
@@ -602,7 +606,6 @@ async fn dns01_token_over_real_ssh() {
         &server,
         &other,
         &token_c,
-        Some("ops@example.com"),
         &CancellationToken::new(),
         &mut |_| {},
     )

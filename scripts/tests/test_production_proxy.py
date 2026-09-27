@@ -70,5 +70,74 @@ class RendererTest(unittest.TestCase):
         self.assertEqual(servers['http']['routes'], [])
 
 
+GOLDEN = Path(__file__).with_name('golden') / 'caddy-two-sites.json'
+POLICY = {'subjects': ['a.example.com'], 'issuers': [{'module': 'acme', 'email': 'ops@example.com', 'challenges': {
+    'dns': {'provider': {'name': 'cloudflare', 'api_token': '{file./etc/caddy/dns01/cloudflare/example.com.token}'}}}}]}
+
+
+class Dns01PolicyTest(unittest.TestCase):
+    """The layout of the deployment account: `caddy/` holds the route fragments,
+    `sites/` the registrations, whose TLS policy follows the published route."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        (self.root / 'caddy/sites').mkdir(parents=True)
+        (self.root / 'sites').mkdir()
+        (self.root / 'caddy/base.json').write_text(BASE.read_text())
+
+    def run_renderer(self):
+        return subprocess.run([sys.executable, str(RENDERER), '--directory', str(self.root / 'caddy')],
+                              capture_output=True, text=True)
+
+    def publish(self, name, host, port):
+        route = {'match': [{'host': [host]}], 'handle': [{'handler': 'reverse_proxy', 'upstreams': [{'dial': f'127.0.0.1:{port}'}]}], 'terminal': True}
+        (self.root / 'caddy/sites' / f'{name}.json').write_text(json.dumps(route))
+
+    def register(self, name, host, tls=None):
+        registration = {'id': name, 'domain': host, 'ports': {'blue': 18080, 'green': 18081}}
+        if tls is not None:
+            registration['tls'] = tls
+        (self.root / 'sites' / f'{name}.json').write_text(json.dumps(registration))
+
+    def publish_both(self):
+        self.publish('a', 'a.example.com', 18080)
+        self.publish('z', 'z.example.com', 18082)
+
+    def test_sites_without_dns01_render_what_they_always_did(self):
+        self.publish_both()
+        self.assertEqual(self.run_renderer().stdout, GOLDEN.read_text())
+        self.register('a', 'a.example.com')
+        self.register('z', 'z.example.com')
+        result = self.run_renderer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, GOLDEN.read_text())
+
+    def test_a_published_site_bound_to_dns01_adds_its_policy_only(self):
+        self.publish_both()
+        self.register('a', 'a.example.com', POLICY)
+        self.register('z', 'z.example.com')
+        result = self.run_renderer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = json.loads(result.stdout)
+        self.assertEqual(config['apps'].pop('tls'), {'automation': {'policies': [POLICY]}})
+        self.assertEqual(config, json.loads(GOLDEN.read_text()))
+
+    def test_a_policy_follows_its_published_route(self):
+        self.publish('z', 'z.example.com', 18082)
+        self.register('a', 'a.example.com', POLICY)
+        result = self.run_renderer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('tls', json.loads(result.stdout)['apps'])
+
+    def test_a_policy_for_another_hostname_than_its_route_is_refused(self):
+        self.publish_both()
+        self.register('z', 'z.example.com', POLICY)
+        result = self.run_renderer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('policy', result.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

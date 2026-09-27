@@ -105,6 +105,7 @@ async fn site_secrets_over_real_ssh() {
             &server,
             shared_tests::request(),
             "Secret fixture".into(),
+            None,
         )
         .await
         .unwrap();

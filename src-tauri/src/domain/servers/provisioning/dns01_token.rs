@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::model::ProvisioningEvent;
 use super::post_provision::{self, SecretFile};
-use super::service::{MANAGED_USER, require_acme_email};
+use super::service::MANAGED_USER;
 use crate::domain::dns01::provider::{Dns01Credential, Dns01Provider, normalize_zone};
 use crate::domain::servers::error::{Result, ServerError};
 use crate::domain::teams::model::Server;
@@ -80,7 +80,6 @@ pub async fn deposit_token<F>(
     server: &Server,
     credential: &Dns01Credential,
     token: &str,
-    acme_email: Option<&str>,
     cancel: &CancellationToken,
     on_event: &mut F,
 ) -> Result<()>
@@ -88,7 +87,6 @@ where
     F: FnMut(ProvisioningEvent),
 {
     require_provisioned(server)?;
-    require_acme_email(acme_email)?;
     let (vars, secrets) = token_run(credential.provider, &credential.zone, token)?;
     post_provision::run_playbooks_as_admin(
         pool,

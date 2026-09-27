@@ -51,6 +51,7 @@ export function ServerSitesSection({ server }: { server: Server }) {
   const [bluePort, setBluePort] = useState("18080");
   const [greenPort, setGreenPort] = useState("18081");
   const [healthPath, setHealthPath] = useState("/ready");
+  const [dns01, setDns01] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [publicKey, setPublicKey] = useState("");
   const [workflow, setWorkflow] = useState("");
@@ -86,7 +87,7 @@ export function ServerSitesSection({ server }: { server: Server }) {
         | { remove: string },
     ) => {
       if (operation === "link") {
-        const linked = await api.linkHttpSite(server.id, siteRequest);
+        const linked = await api.linkHttpSite(server.id, siteRequest, dns01);
         queryClient.setQueryData<Team | null>(teamKeys.currentTeam(), (current) =>
           current && current.id === team?.id
             ? {
@@ -125,6 +126,10 @@ export function ServerSitesSection({ server }: { server: Server }) {
     },
   });
 
+  // A refused link reads in the form it came from.
+  const linkRefused = action.isError && action.variables === "link";
+  const sectionError = (linkRefused ? null : action.error) ?? sites.error;
+
   return (
     <Card className="gap-3 p-4">
       <CardTitle className="text-sm">{t("Sites")}</CardTitle>
@@ -157,6 +162,11 @@ export function ServerSitesSection({ server }: { server: Server }) {
                   <p>
                     {site.projectName} · {site.configuration.domain}
                   </p>
+                  {site.configuration.dns01 && (
+                    <p>
+                      DNS-01 · {site.configuration.dns01.provider} · {site.configuration.dns01.zone}
+                    </p>
+                  )}
                   <p className="break-all text-muted-foreground">
                     {removing
                       ? t("Removal is pending. Retry to finish removing this site.")
@@ -387,6 +397,24 @@ export function ServerSitesSection({ server }: { server: Server }) {
                   value={healthPath}
                   onChange={(event) => setHealthPath(event.target.value)}
                 />
+                <label htmlFor="deploy-dns01" className="flex items-start gap-2 text-xs">
+                  <input
+                    id="deploy-dns01"
+                    type="checkbox"
+                    checked={dns01}
+                    onChange={(event) => setDns01(event.target.checked)}
+                  />
+                  {t(
+                    "Issue the certificate through DNS-01, before the domain points to this server",
+                  )}
+                </label>
+                {dns01 && (
+                  <p className="text-xs text-muted-foreground">
+                    {t(
+                      "The DNS host is read from the domain's nameservers. This server must hold a DNS-01 token for its zone, and the ACME email must be set. To change this choice later, remove the site and link it again.",
+                    )}
+                  </p>
+                )}
               </fieldset>
             )}
             {selectedSite && (
@@ -410,6 +438,9 @@ export function ServerSitesSection({ server }: { server: Server }) {
                   )}
                 </label>
               </>
+            )}
+            {linkRefused && (
+              <FormError message={getErrorMessage(action.error, t("Operation failed"))} />
             )}
             <Button
               type="submit"
@@ -466,9 +497,9 @@ export function ServerSitesSection({ server }: { server: Server }) {
               </Button>
             </div>
           </details>
-          {(action.error || sites.error) && (
+          {sectionError && (
             <p role="alert" className="text-xs text-destructive">
-              {getErrorMessage(action.error ?? sites.error, t("Operation failed"))}
+              {getErrorMessage(sectionError, t("Operation failed"))}
             </p>
           )}
           {action.isSuccess && (

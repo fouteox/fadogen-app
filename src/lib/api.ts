@@ -354,8 +354,11 @@ export const listCloudflareZones = (integrationId: string) =>
 export const listHttpSites = (serverId: string) => commands.listHttpSites(serverId).then(unwrap);
 export const prepareProductionProxy = (serverId: string, image: string) =>
   commands.prepareProductionProxy(serverId, image).then(unwrap);
-export const linkHttpSite = (serverId: string, site: import("@/bindings").SiteRequest) =>
-  commands.linkHttpSite(serverId, site).then(unwrap);
+export const linkHttpSite = (
+  serverId: string,
+  site: import("@/bindings").SiteRequest,
+  dns01: boolean,
+) => commands.linkHttpSite(serverId, site, dns01).then(unwrap);
 export const deployHttpSite = (
   serverId: string,
   siteId: string,

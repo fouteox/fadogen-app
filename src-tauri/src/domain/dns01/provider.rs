@@ -12,10 +12,8 @@ pub enum Dns01Provider {
 }
 
 impl Dns01Provider {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the site link of #261 consumes it")
-    )]
+    /// Every served provider, which the tests walk.
+    #[cfg(test)]
     pub const ALL: &'static [Self] = &[Self::Cloudflare];
 
     /// The module name in Caddy's `dns.providers` namespace.
@@ -85,10 +83,6 @@ pub fn normalize_zone(zone: &str) -> Option<String> {
 }
 
 /// A DNS host recognized from the nameservers of a zone.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the site link of #261 consumes it")
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DnsHost {
     Cloudflare,
@@ -100,10 +94,6 @@ pub enum DnsHost {
 }
 
 /// Why a recognized DNS host is not a DNS-01 provider.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the site link of #261 consumes it")
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnservedReason {
     /// The host's API issues no token limited to one zone: a Hetzner Cloud
@@ -115,10 +105,6 @@ pub enum UnservedReason {
     NoModuleInImage,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the site link of #261 consumes it")
-)]
 impl DnsHost {
     /// The DNS-01 provider serving this host, or why none does.
     pub fn dns01_provider(self) -> Result<Dns01Provider, UnservedReason> {
@@ -129,6 +115,14 @@ impl DnsHost {
                 Err(UnservedReason::NoModuleInImage)
             }
         }
+    }
+}
+
+impl std::fmt::Display for Dns01Provider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Cloudflare => "Cloudflare",
+        })
     }
 }
 
