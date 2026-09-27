@@ -1,6 +1,6 @@
 # Extensions PostgreSQL non fiables dans la copie vers le pod
 
-La copie des données d'un projet vers son pod ne crée pas les extensions PostgreSQL non fiables. Une base native qui en porte une ne traverse pas : le chargement avorte, la cible est rechargée depuis sa sauvegarde et l'erreur remonte sous le projet. Le sens inverse passe, la cible native étant chargée en `root`.
+La copie des données d'un projet vers son pod ne crée pas les extensions PostgreSQL non fiables. Une base native qui en porte une ne traverse pas : le chargement avorte, la cible est rechargée depuis sa sauvegarde et l'erreur remonte sous le projet. Ce rechargement passe par le même rôle : une base du pod qui porte elle-même une extension non fiable, créée à la main par l'administrateur du membre, ne se recharge pas et reste vide, sa sauvegarde gardée sous `data-backups` pour une reprise à la main. Le sens inverse passe, la cible native étant chargée en `root`.
 
 ## Pourquoi c'est hors périmètre
 
