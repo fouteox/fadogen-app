@@ -38,9 +38,12 @@ def render(directory):
         policy = tls_policy(directory.parent / 'sites' / path.name, hosts, path.name)
         if policy is not None:
             policies.append(policy)
-    # Names no policy covers keep Caddy's default automation.
+    # Caddy takes the first policy whose subjects match a name, so a site's
+    # policy comes before any of the base. Names no policy covers keep Caddy's
+    # default automation.
     if policies:
-        config['apps']['tls'] = {'automation': {'policies': policies}}
+        automation = config['apps'].setdefault('tls', {}).setdefault('automation', {})
+        automation['policies'] = policies + automation.get('policies', [])
     # The inherited port-80 socket serves redirects and ACME HTTP-01. Do not
     # ask automatic HTTPS to open another socket on the same port.
     if domains:
