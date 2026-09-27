@@ -23,6 +23,7 @@ pub fn vp_executable() -> Option<PathBuf> {
 fn user_path() -> Option<OsString> {
     crate::domain::shell::login_shell_var(
         &crate::domain::shell::login_shell(),
+        "-ilc",
         "PATH",
         std::time::Duration::from_secs(10),
     )

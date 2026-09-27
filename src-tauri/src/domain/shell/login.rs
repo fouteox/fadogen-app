@@ -34,11 +34,16 @@ fn account_shell() -> Option<PathBuf> {
     (!user.shell.as_os_str().is_empty()).then_some(user.shell)
 }
 
-/// Reads the environment variable `name` as `shell` configures it for an
-/// interactive login shell, without touching this process's environment.
-/// Returns `None` when the variable is empty or unset, or when the shell
-/// fails or does not answer within `timeout`.
-pub fn login_shell_var(shell: &Path, name: &str, timeout: Duration) -> Option<OsString> {
+/// Reads the environment variable `name` as `shell` configures it when run
+/// with `flags`, `-ilc` for an interactive login shell or `-fc` for a zsh
+/// that reads no user file, without touching this process's environment. Returns `None` when the variable is empty or unset,
+/// or when the shell fails or does not answer within `timeout`.
+pub fn login_shell_var(
+    shell: &Path,
+    flags: &str,
+    name: &str,
+    timeout: Duration,
+) -> Option<OsString> {
     use std::io::Read;
     use std::os::unix::ffi::OsStringExt;
     use std::process::Stdio;
@@ -46,7 +51,7 @@ pub fn login_shell_var(shell: &Path, name: &str, timeout: Duration) -> Option<Os
 
     const MARKER: &str = "__FADOGEN_LOGIN_VAR__";
     let mut child = crate::infra::command::silent_cmd(shell)
-        .arg("-ilc")
+        .arg(flags)
         // `$NAME`, not `${NAME}`: fish rejects braces around a variable.
         .arg(format!("printf '{MARKER}%s{MARKER}' \"${name}\""))
         // Keeps Oh My Zsh from blocking on its update prompt.
@@ -175,11 +180,11 @@ mod tests {
         );
 
         assert_eq!(
-            login_shell_var(&shell, "PATH", Duration::from_secs(5)),
+            login_shell_var(&shell, "-ilc", "PATH", Duration::from_secs(5)),
             Some("/opt/vite-plus/bin:/usr/bin:/bin".into())
         );
         assert_eq!(
-            login_shell_var(&shell, "ZDOTDIR", Duration::from_secs(5)),
+            login_shell_var(&shell, "-ilc", "ZDOTDIR", Duration::from_secs(5)),
             Some("/home/me/.config/zsh".into())
         );
     }
@@ -195,7 +200,7 @@ mod tests {
         );
 
         assert_eq!(
-            login_shell_var(&shell, "ZDOTDIR", Duration::from_secs(5)),
+            login_shell_var(&shell, "-ilc", "ZDOTDIR", Duration::from_secs(5)),
             Some("/z".into())
         );
     }
@@ -206,7 +211,12 @@ mod tests {
         let shell = install_script(root.path(), "fake-shell", "#!/bin/sh\neval \"$2\"\n");
 
         assert_eq!(
-            login_shell_var(&shell, "FADOGEN_UNSET_VARIABLE", Duration::from_secs(5)),
+            login_shell_var(
+                &shell,
+                "-ilc",
+                "FADOGEN_UNSET_VARIABLE",
+                Duration::from_secs(5)
+            ),
             None
         );
     }
@@ -223,7 +233,7 @@ mod tests {
         );
 
         let started = std::time::Instant::now();
-        let value = login_shell_var(&shell, "ZDOTDIR", Duration::from_secs(2));
+        let value = login_shell_var(&shell, "-ilc", "ZDOTDIR", Duration::from_secs(2));
 
         assert_eq!(value, Some("/z".into()));
         assert!(started.elapsed() < Duration::from_secs(2));
@@ -244,7 +254,7 @@ mod tests {
             ),
         );
 
-        let value = login_shell_var(&shell, "ZDOTDIR", Duration::from_secs(5));
+        let value = login_shell_var(&shell, "-ilc", "ZDOTDIR", Duration::from_secs(5));
         std::thread::sleep(Duration::from_secs(2));
 
         assert_eq!(value, Some("/z".into()));
@@ -262,7 +272,7 @@ mod tests {
         );
 
         let started = std::time::Instant::now();
-        let path = login_shell_var(&shell, "PATH", Duration::from_millis(200));
+        let path = login_shell_var(&shell, "-ilc", "PATH", Duration::from_millis(200));
 
         assert_eq!(path, None);
         assert!(started.elapsed() < Duration::from_secs(2));
