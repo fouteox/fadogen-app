@@ -251,8 +251,14 @@ pub fn php_config_dir(version: &str) -> Result<PathBuf> {
     Ok(php_config_dir_in(&php_settings_root()?, version))
 }
 
+/// The app's binary storage under `app_data`: runtimes, tools and markers
+/// the app runs by full path. It is never put on PATH, see [`shims_dir_in`].
+pub fn bin_dir_in(app_data: &std::path::Path) -> PathBuf {
+    app_data.join("bin")
+}
+
 pub fn bin_dir() -> Result<PathBuf> {
-    Ok(app_data_dir()?.join("bin"))
+    Ok(bin_dir_in(app_data_dir()?))
 }
 
 pub fn php_version_dir(version: &str) -> Result<PathBuf> {
@@ -475,8 +481,22 @@ pub fn shell_backups_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join("shell_backups"))
 }
 
-/// The POSIX script the shell startup files source to put `bin_dir()` on PATH.
-/// Outside `bin_dir()`, where a file named `env` would shadow `/usr/bin/env`.
+/// The directory the shell integration puts first on PATH under `app_data`.
+/// It holds only the `php` shim and the composer wrapper, so no binary of
+/// the storage, `caddy` or `cloudflared` for one, shadows the user's own.
+/// The shim, by `detect_bin_dir` in `fadogen-shim`, and the composer
+/// wrappers of `domain::shell` reach the storage from it as `../../bin`.
+pub fn shims_dir_in(app_data: &std::path::Path) -> PathBuf {
+    app_data.join("shell").join("bin")
+}
+
+pub fn shims_dir() -> Result<PathBuf> {
+    Ok(shims_dir_in(app_data_dir()?))
+}
+
+/// The POSIX script the shell startup files source to put `shims_dir()` on
+/// PATH. Outside `shims_dir()`, where a file named `env` would shadow
+/// `/usr/bin/env`.
 #[cfg(unix)]
 pub fn shell_env_script() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("shell").join("env"))

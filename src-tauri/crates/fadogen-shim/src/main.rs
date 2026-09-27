@@ -1,11 +1,12 @@
 //! Fadogen Shim - Version-aware PHP router.
 //!
-//! This binary is installed as `php` in the app's bin directory and runs the
-//! PHP CLI of the version the current directory asks for.
+//! This binary is installed as `php` in `<app_data>/shell/bin`, the directory
+//! put on PATH, and runs the PHP CLI of the version the current directory
+//! asks for from the app's storage, `<app_data>/bin`.
 //!
 //! Flow:
 //! 1. Search for a `.tool-versions` file from the CWD upward and read its
-//!    `php <version>` line, else read `php.default` next to the shim
+//!    `php <version>` line, else read `php.default` in the storage
 //! 2. Point `PHP_INI_SCAN_DIR` at that version's config directory
 //! 3. Hand over to `<bin>/php<short>/php-cli` with all arguments forwarded:
 //!    `exec` on Unix, so signals and the exit status belong to PHP itself;
@@ -97,11 +98,12 @@ fn ignore_console_interrupts() {
     }
 }
 
-/// Detects the bin directory from the executable location.
+/// Detects the app's storage from the executable location: the shim runs
+/// from `<app_data>/shell/bin`, the storage is `<app_data>/bin`.
 fn detect_bin_dir() -> PathBuf {
     env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        .and_then(|shim| Some(shim.parent()?.parent()?.parent()?.join("bin")))
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
