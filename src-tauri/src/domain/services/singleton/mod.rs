@@ -10,11 +10,8 @@ mod types;
 pub use config::{SingletonConfig, StandardSingletonConfig};
 pub use download::remove_dirs;
 pub use ops::{
-    SingletonBinaryOps, SingletonHooks, SingletonIdentity, SingletonOps, SingletonProcess,
-    SingletonRepository,
+    SingletonBinaryOps, SingletonHooks, SingletonIdentity, SingletonProcess, SingletonRepository,
 };
-#[cfg(test)]
-pub(crate) use orchestration::update_service_with;
 pub use orchestration::{
     check_update, get_status, install, remove, start, update_config, update_service,
 };
@@ -23,3 +20,5 @@ pub use types::{
     ServiceStatusResponse, SingletonServiceState, StandardServiceState, clear_logs, get_logs,
     refresh_singleton_metadata,
 };
+#[cfg(test)]
+pub(crate) use {ops::SingletonOps, orchestration::update_service_with};
