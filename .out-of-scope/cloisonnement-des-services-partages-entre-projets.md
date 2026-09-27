@@ -10,6 +10,7 @@ Les services natifs partagés ne cloisonnent pas les projets entre eux. Tout pro
 - Reverb sert une seule application, aux identifiants constants.
 - Redis et Valkey natifs tournent sans mot de passe.
 - Mailpit tourne sans authentification, ni sur son SMTP ni sur son interface, et reçoit dans une seule boîte le courrier de tous les projets.
+- PHP-FPM sert chaque version par un seul pool, `fadogen_<version>`, en TCP sur `127.0.0.1` sans authentification ni restriction de chemin : une requête FastCGI qui l'atteint peut exécuter un script de n'importe quel projet natif de cette version, voisin compris.
 
 La liste est complète exprès : une liste partielle laisserait croire le reste cloisonné.
 
