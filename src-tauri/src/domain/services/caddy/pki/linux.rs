@@ -2,19 +2,12 @@
 //!
 //! Installs CA certificates using system commands (pkexec for elevation).
 
+use super::linux_command::{Distro, pkexec_args};
 use crate::domain::services::caddy::capabilities;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::pkexec;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-#[derive(Debug, Clone, Copy)]
-enum Distro {
-    Debian,
-    Fedora,
-    Arch,
-    Unknown,
-}
 
 fn detect_distro() -> Distro {
     std::fs::read_to_string("/etc/os-release")
@@ -73,37 +66,19 @@ pub fn is_trusted(path: &Path) -> Result<bool> {
 /// Performs all elevated operations in a single pkexec call: copy cert to trust store,
 /// update trust database, and optionally set `cap_net_bind_service` on Caddy.
 pub fn install(path: &Path, caddy_binary: &Path) -> Result<()> {
-    let dest = system_cert_path();
-    let path_str = path
-        .to_str()
-        .ok_or_else(|| ServiceError::Pki("Invalid certificate path".to_string()))?;
-    let dest_str = dest
-        .to_str()
-        .ok_or_else(|| ServiceError::Pki("Invalid destination path".to_string()))?;
-
-    let update_trust_cmd = match detect_distro() {
-        Distro::Debian | Distro::Unknown => "update-ca-certificates",
-        Distro::Fedora => "update-ca-trust extract",
-        Distro::Arch => "trust extract-compat",
-    };
-
-    let mut script = format!("cp '{path_str}' '{dest_str}' && {update_trust_cmd}");
-
     let read = capabilities::read_net_bind_capability(caddy_binary);
     if let Err(e) = &read {
         log::warn!("[PKI] Caddy capability not read, setting it anyway: {e:?}");
     }
-    if capabilities::capability_needs_setting(&read) {
-        let caddy_str = caddy_binary
-            .to_str()
-            .ok_or_else(|| ServiceError::Pki("Non-UTF8 Caddy binary path".to_string()))?;
-        script.push_str(&format!(
-            " && setcap cap_net_bind_service=+ep '{caddy_str}'"
-        ));
-    }
+    let capability_target = capabilities::capability_needs_setting(&read).then_some(caddy_binary);
 
     let status = Command::new("pkexec")
-        .args(["sh", "-c", &script])
+        .args(pkexec_args(
+            detect_distro(),
+            path,
+            &system_cert_path(),
+            capability_target,
+        ))
         .status()
         .map_err(|e| ServiceError::Pki(format!("Failed to run pkexec: {}", e)))?;
     pkexec::check_status(status, "Failed to install certificate and configure system")
