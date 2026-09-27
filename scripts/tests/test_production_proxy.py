@@ -124,6 +124,18 @@ class Dns01PolicyTest(unittest.TestCase):
         self.assertEqual(config['apps'].pop('tls'), {'automation': {'policies': [POLICY]}})
         self.assertEqual(config, json.loads(GOLDEN.read_text()))
 
+    def test_site_policies_come_before_the_policies_of_the_base(self):
+        catch_all = {'issuers': [{'module': 'acme', 'ca': 'https://localhost:14000/dir'}]}
+        base = json.loads(BASE.read_text())
+        base['apps']['tls'] = {'automation': {'policies': [catch_all]}}
+        (self.root / 'caddy/base.json').write_text(json.dumps(base))
+        self.publish_both()
+        self.register('a', 'a.example.com', POLICY)
+        result = self.run_renderer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Caddy takes the first policy whose subjects match a name.
+        self.assertEqual(json.loads(result.stdout)['apps']['tls'], {'automation': {'policies': [POLICY, catch_all]}})
+
     def test_a_policy_follows_its_published_route(self):
         self.publish('z', 'z.example.com', 18082)
         self.register('a', 'a.example.com', POLICY)
