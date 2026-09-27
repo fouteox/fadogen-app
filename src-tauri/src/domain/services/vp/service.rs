@@ -395,7 +395,7 @@ pub async fn ensure_shims() -> Result<()> {
 
 /// Installs vp using the official installer script from viteplus.dev.
 ///
-/// Downloads the script to a temp file and executes it with CI=1
+/// Downloads the script into a private temporary directory and executes it with CI=1
 /// to auto-enable Node.js version management without interactive prompts.
 pub async fn install() -> Result<()> {
     if let Some(binary) = vp_executable() {
@@ -443,20 +443,15 @@ fn install_unix() -> Result<()> {
         )));
     }
 
-    // Write to temp file
-    let tmp_path = std::env::temp_dir().join("vp-install.sh");
-    std::fs::write(&tmp_path, &output.stdout)
+    let installer = prepare_installer(&std::env::temp_dir(), &output.stdout)
         .map_err(|e| ServiceError::Shell(format!("Failed to write installer: {}", e)))?;
 
     // Execute with CI=1 to skip interactive prompts and auto-enable Node.js management
     let result = silent_cmd("bash")
-        .arg(&tmp_path)
+        .arg(installer.script())
         .env("CI", "1")
         .output()
-        .map_err(|e| ServiceError::Shell(format!("Failed to run installer: {}", e)));
-
-    let _ = std::fs::remove_file(&tmp_path);
-    let result = result?;
+        .map_err(|e| ServiceError::Shell(format!("Failed to run installer: {}", e)))?;
 
     if !result.status.success() {
         let stderr = String::from_utf8_lossy(&result.stderr);
@@ -474,6 +469,39 @@ fn install_unix() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// The vp installer script, alone in a directory only the user can reach.
+///
+/// The script sources an `install-legacy.sh` found next to it, so it must
+/// never sit in a shared directory. The directory goes away with this value.
+#[cfg(not(windows))]
+struct PreparedInstaller {
+    dir: tempfile::TempDir,
+}
+
+#[cfg(not(windows))]
+impl PreparedInstaller {
+    const SCRIPT: &str = "install.sh";
+
+    fn script(&self) -> PathBuf {
+        self.dir.path().join(Self::SCRIPT)
+    }
+}
+
+/// Writes the installer script into a new private directory under `base`.
+#[cfg(not(windows))]
+fn prepare_installer(base: &Path, contents: &[u8]) -> std::io::Result<PreparedInstaller> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let installer = PreparedInstaller {
+        dir: tempfile::Builder::new()
+            .prefix("vp-install-")
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(base)?,
+    };
+    std::fs::write(installer.script(), contents)?;
+    Ok(installer)
 }
 
 #[cfg(windows)]
@@ -504,6 +532,60 @@ fn install_windows() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn installer_is_prepared_in_a_fresh_directory_that_ignores_planted_files() {
+        let base = tempfile::tempdir().unwrap();
+        let witness = base.path().join("witness");
+        std::fs::write(&witness, "untouched").unwrap();
+        std::os::unix::fs::symlink(&witness, base.path().join("vp-install.sh")).unwrap();
+        std::fs::write(base.path().join("install-legacy.sh"), "planted").unwrap();
+
+        let installer = prepare_installer(base.path(), b"echo installer").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&witness).unwrap(), "untouched");
+        let script = installer.script();
+        let dir = script.parent().unwrap();
+        assert_eq!(dir.parent(), Some(base.path()));
+        let entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(std::fs::read(&script).unwrap(), b"echo installer");
+        assert_eq!(entries, vec![script]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installer_directory_is_private_to_the_user() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = tempfile::tempdir().unwrap();
+        let installer = prepare_installer(base.path(), b"").unwrap();
+
+        let script = installer.script();
+        let dir = script.parent().unwrap();
+        let mode = std::fs::metadata(dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn each_installer_preparation_gets_its_own_directory_removed_on_release() {
+        let base = tempfile::tempdir().unwrap();
+        let first = prepare_installer(base.path(), b"").unwrap();
+        let second = prepare_installer(base.path(), b"").unwrap();
+        let first_dir = first.script().parent().unwrap().to_path_buf();
+        let second_dir = second.script().parent().unwrap().to_path_buf();
+        assert_ne!(first_dir, second_dir);
+
+        drop(first);
+        assert!(!first_dir.exists());
+        assert!(second_dir.exists());
+        drop(second);
+        assert!(!second_dir.exists());
+    }
 
     #[test]
     fn vp_commands_ask_for_uncolored_output() {
