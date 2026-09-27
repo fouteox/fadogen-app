@@ -4,17 +4,17 @@ Les services natifs partagés ne cloisonnent pas les projets entre eux. Tout pro
 
 ## Ce que le code fait
 
-- Les bases natives acceptent `root` sans mot de passe : PostgreSQL est initialisé en `--auth-local=trust` et `--auth-host=trust`, MariaDB en `--auth-root-authentication-method=normal` sous macOS et Linux, et par `mysql_install_db` avec son seul `--datadir` sous Windows ; les clés que l'app propose pour une base nomment `root` avec un `DB_PASSWORD` vide.
+- Les bases natives acceptent `root` sans mot de passe : PostgreSQL est initialisé en `--auth-local=trust` et `--auth-host=trust`, MariaDB en `--auth-root-authentication-method=normal` sous macOS et Linux, et par `mysql_install_db` avec son seul `--datadir` sous Windows, MySQL par `mysqld --initialize-insecure` ; les clés que l'app propose pour une base nomment `root` avec un `DB_PASSWORD` vide.
 - Là où la plateforme sert un binaire natif de Garage, il n'a qu'une clé, importée à l'initialisation du cluster, qui reçoit `read`, `write` et `owner` sur le bucket de chaque projet.
 - Là où elle sert un binaire natif de Typesense, il démarre avec sa clé d'administration, et c'est elle que chaque `.env` reçoit.
 - Reverb sert une seule application, aux identifiants constants.
 - Redis et Valkey natifs tournent sans mot de passe.
 - Mailpit tourne sans authentification, ni sur son SMTP ni sur son interface, et reçoit dans une seule boîte le courrier de tous les projets.
-- PHP écoute en FastCGI sur `127.0.0.1`, un processus par version, sans authentification ni restriction de chemin : sous macOS et Linux, PHP-FPM par un seul pool `fadogen_<version>` ; sous Windows, `php-cgi -b`. Une requête FastCGI qui l'atteint peut exécuter un script de n'importe quel projet natif de cette version, voisin compris.
+- PHP écoute en FastCGI sur `127.0.0.1`, un processus par version, sans authentification ni restriction de chemin : sous macOS et Linux, PHP-FPM par un seul pool `fadogen_<version>` ; sous Windows, `php-cgi -b`. La version ne règle que le routage du Proxy local : une requête FastCGI directe choisit son `SCRIPT_FILENAME`, et peut exécuter tout script PHP que ce processus lit, quel que soit le mode ou la version du projet qui le porte.
 
 Là où la plateforme ne sert aucun binaire natif de Typesense ou de Garage, Windows aujourd'hui, chaque pod qui en a besoin porte le service en membre, joint par son propre loopback ; ce membre sort de cet inventaire.
 
-La liste est complète exprès : une liste partielle laisserait croire le reste cloisonné.
+Cet inventaire porte sur les services qui gardent ou exécutent le code et les données des projets, et ne recense pas tout ce qu'un pod joint sur le loopback de l'hôte. L'API d'administration du Proxy local, que Caddy ouvre par défaut, relève d'une autre question que ce refus.
 
 ## Pourquoi c'est hors périmètre
 
