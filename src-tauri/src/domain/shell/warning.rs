@@ -72,6 +72,13 @@ impl ShellWarning {
     }
 }
 
+/// The uncovered login shell among `warnings`, the one "Done" is said for.
+pub fn uncovered_shell(warnings: &[ShellWarning]) -> Option<&str> {
+    warnings
+        .iter()
+        .find_map(|warning| warning.reason.uncovered_shell())
+}
+
 /// The warnings still owed: those whose file does not hold the line yet,
 /// less the uncovered shell the user said was done, `dismissed_shell`.
 pub fn outstanding(warnings: &[ShellWarning], dismissed_shell: Option<&str>) -> Vec<ShellWarning> {

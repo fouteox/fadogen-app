@@ -24,10 +24,7 @@ pub async fn get_shell_warnings(state: State<'_, AppState>) -> Result<Vec<ShellW
 #[specta::specta]
 pub async fn dismiss_uncovered_shell(state: State<'_, AppState>) -> Result<()> {
     let warnings = startup_warnings(&state).await;
-    let uncovered = warnings
-        .iter()
-        .find_map(|warning| warning.reason.uncovered_shell());
-    if let Some(shell) = uncovered {
+    if let Some(shell) = shell::uncovered_shell(&warnings) {
         repository::set_dismissed_uncovered_shell(&state.db, shell).await?;
     }
     Ok(())

@@ -16,7 +16,7 @@ mod wrappers;
 pub use extract::ensure_fadogen_shim_extracted;
 #[cfg(unix)]
 pub use login::{login_shell, login_shell_var};
-pub use warning::{ShellWarning, outstanding};
+pub use warning::{ShellWarning, outstanding, uncovered_shell};
 
 use crate::domain::services::error::Result;
 use crate::infra::paths;
