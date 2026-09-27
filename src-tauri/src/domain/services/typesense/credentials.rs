@@ -50,6 +50,7 @@ mod tests {
             &pool,
             &TypesenseConfig {
                 version: "30.1".into(),
+                archive_sha256: "a".repeat(64),
                 port,
                 auto_start: false,
                 installed_at: "2026-09-22T00:00:00Z".into(),

@@ -14,9 +14,10 @@ pub(crate) struct TypesenseOps;
 
 crate::singleton_ops_impl!(
     TypesenseOps, TypesenseConfig, ServiceId::Typesense, TYPESENSE_DEFAULT_PORT,
-    build_config: |version, port, auto_start| {
+    build_config: |version, archive_sha256, port, auto_start| {
         Ok(TypesenseConfig {
             version,
+            archive_sha256,
             port,
             auto_start,
             installed_at: crate::infra::now_rfc3339(),

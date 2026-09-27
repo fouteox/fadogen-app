@@ -18,7 +18,7 @@
 /// Generates all 7 functions plus the internal Row struct. The `ConfigType` must have
 /// public fields `version: String`, `port: u16`, `auto_start: bool`, `installed_at: String`.
 macro_rules! singleton_repository {
-    // Standard variant: generates the full repository for the 4-column schema.
+    // Standard variant: generates the full repository for the 5-column schema.
     ($table:literal, $port_col:literal, $Config:ident) => {
         singleton_repository!($table, $port_col);
 
@@ -27,7 +27,7 @@ macro_rules! singleton_repository {
             pool: &sqlx::SqlitePool,
         ) -> $crate::domain::services::error::Result<Option<$Config>> {
             let row: Option<SingletonRow> = sqlx::query_as(concat!(
-                "SELECT version, ",
+                "SELECT version, archive_sha256, ",
                 $port_col,
                 ", auto_start, installed_at FROM ",
                 $table,
@@ -46,11 +46,12 @@ macro_rules! singleton_repository {
             sqlx::query(concat!(
                 "INSERT OR REPLACE INTO ",
                 $table,
-                " (id, version, ",
+                " (id, version, archive_sha256, ",
                 $port_col,
-                ", auto_start, installed_at) VALUES (1, ?, ?, ?, ?)"
+                ", auto_start, installed_at) VALUES (1, ?, ?, ?, ?, ?)"
             ))
             .bind(&config.version)
+            .bind(&config.archive_sha256)
             .bind(i64::from(config.port))
             .bind(config.auto_start)
             .bind(&config.installed_at)
@@ -62,6 +63,7 @@ macro_rules! singleton_repository {
         #[derive(sqlx::FromRow)]
         struct SingletonRow {
             version: String,
+            archive_sha256: String,
             #[sqlx(rename = $port_col)]
             port: i64,
             auto_start: bool,
@@ -72,6 +74,7 @@ macro_rules! singleton_repository {
             fn into_config(self) -> $crate::domain::services::error::Result<$Config> {
                 Ok($Config {
                     version: self.version,
+                    archive_sha256: self.archive_sha256,
                     port: u16::try_from(self.port).map_err(|_| {
                         $crate::domain::services::error::ServiceError::InvalidInput(format!(
                             "Invalid port value in database: {}",
@@ -131,15 +134,21 @@ macro_rules! singleton_repository {
             Ok(())
         }
 
-        /// Updates the version after an upgrade.
-        pub async fn update_version(
+        /// Records the version and archive checksum of a successful update.
+        pub async fn update_package(
             pool: &sqlx::SqlitePool,
             version: &str,
+            archive_sha256: &str,
         ) -> $crate::domain::services::error::Result<()> {
-            sqlx::query(concat!("UPDATE ", $table, " SET version = ? WHERE id = 1"))
-                .bind(version)
-                .execute(pool)
-                .await?;
+            sqlx::query(concat!(
+                "UPDATE ",
+                $table,
+                " SET version = ?, archive_sha256 = ? WHERE id = 1"
+            ))
+            .bind(version)
+            .bind(archive_sha256)
+            .execute(pool)
+            .await?;
             Ok(())
         }
 

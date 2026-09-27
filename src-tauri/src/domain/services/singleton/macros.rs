@@ -13,7 +13,7 @@
 macro_rules! singleton_ops_impl {
     // Internal: SingletonIdentity
     (@identity $Ops:ident, $Config:ty, $service_id:expr, $default_port:expr,
-     build_config: |$v:ident, $p:ident, $a:ident| $build:expr
+     build_config: |$v:ident, $s:ident, $p:ident, $a:ident| $build:expr
     ) => {
         impl $crate::domain::services::singleton::SingletonIdentity for $Ops {
             type Config = $Config;
@@ -29,6 +29,7 @@ macro_rules! singleton_ops_impl {
             fn build_config(
                 &self,
                 $v: String,
+                $s: String,
                 $p: u16,
                 $a: bool,
             ) -> $crate::domain::services::error::Result<$Config> {
@@ -72,12 +73,13 @@ macro_rules! singleton_ops_impl {
                 repository::update_config(pool, port, auto_start).await
             }
 
-            async fn update_version_db(
+            async fn update_package_db(
                 &self,
                 pool: &sqlx::SqlitePool,
                 version: &str,
+                archive_sha256: &str,
             ) -> $crate::domain::services::error::Result<()> {
-                repository::update_version(pool, version).await
+                repository::update_package(pool, version, archive_sha256).await
             }
         }
     };
@@ -126,11 +128,11 @@ macro_rules! singleton_ops_impl {
     // Simple form (no hooks), Reverb, Typesense
     (
         $Ops:ident, $Config:ty, $service_id:expr, $default_port:expr,
-        build_config: |$v:ident, $p:ident, $a:ident| $build:expr,
+        build_config: |$v:ident, $s:ident, $p:ident, $a:ident| $build:expr,
         start_fn: $start:path
     ) => {
         $crate::singleton_ops_impl!(@identity $Ops, $Config, $service_id, $default_port,
-            build_config: |$v, $p, $a| $build);
+            build_config: |$v, $s, $p, $a| $build);
         $crate::singleton_ops_impl!(@repository $Ops, $Config);
         $crate::singleton_ops_impl!(@binary_ops $Ops);
         $crate::singleton_ops_impl!(@process $Ops, $service_id, $start);
@@ -140,12 +142,12 @@ macro_rules! singleton_ops_impl {
     // Hooks form, Garage (custom handle_auto_start, post_start, on_port_changed)
     (
         $Ops:ident, $Config:ty, $service_id:expr, $default_port:expr,
-        build_config: |$v:ident, $p:ident, $a:ident| $build:expr,
+        build_config: |$v:ident, $s:ident, $p:ident, $a:ident| $build:expr,
         start_fn: $start:path,
         hooks: { $($hook:item)* }
     ) => {
         $crate::singleton_ops_impl!(@identity $Ops, $Config, $service_id, $default_port,
-            build_config: |$v, $p, $a| $build);
+            build_config: |$v, $s, $p, $a| $build);
         $crate::singleton_ops_impl!(@repository $Ops, $Config);
         $crate::singleton_ops_impl!(@binary_ops $Ops);
         $crate::singleton_ops_impl!(@process $Ops, $service_id, $start);

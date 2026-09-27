@@ -18,7 +18,13 @@ pub trait SingletonIdentity: Send + Sync {
     fn service_id(&self) -> ServiceId;
     fn default_port(&self) -> u16;
 
-    fn build_config(&self, version: String, port: u16, auto_start: bool) -> Result<Self::Config>;
+    fn build_config(
+        &self,
+        version: String,
+        archive_sha256: String,
+        port: u16,
+        auto_start: bool,
+    ) -> Result<Self::Config>;
 }
 
 /// Database persistence for a singleton service.
@@ -28,7 +34,13 @@ pub trait SingletonRepository: SingletonIdentity {
     async fn register(&self, pool: &SqlitePool, config: &Self::Config) -> Result<()>;
     async fn unregister(&self, pool: &SqlitePool) -> Result<()>;
     async fn update_config_db(&self, pool: &SqlitePool, port: u16, auto_start: bool) -> Result<()>;
-    async fn update_version_db(&self, pool: &SqlitePool, version: &str) -> Result<()>;
+    /// Records the version and archive checksum of a successful update.
+    async fn update_package_db(
+        &self,
+        pool: &SqlitePool,
+        version: &str,
+        archive_sha256: &str,
+    ) -> Result<()>;
 }
 
 /// Binary management for a singleton service (metadata fetch + removal).

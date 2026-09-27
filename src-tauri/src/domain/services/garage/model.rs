@@ -28,6 +28,7 @@ pub type GarageStatusResponse = ServiceStatusResponse<GarageConfig>;
 #[serde(rename_all = "camelCase")]
 pub struct GarageConfig {
     pub version: String,
+    pub archive_sha256: String,
     pub s3_port: u16,
     pub auto_start: bool,
     pub is_initialized: bool,
@@ -38,6 +39,9 @@ pub struct GarageConfig {
 impl SingletonConfig for GarageConfig {
     fn version(&self) -> &str {
         &self.version
+    }
+    fn archive_sha256(&self) -> &str {
+        &self.archive_sha256
     }
     fn port(&self) -> u16 {
         self.s3_port
