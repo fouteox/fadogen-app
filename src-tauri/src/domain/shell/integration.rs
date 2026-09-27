@@ -229,16 +229,16 @@ fn with_source_line(content: &str, line: &str) -> Option<String> {
     (output.trim_end() != content.trim_end()).then_some(output)
 }
 
-/// The zsh startup directory: the exported `ZDOTDIR`, else the one `login`
+/// A zsh startup directory: the exported `ZDOTDIR`, else the one `ask`
 /// reads from zsh. Only an absolute path is valid.
 #[cfg(unix)]
 fn resolve_zdotdir(
     exported: Option<OsString>,
-    login: impl FnOnce() -> Option<OsString>,
+    ask: impl FnOnce() -> Option<OsString>,
 ) -> Option<PathBuf> {
     exported
         .filter(|value| !value.is_empty())
-        .or_else(login)
+        .or_else(ask)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
 }
@@ -769,11 +769,16 @@ mod tests {
             paths::app_data_dir().unwrap()
         }
 
+        /// The shims directory under `app_data()`.
+        fn shims() -> PathBuf {
+            app_data().join("shell").join("bin")
+        }
+
         /// The storage beside it holds `caddy` and `cloudflared`, which
         /// would shadow the user's own.
         #[test]
         fn the_env_script_puts_only_the_shims_directory_on_path() {
-            let shims = app_data().join("shell").join("bin");
+            let shims = shims();
 
             let output = source_in_sh(&install_env_script().unwrap());
 
@@ -783,7 +788,7 @@ mod tests {
 
         #[test]
         fn the_fish_snippet_names_the_shims_directory() {
-            let shims = app_data().join("shell").join("bin");
+            let shims = shims();
             let temp = TempDir::new().unwrap();
             let conf = temp.path().join("fadogen.fish");
 
@@ -816,11 +821,10 @@ mod tests {
 
         /// Writes the startup files of the zsh found by `zsh_in(home)` as
         /// the app does.
-        fn install_for_zsh(home: &Path) -> ShellDirs {
+        fn install_for_zsh(home: &Path) {
             let (_root, shell) = zsh_in(home);
             let dirs = ShellDirs::from_env(Shell::Zsh, &shell, home.to_path_buf(), None);
             install_for(Shell::Zsh, &dirs).unwrap();
-            dirs
         }
 
         /// The first PATH entry `program` prints when run by `args` from
@@ -847,7 +851,7 @@ mod tests {
         /// already counted a shell level.
         #[test]
         fn every_zsh_puts_the_shims_directory_first() {
-            let shims = app_data().join("shell").join("bin");
+            let shims = shims();
             let home = TempDir::new().unwrap();
             install_for_zsh(home.path());
 
@@ -876,7 +880,7 @@ mod tests {
         /// only moves the files read after it.
         #[test]
         fn a_zdotdir_set_by_zshenv_moves_only_the_later_files() {
-            let shims = app_data().join("shell").join("bin");
+            let shims = shims();
             let home = TempDir::new().unwrap();
             let home = home.path();
             let zdotdir = home.join(".config/zsh");
@@ -886,16 +890,19 @@ mod tests {
             )
             .unwrap();
 
-            let dirs = install_for_zsh(home);
+            install_for_zsh(home);
 
-            assert_eq!(
-                dirs.startup_files(Shell::Zsh),
-                vec![
-                    home.join(".zshenv"),
-                    zdotdir.join(".zprofile"),
-                    zdotdir.join(".zshrc")
-                ]
-            );
+            for rc in [
+                home.join(".zshenv"),
+                zdotdir.join(".zprofile"),
+                zdotdir.join(".zshrc"),
+            ] {
+                let content = std::fs::read_to_string(&rc).unwrap();
+                assert!(content.contains(FADOGEN_MARKER), "{}", rc.display());
+            }
+            assert!(!zdotdir.join(".zshenv").exists());
+            assert!(!home.join(".zprofile").exists());
+            assert!(!home.join(".zshrc").exists());
             for flags in [&["-l", "-i", "-c"][..], &["-c"]] {
                 let args = [flags, &[PRINT_PATH]].concat();
                 assert_eq!(
