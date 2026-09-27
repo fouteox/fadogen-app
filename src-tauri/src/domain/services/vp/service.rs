@@ -395,7 +395,7 @@ pub async fn ensure_shims() -> Result<()> {
 
 /// Installs vp using the official installer script from viteplus.dev.
 ///
-/// Downloads the script to a temp file and executes it with CI=1
+/// Downloads the script into a private temporary directory and executes it with CI=1
 /// to auto-enable Node.js version management without interactive prompts.
 pub async fn install() -> Result<()> {
     if let Some(binary) = vp_executable() {
@@ -547,7 +547,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&witness).unwrap(), "untouched");
         let script = installer.script();
         let dir = script.parent().unwrap();
-        assert_ne!(dir, base.path());
+        assert_eq!(dir.parent(), Some(base.path()));
         let entries: Vec<PathBuf> = std::fs::read_dir(dir)
             .unwrap()
             .map(|entry| entry.unwrap().path())
