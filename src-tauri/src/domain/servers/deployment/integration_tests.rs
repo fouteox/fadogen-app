@@ -67,6 +67,88 @@ async fn wait_https(client: &reqwest::Client, host: &str) -> String {
     .expect("HTTPS issuance must complete")
 }
 
+/// The file whose creation ends every WebSocket probe.
+const PROBE_STOP: &str = "qualification/websocket-probe.stop";
+
+/// A WebSocket the bench's probe holds through the production proxy. The probe
+/// runs inside the VM, so its timestamps share the proxy's clock.
+struct StreamProbe {
+    host: &'static str,
+    log: String,
+}
+
+impl StreamProbe {
+    async fn open(ssh: &SshClient, host: &'static str) -> Self {
+        let log = format!("qualification/websocket-{host}.log");
+        checked(
+            ssh,
+            &format!(
+                "rm -f {PROBE_STOP}; setsid nohup python3 qualification/websocket-probe.py --host {host} \
+                 --root qualification/root.pem --log {log} --stop {PROBE_STOP} \
+                 >{log}.err 2>&1 </dev/null & echo started"
+            ),
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let first = checked(ssh, &format!("head -n 1 {log} 2>/dev/null || true")).await;
+                if first.contains(r#""open""#) {
+                    break;
+                }
+                assert!(
+                    !first.contains(r#""refused""#),
+                    "the proxy refused the WebSocket: {first}"
+                );
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .expect("the WebSocket probe must open");
+        Self { host, log }
+    }
+
+    /// The probe's final event, once every probe has been asked to stop.
+    async fn outcome(&self, ssh: &SshClient) -> serde_json::Value {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let last = checked(ssh, &format!("tail -n 1 {}", self.log)).await;
+                let event: serde_json::Value = serde_json::from_str(&last).unwrap();
+                if event["event"] != "open" {
+                    break event;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .expect("the WebSocket probe must end")
+    }
+}
+
+/// The VM's wall clock, in seconds.
+async fn vm_clock(ssh: &SshClient) -> f64 {
+    checked(ssh, "date +%s.%N").await.parse().unwrap()
+}
+
+/// When the proxy received the last `/load` between `start` and `end`, from its own log.
+async fn last_load(ssh: &SshClient, start: f64, end: f64) -> f64 {
+    checked(
+        ssh,
+        "XDG_RUNTIME_DIR=/run/user/$(id -u) podman logs fadogen-caddy 2>&1",
+    )
+    .await
+    .lines()
+    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+    .filter(|entry| {
+        entry["logger"] == "admin.api"
+            && entry["msg"] == "received request"
+            && entry["uri"] == "/load"
+    })
+    .filter_map(|entry| entry["ts"].as_f64())
+    .filter(|ts| (start..=end).contains(ts))
+    .reduce(f64::max)
+    .expect("the switch reloads the proxy")
+}
+
 fn ci_config(fixture: &Fixture, fingerprint: &str) -> SshConfig {
     SshConfig {
         host: fixture.host.clone(),
@@ -278,11 +360,96 @@ PY"#).await;
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     });
+    // One WebSocket on the switching site and one on the other site, held
+    // across the switch reload.
+    let switching = StreamProbe::open(&ssh, "shared.example.com").await;
+    let other_site = StreamProbe::open(&ssh, "retained.example.com").await;
+    let started = vm_clock(&ssh).await;
     let second = service::deploy(&db, &server, &linked.request(), &image('b'))
         .await
         .unwrap();
+    let returned = vm_clock(&ssh).await;
     assert_eq!(second.active, "green");
     assert_eq!(second.previous_image.as_deref(), Some(image('a').as_str()));
+    checked(&ssh, &format!("touch {PROBE_STOP}")).await;
+    let reload = last_load(&ssh, started, returned).await;
+    let blue_stopped: f64 = checked(
+        &ssh,
+        &format!(
+            "export XDG_RUNTIME_DIR=/run/user/$(id -u); date -d \"$(systemctl --user show \
+             fadogen-{}-blue.service -p InactiveEnterTimestamp --value --timestamp=us+utc)\" +%s.%N",
+            linked.id
+        ),
+    )
+    .await
+    .parse()
+    .unwrap();
+    eprintln!(
+        "MEASURED: the switch reloaded the proxy {:.2} s after the deployment started; \
+         the old colour stopped {:.2} s and the deployment returned {:.2} s after the reload",
+        reload - started,
+        blue_stopped - reload,
+        returned - reload
+    );
+    let mut outcomes = Vec::new();
+    for probe in [&switching, &other_site] {
+        let outcome = probe.outcome(&ssh).await;
+        let since = |key: &str| outcome[key].as_f64().map(|time| time - reload);
+        eprintln!(
+            "MEASURED: WebSocket of {}: {} {:.2} s after the reload, last echo {:?} s after it, {} echoes",
+            probe.host,
+            outcome["event"],
+            since("t").unwrap(),
+            since("lastEcho"),
+            outcome["echoes"]
+        );
+        outcomes.push(outcome);
+    }
+    let closed = |outcome: &serde_json::Value| {
+        (outcome["event"] == "closed").then(|| outcome["t"].as_f64().unwrap() - reload)
+    };
+    assert!(
+        closed(&outcomes[1]).is_none_or(|after| after >= 5.0),
+        "another site's WebSocket closed at the switch reload"
+    );
+    let routes: serde_json::Value = serde_json::from_str(
+        &checked(
+            &ssh,
+            "curl -sS --fail --unix-socket .config/fadogen/caddy/admin.sock \
+             http://localhost/config/apps/http/servers/https/routes",
+        )
+        .await,
+    )
+    .unwrap();
+    let route = routes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|route| route["match"][0]["host"][0] == "shared.example.com")
+        .unwrap();
+    let delay: f64 = route["handle"][0]["stream_close_delay"]
+        .as_str()
+        .and_then(|delay| delay.strip_suffix('s'))
+        .expect("the site's route carries a stream close delay in seconds")
+        .parse()
+        .unwrap();
+    assert!(
+        closed(&outcomes[1]).is_none_or(|after| after >= delay - 1.0),
+        "another site's WebSocket closed before the {delay} s delay"
+    );
+    let after = closed(&outcomes[0]).expect("stopping the old colour ends its WebSocket");
+    assert!(
+        outcomes[0]["lastEcho"].as_f64().unwrap() - reload >= delay - 1.0,
+        "the switching site's WebSocket stopped echoing before the {delay} s delay"
+    );
+    assert!(
+        after <= blue_stopped - reload + 1.0,
+        "the switching site's WebSocket outlived the old colour"
+    );
+    eprintln!(
+        "QUALIFIED: both WebSockets outlived the switch reload by the {delay} s close delay, \
+         the switching site's on its old colour until the drain stopped it"
+    );
     eprintln!("Green release passed; waiting for the real 180-second readiness rejection");
     assert!(
         service::deploy(&db, &server, &linked.request(), &image('c'))
