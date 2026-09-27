@@ -55,7 +55,11 @@ impl Shell {
 #[cfg(unix)]
 struct ShellDirs {
     home: PathBuf,
-    /// `$ZDOTDIR`, where zsh reads its startup files instead of `$HOME`.
+    /// `$ZDOTDIR` as zsh starts, set by `/etc/zshenv` or exported, where it
+    /// looks for `.zshenv` instead of `$HOME`.
+    early_zdotdir: Option<PathBuf>,
+    /// `$ZDOTDIR` once an interactive login shell has read its startup
+    /// files, where zsh reads the others instead of `$HOME`.
     zdotdir: Option<PathBuf>,
     /// `$XDG_CONFIG_HOME`, where fish reads its configuration.
     xdg_config_home: Option<PathBuf>,
@@ -63,33 +67,51 @@ struct ShellDirs {
 
 #[cfg(unix)]
 impl ShellDirs {
-    /// Reads the directories for `shell`, found at `shell_path`. A zsh user
+    /// Reads the directories for `shell`, found at `shell_path`, given the
+    /// `home` and the `exported_zdotdir` of the app's environment. A zsh user
     /// usually sets `ZDOTDIR` in `~/.zshenv`, which an app launched from the
-    /// desktop never reads, so zsh itself is asked when it is not exported.
-    fn from_env(shell: Shell, shell_path: &Path) -> Result<Self> {
-        let zdotdir = (shell == Shell::Zsh)
-            .then(|| {
-                resolve_zdotdir(std::env::var_os("ZDOTDIR"), || {
-                    super::login_shell_var(shell_path, "ZDOTDIR", Duration::from_secs(10))
+    /// desktop never reads, so zsh itself is asked when it is not exported:
+    /// `-fc` reads no user file and gives the directory of `.zshenv`, `-ilc`
+    /// reads them all and gives the directory of the others.
+    fn from_env(
+        shell: Shell,
+        shell_path: &Path,
+        home: PathBuf,
+        exported_zdotdir: Option<OsString>,
+    ) -> Self {
+        let zdotdir = |flags| {
+            (shell == Shell::Zsh)
+                .then(|| {
+                    resolve_zdotdir(exported_zdotdir.clone(), || {
+                        super::login_shell_var(
+                            shell_path,
+                            flags,
+                            "ZDOTDIR",
+                            Duration::from_secs(10),
+                        )
+                    })
                 })
-            })
-            .flatten();
-        Ok(Self {
-            home: dirs::home_dir()
-                .ok_or_else(|| ServiceError::Shell("Cannot determine home directory".into()))?,
-            zdotdir,
+                .flatten()
+        };
+        Self {
+            early_zdotdir: zdotdir("-fc"),
+            zdotdir: zdotdir("-ilc"),
+            home,
             // A relative value is invalid and is ignored.
             xdg_config_home: std::env::var_os("XDG_CONFIG_HOME")
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute()),
-        })
+        }
     }
 
     /// The startup files that source the env script for a POSIX-family shell.
     ///
-    /// - zsh: `.zprofile`, read by login shells after macOS's `path_helper`
-    ///   reorders PATH in `/etc/zprofile`, and `.zshrc` for the interactive
-    ///   shells that are not login shells
+    /// - zsh: `.zshenv`, the only file a shell that is neither a login nor an
+    ///   interactive shell reads, `zsh -c` or a script run by cron, then
+    ///   `.zprofile`, read by login shells after macOS's `path_helper` has
+    ///   moved `/etc/paths` ahead of what `.zshenv` put first, and `.zshrc`,
+    ///   read by interactive shells, where the block follows the PATH
+    ///   changes of that file
     /// - bash: the one login file bash reads, the first existing of
     ///   `.bash_profile`, `.bash_login` and `.profile`, never a new
     ///   `.bash_profile` that would hide an existing `.profile`, plus
@@ -99,8 +121,13 @@ impl ShellDirs {
         let home = &self.home;
         match shell {
             Shell::Zsh => {
+                let early = self.early_zdotdir.as_ref().unwrap_or(home);
                 let dir = self.zdotdir.as_ref().unwrap_or(home);
-                vec![dir.join(".zprofile"), dir.join(".zshrc")]
+                vec![
+                    early.join(".zshenv"),
+                    dir.join(".zprofile"),
+                    dir.join(".zshrc"),
+                ]
             }
             Shell::Bash => {
                 let login = [".bash_profile", ".bash_login", ".profile"]
@@ -301,8 +328,16 @@ fn install_env_script() -> Result<PathBuf> {
 fn enable_shell_integration_unix() -> Result<()> {
     let shell_path = super::login_shell();
     let shell = Shell::from_path(&shell_path);
-    let dirs = ShellDirs::from_env(shell, &shell_path)?;
+    let home = dirs::home_dir()
+        .ok_or_else(|| ServiceError::Shell("Cannot determine home directory".into()))?;
+    let dirs = ShellDirs::from_env(shell, &shell_path, home, std::env::var_os("ZDOTDIR"));
+    install_for(shell, &dirs)
+}
 
+/// Configures `shell` to put the shims directory first on PATH, through the
+/// startup files `dirs` locates.
+#[cfg(unix)]
+fn install_for(shell: Shell, dirs: &ShellDirs) -> Result<()> {
     if shell == Shell::Fish {
         return install_fish_snippet(&dirs.fish_conf());
     }
@@ -474,6 +509,7 @@ mod tests {
         fn dirs(home: &Path) -> ShellDirs {
             ShellDirs {
                 home: home.to_path_buf(),
+                early_zdotdir: None,
                 zdotdir: None,
                 xdg_config_home: None,
             }
@@ -552,14 +588,23 @@ mod tests {
         }
 
         #[test]
-        fn zsh_sources_it_from_zprofile_and_zshrc() {
-            let temp = TempDir::new().unwrap();
-            let home = temp.path();
+        fn zsh_sources_it_from_zshenv_zprofile_and_zshrc() {
+            let home = Path::new("/home/me");
             assert_eq!(
                 dirs(home).startup_files(Shell::Zsh),
-                vec![home.join(".zprofile"), home.join(".zshrc")]
+                vec![
+                    home.join(".zshenv"),
+                    home.join(".zprofile"),
+                    home.join(".zshrc")
+                ]
             );
+        }
 
+        /// zsh has already looked for `.zshenv` in `$HOME` when `~/.zshenv`
+        /// sets `ZDOTDIR`.
+        #[test]
+        fn a_zdotdir_set_by_zshenv_leaves_zshenv_in_home() {
+            let home = Path::new("/home/me");
             let zdotdir = home.join(".config/zsh");
             let dirs = ShellDirs {
                 zdotdir: Some(zdotdir.clone()),
@@ -567,7 +612,31 @@ mod tests {
             };
             assert_eq!(
                 dirs.startup_files(Shell::Zsh),
-                vec![zdotdir.join(".zprofile"), zdotdir.join(".zshrc")]
+                vec![
+                    home.join(".zshenv"),
+                    zdotdir.join(".zprofile"),
+                    zdotdir.join(".zshrc")
+                ]
+            );
+        }
+
+        /// An exported `ZDOTDIR` is known from the start, and no shell is run.
+        #[test]
+        fn an_exported_zdotdir_holds_all_three_files() {
+            let zdotdir = Path::new("/xdg/zsh");
+            let dirs = ShellDirs::from_env(
+                Shell::Zsh,
+                Path::new("/nonexistent/zsh"),
+                PathBuf::from("/home/me"),
+                Some(zdotdir.into()),
+            );
+            assert_eq!(
+                dirs.startup_files(Shell::Zsh),
+                vec![
+                    zdotdir.join(".zshenv"),
+                    zdotdir.join(".zprofile"),
+                    zdotdir.join(".zshrc")
+                ]
             );
         }
 
@@ -721,6 +790,120 @@ mod tests {
             install_fish_snippet(&conf).unwrap();
 
             assert_eq!(std::fs::read_to_string(conf).unwrap(), fish_script(&shims));
+        }
+
+        /// The PATH launchd and cron give their jobs, trimmed to what zsh
+        /// needs.
+        const BARE_PATH: &str = "/usr/bin:/bin";
+
+        /// A stand-in for the user's zsh that runs it from `home` under a
+        /// bare environment, as the app runs the user's zsh from its own.
+        fn zsh_in(home: &Path) -> (TempDir, PathBuf) {
+            use std::os::unix::fs::PermissionsExt;
+            let root = TempDir::new().unwrap();
+            let shell = root.path().join("zsh");
+            std::fs::write(
+                &shell,
+                format!(
+                    "#!/bin/sh\nexec env -i HOME={} PATH={BARE_PATH} zsh \"$@\"\n",
+                    sh_quote(home)
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+            (root, shell)
+        }
+
+        /// Writes the startup files of the zsh found by `zsh_in(home)` as
+        /// the app does.
+        fn install_for_zsh(home: &Path) -> ShellDirs {
+            let (_root, shell) = zsh_in(home);
+            let dirs = ShellDirs::from_env(Shell::Zsh, &shell, home.to_path_buf(), None);
+            install_for(Shell::Zsh, &dirs).unwrap();
+            dirs
+        }
+
+        /// The first PATH entry `program` prints when run by `args` from
+        /// `home` under a bare environment.
+        fn first_path_entry(home: &Path, program: &str, args: &[&str]) -> String {
+            let output = Command::new(program)
+                .args(args)
+                .env_clear()
+                .env("HOME", home)
+                .env("PATH", BARE_PATH)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            let path = String::from_utf8(output.stdout).unwrap();
+            path.split(':').next().unwrap().to_string()
+        }
+
+        const PRINT_PATH: &str = r#"printf '%s' "$PATH""#;
+
+        /// A terminal opens a login or an interactive shell; `zsh -c`, a
+        /// script run by cron or launchd, and `ssh host command` are
+        /// neither, and cron runs its jobs under `/bin/sh`, which has
+        /// already counted a shell level.
+        #[test]
+        fn every_zsh_puts_the_shims_directory_first() {
+            let shims = app_data().join("shell").join("bin");
+            let home = TempDir::new().unwrap();
+            install_for_zsh(home.path());
+
+            for flags in [
+                &["-l", "-i", "-c"][..],
+                &["-l", "-c"],
+                &["-i", "-c"],
+                &["-c"],
+            ] {
+                let args = [flags, &[PRINT_PATH]].concat();
+                assert_eq!(
+                    first_path_entry(home.path(), "zsh", &args),
+                    shims.display().to_string(),
+                    "zsh {flags:?}"
+                );
+            }
+            let nested = format!("zsh -c '{PRINT_PATH}'");
+            assert_eq!(
+                first_path_entry(home.path(), "bash", &["-c", &nested]),
+                shims.display().to_string(),
+                "bash -c 'zsh -c'"
+            );
+        }
+
+        /// zsh looks for `.zshenv` before reading it: a `ZDOTDIR` set there
+        /// only moves the files read after it.
+        #[test]
+        fn a_zdotdir_set_by_zshenv_moves_only_the_later_files() {
+            let shims = app_data().join("shell").join("bin");
+            let home = TempDir::new().unwrap();
+            let home = home.path();
+            let zdotdir = home.join(".config/zsh");
+            std::fs::write(
+                home.join(".zshenv"),
+                "export ZDOTDIR=\"$HOME/.config/zsh\"\n",
+            )
+            .unwrap();
+
+            let dirs = install_for_zsh(home);
+
+            assert_eq!(
+                dirs.startup_files(Shell::Zsh),
+                vec![
+                    home.join(".zshenv"),
+                    zdotdir.join(".zprofile"),
+                    zdotdir.join(".zshrc")
+                ]
+            );
+            for flags in [&["-l", "-i", "-c"][..], &["-c"]] {
+                let args = [flags, &[PRINT_PATH]].concat();
+                assert_eq!(
+                    first_path_entry(home, "zsh", &args),
+                    shims.display().to_string(),
+                    "zsh {flags:?}"
+                );
+            }
         }
 
         #[test]
