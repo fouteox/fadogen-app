@@ -1094,7 +1094,9 @@ mod tests {
             assert_eq!(source_in_sh(&script).stdout, b"/app/bin:/usr/bin");
         }
 
-        /// The app data root the tests that write into it share.
+        /// The app data root the tests that write into it share. Every test
+        /// whose code reaches `paths::shims_dir()` calls it first: tests run
+        /// in any order, and alone under `--exact`.
         fn app_data() -> &'static PathBuf {
             if paths::app_data_dir().is_err() {
                 paths::init_test_app_data_dir(TempDir::new().unwrap().keep());
@@ -1185,6 +1187,7 @@ mod tests {
         /// missing: a new `.tcshrc` would hide it.
         #[test]
         fn tcsh_is_pointed_to_an_existing_cshrc() {
+            let shims = shims();
             let temp = TempDir::new().unwrap();
             let home = temp.path();
             std::fs::write(home.join(".cshrc"), "").unwrap();
@@ -1192,6 +1195,11 @@ mod tests {
             for name in ["tcsh", "csh"] {
                 let warnings = install_for(&Shell::Uncovered(name.into()), &dirs(home)).unwrap();
                 assert_eq!(warnings[0].path, Some(home.join(".cshrc")), "{name}");
+                assert_eq!(
+                    warnings[0].line,
+                    format!("set path = ( '{}' $path:q )", shims.display()),
+                    "{name}"
+                );
             }
         }
 
@@ -1532,6 +1540,7 @@ mod tests {
         #[test]
         fn a_fish_login_shell_on_the_path_is_integrated_once() {
             use std::os::unix::fs::PermissionsExt;
+            let shims = shims();
             let (fish_bin, path) = path_with_fish();
             let fish = fish_bin.path().join("fish");
             let home = TempDir::new().unwrap();
@@ -1548,7 +1557,11 @@ mod tests {
 
             assert_eq!(warnings, vec![]);
             let conf_d = home.path().join(".config/fish/conf.d");
-            assert_eq!(std::fs::read_dir(conf_d).unwrap().count(), 1);
+            assert_eq!(std::fs::read_dir(&conf_d).unwrap().count(), 1);
+            assert_eq!(
+                std::fs::read_to_string(conf_d.join("fadogen.fish")).unwrap(),
+                format!("{GENERATED_HEADER}\n{}\n", fish_line(&shims))
+            );
             assert_eq!(unwritable.len(), 1, "{unwritable:?}");
             assert!(matches!(
                 unwritable[0].reason,
@@ -1558,6 +1571,7 @@ mod tests {
 
         #[test]
         fn a_nushell_login_shell_on_the_path_is_warned_about_once() {
+            let shims = shims();
             let home = TempDir::new().unwrap();
             let (nu_root, nu) = nu_answering(&home.path().join("autoload"), "exit 1");
 
@@ -1572,6 +1586,7 @@ mod tests {
 
             assert_eq!(warnings.len(), 1, "{warnings:?}");
             assert_eq!(warnings[0].reason, ShellWarningReason::NuUnanswered);
+            assert_eq!(warnings[0].line, nu_line(&shims));
         }
 
         #[test]
