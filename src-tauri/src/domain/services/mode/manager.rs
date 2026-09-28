@@ -3745,6 +3745,43 @@ mod tests {
         major: &str,
         port: u16,
     ) -> crate::domain::projects::Project {
+        project_with_a_native_database(
+            pool,
+            name,
+            "mariadb",
+            crate::domain::services::datastore::model::ServiceType::MariaDB,
+            major,
+            port,
+        )
+        .await
+    }
+
+    /// The same project on a native PostgreSQL.
+    async fn project_with_a_native_postgresql(
+        pool: &SqlitePool,
+        name: &str,
+        major: &str,
+        port: u16,
+    ) -> crate::domain::projects::Project {
+        project_with_a_native_database(
+            pool,
+            name,
+            "pgsql",
+            crate::domain::services::datastore::model::ServiceType::PostgreSQL,
+            major,
+            port,
+        )
+        .await
+    }
+
+    async fn project_with_a_native_database(
+        pool: &SqlitePool,
+        name: &str,
+        connection: &str,
+        service_type: crate::domain::services::datastore::model::ServiceType,
+        major: &str,
+        port: u16,
+    ) -> crate::domain::projects::Project {
         let path = std::env::temp_dir()
             .join("fadogen-mode-tests")
             .join(format!("{name}-{}", uuid::Uuid::new_v4().simple()));
@@ -3752,7 +3789,7 @@ mod tests {
         std::fs::write(
             path.join(".env"),
             format!(
-                "DB_CONNECTION=mariadb\nDB_HOST=127.0.0.1\nDB_PORT={port}\nDB_DATABASE={name}\n\
+                "DB_CONNECTION={connection}\nDB_HOST=127.0.0.1\nDB_PORT={port}\nDB_DATABASE={name}\n\
                  DB_USERNAME={name}\nDB_PASSWORD=secret\n"
             ),
         )
@@ -3776,7 +3813,7 @@ mod tests {
         crate::domain::services::datastore::repository::register_service(
             pool,
             &crate::domain::services::datastore::model::ServiceVersion::new(
-                crate::domain::services::datastore::model::ServiceType::MariaDB,
+                service_type,
                 major,
                 "0.0.0",
                 "sha",
@@ -4406,6 +4443,78 @@ mod tests {
         assert!(scripts[2].contains("DROP DATABASE IF EXISTS `owed`"));
         assert_eq!(
             copy_due_of(&unit_paths, "owed", &project.id),
+            copy_due::CopyDue::default(),
+            "the landed copy consumed the token"
+        );
+    }
+
+    #[sqlx::test]
+    async fn an_entry_refused_over_a_superuser_extension_copies_once_it_is_dropped(
+        pool: SqlitePool,
+    ) {
+        // The native database carries an extension the load could not
+        // create: the copy is refused before any backup, and the token
+        // stays, so the gesture that follows the extension's removal copies
+        // without anything else to do (issue #309).
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_with_a_native_postgresql(&pool, "extended", "17", 5432).await;
+        claim_port(&pool, &project.id, 20777).await;
+
+        let refused = entry_up_to_the_restart()
+            .ssh_output(active()) // is-active for the identity reconciliation
+            .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(active()) // the copy reads the member it runs in
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                stdout: "pg_stat_statements\n".into(),
+                stderr: String::new(),
+            }); // the probe of the source
+        let failure = gesture(
+            &refused,
+            &pool,
+            &unit_paths,
+            &project.id,
+            ProjectTarget::Container(true),
+        )
+        .await
+        .expect_err("the copy is refused");
+        let ServiceError::UntrustedPostgresExtensions { name, extensions } = &failure else {
+            panic!("{failure}");
+        };
+        assert_eq!(name, "extended");
+        assert_eq!(extensions, &["pg_stat_statements"]);
+        let scripts = scripts_run_in(&refused, "'fadogen-extended-db'");
+        assert_eq!(scripts.len(), 2, "identity, probe: {scripts:?}");
+        assert!(
+            !unit_paths.data_backup_dir.exists(),
+            "the refusal took no backup"
+        );
+        assert!(copy_due_of(&unit_paths, "extended", &project.id).database);
+
+        let dropped = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php
+            .ssh_output(ok_ssh()) // image exists postgres
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // start the pod service
+            .ssh_output(active()) // the copy reads the member it runs in
+            .ssh_output(ok_ssh()) // the probe finds nothing left
+            .ssh_output(saved()) // the member is saved
+            .ssh_output(ok_ssh()); // the native data is loaded into it
+        gesture(
+            &dropped,
+            &pool,
+            &unit_paths,
+            &project.id,
+            ProjectTarget::Container(true),
+        )
+        .await
+        .expect("the gesture after the removal copies");
+        let scripts = scripts_run_in(&dropped, "'fadogen-extended-db'");
+        assert_eq!(scripts.len(), 3, "probe, save, load: {scripts:?}");
+        assert!(scripts[1].contains("pg_dump"));
+        assert_eq!(
+            copy_due_of(&unit_paths, "extended", &project.id),
             copy_due::CopyDue::default(),
             "the landed copy consumed the token"
         );

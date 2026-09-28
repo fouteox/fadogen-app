@@ -155,6 +155,13 @@ pub fn highest_database_major(engine: DatabaseEngine) -> &'static str {
     highest_major(database_images(engine).1)
 }
 
+/// Every major the catalog pins an image for, in ascending order, which a
+/// bench of the real images walks.
+#[cfg(test)]
+pub fn database_majors(engine: DatabaseEngine) -> impl Iterator<Item = &'static str> {
+    database_images(engine).1.iter().map(|(major, _)| *major)
+}
+
 pub fn highest_cache_major(engine: CacheEngine) -> &'static str {
     highest_major(cache_images(engine).1)
 }
