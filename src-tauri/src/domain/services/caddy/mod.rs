@@ -3,6 +3,8 @@
 //! Handles Caddy process lifecycle and Caddyfile generation
 //! for local development projects.
 
+#[cfg(all(test, unix))]
+mod admin_socket_tests;
 mod caddyfile;
 #[cfg(any(target_os = "linux", test))]
 #[cfg(unix)]

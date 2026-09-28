@@ -395,6 +395,13 @@ pub fn caddy_data_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("caddy"))
 }
 
+/// The Unix socket the admin API of the Proxy local listens on, in the data
+/// directory of Caddy.
+#[cfg(unix)]
+pub fn caddy_admin_socket_path() -> Result<PathBuf> {
+    Ok(caddy_data_dir()?.join("admin.sock"))
+}
+
 pub fn caddy_intermediate_ca_dir() -> Result<PathBuf> {
     Ok(caddy_data_dir()?
         .join("pki")
@@ -548,4 +555,19 @@ pub fn ensure_dirs() -> Result<()> {
         std::fs::create_dir_all(&dir)?;
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_admin_socket_lives_in_the_caddy_data_directory() {
+        init_test_app_data_dir(tempfile::TempDir::new().unwrap().keep());
+
+        let socket = caddy_admin_socket_path().unwrap();
+
+        assert_eq!(socket.parent(), Some(caddy_data_dir().unwrap().as_path()));
+        assert_eq!(socket.file_name(), Some("admin.sock".as_ref()));
+    }
 }
