@@ -77,6 +77,11 @@ pub enum ServiceError {
     /// gesture took, unless the detail says otherwise.
     #[error("The data of {name} could not be copied: {detail}")]
     DataCopyFailed { name: String, detail: String },
+    /// A project's Laravel schema dump could not be loaded into its empty
+    /// database member (issue #153). The database is left without a table,
+    /// so the next gesture, or the next launch, loads it again.
+    #[error("The schema dump of {name} could not be loaded: {detail}")]
+    SchemaLoadFailed { name: String, detail: String },
     /// The token saying a member is owed the project's data could not be
     /// written, so the entry into the Container mode is refused before the
     /// mode is, which the project keeps (ADR 0025).

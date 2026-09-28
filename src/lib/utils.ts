@@ -134,6 +134,11 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
         name: interp(args.name),
         detail: interp(args.detail),
       });
+    case "schemaLoadFailed":
+      return i18n.t("The schema dump of {{name}} could not be loaded: {{detail}}", {
+        name: interp(args.name),
+        detail: interp(args.detail),
+      });
     case "copyDueTokenNotWritten":
       return i18n.t(
         "The copy-due token of {{name}} could not be written, the project keeps its mode: {{detail}}",

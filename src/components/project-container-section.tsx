@@ -155,6 +155,18 @@ export function ProjectContainerSection({
             </Button>
           </div>
         )}
+        {/* Fadogen loads the dump into an empty database at each gesture
+            that switches the pod on; the PHP member has no database client
+            to reload it itself (issue #153). */}
+        {recorded?.carriesSchemaDump && (
+          <div className="py-3.5">
+            <p className="text-xs text-muted-foreground">
+              {t(
+                "migrate:fresh, or db:wipe then migrate, cannot reload the schema dump from the PHP container. Run db:wipe, switch the pod off and on again so Fadogen loads it into the empty database, then run migrate. Or delete database/schema/.",
+              )}
+            </p>
+          </div>
+        )}
         {stateError && (
           <div className="py-3.5">
             <p className="text-xs text-destructive">{stateError}</p>

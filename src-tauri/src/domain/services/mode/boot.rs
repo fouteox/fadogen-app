@@ -138,6 +138,7 @@ mod tests {
             replayed_off: false,
             volume_key: "ab123456".into(),
             database: None,
+            schema_connection: None,
             cache: None,
             typesense: false,
             typesense_member: None,
