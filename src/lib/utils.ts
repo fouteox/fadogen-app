@@ -134,6 +134,14 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
         name: interp(args.name),
         detail: interp(args.detail),
       });
+    case "untrustedPostgresExtensions":
+      return i18n.t(
+        "The data of {{name}} was not copied: its native database uses extensions only a superuser can create, {{extensions}}. Drop them from the native database, then relaunch the app or switch the project again",
+        {
+          name: interp(args.name),
+          extensions: interp(args.extensions),
+        },
+      );
     case "schemaLoadFailed":
       return i18n.t("The schema dump of {{name}} could not be loaded: {{detail}}", {
         name: interp(args.name),

@@ -158,3 +158,35 @@ describe("getErrorMessage on a refused bucket name", () => {
     });
   });
 });
+
+// What the backend serializes when a copy into the pod is refused because the
+// native PostgreSQL database carries extensions only a superuser can create.
+const untrustedPostgresExtensions: AppError = {
+  kind: "untrustedPostgresExtensions",
+  message: "unused: the arm translates its own key",
+  args: { name: "shop", extensions: "adminpack, pg_stat_statements" },
+};
+
+describe("getErrorMessage on a copy refused over PostgreSQL extensions", () => {
+  afterEach(async () => {
+    await i18n.changeLanguage("en");
+  });
+
+  test("names the project and each extension, and says what to do", () => {
+    expect(getErrorMessage(untrustedPostgresExtensions, "fallback")).toBe(
+      "The data of shop was not copied: its native database uses extensions only a superuser can create, adminpack, pg_stat_statements. Drop them from the native database, then relaunch the app or switch the project again",
+    );
+  });
+
+  test("says it in French too", async () => {
+    const english = getErrorMessage(untrustedPostgresExtensions, "fallback");
+    await i18n.changeLanguage("fr");
+
+    const message = getErrorMessage(untrustedPostgresExtensions, "fallback");
+
+    expect(message).toContain("shop");
+    expect(message).toContain("adminpack, pg_stat_statements");
+    expect(message).not.toContain("{{");
+    expect(message).not.toBe(english);
+  });
+});
