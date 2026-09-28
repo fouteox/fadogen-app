@@ -55,7 +55,16 @@ pub async fn install_packages(
     }
 
     if request.scout {
-        install_scout(runner, tooling, request, ports, project_path, emitter).await?;
+        install_scout(
+            runner,
+            tooling,
+            request,
+            ports,
+            project_path,
+            app_url,
+            emitter,
+        )
+        .await?;
     }
 
     if request.s3_storage {
@@ -141,16 +150,13 @@ async fn install_octane(
 
 /// The project's Garage bucket, derived from the same slug as its database.
 ///
-/// S3 bucket names are 3 to 63 characters and end on an alphanumeric, which
-/// the slug alone does not guarantee: a one- or two-character project name is
-/// suffixed, and a long one truncated.
+/// S3 bucket names are 3 to 63 characters. The slug is already bounded to 63,
+/// and a one- or two-character slug is completed by `.0`: no slug carries a
+/// dot, so no other project's bucket can ever be the same.
 pub(super) fn bucket_name(app_url: &str) -> String {
     let slug = env_config::project_slug(app_url);
     if slug.len() < 3 {
-        return format!("{slug}-app");
-    }
-    if slug.len() > 63 {
-        return slug[..63].trim_end_matches('-').to_string();
+        return format!("{slug}.0");
     }
     slug
 }
@@ -207,14 +213,20 @@ pub(super) fn reverb_env_values() -> Vec<(&'static str, String)> {
 }
 
 /// The Scout block written to the project's `.env`: the keys that address
-/// the native Typesense, and the project's choice of indexing through its
-/// queue.
+/// the native Typesense, the project's choice of indexing through its queue,
+/// and the prefix of its collections. Every project shares the server, and a
+/// collection is named after its model: the slug keeps two projects' apart.
 pub(super) fn scout_env_values(
     queue_enabled: bool,
     typesense_port: u16,
+    app_url: &str,
 ) -> Vec<(&'static str, String)> {
     let mut values = typesense_env_values(typesense_port);
     values.push(("SCOUT_QUEUE", queue_enabled.to_string()));
+    values.push((
+        "SCOUT_PREFIX",
+        format!("{}_", env_config::project_slug(app_url)),
+    ));
     values
 }
 
@@ -241,6 +253,7 @@ async fn install_scout(
     request: &CreateLaravelProjectRequest,
     ports: &EnvServicePorts,
     project_path: &Path,
+    app_url: &str,
     emitter: &EventEmitter,
 ) -> Result<()> {
     let cmd = tooling.composer_command(
@@ -263,6 +276,7 @@ async fn install_scout(
     let values = scout_env_values(
         request.queue_service != QueueService::None,
         ports.typesense_port.unwrap_or(TYPESENSE_DEFAULT_PORT),
+        app_url,
     );
     update_project_env(project_path, &values, "packages:scout-env").await?;
 
@@ -327,6 +341,7 @@ pub(super) fn env_value<'a>(values: &'a [(&'static str, String)], key: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::services::garage::bucket_name::validate_bucket_name;
 
     #[test]
     fn bucket_name_follows_the_project_hostname() {
@@ -335,14 +350,15 @@ mod tests {
     }
 
     #[test]
-    fn bucket_name_stays_within_the_s3_length_bounds() {
-        // S3 bucket names are 3 to 63 characters, and end on an alphanumeric.
-        assert_eq!(bucket_name("https://a.dev.localhost"), "a-app");
-
-        let long = format!("https://{}.dev.localhost", "z".repeat(80));
-        let truncated = bucket_name(&long);
-        assert_eq!(truncated.len(), 63);
-        assert!(truncated.chars().all(|c| c == 'z'));
+    fn a_short_slug_gets_a_dotted_bucket_no_other_slug_can_reach() {
+        // S3 bucket names are 3 to 63 characters. No slug carries a dot, so
+        // `a.0` can never be the bucket of another project, the project
+        // `a-app` included.
+        for (slug, bucket) in [("a", "a.0"), ("ab", "ab.0"), ("a-app", "a-app")] {
+            let name = bucket_name(&format!("https://{slug}.dev.localhost"));
+            assert_eq!(name, bucket);
+            assert_eq!(validate_bucket_name(&name), Ok(()), "{name}");
+        }
     }
 
     #[test]
@@ -385,9 +401,24 @@ mod tests {
     #[test]
     fn scout_env_carries_the_native_typesense_key_and_port() {
         // The port is the installed service's, not the 8108 default.
-        let values = scout_env_values(false, 8109);
+        let values = scout_env_values(false, 8109, "https://myapp.dev.localhost");
 
         assert_eq!(env_value(&values, "TYPESENSE_API_KEY"), TYPESENSE_API_KEY);
         assert_eq!(env_value(&values, "TYPESENSE_PORT"), "8109");
+    }
+
+    #[test]
+    fn scout_prefixes_the_project_collections_with_its_slug() {
+        // Two projects indexing a model of the same name would otherwise
+        // share one Typesense collection.
+        let values = scout_env_values(false, 8108, "https://my-app-2.dev.localhost");
+        assert_eq!(env_value(&values, "SCOUT_PREFIX"), "my-app-2_");
+
+        // What the Typesense page offers any project to copy names none.
+        assert!(
+            !typesense_env_values(8108)
+                .iter()
+                .any(|(key, _)| *key == "SCOUT_PREFIX")
+        );
     }
 }

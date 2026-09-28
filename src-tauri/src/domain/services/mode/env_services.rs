@@ -1626,6 +1626,7 @@ DB_DATABASE=myapp # the main schema
         // The exact keys `scout_env_values` writes for a Scout project.
         let env = "\
 SCOUT_DRIVER=typesense
+SCOUT_PREFIX=myapp_
 SCOUT_QUEUE=false
 TYPESENSE_API_KEY=fadogen-local-key
 TYPESENSE_HOST=127.0.0.1
