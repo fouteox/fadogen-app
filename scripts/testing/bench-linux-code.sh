@@ -123,6 +123,8 @@ sleep 15
 ip=$(tart ip --wait 120 "$name")
 sed -i '' "s/^[0-9.]* /$ip /" "$keys/known_hosts"
 step 'launch pass after the reboot' ". ~/bench-env.sh; cp ~/fadogen-bench/shared/caddy ~/fadogen-bench/app/bin/caddy; sudo setcap cap_net_bind_service=+ep ~/fadogen-bench/app/bin/caddy; bench_test $tests::linux_bench_replays_the_launch_pass | grep 'bench\] \(launch\|log\|linger\|network\)\|test result'; systemctl --user show fadogen-benchmaria-pod.service -p ActiveEnterTimestamp"
+step 'admin API of the Proxy local out of reach of the pod' ". ~/bench-env.sh; bench_test $tests::linux_bench_keeps_the_admin_api_from_the_pod | grep 'bench\] \(admin\|reload\|log\)\|test result'"
+step 'admin socket of the pinned Caddy' ". ~/bench-env.sh; cd ~/fadogen/src-tauri && FADOGEN_CADDY_BINARY=\$HOME/fadogen-bench/shared/caddy cargo test --locked --lib admin_socket_tests -- --ignored --test-threads=1 2>&1 | grep '^test '"
 if [ "$distro" = fedora ]; then
   # ausearch reads standard input when it is no terminal.
   step 'AVC denials' 'echo "AVC today: $(sudo ausearch -m avc -ts today </dev/null 2>/dev/null | grep -c "^type=AVC")"'

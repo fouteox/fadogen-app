@@ -107,11 +107,13 @@ pub fn generate_main_caddyfile(
         php_address: &php_address,
     };
 
+    let admin_socket = admin_socket()?;
     let content = build_main_caddyfile_content(
         &cert_path.to_string_lossy(),
         &key_path.to_string_lossy(),
         &native,
         &proxy_blocks,
+        admin_socket.as_deref(),
     );
 
     std::fs::write(&caddyfile, content)
@@ -120,27 +122,52 @@ pub fn generate_main_caddyfile(
     Ok(())
 }
 
+/// The socket the admin API of the Proxy local listens on. Under Unix it is
+/// a file only the user can open, which no pod reaches through the host
+/// gateway, issue #313. Windows keeps the default TCP address, issue #315.
+#[cfg(unix)]
+fn admin_socket() -> Result<Option<String>> {
+    Ok(Some(
+        paths::caddy_admin_socket_path()?
+            .to_string_lossy()
+            .into_owned(),
+    ))
+}
+
+#[cfg(not(unix))]
+fn admin_socket() -> Result<Option<String>> {
+    Ok(None)
+}
+
 /// Builds the main Caddyfile content. Pure (no IO) so it is unit-testable.
 ///
 /// `native` carries the blocks that target the default PHP-FPM (project
 /// import, phpinfo); both are always rendered (ADR 0025).
 ///
+/// `admin_socket`, when given, moves the admin API off its default TCP
+/// address onto that socket, in mode `0600`. `caddy reload --config` reads
+/// the address back from the adapted Caddyfile, so the reload needs no flag.
+///
 /// Filesystem paths (`cert`/`key`/`phpinfo_dir`) are emitted as backtick-quoted
 /// tokens after `escape_caddy_value`, so Windows backslashes survive verbatim,
 /// inside double quotes Caddy would treat them as escape sequences.
-fn build_main_caddyfile_content(
+pub(super) fn build_main_caddyfile_content(
     cert: &str,
     key: &str,
     native: &NativeTargets<'_>,
     proxy_blocks: &str,
+    admin_socket: Option<&str>,
 ) -> String {
     let native_blocks = build_native_blocks(native);
+    let admin = admin_socket
+        .map(|socket| format!("    admin `unix/{}|0600`\n", escape_caddy_value(socket)))
+        .unwrap_or_default();
     format!(
         r#"# Fadogen main Caddyfile
 # Auto-generated - do not edit
 
 {{
-    skip_install_trust
+{admin}    skip_install_trust
     pki {{
         ca local {{
             name "{ca_name}"
@@ -176,6 +203,7 @@ http://*.dev.localhost {{
         ca_name = CA_NAME,
         cert = escape_caddy_value(cert),
         key = escape_caddy_value(key),
+        admin = admin,
         native_blocks = native_blocks,
         proxy_blocks = proxy_blocks,
         fallback_html = get_fallback_html_for_caddy(),
@@ -587,7 +615,7 @@ mod tests {
             phpinfo_dir: phpinfo,
             php_address: "127.0.0.1:9000",
         };
-        let content = build_main_caddyfile_content(cert, key, &native, "");
+        let content = build_main_caddyfile_content(cert, key, &native, "", None);
 
         assert!(content.contains(&format!("cert `{cert}`")));
         assert!(content.contains(&format!("key `{key}`")));
@@ -600,7 +628,8 @@ mod tests {
     fn the_main_caddyfile_imports_projects_and_serves_phpinfo_through_fpm() {
         // The phpinfo block is always rendered: the default PHP-FPM runs
         // whatever the projects' modes are (ADR 0025).
-        let content = build_main_caddyfile_content(CERT, KEY, &native_targets(), &mailpit_block());
+        let content =
+            build_main_caddyfile_content(CERT, KEY, &native_targets(), &mailpit_block(), None);
 
         assert!(content.contains("import projects/*"));
         assert!(content.contains("https://phpinfo.dev.localhost {"));
@@ -731,7 +760,8 @@ https://my-app.dev.localhost {
         // Whatever the projects run in, the Proxy local serves the CA, the
         // shared services (Mailpit on its published port), the project
         // imports and the fallback page (ADR 0002, ADR 0025).
-        let content = build_main_caddyfile_content(CERT, KEY, &native_targets(), &mailpit_block());
+        let content =
+            build_main_caddyfile_content(CERT, KEY, &native_targets(), &mailpit_block(), None);
 
         assert!(content.contains("import projects/*"));
         assert!(content.contains(&format!("cert `{CERT}`")));
@@ -741,5 +771,65 @@ https://my-app.dev.localhost {
         assert!(content.contains("https://*.dev.localhost {"));
         assert!(content.contains("HTML 404"));
         assert!(content.contains("http://*.dev.localhost {"));
+    }
+
+    /// The admin socket of a macOS install: the data directory of the app
+    /// holds a space, which the token must keep.
+    const ADMIN_SOCKET: &str =
+        "/Users/me/Library/Application Support/app.fadogen.dev/caddy/admin.sock";
+
+    /// The global options block of a rendered main Caddyfile.
+    fn global_block(content: &str) -> &str {
+        content
+            .split_once("\n{\n")
+            .and_then(|(_, rest)| rest.split_once("\n}\n"))
+            .map(|(body, _)| body)
+            .unwrap_or_else(|| panic!("no global block: {content}"))
+    }
+
+    #[test]
+    fn the_admin_api_listens_on_the_private_socket_only() {
+        // A pod reaches a TCP port of the host through its gateway, and a
+        // forged `Host` header passes the guard of Caddy (issue #313). The
+        // admin API listens on a socket file only its owner can open, and on
+        // no TCP address at all.
+        let content = build_main_caddyfile_content(
+            CERT,
+            KEY,
+            &native_targets(),
+            &mailpit_block(),
+            Some(ADMIN_SOCKET),
+        );
+
+        let global = global_block(&content);
+        assert!(
+            global.contains(&format!("    admin `unix/{ADMIN_SOCKET}|0600`\n")),
+            "the global block must carry the private socket: {global}"
+        );
+        assert_eq!(
+            content
+                .lines()
+                .filter(|line| line.trim_start().starts_with("admin"))
+                .count(),
+            1,
+            "no other admin address may be rendered: {content}"
+        );
+        assert!(!content.contains("2019"), "{content}");
+    }
+
+    #[test]
+    fn without_a_socket_the_main_caddyfile_differs_only_by_the_admin_line() {
+        // Windows keeps the admin API of Caddy on its default address, issue
+        // #315: its Caddyfile differs by the admin line and nothing else.
+        let native = native_targets();
+        let proxies = mailpit_block();
+        let with = build_main_caddyfile_content(CERT, KEY, &native, &proxies, Some(ADMIN_SOCKET));
+        let without = build_main_caddyfile_content(CERT, KEY, &native, &proxies, None);
+
+        assert!(!without.contains("admin"), "{without}");
+        assert_eq!(
+            with.replace(&format!("    admin `unix/{ADMIN_SOCKET}|0600`\n"), ""),
+            without
+        );
     }
 }
