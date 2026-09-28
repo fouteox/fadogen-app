@@ -235,9 +235,14 @@ pub async fn copy_cache(
     copy: &CacheCopy<'_>,
     emitter: &EventEmitter,
 ) -> Result<()> {
-    data_copy::run_member_copy(podman, &copy.member_copy(), emitter, |phase, backup| {
-        Ok(cache_script(copy, phase, backup))
-    })
+    // A cache has nothing to probe before its copy: every key crosses.
+    data_copy::run_member_copy(
+        podman,
+        &copy.member_copy(),
+        emitter,
+        None,
+        |phase, backup| Ok(cache_script(copy, phase, backup)),
+    )
     .await
 }
 
@@ -655,7 +660,13 @@ mod tests {
         .expect("the copy waits, then passes");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 4, "two reads, the save, the load");
+        // The frame is shared with the database copy, whose PostgreSQL
+        // member probes its source first: a cache has nothing to probe.
+        assert_eq!(
+            calls.len(),
+            4,
+            "two reads, the save, the load, and no probe"
+        );
         for read in &calls[..2] {
             assert_eq!(
                 read,

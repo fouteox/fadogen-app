@@ -131,6 +131,10 @@ pub(crate) enum ErrorArgs {
         service: String,
         version: String,
     },
+    NameExtensions {
+        name: String,
+        extensions: String,
+    },
     Version {
         version: String,
     },
@@ -359,6 +363,14 @@ impl ErrorInfo for ServiceError {
                 ErrorArgs::NameDetail {
                     name: name.clone(),
                     detail: detail.clone(),
+                },
+            ),
+            Self::UntrustedPostgresExtensions { name, extensions } => (
+                "untrustedPostgresExtensions",
+                "The data of {{name}} was not copied: its native database uses extensions only a superuser can create, {{extensions}}. Drop them from the native database, then relaunch the app or switch the project again",
+                ErrorArgs::NameExtensions {
+                    name: name.clone(),
+                    extensions: extensions.join(", "),
                 },
             ),
             Self::SchemaLoadFailed { name, detail } => (
@@ -979,6 +991,27 @@ mod tests {
         for (error, expected) in cases {
             assert_eq!(serialized(error), expected);
         }
+    }
+
+    /// The refusal of a copy over PostgreSQL extensions is a kind of its
+    /// own, so the way out it states is translated with the names it gives
+    /// (issue #309).
+    #[test]
+    fn a_copy_refused_over_extensions_names_the_project_and_each_extension() {
+        let error = super::AppError::from(
+            crate::domain::services::error::ServiceError::UntrustedPostgresExtensions {
+                name: "shop".into(),
+                extensions: vec!["adminpack".into(), "pg_stat_statements".into()],
+            },
+        );
+        assert_eq!(
+            serde_json::to_value(error).unwrap(),
+            serde_json::json!({
+                "kind": "untrustedPostgresExtensions",
+                "message": "The data of {{name}} was not copied: its native database uses extensions only a superuser can create, {{extensions}}. Drop them from the native database, then relaunch the app or switch the project again",
+                "args": {"name": "shop", "extensions": "adminpack, pg_stat_statements"}
+            })
+        );
     }
 
     /// End-to-end regression for the `serde_json::Value` recursion bug in
