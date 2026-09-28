@@ -513,6 +513,31 @@ impl GeneratedS3 {
 
 #[tokio::test]
 #[ignore = "requires an installed Garage; starts a throwaway cluster"]
+async fn a_slug_with_a_reserved_affix_gets_a_bucket_garage_creates() {
+    assert_eq!(
+        std::env::var("FADOGEN_DISPOSABLE_GARAGE_TESTS").as_deref(),
+        Ok("1")
+    );
+
+    let server = DisposableGarage::start().await;
+    // Garage itself refuses these slugs as bucket names. The last two have a
+    // prefix and a suffix that touch.
+    for slug in [
+        "xn--abc",
+        "photos-s3alias",
+        "sthree-xn--abc",
+        "xn---s3alias",
+        "sthree--s3alias",
+    ] {
+        let bucket = bucket_name(&format!("https://{slug}.dev.localhost"));
+        buckets::ensure_bucket_at(&server.binary, &server.config_path, &bucket)
+            .await
+            .unwrap_or_else(|e| panic!("the bucket {bucket} must be provisioned: {e}"));
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires an installed Garage; starts a throwaway cluster"]
 async fn s3_env_writes_and_reads_a_file_in_the_native_garage() {
     assert_eq!(
         std::env::var("FADOGEN_DISPOSABLE_GARAGE_TESTS").as_deref(),
