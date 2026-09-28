@@ -3358,23 +3358,24 @@ mod image_tests {
             .await
             .unwrap_or_else(|e| panic!("{major}: the member's identity: {e}"));
 
-        // The target already holds data of its own, which a refusal keeps.
-        for (admin, database_sql, table_sql) in [
+        // The target already holds data of its own, which a refusal keeps:
+        // the reconciliation created its database, the native side gets one.
+        let created = native_admin
+            .run(None, &format!("CREATE DATABASE \"{database}\";"))
+            .await;
+        assert!(created.success(), "{major}: {}", created.stderr);
+        for (admin, table_sql) in [
             (
                 &member_admin,
-                format!("CREATE DATABASE \"{database}\";"),
                 "CREATE TABLE kept (id int PRIMARY KEY, label text);\nINSERT INTO kept VALUES (1, \
                  'pod');",
             ),
             (
                 &native_admin,
-                format!("CREATE DATABASE \"{database}\";"),
                 "CREATE TABLE durable (id int PRIMARY KEY, label text);\nINSERT INTO durable \
                  VALUES (1, 'native'), (2, 'data');",
             ),
         ] {
-            let created = admin.run(None, &database_sql).await;
-            assert!(created.success(), "{major}: {}", created.stderr);
             let filled = admin.run(Some(database), table_sql).await;
             assert!(filled.success(), "{major}: {}", filled.stderr);
         }
