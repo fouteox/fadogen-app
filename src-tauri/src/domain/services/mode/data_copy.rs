@@ -545,8 +545,9 @@ fn preflight(copy: &DataCopy<'_>) -> Option<Preflight> {
 fn refuse_superuser_extensions(copy: &MemberCopy<'_>, printed: &str) -> Result<()> {
     let Some(extensions) = superuser_extensions(printed) else {
         return Err(copy.failure(
-            "the native database uses extensions only a superuser can create, whose names are \
-             not shown; drop them from the native database, the target was left untouched",
+            "the native database uses extensions the copy cannot bring into the pod and does not \
+             name, a name it cannot show or one whose files are missing; drop them from the native \
+             database, the target was left untouched",
         ));
     };
     if extensions.is_empty() {
@@ -1202,14 +1203,20 @@ fn postgres_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> S
     }
 }
 
-/// The extensions of the source that only a superuser can create, which the
-/// load cannot bring in under the owner role (#169). An extension marked
-/// `superuser = false` needs no superuser, trusted or not, so both columns
-/// are read; they exist since PostgreSQL 13, below every major this catalog
-/// pins.
-const POSTGRES_SUPERUSER_EXTENSIONS: &str = "SELECT e.extname FROM pg_extension e JOIN \
+/// The extensions of the source the load cannot bring in under the owner
+/// role (#169). An extension marked `superuser = false` needs no superuser,
+/// trusted or not, so both columns are read; they exist since PostgreSQL 13,
+/// below every major this catalog pins. An installed extension whose control
+/// files are gone has no metadata to say it is safe, so it is kept too.
+///
+/// One row is one line: a name that is shaped like an extension name, or `?`
+/// for one that is not, a quoted name holding a dot, a blank or a line
+/// break, or for one with no metadata. No row ever prints a blank line, so
+/// an empty output means no row at all.
+const POSTGRES_SUPERUSER_EXTENSIONS: &str = "SELECT CASE WHEN v.name IS NOT NULL AND e.extname \
+     ~ '^[A-Za-z0-9_-]+$' THEN e.extname ELSE '?' END FROM pg_extension e LEFT JOIN \
      pg_available_extension_versions v ON v.name = e.extname AND v.version = e.extversion WHERE \
-     v.superuser AND NOT v.trusted ORDER BY 1;\n";
+     v.name IS NULL OR (v.superuser AND NOT v.trusted) ORDER BY 1;\n";
 
 /// The client that reads the source's catalog, in the project's own
 /// database, where its extensions live. `-q` keeps the preamble's command
@@ -1239,18 +1246,18 @@ fn postgres_extensions_probe(copy: &DataCopy<'_>) -> String {
 /// The names the probe printed, `None` when a line is not shaped like an
 /// extension name. Each line is a catalog name and carries nothing of the
 /// project, but only one of that shape is ever shown, so nothing else a
-/// client could print reaches an error. A line of another shape is still an
-/// extension the load would be refused, a custom one named `acme.audit` for
-/// one, so it is never read as no extension at all.
+/// client could print reaches an error. Any other line, the query's `?` or
+/// a blank one it never prints for a row, is still an extension the load
+/// would be refused, so it is never read as no extension at all.
 fn superuser_extensions(printed: &str) -> Option<Vec<String>> {
     printed
         .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
         .map(|line| {
-            line.chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-                .then(|| line.to_string())
+            (!line.is_empty()
+                && line
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .then(|| line.to_string())
         })
         .collect()
 }
@@ -2431,10 +2438,19 @@ mod tests {
         );
         assert!(
             handed.contains(
-                "FROM pg_extension e JOIN pg_available_extension_versions v ON v.name = \
-                 e.extname AND v.version = e.extversion WHERE v.superuser AND NOT v.trusted"
+                "FROM pg_extension e LEFT JOIN pg_available_extension_versions v ON v.name = \
+                 e.extname AND v.version = e.extversion WHERE v.name IS NULL OR (v.superuser \
+                 AND NOT v.trusted)"
             ),
-            "an extension that needs no superuser, trusted or not, is left alone: {handed}"
+            "an extension that needs no superuser, trusted or not, is left alone, and one \
+             with no metadata is kept: {handed}"
+        );
+        assert!(
+            handed.contains(
+                "SELECT CASE WHEN v.name IS NOT NULL AND e.extname ~ '^[A-Za-z0-9_-]+$' THEN \
+                 e.extname ELSE '?' END"
+            ),
+            "a name that cannot be shown prints a mark, never a blank line: {handed}"
         );
     }
 
@@ -2576,7 +2592,6 @@ mod tests {
     #[test]
     fn only_a_plausible_extension_name_is_named_from_the_probe() {
         assert_eq!(superuser_extensions(""), Some(vec![]));
-        assert_eq!(superuser_extensions("\n"), Some(vec![]));
         assert_eq!(
             superuser_extensions("pg_stat_statements\n"),
             Some(vec!["pg_stat_statements".to_string()])
@@ -2594,32 +2609,40 @@ mod tests {
         // `acme.audit`, and the load would be refused it all the same.
         assert_eq!(superuser_extensions("acme.audit\n"), None);
         assert_eq!(superuser_extensions("hstore\nx';\n"), None);
+        // The mark the query prints for an extension it does not name, and
+        // a blank line, which the query never prints for a row, both refuse.
+        assert_eq!(superuser_extensions("?\n"), None);
+        assert_eq!(superuser_extensions("hstore\n?\n"), None);
+        assert_eq!(superuser_extensions("\n"), None);
+        assert_eq!(superuser_extensions("hstore\n \n"), None);
     }
 
     #[tokio::test]
     async fn a_probe_naming_an_extension_it_cannot_show_still_refuses_the_copy() {
-        let dir = tempfile::tempdir().unwrap();
-        let podman = member_running().ssh_output(output(0, "acme.audit\n"));
+        for printed in ["acme.audit\n", "?\n"] {
+            let dir = tempfile::tempdir().unwrap();
+            let podman = member_running().ssh_output(output(0, printed));
 
-        let failure = copy_database(
-            &podman,
-            &postgres_into_the_container(dir.path()),
-            &silent_emitter(),
-        )
-        .await
-        .expect_err("the copy is refused");
+            let failure = copy_database(
+                &podman,
+                &postgres_into_the_container(dir.path()),
+                &silent_emitter(),
+            )
+            .await
+            .expect_err("the copy is refused");
 
-        let ServiceError::DataCopyFailed { name, detail } = &failure else {
-            panic!("{failure}");
-        };
-        assert_eq!(name, "app");
-        assert!(!detail.contains("acme"), "{detail}");
-        assert!(detail.contains("only a superuser can create"), "{detail}");
-        assert_eq!(podman.calls().len(), 2, "no phase followed the probe");
-        assert!(
-            std::fs::read_dir(dir.path()).is_ok_and(|mut entries| entries.next().is_none()),
-            "no backup was taken"
-        );
+            let ServiceError::DataCopyFailed { name, detail } = &failure else {
+                panic!("{failure}");
+            };
+            assert_eq!(name, "app");
+            assert!(!detail.contains("acme"), "{detail}");
+            assert!(detail.contains("cannot bring into the pod"), "{detail}");
+            assert_eq!(podman.calls().len(), 2, "no phase followed the probe");
+            assert!(
+                std::fs::read_dir(dir.path()).is_ok_and(|mut entries| entries.next().is_none()),
+                "no backup was taken"
+            );
+        }
     }
 }
 
@@ -3464,6 +3487,36 @@ mod image_tests {
             "citext pgcrypto plpgsql",
             "{major}: {}",
             carried.stderr
+        );
+
+        // An installed extension whose files a package change removed has
+        // no metadata to say it is safe: the copy is refused, unnamed.
+        let created = native_admin
+            .run(Some(database), "CREATE EXTENSION pg_trgm;")
+            .await;
+        assert!(created.success(), "{major}: {}", created.stderr);
+        let removed = exec_in(
+            &bench.native,
+            &["sh", "-s"],
+            b"rm \"$(pg_config --sharedir)\"/extension/pg_trgm.control\n",
+        )
+        .await;
+        assert!(removed.success(), "{major}: {}", removed.stderr);
+        let copied = member_admin.fingerprint(database, "durable").await;
+        let failure = copy_database(&bench, &into_container, &silent_emitter())
+            .await
+            .expect_err("the copy is refused");
+        let ServiceError::DataCopyFailed { detail, .. } = &failure else {
+            panic!("{major}: {failure}");
+        };
+        assert!(
+            detail.contains("cannot bring into the pod") && !detail.contains("pg_trgm"),
+            "{major}: {detail}"
+        );
+        assert_eq!(
+            member_admin.fingerprint(database, "durable").await,
+            copied,
+            "{major}: the target keeps what the last copy brought"
         );
     }
 }
