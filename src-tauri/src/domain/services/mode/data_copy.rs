@@ -534,6 +534,8 @@ fn preflight(copy: &DataCopy<'_>) -> Option<Preflight> {
         && copy.member.engine == DatabaseEngine::PostgreSql)
         .then(|| Preflight {
             script: postgres_extensions_probe(copy),
+            unread: "the extensions of the native database could not be read, the target was left \
+                     untouched",
             verdict: refuse_superuser_extensions,
         })
 }
@@ -557,12 +559,11 @@ fn refuse_superuser_extensions(copy: &MemberCopy<'_>, printed: &str) -> Result<(
 /// error reaches neither the failure nor the logs.
 pub(super) struct Preflight {
     script: String,
+    /// What a failure of the script itself leaves behind, the sentence the
+    /// developer reads.
+    unread: &'static str,
     verdict: fn(&MemberCopy<'_>, &str) -> Result<()>,
 }
-
-/// What a preflight that could not run leaves behind.
-const PREFLIGHT_FAILED: &str =
-    "the extensions of the native database could not be read, the target was left untouched";
 
 /// The script one phase runs, in the spelling the member's engine reads.
 fn engine_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> String {
@@ -685,7 +686,7 @@ async fn run_preflight(
         .await
         .map_err(|_| copy.failure("the member could not be reached"))?;
     if !output.success() {
-        return Err(copy.failure(PREFLIGHT_FAILED));
+        return Err(copy.failure(preflight.unread));
     }
     (preflight.verdict)(copy, &output.stdout)
 }
