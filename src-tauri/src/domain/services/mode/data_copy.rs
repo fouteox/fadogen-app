@@ -515,11 +515,54 @@ pub async fn copy_database(
     copy: &DataCopy<'_>,
     emitter: &EventEmitter,
 ) -> Result<()> {
-    run_member_copy(podman, &copy.member_copy(), emitter, |phase, backup| {
-        Ok(engine_script(copy, phase, backup))
-    })
+    run_member_copy(
+        podman,
+        &copy.member_copy(),
+        emitter,
+        preflight(copy),
+        |phase, backup| Ok(engine_script(copy, phase, backup)),
+    )
     .await
 }
+
+/// The read a database copy runs before its target is touched. Only the way
+/// into the pod has one, and only for PostgreSQL: the way back loads as the
+/// native superuser, and the mysql family loads as `root` over the member's
+/// own socket, so neither is refused an extension.
+fn preflight(copy: &DataCopy<'_>) -> Option<Preflight> {
+    (copy.direction == CopyDirection::ToContainer
+        && copy.member.engine == DatabaseEngine::PostgreSql)
+        .then(|| Preflight {
+            script: postgres_extensions_probe(copy),
+            verdict: refuse_superuser_extensions,
+        })
+}
+
+/// Refuses a copy whose source carries an extension the load could not
+/// create, naming each one.
+fn refuse_superuser_extensions(copy: &MemberCopy<'_>, printed: &str) -> Result<()> {
+    let extensions = superuser_extensions(printed);
+    if extensions.is_empty() {
+        return Ok(());
+    }
+    Err(ServiceError::UntrustedPostgresExtensions {
+        name: copy.name.to_string(),
+        extensions,
+    })
+}
+
+/// A read of the source a copy runs in the member before its first phase,
+/// which may refuse the copy while the target is still intact. What the
+/// script printed is handed to `verdict` alone; what it said on standard
+/// error reaches neither the failure nor the logs.
+pub(super) struct Preflight {
+    script: String,
+    verdict: fn(&MemberCopy<'_>, &str) -> Result<()>,
+}
+
+/// What a preflight that could not run leaves behind.
+const PREFLIGHT_FAILED: &str =
+    "the extensions of the native database could not be read, the target was left untouched";
 
 /// The script one phase runs, in the spelling the member's engine reads.
 fn engine_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> String {
@@ -577,11 +620,14 @@ impl MemberCopy<'_> {
 
 /// Runs one member's copy: the target is saved first, then emptied and
 /// reloaded from the source, and a load that fails puts the backup back
-/// (ADR 0025). The gesture around it is what closes the project's copy.
+/// (ADR 0025). A preflight, when the copy has one, runs before all of that
+/// and may refuse the copy with the target untouched. The gesture around it
+/// is what closes the project's copy.
 pub(super) async fn run_member_copy(
     podman: &impl PodmanPort,
     copy: &MemberCopy<'_>,
     emitter: &EventEmitter,
+    preflight: Option<Preflight>,
     script: impl Fn(Phase, Option<&str>) -> Result<String>,
 ) -> Result<()> {
     // On the way back the member is the SOURCE, and a project whose pod is
@@ -598,13 +644,23 @@ pub(super) async fn run_member_copy(
     // phase in a member that did not settle active (issue #204). What the
     // wait proves is that `exec` reaches a running container; the server
     // inside it is each script's own `ready_loop` to wait for.
+    //
+    // A preflight runs in the member too, so after the wait, and before the
+    // first phase, so a copy it refuses has touched nothing.
     let started = match copy.direction {
         CopyDirection::ToNative => start_member_if_stopped(podman, copy).await,
         CopyDirection::ToContainer => wait_for_member(podman, copy).await.map(|()| false),
     };
     match started {
         Ok(started) => {
-            let outcome = run_copy(podman, copy, emitter, &script).await;
+            let outcome = match &preflight {
+                Some(preflight) => run_preflight(podman, copy, preflight).await,
+                None => Ok(()),
+            };
+            let outcome = match outcome {
+                Ok(()) => run_copy(podman, copy, emitter, &script).await,
+                refused => refused,
+            };
             if started {
                 stop_member(podman, copy).await;
             }
@@ -612,6 +668,26 @@ pub(super) async fn run_member_copy(
         }
         Err(failure) => Err(failure),
     }
+}
+
+/// Runs a preflight in the member and hands what it printed to its verdict.
+async fn run_preflight(
+    podman: &impl PodmanPort,
+    copy: &MemberCopy<'_>,
+    preflight: &Preflight,
+) -> Result<()> {
+    let output = podman
+        .exec_with_input(
+            &shell_quote(&copy.container),
+            &["sh", "-s"],
+            preflight.script.as_bytes(),
+        )
+        .await
+        .map_err(|_| copy.failure("the member could not be reached"))?;
+    if !output.success() {
+        return Err(copy.failure(PREFLIGHT_FAILED));
+    }
+    (preflight.verdict)(copy, &output.stdout)
 }
 
 /// Waits for the member a copy into the container runs in, which nothing
@@ -1004,12 +1080,12 @@ fn postgres_admin(copy: &DataCopy<'_>, side: Side) -> String {
 /// a target it cannot fill stays empty rather than half full.
 ///
 /// The session role costs the member's load its superuser: a dump creating
-/// an untrusted extension, `pg_stat_statements` and the rest of contrib,
-/// fails here where the way back loads as a superuser and passes. That
-/// failure is clean, the target is reloaded from its backup and the error
-/// surfaces, but a project on one does not cross yet (#169). An extension the
-/// pinned image does not ship at all, PostGIS for one, is a different
-/// refusal, and no role would lift it (ADR 0015).
+/// an extension only a superuser can create, `pg_stat_statements` and the
+/// rest of contrib's untrusted ones, would fail here where the way back
+/// loads as a superuser and passes (#169). The probe the copy runs first
+/// names those and refuses the copy before the target is touched (issue
+/// #309). An extension the pinned image does not ship at all, PostGIS for
+/// one, is a different refusal, and no role would lift it (ADR 0015).
 fn postgres_load(copy: &DataCopy<'_>, side: Side) -> String {
     format!(
         "PGOPTIONS={} PGDATABASE={} psql -X --no-password -v ON_ERROR_STOP=1 --single-transaction \
@@ -1118,6 +1194,57 @@ fn postgres_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> S
             backup.unwrap_or_default()
         ),
     }
+}
+
+/// The extensions of the source that only a superuser can create, which the
+/// load cannot bring in under the owner role (#169). An extension marked
+/// `superuser = false` needs no superuser, trusted or not, so both columns
+/// are read; they exist since PostgreSQL 13, below every major this catalog
+/// pins.
+const POSTGRES_SUPERUSER_EXTENSIONS: &str = "SELECT e.extname FROM pg_extension e JOIN \
+     pg_available_extension_versions v ON v.name = e.extname AND v.version = e.extversion WHERE \
+     v.superuser AND NOT v.trusted ORDER BY 1;\n";
+
+/// The client that reads the source's catalog, in the project's own
+/// database, where its extensions live. `-q` keeps the preamble's command
+/// tags off standard output, `-At` leaves one bare name per line.
+fn postgres_catalog_client(copy: &DataCopy<'_>) -> String {
+    format!(
+        "PGDATABASE={} psql -X --no-password -q -At -v ON_ERROR_STOP=1 {}",
+        shell_quote(copy.member.database),
+        postgres_connection(copy, Side::Source)
+    )
+}
+
+/// The probe a copy into the container runs before it saves the target: the
+/// source names the extensions the load would be refused, and a copy that
+/// could not land is refused while the target is still intact (issue #309).
+fn postgres_extensions_probe(copy: &DataCopy<'_>) -> String {
+    format!(
+        "set -eu\n{}{}",
+        postgres_ready(copy, "source_ready", Side::Source),
+        sql_statement(
+            &format!("{POSTGRES_SQL_PREAMBLE}{POSTGRES_SUPERUSER_EXTENSIONS}"),
+            &postgres_catalog_client(copy)
+        )
+    )
+}
+
+/// The names the probe printed. Each line is a catalog name and carries
+/// nothing of the project, but only one shaped like an extension name is
+/// kept, so nothing else a client could print ever reaches an error.
+fn superuser_extensions(printed: &str) -> Vec<String> {
+    printed
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty()
+                && line
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        })
+        .map(str::to_string)
+        .collect()
 }
 
 #[cfg(test)]
@@ -1427,6 +1554,7 @@ mod tests {
         // the native instance is joined through the host gateway.
         let dir = tempfile::tempdir().unwrap();
         let podman = member_running()
+            .ssh_output(output(0, "")) // the source carries no superuser extension
             .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
             .ssh_output(output(0, ""));
 
@@ -1445,8 +1573,9 @@ mod tests {
         .await
         .expect("the copy succeeds");
 
-        // The read of the member comes first, the phases follow it.
-        let calls = &podman.calls()[1..];
+        // The read of the member and the probe of the source come first,
+        // the phases follow them.
+        let calls = &podman.calls()[2..];
         assert_eq!(calls.len(), 2);
         let backup = script(&calls[0]);
         assert!(backup.contains("pg_dump"));
@@ -2237,6 +2366,223 @@ mod tests {
             .unwrap();
         assert!(events.lock().unwrap().is_empty());
     }
+
+    fn postgres_into_the_container(dir: &Path) -> DataCopy<'_> {
+        DataCopy {
+            member: postgres_member(),
+            ..into_the_container(dir)
+        }
+    }
+
+    #[tokio::test]
+    async fn the_extension_probe_asks_the_native_catalog_what_only_a_superuser_creates() {
+        // The load runs under the owner role, which cannot create an
+        // extension reserved to a superuser (#169). The source's own catalog
+        // says which ones it carries, so the copy asks it before touching
+        // the target, and never reads what a client printed (issue #309).
+        let dir = tempfile::tempdir().unwrap();
+        let copy = postgres_into_the_container(dir.path());
+        let probe = postgres_extensions_probe(&copy);
+        let client = postgres_catalog_client(&copy);
+        assert!(
+            client.contains("-h 'host.containers.internal' -p 5432 -U root"),
+            "the source is the native instance, joined as the copy joins it: {client}"
+        );
+        assert!(
+            client.contains("PGDATABASE='app'"),
+            "in the project's own database: {client}"
+        );
+        assert!(
+            client.contains(" -q -At "),
+            "one bare name per line, no command tag: {client}"
+        );
+        assert!(client.contains("ON_ERROR_STOP=1"));
+        assert!(
+            !client.contains("role="),
+            "the probe reads as the native superuser, not the owner: {client}"
+        );
+        assert!(probe.contains(&postgres_probe(&copy, Side::Source)));
+        assert!(!probe.contains(&postgres_probe(&copy, Side::Target)));
+
+        // What the client is handed, read back through a real shell whose
+        // clients are replaced by `cat` and `true`.
+        let stubbed = probe
+            .replace(&client, "cat")
+            .replace(&postgres_probe(&copy, Side::Source), "true");
+        let output = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(&stubbed)
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{stubbed}");
+        let handed = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            handed.starts_with(POSTGRES_SQL_PREAMBLE),
+            "the search path is pinned first: {handed}"
+        );
+        assert!(
+            handed.contains(
+                "FROM pg_extension e JOIN pg_available_extension_versions v ON v.name = \
+                 e.extname AND v.version = e.extversion WHERE v.superuser AND NOT v.trusted"
+            ),
+            "an extension that needs no superuser, trusted or not, is left alone: {handed}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_database_name_cannot_break_out_of_the_extension_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let witness = dir.path().join("broke-out");
+        let hostile = format!("x'; touch {}; #", witness.display());
+        let mut member = postgres_member();
+        member.database = &hostile;
+        let copy = DataCopy {
+            member,
+            ..into_the_container(dir.path())
+        };
+        let stubbed = postgres_extensions_probe(&copy)
+            .replace(&postgres_probe(&copy, Side::Source), "true")
+            .replace("psql", "true");
+        let output = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(&stubbed)
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{stubbed}");
+        assert!(!witness.exists(), "the name ran instead of being quoted");
+    }
+
+    #[tokio::test]
+    async fn a_source_carrying_a_superuser_extension_is_refused_before_any_backup() {
+        // The load under the owner role would fail on it anyway: the copy
+        // is refused while the target is still intact, and the developer is
+        // told which extensions to drop (issue #309).
+        let dir = tempfile::tempdir().unwrap();
+        let podman = member_running().ssh_output(output(0, "adminpack\npg_stat_statements\n"));
+        let (emitter, events) = recording_emitter();
+
+        let failure = copy_database(&podman, &postgres_into_the_container(dir.path()), &emitter)
+            .await
+            .expect_err("the copy is refused");
+
+        let ServiceError::UntrustedPostgresExtensions { name, extensions } = &failure else {
+            panic!("{failure}");
+        };
+        assert_eq!(name, "app");
+        assert_eq!(extensions, &["adminpack", "pg_stat_statements"]);
+        // The read of the member, then the probe, and nothing else.
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(script(&calls[1]).contains("pg_available_extension_versions"));
+        assert!(
+            std::fs::read_dir(dir.path()).is_ok_and(|mut entries| entries.next().is_none()),
+            "no backup was taken"
+        );
+        assert!(events.lock().unwrap().is_empty(), "no phase was announced");
+    }
+
+    #[tokio::test]
+    async fn a_source_with_no_superuser_extension_copies_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let podman = member_running()
+            .ssh_output(output(0, ""))
+            .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
+            .ssh_output(output(0, ""));
+
+        copy_database(
+            &podman,
+            &postgres_into_the_container(dir.path()),
+            &silent_emitter(),
+        )
+        .await
+        .expect("the copy succeeds");
+
+        let calls = &podman.calls()[1..];
+        assert_eq!(calls.len(), 3, "probe, save, load");
+        assert!(script(&calls[0]).contains("pg_available_extension_versions"));
+        assert!(script(&calls[1]).contains("pg_dump"));
+        assert!(script(&calls[2]).contains("--single-transaction"));
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_cannot_run_refuses_the_copy_before_any_backup() {
+        // A source out of reach, or a database it does not hold: the probe
+        // fails, and what it printed stays out of the error.
+        let dir = tempfile::tempdir().unwrap();
+        let podman = member_running().ssh_output(CommandOutput {
+            code: Some(2),
+            stdout: String::new(),
+            stderr: "FATAL:  database \"app\" does not exist".into(),
+        });
+
+        let failure = copy_database(
+            &podman,
+            &postgres_into_the_container(dir.path()),
+            &silent_emitter(),
+        )
+        .await
+        .expect_err("the copy is refused");
+
+        let ServiceError::DataCopyFailed { name, detail } = &failure else {
+            panic!("{failure}");
+        };
+        assert_eq!(name, "app");
+        assert_eq!(
+            detail,
+            "the extensions of the native database could not be read, the target was left untouched"
+        );
+        assert_eq!(podman.calls().len(), 2);
+        assert!(
+            std::fs::read_dir(dir.path()).is_ok_and(|mut entries| entries.next().is_none()),
+            "no backup was taken"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_way_back_to_native_probes_nothing() {
+        // The way back loads as the native superuser, which creates any
+        // extension the member carries.
+        let dir = tempfile::tempdir().unwrap();
+        let podman = member_running()
+            .ssh_output(output(0, "H4sIAAAAAAAAA+3BMQ==\n"))
+            .ssh_output(output(0, ""));
+        let copy = DataCopy {
+            direction: CopyDirection::ToNative,
+            member_start_timeout: None,
+            ..postgres_into_the_container(dir.path())
+        };
+
+        copy_database(&podman, &copy, &silent_emitter())
+            .await
+            .expect("the copy succeeds");
+
+        let calls = &podman.calls()[1..];
+        assert_eq!(calls.len(), 2, "save, load");
+        for call in calls {
+            assert!(!script(call).contains("pg_available_extension_versions"));
+        }
+    }
+
+    #[test]
+    fn only_a_plausible_extension_name_is_kept_from_the_probe() {
+        assert!(superuser_extensions("").is_empty());
+        assert!(superuser_extensions("\n").is_empty());
+        assert_eq!(
+            superuser_extensions("pg_stat_statements\n"),
+            ["pg_stat_statements"]
+        );
+        assert_eq!(
+            superuser_extensions("adminpack\npg_stat_statements\nuuid-ossp\n"),
+            ["adminpack", "pg_stat_statements", "uuid-ossp"]
+        );
+        // Anything else is not a catalog name and never reaches the error.
+        assert_eq!(
+            superuser_extensions("not an extension\nhstore\nx';\n"),
+            ["hstore"]
+        );
+    }
 }
 
 /// The copy against the real pinned images, one container playing the pod's
@@ -2922,6 +3268,163 @@ mod image_tests {
                 .trim(),
             "1",
             "the table the migration created crossed with the rows"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an explicitly isolated Podman host; CI runs it"]
+    async fn a_postgresql_source_carrying_a_superuser_extension_is_refused_under_every_major() {
+        assert_eq!(
+            std::env::var("FADOGEN_DISPOSABLE_DATABASE_TESTS").as_deref(),
+            Ok("1")
+        );
+        for major in catalog::database_majors(DatabaseEngine::PostgreSql) {
+            a_postgresql_source_is_probed_for_superuser_extensions(major).await;
+        }
+    }
+
+    /// The probe of issue #309 against one pinned major: a fresh database
+    /// names nothing, `plpgsql` included; `pg_stat_statements` refuses the
+    /// copy before the target is touched; `pgcrypto` and `citext`, trusted
+    /// extensions, cross under the owner role.
+    async fn a_postgresql_source_is_probed_for_superuser_extensions(major: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let slug = format!("probe{}", &suffix[..8]);
+        let engine = DatabaseEngine::PostgreSql;
+        let port = 5432;
+        let database = "app";
+        let administrator_password =
+            database::administrator_password(dir.path(), &slug, "test", engine, major).unwrap();
+        let bench = start_bench(&slug, &suffix);
+        let db = bench_database(engine, major, port, &administrator_password);
+        start_member(&bench, &slug, &db).await;
+        start_native(&bench, engine, major, port).await;
+        let member_admin = Admin {
+            container: &bench.member,
+            engine,
+            user: database::POSTGRES_ADMIN,
+            password: &administrator_password,
+            port,
+        };
+        let native_admin = Admin {
+            container: &bench.native,
+            engine,
+            user: NATIVE_ADMINISTRATOR,
+            password: "",
+            port,
+        };
+        member_admin.wait_ready().await;
+        native_admin.wait_ready().await;
+        database::reconcile(&bench, &bench.member, &db)
+            .await
+            .unwrap_or_else(|e| panic!("{major}: the member's identity: {e}"));
+
+        // The target already holds data of its own, which a refusal keeps.
+        for (admin, database_sql, table_sql) in [
+            (
+                &member_admin,
+                format!("CREATE DATABASE \"{database}\";"),
+                "CREATE TABLE kept (id int PRIMARY KEY, label text);\nINSERT INTO kept VALUES (1, \
+                 'pod');",
+            ),
+            (
+                &native_admin,
+                format!("CREATE DATABASE \"{database}\";"),
+                "CREATE TABLE durable (id int PRIMARY KEY, label text);\nINSERT INTO durable \
+                 VALUES (1, 'native'), (2, 'data');",
+            ),
+        ] {
+            let created = admin.run(None, &database_sql).await;
+            assert!(created.success(), "{major}: {}", created.stderr);
+            let filled = admin.run(Some(database), table_sql).await;
+            assert!(filled.success(), "{major}: {}", filled.stderr);
+        }
+        let kept = member_admin.fingerprint(database, "kept").await;
+
+        let member = DatabaseMember {
+            slug: &slug,
+            volume_key: "test",
+            engine,
+            major,
+            port,
+            database,
+            administrator_password: &administrator_password,
+        };
+        let backups = dir.path().join("data-backups");
+        let into_container = DataCopy {
+            direction: CopyDirection::ToContainer,
+            member,
+            gateway: &bench.native,
+            backup_dir: &backups,
+            member_start_timeout: MEMBER_START_TIMEOUT,
+            project_id: "test",
+        };
+
+        // A fresh database carries `plpgsql` alone, which no superuser has
+        // to create, and the preamble's command tags stay off the output.
+        let fresh = exec_in(
+            &bench.member,
+            &["sh", "-s"],
+            postgres_extensions_probe(&into_container).as_bytes(),
+        )
+        .await;
+        assert!(fresh.success(), "{major}: the probe runs: {}", fresh.stderr);
+        assert_eq!(fresh.stdout, "", "{major}: a fresh database names nothing");
+
+        let installed = native_admin
+            .run(
+                Some(database),
+                "CREATE EXTENSION pg_stat_statements;\nCREATE EXTENSION pgcrypto;",
+            )
+            .await;
+        assert!(installed.success(), "{major}: {}", installed.stderr);
+        let failure = copy_database(&bench, &into_container, &silent_emitter())
+            .await
+            .expect_err("the copy is refused");
+        let ServiceError::UntrustedPostgresExtensions { name, extensions } = &failure else {
+            panic!("{major}: {failure}");
+        };
+        assert_eq!(name, &slug);
+        assert_eq!(
+            extensions,
+            &["pg_stat_statements"],
+            "{major}: a trusted extension is not named"
+        );
+        assert_eq!(
+            member_admin.fingerprint(database, "kept").await,
+            kept,
+            "{major}: the target keeps its tables"
+        );
+        assert!(!backups.exists(), "{major}: no backup was taken");
+
+        // Once the extension is dropped, trusted ones cross with the data.
+        let dropped = native_admin
+            .run(
+                Some(database),
+                "DROP EXTENSION pg_stat_statements;\nCREATE EXTENSION citext;",
+            )
+            .await;
+        assert!(dropped.success(), "{major}: {}", dropped.stderr);
+        copy_database(&bench, &into_container, &silent_emitter())
+            .await
+            .unwrap_or_else(|e| panic!("{major}: the data crosses: {e}"));
+        assert_eq!(
+            member_admin.fingerprint(database, "durable").await,
+            native_admin.fingerprint(database, "durable").await,
+            "{major}: the member holds exactly what the native instance held"
+        );
+        let carried = member_admin
+            .run(
+                Some(database),
+                "SELECT string_agg(extname, ' ' ORDER BY extname) FROM pg_extension;",
+            )
+            .await;
+        assert_eq!(
+            carried.stdout.trim(),
+            "citext pgcrypto plpgsql",
+            "{major}: {}",
+            carried.stderr
         );
     }
 }

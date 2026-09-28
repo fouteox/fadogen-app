@@ -77,6 +77,19 @@ pub enum ServiceError {
     /// gesture took, unless the detail says otherwise.
     #[error("The data of {name} could not be copied: {detail}")]
     DataCopyFailed { name: String, detail: String },
+    /// A project's native PostgreSQL database carries extensions only a
+    /// superuser can create, which the load into the pod, run under the
+    /// owner role, would be refused (#169). The copy is refused before the
+    /// target is touched, and the developer is told which ones to drop
+    /// (issue #309).
+    #[error(
+        "The data of {name} was not copied: its native database uses extensions only a superuser can create, {}. Drop them from the native database, then relaunch the app or switch the project again",
+        .extensions.join(", ")
+    )]
+    UntrustedPostgresExtensions {
+        name: String,
+        extensions: Vec<String>,
+    },
     /// A project's Laravel schema dump could not be loaded into its empty
     /// database member (issue #153). The database is left without a table,
     /// so the next gesture, or the next launch, loads it again.
