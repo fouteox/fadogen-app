@@ -112,9 +112,8 @@ mod tests {
         Box::new(move || millis.load(Ordering::Relaxed))
     }
 
-    #[tokio::test]
-    async fn the_sequence_grows_when_the_clock_goes_back_and_across_a_restart() {
-        let pool = shared_tests::pool().await;
+    #[sqlx::test]
+    async fn the_sequence_grows_when_the_clock_goes_back_and_across_a_restart(pool: SqlitePool) {
         let millis = Arc::new(AtomicU64::new(1_000));
         let sequence = AnnouncementSequence::load_with_clock(pool.clone(), clock(&millis))
             .await
@@ -134,9 +133,8 @@ mod tests {
         assert_eq!(restarted.next().await.unwrap(), 5_000);
     }
 
-    #[tokio::test]
-    async fn a_sequence_that_cannot_be_recorded_is_never_handed_out() {
-        let pool = shared_tests::pool().await;
+    #[sqlx::test]
+    async fn a_sequence_that_cannot_be_recorded_is_never_handed_out(pool: SqlitePool) {
         let millis = Arc::new(AtomicU64::new(1_000));
         let sequence = AnnouncementSequence::load_with_clock(pool.clone(), clock(&millis))
             .await

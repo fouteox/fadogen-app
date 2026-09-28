@@ -473,14 +473,9 @@ mod tests {
     const REPACKAGED_SHA256: &str =
         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-    async fn installed_service() -> (DatastoreService, ServiceVersion, EventEmitter) {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
-
+    async fn installed_service(
+        pool: SqlitePool,
+    ) -> (DatastoreService, ServiceVersion, EventEmitter) {
         let major = format!("package-test-{}", uuid::Uuid::new_v4());
         let installed =
             ServiceVersion::new(ServiceType::Redis, major, "8.0.3", INSTALLED_SHA256, 0);
@@ -506,9 +501,9 @@ mod tests {
         )])
     }
 
-    #[tokio::test]
-    async fn listing_detects_a_repackaged_installed_version() {
-        let (service, installed, _) = installed_service().await;
+    #[sqlx::test]
+    async fn listing_detects_a_repackaged_installed_version(pool: SqlitePool) {
+        let (service, installed, _) = installed_service(pool).await;
         let metadata = metadata(&installed, &installed.minor, REPACKAGED_SHA256);
 
         let listed = service.list_services(Some(&metadata)).await.unwrap();
@@ -517,9 +512,9 @@ mod tests {
         assert_eq!(listed[0].latest_minor.as_deref(), Some("8.0.3"));
     }
 
-    #[tokio::test]
-    async fn listing_does_not_offer_the_installed_archive_again() {
-        let (service, installed, _) = installed_service().await;
+    #[sqlx::test]
+    async fn listing_does_not_offer_the_installed_archive_again(pool: SqlitePool) {
+        let (service, installed, _) = installed_service(pool).await;
         let metadata = metadata(&installed, &installed.minor, INSTALLED_SHA256);
 
         let listed = service.list_services(Some(&metadata)).await.unwrap();
@@ -528,9 +523,9 @@ mod tests {
         assert_eq!(listed[0].latest_minor.as_deref(), Some("8.0.3"));
     }
 
-    #[tokio::test]
-    async fn listing_detects_a_newer_version() {
-        let (service, installed, _) = installed_service().await;
+    #[sqlx::test]
+    async fn listing_detects_a_newer_version(pool: SqlitePool) {
+        let (service, installed, _) = installed_service(pool).await;
         let metadata = metadata(&installed, "8.0.4", INSTALLED_SHA256);
 
         let listed = service.list_services(Some(&metadata)).await.unwrap();
@@ -539,9 +534,9 @@ mod tests {
         assert_eq!(listed[0].latest_minor.as_deref(), Some("8.0.4"));
     }
 
-    #[tokio::test]
-    async fn listing_without_matching_metadata_has_no_update() {
-        let (service, _, _) = installed_service().await;
+    #[sqlx::test]
+    async fn listing_without_matching_metadata_has_no_update(pool: SqlitePool) {
+        let (service, _, _) = installed_service(pool).await;
         let empty = HashMap::new();
 
         for metadata in [None, Some(&empty)] {
@@ -551,9 +546,9 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn registration_persists_the_archive_digest_for_every_service_reader() {
-        let (service, installed, _) = installed_service().await;
+    #[sqlx::test]
+    async fn registration_persists_the_archive_digest_for_every_service_reader(pool: SqlitePool) {
+        let (service, installed, _) = installed_service(pool).await;
         let single = repository::get_service(&service.pool, &installed.id)
             .await
             .unwrap()
@@ -571,9 +566,9 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn update_installs_a_repackaged_version_and_persists_its_digest() {
-        let (service, installed, emitter) = installed_service().await;
+    #[sqlx::test]
+    async fn update_installs_a_repackaged_version_and_persists_its_digest(pool: SqlitePool) {
+        let (service, installed, emitter) = installed_service(pool).await;
         let metadata = metadata(&installed, &installed.minor, REPACKAGED_SHA256);
         let mut downloaded = false;
 
@@ -605,9 +600,9 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn update_persists_the_newer_version_and_its_digest() {
-        let (service, installed, emitter) = installed_service().await;
+    #[sqlx::test]
+    async fn update_persists_the_newer_version_and_its_digest(pool: SqlitePool) {
+        let (service, installed, emitter) = installed_service(pool).await;
         let metadata = metadata(&installed, "8.0.4", REPACKAGED_SHA256);
 
         let updated = service
@@ -627,9 +622,9 @@ mod tests {
         assert_eq!(persisted.archive_sha256, REPACKAGED_SHA256);
     }
 
-    #[tokio::test]
-    async fn failed_installation_preserves_the_recorded_version_and_digest() {
-        let (service, installed, emitter) = installed_service().await;
+    #[sqlx::test]
+    async fn failed_installation_preserves_the_recorded_version_and_digest(pool: SqlitePool) {
+        let (service, installed, emitter) = installed_service(pool).await;
         let metadata = metadata(&installed, "8.0.4", REPACKAGED_SHA256);
 
         let result = service
@@ -681,9 +676,9 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn identical_archive_does_not_stop_the_running_service() {
-        let (service, installed, emitter) = installed_service().await;
+    #[sqlx::test]
+    async fn identical_archive_does_not_stop_the_running_service(pool: SqlitePool) {
+        let (service, installed, emitter) = installed_service(pool).await;
         let metadata = metadata(&installed, &installed.minor, INSTALLED_SHA256);
         let pid = track_test_process(&service, &installed).await;
 
@@ -707,9 +702,9 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn metadata_failure_does_not_stop_the_running_service() {
-        let (service, installed, emitter) = installed_service().await;
+    #[sqlx::test]
+    async fn metadata_failure_does_not_stop_the_running_service(pool: SqlitePool) {
+        let (service, installed, emitter) = installed_service(pool).await;
 
         for metadata in [
             Err(ServiceError::MetadataUnavailable("Services".into())),
@@ -787,9 +782,9 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn no_datastore_gesture_is_refused_for_a_mode() {
-        let (service, installed, emitter) = installed_service().await;
+    #[sqlx::test]
+    async fn no_datastore_gesture_is_refused_for_a_mode(pool: SqlitePool) {
+        let (service, installed, emitter) = installed_service(pool).await;
 
         // Every gesture runs its own checks and no mode's: a database and a
         // cache are pilotable whatever the projects run in (ADR 0025).
