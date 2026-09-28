@@ -992,6 +992,7 @@ mod tests {
     use crate::domain::units::catalog::{self, ProjectPodSpec};
     use crate::domain::units::quadlet::Quadlet;
     use crate::shared::event_emitter::EventEmitter;
+    use sqlx::SqlitePool;
     use std::sync::Arc;
 
     fn not_found() -> ServiceResult<()> {
@@ -1019,28 +1020,19 @@ mod tests {
         assert!(!platform_serves_within(deadline, async { not_found() }).await);
     }
 
-    async fn test_state() -> (tempfile::TempDir, AppState) {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let db_path = dir.path().join("fadogen-test.sqlite");
-        let url = format!("sqlite:{}?mode=rwc", db_path.display());
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(5)
-            .connect(&url)
-            .await
-            .expect("connect temp sqlite");
-        sqlx::migrate!().run(&pool).await.expect("run migrations");
+    fn test_state(pool: SqlitePool) -> AppState {
         let emitter: EventEmitter = Arc::new(|_: &str, _: serde_json::Value| {});
-        (dir, AppState::new(pool, emitter))
+        AppState::new(pool, emitter)
     }
 
-    #[tokio::test]
-    async fn the_app_runs_podman_over_the_channel_the_pod_specs_are_built_for() {
+    #[sqlx::test]
+    async fn the_app_runs_podman_over_the_channel_the_pod_specs_are_built_for(pool: SqlitePool) {
         // The write probe reads the user of the PHP member off the channel
         // of this handle, and the pod spec off the channel of the current
         // platform: one channel behind both keeps the probe and the member
         // under the same user (ADR 0014).
         use crate::infra::podman::PodmanPort;
-        let (_dir, state) = test_state().await;
+        let state = test_state(pool);
         assert_eq!(state.podman.channel(), Platform::current().podman_channel());
     }
 
@@ -1078,12 +1070,12 @@ mod tests {
         .expect("write pod reference copy");
     }
 
-    #[tokio::test]
-    async fn octane_watcher_follows_the_project_mode_flag_and_recorded_state() {
+    #[sqlx::test]
+    async fn octane_watcher_follows_the_project_mode_flag_and_recorded_state(pool: SqlitePool) {
         // The watcher runs ONLY with all three conditions met, the PROJECT
         // in Container mode, Octane enabled, project switched on, and is
         // stopped by losing any one of them (ADR 0018, ADR 0025).
-        let (_dir, state) = test_state().await;
+        let state = test_state(pool);
         let tree = tempfile::tempdir().expect("project tree");
         let repo = SqliteProjectRepository::new(state.db.clone());
         let project = repo
@@ -1149,12 +1141,12 @@ mod tests {
         assert!(state.projects.octane_watchers.read().await.is_empty());
     }
 
-    #[tokio::test]
-    async fn a_changed_watch_list_rebuilds_the_running_watcher() {
+    #[sqlx::test]
+    async fn a_changed_watch_list_rebuilds_the_running_watcher(pool: SqlitePool) {
         // The running callback filters on the entries captured at start: an
         // edited config/octane.php must rebuild the watcher at the next
         // reconciliation, not leave it on the stale list (review of PR #64).
-        let (_dir, state) = test_state().await;
+        let state = test_state(pool);
         let tree = tempfile::tempdir().expect("project tree");
         let repo = SqliteProjectRepository::new(state.db.clone());
         let project = repo
@@ -1202,14 +1194,16 @@ mod tests {
         assert_eq!(handle.watch_entries(), ["app", "modules"]);
     }
 
-    #[tokio::test]
-    async fn a_watcher_that_cannot_start_surfaces_instead_of_reporting_octane_live() {
+    #[sqlx::test]
+    async fn a_watcher_that_cannot_start_surfaces_instead_of_reporting_octane_live(
+        pool: SqlitePool,
+    ) {
         // FSEvents can refuse the watch (a vanished tree, an exhausted
         // handle budget): the reconciliation must return the failure so the
         // gesture surfaces it as a retryable error instead of promising
         // save-triggered reloads with no watcher running (review of
         // PR #64).
-        let (_dir, state) = test_state().await;
+        let state = test_state(pool);
         let tree = tempfile::tempdir().expect("project tree");
         let repo = SqliteProjectRepository::new(state.db.clone());
         let project = repo
@@ -1236,9 +1230,9 @@ mod tests {
         assert!(state.projects.octane_watchers.read().await.is_empty());
     }
 
-    #[tokio::test]
-    async fn bulk_reconciliation_stops_the_watcher_of_a_project_gone_native() {
-        let (_dir, state) = test_state().await;
+    #[sqlx::test]
+    async fn bulk_reconciliation_stops_the_watcher_of_a_project_gone_native(pool: SqlitePool) {
+        let state = test_state(pool);
         let tree = tempfile::tempdir().expect("project tree");
         let repo = SqliteProjectRepository::new(state.db.clone());
         let project = repo

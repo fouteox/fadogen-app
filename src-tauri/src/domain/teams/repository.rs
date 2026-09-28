@@ -394,10 +394,9 @@ impl TeamRepository {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn a_blob_is_found_by_its_digest_until_it_is_replaced() {
-        let repo =
-            TeamRepository::new(crate::domain::servers::deployment::shared_tests::pool().await);
+    #[sqlx::test]
+    async fn a_blob_is_found_by_its_digest_until_it_is_replaced(pool: SqlitePool) {
+        let repo = TeamRepository::new(pool);
         let now = crate::infra::now_rfc3339();
         repo.create_with_id("team", &now, &now, Some("first"), None)
             .await

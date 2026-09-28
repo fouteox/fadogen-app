@@ -160,35 +160,16 @@ pub async fn set_extracted_app_version(pool: &SqlitePool, version: &str) -> Resu
 mod tests {
     use super::*;
 
-    /// A migrated SQLite database in a temp dir, with the settings singleton
-    /// row the migrations insert.
-    async fn test_pool() -> (tempfile::TempDir, SqlitePool) {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let url = format!(
-            "sqlite:{}?mode=rwc",
-            dir.path().join("fadogen.sqlite").display()
-        );
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(2)
-            .connect(&url)
-            .await
-            .expect("connect temp sqlite");
-        sqlx::migrate!().run(&pool).await.expect("run migrations");
-        (dir, pool)
-    }
-
-    #[tokio::test]
-    async fn a_recorded_announcement_sequence_never_goes_back() {
-        let pool = crate::domain::servers::deployment::shared_tests::pool().await;
+    #[sqlx::test]
+    async fn a_recorded_announcement_sequence_never_goes_back(pool: SqlitePool) {
         set_announcement_sequence(&pool, 10).await.unwrap();
         // A draw whose write lands after a later draw's leaves the later sequence recorded.
         set_announcement_sequence(&pool, 7).await.unwrap();
         assert_eq!(get_announcement_sequence(&pool).await.unwrap(), 10);
     }
 
-    #[tokio::test]
-    async fn the_dismissed_uncovered_shell_is_the_last_one_recorded() {
-        let (_dir, pool) = test_pool().await;
+    #[sqlx::test]
+    async fn the_dismissed_uncovered_shell_is_the_last_one_recorded(pool: SqlitePool) {
         assert_eq!(get_dismissed_uncovered_shell(&pool).await.unwrap(), None);
 
         set_dismissed_uncovered_shell(&pool, "tcsh").await.unwrap();
@@ -205,12 +186,11 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn mode_data_notice_acknowledgement_is_persisted() {
+    #[sqlx::test]
+    async fn mode_data_notice_acknowledgement_is_persisted(pool: SqlitePool) {
         // The data notice (ADR 0025) opens once per project; this flag is
         // the "never show it again" the dialog offers, which silences it
         // for every project at once.
-        let (_dir, pool) = test_pool().await;
         assert!(
             !get_settings(&pool)
                 .await
@@ -237,11 +217,10 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn the_last_creation_mode_is_persisted_for_the_next_form() {
+    #[sqlx::test]
+    async fn the_last_creation_mode_is_persisted_for_the_next_form(pool: SqlitePool) {
         // The creation form preselects the mode the last creation chose
         // (ADR 0025); nothing else reads this setting.
-        let (_dir, pool) = test_pool().await;
         assert_eq!(
             get_settings(&pool).await.unwrap().last_project_mode,
             DevMode::Native

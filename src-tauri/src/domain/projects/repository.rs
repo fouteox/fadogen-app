@@ -329,29 +329,12 @@ impl SqliteProjectRepository {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
 
-    /// Spins up a fresh on-disk SQLite database with all migrations applied,
-    /// returning the temp dir (kept alive so the db file survives) and the pool.
-    async fn setup() -> (tempfile::TempDir, SqlitePool) {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let db_path = dir.path().join("fadogen-test.sqlite");
-        let url = format!("sqlite:{}?mode=rwc", db_path.display());
-        let pool = SqlitePoolOptions::new()
-            .max_connections(5)
-            .connect(&url)
-            .await
-            .expect("connect temp sqlite");
-        sqlx::migrate!().run(&pool).await.expect("run migrations");
-        (dir, pool)
-    }
-
-    #[tokio::test]
-    async fn only_a_container_project_makes_the_launch_reconcile_the_machine() {
+    #[sqlx::test]
+    async fn only_a_container_project_makes_the_launch_reconcile_the_machine(pool: SqlitePool) {
         // The gate of the whole container reconciliation (ADR 0025): an app
         // whose projects are all native never boots a VM, and one container
         // project is enough to make the Machine worth driving.
-        let (_dir, pool) = setup().await;
         let repo = SqliteProjectRepository::new(pool.clone());
         assert!(
             !repo.has_container_projects().await.unwrap(),
@@ -390,11 +373,10 @@ mod tests {
         .expect("create project")
     }
 
-    #[tokio::test]
-    async fn octane_defaults_to_off_and_roundtrips() {
+    #[sqlx::test]
+    async fn octane_defaults_to_off_and_roundtrips(pool: SqlitePool) {
         // The Octane opt-in lives in the row (ADR 0014): off by default,
         // flipped by an explicit gesture, read back by the pod resolution.
-        let (_dir, pool) = setup().await;
         let repo = SqliteProjectRepository::new(pool);
 
         let project = create_project(&repo, "myapp").await;
@@ -412,11 +394,10 @@ mod tests {
         assert!(!repo.get_by_id(&project.id).await.expect("get by id").octane);
     }
 
-    #[tokio::test]
-    async fn a_project_can_be_created_born_with_octane() {
+    #[sqlx::test]
+    async fn a_project_can_be_created_born_with_octane(pool: SqlitePool) {
         // A creation through Fadogen that installed Octane records the opt-in
         // at birth: the first deposit must already start octane:start.
-        let (_dir, pool) = setup().await;
         let repo = SqliteProjectRepository::new(pool);
 
         let project = repo
@@ -438,9 +419,8 @@ mod tests {
         assert!(repo.get_by_id(&project.id).await.expect("get by id").octane);
     }
 
-    #[tokio::test]
-    async fn container_port_defaults_to_none_and_roundtrips() {
-        let (_dir, pool) = setup().await;
+    #[sqlx::test]
+    async fn container_port_defaults_to_none_and_roundtrips(pool: SqlitePool) {
         let repo = SqliteProjectRepository::new(pool);
 
         let project = create_project(&repo, "myapp").await;
@@ -459,9 +439,8 @@ mod tests {
         assert_eq!(fetched.container_port, Some(20000));
     }
 
-    #[tokio::test]
-    async fn claiming_a_port_held_by_another_project_returns_false() {
-        let (_dir, pool) = setup().await;
+    #[sqlx::test]
+    async fn claiming_a_port_held_by_another_project_returns_false(pool: SqlitePool) {
         let repo = SqliteProjectRepository::new(pool);
 
         let first = create_project(&repo, "first").await;
@@ -487,9 +466,8 @@ mod tests {
         assert_eq!(second.container_port, None);
     }
 
-    #[tokio::test]
-    async fn claiming_when_the_project_already_holds_a_port_returns_false() {
-        let (_dir, pool) = setup().await;
+    #[sqlx::test]
+    async fn claiming_when_the_project_already_holds_a_port_returns_false(pool: SqlitePool) {
         let repo = SqliteProjectRepository::new(pool);
 
         let project = create_project(&repo, "myapp").await;
@@ -511,9 +489,8 @@ mod tests {
         assert_eq!(fetched.container_port, Some(20010));
     }
 
-    #[tokio::test]
-    async fn container_port_is_unique_across_projects() {
-        let (_dir, pool) = setup().await;
+    #[sqlx::test]
+    async fn container_port_is_unique_across_projects(pool: SqlitePool) {
         let repo = SqliteProjectRepository::new(pool.clone());
 
         let first = create_project(&repo, "first").await;
@@ -539,9 +516,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn container_port_null_never_collides() {
-        let (_dir, pool) = setup().await;
+    #[sqlx::test]
+    async fn container_port_null_never_collides(pool: SqlitePool) {
         let repo = SqliteProjectRepository::new(pool);
 
         // Two projects without an allocated port coexist: NULLs are distinct
