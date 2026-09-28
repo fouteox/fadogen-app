@@ -333,7 +333,7 @@ pub(super) fn literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-fn mysql_identifier(value: &str) -> String {
+pub(super) fn mysql_identifier(value: &str) -> String {
     format!("`{}`", value.replace('`', "``"))
 }
 
@@ -412,7 +412,10 @@ impl MysqlClient {
     }
 }
 
-fn application_client(database: &ProjectDatabase, password: &str) -> String {
+/// The client of the project's own login, over TCP on the member's
+/// loopback: what the `.env` connects as, and what the schema dump loads
+/// under so its objects belong to the project.
+pub(super) fn application_client(database: &ProjectDatabase, password: &str) -> String {
     if database.engine == DatabaseEngine::PostgreSql {
         format!(
             "PGPASSWORD={} PGDATABASE={} psql -X --no-password -v ON_ERROR_STOP=1 -At -h 127.0.0.1 -p {} -U {}",
@@ -433,22 +436,38 @@ fn application_client(database: &ProjectDatabase, password: &str) -> String {
     }
 }
 
+/// Whether the member's server answers on its loopback. The socket can
+/// become ready during the image's temporary bootstrap server, and a TCP
+/// probe prevents acting on its unfinished state. It answers on
+/// reachability alone, so it carries no credential.
+pub(super) fn tcp_ready(database: &ProjectDatabase) -> String {
+    if database.engine == DatabaseEngine::PostgreSql {
+        format!("pg_isready -h 127.0.0.1 -p {} -q", database.port)
+    } else {
+        format!(
+            "{} --protocol=tcp -h127.0.0.1 -P{} ping",
+            MysqlClient::Admin.binary(database.engine),
+            database.port
+        )
+    }
+}
+
 fn reconciliation_script(database: &ProjectDatabase) -> String {
-    let (client, admin, sql) = match database.engine {
+    let (admin, sql) = match database.engine {
         DatabaseEngine::MariaDb | DatabaseEngine::MySql => {
             let client = MysqlClient::Shell.binary(database.engine);
             let admin = format!(
                 "MYSQL_PWD={} {client} --protocol=socket -uroot --binary-mode --batch --skip-column-names",
                 shell_quote(&database.administrator_password)
             );
-            (client, admin, mysql_sql(database))
+            (admin, mysql_sql(database))
         }
         DatabaseEngine::PostgreSql => {
             let admin = format!(
                 "PGOPTIONS='-c search_path=pg_catalog' psql -X --no-password -v ON_ERROR_STOP=1 -U {POSTGRES_ADMIN} -p {} -d postgres",
                 database.port
             );
-            ("psql", admin, postgres_sql(database))
+            (admin, postgres_sql(database))
         }
     };
     let probe = application_client(database, &database.password);
@@ -458,17 +477,7 @@ fn reconciliation_script(database: &ProjectDatabase) -> String {
         let wrong = application_client(database, &format!("{}_fadogen_invalid", database.password));
         format!(" && ! printf 'SELECT 1;\\n' | {wrong} >/dev/null 2>&1")
     };
-    // The socket can become ready during the image's temporary bootstrap
-    // server. A TCP readiness probe prevents altering its unfinished state.
-    let ready = if client == "psql" {
-        format!("pg_isready -h 127.0.0.1 -p {} -q", database.port)
-    } else {
-        format!(
-            "{} --protocol=tcp -h127.0.0.1 -P{} ping",
-            MysqlClient::Admin.binary(database.engine),
-            database.port
-        )
-    };
+    let ready = tcp_ready(database);
     // The server names its own rules file: an image's data directory is
     // not where its volume is mounted, PostgreSQL 18 keeping its data under
     // /var/lib/postgresql/18/docker while mounting /var/lib/postgresql.
@@ -522,6 +531,7 @@ mod tests {
                 options: vec![],
                 url_scheme: None,
             }),
+            schema_connection: None,
             cache: None,
             typesense: false,
             typesense_member: None,
@@ -969,6 +979,255 @@ mod image_tests {
             .unwrap()
     }
 
+    /// The identity a disposable member of `engine` starts under, its
+    /// administrator bootstrapped from `dir`.
+    fn disposable_identity(dir: &Path, engine: DatabaseEngine) -> ProjectDatabase {
+        let major = catalog::highest_database_major(engine);
+        ProjectDatabase {
+            administrator_password: administrator_password(
+                dir,
+                "qualification",
+                "test",
+                engine,
+                major,
+            )
+            .unwrap(),
+            engine,
+            image: catalog::database_image(engine, major).unwrap(),
+            port: if engine == DatabaseEngine::PostgreSql {
+                5432
+            } else {
+                3306
+            },
+            database: "first_db".into(),
+            username: "first_user".into(),
+            password: "first_password".into(),
+            options: vec![],
+            url_scheme: None,
+        }
+    }
+
+    /// Starts the pinned image of `db` the way its member Unit does, with no
+    /// network: every client of these tests runs inside it.
+    async fn start_member(db: &ProjectDatabase) -> DisposableDatabase {
+        let engine = db.engine;
+        let php_config = crate::domain::services::php::model::PhpConfig::default();
+        let spec = catalog::ProjectPodSpec {
+            slug: "qualification",
+            path: Path::new("/tmp"),
+            webroot: Path::new("/tmp/public"),
+            php_version: "8.4",
+            php_config,
+            container_port: 18080,
+            enabled: true,
+            octane: false,
+            volume_key: "test",
+            host: Platform::MACOS_ARM64.pod_host(),
+            database: Some(db),
+            cache: None,
+            typesense: false,
+            typesense_member: None,
+            s3_endpoint: None,
+            garage_member: None,
+            reverb: None,
+        };
+        let (_, unit) = catalog::project_database(&spec).unwrap();
+        let container = DisposableDatabase {
+            name: format!("fadogen-database-test-{}", uuid::Uuid::new_v4().simple()),
+        };
+        let mut command = tokio::process::Command::new("podman");
+        command.args([
+            "run",
+            "--detach",
+            "--network",
+            "none",
+            "--name",
+            &container.name,
+        ]);
+        for env in unit.environment {
+            command.args(["--env", &env.key]).env(&env.key, &env.value);
+        }
+        command.arg(unit.image.reference());
+        if let Some(exec) = unit.exec {
+            command.args(exec.split_whitespace());
+        }
+        let output = command.output().await.unwrap();
+        assert!(
+            output.status.success(),
+            "starting {engine:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        container
+    }
+
+    /// Runs `script` in the member, as the load does.
+    async fn run_script(container: &DisposableDatabase, script: &str) -> CommandOutput {
+        container
+            .exec_with_input("", &["sh", "-s"], script.as_bytes())
+            .await
+            .unwrap()
+    }
+
+    /// The schema `schema:dump` writes for `db`, by Laravel 12.58's own
+    /// commands (`PostgresSchemaState`, `MySqlSchemaState`,
+    /// `MariaDbSchemaState`), run as the administrator the way a native
+    /// project's `root` login runs them.
+    fn schema_dump_script(db: &ProjectDatabase) -> String {
+        let name = shell_quote(&db.database);
+        match db.engine {
+            DatabaseEngine::PostgreSql => {
+                let base = format!(
+                    "pg_dump --no-owner --no-acl --port={} --username={POSTGRES_ADMIN} --dbname={name}",
+                    db.port
+                );
+                format!("set -eu\n{base} --schema-only\n{base} -t migrations --data-only\n")
+            }
+            DatabaseEngine::MySql | DatabaseEngine::MariaDb => {
+                let admin = format!(
+                    "MYSQL_PWD={} {} --protocol=socket --user=root --no-tablespaces --skip-add-locks \
+                     --skip-comments --skip-set-charset --tz-utc",
+                    shell_quote(&db.administrator_password),
+                    MysqlClient::Dump.binary(db.engine),
+                );
+                let base = if db.engine == DatabaseEngine::MySql {
+                    format!("{admin} --column-statistics=0 --set-gtid-purged=OFF {name}")
+                } else {
+                    format!("{admin} {name}")
+                };
+                // `removeAutoIncrementingState` is a regex over the file.
+                format!(
+                    "set -eu\n{base} --routines --no-data | sed -E 's/ AUTO_INCREMENT=[0-9]+//'\n\
+                     {base} migrations --no-create-info --skip-extended-insert --skip-routines \
+                     --compact --complete-insert\n"
+                )
+            }
+        }
+    }
+
+    /// A schema as a Laravel project migrates it: its `migrations` rows, a
+    /// table with an identity column and a unique index, and a view.
+    fn laravel_schema(engine: DatabaseEngine) -> &'static str {
+        if engine == DatabaseEngine::PostgreSql {
+            "CREATE TABLE migrations (id SERIAL PRIMARY KEY, migration VARCHAR(255) NOT NULL, \
+             batch INTEGER NOT NULL); INSERT INTO migrations (migration, batch) VALUES \
+             ('0001_01_01_000000_create_users_table', 1), ('2026_09_01_000000_create_posts', 1); \
+             CREATE TABLE users (id BIGSERIAL PRIMARY KEY, email VARCHAR(255) NOT NULL UNIQUE); \
+             CREATE VIEW user_emails AS SELECT email FROM users;"
+        } else {
+            "CREATE TABLE migrations (id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, migration \
+             VARCHAR(255) NOT NULL, batch INT NOT NULL); INSERT INTO migrations (migration, batch) \
+             VALUES ('0001_01_01_000000_create_users_table', 1), \
+             ('2026_09_01_000000_create_posts', 1); CREATE TABLE users (id BIGINT UNSIGNED \
+             AUTO_INCREMENT PRIMARY KEY, email VARCHAR(255) NOT NULL UNIQUE); \
+             CREATE VIEW user_emails AS SELECT email FROM users;"
+        }
+    }
+
+    /// Run only on an ephemeral CI host. A real `schema:dump` goes into an
+    /// empty database under the project's login, is never loaded twice, and
+    /// leaves a database the `.env` login writes to (issue #153).
+    #[tokio::test]
+    #[ignore = "requires an explicitly isolated Podman host; CI runs it"]
+    async fn pinned_images_load_a_laravel_schema_dump_as_the_project() {
+        assert_eq!(
+            std::env::var("FADOGEN_DISPOSABLE_DATABASE_TESTS").as_deref(),
+            Ok("1")
+        );
+        for engine in [
+            DatabaseEngine::MariaDb,
+            DatabaseEngine::MySql,
+            DatabaseEngine::PostgreSql,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut source = disposable_identity(dir.path(), engine);
+            source.database = "migrated".into();
+            source.username = "app".into();
+            source.password = "app-secret".into();
+            let container = start_member(&source).await;
+            reconcile(&container, "unused", &source)
+                .await
+                .unwrap_or_else(|e| panic!("{engine:?}: {e}"));
+            let migrated = app_query(&container, &source, laravel_schema(engine)).await;
+            assert!(migrated.success(), "{engine:?}: {}", migrated.stderr);
+            let dumped = run_script(&container, &schema_dump_script(&source)).await;
+            assert!(dumped.success(), "{engine:?} dump: {}", dumped.stderr);
+            let dump = dumped.stdout;
+            assert!(dump.contains("migrations"), "{engine:?}: {dump}");
+
+            // The database the pod gets on a fresh clone: reconciled, empty.
+            let mut fresh = source.clone();
+            fresh.database = "fresh".into();
+            reconcile(&container, "unused", &fresh).await.unwrap();
+            let loaded = run_script(
+                &container,
+                &super::super::schema_dump::load_script(&fresh, dump.as_bytes()),
+            )
+            .await;
+            assert!(loaded.success(), "{engine:?} load: {}", loaded.stderr);
+            assert_eq!(loaded.stdout.trim(), "loaded", "{engine:?}");
+
+            // What `migrate` finds: the rows of its table, so it runs only
+            // what came after the dump, and tables the login writes to.
+            let written = app_query(
+                &container,
+                &fresh,
+                "INSERT INTO users (email) VALUES ('a@example.test'); ALTER TABLE users ADD \
+                 COLUMN name VARCHAR(255); SELECT COUNT(*) FROM migrations;",
+            )
+            .await;
+            assert!(written.success(), "{engine:?} write: {}", written.stderr);
+            // psql tags each statement before the count's own line.
+            assert_eq!(
+                written.stdout.trim().lines().last(),
+                Some("2"),
+                "{engine:?}"
+            );
+            if engine == DatabaseEngine::PostgreSql {
+                let owner = app_query(
+                    &container,
+                    &fresh,
+                    "SELECT tableowner FROM pg_tables WHERE tablename = 'users';",
+                )
+                .await;
+                assert_eq!(owner.stdout.trim(), POSTGRES_OWNER);
+            }
+
+            // A database that has a table is never loaded again.
+            let again = run_script(
+                &container,
+                &super::super::schema_dump::load_script(&fresh, dump.as_bytes()),
+            )
+            .await;
+            assert!(again.success(), "{engine:?}: {}", again.stderr);
+            assert_eq!(again.stdout.trim(), "kept", "{engine:?}");
+            let kept = app_query(&container, &fresh, "SELECT COUNT(*) FROM users;").await;
+            assert_eq!(kept.stdout.trim(), "1", "{engine:?}: the row survives");
+
+            // A dump that breaks halfway leaves no table behind, so the next
+            // pass loads it again.
+            let mut broken = source.clone();
+            broken.database = "broken".into();
+            reconcile(&container, "unused", &broken).await.unwrap();
+            let failed = run_script(
+                &container,
+                &super::super::schema_dump::load_script(
+                    &broken,
+                    b"CREATE TABLE first (id INTEGER);\nTHIS IS NOT SQL;\n",
+                ),
+            )
+            .await;
+            assert_eq!(failed.code, Some(30), "{engine:?}: {}", failed.stdout);
+            assert!(failed.stdout.trim().is_empty(), "{engine:?}");
+            let count = if engine == DatabaseEngine::PostgreSql {
+                "SELECT count(*) FROM pg_tables WHERE schemaname = 'public';"
+            } else {
+                "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE();"
+            };
+            let left = app_query(&container, &broken, count).await;
+            assert_eq!(left.stdout.trim(), "0", "{engine:?}: {}", left.stderr);
+        }
+    }
+
     /// Run only on an ephemeral CI host. Uses Podman to exercise the exact
     /// OCI images and SQL; the production transport remains PodmanPort.
     #[tokio::test]
@@ -984,75 +1243,8 @@ mod image_tests {
             DatabaseEngine::PostgreSql,
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let major = catalog::highest_database_major(engine);
-            let mut db = ProjectDatabase {
-                administrator_password: administrator_password(
-                    dir.path(),
-                    "qualification",
-                    "test",
-                    engine,
-                    major,
-                )
-                .unwrap(),
-                engine,
-                image: catalog::database_image(engine, major).unwrap(),
-                port: if engine == DatabaseEngine::PostgreSql {
-                    5432
-                } else {
-                    3306
-                },
-                database: "first_db".into(),
-                username: "first_user".into(),
-                password: "first_password".into(),
-                options: vec![],
-                url_scheme: None,
-            };
-            let php_config = crate::domain::services::php::model::PhpConfig::default();
-            let spec = catalog::ProjectPodSpec {
-                slug: "qualification",
-                path: Path::new("/tmp"),
-                webroot: Path::new("/tmp/public"),
-                php_version: "8.4",
-                php_config,
-                container_port: 18080,
-                enabled: true,
-                octane: false,
-                volume_key: "test",
-                host: Platform::MACOS_ARM64.pod_host(),
-                database: Some(&db),
-                cache: None,
-                typesense: false,
-                typesense_member: None,
-                s3_endpoint: None,
-                garage_member: None,
-                reverb: None,
-            };
-            let (_, unit) = catalog::project_database(&spec).unwrap();
-            let container = DisposableDatabase {
-                name: format!("fadogen-database-test-{}", uuid::Uuid::new_v4().simple()),
-            };
-            let mut command = tokio::process::Command::new("podman");
-            command.args([
-                "run",
-                "--detach",
-                "--network",
-                "none",
-                "--name",
-                &container.name,
-            ]);
-            for env in unit.environment {
-                command.args(["--env", &env.key]).env(&env.key, &env.value);
-            }
-            command.arg(unit.image.reference());
-            if let Some(exec) = unit.exec {
-                command.args(exec.split_whitespace());
-            }
-            let output = command.output().await.unwrap();
-            assert!(
-                output.status.success(),
-                "starting {engine:?}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+            let mut db = disposable_identity(dir.path(), engine);
+            let container = start_member(&db).await;
             reconcile(&container, "unused", &db)
                 .await
                 .unwrap_or_else(|e| panic!("{engine:?}: {e}"));

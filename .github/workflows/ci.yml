@@ -390,6 +390,7 @@ jobs:
           FADOGEN_DISPOSABLE_DATABASE_TESTS: "1"
         run: |
           cargo test --locked --lib pinned_images_reconcile_credentials_without_losing_data -- --ignored --nocapture
+          cargo test --locked --lib pinned_images_load_a_laravel_schema_dump_as_the_project -- --ignored --nocapture
           cargo test --locked --lib a_mariadb_project_carries_its_data_across_both_switches -- --ignored --nocapture
           cargo test --locked --lib a_mysql_project_carries_its_data_across_both_switches -- --ignored --nocapture
           cargo test --locked --lib a_postgresql_project_carries_its_data_across_both_switches -- --ignored --nocapture

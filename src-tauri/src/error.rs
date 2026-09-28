@@ -361,6 +361,14 @@ impl ErrorInfo for ServiceError {
                     detail: detail.clone(),
                 },
             ),
+            Self::SchemaLoadFailed { name, detail } => (
+                "schemaLoadFailed",
+                "The schema dump of {{name}} could not be loaded: {{detail}}",
+                ErrorArgs::NameDetail {
+                    name: name.clone(),
+                    detail: detail.clone(),
+                },
+            ),
             Self::CopyDueTokenNotWritten { name, detail } => (
                 "copyDueTokenNotWritten",
                 "The copy-due token of {{name}} could not be written, the project keeps its mode: {{detail}}",

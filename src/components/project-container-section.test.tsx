@@ -21,7 +21,13 @@ const NOTHING_OWED: CopyDue = { database: false, cache: false };
 
 /** The recorded state of this project's pod, typed by the generated type. */
 function recordedState(state: Partial<ProjectPodState> = {}): ProjectPodState {
-  return { switchedOn: true, identity: IDENTITY, copyDue: NOTHING_OWED, ...state };
+  return {
+    switchedOn: true,
+    identity: IDENTITY,
+    copyDue: NOTHING_OWED,
+    carriesSchemaDump: false,
+    ...state,
+  };
 }
 
 afterEach(() => {
@@ -374,5 +380,46 @@ describe("a project whose data never reached its pod", () => {
     record(recordedState());
 
     await waitFor(() => expect(screen.queryByText(OWED)).toBeNull());
+  });
+});
+
+describe("a project that carries a Laravel schema dump", () => {
+  const NOTE = /cannot reload the schema dump/;
+
+  test.each([
+    ["en", /migrate:fresh, or db:wipe then migrate, cannot reload the schema dump/],
+    ["fr", /migrate:fresh, ou db:wipe puis migrate, ne peuvent pas recharger le dump de schéma/],
+  ])("says in %s that migrate:fresh cannot reload it", async (language, text) => {
+    await renderSection({
+      units: fullProject(),
+      recorded: recordedState({ carriesSchemaDump: true }),
+      language,
+    });
+    expect(screen.getByText(text)).toBeTruthy();
+  });
+
+  test("gives a way back that works: wipe, switch the pod off and on, migrate", async () => {
+    await renderSection({
+      units: fullProject(),
+      recorded: recordedState({ carriesSchemaDump: true }),
+    });
+    const note = screen.getByText(NOTE).textContent ?? "";
+    expect(note).toContain("db:wipe");
+    expect(note).toContain("switch the pod off and on again");
+    expect(note).toContain("database/schema/");
+  });
+
+  test("says nothing of a project without one", async () => {
+    await renderSection({ units: fullProject() });
+    expect(screen.queryByText(NOTE)).toBeNull();
+  });
+
+  test("follows the recorded state the backend sends", async () => {
+    const { record } = await renderSection({ units: fullProject() });
+    expect(screen.queryByText(NOTE)).toBeNull();
+
+    record(recordedState({ carriesSchemaDump: true }));
+
+    await waitFor(() => expect(screen.queryByText(NOTE)).toBeTruthy());
   });
 });

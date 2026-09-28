@@ -245,6 +245,7 @@ mod tests {
             octane: false,
             volume_key: "a1b2c3d4".into(),
             database: None,
+            schema_connection: None,
             cache: None,
             typesense: false,
             typesense_member: None,

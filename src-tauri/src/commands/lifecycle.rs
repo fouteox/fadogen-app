@@ -1465,15 +1465,37 @@ be consumed: {e}",
                             // would hide it from every future launch
                             // (review of PR #63).
                             if fully_deposited && shared_network_deposited {
-                                if let Err(e) = mode::database::finish(
+                                // The schema dump rides on the same boundary
+                                // as the gesture's (issue #153): a launch has
+                                // no copy to wait for, so it follows the
+                                // reconciliation directly.
+                                let finished = match mode::database::finish(
                                     &state.podman,
                                     &unit_paths.reference_dir,
                                     pod,
                                 )
                                 .await
                                 {
-                                    let error: AppError =
-                                        ServiceError::InitFailed(e.to_string()).into();
+                                    Ok(()) => {
+                                        mode::schema_dump::load_into_member(&state.podman, pod)
+                                            .await
+                                            .map(|_| ())
+                                    }
+                                    Err(e) => Err(e),
+                                };
+                                if let Err(e) = finished {
+                                    // A failed load keeps its own kind, which
+                                    // the page translates.
+                                    let error: AppError = match &e {
+                                        ServiceError::SchemaLoadFailed { name, detail } => {
+                                            ServiceError::SchemaLoadFailed {
+                                                name: name.clone(),
+                                                detail: detail.clone(),
+                                            }
+                                            .into()
+                                        }
+                                        _ => ServiceError::InitFailed(e.to_string()).into(),
+                                    };
                                     state
                                         .record_project_reconciliation_error(
                                             &pod.project_id,
