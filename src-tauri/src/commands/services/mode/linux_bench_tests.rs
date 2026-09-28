@@ -82,6 +82,9 @@ async fn bench_state() -> AppState {
     std::fs::create_dir_all(&data).expect("app data directory");
     paths::init_test_app_data_dir(data.clone());
     paths::ensure_dirs().expect("app directories");
+    // Every launch of the app generates the local CA the main Caddyfile
+    // loads, and Caddy panics on a missing root.
+    crate::domain::services::caddy::pki::ensure_certs_generated().expect("local CA");
     let url = format!("sqlite:{}?mode=rwc", data.join("bench.sqlite").display());
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(5)
@@ -290,7 +293,18 @@ async fn linux_bench_replays_the_launch_pass() {
         started.elapsed()
     );
     print_mode_status(&state).await;
+    if failure.is_some() {
+        print_proxy_logs(&state);
+    }
     assert!(failure.is_none());
+}
+
+/// What the Proxy local wrote before it stopped, the only trace of a start
+/// that failed.
+fn print_proxy_logs(state: &AppState) {
+    for line in state.caddy.logs.read().iter() {
+        println!("[bench] log caddy {line}");
+    }
 }
 
 #[tokio::test]
@@ -351,16 +365,10 @@ fn request_from_the_pod(args: &[&str]) -> (Option<i32>, String) {
 #[tokio::test]
 #[ignore = "requires the disposable Linux VM of the code bench"]
 async fn linux_bench_keeps_the_admin_api_from_the_pod() {
-    // Issue #313: the Proxy local the app starts listens for its admin API on
-    // a socket file, which no pod reaches, and still reloads through it.
-    let state = bench_state().await;
-    crate::domain::services::caddy::start_caddy_internal(
-        state.emitter.clone(),
-        &state.db,
-        &state.caddy,
-    )
-    .await
-    .expect("the Proxy local starts");
+    // Issue #313: the Proxy local the launch pass started listens for its
+    // admin API on a socket file, which no pod reaches, and still reloads
+    // through it.
+    let _state = bench_state().await;
 
     let socket = paths::caddy_admin_socket_path().expect("socket path");
     let mode = std::os::unix::fs::PermissionsExt::mode(
@@ -398,7 +406,6 @@ async fn linux_bench_keeps_the_admin_api_from_the_pod() {
     println!("[bench] admin load from the pod, Host forged: {load:?}");
     let reloaded = crate::domain::services::caddy::reload_caddy_internal().await;
     println!("[bench] reload through the socket: {reloaded:?}");
-    crate::domain::services::caddy::stop_caddy_internal(state.caddy.running.clone()).await;
 
     assert_eq!(mode, 0o600);
     assert_eq!(witness.0, Some(0));
