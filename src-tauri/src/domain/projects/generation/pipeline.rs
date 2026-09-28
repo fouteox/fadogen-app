@@ -856,7 +856,7 @@ mod tests {
         let parent = tempfile::tempdir().unwrap();
         let project = parent.path().join("test");
         seed_scaffolded_tree(&project);
-        let mut pipeline = native_pipeline(ScriptedCommands::new().oks(32));
+        let mut pipeline = native_pipeline(ScriptedCommands::new().oks(15));
         pipeline.request.queue_service = QueueService::Horizon;
         pipeline.request.queue_backend = QueueBackend::Valkey;
         pipeline.request.scout = true;
