@@ -96,8 +96,7 @@ impl ProjectService {
             return Err(ProjectError::AlreadyExists(request.path));
         }
 
-        let hostname = self.generate_unique_hostname(&request.name).await?;
-        let local_url = format!("https://{}.dev.localhost", hostname);
+        let local_url = self.unique_local_url(&request.name).await?;
 
         self.project_repo
             .create(request, &local_url, VERSION_DEFAULT)
@@ -282,16 +281,18 @@ impl ProjectService {
         Ok(!exists)
     }
 
-    /// Generates a unique hostname, appending -2, -3, etc. on collision.
-    async fn generate_unique_hostname(&self, base_name: &str) -> Result<String> {
+    /// The first local URL no project uses yet, its hostname sanitized from
+    /// the name and suffixed -2, -3, etc. on collision.
+    async fn unique_local_url(&self, base_name: &str) -> Result<String> {
         let base = caddy::sanitize_hostname(base_name);
 
-        for suffix in 1..=100 {
-            let hostname = caddy::deduplicated_hostname(&base, suffix);
-
-            let local_url = format!("https://{}.dev.localhost", hostname);
+        for n in 1..=100 {
+            let local_url = format!(
+                "https://{}.dev.localhost",
+                caddy::hostname_candidate(&base, n)
+            );
             if !self.project_repo.local_url_exists(&local_url).await? {
-                return Ok(hostname);
+                return Ok(local_url);
             }
         }
 
@@ -490,20 +491,7 @@ fn write_deletion_tombstone(project: &Project) -> Result<()> {
 mod tests {
     use super::*;
     use crate::domain::projects::DevMode;
-    use sqlx::sqlite::SqlitePoolOptions;
-
-    async fn setup() -> (tempfile::TempDir, ProjectService) {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let db_path = dir.path().join("fadogen-test.sqlite");
-        let url = format!("sqlite:{}?mode=rwc", db_path.display());
-        let pool = SqlitePoolOptions::new()
-            .max_connections(5)
-            .connect(&url)
-            .await
-            .expect("connect temp sqlite");
-        sqlx::migrate!().run(&pool).await.expect("run migrations");
-        (dir, ProjectService::new(pool))
-    }
+    use crate::domain::services::mode::projects::slug_from_local_url;
 
     async fn create(service: &ProjectService, name: &str, path: &str) -> String {
         let project = service
@@ -517,17 +505,12 @@ mod tests {
             })
             .await
             .expect("create project");
-        project
-            .local_url
-            .strip_prefix("https://")
-            .and_then(|rest| rest.strip_suffix(".dev.localhost"))
-            .expect("a generated local URL")
-            .to_string()
+        slug_from_local_url(&project).expect("a generated local URL")
     }
 
-    #[tokio::test]
-    async fn two_long_names_sharing_their_first_63_characters_get_two_slugs() {
-        let (_dir, service) = setup().await;
+    #[sqlx::test]
+    async fn two_long_names_sharing_their_first_63_characters_get_two_slugs(pool: SqlitePool) {
+        let service = ProjectService::new(pool);
         let name = "x".repeat(80);
 
         let first = create(&service, &name, "/projects/one").await;
@@ -537,11 +520,11 @@ mod tests {
         assert_eq!(second, format!("{}-2", "x".repeat(61)));
     }
 
-    #[tokio::test]
-    async fn a_deduplicated_slug_never_doubles_its_hyphen() {
+    #[sqlx::test]
+    async fn a_deduplicated_slug_never_doubles_its_hyphen(pool: SqlitePool) {
         // Shortening the base for its `-2` lands right after a hyphen: the
         // hyphen goes, so the suffix is never glued to a doubled one.
-        let (_dir, service) = setup().await;
+        let service = ProjectService::new(pool);
         let name = format!("{}-bbbbb", "a".repeat(60));
 
         create(&service, &name, "/projects/one").await;

@@ -260,7 +260,7 @@ fn remove_caddyfile_by_suffix(hostname: &str, suffix: &str) -> Result<()> {
 
 /// The longest a project slug may be: a DNS label, and within the identifier
 /// limits of PostgreSQL and MySQL the database name inherits.
-pub const MAX_SLUG_LEN: usize = 63;
+const MAX_SLUG_LEN: usize = 63;
 
 /// Cuts an ASCII slug to `max` characters without leaving a trailing hyphen.
 fn cut_slug(slug: &str, max: usize) -> &str {
@@ -292,7 +292,7 @@ pub fn sanitize_hostname(name: &str) -> String {
 
 /// The `n`th candidate for a sanitized `base`: the base itself for 1, else
 /// the base shortened so that it and its `-n` fit in [`MAX_SLUG_LEN`].
-pub fn deduplicated_hostname(base: &str, n: u32) -> String {
+pub fn hostname_candidate(base: &str, n: u32) -> String {
     if n == 1 {
         return base.to_string();
     }

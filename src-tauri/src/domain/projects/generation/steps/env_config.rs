@@ -10,7 +10,8 @@ use std::path::Path;
 type Result<T> = crate::domain::projects::error::Result<T>;
 
 /// The project's slug: the first hostname label of its resolved `APP_URL`,
-/// which `generate_unique_hostname` has already sanitized and deduplicated.
+/// which `ProjectService::unique_local_url` has already sanitized and
+/// deduplicated.
 pub fn project_slug(app_url: &str) -> String {
     let host = app_url.split("://").nth(1).unwrap_or(app_url);
     let label = host.split(['.', ':', '/']).next().unwrap_or(host);
@@ -194,6 +195,7 @@ pub async fn configure_env(
 mod tests {
     use super::*;
     use crate::domain::projects::generation::model::*;
+    use crate::domain::projects::generation::steps::packages::env_value;
 
     const TEST_APP_URL: &str = "https://myapp.dev.localhost";
 
@@ -323,11 +325,8 @@ mod tests {
         assert!(!values.iter().any(|(k, _)| *k == "REDIS_PORT"));
     }
 
-    fn value<'a>(values: &'a [(&'static str, String)], key: &str) -> Option<&'a str> {
-        values
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| v.as_str())
+    fn writes(values: &[(&'static str, String)], key: &str) -> bool {
+        values.iter().any(|(k, _)| *k == key)
     }
 
     fn queued_on(
@@ -351,10 +350,10 @@ mod tests {
             let request = queued_on(QueueService::Native, backend);
             let values = build_env_values(&request, &default_ports(), TEST_APP_URL);
 
-            assert_eq!(value(&values, "REDIS_PREFIX"), Some("myapp-database-"));
-            assert_eq!(value(&values, "HORIZON_PREFIX"), None);
-            assert_eq!(value(&values, "APP_NAME"), None);
-            assert_eq!(value(&values, "CACHE_PREFIX"), None);
+            assert_eq!(env_value(&values, "REDIS_PREFIX"), "myapp-database-");
+            for key in ["HORIZON_PREFIX", "APP_NAME", "CACHE_PREFIX"] {
+                assert!(!writes(&values, key), "{key}");
+            }
         }
     }
 
@@ -363,8 +362,8 @@ mod tests {
         let request = queued_on(QueueService::Horizon, QueueBackend::Redis);
         let values = build_env_values(&request, &default_ports(), TEST_APP_URL);
 
-        assert_eq!(value(&values, "REDIS_PREFIX"), Some("myapp-database-"));
-        assert_eq!(value(&values, "HORIZON_PREFIX"), Some("myapp-horizon:"));
+        assert_eq!(env_value(&values, "REDIS_PREFIX"), "myapp-database-");
+        assert_eq!(env_value(&values, "HORIZON_PREFIX"), "myapp-horizon:");
     }
 
     #[test]
@@ -372,8 +371,8 @@ mod tests {
         let request = queued_on(QueueService::Native, QueueBackend::Database);
         let values = build_env_values(&request, &default_ports(), TEST_APP_URL);
 
-        assert_eq!(value(&values, "REDIS_PREFIX"), None);
-        assert_eq!(value(&values, "HORIZON_PREFIX"), None);
+        assert!(!writes(&values, "REDIS_PREFIX"));
+        assert!(!writes(&values, "HORIZON_PREFIX"));
     }
 
     #[test]
@@ -381,29 +380,23 @@ mod tests {
         // `My App` and `my-app` both give `my_app` to `Str::slug`, and the
         // deduplication gives them two slugs.
         let first = caddy::sanitize_hostname("My App");
-        let second = caddy::deduplicated_hostname(&caddy::sanitize_hostname("my-app"), 2);
+        let second = caddy::hostname_candidate(&caddy::sanitize_hostname("my-app"), 2);
         let request = queued_on(QueueService::Horizon, QueueBackend::Valkey);
 
         let prefixes = [first, second].map(|slug| {
             let app_url = format!("https://{slug}.dev.localhost");
             let values = build_env_values(&request, &default_ports(), &app_url);
-            (
-                value(&values, "REDIS_PREFIX").map(str::to_string),
-                value(&values, "HORIZON_PREFIX").map(str::to_string),
-            )
+            [
+                env_value(&values, "REDIS_PREFIX").to_string(),
+                env_value(&values, "HORIZON_PREFIX").to_string(),
+            ]
         });
 
         assert_eq!(
             prefixes,
             [
-                (
-                    Some("my-app-database-".into()),
-                    Some("my-app-horizon:".into())
-                ),
-                (
-                    Some("my-app-2-database-".into()),
-                    Some("my-app-2-horizon:".into())
-                ),
+                ["my-app-database-", "my-app-horizon:"],
+                ["my-app-2-database-", "my-app-2-horizon:"],
             ]
         );
     }
