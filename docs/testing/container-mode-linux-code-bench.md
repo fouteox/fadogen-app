@@ -170,6 +170,34 @@ Sur le watcher corrigé, la trace est identique, et les huit tests du module pas
 
 Non joué : Fedora 42, inotify ne dépendant pas de la distribution, et la séquence réelle de vp, verrou, dossier temporaire puis renommage, que le test ne rejoue pas. Le commit qui suit l'arbre joué descend dans la décision pure le tri des natures d'événement, et y admet le renommage d'un dossier ancêtre, que inotify rend en `Modify(Name(To))` sans drapeau de dossier : tenu par les tests de la fonction pure, lu dans le code de `notify` 8.2.0, jamais joué sous Linux.
 
+## Rejeu pour #313
+
+Rejeu du 2026-09-28 sur Debian 13, sur l'arbre du commit `e73a859c` de la branche qui corrige [#313](https://github.com/fouteox/tauri-fadogen/issues/313), par `make test-linux-bench` d'un seul tenant, une VM jetable à 4 vCPU et 12 Gio, pilote sorti en 0. Le Proxy local sert désormais son API d'administration sur `admin.sock`, dans le dossier de données de Caddy, en mode `0600`, et plus sur `localhost:2019`.
+
+Deux étapes suivent la passe de lancement. La première sonde le Proxy local que cette passe a démarré, depuis le membre PHP du pod de `benchmaria`, par la passerelle `169.254.1.3` que pasta mappe sur le loopback de l'hôte. Le témoin joint le port HTTP du même Caddy par la même passerelle, pour qu'un port d'administration muet ne soit pas une passerelle morte. La seconde joue la qualification ignorée sur le Caddy 2.11.4 épinglé de la VM.
+
+```
+== admin API of the Proxy local out of reach of the pod
+[bench] admin socket /home/admin/fadogen-bench/app/caddy/admin.sock mode 600
+[bench] admin witness, HTTP port from the pod: (Some(0), "301")
+[bench] admin read from the pod: (Some(7), "000")
+[bench] admin read from the pod, Host forged: (Some(7), "000")
+[bench] admin load from the pod, Host forged: (Some(7), "000")
+[bench] reload through the socket: Ok(())
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1601 filtered out; finished in 0.85s
+== admin socket of the pinned Caddy
+test domain::services::caddy::admin_socket_tests::a_socket_path_too_long_stops_caddy_instead_of_leaving_it_without_api ... ok
+test domain::services::caddy::admin_socket_tests::the_proxy_local_serves_its_admin_api_on_the_private_socket_only ... ok
+```
+
+curl sort en 7, connexion refusée, sur les trois requêtes, alors que le triage du 2026-09-27 lisait 403 sans `Host` forgé, 200 avec, et un `POST /load` que l'hôte servait aussitôt. Le rechargement de l'app, `caddy reload --config`, rejoint le socket par l'adresse que le Caddyfile porte.
+
+Défaut du banc trouvé en chemin : `bench_state` n'appelait pas `ensure_certs_generated`, que tout lancement de l'app appelle. Le dossier `pki` restait vide, et le Proxy local que la passe de lancement réconcilie paniquait sur la racine absente, dans `caddypki.(*CA).Provision`, par `index out of range [0] with length 0`, avec ou sans la directive `admin`. La passe rendait `InitFailed("... Caddy exited during startup (exit status: 2)")`. `bench_state` génère désormais l'autorité, et la passe rend `None` en 232 ms. Les rejeux précédents rendaient `None` sans ce correctif : la cause de l'écart n'est pas isolée. La piste la plus probable, non vérifiée, est la surveillance de démarrage des singletons de [#219](https://github.com/fouteox/tauri-fadogen/issues/219), qui fait remonter la mort de Caddy.
+
+Étrangers à #313, au même banc : la suite entière du crate rend `1573 passed; 2 failed; 27 ignored`, les deux échecs étant des tests de l'intégration zsh, `a_zdotdir_set_by_zshenv_moves_only_the_later_files` et `every_zsh_puts_the_shims_directory_first`, sur une VM où `which zsh` ne rend rien. Et `shared.sh` ne récupère plus l'archive de Typesense, `gzip: stdin: not in gzip format`, si bien que la ligne « typesense from the member » reste vide.
+
+Non joué : Fedora 42, la directive ne dépendant pas de la distribution, et Windows, porté par [#315](https://github.com/fouteox/tauri-fadogen/issues/315).
+
 ## Ce qui contredit ou déplace l'existant
 
 À lire d'abord. Sept défauts, chacun devenu une issue du milestone, aucun corrigé par ce banc. [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204) le sont depuis, voir le [rejeu](#rejeu-pour-203-et-204), qui renverse aussi le diagnostic du second. [#207](https://github.com/fouteox/tauri-fadogen/issues/207) l'est aussi, voir son [rejeu](#rejeu-pour-207).
