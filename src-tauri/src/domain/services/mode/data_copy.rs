@@ -541,9 +541,14 @@ fn preflight(copy: &DataCopy<'_>) -> Option<Preflight> {
 }
 
 /// Refuses a copy whose source carries an extension the load could not
-/// create, naming each one.
+/// create, naming each one when every name can be shown.
 fn refuse_superuser_extensions(copy: &MemberCopy<'_>, printed: &str) -> Result<()> {
-    let extensions = superuser_extensions(printed);
+    let Some(extensions) = superuser_extensions(printed) else {
+        return Err(copy.failure(
+            "the native database uses extensions only a superuser can create, whose names are \
+             not shown; drop them from the native database, the target was left untouched",
+        ));
+    };
     if extensions.is_empty() {
         return Ok(());
     }
@@ -1231,20 +1236,22 @@ fn postgres_extensions_probe(copy: &DataCopy<'_>) -> String {
     )
 }
 
-/// The names the probe printed. Each line is a catalog name and carries
-/// nothing of the project, but only one shaped like an extension name is
-/// kept, so nothing else a client could print ever reaches an error.
-fn superuser_extensions(printed: &str) -> Vec<String> {
+/// The names the probe printed, `None` when a line is not shaped like an
+/// extension name. Each line is a catalog name and carries nothing of the
+/// project, but only one of that shape is ever shown, so nothing else a
+/// client could print reaches an error. A line of another shape is still an
+/// extension the load would be refused, a custom one named `acme.audit` for
+/// one, so it is never read as no extension at all.
+fn superuser_extensions(printed: &str) -> Option<Vec<String>> {
     printed
         .lines()
         .map(str::trim)
-        .filter(|line| {
-            !line.is_empty()
-                && line
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            line.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                .then(|| line.to_string())
         })
-        .map(str::to_string)
         .collect()
 }
 
@@ -2567,21 +2574,51 @@ mod tests {
     }
 
     #[test]
-    fn only_a_plausible_extension_name_is_kept_from_the_probe() {
-        assert!(superuser_extensions("").is_empty());
-        assert!(superuser_extensions("\n").is_empty());
+    fn only_a_plausible_extension_name_is_named_from_the_probe() {
+        assert_eq!(superuser_extensions(""), Some(vec![]));
+        assert_eq!(superuser_extensions("\n"), Some(vec![]));
         assert_eq!(
             superuser_extensions("pg_stat_statements\n"),
-            ["pg_stat_statements"]
+            Some(vec!["pg_stat_statements".to_string()])
         );
         assert_eq!(
             superuser_extensions("adminpack\npg_stat_statements\nuuid-ossp\n"),
-            ["adminpack", "pg_stat_statements", "uuid-ossp"]
+            Some(
+                ["adminpack", "pg_stat_statements", "uuid-ossp"]
+                    .map(String::from)
+                    .to_vec()
+            )
         );
-        // Anything else is not a catalog name and never reaches the error.
-        assert_eq!(
-            superuser_extensions("not an extension\nhstore\nx';\n"),
-            ["hstore"]
+        // A line of another shape never reaches the error, and it is not
+        // read as no extension either: a custom extension may be named
+        // `acme.audit`, and the load would be refused it all the same.
+        assert_eq!(superuser_extensions("acme.audit\n"), None);
+        assert_eq!(superuser_extensions("hstore\nx';\n"), None);
+    }
+
+    #[tokio::test]
+    async fn a_probe_naming_an_extension_it_cannot_show_still_refuses_the_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let podman = member_running().ssh_output(output(0, "acme.audit\n"));
+
+        let failure = copy_database(
+            &podman,
+            &postgres_into_the_container(dir.path()),
+            &silent_emitter(),
+        )
+        .await
+        .expect_err("the copy is refused");
+
+        let ServiceError::DataCopyFailed { name, detail } = &failure else {
+            panic!("{failure}");
+        };
+        assert_eq!(name, "app");
+        assert!(!detail.contains("acme"), "{detail}");
+        assert!(detail.contains("only a superuser can create"), "{detail}");
+        assert_eq!(podman.calls().len(), 2, "no phase followed the probe");
+        assert!(
+            std::fs::read_dir(dir.path()).is_ok_and(|mut entries| entries.next().is_none()),
+            "no backup was taken"
         );
     }
 }
