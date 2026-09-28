@@ -352,8 +352,8 @@ mod tests {
     #[test]
     fn a_short_slug_gets_a_dotted_bucket_no_other_slug_can_reach() {
         // S3 bucket names are 3 to 63 characters. No slug carries a dot, so
-        // `a.0` can never be the bucket of another project, where `a-app`
-        // was the bucket of the project `a-app` too.
+        // `a.0` can never be the bucket of another project, the project
+        // `a-app` included.
         for (slug, bucket) in [("a", "a.0"), ("ab", "ab.0"), ("a-app", "a-app")] {
             let name = bucket_name(&format!("https://{slug}.dev.localhost"));
             assert_eq!(name, bucket);

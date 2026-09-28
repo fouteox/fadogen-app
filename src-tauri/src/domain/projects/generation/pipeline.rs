@@ -846,6 +846,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_generated_redis_horizon_scout_env_carries_the_slug_prefixes_the_switch_reads() {
+        use crate::domain::services::mode::cache_prefixes;
+        use crate::domain::services::mode::env_services::{Dialect, lookup};
+        use crate::domain::units::catalog::CachePrefixes;
+
         // The whole chain on the scaffold `composer create-project` leaves,
         // then the `.env` read back the way the switch reads it to copy the
         // project's keys: the prefixes it finds are the ones written.
@@ -861,13 +865,7 @@ mod tests {
         pipeline.run(parent.path()).await.unwrap();
 
         let env = std::fs::read_to_string(project.join(".env")).unwrap();
-        let named = |key: &str| {
-            crate::domain::services::mode::env_services::lookup(
-                &env,
-                key,
-                crate::domain::services::mode::env_services::Dialect::Laravel,
-            )
-        };
+        let named = |key: &str| lookup(&env, key, Dialect::Laravel);
         assert_eq!(named("REDIS_PREFIX").as_deref(), Some("my-app-2-database-"));
         assert_eq!(
             named("HORIZON_PREFIX").as_deref(),
@@ -877,8 +875,8 @@ mod tests {
         assert_eq!(named("APP_NAME").as_deref(), Some("Laravel"));
         assert_eq!(named("CACHE_PREFIX"), None);
         assert_eq!(
-            crate::domain::services::mode::cache_prefixes::laravel(&named),
-            crate::domain::units::catalog::CachePrefixes::Known(vec![
+            cache_prefixes::laravel(&named),
+            CachePrefixes::Known(vec![
                 "my-app-2-database-".into(),
                 "my-app-2-horizon:".into(),
             ])
