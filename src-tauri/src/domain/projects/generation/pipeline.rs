@@ -845,6 +845,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_generated_redis_horizon_scout_env_carries_the_slug_prefixes_the_switch_reads() {
+        // The whole chain on the scaffold `composer create-project` leaves,
+        // then the `.env` read back the way the switch reads it to copy the
+        // project's keys: the prefixes it finds are the ones written.
+        let parent = tempfile::tempdir().unwrap();
+        let project = parent.path().join("test");
+        seed_scaffolded_tree(&project);
+        let mut pipeline = native_pipeline(ScriptedCommands::new().oks(32));
+        pipeline.request.queue_service = QueueService::Horizon;
+        pipeline.request.queue_backend = QueueBackend::Valkey;
+        pipeline.request.scout = true;
+        pipeline.app_url = "https://my-app-2.dev.localhost".into();
+
+        pipeline.run(parent.path()).await.unwrap();
+
+        let env = std::fs::read_to_string(project.join(".env")).unwrap();
+        let named = |key: &str| {
+            crate::domain::services::mode::env_services::lookup(
+                &env,
+                key,
+                crate::domain::services::mode::env_services::Dialect::Laravel,
+            )
+        };
+        assert_eq!(named("REDIS_PREFIX").as_deref(), Some("my-app-2-database-"));
+        assert_eq!(
+            named("HORIZON_PREFIX").as_deref(),
+            Some("my-app-2-horizon:")
+        );
+        assert_eq!(named("SCOUT_PREFIX").as_deref(), Some("my-app-2_"));
+        assert_eq!(named("APP_NAME").as_deref(), Some("Laravel"));
+        assert_eq!(named("CACHE_PREFIX"), None);
+        assert_eq!(
+            crate::domain::services::mode::cache_prefixes::laravel(&named),
+            crate::domain::units::catalog::CachePrefixes::Known(vec![
+                "my-app-2-database-".into(),
+                "my-app-2-horizon:".into(),
+            ])
+        );
+    }
+
+    #[tokio::test]
     async fn a_garage_the_pod_will_carry_asks_nothing_of_a_native_garage() {
         // On a platform with no native Garage the bucket cannot be created
         // at generation time: no native binary exists to create it, and the
@@ -957,9 +998,11 @@ mod tests {
             env_pairs(&packages_env(&ScriptedCommands::new().oks(2), &request, &ports).await);
 
         // The page knows no project: whether Scout indexes through a queue
-        // is the project's choice, true only where a worker runs.
+        // is the project's choice, true only where a worker runs, and the
+        // prefix of its collections is its own.
         let mut expected = written;
         expected.remove("SCOUT_QUEUE");
+        expected.remove("SCOUT_PREFIX");
         let block = crate::domain::services::typesense::credentials::for_port(8109);
         assert_eq!(env_pairs(&block.env_string), expected);
     }

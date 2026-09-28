@@ -72,6 +72,15 @@ pub fn build_env_values(
                 values.push(("SESSION_DRIVER", "redis".into()));
                 values.push(("REDIS_HOST", "127.0.0.1".into()));
                 values.push(("REDIS_PORT", redis_port.to_string()));
+                // Every project shares the instance: the connection prefix
+                // is what isolates its keys, cache ones included, and Laravel
+                // derives it from APP_NAME, which two projects may share.
+                // The slug they cannot.
+                let slug = project_slug(app_url);
+                values.push(("REDIS_PREFIX", format!("{slug}-database-")));
+                if request.queue_service == QueueService::Horizon {
+                    values.push(("HORIZON_PREFIX", format!("{slug}-horizon:")));
+                }
             }
             QueueBackend::Database => {
                 values.push(("QUEUE_CONNECTION", "database".into()));
@@ -312,6 +321,91 @@ mod tests {
                 .any(|(k, v)| *k == "QUEUE_CONNECTION" && v == "database")
         );
         assert!(!values.iter().any(|(k, _)| *k == "REDIS_PORT"));
+    }
+
+    fn value<'a>(values: &'a [(&'static str, String)], key: &str) -> Option<&'a str> {
+        values
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn queued_on(
+        queue_service: QueueService,
+        backend: QueueBackend,
+    ) -> CreateLaravelProjectRequest {
+        CreateLaravelProjectRequest {
+            project_name: "My App".into(),
+            queue_service,
+            queue_backend: backend,
+            ..base_request()
+        }
+    }
+
+    #[test]
+    fn a_redis_or_valkey_project_prefixes_its_connection_with_its_slug() {
+        // Laravel 12's own spelling, `Str::slug(APP_NAME).'-database-'`,
+        // applied to the slug: two display names can slug alike, two slugs
+        // never do. APP_NAME stays the name the developer typed.
+        for backend in [QueueBackend::Redis, QueueBackend::Valkey] {
+            let request = queued_on(QueueService::Native, backend);
+            let values = build_env_values(&request, &default_ports(), TEST_APP_URL);
+
+            assert_eq!(value(&values, "REDIS_PREFIX"), Some("myapp-database-"));
+            assert_eq!(value(&values, "HORIZON_PREFIX"), None);
+            assert_eq!(value(&values, "APP_NAME"), None);
+            assert_eq!(value(&values, "CACHE_PREFIX"), None);
+        }
+    }
+
+    #[test]
+    fn a_horizon_project_prefixes_horizon_with_its_slug_too() {
+        let request = queued_on(QueueService::Horizon, QueueBackend::Redis);
+        let values = build_env_values(&request, &default_ports(), TEST_APP_URL);
+
+        assert_eq!(value(&values, "REDIS_PREFIX"), Some("myapp-database-"));
+        assert_eq!(value(&values, "HORIZON_PREFIX"), Some("myapp-horizon:"));
+    }
+
+    #[test]
+    fn a_database_queue_writes_no_redis_prefix() {
+        let request = queued_on(QueueService::Native, QueueBackend::Database);
+        let values = build_env_values(&request, &default_ports(), TEST_APP_URL);
+
+        assert_eq!(value(&values, "REDIS_PREFIX"), None);
+        assert_eq!(value(&values, "HORIZON_PREFIX"), None);
+    }
+
+    #[test]
+    fn two_names_that_slug_alike_get_two_redis_prefixes() {
+        // `My App` and `my-app` both give `my_app` to `Str::slug`, and the
+        // deduplication gives them two slugs.
+        let first = caddy::sanitize_hostname("My App");
+        let second = caddy::deduplicated_hostname(&caddy::sanitize_hostname("my-app"), 2);
+        let request = queued_on(QueueService::Horizon, QueueBackend::Valkey);
+
+        let prefixes = [first, second].map(|slug| {
+            let app_url = format!("https://{slug}.dev.localhost");
+            let values = build_env_values(&request, &default_ports(), &app_url);
+            (
+                value(&values, "REDIS_PREFIX").map(str::to_string),
+                value(&values, "HORIZON_PREFIX").map(str::to_string),
+            )
+        });
+
+        assert_eq!(
+            prefixes,
+            [
+                (
+                    Some("my-app-database-".into()),
+                    Some("my-app-horizon:".into())
+                ),
+                (
+                    Some("my-app-2-database-".into()),
+                    Some("my-app-2-horizon:".into())
+                ),
+            ]
+        );
     }
 
     #[test]

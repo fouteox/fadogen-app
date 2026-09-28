@@ -287,11 +287,7 @@ impl ProjectService {
         let base = caddy::sanitize_hostname(base_name);
 
         for suffix in 1..=100 {
-            let hostname = if suffix == 1 {
-                base.clone()
-            } else {
-                format!("{}-{}", base, suffix)
-            };
+            let hostname = caddy::deduplicated_hostname(&base, suffix);
 
             let local_url = format!("https://{}.dev.localhost", hostname);
             if !self.project_repo.local_url_exists(&local_url).await? {
@@ -488,4 +484,69 @@ fn write_deletion_tombstone(project: &Project) -> Result<()> {
                 project.name
             ))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::projects::DevMode;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn setup() -> (tempfile::TempDir, ProjectService) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db_path = dir.path().join("fadogen-test.sqlite");
+        let url = format!("sqlite:{}?mode=rwc", db_path.display());
+        let pool = SqlitePoolOptions::new()
+            .max_connections(5)
+            .connect(&url)
+            .await
+            .expect("connect temp sqlite");
+        sqlx::migrate!().run(&pool).await.expect("run migrations");
+        (dir, ProjectService::new(pool))
+    }
+
+    async fn create(service: &ProjectService, name: &str, path: &str) -> String {
+        let project = service
+            .create_project(CreateProjectRequest {
+                name: name.to_string(),
+                path: path.to_string(),
+                watched_directory_id: None,
+                mode: DevMode::Native,
+                container_born_on: false,
+                octane: false,
+            })
+            .await
+            .expect("create project");
+        project
+            .local_url
+            .strip_prefix("https://")
+            .and_then(|rest| rest.strip_suffix(".dev.localhost"))
+            .expect("a generated local URL")
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn two_long_names_sharing_their_first_63_characters_get_two_slugs() {
+        let (_dir, service) = setup().await;
+        let name = "x".repeat(80);
+
+        let first = create(&service, &name, "/projects/one").await;
+        let second = create(&service, &name, "/projects/two").await;
+
+        assert_eq!(first, "x".repeat(63));
+        assert_eq!(second, format!("{}-2", "x".repeat(61)));
+    }
+
+    #[tokio::test]
+    async fn a_deduplicated_slug_never_doubles_its_hyphen() {
+        // Shortening the base for its `-2` lands right after a hyphen: the
+        // hyphen goes, so the suffix is never glued to a doubled one.
+        let (_dir, service) = setup().await;
+        let name = format!("{}-bbbbb", "a".repeat(60));
+
+        create(&service, &name, "/projects/one").await;
+        let second = create(&service, &name, "/projects/two").await;
+
+        assert_eq!(second, format!("{}-2", "a".repeat(60)));
+    }
 }
