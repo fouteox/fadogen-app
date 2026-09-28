@@ -82,6 +82,9 @@ async fn bench_state() -> AppState {
     std::fs::create_dir_all(&data).expect("app data directory");
     paths::init_test_app_data_dir(data.clone());
     paths::ensure_dirs().expect("app directories");
+    // Every launch of the app generates the local CA the main Caddyfile
+    // loads, and Caddy panics on a missing root.
+    crate::domain::services::caddy::pki::ensure_certs_generated().expect("local CA");
     let url = format!("sqlite:{}?mode=rwc", data.join("bench.sqlite").display());
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(5)
@@ -290,7 +293,18 @@ async fn linux_bench_replays_the_launch_pass() {
         started.elapsed()
     );
     print_mode_status(&state).await;
+    if failure.is_some() {
+        print_proxy_logs(&state);
+    }
     assert!(failure.is_none());
+}
+
+/// What the Proxy local wrote before it stopped, the only trace of a start
+/// that failed.
+fn print_proxy_logs(state: &AppState) {
+    for line in state.caddy.logs.read().iter() {
+        println!("[bench] log caddy {line}");
+    }
 }
 
 #[tokio::test]
@@ -327,4 +341,80 @@ async fn linux_bench_probes_the_project_write() {
     println!("[bench] probe of a tree the user does not own: {refused:?}");
     written.expect("the member can write into the project");
     assert!(refused.is_err());
+}
+
+/// What a request gets from the PHP member of the project pod, through the
+/// gateway pasta maps to the host loopback: curl's exit code and the HTTP
+/// status it read.
+#[cfg(unix)]
+fn request_from_the_pod(args: &[&str]) -> (Option<i32>, String) {
+    let member = format!("fadogen-{}-php", required(PROJECT_NAME));
+    let output = std::process::Command::new("podman")
+        .args(["exec", &member, "curl", "-s", "-m", "5", "-o", "/dev/null"])
+        .args(["-w", "%{http_code}"])
+        .args(args)
+        .output()
+        .expect("podman exec");
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    )
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires the disposable Linux VM of the code bench"]
+async fn linux_bench_keeps_the_admin_api_from_the_pod() {
+    // Issue #313: the Proxy local the launch pass started listens for its
+    // admin API on a socket file, which no pod reaches, and still reloads
+    // through it.
+    let _state = bench_state().await;
+
+    let socket = paths::caddy_admin_socket_path().expect("socket path");
+    let mode = std::os::unix::fs::PermissionsExt::mode(
+        &std::fs::metadata(&socket)
+            .expect("the admin socket")
+            .permissions(),
+    ) & 0o777;
+    println!("[bench] admin socket {} mode {mode:o}", socket.display());
+    // The witness: the same member reaches the same Caddy through the same
+    // gateway on its HTTP port, so a silent admin port is not a dead gateway.
+    let host = format!("Host: {}.dev.localhost", required(PROJECT_NAME));
+    let witness = request_from_the_pod(&["-H", &host, "http://169.254.1.3/"]);
+    println!("[bench] admin witness, HTTP port from the pod: {witness:?}");
+    let read = request_from_the_pod(&["http://169.254.1.3:2019/config/"]);
+    println!("[bench] admin read from the pod: {read:?}");
+    let forged = ["-H", "Host: localhost:2019"];
+    let forged_read =
+        request_from_the_pod(&[&forged[..], &["http://169.254.1.3:2019/config/"]].concat());
+    println!("[bench] admin read from the pod, Host forged: {forged_read:?}");
+    let load = request_from_the_pod(
+        &[
+            &forged[..],
+            &[
+                "-X",
+                "POST",
+                "-H",
+                "Content-Type: text/caddyfile",
+                "--data-binary",
+                ":8099\nrespond pwned",
+                "http://169.254.1.3:2019/load",
+            ],
+        ]
+        .concat(),
+    );
+    println!("[bench] admin load from the pod, Host forged: {load:?}");
+    let reloaded = crate::domain::services::caddy::reload_caddy_internal().await;
+    println!("[bench] reload through the socket: {reloaded:?}");
+
+    assert_eq!(mode, 0o600);
+    assert_eq!(witness.0, Some(0));
+    assert_ne!(witness.1, "000");
+    // No HTTP answer at all, whether pasta refuses the connection or closes
+    // it: a 403 would still be the API answering.
+    for (code, status) in [read, forged_read, load] {
+        assert_ne!(code, Some(0));
+        assert_eq!(status, "000");
+    }
+    assert!(reloaded.is_ok());
 }
