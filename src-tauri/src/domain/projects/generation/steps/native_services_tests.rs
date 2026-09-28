@@ -221,7 +221,11 @@ async fn scout_env_indexes_and_finds_a_document_in_the_native_typesense() {
     let server = DisposableTypesense::start().await;
 
     // The address and the key below come from the generated block alone.
-    let values = scout_env_values(false, server.api_port);
+    let values = scout_env_values(
+        false,
+        server.api_port,
+        "https://qualification.dev.localhost",
+    );
     let base = format!(
         "{}://{}:{}",
         env_value(&values, "TYPESENSE_PROTOCOL"),
