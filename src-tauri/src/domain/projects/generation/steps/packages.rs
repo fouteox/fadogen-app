@@ -5,6 +5,7 @@ use crate::domain::projects::generation::pipeline::EnvServicePorts;
 use crate::domain::projects::generation::process::{CommandRunner, GenerationTooling};
 use crate::domain::projects::generation::steps::env_config;
 use crate::domain::services::caddy::shared_service_host;
+use crate::domain::services::garage::bucket_name::dot_reserved_affixes;
 use crate::domain::services::garage::buckets;
 use crate::domain::services::garage::model::{
     GARAGE_ACCESS_KEY_ID, GARAGE_DEFAULT_S3_PORT, GARAGE_REGION, GARAGE_SECRET_ACCESS_KEY,
@@ -151,14 +152,21 @@ async fn install_octane(
 /// The project's Garage bucket, derived from the same slug as its database.
 ///
 /// S3 bucket names are 3 to 63 characters. The slug is already bounded to 63,
-/// and a one- or two-character slug is completed by `.0`: no slug carries a
-/// dot, so no other project's bucket can ever be the same.
+/// and a one- or two-character slug is completed by `.0`. A slug carrying an
+/// affix the naming rules reserve has hyphens turned into dots by
+/// [`dot_reserved_affixes`], which keeps its length but for two slugs of
+/// under 25 characters that it closes with `.0`.
+///
+/// No slug carries a dot, so no other project's bucket can ever be the same:
+/// turning the dots of a dotted bucket back into hyphens gives its own slug.
+/// The `.0` forms are the only ones this does not undo, and the slugs it
+/// would give, `a-0` or `sthree-s3alias-0`, keep a bucket without that end.
 pub(super) fn bucket_name(app_url: &str) -> String {
     let slug = env_config::project_slug(app_url);
     if slug.len() < 3 {
         return format!("{slug}.0");
     }
-    slug
+    dot_reserved_affixes(&slug)
 }
 
 /// The S3 block written to the project's `.env`: the keys that address the
@@ -358,6 +366,191 @@ mod tests {
             let name = bucket_name(&format!("https://{slug}.dev.localhost"));
             assert_eq!(name, bucket);
             assert_eq!(validate_bucket_name(&name), Ok(()), "{name}");
+        }
+    }
+
+    fn bucket_of(slug: &str) -> String {
+        bucket_name(&format!("https://{slug}.dev.localhost"))
+    }
+
+    #[test]
+    fn a_reserved_affix_turns_its_last_hyphen_into_a_dot() {
+        for (slug, bucket) in [
+            ("xn--abc", "xn-.abc"),
+            ("sthree-shop", "sthree.shop"),
+            ("amzn-s3-demo-shop", "amzn-s3-demo.shop"),
+            ("photos-s3alias", "photos.s3alias"),
+            ("shop--ol-s3", "shop--ol.s3"),
+            ("shop--x-s3", "shop--x.s3"),
+            ("shop--table-s3", "shop--table.s3"),
+            ("sthree-photos-s3alias", "sthree.photos.s3alias"),
+        ] {
+            let name = bucket_of(slug);
+            assert_eq!(name, bucket);
+            assert_eq!(validate_bucket_name(&name), Ok(()), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_label_a_dot_opens_is_dotted_in_turn_when_it_starts_with_xn() {
+        // A dot opens a new label, and no label may start with `xn--`.
+        for (slug, bucket) in [
+            ("sthree-xn--abc", "sthree.xn-.abc"),
+            ("amzn-s3-demo-xn--abc", "amzn-s3-demo.xn-.abc"),
+            ("xn--xn--abc", "xn-.xn-.abc"),
+            ("sthree-xn--abc-s3alias", "sthree.xn-.abc.s3alias"),
+            ("xn--xn--x-s3", "xn-.xn-.x.s3"),
+            ("sthree-xn---s3alias", "sthree.xn.-.s3alias"),
+        ] {
+            let name = bucket_of(slug);
+            assert_eq!(name, bucket);
+            assert_eq!(validate_bucket_name(&name), Ok(()), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_prefix_and_a_suffix_that_touch_close_the_bucket_with_a_zero() {
+        // The prefix's dot and the suffix's dot would be adjacent, which no
+        // bucket name allows: the suffix's hyphen goes and `.0` closes the
+        // name, a form only a short slug otherwise gets.
+        for (slug, bucket) in [
+            ("sthree--s3alias", "sthree.s3alias.0"),
+            ("amzn-s3-demo--s3alias", "amzn-s3-demo.s3alias.0"),
+        ] {
+            let name = bucket_of(slug);
+            assert_eq!(name, bucket);
+            assert_eq!(validate_bucket_name(&name), Ok(()), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_xn_prefix_touching_a_suffix_gives_its_dot_to_its_other_hyphen() {
+        for (slug, bucket) in [
+            ("xn---s3alias", "xn.-.s3alias"),
+            ("xn--xn---s3alias", "xn-.xn.-.s3alias"),
+        ] {
+            let name = bucket_of(slug);
+            assert_eq!(name, bucket);
+            assert_eq!(validate_bucket_name(&name), Ok(()), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_full_length_slug_of_chained_prefixes_touching_a_suffix_keeps_its_length() {
+        let slug = format!("sthree-{}-s3alias", "xn--".repeat(12));
+        assert_eq!(slug.len(), 63);
+        assert_eq!(
+            env_config::project_slug(&format!("https://{slug}.dev.localhost")),
+            slug
+        );
+
+        let name = bucket_of(&slug);
+        assert_eq!(name.len(), 63);
+        assert_eq!(validate_bucket_name(&name), Ok(()), "{name}");
+    }
+
+    #[test]
+    fn a_valid_or_short_slug_keeps_its_bucket() {
+        for (slug, bucket) in [
+            ("myapp", "myapp"),
+            ("my-app-2", "my-app-2"),
+            ("my-xn--app", "my-xn--app"),
+            ("s3alias", "s3alias"),
+            ("a", "a.0"),
+            ("ab", "ab.0"),
+        ] {
+            assert_eq!(bucket_of(slug), bucket);
+        }
+    }
+
+    #[test]
+    fn a_full_length_slug_with_a_reserved_suffix_keeps_its_length() {
+        let slug = format!("{}--table-s3", "a".repeat(63 - "--table-s3".len()));
+        assert_eq!(
+            env_config::project_slug(&format!("https://{slug}.dev.localhost")),
+            slug
+        );
+
+        let name = bucket_of(&slug);
+        assert_eq!(name.len(), 63);
+        assert_eq!(validate_bucket_name(&name), Ok(()), "{name}");
+    }
+
+    #[test]
+    fn distinct_slugs_never_share_a_bucket() {
+        let slugs = [
+            "a",
+            "ab",
+            "a-0",
+            "ab-0",
+            "a-app",
+            "abc",
+            "xn--abc",
+            "xn-abc",
+            "xn---s3alias",
+            "xn--s3alias",
+            "sthree-shop",
+            "sthree-shop-2",
+            "sthree--s3alias",
+            "sthree-s3alias",
+            "sthree-s3alias-0",
+            "amzn-s3-demo-shop",
+            "amzn-s3-demo--s3alias",
+            "photos-s3alias",
+            "photos-s3alias-2",
+            "s3alias",
+            "shop--ol-s3",
+            "shop--x-s3",
+            "shop--table-s3",
+            "sthree-photos-s3alias",
+            "xn--x-s3",
+            "sthree-xn--abc",
+            "sthree-xn--s3alias",
+            "sthree-xn---s3alias",
+            "xn--xn--abc",
+            "xn--xn--x-s3",
+            "xn--xn---s3alias",
+        ];
+        let buckets: std::collections::HashSet<String> =
+            slugs.iter().map(|slug| bucket_of(slug)).collect();
+        assert_eq!(buckets.len(), slugs.len(), "{buckets:?}");
+        for name in &buckets {
+            assert_eq!(validate_bucket_name(name), Ok(()), "{name}");
+        }
+    }
+
+    #[test]
+    fn every_slug_made_of_affixes_gets_its_own_valid_bucket() {
+        let tokens = [
+            "xn--",
+            "sthree-",
+            "amzn-s3-demo-",
+            "-s3alias",
+            "--ol-s3",
+            "--x-s3",
+            "--table-s3",
+            "s3alias",
+            "-",
+            "a",
+            "0",
+        ];
+        let mut words = vec![String::new()];
+        for _ in 0..4 {
+            let longer: Vec<String> = words
+                .iter()
+                .flat_map(|word| tokens.iter().map(move |token| format!("{word}{token}")))
+                .collect();
+            words.extend(longer);
+        }
+
+        let mut owners = std::collections::HashMap::new();
+        for word in words {
+            let slug = env_config::project_slug(&format!("https://{word}.dev.localhost"));
+            let name = bucket_of(&slug);
+            assert_eq!(validate_bucket_name(&name), Ok(()), "{slug} gives {name}");
+            if let Some(other) = owners.insert(name.clone(), slug.clone()) {
+                assert_eq!(other, slug, "both give {name}");
+            }
         }
     }
 
