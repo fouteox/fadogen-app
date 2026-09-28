@@ -34,20 +34,9 @@ mod tests {
     use crate::domain::services::mode::env_services::{Dialect, derive_services};
     use crate::domain::services::typesense::model::TypesenseConfig;
 
-    async fn migrated_pool() -> SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
-        pool
-    }
-
-    async fn installed_on(port: u16) -> SqlitePool {
-        let pool = migrated_pool().await;
+    async fn install_on(pool: &SqlitePool, port: u16) {
         repository::register(
-            &pool,
+            pool,
             &TypesenseConfig {
                 version: "30.1".into(),
                 archive_sha256: "a".repeat(64),
@@ -58,7 +47,6 @@ mod tests {
         )
         .await
         .unwrap();
-        pool
     }
 
     #[test]
@@ -70,9 +58,9 @@ mod tests {
         assert!(shared.uses_fadogen_typesense(), "{}", block.env_string);
     }
 
-    #[tokio::test]
-    async fn the_block_addresses_the_port_the_installed_typesense_listens_on() {
-        let pool = installed_on(8109).await;
+    #[sqlx::test]
+    async fn the_block_addresses_the_port_the_installed_typesense_listens_on(pool: SqlitePool) {
+        install_on(&pool, 8109).await;
 
         let block = installed(&pool)
             .await
@@ -81,10 +69,8 @@ mod tests {
         assert_eq!(block.env_string, for_port(8109).env_string);
     }
 
-    #[tokio::test]
-    async fn an_absent_typesense_has_no_block() {
-        let pool = migrated_pool().await;
-
+    #[sqlx::test]
+    async fn an_absent_typesense_has_no_block(pool: SqlitePool) {
         let refused = installed(&pool).await;
 
         assert!(
@@ -93,9 +79,9 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn an_unreadable_configuration_is_not_taken_for_an_absent_typesense() {
-        let pool = installed_on(8109).await;
+    #[sqlx::test]
+    async fn an_unreadable_configuration_is_not_taken_for_an_absent_typesense(pool: SqlitePool) {
+        install_on(&pool, 8109).await;
         // A stored port outside what a socket can bind, which the repository
         // refuses to read back.
         sqlx::query("UPDATE installed_typesense SET port = 70000")

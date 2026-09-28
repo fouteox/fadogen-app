@@ -1442,8 +1442,9 @@ mod tests {
         (emitter, events)
     }
 
-    /// A migrated SQLite database in a temp dir, with the settings singleton
-    /// row the migrations insert.
+    /// A migrated SQLite database in a temp dir, fresh at each call, for the
+    /// tests that replay a gesture over the same project name: `enter_on`
+    /// and `return_on` each open their own, and a loop opens one per turn.
     async fn test_pool() -> (tempfile::TempDir, SqlitePool) {
         let dir = tempfile::tempdir().expect("temp dir");
         let url = format!(
@@ -1657,14 +1658,15 @@ mod tests {
             .expect("create project")
     }
 
-    #[tokio::test]
-    async fn a_platform_without_a_native_garage_gets_the_member_configured_then_initialized() {
+    #[sqlx::test]
+    async fn a_platform_without_a_native_garage_gets_the_member_configured_then_initialized(
+        pool: SqlitePool,
+    ) {
         // The gesture asks the platform once, and only about the service
         // the project uses with no member deposited. The answer gives the
         // pod its Garage member: its image is made present with the PHP
         // one, its configuration is written before the pod starts, and its
         // cluster is initialized once the member is up (ADR 0025).
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_storing_on_s3(&pool, "storing").await;
         claim_port(&pool, &project.id, 20778).await;
@@ -1841,14 +1843,13 @@ mod tests {
         assert!(!ProjectTarget::Native.asks_the_platform());
     }
 
-    #[tokio::test]
-    async fn a_birth_follows_the_native_builds_its_creation_read() {
+    #[sqlx::test]
+    async fn a_birth_follows_the_native_builds_its_creation_read(pool: SqlitePool) {
         // The creation already planned on the answer, installing no native
         // Garage and creating no bucket: a birth that asked again and got
         // no answer would deposit a pod without the member the project was
         // created to run on. The platform double below would answer "all
         // served", and is never asked.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_storing_on_s3(&pool, "newborn").await;
         claim_port(&pool, &project.id, 20780).await;
@@ -1936,13 +1937,12 @@ mod tests {
         assert!(!owed(super::super::member_owed::SharedMember::Garage));
     }
 
-    #[tokio::test]
-    async fn a_service_the_env_starts_using_during_a_probe_is_asked_about_too() {
+    #[sqlx::test]
+    async fn a_service_the_env_starts_using_during_a_probe_is_asked_about_too(pool: SqlitePool) {
         // The probe runs with the lock released. A `.env` saved meanwhile,
         // from Typesense to Garage here, is what the resolution then reads:
         // an answer that never covered Garage must not deposit the pod
         // without it, so the gesture asks again, about both.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_storing_on_s3(&pool, "resaved").await;
         claim_port(&pool, &project.id, 20781).await;
@@ -2022,12 +2022,11 @@ mod tests {
         assert!(!deposited("fadogen-resaved-typesense.container"));
     }
 
-    #[tokio::test]
-    async fn a_newer_gesture_completed_during_the_probe_supersedes_this_one() {
+    #[sqlx::test]
+    async fn a_newer_gesture_completed_during_the_probe_supersedes_this_one(pool: SqlitePool) {
         // The probe runs with the lock released and before this gesture has
         // recorded its own revision. An OFF that completes meanwhile is the
         // newer decision: resuming would switch the pod back on over it.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_storing_on_s3(&pool, "overtaken").await;
         let podman = ScriptedPodman::new();
@@ -2065,13 +2064,12 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_question_that_cannot_be_put_refuses_the_switch_on() {
+    #[sqlx::test]
+    async fn a_question_that_cannot_be_put_refuses_the_switch_on(pool: SqlitePool) {
         // An unreadable `.env` here and a readable one a moment later, at
         // the resolution, would deposit the pod under "all served" without
         // the member it needs. The gesture refuses instead, before its ON
         // intent is durable and before the Engine is touched.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_storing_on_s3(&pool, "unasked").await;
         let env = std::path::Path::new(&project.path).join(".env");
@@ -2102,11 +2100,10 @@ mod tests {
         assert!(!projects::birth_state(&pool, &project.id).await.unwrap().0);
     }
 
-    #[tokio::test]
-    async fn a_garage_configuration_that_cannot_be_written_deposits_no_member() {
+    #[sqlx::test]
+    async fn a_garage_configuration_that_cannot_be_written_deposits_no_member(pool: SqlitePool) {
         // No launch and no Machine boot writes that file: a member landed
         // without it would crash-loop until the next gesture (ADR 0025).
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_storing_on_s3(&pool, "unwritten").await;
         claim_port(&pool, &project.id, 20779).await;
@@ -2169,14 +2166,13 @@ mod tests {
         assert!(pods[0].garage_member.is_some());
     }
 
-    #[tokio::test]
-    async fn switch_project_on_deposits_with_install_reloads_then_starts() {
+    #[sqlx::test]
+    async fn switch_project_on_deposits_with_install_reloads_then_starts(pool: SqlitePool) {
         // Switching a project on IS the enablement gesture of ADR 0017:
         // redeposit the pod file WITH its [Install] section, daemon-reload,
         // then explicitly start the pod's service, the reload never starts
         // anything. The reference copy then carries the desired state for
         // every later redeposit, and the Caddyfile follows it.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "alpha", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -2312,9 +2308,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn the_birth_gesture_deposits_the_pod_switched_on_and_starts_it() {
-        let (_dir, pool) = test_pool().await;
+    #[sqlx::test]
+    async fn the_birth_gesture_deposits_the_pod_switched_on_and_starts_it(pool: SqlitePool) {
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "alpha", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -2368,15 +2363,14 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn switch_project_on_sweeps_a_ghost_copy_before_depositing() {
+    #[sqlx::test]
+    async fn switch_project_on_sweeps_a_ghost_copy_before_depositing(pool: SqlitePool) {
         // A reference copy left under this slug by a failed orphan cleanup
         // carries ANOTHER identity: depositing over it would adopt the
         // ghost's still-running workload, the copy would then identify
         // THIS project and the sweeps would stop classifying the pod as a
         // ghost. The serialized orphan sweep runs first, and only then does
         // the gesture deposit its own rendering (review of PR #63).
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "ghostgate", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -2460,12 +2454,11 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn switch_project_off_redeposits_without_install_reloads_then_stops() {
+    #[sqlx::test]
+    async fn switch_project_off_redeposits_without_install_reloads_then_stops(pool: SqlitePool) {
         // Switching off: redeposit WITHOUT the [Install] section,
         // daemon-reload, stop. The generator drops its wants link at the
         // reload, so the Machine's next boot leaves the pod down.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "alpha", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -2537,8 +2530,10 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn switch_project_off_works_from_the_deposited_copy_when_the_tree_is_gone() {
+    #[sqlx::test]
+    async fn switch_project_off_works_from_the_deposited_copy_when_the_tree_is_gone(
+        pool: SqlitePool,
+    ) {
         // A switched-on project whose directory was removed cannot be
         // resolved (.env, probe), but leaving it impossible to switch off
         // would keep its pod running and coming back at every Machine boot
@@ -2546,7 +2541,6 @@ mod tests {
         // from the deposited identity alone: the reference copy is
         // redeposited with its [Install] section stripped, reloaded, and
         // the pod stopped.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let ghosted = create_project(&pool, "ghosted", "8.4").await;
         claim_port(&pool, &ghosted.id, 20777).await;
@@ -2609,14 +2603,13 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn switch_project_removes_the_stale_member_units_before_the_redeposit() {
+    #[sqlx::test]
+    async fn switch_project_removes_the_stale_member_units_before_the_redeposit(pool: SqlitePool) {
         // The .env dropped its database between gestures: the deposited
         // member files must be stopped and removed before the pod starts
         // again, exactly like the mode switch and the startup rollout do,
         // or the dropped database would come back with the pod (review of
         // PR #63).
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "stalemember", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -2699,13 +2692,12 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn switch_project_off_falls_back_when_the_spec_cannot_resolve() {
+    #[sqlx::test]
+    async fn switch_project_off_falls_back_when_the_spec_cannot_resolve(pool: SqlitePool) {
         // The tree is not the only way a spec refuses to resolve: an
         // unreadable .env (or a PHP version without image) must not pin a
         // running pod on either, off falls back to the deposited identity
         // on ANY resolution failure (review of PR #63).
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let envless = create_project(&pool, "envbroken-off", "8.4").await;
         claim_port(&pool, &envless.id, 20777).await;
@@ -2758,8 +2750,8 @@ mod tests {
         assert!(!reference.contains("[Install]"));
     }
 
-    #[tokio::test]
-    async fn a_degraded_off_without_a_copy_blind_removes_the_identity() {
+    #[sqlx::test]
+    async fn a_degraded_off_without_a_copy_blind_removes_the_identity(pool: SqlitePool) {
         // No reference copy is NOT proof that nothing was deposited: a
         // first ON deposit can have landed remote Quadlets and lost the
         // Machine before any copy. The degraded OFF runs the
@@ -2767,7 +2759,6 @@ mod tests {
         // catalog shape, daemon-reload, so the remote ON pod cannot keep
         // running or return at Machine boot (review of PR #63). Only the
         // proxy is re-reconciled afterwards.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let ghost = create_project(&pool, "ghosted-noop", "8.4").await;
         std::fs::remove_dir_all(&ghost.path).unwrap();
@@ -2817,8 +2808,8 @@ mod tests {
         assert_eq!(steps.steps, vec![PStep::EnsureRuntime, PStep::ApplyProxy]);
     }
 
-    #[tokio::test]
-    async fn a_degraded_off_repins_on_and_never_stops_when_the_redeposit_fails() {
+    #[sqlx::test]
+    async fn a_degraded_off_repins_on_and_never_stops_when_the_redeposit_fails(pool: SqlitePool) {
         // The degraded OFF's redeposit failed: whether the remote kept the
         // ON rendering or took OFF without the copy advancing, stopping
         // would leave the recorded ON state routing the proxy to a stopped
@@ -2826,7 +2817,6 @@ mod tests {
         // remote file is re-pinned to the surviving ON copy and nothing is
         // stopped: state stays ON everywhere, the failure surfaces (review
         // of PR #63).
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let ghost = create_project(&pool, "ghosted-fail", "8.4").await;
         claim_port(&pool, &ghost.id, 20777).await;
@@ -2885,12 +2875,11 @@ mod tests {
         assert_eq!(reference, deposited);
     }
 
-    #[tokio::test]
-    async fn switch_project_on_still_refuses_a_missing_tree() {
+    #[sqlx::test]
+    async fn switch_project_on_still_refuses_a_missing_tree(pool: SqlitePool) {
         // On needs the tree: the .env derivation and the write probe both
         // read it, and a pod bind-mounting a dead path would recreate the
         // directory through the mount.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let treeless = create_project(&pool, "treeless-on", "8.4").await;
         std::fs::remove_dir_all(&treeless.path).unwrap();
@@ -2922,13 +2911,12 @@ mod tests {
         assert_eq!(steps.steps, vec![PStep::EnsureRuntime]);
     }
 
-    #[tokio::test]
-    async fn the_machine_is_made_ready_by_the_first_project_that_needs_it() {
+    #[sqlx::test]
+    async fn the_machine_is_made_ready_by_the_first_project_that_needs_it(pool: SqlitePool) {
         // The Engine and the Machine are assured on demand, by the gesture
         // that moves a project INTO the Container mode, never by the one
         // that takes it out, which must not create nor boot a VM to switch
         // a project away from it (ADR 0025).
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "alpha", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -3032,8 +3020,10 @@ mod tests {
 
     /// Moves a native project into the Container mode over `podman`, the
     /// Machine reconciled for real.
-    async fn enter_the_container_mode(podman: &ScriptedPodman) -> (DevMode, bool) {
-        let (_dir, pool) = test_pool().await;
+    async fn enter_the_container_mode(
+        pool: SqlitePool,
+        podman: &ScriptedPodman,
+    ) -> (DevMode, bool) {
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "alpha", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -3087,8 +3077,10 @@ mod tests {
             .collect()
     }
 
-    #[tokio::test]
-    async fn entering_the_container_mode_on_a_local_host_asks_nothing_of_a_machine() {
+    #[sqlx::test]
+    async fn entering_the_container_mode_on_a_local_host_asks_nothing_of_a_machine(
+        pool: SqlitePool,
+    ) {
         // No machine answer is scripted: any `podman machine` command of the
         // gesture would panic.
         let podman = ScriptedPodman::on(Channel::Local)
@@ -3097,15 +3089,15 @@ mod tests {
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()); // restart the pod service
 
-        let (mode, boot_pending) = enter_the_container_mode(&podman).await;
+        let (mode, boot_pending) = enter_the_container_mode(pool, &podman).await;
 
         assert_eq!(mode, DevMode::Container);
         assert!(!boot_pending);
         assert!(machine_calls(&podman).is_empty());
     }
 
-    #[tokio::test]
-    async fn entering_the_container_mode_on_a_machine_host_still_boots_it() {
+    #[sqlx::test]
+    async fn entering_the_container_mode_on_a_machine_host_still_boots_it(pool: SqlitePool) {
         let podman = ScriptedPodman::new()
             .machines(vec![Machine {
                 name: crate::infra::podman::DEFAULT_MACHINE_NAME.into(),
@@ -3118,7 +3110,7 @@ mod tests {
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()); // restart the pod service
 
-        let (mode, boot_pending) = enter_the_container_mode(&podman).await;
+        let (mode, boot_pending) = enter_the_container_mode(pool, &podman).await;
 
         assert_eq!(mode, DevMode::Container);
         assert_eq!(
@@ -3130,15 +3122,16 @@ mod tests {
         assert!(boot_pending);
     }
 
-    #[tokio::test]
-    async fn a_native_gesture_whose_stop_fails_leaves_the_project_in_container_mode() {
+    #[sqlx::test]
+    async fn a_native_gesture_whose_stop_fails_leaves_the_project_in_container_mode(
+        pool: SqlitePool,
+    ) {
         // The mode is the LAST thing the gesture writes. A stop that cannot
         // land leaves the project a container project, reverted to its
         // recorded ON state: the running pod, the copy and the Proxy local
         // agree, and the launch reconciliation still reaches it. A native
         // row with a running pod would be reachable by nothing, no
         // reconciliation resolves a native project (ADR 0025).
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "stuck", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -3204,13 +3197,12 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn the_return_to_native_touches_no_native_service_but_its_own_fpm() {
+    #[sqlx::test]
+    async fn the_return_to_native_touches_no_native_service_but_its_own_fpm(pool: SqlitePool) {
         // No native service stops for a mode (ADR 0025): the way back only
         // switches the pod off, its deposited file and its volumes kept,
         // persists the mode, starts the PHP-FPM of the project's version if
         // it is not running, and points the Proxy local at it.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "alpha", "8.5").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -3525,11 +3517,12 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_birth_under_a_translated_naming_purges_what_its_generation_compiled() {
+    #[sqlx::test]
+    async fn a_birth_under_a_translated_naming_purges_what_its_generation_compiled(
+        pool: SqlitePool,
+    ) {
         // The generation ran on the host: Symfony's skeleton clears, and so
         // compiles, its cache there. The row is born Container already.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = create_project(&pool, "purged-birth", "8.4").await;
         claim_port(&pool, &project.id, 20777).await;
@@ -3573,11 +3566,10 @@ mod tests {
         assert_eq!(steps.seen_at_purge, Some((DevMode::Container, Some(1))));
     }
 
-    #[tokio::test]
-    async fn switching_on_a_project_already_in_the_container_mode_purges_nothing() {
+    #[sqlx::test]
+    async fn switching_on_a_project_already_in_the_container_mode_purges_nothing(pool: SqlitePool) {
         // Switched off, the project was served by nothing: no side compiled
         // anything the pod would not read as its own.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = create_project(&pool, "already-in", "8.4").await;
         claim_port(&pool, &project.id, 20777).await;
@@ -3616,10 +3608,9 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_native_gesture_on_a_native_project_purges_nothing() {
+    #[sqlx::test]
+    async fn a_native_gesture_on_a_native_project_purges_nothing(pool: SqlitePool) {
         // No pod served it: what its tree holds, the host side compiled.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = create_project(&pool, "native-stays", "8.5").await;
         claim_port(&pool, &project.id, 20777).await;
@@ -3800,8 +3791,11 @@ mod tests {
     /// Brings a project with a native MariaDB into the Container mode over
     /// `channel` on `platform`, and returns the two scripts of its copy:
     /// the save of the member, then the load of the native data.
-    async fn copy_scripts_of_entering(channel: Channel, platform: Platform) -> Vec<String> {
-        let (_dir, pool) = test_pool().await;
+    async fn copy_scripts_of_entering(
+        pool: SqlitePool,
+        channel: Channel,
+        platform: Platform,
+    ) -> Vec<String> {
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = project_with_a_native_mariadb(&pool, "copied", "12", 3306).await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -3865,24 +3859,26 @@ mod tests {
             .collect()
     }
 
-    #[tokio::test]
-    async fn entering_the_container_mode_copies_the_project_data_into_its_member() {
+    #[sqlx::test]
+    async fn entering_the_container_mode_copies_the_project_data_into_its_member(pool: SqlitePool) {
         // The data follows the project (ADR 0025): once the member is
         // active and its identity reconciled, the native instance is dumped
         // into it, the member saved first, the native side only read.
-        let scripts = copy_scripts_of_entering(Channel::Machine, Platform::MACOS_ARM64).await;
+        let scripts = copy_scripts_of_entering(pool, Channel::Machine, Platform::MACOS_ARM64).await;
 
         assert!(scripts[0].contains("mariadb-dump"));
         assert!(scripts[1].contains("DROP DATABASE IF EXISTS `copied`"));
         assert!(scripts[1].contains("-h 'host.containers.internal'"));
     }
 
-    #[tokio::test]
-    async fn the_copy_of_a_linux_host_reaches_the_native_side_through_the_pasta_gateway() {
+    #[sqlx::test]
+    async fn the_copy_of_a_linux_host_reaches_the_native_side_through_the_pasta_gateway(
+        pool: SqlitePool,
+    ) {
         // On a rootless Linux host `host.containers.internal` leads to the
         // external address, which refuses the loopback services: the copy
         // reads the native instance on the pod's own pasta mapping.
-        let scripts = copy_scripts_of_entering(Channel::Local, LINUX_X64).await;
+        let scripts = copy_scripts_of_entering(pool, Channel::Local, LINUX_X64).await;
 
         assert!(scripts[1].contains("-h '169.254.1.3'"), "{}", scripts[1]);
         assert!(!scripts[1].contains("host.containers.internal"));
@@ -3914,12 +3910,11 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn the_schema_dump_is_loaded_after_the_copy_of_the_entering_gesture() {
+    #[sqlx::test]
+    async fn the_schema_dump_is_loaded_after_the_copy_of_the_entering_gesture(pool: SqlitePool) {
         // The copy empties the member and refills it from the native side:
         // a schema loaded before it would be erased by an empty native
         // database (issue #153).
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_with_a_native_mariadb(&pool, "dumped", "12", 3306).await;
         dump_schema(&project);
@@ -3976,12 +3971,11 @@ mod tests {
         assert!(scripts[3].contains("<<'FADOGEN_SCHEMA'"), "{}", scripts[3]);
     }
 
-    #[tokio::test]
-    async fn a_gesture_that_copies_nothing_still_loads_an_empty_database() {
+    #[sqlx::test]
+    async fn a_gesture_that_copies_nothing_still_loads_an_empty_database(pool: SqlitePool) {
         // The load does not ride on the copy: a project already in the
         // Container mode, its database wiped by hand, gets its schema back
         // from the next gesture that switches it on.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_with_a_native_mariadb(&pool, "wiped", "12", 3306).await;
         dump_schema(&project);
@@ -4057,13 +4051,14 @@ mod tests {
         assert!(!state.carries_schema_dump);
     }
 
-    #[tokio::test]
-    async fn a_project_already_in_the_container_mode_never_copies_over_its_member() {
+    #[sqlx::test]
+    async fn a_project_already_in_the_container_mode_never_copies_over_its_member(
+        pool: SqlitePool,
+    ) {
         // The data crosses at the switch, not at every gesture (ADR 0025):
         // switching a container project back on, or redepositing it, must
         // not overwrite the volume it has been writing to with whatever the
         // native instance still holds.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_with_a_native_mariadb(&pool, "settled", "12", 3306).await;
         claim_port(&pool, &project.id, 20777).await;
@@ -4112,12 +4107,11 @@ mod tests {
         assert!(!state.carries_schema_dump, "no dump in this tree");
     }
 
-    #[tokio::test]
-    async fn the_gesture_after_a_failed_copy_copies_again() {
+    #[sqlx::test]
+    async fn the_gesture_after_a_failed_copy_copies_again(pool: SqlitePool) {
         // The failed gesture left the project in the Container mode, so its
         // mode no longer says a copy is due: the backup it could not consume
         // does, and this is the retry ADR 0025 promises the developer.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_with_a_native_mariadb(&pool, "retried", "12", 3306).await;
         claim_port(&pool, &project.id, 20777).await;
@@ -4182,14 +4176,15 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_copy_that_fails_keeps_the_project_in_the_container_mode_and_surfaces() {
+    #[sqlx::test]
+    async fn a_copy_that_fails_keeps_the_project_in_the_container_mode_and_surfaces(
+        pool: SqlitePool,
+    ) {
         // Every refusal is behind the mode write by the time a member
         // exists to copy into (review of PR #63): the failed copy reloads
         // the member from its backup and surfaces, the project stays where
         // the gesture put it, and the proxy still follows what the
         // reference copies say.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_with_a_native_mariadb(&pool, "broken", "12", 3306).await;
         claim_port(&pool, &project.id, 20777).await;
@@ -4359,13 +4354,12 @@ mod tests {
         .unwrap()
     }
 
-    #[tokio::test]
-    async fn the_gesture_after_an_entry_that_failed_before_any_backup_copies() {
+    #[sqlx::test]
+    async fn the_gesture_after_an_entry_that_failed_before_any_backup_copies(pool: SqlitePool) {
         // The mode is written before the deposit, so an entry that fails
         // between that write and the first backup leaves a container
         // project no backup says anything about: the token written before
         // the mode is what makes the next gesture copy (issue #205).
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_with_a_native_mariadb(&pool, "owed", "12", 3306).await;
         claim_port(&pool, &project.id, 20777).await;
@@ -4417,11 +4411,12 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_project_switched_off_keeps_what_it_is_owed_until_it_is_switched_on() {
+    #[sqlx::test]
+    async fn a_project_switched_off_keeps_what_it_is_owed_until_it_is_switched_on(
+        pool: SqlitePool,
+    ) {
         // A stopped pod has no member to copy into: the gesture that
         // switches it off runs no copy, and the token outlives it.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_with_a_native_mariadb(&pool, "paused", "12", 3306).await;
         claim_port(&pool, &project.id, 20777).await;
@@ -4470,12 +4465,13 @@ mod tests {
             .ssh_output(ok_ssh()) // restart the pod service
     }
 
-    #[tokio::test]
-    async fn a_copy_owed_to_a_database_member_waits_for_it_when_the_receipt_is_current() {
+    #[sqlx::test]
+    async fn a_copy_owed_to_a_database_member_waits_for_it_when_the_receipt_is_current(
+        pool: SqlitePool,
+    ) {
         // The receipt of the first gesture is current, so the second one
         // skips the reconciliation and nobody has read the member when its
         // copy starts: the copy is what waits for it (issue #204).
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_with_a_native_mariadb(&pool, "replayed", "12", 3306).await;
         claim_port(&pool, &project.id, 20777).await;
@@ -4551,12 +4547,13 @@ mod tests {
         .unwrap();
     }
 
-    #[tokio::test]
-    async fn a_copy_owed_to_a_cache_member_waits_for_it_when_the_receipt_is_current() {
+    #[sqlx::test]
+    async fn a_copy_owed_to_a_cache_member_waits_for_it_when_the_receipt_is_current(
+        pool: SqlitePool,
+    ) {
         // The cache member has a service of its own that no reconciliation
         // reads, whatever the receipt says: its copy waits for it too
         // (issue #204).
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_with_a_native_mariadb(&pool, "cached", "12", 3306).await;
         claim_port(&pool, &project.id, 20777).await;
@@ -4622,12 +4619,13 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn the_copies_of_a_windows_host_reach_the_native_side_on_the_gateway_address() {
+    #[sqlx::test]
+    async fn the_copies_of_a_windows_host_reach_the_native_side_on_the_gateway_address(
+        pool: SqlitePool,
+    ) {
         // In the Windows Machine `host.containers.internal` leads nowhere:
         // the database and the cache members read their native instances on
         // the address that reaches the host loopback (ADR 0025).
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_with_a_native_mariadb(&pool, "ported", "12", 3306).await;
         claim_port(&pool, &project.id, 20777).await;
@@ -4678,12 +4676,13 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_member_whose_copy_landed_is_never_copied_over_by_the_retry_of_the_other() {
+    #[sqlx::test]
+    async fn a_member_whose_copy_landed_is_never_copied_over_by_the_retry_of_the_other(
+        pool: SqlitePool,
+    ) {
         // One token per member: the database landed and the pod has been
         // writing to it since, so the retry the cache is owed must not
         // carry the native database over it again.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_with_a_native_mariadb(&pool, "halfway", "12", 3306).await;
         claim_port(&pool, &project.id, 20777).await;
@@ -4760,12 +4759,11 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_member_never_filled_comes_back_to_native_without_a_copy() {
+    #[sqlx::test]
+    async fn a_member_never_filled_comes_back_to_native_without_a_copy(pool: SqlitePool) {
         // The native instance is still the only truth of a member whose
         // token stands: copying that empty member back would destroy it.
         // No copy phase runs for it, and the return consumes the token.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_with_a_native_mariadb(&pool, "hollow", "12", 3306).await;
         claim_port(&pool, &project.id, 20777).await;
@@ -4821,11 +4819,12 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn an_entry_whose_token_cannot_be_written_is_refused_and_mutates_nothing() {
+    #[sqlx::test]
+    async fn an_entry_whose_token_cannot_be_written_is_refused_and_mutates_nothing(
+        pool: SqlitePool,
+    ) {
         // The last refusal before the mode write: a mode written with no
         // token is the very defect of issue #205.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_with_a_native_mariadb(&pool, "refused", "12", 3306).await;
         claim_port(&pool, &project.id, 20777).await;
@@ -4861,11 +4860,10 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_purge_that_fails_leaves_no_copy_due_token_behind() {
+    #[sqlx::test]
+    async fn a_purge_that_fails_leaves_no_copy_due_token_behind(pool: SqlitePool) {
         // The purge refuses before the tokens: a token left by a refused
         // entry is harmless, but the order says nothing moved at all.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let project = project_with_a_native_mariadb(&pool, "unpurged", "12", 3306).await;
         claim_port(&pool, &project.id, 20777).await;
@@ -4905,9 +4903,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn the_orphan_sweep_removes_the_tokens_of_a_deleted_project() {
-        let (_dir, pool) = test_pool().await;
+    #[sqlx::test]
+    async fn the_orphan_sweep_removes_the_tokens_of_a_deleted_project(pool: SqlitePool) {
         let (_unit_dir, unit_paths) = test_unit_paths();
         let living = project_with_a_native_mariadb(&pool, "living", "12", 3306).await;
         let living_key = projects::volume_key(&living.id).unwrap();
@@ -4940,15 +4937,14 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn an_internal_reconciliation_of_a_native_project_touches_nothing() {
+    #[sqlx::test]
+    async fn an_internal_reconciliation_of_a_native_project_touches_nothing(pool: SqlitePool) {
         // The internal redeposit follows the project's mode (ADR 0025): a
         // project that went Native has no pod to reconcile, the Machine is
         // never touched, and no port is allocated behind the user's back.
         // The refusal is data, not an error, read under the lock, so the
         // caller stays atomic across a concurrent gesture and decides what
         // the refusal means (review of PR #63).
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "alpha", "8.4").await;
         crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone())
@@ -4986,12 +4982,11 @@ mod tests {
         assert_eq!(row.container_port, None);
     }
 
-    #[tokio::test]
-    async fn switch_project_on_refuses_when_the_pull_fails_and_mutates_nothing() {
+    #[sqlx::test]
+    async fn switch_project_on_refuses_when_the_pull_fails_and_mutates_nothing(pool: SqlitePool) {
         // The pre-pull runs before any mutation (ADR 0015): a registry
         // unreachable refuses the gesture, nothing is deposited and the
         // desired state stays what it was.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "alpha", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -5028,9 +5023,8 @@ mod tests {
         assert!(!unit_paths.reference_dir.join("fadogen-alpha.pod").exists());
     }
 
-    #[tokio::test]
-    async fn switch_project_on_refuses_when_the_write_probe_fails() {
-        let (_dir, pool) = test_pool().await;
+    #[sqlx::test]
+    async fn switch_project_on_refuses_when_the_write_probe_fails(pool: SqlitePool) {
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "alpha", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -5117,14 +5111,13 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn switch_project_redeposits_the_fresh_spec_resolved_under_the_lock() {
+    #[sqlx::test]
+    async fn switch_project_redeposits_the_fresh_spec_resolved_under_the_lock(pool: SqlitePool) {
         // The unlocked pull can take minutes: a PHP version or .env change
         // landing meanwhile must not be overwritten by the stale spec
         // resolved before the pull. The resolution is redone under the
         // lock, and when it needs other images the gesture releases the
         // lock and pulls again (review of PR #63).
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "alpha", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -5188,13 +5181,12 @@ mod tests {
         assert!(member.contains("php:8.3.32-frankenphp-v4.5.1"));
     }
 
-    #[tokio::test]
-    async fn switch_project_refuses_when_the_project_vanished_during_the_pull() {
+    #[sqlx::test]
+    async fn switch_project_refuses_when_the_project_vanished_during_the_pull(pool: SqlitePool) {
         // The project can be deleted while the unlocked pull runs: the
         // re-resolution under the lock surfaces it, and nothing is
         // deposited, the deletion cleanup must not be undone by a stale
         // spec (review of PR #63).
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "alpha", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -5229,8 +5221,8 @@ mod tests {
         assert!(!unit_paths.reference_dir.join("fadogen-alpha.pod").exists());
     }
 
-    #[tokio::test]
-    async fn switch_project_on_never_starts_a_pod_whose_copy_write_failed() {
+    #[sqlx::test]
+    async fn switch_project_on_never_starts_a_pod_whose_copy_write_failed(pool: SqlitePool) {
         // Enabling a deposited switched-off pod: the remote write succeeds
         // but the atomic host-copy write fails, so the surviving copy still
         // says OFF while the remote Quadlet says ON. Starting it would make
@@ -5239,7 +5231,6 @@ mod tests {
         // recorded desired state (review of PR #63). The gesture must not
         // start the pod, and re-pins the remote file to the surviving
         // copy, so the state stays OFF everywhere.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "copyfail", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -5310,13 +5301,12 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn switch_project_on_starts_instead_of_restarting_when_already_applied() {
+    #[sqlx::test]
+    async fn switch_project_on_starts_instead_of_restarting_when_already_applied(pool: SqlitePool) {
         // The applied marker records the exact configuration the pod last
         // ran (or was stopped) with: when it is current, a restart would
         // needlessly recycle a healthy pod, `start`, a no-op on an active
         // service, is the right gesture (same rule as the mode switch).
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "alpha", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -5381,8 +5371,10 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn switch_project_off_repins_the_surviving_copy_and_never_stops_on_a_failed_deposit() {
+    #[sqlx::test]
+    async fn switch_project_off_repins_the_surviving_copy_and_never_stops_on_a_failed_deposit(
+        pool: SqlitePool,
+    ) {
         // The pod file's OFF rendering did not verifiably land: the
         // surviving copy still says ON. Stopping anyway would leave the
         // proxy routing to a stopped pod while the recorded state, read by
@@ -5390,7 +5382,6 @@ mod tests {
         // gesture stops nothing, re-pins the remote file to the surviving
         // ON copy so every side stays consistent, and the failure surfaces
         // for the user to retry.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "alpha", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -5475,14 +5466,13 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn switch_project_off_still_stops_when_only_a_member_copy_fails() {
+    #[sqlx::test]
+    async fn switch_project_off_still_stops_when_only_a_member_copy_fails(pool: SqlitePool) {
         // The `.pod` OFF rendering IS recorded, only a member's host copy
         // failed. Suppressing the stop would leave the pod running with OFF
         // recorded, and the next startup's try-restart would keep it alive
         // and mark it applied: the failed member is repaired first, then
         // the stop still runs (review of PR #63).
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "offmember", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -5551,15 +5541,14 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn switch_project_on_skips_the_start_when_stale_removal_fails() {
+    #[sqlx::test]
+    async fn switch_project_on_skips_the_start_when_stale_removal_fails(pool: SqlitePool) {
         // The .env moved its database to another engine and removing the
         // stale member failed: starting the pod would bring the old member
         // back up alongside the new one on the same port (review of
         // PR #63). The deposit still lands, no service gesture runs, the
         // stale marker is cleared so the next launch retries, and the
         // failure surfaces.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "stalefail", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -5632,8 +5621,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_failed_stop_reverts_the_desired_state_to_on() {
+    #[sqlx::test]
+    async fn a_failed_stop_reverts_the_desired_state_to_on(pool: SqlitePool) {
         // The OFF rendering landed but the running pod refused to stop:
         // leaving OFF recorded, a relaunch would read the still-active pod
         // as a manually started stale disabled one, recycle it onto the OFF
@@ -5641,7 +5630,6 @@ mod tests {
         // recorded state (review of PR #63). The desired state is reverted
         // to ON instead: the running pod, the copy and the UI agree again,
         // and the surfaced failure invites a retry.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "stopfail", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -5702,15 +5690,14 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn switch_project_on_removes_a_member_whose_first_copy_never_landed() {
+    #[sqlx::test]
+    async fn switch_project_on_removes_a_member_whose_first_copy_never_landed(pool: SqlitePool) {
         // The member's remote file landed while its very first host copy
         // write failed: an untracked runnable `.container` that
         // stale-member removal and the orphan sweep, both host-copy driven
         //, could never see again (review of PR #63). The gesture starts
         // nothing and removes the unrecorded member from the Machine; the
         // next gesture redeposits it whole.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "memberfail", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -5786,8 +5773,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_failed_enable_gesture_invalidates_the_stale_marker() {
+    #[sqlx::test]
+    async fn a_failed_enable_gesture_invalidates_the_stale_marker(pool: SqlitePool) {
         // The pod was OFF with a current marker; enabling it makes that
         // marker stale, and a start that fails would leave it behind, the
         // next launch would then see an enabled inactive pod WITH a marker,
@@ -5795,7 +5782,6 @@ mod tests {
         // applied while it stays down for good (review of PR #63). A failed
         // enable clears the marker so the launch retry can tell this from a
         // pod stopped by hand.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "markstale", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
@@ -5862,9 +5848,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn mode_status_reports_the_machine_state_when_the_engine_is_available() {
-        let (_dir, pool) = test_pool().await;
+    #[sqlx::test]
+    async fn mode_status_reports_the_machine_state_when_the_engine_is_available(pool: SqlitePool) {
         let (_unit_dir, unit_paths) = test_unit_paths();
         let caddy_running = RwLock::new(None);
         let podman = ScriptedPodman::new()
@@ -5895,14 +5880,13 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn mode_status_on_a_local_host_says_no_machine_and_observes_the_units() {
+    #[sqlx::test]
+    async fn mode_status_on_a_local_host_says_no_machine_and_observes_the_units(pool: SqlitePool) {
         // A local host has no Machine to list and is always ready: the
         // Units are observed straight away. No machine list is scripted, so
         // a `podman machine list` would panic.
         // The pods of a local host carry their own network, so the static
         // catalog is empty there and only the deposited pod is asked about.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         create_project(&pool, "alpha", "8.4").await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
@@ -5938,9 +5922,8 @@ mod tests {
         assert!(!podman.calls().contains(&PodmanCall::ListMachines));
     }
 
-    #[tokio::test]
-    async fn mode_status_on_a_local_host_says_no_machine_even_without_an_engine() {
-        let (_dir, pool) = test_pool().await;
+    #[sqlx::test]
+    async fn mode_status_on_a_local_host_says_no_machine_even_without_an_engine(pool: SqlitePool) {
         let caddy_running = RwLock::new(None);
         let podman = ScriptedPodman::on(Channel::Local).version(None);
 
@@ -5953,9 +5936,10 @@ mod tests {
         assert_eq!(podman.calls(), vec![PodmanCall::ClientVersion]);
     }
 
-    #[tokio::test]
-    async fn mode_status_reports_the_units_with_a_container_project_on_a_running_machine() {
-        let (_dir, pool) = test_pool().await;
+    #[sqlx::test]
+    async fn mode_status_reports_the_units_with_a_container_project_on_a_running_machine(
+        pool: SqlitePool,
+    ) {
         let (_unit_dir, unit_paths) = test_unit_paths();
         // One container project is what makes the Machine worth observing
         // (ADR 0025).
@@ -5992,8 +5976,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn mode_status_observes_the_deposited_project_units_too() {
+    #[sqlx::test]
+    async fn mode_status_observes_the_deposited_project_units_too(pool: SqlitePool) {
         // A failed project pod, or a failed member of a healthy pod, must
         // be visible: the observation covers the static catalog AND every
         // deposited project Unit, derived from the host reference copies
@@ -6001,7 +5985,6 @@ mod tests {
         // deposited pod shows too. Each answer carries its owning project,
         // which is what sends it to that project's page instead of the
         // dashboard's catalog section.
-        let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         create_project(&pool, "alpha", "8.4").await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
@@ -6198,9 +6181,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn mode_status_skips_the_machine_when_the_engine_is_unavailable() {
-        let (_dir, pool) = test_pool().await;
+    #[sqlx::test]
+    async fn mode_status_skips_the_machine_when_the_engine_is_unavailable(pool: SqlitePool) {
         let (_unit_dir, unit_paths) = test_unit_paths();
         let caddy_running = RwLock::new(None);
         let podman = ScriptedPodman::new().version(None);
@@ -6219,9 +6201,8 @@ mod tests {
         assert_eq!(podman.calls(), vec![PodmanCall::ClientVersion]);
     }
 
-    #[tokio::test]
-    async fn mode_status_degrades_a_failed_machine_observation_to_unknown() {
-        let (_dir, pool) = test_pool().await;
+    #[sqlx::test]
+    async fn mode_status_degrades_a_failed_machine_observation_to_unknown(pool: SqlitePool) {
         let (_unit_dir, unit_paths) = test_unit_paths();
         let caddy_running = RwLock::new(None);
         let podman = ScriptedPodman::new()

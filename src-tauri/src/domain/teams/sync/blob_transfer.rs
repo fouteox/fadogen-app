@@ -1259,9 +1259,9 @@ mod tests {
         assert!(!held(b"blob 1"));
     }
 
-    #[tokio::test]
-    async fn a_request_that_never_completes_is_dropped_at_the_deadline() {
-        let server = BlobServer::new(PublishedBlobs::default(), shared_tests::pool().await)
+    #[sqlx::test]
+    async fn a_request_that_never_completes_is_dropped_at_the_deadline(pool: SqlitePool) {
+        let server = BlobServer::new(PublishedBlobs::default(), pool)
             .with_deadline(Duration::from_millis(200));
         let (router, client, server_id) = serving(server).await;
         let connection = client.connect(server_id, TEAM_BLOB_ALPN).await.unwrap();
