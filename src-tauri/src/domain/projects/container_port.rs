@@ -69,24 +69,8 @@ mod tests {
     use super::*;
     use crate::domain::projects::DevMode;
     use crate::domain::projects::model::{CreateProjectRequest, Project, VERSION_DEFAULT};
-    use sqlx::sqlite::SqlitePoolOptions;
+    use sqlx::SqlitePool;
     use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
-
-    /// Spins up a fresh on-disk SQLite database with all migrations applied,
-    /// returning the temp dir (kept alive so the db file survives) and the
-    /// project repository.
-    async fn setup() -> (tempfile::TempDir, SqliteProjectRepository) {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let db_path = dir.path().join("fadogen-test.sqlite");
-        let url = format!("sqlite:{}?mode=rwc", db_path.display());
-        let pool = SqlitePoolOptions::new()
-            .max_connections(5)
-            .connect(&url)
-            .await
-            .expect("connect temp sqlite");
-        sqlx::migrate!().run(&pool).await.expect("run migrations");
-        (dir, SqliteProjectRepository::new(pool))
-    }
 
     async fn create_project(repo: &SqliteProjectRepository, name: &str) -> Project {
         repo.create(
@@ -121,9 +105,9 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn allocates_persists_and_returns_same_port_on_next_call() {
-        let (_dir, repo) = setup().await;
+    #[sqlx::test]
+    async fn allocates_persists_and_returns_same_port_on_next_call(pool: SqlitePool) {
+        let repo = SqliteProjectRepository::new(pool);
         let project = create_project(&repo, "myapp").await;
         let start = find_free_ports(21000, 1);
         let range = start..=start;
@@ -144,9 +128,9 @@ mod tests {
         assert_eq!(again, port);
     }
 
-    #[tokio::test]
-    async fn skips_port_occupied_on_loopback() {
-        let (_dir, repo) = setup().await;
+    #[sqlx::test]
+    async fn skips_port_occupied_on_loopback(pool: SqlitePool) {
+        let repo = SqliteProjectRepository::new(pool);
         let project = create_project(&repo, "myapp").await;
         let start = find_free_ports(21100, 2);
 
@@ -160,9 +144,9 @@ mod tests {
         assert_eq!(port, start + 1);
     }
 
-    #[tokio::test]
-    async fn skips_port_allocated_to_another_project() {
-        let (_dir, repo) = setup().await;
+    #[sqlx::test]
+    async fn skips_port_allocated_to_another_project(pool: SqlitePool) {
+        let repo = SqliteProjectRepository::new(pool);
         let owner = create_project(&repo, "owner").await;
         let newcomer = create_project(&repo, "newcomer").await;
         let start = find_free_ports(21200, 2);
@@ -181,9 +165,9 @@ mod tests {
         assert_eq!(port, start + 1);
     }
 
-    #[tokio::test]
-    async fn errors_when_range_is_exhausted() {
-        let (_dir, repo) = setup().await;
+    #[sqlx::test]
+    async fn errors_when_range_is_exhausted(pool: SqlitePool) {
+        let repo = SqliteProjectRepository::new(pool);
         let project = create_project(&repo, "myapp").await;
         let start = find_free_ports(21300, 1);
 
@@ -206,9 +190,9 @@ mod tests {
         assert_eq!(fetched.container_port, None);
     }
 
-    #[tokio::test]
-    async fn allocated_port_is_reused_for_life_even_when_occupied() {
-        let (_dir, repo) = setup().await;
+    #[sqlx::test]
+    async fn allocated_port_is_reused_for_life_even_when_occupied(pool: SqlitePool) {
+        let repo = SqliteProjectRepository::new(pool);
         let project = create_project(&repo, "myapp").await;
         let port = find_free_ports(21400, 1);
         assert!(
@@ -228,9 +212,9 @@ mod tests {
         assert_eq!(reused, port);
     }
 
-    #[tokio::test]
-    async fn public_seam_allocates_within_the_default_high_range() {
-        let (_dir, repo) = setup().await;
+    #[sqlx::test]
+    async fn public_seam_allocates_within_the_default_high_range(pool: SqlitePool) {
+        let repo = SqliteProjectRepository::new(pool);
         let project = create_project(&repo, "myapp").await;
 
         let port = ensure_container_port(&repo, &project.id)

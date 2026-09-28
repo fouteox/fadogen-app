@@ -314,28 +314,20 @@ mod tests {
     use crate::domain::services::datastore::repository;
     use crate::error::AppError;
     use crate::shared::event_emitter::EventEmitter;
+    use sqlx::SqlitePool;
     use std::sync::Arc;
 
     /// Names of the events an app state emitted, in order.
     type Emitted = Arc<parking_lot::Mutex<Vec<String>>>;
 
-    /// An app state over a temporary SQLite, recording the events it emits.
-    async fn test_state() -> (tempfile::TempDir, AppState, Emitted) {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let db_path = dir.path().join("fadogen-test.sqlite");
-        let url = format!("sqlite:{}?mode=rwc", db_path.display());
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(5)
-            .connect(&url)
-            .await
-            .expect("connect temp sqlite");
-        sqlx::migrate!().run(&pool).await.expect("run migrations");
+    /// An app state over `pool`, recording the events it emits.
+    fn test_state(pool: SqlitePool) -> (AppState, Emitted) {
         let emitted = Emitted::default();
         let record = emitted.clone();
         let emitter: EventEmitter = Arc::new(move |event: &str, _: serde_json::Value| {
             record.lock().push(event.to_string());
         });
-        (dir, AppState::new(pool, emitter), emitted)
+        (AppState::new(pool, emitter), emitted)
     }
 
     /// Registers a stopped Redis under a major no install shares, so that
@@ -430,12 +422,12 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_generation_refuses_an_update_before_it_acts() {
+    #[sqlx::test]
+    async fn a_generation_refuses_an_update_before_it_acts(pool: SqlitePool) {
         // An update stops a running database before installing: under a
         // native generation, the database creation or the migrations would
         // then fail, and the failure deletes the project.
-        let (_dir, state, emitted) = test_state().await;
+        let (state, emitted) = test_state(pool);
         let service = installed(&state).await;
         let _generation = state
             .generation_gate
@@ -453,11 +445,11 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_generation_refuses_a_reconfiguration_before_it_acts() {
+    #[sqlx::test]
+    async fn a_generation_refuses_a_reconfiguration_before_it_acts(pool: SqlitePool) {
         // A reconfiguration restarts a running database, even when only
         // its auto-start changes.
-        let (_dir, state, emitted) = test_state().await;
+        let (state, emitted) = test_state(pool);
         let service = installed(&state).await;
         let _generation = state
             .generation_gate
@@ -475,9 +467,9 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_generation_refuses_a_stop_before_it_acts() {
-        let (_dir, state, emitted) = test_state().await;
+    #[sqlx::test]
+    async fn a_generation_refuses_a_stop_before_it_acts(pool: SqlitePool) {
+        let (state, emitted) = test_state(pool);
         let service = installed(&state).await;
         let _generation = state
             .generation_gate
@@ -495,9 +487,9 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_generation_refuses_a_removal_before_it_acts() {
-        let (_dir, state, emitted) = test_state().await;
+    #[sqlx::test]
+    async fn a_generation_refuses_a_removal_before_it_acts(pool: SqlitePool) {
+        let (state, emitted) = test_state(pool);
         let service = installed(&state).await;
         let _generation = state
             .generation_gate
@@ -514,9 +506,9 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
-    async fn without_a_generation_an_update_and_a_reconfiguration_proceed() {
-        let (_dir, state, _) = test_state().await;
+    #[sqlx::test]
+    async fn without_a_generation_an_update_and_a_reconfiguration_proceed(pool: SqlitePool) {
+        let (state, _) = test_state(pool);
         let service = installed(&state).await;
 
         // The update reaches its own checks, the missing row before any
@@ -547,12 +539,12 @@ mod tests {
         (result, ran.get())
     }
 
-    #[tokio::test]
-    async fn an_update_in_progress_refuses_a_generation_before_any_effect() {
+    #[sqlx::test]
+    async fn an_update_in_progress_refuses_a_generation_before_any_effect(pool: SqlitePool) {
         // An update keeps the database stopped while it downloads and
         // installs: a generation starting then would bring it back up by its
         // pre-pipeline plan, and the update would fail on AlreadyRunning.
-        let (_dir, state, emitted) = test_state().await;
+        let (state, emitted) = test_state(pool);
         let (entered, update_entered) = tokio::sync::oneshot::channel();
         let (finish, update_finishes) = tokio::sync::oneshot::channel::<()>();
 
@@ -590,9 +582,9 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_generation_in_progress_refuses_an_update_before_it_acts() {
-        let (_dir, state, emitted) = test_state().await;
+    #[sqlx::test]
+    async fn a_generation_in_progress_refuses_an_update_before_it_acts(pool: SqlitePool) {
+        let (state, emitted) = test_state(pool);
         let service = installed(&state).await;
         let (entered, generation_entered) = tokio::sync::oneshot::channel();
         let (finish, generation_finishes) = tokio::sync::oneshot::channel::<()>();
@@ -621,9 +613,9 @@ mod tests {
         generated.expect("the generation ends");
     }
 
-    #[tokio::test]
-    async fn an_update_failed_on_its_own_checks_frees_the_generation() {
-        let (_dir, state, _) = test_state().await;
+    #[sqlx::test]
+    async fn an_update_failed_on_its_own_checks_frees_the_generation(pool: SqlitePool) {
+        let (state, _) = test_state(pool);
 
         let update = update_service_inner("absent", &state).await;
         assert!(

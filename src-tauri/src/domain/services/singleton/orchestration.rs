@@ -440,23 +440,12 @@ mod tests {
 
     impl SingletonHooks for FakeSharedService {}
 
-    async fn migrated_pool() -> SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
-        pool
-    }
-
     fn silent_emitter() -> EventEmitter {
         Arc::new(|_: &str, _: serde_json::Value| {})
     }
 
-    #[tokio::test]
-    async fn a_start_reaches_its_install_check_whatever_the_projects_run_in() {
-        let pool = migrated_pool().await;
+    #[sqlx::test]
+    async fn a_start_reaches_its_install_check_whatever_the_projects_run_in(pool: SqlitePool) {
         let ops = FakeSharedService::new(false);
         let state = StandardServiceState::default();
 
@@ -470,9 +459,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn an_installed_service_auto_starts_whatever_the_projects_run_in() {
-        let pool = migrated_pool().await;
+    #[sqlx::test]
+    async fn an_installed_service_auto_starts_whatever_the_projects_run_in(pool: SqlitePool) {
         let ops = FakeSharedService::new(true);
         let state = StandardServiceState::default();
 
