@@ -62,7 +62,7 @@ thiserror = "2"
 age = { version = "0.11", features = ["armor"] }
 ed25519-dalek = "3"
 getrandom = "0.4"
-base64 = "0.22"
+base64 = "0.23"
 sha2 = "0.11"
 hmac = "0.13"
 hex = "0.4"
