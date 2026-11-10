@@ -3,3 +3,10 @@
 # to `document` at import time, so registering happy-dom in a later preload
 # would come too late (Bun's testing-library guide).
 preload = ["./test/happy-dom.ts", "./test/testing-library.ts"]
+
+[install]
+# Carence de trois jours, comme Renovate : bun ne résout aucune version,
+# directe ou transitive, publiée depuis moins de 72 heures. Les mises à jour
+# de lockfile et les dépendances transitives des montées Renovate en
+# héritent ; le lock existant n'est pas réévalué.
+minimumReleaseAge = 259200 # secondes

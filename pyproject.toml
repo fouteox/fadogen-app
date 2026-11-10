@@ -8,3 +8,6 @@ dependencies = ["ansible-core==2.21.4"]
 
 [tool.uv]
 package = false
+# Carence de trois jours, comme Renovate : uv ne résout aucune version publiée
+# depuis moins de 72 heures.
+exclude-newer = "3 days"
