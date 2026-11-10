@@ -5,8 +5,8 @@
 preload = ["./test/happy-dom.ts", "./test/testing-library.ts"]
 
 [install]
-# Carence de trois jours, comme Renovate : bun ne résout aucune version,
-# directe ou transitive, publiée depuis moins de 72 heures. Les mises à jour
-# de lockfile et les dépendances transitives des montées Renovate en
-# héritent ; le lock existant n'est pas réévalué.
-minimumReleaseAge = 259200 # secondes
+# Three-day cooldown, like Renovate: bun resolves no version, direct or
+# transitive, published less than 72 hours ago. Lockfile maintenance and the
+# transitive dependencies of Renovate updates inherit it; the existing lock is
+# not re-evaluated.
+minimumReleaseAge = 259200 # seconds
