@@ -10,6 +10,10 @@
 collections:
   - name: community.general
     version: 13.5.1
+  # Pulled in by community.general since 13.2.0. Pinned so that no release of
+  # it reaches provisioning without a change here.
+  - name: community.library_inventory_filtering_v1
+    version: 1.1.5
 roles:
   - name: geerlingguy.pip
     version: 3.1.2
