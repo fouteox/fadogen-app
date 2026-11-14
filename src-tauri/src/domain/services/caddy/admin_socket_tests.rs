@@ -1,5 +1,10 @@
 //! Opt-in qualification of the admin socket of the Proxy local against a
-//! real Caddy (issue #313).
+//! real Caddy (issues #313 and #315).
+//!
+//! It compiles on every platform. The mode and file type of the socket are
+//! read through the Unix extensions only, Windows keeping the portable
+//! checks: the socket, the reload through it, TCP 2019 closed and the
+//! restart after a kill.
 //!
 //! The Caddy bundled under `resources/` runs the main Caddyfile the app
 //! renders, from a temporary data directory whose path holds a space as the
@@ -11,8 +16,8 @@
 use super::caddyfile::{NativeTargets, build_main_caddyfile_content};
 use crate::domain::services::core::port_check;
 use crate::infra::http::reqwest;
+use crate::infra::paths;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -23,7 +28,11 @@ const DEFAULT_ADMIN_PORT: u16 = 2019;
 fn caddy_binary() -> PathBuf {
     std::env::var_os("FADOGEN_CADDY_BINARY")
         .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/caddy"))
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("resources")
+                .join(paths::caddy_binary_name())
+        })
 }
 
 fn free_port() -> u16 {
@@ -59,7 +68,7 @@ fn write_main_caddyfile(dir: &Path, socket: &Path, http: u16, https: u16) -> Pat
             php_address: "127.0.0.1:9",
         },
         "",
-        Some(&socket.to_string_lossy()),
+        &socket.to_string_lossy(),
     );
     assert!(content.contains("    skip_install_trust\n"), "{content}");
     let content = content.replacen(
@@ -117,6 +126,61 @@ async fn body(port: u16) -> String {
         .expect("a body")
 }
 
+/// Waits until the Caddy of `caddy` listens on `http` and its socket file
+/// exists, failing with its log if it exits first.
+async fn wait_until_ready(caddy: &mut KillOnDrop, socket: &Path, http: u16, log: &Path) {
+    let pid = caddy.0.id();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !(socket.exists() && port_check::is_listening_as(http, pid).unwrap()) {
+        if let Some(status) = caddy.0.try_wait().unwrap() {
+            let log = std::fs::read_to_string(log).unwrap();
+            panic!("Caddy exited with {status}: {log}");
+        }
+        assert!(Instant::now() < deadline, "Caddy never became ready");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The socket file is there. Under Unix it is also a socket in mode `0600`.
+/// Windows exposes neither, the file relying on the ACL it inherits from the
+/// app data directory, which only the Windows bench checks.
+#[cfg(unix)]
+fn assert_socket_file(socket: &Path) {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let metadata = std::fs::metadata(socket).unwrap();
+    assert!(metadata.file_type().is_socket());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+}
+
+#[cfg(not(unix))]
+fn assert_socket_file(socket: &Path) {
+    assert!(socket.exists());
+}
+
+/// Adds a route and reloads through the socket: the route answering proves
+/// the running instance took the new configuration, the process kept.
+async fn assert_reload_through_socket(
+    caddy: &mut KillOnDrop,
+    root: &Path,
+    caddyfile: &Path,
+    reply: &str,
+) {
+    let probe = free_port();
+    std::fs::write(
+        root.join("projects").join(format!("{reply}.caddy")),
+        format!("http://127.0.0.1:{probe} {{\n    respond \"{reply}\"\n}}\n"),
+    )
+    .unwrap();
+    let output = reload(caddyfile);
+    assert!(
+        output.status.success(),
+        "the reload must reach the socket: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(body(probe).await, reply);
+    assert!(caddy.0.try_wait().unwrap().is_none());
+}
+
 #[tokio::test]
 #[ignore = "runs a real Caddy"]
 async fn the_proxy_local_serves_its_admin_api_on_the_private_socket_only() {
@@ -124,54 +188,61 @@ async fn the_proxy_local_serves_its_admin_api_on_the_private_socket_only() {
     // The data directory is left for Caddy to create, as on a fresh install.
     let data = root.path().join("Application Support");
     let socket = data.join("caddy").join("admin.sock");
-    let (http, https, probe) = (free_port(), free_port(), free_port());
+    let (http, https) = (free_port(), free_port());
     let caddyfile = write_main_caddyfile(root.path(), &socket, http, https);
 
     let log = root.path().join("caddy.log");
     let mut caddy = KillOnDrop(spawn_caddy(&data, &caddyfile, &log));
     let pid = caddy.0.id();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !(socket.exists() && port_check::is_listening_as(http, pid).unwrap()) {
-        if let Some(status) = caddy.0.try_wait().unwrap() {
-            let log = std::fs::read_to_string(&log).unwrap();
-            panic!("Caddy exited with {status}: {log}");
-        }
-        assert!(Instant::now() < deadline, "Caddy never became ready");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    wait_until_ready(&mut caddy, &socket, http, &log).await;
 
-    let metadata = std::fs::metadata(&socket).unwrap();
-    assert!(metadata.file_type().is_socket());
-    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    assert_socket_file(&socket);
     assert!(
         !port_check::is_listening_as(DEFAULT_ADMIN_PORT, pid).unwrap(),
         "the admin API must not listen on TCP {DEFAULT_ADMIN_PORT}"
     );
 
-    // A route the reload adds proves the running instance took the new
-    // configuration, the process kept.
-    std::fs::write(
-        root.path().join("projects").join("probe.caddy"),
-        format!("http://127.0.0.1:{probe} {{\n    respond \"reloaded\"\n}}\n"),
-    )
-    .unwrap();
-    let output = reload(&caddyfile);
+    assert_reload_through_socket(&mut caddy, root.path(), &caddyfile, "reloaded").await;
+    assert!(!port_check::is_listening_as(DEFAULT_ADMIN_PORT, pid).unwrap());
+}
+
+#[tokio::test]
+#[ignore = "runs a real Caddy"]
+async fn a_killed_proxy_local_restarts_over_its_stale_socket() {
+    // A Proxy local killed without cleanup leaves its socket file behind.
+    // The next start must take the path over rather than fail on it.
+    let root = tempfile::TempDir::new().expect("a temporary directory");
+    let data = root.path().join("Application Support");
+    let socket = data.join("caddy").join("admin.sock");
+    let (http, https) = (free_port(), free_port());
+    let caddyfile = write_main_caddyfile(root.path(), &socket, http, https);
+
+    let log = root.path().join("caddy.log");
+    let mut first = KillOnDrop(spawn_caddy(&data, &caddyfile, &log));
+    wait_until_ready(&mut first, &socket, http, &log).await;
+    first.0.kill().expect("kill the first Caddy");
+    first.0.wait().expect("reap the first Caddy");
     assert!(
-        output.status.success(),
-        "the reload must reach the socket: {}",
-        String::from_utf8_lossy(&output.stderr)
+        socket.exists(),
+        "the kill must leave the socket file behind"
     );
-    assert_eq!(body(probe).await, "reloaded");
-    assert!(caddy.0.try_wait().unwrap().is_none());
+
+    let log = root.path().join("caddy-restarted.log");
+    let mut caddy = KillOnDrop(spawn_caddy(&data, &caddyfile, &log));
+    let pid = caddy.0.id();
+    wait_until_ready(&mut caddy, &socket, http, &log).await;
+
+    assert_socket_file(&socket);
+    assert_reload_through_socket(&mut caddy, root.path(), &caddyfile, "restarted").await;
     assert!(!port_check::is_listening_as(DEFAULT_ADMIN_PORT, pid).unwrap());
 }
 
 #[tokio::test]
 #[ignore = "runs a real Caddy"]
 async fn a_socket_path_too_long_stops_caddy_instead_of_leaving_it_without_api() {
-    // `sun_path` holds 104 bytes under macOS and 108 under Linux. Past it,
-    // Caddy must fail its start, which the singleton watch reports, rather
-    // than serve on without the API every reload needs.
+    // `sun_path` holds 104 bytes under macOS and 108 under Linux and
+    // Windows. Past it, Caddy must fail its start, which the singleton watch
+    // reports, rather than serve on without the API every reload needs.
     let root = tempfile::TempDir::new().expect("a temporary directory");
     let data = root.path().join("d".repeat(120));
     let socket = data.join("caddy").join("admin.sock");
