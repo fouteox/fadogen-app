@@ -19,7 +19,7 @@ the app's proxy preparation action. The package must be publicly readable for
 this initial path; private registry credentials are not installed by it.
 No image is published merely by opening or merging a PR.
 
-The Containerfile pins the official Caddy 2.11.4 builder/runtime image indexes by
+The Containerfile pins the official Caddy 2.11.8 builder/runtime image indexes by
 digest and the Cloudflare and Hetzner DNS modules by commit. This retains the
 repository's Caddy release policy; it is not an automatic upgrade of the bundled
 proxy. Both modules are checked during the image build and remain inactive
