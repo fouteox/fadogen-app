@@ -2302,7 +2302,7 @@ version = "0.1.0"
 dependencies = [
  "age",
  "apple-native-keyring-store",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bech32 0.12.0",
  "bip39",
  "bytes",
