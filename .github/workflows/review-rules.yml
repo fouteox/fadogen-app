@@ -1,8 +1,13 @@
 name: Review rules
 
-# Rule coverage runs locally with the test suite. Hosted runs are opt-in
-# while CI cost is deferred.
+# Runs on the maintainer's Mac, in a persistent Lima VM labelled `lima`, like
+# ci.yml. That VM keeps its system between jobs: nothing here receives a
+# secret or a write permission.
 on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -14,7 +19,7 @@ permissions:
 
 jobs:
   coverage:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, ARM64, lima]
     steps:
       # Pinned like setup-bun below. A retargeted tag here would run
       # different code with the repository token and could alter the tree
