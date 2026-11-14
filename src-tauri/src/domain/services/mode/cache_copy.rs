@@ -22,12 +22,11 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::domain::servers::provisioning::shell_quote;
 use crate::domain::services::datastore::model::ServiceVersion;
 use crate::domain::services::error::Result;
 use crate::domain::services::mode::copy_due::CopyMember;
 use crate::domain::services::mode::data_copy::{
-    self, BACKUP_CHANNEL, CopyDirection, MemberCopy, Phase, Side, ready_loop,
+    self, BACKUP_CHANNEL, CopyDirection, MemberCopy, Phase, Side, WAIT_FOR,
 };
 use crate::domain::services::mode::engine::Platform;
 use crate::domain::services::mode::native_link;
@@ -35,6 +34,7 @@ use crate::domain::services::mode::projects::{ProjectNativeInputs, ProjectPod};
 use crate::domain::units::catalog::{self, CacheEngine, CachePrefixes};
 use crate::infra::podman::PodmanPort;
 use crate::shared::event_emitter::EventEmitter;
+use crate::shared::shell::Script;
 
 /// Where the reserve server lives inside the member, for the length of one
 /// phase: `/tmp` is the member's own, never the project's volume.
@@ -241,9 +241,58 @@ pub async fn copy_cache(
         &copy.member_copy(),
         emitter,
         None,
-        |phase, backup| Ok(cache_script(copy, phase, backup)),
+        |phase, backup| cache_script(copy, phase, backup),
     )
     .await
+}
+
+/// Everything a cache copy's scripts read, as variables, and the project's
+/// prefixes as their positional parameters, each followed by the `SCAN`
+/// pattern that matches it: `"$@"` is what bounds every scan, prune and
+/// migration.
+///
+/// `CLI` and `SERVER` name the member's programs, `PORT` the port both
+/// sides share, `GATEWAY` the host gateway. `REDIS_USERNAME` and
+/// `REDIS_PASSWORD` are the member's identity, the one the `.env` names.
+/// `MASTER_USERNAME` and `MASTER_PASSWORD` are what a replica authenticates
+/// with when it replicates the member, `MIGRATE_USERNAME` and
+/// `MIGRATE_PASSWORD` what `MIGRATE` presents when the target is the
+/// member: empty when that side asks for nothing, Fadogen's own native
+/// instances asking for no authentication at all.
+fn cache_variables(copy: &CacheCopy<'_>, replicated: Option<Side>) -> Result<Script> {
+    let member = &copy.member;
+    let identity = |side: Option<Side>| {
+        if side.is_some_and(|side| side.is_the_member(copy.direction)) {
+            (member.username, member.password)
+        } else {
+            ("", "")
+        }
+    };
+    let (master_username, master_password) = identity(replicated);
+    let (migrate_username, migrate_password) = identity(Some(Side::Target));
+    let mut script = Script::new();
+    script
+        .var("CLI", client_program(member.engine))?
+        .var("SERVER", server_program(member.engine))?
+        .var("PORT", member.port.to_string())?
+        .var("GATEWAY", copy.gateway)?
+        .var("REDIS_USERNAME", member.username)?
+        .var("REDIS_PASSWORD", member.password)?
+        .var("MASTER_USERNAME", master_username)?
+        .var("MASTER_PASSWORD", master_password)?
+        .var("MIGRATE_USERNAME", migrate_username)?
+        .var("MIGRATE_PASSWORD", migrate_password)?
+        .var("RECEIPT", data_copy::DUMP_RECEIPT)?
+        .var("RESERVE_DIR", RESERVE_DIR)?
+        .var("RESERVE_RDB", RESERVE_RDB)?
+        .var("RESERVE_SOCKET", RESERVE_SOCKET)?
+        .var("MIGRATE_BATCH", MIGRATE_BATCH.to_string())?
+        .var("PRUNE_BATCH", PRUNE_BATCH.to_string())?
+        .var("MIGRATE_TIMEOUT", MIGRATE_TIMEOUT.to_string())?;
+    for prefix in member.prefixes {
+        script.arg(prefix)?.arg(scan_pattern(prefix))?;
+    }
+    Ok(script)
 }
 
 /// Which client the member ships, which is also the one every side of this
@@ -263,82 +312,190 @@ fn server_program(engine: CacheEngine) -> &'static str {
     }
 }
 
-/// How a client addresses one side.
+/// How a client addresses each side, `<side>_side <command…>`, how each
+/// side is probed, and the host a server replicating or migrating into it
+/// names, `target_host` and `source_host`.
 ///
 /// The member is reached on the pod's own loopback, with the identity the
 /// project's `.env` names, the very one the member was started with, and
 /// the password travels in the environment, never on a command line the
 /// Machine's process list would show. The native instance is joined through
 /// the host gateway on the port the `.env` names, where Fadogen's own
-/// installation listens without any authentication at all.
-fn client(copy: &CacheCopy<'_>, side: Side) -> String {
-    let member = &copy.member;
-    let program = client_program(member.engine);
-    if side.is_the_member(copy.direction) {
-        let user = if member.username.is_empty() {
-            String::new()
-        } else {
-            format!(" --user {}", shell_quote(member.username))
-        };
-        let password = if member.password.is_empty() {
-            String::new()
-        } else {
-            format!("REDISCLI_AUTH={} ", shell_quote(member.password))
-        };
-        format!("{password}{program} -h 127.0.0.1 -p {}{user}", member.port)
-    } else {
-        format!(
-            "{program} -h {} -p {}",
-            shell_quote(copy.gateway),
-            member.port
-        )
+/// installation listens without any authentication at all. The reserve is
+/// a fresh server this gesture starts and stops, on its socket, with no
+/// identity of its own.
+///
+/// A side is ready once `PING` answers `PONG`: it is refused while a server
+/// loads its dataset, so the reply itself is the proof, and the probe
+/// carries no credential the client does not already hold.
+const CACHE_SIDES: &str = r#"member_side() {
+  if [ -n "$REDIS_USERNAME" ]; then set -- --user "$REDIS_USERNAME" "$@"; fi
+  if [ -n "$REDIS_PASSWORD" ]; then
+    REDISCLI_AUTH=$REDIS_PASSWORD "$CLI" -h 127.0.0.1 -p "$PORT" "$@"
+  else
+    "$CLI" -h 127.0.0.1 -p "$PORT" "$@"
+  fi
+}
+native_side() { "$CLI" -h "$GATEWAY" -p "$PORT" "$@"; }
+reserve() { "$CLI" -s "$RESERVE_SOCKET" "$@"; }
+member_ready() { [ "$(member_side PING 2>/dev/null)" = PONG ]; }
+native_ready() { [ "$(native_side PING 2>/dev/null)" = PONG ]; }
+reserve_ready() { [ "$(reserve PING 2>/dev/null)" = PONG ]; }"#;
+
+/// The hosts of each side by direction, as `REPLICAOF` and `MIGRATE` take
+/// them, the port being `PORT` on both.
+fn hosts(direction: CopyDirection) -> &'static str {
+    match direction {
+        CopyDirection::ToContainer => "target_host=127.0.0.1\nsource_host=$GATEWAY",
+        CopyDirection::ToNative => "target_host=$GATEWAY\nsource_host=127.0.0.1",
     }
 }
 
-/// The reserve's own client, on its socket. It is a fresh server this
-/// gesture starts and stops, with no identity of its own.
-fn reserve_client(copy: &CacheCopy<'_>) -> String {
-    format!("{} -s {RESERVE_SOCKET}", client_program(copy.member.engine))
+/// The operations every phase is made of, each a shell function that takes
+/// the client to work with, then the project's prefixes and their patterns.
+///
+/// `batch <size>` accumulates the keys it reads and hands each full batch
+/// to `flush`, which its caller defines. `databases <client>` lists the
+/// logical databases a side holds, as `INFO keyspace` lists them: a
+/// project's keys are bounded by their prefix, never by one database.
+/// Laravel's own configuration puts its cache on database 1
+/// (`REDIS_CACHE_DB`) and leaves its queues and sessions on 0, and another
+/// framework numbers them as it pleases. Walking one alone would carry half
+/// a project, and, on the way in, drop the other half.
+///
+/// Every scan is `--scan`, which never blocks the server, and one that
+/// breaks mid-stream is caught by its own receipt: a POSIX shell has no
+/// `pipefail`, and a truncated list would quietly carry half a project.
+///
+/// `prune` drops every key that is NOT the project's, which is what a full
+/// replication leaves behind: the whole instance crossed, and only the
+/// project's prefixes belong in its pod. A prefix is literal in a `case`
+/// pattern once quoted, whatever it carries, and only the trailing `*` is a
+/// wildcard.
+///
+/// `clear_project` drops the project's OWN keys, and nothing else: a native
+/// instance every project shares is emptied of this project alone.
+///
+/// `migrate_project` copies the project's keys from one server into the
+/// target, database by database and in batches, TTLs carried by `MIGRATE`
+/// itself. `COPY` leaves the source untouched and `REPLACE` overwrites a
+/// key the target already has; a refusal, the two engines disagreeing on an
+/// RDB payload, say, exits instead of passing for an empty copy.
+const CACHE_OPERATIONS: &str = r#"batch() {
+  size=$1
+  set --
+  n=0
+  while IFS= read -r key; do
+    set -- "$@" "$key"
+    n=$((n+1))
+    if [ "$n" -ge "$size" ]; then flush "$@"; set --; n=0; fi
+  done
+  [ "$n" -eq 0 ] || flush "$@"
 }
+databases() { "$1" INFO keyspace | sed -n 's/^db\([0-9]*\):.*/\1/p' | tr -d '\r'; }
+is_project_key() {
+  key=$1
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$key" in "$1"*) return 0 ;; esac
+    shift 2
+  done
+  return 1
+}
+foreign() {
+  while IFS= read -r key; do
+    is_project_key "$key" "$@" || printf '%s\n' "$key"
+  done
+}
+scan_project() {
+  size=$1
+  shift
+  while [ "$#" -gt 0 ]; do
+    rm -f "$RECEIPT"
+    { "$client" -n "$db" --scan --pattern "$2" || echo failed > "$RECEIPT"; } | batch "$size"
+    [ ! -s "$RECEIPT" ] || exit 21
+    shift 2
+  done
+}
+prune() {
+  client=$1
+  shift
+  flush() { "$client" -n "$db" UNLINK "$@" >/dev/null; }
+  for db in $(databases "$client"); do
+    rm -f "$RECEIPT"
+    { "$client" -n "$db" --scan || echo failed > "$RECEIPT"; } | foreign "$@" | batch "$PRUNE_BATCH"
+    [ ! -s "$RECEIPT" ] || exit 21
+  done
+}
+clear_project() {
+  client=$1
+  shift
+  flush() { "$client" -n "$db" UNLINK "$@" >/dev/null; }
+  for db in $(databases "$client"); do scan_project "$PRUNE_BATCH" "$@"; done
+}
+migrate_project() {
+  client=$1
+  shift
+  flush() {
+    if [ -z "$MIGRATE_PASSWORD" ]; then
+      moved=$("$client" -n "$db" MIGRATE "$target_host" "$PORT" "" "$db" "$MIGRATE_TIMEOUT" COPY REPLACE KEYS "$@") || exit 22
+    elif [ -z "$MIGRATE_USERNAME" ]; then
+      moved=$("$client" -n "$db" MIGRATE "$target_host" "$PORT" "" "$db" "$MIGRATE_TIMEOUT" COPY REPLACE AUTH "$MIGRATE_PASSWORD" KEYS "$@") || exit 22
+    else
+      moved=$("$client" -n "$db" MIGRATE "$target_host" "$PORT" "" "$db" "$MIGRATE_TIMEOUT" COPY REPLACE AUTH2 "$MIGRATE_USERNAME" "$MIGRATE_PASSWORD" KEYS "$@") || exit 22
+    fi
+    case "$moved" in OK|NOKEY) ;; *) exit 22 ;; esac
+  }
+  for db in $(databases "$client"); do scan_project "$MIGRATE_BATCH" "$@"; done
+}"#;
 
-/// How one side is reached by a server replicating it: the host and the
-/// port, as `REPLICAOF` takes them.
-fn address(copy: &CacheCopy<'_>, side: Side) -> String {
-    if side.is_the_member(copy.direction) {
-        format!("127.0.0.1 {}", copy.member.port)
-    } else {
-        format!("{} {}", shell_quote(copy.gateway), copy.member.port)
-    }
-}
+/// `replicate <client> <host>` makes one server a replica of another until
+/// the full synchronization lands, then a master again. A replica
+/// authenticates against its master exactly as a client does, with
+/// `MASTER_USERNAME` and `MASTER_PASSWORD`.
+///
+/// The trap is what keeps a member out of the read-only state a failure
+/// would otherwise leave it in, its project would come back to a cache
+/// refusing every write. It names a function, and the function reads the
+/// replica's client from a variable when it fires: nothing of the identity
+/// the `.env` gives that client is ever written into the trap's text.
+const REPLICATE: &str = r#"release_replica() { "$replica" REPLICAOF NO ONE >/dev/null 2>&1 || true; }
+replicate() {
+  replica=$1
+  if [ -n "$MASTER_PASSWORD" ]; then
+    if [ -n "$MASTER_USERNAME" ]; then "$replica" CONFIG SET masteruser "$MASTER_USERNAME" >/dev/null; fi
+    "$replica" CONFIG SET masterauth "$MASTER_PASSWORD" >/dev/null
+  fi
+  trap release_replica EXIT
+  "$replica" REPLICAOF "$2" "$PORT" >/dev/null
+  i=0
+  until "$replica" INFO replication | grep -q 'master_link_status:up'; do i=$((i+1)); [ "$i" -lt 300 ] || exit 11; sleep 1; done
+  "$replica" REPLICAOF NO ONE >/dev/null
+  trap - EXIT
+}"#;
 
-/// Whether one side answers yet, and is done loading: `PING` is refused
-/// while a server loads its dataset, so the reply itself is the proof, and
-/// the probe carries no credential the client does not already hold.
-fn ready(copy: &CacheCopy<'_>, name: &str, side: Side) -> String {
-    ready_loop(
-        name,
-        &format!("[ \"$({} PING 2>/dev/null)\" = PONG ]", client(copy, side)),
-    )
+/// The reserve server, on a directory of its own and no port at all:
+/// `fresh_reserve` wipes what a previous gesture left, and a restore writes
+/// its RDB there before `start_reserve`, so the server loads it as it
+/// starts. A reserve that will not stop never fails the phase: the next
+/// gesture wipes its directory before starting its own.
+///
+/// The log file is what keeps the reserve off the channel the backup
+/// travels on: a daemonized server with none writes its own startup lines
+/// on standard output, which a backup phase has already handed to standard
+/// error, but this one is written before that phase ever runs it, and
+/// outlives it.
+const RESERVE: &str = r#"fresh_reserve() { rm -rf "$RESERVE_DIR"; mkdir -p "$RESERVE_DIR"; }
+start_reserve() {
+  "$SERVER" --port 0 --unixsocket "$RESERVE_SOCKET" --dir "$RESERVE_DIR" --dbfilename "$RESERVE_RDB" --logfile "$RESERVE_DIR/reserve.log" --save '' --appendonly no --daemonize yes
+  wait_for reserve_ready
 }
+stop_reserve() { reserve SHUTDOWN NOSAVE >/dev/null 2>&1 || true; }"#;
 
-/// The `AUTH2`/`AUTH` option one side's identity gives `MIGRATE`, empty
-/// when the destination asks for none. The credential travels inside the
-/// command, which reaches the client on standard input.
-fn migrate_auth(copy: &CacheCopy<'_>, side: Side) -> String {
-    let member = &copy.member;
-    if !side.is_the_member(copy.direction) || member.password.is_empty() {
-        return String::new();
-    }
-    if member.username.is_empty() {
-        format!("AUTH {} ", shell_quote(member.password))
-    } else {
-        format!(
-            "AUTH2 {} {} ",
-            shell_quote(member.username),
-            shell_quote(member.password)
-        )
-    }
-}
+/// The backup a restore puts back, `BACKUP`, decoded where the reserve
+/// loads it. The host already refused anything outside the base64 alphabet.
+const RESTORE_RESERVE: &str =
+    "printf '%s\\n' \"$BACKUP\" | base64 -d | gzip -d > \"$RESERVE_DIR/$RESERVE_RDB\"";
 
 /// A key prefix as the server's own `SCAN` pattern reads it: everything
 /// the glob would otherwise take as a wildcard is escaped, so a prefix
@@ -352,252 +509,93 @@ fn scan_pattern(prefix: &str) -> String {
         pattern.push(c);
     }
     pattern.push('*');
-    shell_quote(&pattern)
-}
-
-/// The shell `case` pattern of the project's own keys: a quoted prefix is
-/// literal inside a pattern, whatever it carries, and only the trailing
-/// `*` is a wildcard.
-fn case_patterns(prefixes: &[String]) -> String {
-    prefixes
-        .iter()
-        .map(|prefix| format!("{}*", shell_quote(prefix)))
-        .collect::<Vec<_>>()
-        .join("|")
-}
-
-/// The shell function every scan feeds: it accumulates keys and hands each
-/// full batch to `flush`, which its caller defines. `skip` is the test that
-/// leaves a key where it is.
-fn batch_function(skip: &str, size: usize) -> String {
-    format!(
-        "batch() {{\n  set --\n  n=0\n  while IFS= read -r key; do\n{skip}    set -- \"$@\" \
-         \"$key\"\n    n=$((n+1))\n    if [ \"$n\" -ge {size} ]; then flush \"$@\"; set --; \
-         n=0; fi\n  done\n  [ \"$n\" -eq 0 ] || flush \"$@\"\n}}\n"
-    )
-}
-
-/// Walks every logical database one side holds, as `INFO keyspace` lists
-/// them, with `$db` naming the one being walked.
-///
-/// A project's keys are bounded by their prefix, never by one database:
-/// Laravel's own configuration puts its cache on database 1
-/// (`REDIS_CACHE_DB`) and leaves its queues and sessions on 0, and another
-/// framework numbers them as it pleases. Walking one alone would carry half
-/// a project, and, on the way in, drop the other half.
-fn each_database(client: &str, body: &str) -> String {
-    format!(
-        "for db in $({client} INFO keyspace | sed -n 's/^db\\([0-9]*\\):.*/\\1/p' | tr -d \
-         '\\r'); do\n{body}done\n"
-    )
-}
-
-/// One database's keys, scanned into `batch`. `--scan` never blocks the
-/// server, and a scan that breaks mid-stream is caught by its own receipt:
-/// a POSIX shell has no `pipefail`, and a truncated list would quietly
-/// carry half a project.
-fn scan_into_batches(source: &str, pattern: Option<&str>) -> String {
-    let receipt = data_copy::DUMP_RECEIPT;
-    let pattern = pattern.map_or(String::new(), |pattern| format!(" --pattern {pattern}"));
-    format!(
-        "  rm -f {receipt}\n  {{ {source} -n \"$db\" --scan{pattern} || echo failed > \
-         {receipt}; }} | batch\n  [ ! -s {receipt} ] || exit 21\n"
-    )
-}
-
-/// Every prefix of the project, scanned one after the other into `batch`.
-fn scan_each_prefix(copy: &CacheCopy<'_>, source: &str) -> String {
-    copy.member
-        .prefixes
-        .iter()
-        .map(|prefix| scan_into_batches(source, Some(&scan_pattern(prefix))))
-        .collect()
-}
-
-/// Drops every key that is NOT the project's, which is what a full
-/// replication leaves behind: the whole instance crossed, and only the
-/// project's prefixes belong in its pod.
-fn prune(copy: &CacheCopy<'_>, client: &str) -> String {
-    format!(
-        "flush() {{ {client} -n \"$db\" UNLINK \"$@\" >/dev/null; }}\n{}{}",
-        batch_function(
-            &format!(
-                "    case \"$key\" in {}) continue ;; esac\n",
-                case_patterns(copy.member.prefixes)
-            ),
-            PRUNE_BATCH,
-        ),
-        each_database(client, &scan_into_batches(client, None)),
-    )
-}
-
-/// Drops the project's OWN keys on the target, and nothing else: a native
-/// instance every project shares is emptied of this project alone.
-fn clear(copy: &CacheCopy<'_>, client: &str) -> String {
-    format!(
-        "flush() {{ {client} -n \"$db\" UNLINK \"$@\" >/dev/null; }}\n{}{}",
-        batch_function("", PRUNE_BATCH),
-        each_database(client, &scan_each_prefix(copy, client)),
-    )
-}
-
-/// Copies the project's keys from one server to another, database by
-/// database and in batches, TTLs carried by `MIGRATE` itself. `COPY` leaves
-/// the source untouched and `REPLACE` overwrites a key the target already
-/// has; a refusal, the two engines disagreeing on an RDB payload, say,
-/// exits instead of passing for an empty copy.
-fn migrate(copy: &CacheCopy<'_>, from: &str, to: Side) -> String {
-    let command = format!(
-        "{from} -n \"$db\" MIGRATE {} \"\" \"$db\" {MIGRATE_TIMEOUT} COPY REPLACE {}KEYS",
-        address(copy, to),
-        migrate_auth(copy, to),
-    );
-    format!(
-        "flush() {{\n  moved=$({command} \"$@\") || exit 22\n  case \"$moved\" in OK|NOKEY) \
-         ;; *) exit 22 ;; esac\n}}\n{}{}",
-        batch_function("", MIGRATE_BATCH),
-        each_database(from, &scan_each_prefix(copy, from)),
-    )
-}
-
-/// Makes one server a replica of another until the full synchronization
-/// lands, then a master again. The trap is what keeps a member out of the
-/// read-only state a failure would otherwise leave it in, its project
-/// would come back to a cache refusing every write.
-///
-/// The trap names a function instead of carrying the release itself: its
-/// action is text the shell reads again when it fires, and the replica's
-/// client, with the identity the `.env` gives it, is written once, at the
-/// same quoting level as every other line.
-fn replicate(copy: &CacheCopy<'_>, replica: &str, of: Side) -> String {
-    let member = &copy.member;
-    let mut script = String::new();
-    // A replica authenticates against its master exactly as a client does;
-    // Fadogen's own native instances ask for nothing.
-    if of.is_the_member(copy.direction) && !member.password.is_empty() {
-        if !member.username.is_empty() {
-            script.push_str(&format!(
-                "{replica} CONFIG SET masteruser {} >/dev/null\n",
-                shell_quote(member.username)
-            ));
-        }
-        script.push_str(&format!(
-            "{replica} CONFIG SET masterauth {} >/dev/null\n",
-            shell_quote(member.password)
-        ));
-    }
-    script.push_str(&format!(
-        "release_replica() {{ {replica} REPLICAOF NO ONE >/dev/null 2>&1 || true; }}\ntrap \
-         release_replica EXIT\n{replica} REPLICAOF {} \
-         >/dev/null\ni=0\nuntil {replica} INFO replication | grep -q \
-         'master_link_status:up'; do i=$((i+1)); [ \"$i\" -lt 300 ] || exit 11; sleep 1; \
-         done\n{replica} REPLICAOF NO ONE >/dev/null\ntrap - EXIT\n",
-        address(copy, of)
-    ));
-    script
-}
-
-/// Starts the reserve server, on a directory of its own and no port at
-/// all: `fresh` wipes what a previous gesture left, and a restore writes
-/// its RDB there first so the server loads it as it starts.
-fn start_reserve(copy: &CacheCopy<'_>, backup: Option<&str>) -> String {
-    let reserve = reserve_client(copy);
-    let mut script = format!("rm -rf {RESERVE_DIR}\nmkdir -p {RESERVE_DIR}\n");
-    if let Some(backup) = backup {
-        // The heredoc's delimiter cannot appear in its body: the backup
-        // reached the host through `decode_base64`, which refuses anything
-        // outside the base64 alphabet, and `FADOGEN_BACKUP` carries an
-        // underscore.
-        script.push_str(&format!(
-            "base64 -d <<'FADOGEN_BACKUP' | gzip -d > {RESERVE_DIR}/{RESERVE_RDB}\n{backup}\n\
-             FADOGEN_BACKUP\n"
-        ));
-    }
-    // The log file is what keeps the reserve off the channel the backup
-    // travels on: a daemonized server with none writes its own startup
-    // lines on standard output, which a backup phase has already handed to
-    // standard error, but this one is written before that phase ever runs
-    // it, and outlives it.
-    script.push_str(&format!(
-        "{} --port 0 --unixsocket {RESERVE_SOCKET} --dir {RESERVE_DIR} --dbfilename {RESERVE_RDB} \
-         --logfile {RESERVE_DIR}/reserve.log --save '' --appendonly no --daemonize yes\n",
-        server_program(copy.member.engine)
-    ));
-    script.push_str(&ready_loop(
-        "reserve_ready",
-        &format!("[ \"$({reserve} PING 2>/dev/null)\" = PONG ]"),
-    ));
-    script
-}
-
-/// Stops the reserve. A server that will not stop never fails the phase:
-/// the next gesture wipes its directory before starting its own.
-fn stop_reserve(copy: &CacheCopy<'_>) -> String {
-    format!(
-        "{} SHUTDOWN NOSAVE >/dev/null 2>&1 || true\n",
-        reserve_client(copy)
-    )
+    pattern
 }
 
 /// One phase's script, as the member's `/bin/sh` runs it.
-fn cache_script(copy: &CacheCopy<'_>, phase: Phase, backup: Option<&str>) -> String {
-    let target = client(copy, Side::Target);
-    let source = client(copy, Side::Source);
-    let reserve = reserve_client(copy);
-    let ready_target = ready(copy, "target_ready", Side::Target);
+fn cache_script(copy: &CacheCopy<'_>, phase: Phase, backup: Option<&str>) -> Result<Script> {
+    let replicated = match (phase, copy.direction) {
+        (Phase::Backup, _) => Some(Side::Target),
+        (Phase::Load, CopyDirection::ToContainer) => Some(Side::Source),
+        _ => None,
+    };
+    let mut script = cache_variables(copy, replicated)?;
+    script
+        .line("set -eu")
+        .line(WAIT_FOR)
+        .line(CACHE_SIDES)
+        .line(data_copy::sides(copy.direction))
+        .line(hosts(copy.direction))
+        .line(CACHE_OPERATIONS)
+        .line(REPLICATE)
+        .line(RESERVE);
     match (phase, copy.direction) {
         // The target's own keys, under the project's prefixes and nothing
         // else: a reserve server replicates it whole, drops what is not the
         // project's, and saves the RDB this backup is.
-        (Phase::Backup, _) => format!(
-            "set -eu\n{BACKUP_CHANNEL}{ready_target}{}{}{}{reserve} SAVE >/dev/null\ngzip -c \
-             {RESERVE_DIR}/{RESERVE_RDB} | base64 >&3\n{}",
-            start_reserve(copy, None),
-            replicate(copy, &reserve, Side::Target),
-            prune(copy, &reserve),
-            stop_reserve(copy),
-        ),
+        (Phase::Backup, _) => {
+            script
+                .line(BACKUP_CHANNEL)
+                .line("wait_for target_ready")
+                .line("fresh_reserve")
+                .line("start_reserve")
+                .line("replicate reserve \"$target_host\"")
+                .line("prune reserve \"$@\"")
+                .line("reserve SAVE >/dev/null")
+                .line("gzip -c \"$RESERVE_DIR/$RESERVE_RDB\" | base64 >&3")
+                .line("stop_reserve");
+        }
         // The member takes the native instance whole, that is what a full
         // synchronization is, then becomes a master again and keeps only
         // the project's keys.
-        (Phase::Load, CopyDirection::ToContainer) => format!(
-            "set -eu\n{ready_target}{}{}{}",
-            ready(copy, "source_ready", Side::Source),
-            replicate(copy, &target, Side::Source),
-            prune(copy, &target),
-        ),
+        (Phase::Load, CopyDirection::ToContainer) => {
+            script
+                .line("wait_for target_ready")
+                .line("wait_for source_ready")
+                .line("replicate target_side \"$source_host\"")
+                .line("prune target_side \"$@\"");
+        }
         // Nothing replicates a native instance every project shares: the
         // project's own keys are dropped there and migrated back in, one
         // batch at a time, and every other key stands.
-        (Phase::Load, CopyDirection::ToNative) => format!(
-            "set -eu\n{ready_target}{}{}{}",
-            ready(copy, "source_ready", Side::Source),
-            clear(copy, &target),
-            migrate(copy, &source, Side::Target),
-        ),
+        (Phase::Load, CopyDirection::ToNative) => {
+            script
+                .line("wait_for target_ready")
+                .line("wait_for source_ready")
+                .line("clear_project target_side \"$@\"")
+                .line("migrate_project source_side \"$@\"");
+        }
         // The member's volume is the project's alone, and a load that
         // failed halfway may have left the whole native instance in it:
         // nothing short of emptying it puts it back where it was.
-        (Phase::Restore, CopyDirection::ToContainer) => format!(
-            "set -eu\n{ready_target}{}{target} REPLICAOF NO ONE >/dev/null\n{target} FLUSHALL \
-             >/dev/null\n{}{}",
-            start_reserve(copy, backup),
-            migrate(copy, &reserve, Side::Target),
-            stop_reserve(copy),
-        ),
-        (Phase::Restore, CopyDirection::ToNative) => format!(
-            "set -eu\n{ready_target}{}{}{}{}",
-            start_reserve(copy, backup),
-            clear(copy, &target),
-            migrate(copy, &reserve, Side::Target),
-            stop_reserve(copy),
-        ),
+        (Phase::Restore, direction) => {
+            if let Some(backup) = backup {
+                script.var("BACKUP", backup)?;
+            }
+            script.line("wait_for target_ready").line("fresh_reserve");
+            if backup.is_some() {
+                script.line(RESTORE_RESERVE);
+            }
+            script.line("start_reserve");
+            if direction == CopyDirection::ToContainer {
+                script
+                    .line("target_side REPLICAOF NO ONE >/dev/null")
+                    .line("target_side FLUSHALL >/dev/null");
+            } else {
+                script.line("clear_project target_side \"$@\"");
+            }
+            script
+                .line("migrate_project reserve \"$@\"")
+                .line("stop_reserve");
+        }
     }
+    Ok(script)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::infra::podman::fake::script_var;
 
     fn prefixes() -> Vec<String> {
         vec!["app-database-".to_string(), "app_horizon:".to_string()]
@@ -755,14 +753,14 @@ echo OK
     /// with every command it gave them. `refuse_replication` has them turn
     /// down any `REPLICAOF` but the one that makes a master again.
     async fn run_phase(
-        script: &str,
+        script: &Script,
         keys: &[(u32, &str)],
         refuse_replication: bool,
     ) -> (std::process::Output, Vec<String>) {
         let dir = tempfile::tempdir().unwrap();
         let bin = fake_servers(dir.path(), keys);
         let mut command = tokio::process::Command::new("sh");
-        command.arg("-c").arg(script).env(
+        command.arg("-c").arg(text(script)).env(
             "PATH",
             format!(
                 "{}:{}",
@@ -788,14 +786,20 @@ echo OK
     /// Every command one phase gave a server. A phase that does not run at
     /// all is a failure of its own.
     async fn calls_of(copy: &CacheCopy<'_>, phase: Phase, keys: &[(u32, &str)]) -> Vec<String> {
-        let script = cache_script(copy, phase, Some(EMPTY_BACKUP));
+        let script = cache_script(copy, phase, Some(EMPTY_BACKUP)).unwrap();
         let (output, calls) = run_phase(&script, keys, false).await;
         assert!(
             output.status.success(),
-            "{phase:?} did not run: {}\n{script}",
-            String::from_utf8_lossy(&output.stderr)
+            "{phase:?} did not run: {}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+            text(&script)
         );
         calls
+    }
+
+    /// A script as the member's shell reads it.
+    fn text(script: &Script) -> String {
+        String::from_utf8(script.render()).expect("the script is text")
     }
 
     /// An empty gzip stream, base64-encoded: the smallest thing a restore
@@ -1003,7 +1007,7 @@ echo OK
         copy.member.username = &username;
         copy.member.password = &password;
         let (output, calls) = run_phase(
-            &cache_script(&copy, Phase::Load, Some(EMPTY_BACKUP)),
+            &cache_script(&copy, Phase::Load, Some(EMPTY_BACKUP)).unwrap(),
             KEYS,
             true,
         )
@@ -1026,67 +1030,86 @@ echo OK
         // A `SCAN` pattern is a glob the server reads: an unescaped `*` in
         // the middle of a prefix would take in every key beside it, and on
         // the native instance those belong to other projects.
-        assert_eq!(scan_pattern("a*b"), "'a\\*b*'");
-        assert_eq!(scan_pattern("a[0]?"), "'a\\[0\\]\\?*'");
+        assert_eq!(scan_pattern("a*b"), "a\\*b*");
+        assert_eq!(scan_pattern("a[0]?"), "a\\[0\\]\\?*");
     }
 
-    #[test]
-    fn a_copy_into_the_pod_replicates_the_native_instance_then_prunes() {
+    #[tokio::test]
+    async fn a_copy_into_the_pod_replicates_the_native_instance_then_prunes() {
         // The member takes the native instance whole through the host
         // gateway, waits for the full synchronization, becomes a master
         // again, and drops every key that is not the project's (ADR 0025).
         let dir = tempfile::tempdir().unwrap();
         let prefixes = prefixes();
-        let script = cache_script(
+        let calls = calls_of(
             &copy(CopyDirection::ToContainer, &prefixes, dir.path()),
             Phase::Load,
-            None,
-        );
-        assert!(script.contains("REPLICAOF 'host.containers.internal' 6379"));
-        assert!(script.contains("master_link_status:up"));
-        assert!(script.contains("REPLICAOF NO ONE"));
-        assert!(script.contains("--scan\n") || script.contains("--scan "));
-        assert!(script.contains("UNLINK"));
+            KEYS,
+        )
+        .await;
+        let position = |needle: &str| {
+            calls
+                .iter()
+                .position(|call| call.contains(needle))
+                .unwrap_or_else(|| panic!("no {needle}: {calls:?}"))
+        };
+        let replicated = position("REPLICAOF host.containers.internal 6379");
+        let synchronized = position("INFO replication");
+        let released = position("REPLICAOF NO ONE");
+        let scanned = position("--scan");
+        let pruned = position("UNLINK");
+        assert!(replicated < synchronized && synchronized < released);
+        assert!(released < scanned && scanned < pruned, "{calls:?}");
         assert!(
-            script.contains("case \"$key\" in 'app-database-'*|'app_horizon:'*) continue ;; esac"),
-            "the prune keeps the project's own keys: {script}"
+            !calls.iter().any(|call| call.contains("--pattern")),
+            "the prune walks every key, and keeps the project's: {calls:?}"
         );
         assert!(
-            !script.contains("MIGRATE"),
+            !calls.iter().any(|call| call.contains("MIGRATE")),
             "a full synchronization is what carries the keys this way"
         );
     }
 
-    #[test]
-    fn a_copy_back_to_the_native_instance_migrates_the_project_prefixes() {
+    #[tokio::test]
+    async fn a_copy_back_to_the_native_instance_migrates_the_project_prefixes() {
         // Nothing replicates an instance every project shares: the
         // project's own keys are dropped there and migrated back in, in
         // batches, TTLs carried by MIGRATE itself (ADR 0025).
         let dir = tempfile::tempdir().unwrap();
         let prefixes = prefixes();
-        let script = cache_script(
-            &copy(CopyDirection::ToNative, &prefixes, dir.path()),
-            Phase::Load,
-            None,
+        let copy = copy(CopyDirection::ToNative, &prefixes, dir.path());
+        let calls = calls_of(&copy, Phase::Load, KEYS).await;
+        assert!(calls.iter().any(|call| call.contains(
+            "MIGRATE host.containers.internal 6379  0 5000 COPY REPLACE KEYS app-database-queues:default"
+        )));
+        for pattern in ["app-database-*", "app_horizon:*"] {
+            assert!(
+                calls
+                    .iter()
+                    .any(|call| call.ends_with(&format!("--scan --pattern {pattern}"))),
+                "{pattern}: {calls:?}"
+            );
+        }
+        let script = text(&cache_script(&copy, Phase::Load, None).unwrap());
+        assert_eq!(
+            script_var(&script, "MIGRATE_BATCH").as_deref(),
+            Some("1000"),
+            "the copy travels in batches"
         );
-        assert!(script.contains(
-            "MIGRATE 'host.containers.internal' 6379 \"\" \"$db\" 5000 COPY REPLACE KEYS \"$@\""
-        ));
-        assert!(script.contains("--scan --pattern 'app-database-*'"));
-        assert!(script.contains("--scan --pattern 'app_horizon:*'"));
-        assert!(script.contains("-ge 1000"), "the copy travels in batches");
         assert!(
-            !script.contains("REPLICAOF"),
+            !calls.iter().any(|call| call.contains("REPLICAOF")),
             "a shared instance is never made a replica"
         );
         assert!(
-            !script.contains("FLUSHALL") && !script.contains("FLUSHDB"),
-            "only the project's own keys are dropped there: {script}"
+            !calls
+                .iter()
+                .any(|call| call.contains("FLUSHALL") || call.contains("FLUSHDB")),
+            "only the project's own keys are dropped there: {calls:?}"
         );
     }
 
-    #[test]
-    fn each_backup_carries_the_target_under_the_project_prefixes_alone() {
+    #[tokio::test]
+    async fn each_backup_carries_the_target_under_the_project_prefixes_alone() {
         // The backup is the RDB of a reserve server that replicated the
         // target and kept the project's keys alone: an instance two modes
         // share cannot be saved whole, and nothing else reads an RDB back.
@@ -1096,56 +1119,75 @@ echo OK
             (CopyDirection::ToContainer, "REPLICAOF 127.0.0.1 6379"),
             (
                 CopyDirection::ToNative,
-                "REPLICAOF 'host.containers.internal' 6379",
+                "REPLICAOF host.containers.internal 6379",
             ),
         ] {
-            let script = cache_script(&copy(direction, &prefixes, dir.path()), Phase::Backup, None);
+            let copy = copy(direction, &prefixes, dir.path());
+            let calls = calls_of(&copy, Phase::Backup, KEYS).await;
             assert!(
-                script.contains(replicated),
-                "{direction:?} saves its own target: {script}"
+                calls.iter().any(|call| call
+                    .starts_with("-s /tmp/fadogen-cache-reserve/reserve.sock")
+                    && call.contains(replicated)),
+                "{direction:?} saves its own target: {calls:?}"
+            );
+            for command in ["UNLINK", "SAVE", "SHUTDOWN NOSAVE"] {
+                assert!(
+                    calls.iter().any(|call| call.contains(command)),
+                    "{direction:?} {command}: {calls:?}"
+                );
+            }
+            let script = text(&cache_script(&copy, Phase::Backup, None).unwrap());
+            let channel = script.find("\nexec 3>&1 1>&2\n").expect("a backup channel");
+            assert!(
+                channel < script.find("\nwait_for target_ready").unwrap(),
+                "standard output belongs to the backup alone: {script}"
             );
             assert!(script.contains("--port 0 --unixsocket"));
             assert!(
-                script.starts_with("set -eu\nexec 3>&1 1>&2\n"),
-                "standard output belongs to the backup alone: {script}"
-            );
-            assert!(
-                script.contains("--logfile /tmp/fadogen-cache-reserve/reserve.log"),
+                script.contains("--logfile \"$RESERVE_DIR/reserve.log\""),
                 "the reserve's own lines stay off the channel the backup travels on"
             );
-            assert!(script.contains("UNLINK"), "the reserve is pruned too");
-            assert!(script.contains("SAVE"));
-            assert!(script.contains("gzip -c /tmp/fadogen-cache-reserve/reserve.rdb | base64"));
-            assert!(script.contains("SHUTDOWN NOSAVE"));
+            assert!(script.contains("gzip -c \"$RESERVE_DIR/$RESERVE_RDB\" | base64 >&3"));
         }
     }
 
-    #[test]
-    fn a_restore_puts_the_backup_back_under_the_project_prefixes() {
+    #[tokio::test]
+    async fn a_restore_puts_the_backup_back_under_the_project_prefixes() {
         // The reserve is started from the backup and migrated into the
         // target. The member's volume is the project's alone, so a load
         // that left the whole native instance in it is emptied first; the
         // native instance loses the project's keys and nothing else.
         let dir = tempfile::tempdir().unwrap();
         let prefixes = prefixes();
-        let into_pod = cache_script(
-            &copy(CopyDirection::ToContainer, &prefixes, dir.path()),
-            Phase::Restore,
-            Some("H4sIAAAAAAAAAwMAAAAAAAAAAAA="),
+        let into_pod = copy(CopyDirection::ToContainer, &prefixes, dir.path());
+        let script = text(&cache_script(&into_pod, Phase::Restore, Some(EMPTY_BACKUP)).unwrap());
+        assert_eq!(script_var(&script, "BACKUP").as_deref(), Some(EMPTY_BACKUP));
+        assert!(script.contains("| gzip -d > \"$RESERVE_DIR/$RESERVE_RDB\""));
+        let calls = calls_of(&into_pod, Phase::Restore, KEYS).await;
+        assert!(calls.iter().any(|call| call.contains("FLUSHALL")));
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.contains("MIGRATE 127.0.0.1 6379"))
         );
-        assert!(into_pod.contains("H4sIAAAAAAAAAwMAAAAAAAAAAAA="));
-        assert!(into_pod.contains("| gzip -d > /tmp/fadogen-cache-reserve/reserve.rdb"));
-        assert!(into_pod.contains("FLUSHALL"));
-        assert!(into_pod.contains("MIGRATE 127.0.0.1 6379"));
 
-        let to_native = cache_script(
+        let to_native = calls_of(
             &copy(CopyDirection::ToNative, &prefixes, dir.path()),
             Phase::Restore,
-            Some("H4sIAAAAAAAAAwMAAAAAAAAAAAA="),
+            KEYS,
+        )
+        .await;
+        assert!(!to_native.iter().any(|call| call.contains("FLUSHALL")));
+        assert!(
+            to_native
+                .iter()
+                .any(|call| call.ends_with("--scan --pattern app-database-*"))
         );
-        assert!(!to_native.contains("FLUSHALL"));
-        assert!(to_native.contains("--scan --pattern 'app-database-*'"));
-        assert!(to_native.contains("MIGRATE 'host.containers.internal' 6379"));
+        assert!(
+            to_native
+                .iter()
+                .any(|call| call.contains("MIGRATE host.containers.internal 6379"))
+        );
     }
 }
 
@@ -1224,7 +1266,7 @@ mod image_tests {
         async fn ssh(
             &self,
             command: &[&str],
-            _: Option<&[u8]>,
+            _: Option<&Script>,
         ) -> crate::infra::podman::Result<CommandOutput> {
             assert_eq!(
                 command[..3],
@@ -1237,27 +1279,28 @@ mod image_tests {
                 stderr: String::new(),
             })
         }
-        async fn exec_with_input(
+        async fn exec_script(
             &self,
             _: &str,
-            command: &[&str],
-            stdin: &[u8],
+            script: &Script,
         ) -> crate::infra::podman::Result<CommandOutput> {
-            Ok(exec_in(&self.member, command, stdin).await)
+            Ok(exec_in(&self.member, script).await)
         }
     }
 
-    async fn exec_in(container: &str, command: &[&str], stdin: &[u8]) -> CommandOutput {
+    async fn exec_in(container: &str, script: &Script) -> CommandOutput {
         let mut child = tokio::process::Command::new("podman")
-            .args(["exec", "-i", container])
-            .args(command)
+            .args(["exec", "-i", container, "sh", "-s"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .expect("podman exec");
         let mut input = child.stdin.take().expect("stdin");
-        input.write_all(stdin).await.expect("write stdin");
+        input
+            .write_all(&script.render())
+            .await
+            .expect("write stdin");
         input.shutdown().await.expect("close stdin");
         drop(input);
         child.wait_with_output().await.expect("exec output").into()
@@ -1277,28 +1320,27 @@ mod image_tests {
     }
 
     impl Cli<'_> {
-        /// One command, with its arguments already quoted for the shell.
-        async fn run(&self, command: &str) -> String {
-            let password = if self.password.is_empty() {
-                String::new()
-            } else {
-                format!("REDISCLI_AUTH={} ", shell_quote(self.password))
-            };
-            let output = exec_in(
-                self.container,
-                &["sh", "-s"],
-                format!(
-                    "{password}{} -h 127.0.0.1 -p {} {command}\n",
-                    client_program(self.engine),
-                    self.port
-                )
-                .as_bytes(),
-            )
-            .await;
+        /// One command, each of its words a positional parameter.
+        async fn run(&self, words: &[&str]) -> String {
+            let mut script = Script::new();
+            script
+                .var("CLI", client_program(self.engine))
+                .unwrap()
+                .var("PORT", self.port.to_string())
+                .unwrap()
+                .var("REDIS_PASSWORD", self.password)
+                .unwrap();
+            for word in words {
+                script.arg(word).unwrap();
+            }
+            script.line(
+                "if [ -n \"$REDIS_PASSWORD\" ]; then REDISCLI_AUTH=$REDIS_PASSWORD \"$CLI\" -h \
+                 127.0.0.1 -p \"$PORT\" \"$@\"; else \"$CLI\" -h 127.0.0.1 -p \"$PORT\" \"$@\"; fi",
+            );
+            let output = exec_in(self.container, &script).await;
             assert!(
                 output.success(),
-                "{} in {}: {}",
-                command,
+                "{words:?} in {}: {}",
                 self.container,
                 output.stderr
             );
@@ -1309,7 +1351,7 @@ mod image_tests {
         /// instant it is started.
         async fn wait_ready(&self) {
             for _ in 0..60 {
-                if self.run("PING").await == "PONG" {
+                if self.run(&["PING"]).await == "PONG" {
                     return;
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -1462,20 +1504,51 @@ mod image_tests {
         // logical database 1 and leaves its queues, its locks and its
         // Horizon keys on 0, so the project lives in two of them at once.
         native
-            .run("-n 1 SET app-database-laravel-cache-home 'the home page'")
+            .run(&[
+                "-n",
+                "1",
+                "SET",
+                "app-database-laravel-cache-home",
+                "the home page",
+            ])
             .await;
         native
-            .run("-n 1 SET other-database-cache-home 'not ours either'")
+            .run(&[
+                "-n",
+                "1",
+                "SET",
+                "other-database-cache-home",
+                "not ours either",
+            ])
             .await;
-        native.run("SETEX app-database-lock 600 held").await;
         native
-            .run("HSET app-database-users:1 name Ada role admin")
+            .run(&["SETEX", "app-database-lock", "600", "held"])
             .await;
         native
-            .run("RPUSH app-database-queues:default first second third")
+            .run(&[
+                "HSET",
+                "app-database-users:1",
+                "name",
+                "Ada",
+                "role",
+                "admin",
+            ])
             .await;
-        native.run("SET app_horizon:masters supervisor-1").await;
-        native.run("SET other-database-cache-home 'not ours'").await;
+        native
+            .run(&[
+                "RPUSH",
+                "app-database-queues:default",
+                "first",
+                "second",
+                "third",
+            ])
+            .await;
+        native
+            .run(&["SET", "app_horizon:masters", "supervisor-1"])
+            .await;
+        native
+            .run(&["SET", "other-database-cache-home", "not ours"])
+            .await;
 
         let backups = dir.path().join("data-backups");
         let into_pod = CacheCopy {
@@ -1500,24 +1573,40 @@ mod image_tests {
         // Every shape crossed, in both logical databases and TTLs and all,
         // and the other project's keys did not stay behind in the pod.
         assert_eq!(
-            member.run("-n 1 GET app-database-laravel-cache-home").await,
+            member
+                .run(&["-n", "1", "GET", "app-database-laravel-cache-home"])
+                .await,
             "the home page",
             "the cache database crossed too"
         );
         assert_eq!(
-            member.run("-n 1 EXISTS other-database-cache-home").await,
+            member
+                .run(&["-n", "1", "EXISTS", "other-database-cache-home"])
+                .await,
             "0"
         );
-        let ttl: i64 = member.run("TTL app-database-lock").await.parse().unwrap();
+        let ttl: i64 = member
+            .run(&["TTL", "app-database-lock"])
+            .await
+            .parse()
+            .unwrap();
         assert!((1..=600).contains(&ttl), "the TTL crossed: {ttl}");
-        assert_eq!(member.run("HGET app-database-users:1 role").await, "admin");
         assert_eq!(
-            member.run("LRANGE app-database-queues:default 0 -1").await,
+            member.run(&["HGET", "app-database-users:1", "role"]).await,
+            "admin"
+        );
+        assert_eq!(
+            member
+                .run(&["LRANGE", "app-database-queues:default", "0", "-1"])
+                .await,
             "first\nsecond\nthird"
         );
-        assert_eq!(member.run("GET app_horizon:masters").await, "supervisor-1");
         assert_eq!(
-            member.run("EXISTS other-database-cache-home").await,
+            member.run(&["GET", "app_horizon:masters"]).await,
+            "supervisor-1"
+        );
+        assert_eq!(
+            member.run(&["EXISTS", "other-database-cache-home"]).await,
             "0",
             "another project's key does not stay in the pod"
         );
@@ -1529,9 +1618,17 @@ mod image_tests {
         // The project works in its pod, then comes back: what it wrote
         // there travels the other way, and the native instance keeps every
         // key that is not the project's.
-        member.run("SET app-database-written-in-the-pod yes").await;
         member
-            .run("-n 1 SET app-database-laravel-cache-home 'rebuilt in the pod'")
+            .run(&["SET", "app-database-written-in-the-pod", "yes"])
+            .await;
+        member
+            .run(&[
+                "-n",
+                "1",
+                "SET",
+                "app-database-laravel-cache-home",
+                "rebuilt in the pod",
+            ])
             .await;
         copy_cache(
             &bench,
@@ -1545,33 +1642,50 @@ mod image_tests {
         .expect("the keys cross back");
 
         assert_eq!(
-            native.run("GET app-database-written-in-the-pod").await,
+            native
+                .run(&["GET", "app-database-written-in-the-pod"])
+                .await,
             "yes"
         );
         assert_eq!(
-            native.run("-n 1 GET app-database-laravel-cache-home").await,
+            native
+                .run(&["-n", "1", "GET", "app-database-laravel-cache-home"])
+                .await,
             "rebuilt in the pod",
             "the cache database came back on the one it left"
         );
-        let ttl: i64 = native.run("TTL app-database-lock").await.parse().unwrap();
+        let ttl: i64 = native
+            .run(&["TTL", "app-database-lock"])
+            .await
+            .parse()
+            .unwrap();
         assert!((1..=600).contains(&ttl), "the TTL came back: {ttl}");
-        assert_eq!(native.run("HGET app-database-users:1 name").await, "Ada");
         assert_eq!(
-            native.run("LRANGE app-database-queues:default 0 -1").await,
+            native.run(&["HGET", "app-database-users:1", "name"]).await,
+            "Ada"
+        );
+        assert_eq!(
+            native
+                .run(&["LRANGE", "app-database-queues:default", "0", "-1"])
+                .await,
             "first\nsecond\nthird"
         );
         assert_eq!(
-            native.run("GET other-database-cache-home").await,
+            native.run(&["GET", "other-database-cache-home"]).await,
             "not ours",
             "another project's key stands through the copy"
         );
         assert_eq!(
-            native.run("-n 1 GET other-database-cache-home").await,
+            native
+                .run(&["-n", "1", "GET", "other-database-cache-home"])
+                .await,
             "not ours either",
             "in every logical database it holds"
         );
         assert_eq!(
-            member.run("GET app-database-written-in-the-pod").await,
+            member
+                .run(&["GET", "app-database-written-in-the-pod"])
+                .await,
             "yes",
             "the source side is only ever read"
         );

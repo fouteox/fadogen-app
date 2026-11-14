@@ -211,7 +211,7 @@ where
         let _ = ssh
             .exec(&format!(
                 "rm -f {}",
-                super::shell_quote(&format!("{REMOTE_ROOT}/{BECOME_FILE}"))
+                crate::shared::shell::shell_quote(&format!("{REMOTE_ROOT}/{BECOME_FILE}"))
             ))
             .await;
     }
@@ -492,7 +492,10 @@ async fn write_become_file(ssh: &SshClient, password: &str) -> Result<()> {
     let path = format!("{REMOTE_ROOT}/{BECOME_FILE}");
     ssh.upload(&path, password.as_bytes()).await?;
     let output = ssh
-        .exec(&format!("chmod 600 {}", super::shell_quote(&path)))
+        .exec(&format!(
+            "chmod 600 {}",
+            crate::shared::shell::shell_quote(&path)
+        ))
         .await?;
     if output.success() {
         Ok(())
@@ -708,16 +711,22 @@ async fn verify_root_access(ssh: &SshClient, sudo_password: Option<&str>) -> Res
     ssh.upload(CHECK_FILE, format!("{password}\n").as_bytes())
         .await?;
     let _ = ssh
-        .exec(&format!("chmod 600 {}", super::shell_quote(CHECK_FILE)))
+        .exec(&format!(
+            "chmod 600 {}",
+            crate::shared::shell::shell_quote(CHECK_FILE)
+        ))
         .await;
     let output = ssh
         .exec(&format!(
             "sudo -S -k id -un < {}",
-            super::shell_quote(CHECK_FILE)
+            crate::shared::shell::shell_quote(CHECK_FILE)
         ))
         .await;
     let _ = ssh
-        .exec(&format!("rm -f {}", super::shell_quote(CHECK_FILE)))
+        .exec(&format!(
+            "rm -f {}",
+            crate::shared::shell::shell_quote(CHECK_FILE)
+        ))
         .await;
 
     if output?.stdout.trim() == "root" {

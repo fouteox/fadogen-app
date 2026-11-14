@@ -40,7 +40,8 @@ Administrative sessions pin search_path to pg_catalog.
 The SQL uses CREATE, ALTER and GRANT, never DROP. Old databases and accounts
 remain; when the same username changes password, the old password stops working.
 Migrations and seeders remain the developer's gesture. SQL and credentials go
-through `PodmanPort::exec_with_input`, over stdin rather than SSH arguments.
+through `PodmanPort::exec_script`, as variables of a script read on stdin rather
+than SSH arguments.
 The script waits for the final server's TCP listener (the temporary bootstrap
 server disables networking), executes through the administrative socket, then
 requires a TCP connection as the application's desired login. For a nonempty

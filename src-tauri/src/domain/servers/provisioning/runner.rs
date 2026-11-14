@@ -7,9 +7,9 @@ use uuid::Uuid;
 
 use super::model::ProvisioningEvent;
 use super::output::{LineAssembler, summarize_failures, task_label};
-use super::shell_quote;
 use crate::infra::error::{InfraError, Result};
 use crate::infra::ssh::{SshChunk, SshClient};
+use crate::shared::shell::shell_quote;
 
 /// Parameters for a single playbook run.
 pub struct PlaybookRun<'a> {

@@ -189,4 +189,12 @@ impl From<std::io::Error> for ServiceError {
     }
 }
 
+/// A value a script cannot carry is input the app refuses, like any other
+/// it could not hand on intact.
+impl From<crate::shared::shell::NulInValue> for ServiceError {
+    fn from(e: crate::shared::shell::NulInValue) -> Self {
+        Self::InvalidInput(e.to_string())
+    }
+}
+
 pub type Result<T> = std::result::Result<T, ServiceError>;

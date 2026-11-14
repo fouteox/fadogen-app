@@ -2,9 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use super::shell_quote;
 use crate::infra::error::Result;
 use crate::infra::ssh::SshClient;
+use crate::shared::shell::shell_quote;
 
 /// A single file to place on the remote host, relative to the bundle root.
 pub struct RemoteFile {

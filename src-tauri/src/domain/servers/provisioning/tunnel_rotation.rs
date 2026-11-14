@@ -28,15 +28,16 @@ use std::time::Duration;
 use sqlx::SqlitePool;
 use tokio_util::sync::CancellationToken;
 
+use super::model::ProvisioningEvent;
 use super::post_provision;
 use super::service::ADMIN_USER;
 use super::service::REMOTE_ROOT;
-use super::{model::ProvisioningEvent, shell_quote};
 use crate::domain::integrations::credentials::IntegrationCredentials;
 use crate::domain::integrations::providers::cloudflare;
 use crate::domain::servers::error::{Result, ServerError};
 use crate::domain::teams::model::Server;
 use crate::infra::error::InfraError;
+use crate::shared::shell::shell_quote;
 
 /// Keep polling the Cloudflare connections API for this long while waiting for the
 /// freshly swapped connector to register at the edge before repointing DNS.
