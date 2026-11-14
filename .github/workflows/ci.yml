@@ -1,8 +1,14 @@
 name: CI
 
-# Hosted qualification is opt-in while its cost is deferred. Changes are
-# qualified locally; see docs/testing/local-qualification-2026-09-12.md.
+# Runs on the maintainer's Mac, in a persistent Lima VM labelled `lima`
+# (gitops operations/ci-runners), so no runner minute is billed and every pull
+# request gets the guard. That VM keeps its system between jobs, which is why
+# no job here receives a secret or a write permission.
 on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -20,7 +26,7 @@ permissions:
 # side by side and a broken Rust build still reports the frontend verdict.
 jobs:
   frontend:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, ARM64, lima]
     timeout-minutes: 15
     steps:
       # Pinned like review-rules.yml. A retargeted tag here would run
@@ -139,25 +145,18 @@ jobs:
         run: ./node_modules/.bin/vp exec bun test
 
   rust:
-    # ubuntu-24.04 over macos-26, for three reasons.
-    # Cost: this repository is private, so runner minutes are billed, and a
-    # macOS minute costs $0.062 against $0.006 for Linux (docs.github.com,
-    # About billing for GitHub Actions). A guard that runs on every pull
-    # request has to be cheap enough that nobody is tempted to trim it.
-    # Coverage: development happens on macOS, so its per-OS branches get
-    # compiled locally many times a day. src/ names target_os = "linux" 30
-    # times against 22 for macos and 9 for windows, and that largest set is
-    # compiled nowhere until a release tag. The guard is worth the most where
-    # nothing else looks.
-    # Setup: release.yml already builds the Linux targets and carries the exact
-    # apt package list reused below, so the one advantage of macOS (no system
-    # dependencies to install) costs a step whose content is already written
-    # and already proven on this repository.
+    # Linux rather than macOS: development happens on macOS, so its per-OS
+    # branches get compiled locally many times a day, while src/ names
+    # target_os = "linux" more often than any other target and nothing else
+    # compiles that set before a release tag. release.yml carries the apt
+    # package list reused below.
     # What this trades away: the macOS-only dependencies (security-framework,
     # apple-native-keyring-store) and their call sites are not compiled here.
-    # release.yml still builds all four targets, so a tag remains the moment
-    # every platform is checked.
-    runs-on: ubuntu-24.04
+    # cross-target-check.yml covers macOS and Windows on demand, and
+    # release.yml still builds all four targets.
+    # The runner is ARM64. Every service build this job qualifies is
+    # published for linux-arm64 as well as linux-x86_64.
+    runs-on: [self-hosted, linux, ARM64, lima]
     timeout-minutes: 30
     env:
       RUSTUP_MAX_RETRIES: 10
@@ -317,10 +316,8 @@ jobs:
       # The qualification below fetches each service's published build. The
       # cache key is the digest of the metadata files themselves, so a newly
       # published version misses the cache instead of being served a stale
-      # one, and a green rerun downloads nothing. This job runs on
-      # ubuntu-24.04, hence the fixed platform pair; were that to change, the
-      # key would simply stop matching and the binaries would be fetched
-      # again, which costs seconds. Reverb is a Laravel application rather
+      # one, and a green rerun downloads nothing. The platform pair follows
+      # the runner, with the arm64 spelling the binaries host uses. Reverb is a Laravel application rather
       # than a binary, so it publishes one build for every platform, and so
       # does Composer, a phar. PHP and Composer serve the generation bench
       # further down, which also keeps Composer's download cache in there.
@@ -328,9 +325,13 @@ jobs:
         if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
         id: service-fixtures
         run: |
+          case "$(uname -m)" in
+            aarch64 | arm64) arch=arm64 ;;
+            *) arch="$(uname -m)" ;;
+          esac
           key=$({
             for service in typesense garage php; do
-              curl -fsSL "https://binaries.fadogen.app/metadata-$service-linux-x86_64.json"
+              curl -fsSL "https://binaries.fadogen.app/metadata-$service-linux-$arch.json"
             done
             curl -fsSL "https://binaries.fadogen.app/metadata-reverb.json"
             curl -fsSL "https://binaries.fadogen.app/metadata-composer.json"
@@ -378,8 +379,8 @@ jobs:
           FADOGEN_DISPOSABLE_GENERATION_TESTS: "1"
         run: cargo test --locked --lib real_generation_tests -- --ignored --nocapture
 
-      # Only the disposable hosted runner executes real database images. No
-      # ports are published and the tests remove their containers, volumes
+      # Real database images run only in CI, under the VM's rootless Podman.
+      # No ports are published and the tests remove their containers, volumes
       # and networks. All but the first carry a project's data across both
       # switches between two real servers, one playing the native instance.
       - name: Qualify pinned database images
