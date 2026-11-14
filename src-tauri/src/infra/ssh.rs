@@ -732,7 +732,7 @@ mod transport_tests {
         async fn auth_publickey(
             &mut self,
             _user: &str,
-            offered: &PublicKey,
+            key: server::VerifiedPublicKey<'_>,
         ) -> Result<Auth, Self::Error> {
             let authorized = self
                 .behavior
@@ -741,7 +741,7 @@ mod transport_tests {
                 .and_then(|pk| PublicKey::from_openssh(pk).ok())
                 .is_some_and(|expected| {
                     expected.fingerprint(ssh_key::HashAlg::Sha256)
-                        == offered.fingerprint(ssh_key::HashAlg::Sha256)
+                        == key.public_key.fingerprint(ssh_key::HashAlg::Sha256)
                 });
             Ok(if authorized {
                 Auth::Accept
