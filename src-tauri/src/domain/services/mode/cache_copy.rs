@@ -733,22 +733,15 @@ echo OK
             log = dir.join("calls").display(),
             keys = dir.join("keys").display(),
         );
-        std::fs::write(bin.join("redis-cli"), client).unwrap();
         // The reserve's server only has to leave an RDB where its client
         // says it saved one.
-        std::fs::write(
-            bin.join("redis-server"),
-            "#!/bin/sh\nmkdir -p /tmp/fadogen-cache-reserve\n: > \
-             /tmp/fadogen-cache-reserve/reserve.rdb\n",
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            for program in ["redis-cli", "redis-server"] {
-                std::fs::set_permissions(bin.join(program), std::fs::Permissions::from_mode(0o755))
-                    .unwrap();
-            }
+        let server = "#!/bin/sh\nmkdir -p /tmp/fadogen-cache-reserve\n: > \
+             /tmp/fadogen-cache-reserve/reserve.rdb\n";
+        for (program, body) in [("redis-cli", client.as_str()), ("redis-server", server)] {
+            #[cfg(unix)]
+            crate::shared::test_exec::write_executable(&bin.join(program), body, 0o755);
+            #[cfg(not(unix))]
+            std::fs::write(bin.join(program), body).unwrap();
         }
         bin
     }

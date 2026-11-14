@@ -119,12 +119,11 @@ mod tests {
     /// one does, the path first, and always exits 0.
     fn fake_getcap(dir: &Path, stdout: &str, stderr: &str) -> PathBuf {
         let tool = dir.join(GETCAP);
-        std::fs::write(
+        crate::shared::test_exec::write_executable(
             &tool,
-            format!("#!/bin/sh\nprintf '%s' \"{stdout}\"\nprintf '%s' \"{stderr}\" >&2\n"),
-        )
-        .unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+            &format!("#!/bin/sh\nprintf '%s' \"{stdout}\"\nprintf '%s' \"{stderr}\" >&2\n"),
+            0o755,
+        );
         tool
     }
 

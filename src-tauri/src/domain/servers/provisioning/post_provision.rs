@@ -370,12 +370,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn cancellation_marks_staging_even_when_unit_is_not_registered_yet() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_str().unwrap();
         let sudo = dir.path().join("sudo");
-        std::fs::write(&sudo, "#!/bin/sh\nexit 5\n").unwrap();
-        std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::shared::test_exec::write_executable(&sudo, "#!/bin/sh\nexit 5\n", 0o700);
         let status = std::process::Command::new("sh")
             .arg("-c")
             .arg(cancel_command(root, "fadogen-admin-id.service"))
