@@ -62,7 +62,7 @@ thiserror = "2"
 age = { version = "0.11", features = ["armor"] }
 ed25519-dalek = "3"
 getrandom = "0.4"
-base64 = "0.22"
+base64 = "0.23"
 sha2 = "0.11"
 hmac = "0.13"
 hex = "0.4"
@@ -112,7 +112,7 @@ netstat2 = "0.11"
 # PHP download and extraction
 flate2 = "1"
 tar = "0.4"
-zip = "8"
+zip = "9"
 
 # DNS resolution (bypasses OS cache, prevents negative caching).
 hickory-resolver = "0.26"
@@ -129,7 +129,7 @@ ctrlc = "3"
 
 # Fix PATH env for GUI apps (macOS/Linux don't inherit shell PATH)
 fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs", rev = "c4c45d503ea115a839aae718d02f79e7c7f0f673" }
-russh = "0.63"
+russh = "0.65"
 russh-sftp = "3"
 include_dir = "0.7.4"
 notify-debouncer-full = "0.7"

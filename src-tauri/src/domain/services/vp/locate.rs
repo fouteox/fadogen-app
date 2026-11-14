@@ -25,7 +25,6 @@ fn find_vp_in(path: &OsStr) -> Option<PathBuf> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::locate_vp;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
     fn install_executable(dir: &Path, name: &str) -> PathBuf {
@@ -35,8 +34,7 @@ mod tests {
     fn install_script(dir: &Path, name: &str, body: &str) -> PathBuf {
         std::fs::create_dir_all(dir).unwrap();
         let path = dir.join(name);
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::shared::test_exec::write_executable(&path, body, 0o755);
         path
     }
 
