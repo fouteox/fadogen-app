@@ -395,9 +395,8 @@ pub fn caddy_data_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("caddy"))
 }
 
-/// The Unix socket the admin API of the Proxy local listens on, in the data
-/// directory of Caddy.
-#[cfg(unix)]
+/// The AF_UNIX socket the admin API of the Proxy local listens on, in the
+/// data directory of Caddy, on every platform.
 pub fn caddy_admin_socket_path() -> Result<PathBuf> {
     Ok(caddy_data_dir()?.join("admin.sock"))
 }
@@ -557,7 +556,7 @@ pub fn ensure_dirs() -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
