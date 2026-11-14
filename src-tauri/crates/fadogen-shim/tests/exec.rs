@@ -63,13 +63,30 @@ fn install() -> Install {
     }
 }
 
+/// The tests run in parallel threads, and each one writes the files it then
+/// executes. A fork from another thread can inherit a write descriptor on the
+/// shim for the few instants before its own exec closes it, and Linux then
+/// refuses to execute that file with ETXTBSY. The window is short, so a retry
+/// is enough; any other error still fails the test.
+fn spawn(command: &mut Command) -> std::process::Child {
+    for _ in 0..50 {
+        match command.spawn() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return result.unwrap(),
+        }
+    }
+    panic!("the shim stayed busy for a whole second");
+}
+
 fn run(install: &Install, args: &[&OsStr]) -> (u32, std::process::ExitStatus) {
-    let mut child = Command::new(&install.php)
-        .args(args)
-        .env("OUT", &install.out)
-        .current_dir(&install.out)
-        .spawn()
-        .unwrap();
+    let mut child = spawn(
+        Command::new(&install.php)
+            .args(args)
+            .env("OUT", &install.out)
+            .current_dir(&install.out),
+    );
     let pid = child.id();
     (pid, child.wait().unwrap())
 }
