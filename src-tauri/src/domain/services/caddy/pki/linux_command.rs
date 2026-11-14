@@ -70,7 +70,6 @@ pub(super) fn pkexec_args(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::process::Command;
 
@@ -93,12 +92,11 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             for tool in TOOLS {
                 let path = dir.path().join(tool);
-                std::fs::write(
+                crate::shared::test_exec::write_executable(
                     &path,
                     "#!/bin/sh\n: >> \"$0.log\"\nfor arg do printf '%s\\0' \"$arg\" >> \"$0.log\"; done\n",
-                )
-                .unwrap();
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                    0o755,
+                );
             }
             Self { dir }
         }
