@@ -91,15 +91,13 @@ mod tests {
 
     #[cfg(unix)]
     fn run_ssh_fixture(overrides: &[(&str, &str)]) -> (tempfile::TempDir, std::process::Output) {
-        use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
         let mock = directory.path().join("ssh");
-        std::fs::write(
+        crate::shared::test_exec::write_executable(
             &mock,
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FADOGEN_TEST_ARGUMENTS\"\nexit 0\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&mock, std::fs::Permissions::from_mode(0o700)).unwrap();
+            0o700,
+        );
         let mut command = std::process::Command::new("bash");
         command
             .arg("-c")

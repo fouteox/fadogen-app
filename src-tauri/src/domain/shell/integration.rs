@@ -817,11 +817,9 @@ mod tests {
 
         /// Installs an executable `name` in `dir` that runs `body`.
         fn install_script(dir: &Path, name: &str, body: &str) -> PathBuf {
-            use std::os::unix::fs::PermissionsExt;
             std::fs::create_dir_all(dir).unwrap();
             let path = dir.join(name);
-            std::fs::write(&path, body).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::shared::test_exec::write_executable(&path, body, 0o755);
             path
         }
 
