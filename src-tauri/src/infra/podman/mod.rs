@@ -26,6 +26,8 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::shared::shell::Script;
+
 pub use cli::PodmanCli;
 
 /// Name of the Machine Fadogen drives: Podman's default Machine, the one
@@ -197,13 +199,18 @@ pub trait PodmanPort: Send + Sync {
     /// first.
     fn channel(&self) -> Channel;
 
-    /// Runs `command` where the Engine lives, feeding `stdin` to it when
-    /// given. Over [`Channel::Machine`] that is the default Machine, through
+    /// Runs `command` where the Engine lives, feeding it `stdin` when given.
+    /// Over [`Channel::Machine`] that is the default Machine, through
     /// `podman machine ssh`. Over [`Channel::Local`] it is the host, through
     /// `sh -c`, and despite the method's name no ssh is involved. Either way
     /// `command` is joined with spaces and a shell re-splits it, so a word
     /// that must survive intact has to be shell-quoted by the caller.
-    async fn ssh(&self, command: &[&str], stdin: Option<&[u8]>) -> Result<CommandOutput>;
+    ///
+    /// Standard input only ever carries a [`Script`]: its code is constant
+    /// and its values are variables, so the port has no path that hands a
+    /// shell text it would read as code. [`Self::run_script`] and
+    /// [`Self::exec_script`] are the two shells that read one.
+    async fn ssh(&self, command: &[&str], stdin: Option<&Script>) -> Result<CommandOutput>;
 
     /// `systemctl --user <args>` where the Engine lives, over [`Self::ssh`].
     async fn systemctl_user(&self, args: &[&str]) -> Result<CommandOutput> {
@@ -217,22 +224,27 @@ pub trait PodmanPort: Send + Sync {
         self.ssh(&command, None).await
     }
 
+    /// Runs `script` by `sh` where the Engine lives, over [`Self::ssh`]: the
+    /// script travels on standard input, so neither its values nor its
+    /// length ever reach a command line.
+    async fn run_script(&self, script: &Script) -> Result<CommandOutput> {
+        self.ssh(&["sh"], Some(script)).await
+    }
+
+    /// Runs `script` by `sh -s` inside the running container `container`,
+    /// through `podman exec -i`, over [`Self::ssh`]. The script travels on
+    /// standard input, which keeps credentials and SQL out of every argv.
+    /// `container` is a word of the joined command, quoted by the caller.
+    async fn exec_script(&self, container: &str, script: &Script) -> Result<CommandOutput> {
+        let argv = ["podman", "exec", "-i", container, "sh", "-s"];
+        self.ssh(&argv, Some(script)).await
+    }
+
     /// `podman exec <container> <command>` where the Engine lives, over
     /// [`Self::ssh`]: runs a command inside a running container without
     /// publishing anything out of its pod (ADR 0018). The channel's shell
     /// re-splits the joined argv, so any word that must survive intact has
     /// to be shell-quoted by the caller.
-    /// Executes with stdin, keeping credentials and SQL out of the argv.
-    async fn exec_with_input(
-        &self,
-        container: &str,
-        command: &[&str],
-        stdin: &[u8],
-    ) -> Result<CommandOutput> {
-        let argv = prefixed(&["podman", "exec", "-i", container], command);
-        self.ssh(&argv, Some(stdin)).await
-    }
-
     async fn exec(&self, container: &str, command: &[&str]) -> Result<CommandOutput> {
         let argv = prefixed(&["podman", "exec", container], command);
         self.ssh(&argv, None).await

@@ -3,10 +3,10 @@ use super::SecretPublication;
 use crate::domain::servers::{
     deployment::service,
     error::{Result, ServerError},
-    provisioning::shell_quote,
 };
 use crate::domain::teams::model::Server;
 use crate::infra::ssh::{CommandOutput, SshClient};
+use crate::shared::shell::shell_quote;
 use sqlx::SqlitePool;
 use std::time::Duration;
 

@@ -2,7 +2,10 @@
 //! the Linux-only system calls so it is tested on every Unix host.
 
 use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
+
+use crate::shared::shell::{NulInValue, Script};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Distro {
@@ -12,59 +15,46 @@ pub(super) enum Distro {
     Unknown,
 }
 
-/// Both scripts for one trust update command, without and with `setcap`.
-/// The paths only ever arrive as positional parameters, so none of them is
-/// read by the shell as code: `$1` the certificate, `$2` its destination in
-/// the trust store, `$3` the Caddy binary.
-macro_rules! scripts {
-    ($update:literal) => {
-        [
-            concat!(r#"cp "$1" "$2" && "#, $update),
-            concat!(
-                r#"cp "$1" "$2" && "#,
-                $update,
-                r#" && setcap cap_net_bind_service=+ep "$3""#
-            ),
-        ]
-    };
-}
-
 impl Distro {
-    fn scripts(self) -> [&'static str; 2] {
+    /// The command that rebuilds this distribution's trust database.
+    fn update(self) -> &'static str {
         match self {
-            Self::Debian | Self::Unknown => scripts!("update-ca-certificates"),
-            Self::Fedora => scripts!("update-ca-trust extract"),
-            Self::Arch => scripts!("trust extract-compat"),
+            Self::Debian | Self::Unknown => "update-ca-certificates",
+            Self::Fedora => "update-ca-trust extract",
+            Self::Arch => "trust extract-compat",
         }
     }
 }
 
-/// The arguments given to `pkexec`: copy the certificate into the trust store,
-/// update the trust database, and set `cap_net_bind_service` on Caddy when
-/// `caddy_binary` is given.
+/// The arguments given to `pkexec`: a root `sh -c` that copies the
+/// certificate into the trust store, updates the trust database, and sets
+/// `cap_net_bind_service` on Caddy when `caddy_binary` is given.
+///
+/// The paths are variables of the script, `CERTIFICATE`, `DESTINATION` and
+/// `CADDY`, so none of them is ever read by the root shell as code.
 pub(super) fn pkexec_args(
     distro: Distro,
     certificate: &Path,
     destination: &Path,
     caddy_binary: Option<&Path>,
-) -> Vec<OsString> {
-    let [copy_and_update, with_setcap] = distro.scripts();
-    let script = if caddy_binary.is_some() {
-        with_setcap
-    } else {
-        copy_and_update
-    };
-    // The `sh` after the script is `$0`, the paths follow as `$1` onwards.
-    ["sh", "-c", script, "sh"]
-        .into_iter()
-        .map(OsString::from)
-        .chain(
-            [Some(certificate), Some(destination), caddy_binary]
-                .into_iter()
-                .flatten()
-                .map(OsString::from),
-        )
-        .collect()
+) -> Result<Vec<OsString>, NulInValue> {
+    let mut script = Script::new();
+    script
+        .var("CERTIFICATE", certificate.as_os_str().as_bytes())?
+        .var("DESTINATION", destination.as_os_str().as_bytes())?
+        .line("set -e")
+        .line("cp \"$CERTIFICATE\" \"$DESTINATION\"")
+        .line(distro.update());
+    if let Some(caddy) = caddy_binary {
+        script
+            .var("CADDY", caddy.as_os_str().as_bytes())?
+            .line("setcap cap_net_bind_service=+ep \"$CADDY\"");
+    }
+    Ok(vec![
+        OsString::from("sh"),
+        OsString::from("-c"),
+        OsString::from_vec(script.render()),
+    ])
 }
 
 #[cfg(test)]
@@ -145,7 +135,8 @@ mod tests {
                 &certificate,
                 Path::new(DESTINATION),
                 Some(&caddy),
-            ),
+            )
+            .unwrap(),
             cwd.path(),
         );
 
@@ -183,7 +174,7 @@ mod tests {
             let certificate = hostile_dir(cwd.path()).join("root.crt");
 
             tools.run(
-                &pkexec_args(distro, &certificate, Path::new(DESTINATION), None),
+                &pkexec_args(distro, &certificate, Path::new(DESTINATION), None).unwrap(),
                 cwd.path(),
             );
 

@@ -72,13 +72,15 @@ pub fn install(path: &Path, caddy_binary: &Path) -> Result<()> {
     }
     let capability_target = capabilities::capability_needs_setting(&read).then_some(caddy_binary);
 
+    let args = pkexec_args(
+        detect_distro(),
+        path,
+        &system_cert_path(),
+        capability_target,
+    )
+    .map_err(|e| ServiceError::Pki(e.to_string()))?;
     let status = Command::new("pkexec")
-        .args(pkexec_args(
-            detect_distro(),
-            path,
-            &system_cert_path(),
-            capability_target,
-        ))
+        .args(args)
         .status()
         .map_err(|e| ServiceError::Pki(format!("Failed to run pkexec: {}", e)))?;
     pkexec::check_status(status, "Failed to install certificate and configure system")

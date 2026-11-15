@@ -19,11 +19,12 @@ use tokio_util::sync::CancellationToken;
 use super::model::ProvisioningEvent;
 use super::runner::{self, PlaybookRun};
 use super::service::ADMIN_USER;
-use super::{assets, bootstrap, known_hosts, shell_quote, transfer};
+use super::{assets, bootstrap, known_hosts, transfer};
 use crate::domain::servers::error::{Result, ServerError};
 use crate::domain::teams::model::Server;
 use crate::infra::error::InfraError;
 use crate::infra::ssh::{SshAuth, SshClient, SshConfig};
+use crate::shared::shell::shell_quote;
 
 /// A sensitive value written to a 0600 file on the target, never passed on argv.
 ///

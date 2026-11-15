@@ -6,5 +6,6 @@
 pub mod constants;
 pub mod event_emitter;
 pub mod events;
+pub mod shell;
 #[cfg(all(test, unix))]
 pub(crate) mod test_exec;

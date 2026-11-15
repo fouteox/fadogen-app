@@ -24,10 +24,10 @@ use std::path::Path;
 
 use super::engine::{Platform, php_member_user, project_mount_relabel};
 use super::machine;
-use crate::domain::servers::provisioning::shell_quote;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::units::model::PinnedImage;
 use crate::infra::podman::PodmanPort;
+use crate::shared::shell::Script;
 
 /// Prefix of the token file the probe writes at the project root. The full
 /// name carries the invocation's unique token, so the probe can never
@@ -70,14 +70,13 @@ async fn probe_with_token(
     image: &PinnedImage,
     token: &str,
 ) -> Result<()> {
-    // The whole word list is re-split by the remote shell, so every
-    // path-bearing word is single-quoted. A `:` in the path survives the
-    // quoting but makes the --volume flag malformed, which podman itself
-    // refuses: exactly the failure the probe exists to surface. tee as the
-    // entrypoint takes the token on standard input, so no shell runs inside
-    // the container and nothing needs nested quoting. The mount carries the
-    // relabel the PHP member mounts the project with on this channel, read
-    // from the source the member Unit reads.
+    // Every value is a variable of the script the port runs, so none is
+    // re-split and none needs quoting. A `:` in the path makes the --volume
+    // flag malformed, which podman itself refuses: exactly the failure the
+    // probe exists to surface. tee as the entrypoint takes the token on
+    // standard input, so no shell runs inside the container. The mount
+    // carries the relabel the PHP member mounts the project with on this
+    // channel, read from the source the member Unit reads.
     let options = project_mount_relabel(podman.channel())
         .map(|relabel| format!(":{relabel}"))
         .unwrap_or_default();
@@ -85,28 +84,32 @@ async fn probe_with_token(
     // Engine runs, on both sides of the volume, read from the source the
     // member Unit reads. The host reads the file back by its own path.
     let machine_path = platform.machine_path(path)?;
-    let volume = shell_quote(&format!("{machine_path}:{machine_path}{options}"));
     let file_name = format!("{PROBE_FILE_PREFIX}{token}");
-    let target = shell_quote(&format!("{machine_path}/{file_name}"));
-    let reference = image.reference();
+    let mut script = Script::new();
+    script
+        .var("TOKEN", token)?
+        .var("VOLUME", format!("{machine_path}:{machine_path}{options}"))?
+        .var("IMAGE", image.reference())?
+        .var("TARGET", format!("{machine_path}/{file_name}"))?;
     // The probe writes as the user the PHP member runs as on this channel,
     // read from the source the member Unit reads: under any other user it
     // would judge a write the pod never performs.
-    let user = php_member_user(podman.channel()).map(|user| user.to_string());
-    let mut command = vec!["podman", "run", "--rm", "-i"];
-    if let Some(user) = &user {
-        command.extend(["--user", user]);
+    match php_member_user(podman.channel()) {
+        Some(user) => {
+            script.var("PROBE_USER", user.to_string())?.line(
+                "printf '%s' \"$TOKEN\" | podman run --rm -i --user \"$PROBE_USER\" --volume \
+                 \"$VOLUME\" --entrypoint tee \"$IMAGE\" \"$TARGET\"",
+            );
+        }
+        None => {
+            script.line(
+                "printf '%s' \"$TOKEN\" | podman run --rm -i --volume \"$VOLUME\" --entrypoint \
+                 tee \"$IMAGE\" \"$TARGET\"",
+            );
+        }
     }
-    command.extend([
-        "--volume",
-        &volume,
-        "--entrypoint",
-        "tee",
-        &reference,
-        &target,
-    ]);
     let host_file = path.join(&file_name);
-    match podman.ssh(&command, Some(token.as_bytes())).await {
+    match podman.run_script(&script).await {
         Ok(output) if output.success() => {}
         Ok(output) => {
             // A partial write may have landed before the failure.
@@ -157,8 +160,12 @@ fn probe_failed(path: &Path, detail: impl Into<String>) -> ServiceError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
-    use crate::infra::podman::{Channel, CommandOutput};
+    #[cfg(unix)]
+    use crate::infra::podman::Channel;
+    use crate::infra::podman::CommandOutput;
+    #[cfg(unix)]
+    use crate::infra::podman::fake::{PodmanCall, replay_podman};
+    use crate::infra::podman::fake::{ScriptedPodman, command_failed};
 
     const TOKEN: &str = "fadogen-write-probe-42";
 
@@ -174,6 +181,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn probe_writes_from_a_container_and_reads_back_on_the_host() {
         let dir = tempfile::tempdir().unwrap();
@@ -193,30 +201,30 @@ mod tests {
         // The write travels through `podman run` inside the Machine: the
         // project tree mounted at its own path, tee as entrypoint (the token
         // arrives on stdin, no nested shell quoting), the image the pod
-        // itself uses. Path-bearing words are single-quoted for the remote
-        // shell re-split.
+        // itself uses. Every value is a variable of the script, read back
+        // here by a real shell.
         let path = dir.path().display();
+        let calls = podman.calls();
+        let [call @ PodmanCall::Ssh { command, .. }] = calls.as_slice() else {
+            panic!("one probe command expected, got {calls:?}");
+        };
+        assert_eq!(command, &["sh"]);
+        let replayed = replay_podman(&call.script().unwrap());
         assert_eq!(
-            podman.calls(),
-            vec![PodmanCall::Ssh {
-                command: [
-                    "podman",
-                    "run",
-                    "--rm",
-                    "-i",
-                    "--volume",
-                    &format!("'{path}:{path}'"),
-                    "--entrypoint",
-                    "tee",
-                    "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
-                    &format!("'{path}/{PROBE_FILE_PREFIX}{TOKEN}'"),
-                ]
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-                stdin: Some(TOKEN.as_bytes().to_vec()),
-            }]
+            replayed.args,
+            [
+                "run",
+                "--rm",
+                "-i",
+                "--volume",
+                &format!("{path}:{path}"),
+                "--entrypoint",
+                "tee",
+                "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
+                &format!("{path}/{PROBE_FILE_PREFIX}{TOKEN}"),
+            ]
         );
+        assert_eq!(replayed.stdin, TOKEN.as_bytes());
         // The probe cleans its token file up.
         assert!(
             !dir.path()
@@ -225,19 +233,29 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     /// The `--user` value of the recorded probe command, `None` when the
     /// command leaves the image default.
     fn probe_user(podman: &ScriptedPodman) -> Option<String> {
-        let calls = podman.calls();
-        let [PodmanCall::Ssh { command, .. }] = calls.as_slice() else {
-            panic!("one probe command expected, got {calls:?}");
-        };
+        let command = probe_command(podman);
         command
             .iter()
             .position(|word| word == "--user")
             .map(|at| command[at + 1].clone())
     }
 
+    #[cfg(unix)]
+    /// The arguments the recorded probe script hands `podman`, read back by
+    /// a real shell.
+    fn probe_command(podman: &ScriptedPodman) -> Vec<String> {
+        let calls = podman.calls();
+        let [call] = calls.as_slice() else {
+            panic!("one probe command expected, got {calls:?}");
+        };
+        replay_podman(&call.script().expect("the probe is a script")).args
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_probe_writes_as_the_user_the_php_member_runs_as() {
         // A probe in uid 33 on a rootless Linux host would refuse a project
@@ -257,12 +275,10 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     /// The `--volume` value of the recorded probe command.
     fn probe_volume(podman: &ScriptedPodman) -> String {
-        let calls = podman.calls();
-        let [PodmanCall::Ssh { command, .. }] = calls.as_slice() else {
-            panic!("one probe command expected, got {calls:?}");
-        };
+        let command = probe_command(podman);
         let at = command
             .iter()
             .position(|word| word == "--volume")
@@ -270,12 +286,13 @@ mod tests {
         command[at + 1].clone()
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_probe_relabels_the_project_mount_on_the_local_channel_alone() {
         // Under SELinux an unlabeled home directory is unreadable from a
         // container, so the probe mounts the project as the member does,
         // with the shared relabel. The Machine mounts through virtiofs, which
-        // takes no label (ADR 0014). The option stays inside the quoted word.
+        // takes no label (ADR 0014). The option stays inside the volume value.
         for (podman, options) in [
             (ScriptedPodman::on(Channel::Local), ":z"),
             (ScriptedPodman::new(), ""),
@@ -289,7 +306,7 @@ mod tests {
             let path = dir.path().display();
             assert_eq!(
                 probe_volume(&podman),
-                format!("'{path}:{path}{options}'"),
+                format!("{path}:{path}{options}"),
                 "{:?}",
                 podman.channel()
             );

@@ -1,8 +1,8 @@
 //! Real Podman secret mounts in the opt-in disposable deployment VM.
 use super::*;
 use crate::domain::servers::deployment::{shared::DeploymentSiteService, shared_tests};
-use crate::domain::servers::provisioning::shell_quote;
 use crate::infra::ssh::{SshAuth, SshClient, SshConfig};
+use crate::shared::shell::shell_quote;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{path::PathBuf, time::Duration};

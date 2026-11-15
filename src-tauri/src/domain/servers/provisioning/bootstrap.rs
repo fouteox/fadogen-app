@@ -4,9 +4,9 @@
 //! distro's pip / PEP 668 restrictions) and installs as a single static binary.
 //! The script is idempotent, so re-provisioning a host is a no-op.
 
-use super::shell_quote;
 use crate::infra::error::{InfraError, Result};
 use crate::infra::ssh::{CommandOutput, SshClient};
+use crate::shared::shell::shell_quote;
 
 /// Idempotent shell script: installs `uv` + a pinned `ansible-core` (under
 /// `~/.local/bin`) and ensures a system Python is present. Ansible executes its
