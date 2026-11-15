@@ -169,4 +169,16 @@ pub trait ProjectSwitchSteps {
     /// layer clears it here, or the dashboard would keep reporting a
     /// cleanup that already completed (review of PR #63).
     async fn orphan_sweep_completed(&mut self) {}
+
+    /// Checks that the pod the gesture has just started serves: every
+    /// member and the shared network active, each data member answering
+    /// (issues #361 and #362). A failure fails the gesture like a start
+    /// that did not land.
+    async fn verify_serving(
+        &mut self,
+        podman: &impl crate::infra::podman::PodmanPort,
+        pod: &ProjectPod,
+    ) -> Result<()> {
+        super::serving::verify(podman, pod).await
+    }
 }

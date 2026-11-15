@@ -308,6 +308,11 @@ impl ErrorInfo for ServiceError {
                 "The Podman Machine did not finish starting within 5 minutes; if it was cut off during its first boot, remove it with `podman machine rm -f` and switch a project to Container mode to create it again",
                 ErrorArgs::None {},
             ),
+            Self::MachineUnreachable(d) => (
+                "machineUnreachable",
+                "The Podman Machine reads running but refuses every command: {{detail}}; remove it with `podman machine rm -f` and switch a project to Container mode to create it again",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
             Self::UnitFailed { name, detail } => (
                 "unitFailed",
                 "Unit {{name}} failed: {{detail}}",

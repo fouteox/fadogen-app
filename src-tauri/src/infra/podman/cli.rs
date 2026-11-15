@@ -28,6 +28,10 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// minutes.
 pub(crate) const MACHINE_START_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Upper bound for `podman machine stop`, which asks the VM process to
+/// shut its guest down, then kills it once its own wait is over.
+const MACHINE_STOP_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// The variable that makes `wsl.exe` print UTF-8 instead of UTF-16. Podman
 /// decodes `wsl -l --quiet` as UTF-16: with the variable inherited it no
 /// longer sees its own networking distribution, installs it a second time,
@@ -172,6 +176,24 @@ impl PodmanPort for PodmanCli {
         self.run_checked(
             &["machine", "start", DEFAULT_MACHINE_NAME],
             Some(MACHINE_START_TIMEOUT),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn stop_default_machine(&self) -> Result<()> {
+        // A gvproxy that died alone leaves its pid file behind, which
+        // `machine stop` refuses to clean up. WSL runs no gvproxy of this
+        // kind.
+        #[cfg(unix)]
+        if !self.wsl {
+            tokio::task::spawn_blocking(super::gvproxy::stop_orphan)
+                .await
+                .map_err(|e| PodmanError::Io(std::io::Error::other(e)))?;
+        }
+        self.run_checked(
+            &["machine", "stop", DEFAULT_MACHINE_NAME],
+            Some(MACHINE_STOP_TIMEOUT),
         )
         .await?;
         Ok(())

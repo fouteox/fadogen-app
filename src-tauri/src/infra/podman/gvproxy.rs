@@ -60,16 +60,29 @@ fn read_pid(pid_file: &Path) -> Option<u32> {
 /// Stops the gvproxy the default Machine left behind, if one still runs.
 /// Called only on a Machine read stopped, whose gvproxy has nothing left
 /// to serve. Answers the pid it stopped.
+///
+/// A pid file that names no process at all, left by a gvproxy that died
+/// alone, is removed: `machine stop` of Podman 6.0.2 fails with `unable to
+/// clean up gvproxy: looking up PID …: process does not exist` on it
+/// (bench of issue #364).
 pub fn stop_orphan() -> Option<u32> {
     let runtime_dir = runtime_dir();
-    let pid = read_pid(&runtime_dir.join("gvproxy.pid"))?;
+    let pid_file = runtime_dir.join("gvproxy.pid");
+    let pid = read_pid(&pid_file)?;
     let mut system = System::new();
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&[Pid::from_u32(pid)]),
         true,
         ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
     );
-    let command = system.process(Pid::from_u32(pid))?.cmd().to_vec();
+    let Some(process) = system.process(Pid::from_u32(pid)) else {
+        log::warn!("[Machine] The gvproxy pid file names {pid}, which no longer runs: removing it");
+        if let Err(e) = std::fs::remove_file(&pid_file) {
+            log::warn!("[Machine] Stale gvproxy pid file not removed: {e}");
+        }
+        return None;
+    };
+    let command = process.cmd().to_vec();
     if !serves_machine(&command, &machine_socket(&runtime_dir)) {
         return None;
     }

@@ -144,7 +144,23 @@ if [ "$scenario" = crash ]; then
 
   step 'cut 2: the VM killed, then a switch gesture' bash "$steps/kill-vm.sh"
   step 'cut 2: switching the pod off during the cut' in_bench 'bench_test machine_bench_switches_the_pod_off; pod_reads'
-  step 'cut 2: the next launch, then the pod switched back on' in_bench 'bench_test machine_bench_replays_the_launch_pass; app_quits; FADOGEN_MACHINE_BENCH_EXPECT=ok bench_test machine_bench_enters_the_container_mode; read_from_pod'
+  step 'cut 2: the next launch, then the pod switched back on' in_bench 'bench_test machine_bench_replays_the_launch_pass; app_quits; FADOGEN_MACHINE_BENCH_EXPECT=ok bench_test machine_bench_enters_the_container_mode; write_right_after cut2; read_from_pod'
+
+  # Issue #361: a switch-on without a copy answers once the database
+  # accepts connections, so a write sent right after it lands.
+  step 'switched off then on, written to at once' in_bench 'FADOGEN_MACHINE_BENCH_EXPECT=ok bench_test machine_bench_switches_the_pod_off; FADOGEN_MACHINE_BENCH_EXPECT=ok bench_test machine_bench_enters_the_container_mode; write_right_after rightafter; read_from_pod'
+
+  # Issue #362: a member stopped behind the app while its pod runs. The
+  # launch names it, then the developer's gesture brings it back.
+  step 'a member stopped under a running pod' in_bench '
+    podman machine ssh -- systemctl --user stop "fadogen-$FADOGEN_MACHINE_BENCH_NAME-db.service"
+    bench_test machine_bench_replays_the_launch_pass; app_quits
+    FADOGEN_MACHINE_BENCH_EXPECT=ok bench_test machine_bench_enters_the_container_mode; write_right_after member; read_from_pod'
+
+  # Issue #364: gvproxy killed alone, the VM left running. Podman still
+  # reads the Machine running while every ssh is refused.
+  step 'cut 4: gvproxy killed under a running VM' bash "$steps/kill-gvproxy.sh"
+  step 'cut 4: the next launch' in_bench 'FADOGEN_MACHINE_BENCH_EXPECT=ok bench_test machine_bench_replays_the_launch_pass; app_quits; podman machine ssh -- true && echo "ssh answers"; pod_reads; read_from_pod'
 
   rows=${FMB_BIG_ROWS:-600000}
   step 'cut 3: project benchcopy and its big table' bash -c "bash '$steps/project.sh' benchcopy && bash '$steps/big-table.sh' benchcopy $rows"
@@ -164,8 +180,9 @@ if [ "$scenario" = crash ]; then
     kill -0 $gesture 2>/dev/null && { echo "the gesture still runs 600 s after the kill"; kill $gesture; }
     cat "$FMB_ROOT/copy-enter.log"
     tokens'
-  step 'cut 3: the next launch and the token' in_project benchcopy 'bench_test machine_bench_replays_the_launch_pass; app_quits; tokens; read_from_pod'
-  step 'cut 3: the pod switched on again' in_project benchcopy 'bench_test machine_bench_enters_the_container_mode; tokens; read_from_pod'
+  # Issue #363: the launch replays the copy the killed VM interrupted.
+  step 'cut 3: the next launch and the token' in_project benchcopy 'FADOGEN_MACHINE_BENCH_EXPECT=ok bench_test machine_bench_replays_the_launch_pass; app_quits; tokens; read_from_pod'
+  step 'cut 3: the pod switched on again' in_project benchcopy 'FADOGEN_MACHINE_BENCH_EXPECT=ok bench_test machine_bench_enters_the_container_mode; tokens; read_from_pod'
   step 'benchmaria back to native, data read natively' in_bench '
     FADOGEN_MACHINE_BENCH_EXPECT=ok bench_test machine_bench_returns_to_native
     echo "-- native tables"; mariadb_native benchmaria -e "SHOW TABLES; SELECT id, label FROM bench_rows" 2>&1 || true'
@@ -182,7 +199,7 @@ else
   printf '[engine]\nhelper_binaries_dir = ["/opt/podman/bin"]\n' >"$FMB_ROOT/config/containers/containers.conf"
   unset FMB_PODMAN_BIN
   step 'the next launch under the installed client' in_bench 'bench_test machine_bench_replays_the_launch_pass; app_quits; pod_reads; read_from_pod'
-  step 'switch off and on under the installed client' in_bench 'bench_test machine_bench_switches_the_pod_off; bench_test machine_bench_enters_the_container_mode; curl -s -m 15 "http://127.0.0.1:$(pod_port)/bench/write/newclient" | head -c 300 || true; echo; read_from_pod'
+  step 'switch off and on under the installed client' in_bench 'FADOGEN_MACHINE_BENCH_EXPECT=ok bench_test machine_bench_switches_the_pod_off; FADOGEN_MACHINE_BENCH_EXPECT=ok bench_test machine_bench_enters_the_container_mode; write_right_after newclient; read_from_pod'
   step 'the Machine stopped, then booted by the installed client' in_bench 'podman machine stop 2>&1 | tail -1; bench_test machine_bench_replays_the_launch_pass; app_quits; pod_reads; read_from_pod; podman version; podman info --format "{{.Host.CgroupManager}}"; podman network inspect fadogen --format "{{.Options}}"'
   step 'the Machine recreated by the installed client' in_bench 'podman machine rm -f podman-machine-default 2>&1 | tail -1; bench_test machine_bench_reads_the_status; bench_test machine_bench_replays_the_launch_pass; app_quits; tokens'
   step 'the gesture that brings the Machine back' in_bench 'bench_test machine_bench_enters_the_container_mode; pod_reads; tokens; read_from_pod; podman version; podman info --format "{{.Host.CgroupManager}}"'

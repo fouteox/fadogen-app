@@ -18,6 +18,7 @@ pub enum PodmanCall {
     ListMachines,
     InitDefaultMachine,
     StartDefaultMachine,
+    StopDefaultMachine,
     UserModeNetworking,
     WslStatus,
     /// `stdin` is the script the call carried, as rendered.
@@ -136,6 +137,7 @@ pub struct ScriptedPodman {
     machine_lists: Mutex<VecDeque<Result<Vec<Machine>>>>,
     inits: Mutex<VecDeque<Result<()>>>,
     starts: Mutex<VecDeque<Result<()>>>,
+    stops: Mutex<VecDeque<Result<()>>>,
     user_mode_networkings: Mutex<VecDeque<Result<Option<bool>>>>,
     wsl_statuses: Mutex<VecDeque<Result<Option<WslStatus>>>>,
     ssh_outputs: Mutex<VecDeque<Result<CommandOutput>>>,
@@ -156,6 +158,7 @@ impl ScriptedPodman {
             machine_lists: Mutex::default(),
             inits: Mutex::default(),
             starts: Mutex::default(),
+            stops: Mutex::default(),
             user_mode_networkings: Mutex::default(),
             wsl_statuses: Mutex::default(),
             ssh_outputs: Mutex::default(),
@@ -192,6 +195,12 @@ impl ScriptedPodman {
     /// Scripts the next `start_default_machine` answer.
     pub fn start_result(self, result: Result<()>) -> Self {
         self.starts.lock().unwrap().push_back(result);
+        self
+    }
+
+    /// Scripts the next `stop_default_machine` answer.
+    pub fn stop_result(self, result: Result<()>) -> Self {
+        self.stops.lock().unwrap().push_back(result);
         self
     }
 
@@ -255,6 +264,11 @@ impl PodmanPort for ScriptedPodman {
     async fn start_default_machine(&self) -> Result<()> {
         self.record(PodmanCall::StartDefaultMachine);
         Self::next(&self.starts, "start_default_machine")
+    }
+
+    async fn stop_default_machine(&self) -> Result<()> {
+        self.record(PodmanCall::StopDefaultMachine);
+        Self::next(&self.stops, "stop_default_machine")
     }
 
     async fn default_machine_user_mode_networking(&self) -> Result<Option<bool>> {
