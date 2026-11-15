@@ -44,9 +44,9 @@ pod_reads() {
   echo "-- containers"; podman ps -a --format '{{.Names}} {{.Status}}' 2>&1 | grep "$p" || true
   echo "-- volumes"; podman volume ls --format '{{.Name}}' 2>&1 | grep "$p" || true
   echo "-- quadlet files"; podman machine ssh -- ls .config/containers/systemd 2>&1 || true
-  echo "-- pods"; podman pod ps -a --format '{{.Name}} {{.Status}} {{.InfraID}}' 2>&1 || true
-  echo "-- journal of the pod service"
-  podman machine ssh -- journalctl --user -b --no-pager -n 25 -u "$p-pod.service" 2>&1 | cut -c1-300 || true
+  echo "-- pods"; podman pod ps --format '{{.Name}} {{.Status}} {{.InfraID}}' 2>&1 || true
+  echo "-- journal of the pod service, across boots"
+  podman machine ssh -- journalctl --user --no-pager -n 40 -u "$p-pod.service" 2>&1 | cut -c1-300 || true
 }
 
 # The published port of the PHP member, from the reference copy of the pod.

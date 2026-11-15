@@ -87,7 +87,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-step() { echo "== $1"; shift; "$@" 2>&1 | tee -a "$logs/bench.log"; }
+# FADOGEN_MACHINE_BENCH_STOP_AFTER names a step after which the bench ends,
+# with its Machine held for as long as FADOGEN_MACHINE_BENCH_HOLD exists.
+step() {
+  local title=$1
+  echo "== $title"; shift; "$@" 2>&1 | tee -a "$logs/bench.log"
+  if [ "${FADOGEN_MACHINE_BENCH_STOP_AFTER:-}" = "$title" ]; then
+    echo "Stopped after: $title"
+    exit 0
+  fi
+}
 in_bench() { (. "$steps/env.sh" && eval "$1"); }
 in_project() { (export BENCH_NAME=$1 && . "$steps/env.sh" && eval "$2"); }
 
