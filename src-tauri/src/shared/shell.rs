@@ -1,11 +1,11 @@
 //! Text a POSIX shell reads: one quoted word, or a whole script.
 //!
 //! [`shell_quote`] makes one word of any value, for a command line a shell
-//! re-splits: the argv `PodmanPort::ssh` joins, or a command sent to a
-//! server over SSH.
+//! re-splits: the argv `PodmanPort::ssh` joins.
 //!
 //! [`Script`] is for a script a shell reads whole, on its standard input or
-//! after `sh -c`. Its code is constant text written in the source, and every
+//! after `sh -c`, and for every command sent to a server over SSH, which
+//! `SshClient` only accepts as a script. Its code is constant text written in the source, and every
 //! value travels apart from it, the way a prepared statement keeps its
 //! parameters out of its SQL: each value is a shell variable, assigned once
 //! at the head of the script and only ever read as `"$NAME"`. A variable
@@ -84,6 +84,13 @@ pub struct Script {
 impl Script {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A script of `code` alone, which reads no value.
+    pub fn from_code(code: &'static str) -> Self {
+        let mut script = Self::new();
+        script.line(code);
+        script
     }
 
     /// Declares the variable `name`, holding `value`, which the body reads
