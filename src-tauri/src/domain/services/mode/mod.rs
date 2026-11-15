@@ -30,6 +30,7 @@ pub mod path_caches;
 pub mod probe;
 pub mod projects;
 pub mod schema_dump;
+pub mod serving;
 pub mod units;
 pub mod user_mode_networking;
 

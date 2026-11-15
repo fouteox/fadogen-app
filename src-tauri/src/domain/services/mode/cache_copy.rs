@@ -342,6 +342,20 @@ member_ready() { [ "$(member_side PING 2>/dev/null)" = PONG ]; }
 native_ready() { [ "$(native_side PING 2>/dev/null)" = PONG ]; }
 reserve_ready() { [ "$(reserve PING 2>/dev/null)" = PONG ]; }"#;
 
+/// `ready`, which says whether the cache member answers `PING` on the
+/// pod's loopback with the identity the `.env` names, over the same
+/// `member_side` a copy addresses it with.
+pub(super) fn member_client(cache: &catalog::ProjectCache) -> Result<Script> {
+    let mut script = Script::new();
+    script
+        .var("CLI", client_program(cache.engine))?
+        .var("PORT", cache.port.to_string())?
+        .var("REDIS_USERNAME", &cache.username)?
+        .var("REDIS_PASSWORD", &cache.password)?;
+    script.line(CACHE_SIDES).line("ready() { member_ready; }");
+    Ok(script)
+}
+
 /// The hosts of each side by direction, as `REPLICAOF` and `MIGRATE` take
 /// them, the port being `PORT` on both.
 fn hosts(direction: CopyDirection) -> &'static str {

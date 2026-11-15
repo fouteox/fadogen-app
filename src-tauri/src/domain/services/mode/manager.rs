@@ -1002,10 +1002,18 @@ written: {e}",
         }
     } else {
         let service = pod.pod_service();
-        if needing {
+        let started = if needing {
             units::restart_services(podman, std::slice::from_ref(&service)).await
         } else {
             units::start_services(podman, std::slice::from_ref(&service)).await
+        };
+        // The pod's service runs before its members serve: the gesture is
+        // only done once every member and the network are active and each
+        // data member answers (issues #361 and #362). A pod that does not
+        // serve fails the gesture like a start that did not land.
+        match started {
+            Ok(()) => steps.verify_serving(podman, &pod).await,
+            Err(failure) => Err(failure),
         }
     };
     let gesture_ok = gesture.is_ok();
@@ -1520,6 +1528,7 @@ mod tests {
         EnsureFpm(String),
         ApplyProxy,
         PurgePathCaches(std::path::PathBuf),
+        VerifyServing(String),
     }
 
     /// Records the steps a project switch drives, and can make the write
@@ -1554,9 +1563,25 @@ mod tests {
         purge_failure: Option<ServiceError>,
         mode_read_at_purge: Option<(&'a SqlitePool, String)>,
         seen_at_purge: Option<(DevMode, Option<usize>)>,
+        /// Whether the check that the started pod serves runs for real,
+        /// against the scripted Podman, instead of answering Ok.
+        verify_serving_for_real: bool,
     }
 
     impl ProjectSwitchSteps for RecordingProjectSteps<'_> {
+        async fn verify_serving(
+            &mut self,
+            podman: &impl PodmanPort,
+            pod: &crate::domain::services::mode::projects::ProjectPod,
+        ) -> Result<()> {
+            self.steps.push(PStep::VerifyServing(pod.slug.clone()));
+            if self.verify_serving_for_real {
+                super::super::serving::verify(podman, pod).await
+            } else {
+                Ok(())
+            }
+        }
+
         async fn native_builds(
             &mut self,
             asked: super::super::native_plan::SharedUse,
@@ -2184,6 +2209,69 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn a_switch_on_whose_pod_does_not_serve_fails_and_records_nothing_applied(
+        pool: SqlitePool,
+    ) {
+        // Issue #362: the pod's service started, the network it joins did
+        // not. The gesture names the unit instead of reporting success, and
+        // leaves no applied marker, so the next launch comes back to it.
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let alpha = create_project(&pool, "alpha", "8.4").await;
+        claim_port(&pool, &alpha.id, 20777).await;
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php: present
+            .ssh_output(ok_ssh()) // batched deposit of the pod and its member
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // restart fadogen-alpha-pod.service
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(3),
+                stdout: "active\ninactive\n".into(),
+                stderr: String::new(),
+            }); // is-active of the PHP member and the network
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps {
+            verify_serving_for_real: true,
+            ..RecordingProjectSteps::default()
+        };
+
+        let failure = switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
+            },
+            &alpha.id,
+            ProjectTarget::Container(true),
+            &mut steps,
+        )
+        .await
+        .expect_err("a pod that does not serve fails the gesture");
+
+        assert!(
+            matches!(&failure, ServiceError::UnitFailed { name, .. } if name == "fadogen-network.service"),
+            "{failure:?}"
+        );
+        assert_eq!(
+            podman.calls()[4],
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "is-active",
+                "fadogen-alpha-php.service",
+                "fadogen-network.service",
+            ])
+        );
+        assert!(!projects::has_applied_marker(&unit_paths.reference_dir, "alpha").unwrap());
+        // The proxy still follows the recorded state, like after any
+        // failure past the deposit.
+        assert_eq!(steps.steps.last(), Some(&PStep::ApplyProxy));
+    }
+
+    #[sqlx::test]
     async fn switch_project_on_deposits_with_install_reloads_then_starts(pool: SqlitePool) {
         // Switching a project on IS the enablement gesture of ADR 0017:
         // redeposit the pod file WITH its [Install] section, daemon-reload,
@@ -2282,11 +2370,13 @@ mod tests {
                 // The Engine and the Machine are made ready on demand, by
                 // the first project that needs them (ADR 0025), then the
                 // images are ensured, the write probe runs, the project's
-                // tunnel goes down (its Caddyfile is PHP-FPM only) and the
-                // proxy follows the new desired state.
+                // tunnel goes down (its Caddyfile is PHP-FPM only), the
+                // started pod is checked to serve, and the proxy follows
+                // the new desired state.
                 PStep::EnsureRuntime,
                 PStep::Probe("alpha".into()),
                 PStep::StopTunnel,
+                PStep::VerifyServing("alpha".into()),
                 PStep::ApplyProxy
             ]
         );
@@ -3038,6 +3128,14 @@ mod tests {
     }
 
     impl ProjectSwitchSteps for MachineReconcilingSteps<'_> {
+        async fn verify_serving(
+            &mut self,
+            _podman: &impl PodmanPort,
+            _pod: &crate::domain::services::mode::projects::ProjectPod,
+        ) -> Result<()> {
+            Ok(())
+        }
+
         async fn ensure_container_runtime(&mut self) -> Result<()> {
             machine::reconcile_for_switch(self.podman, self.emitter, Some(self.reference_dir)).await
         }
@@ -3467,6 +3565,7 @@ mod tests {
                 PStep::Probe("purged-entry".into()),
                 PStep::PurgePathCaches(project.path.clone().into()),
                 PStep::StopTunnel,
+                PStep::VerifyServing("purged-entry".into()),
                 PStep::ApplyProxy,
             ]
         );
@@ -5401,6 +5500,14 @@ mod tests {
     }
 
     impl ProjectSwitchSteps for MutatingProjectSteps {
+        async fn verify_serving(
+            &mut self,
+            _podman: &impl PodmanPort,
+            _pod: &crate::domain::services::mode::projects::ProjectPod,
+        ) -> Result<()> {
+            Ok(())
+        }
+
         async fn ensure_container_runtime(&mut self) -> Result<()> {
             Ok(())
         }
