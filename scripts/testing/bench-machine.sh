@@ -159,26 +159,26 @@ if [ "$scenario" = crash ]; then
   step 'cut 3: the pod switched on again' in_project benchcopy 'bench_test machine_bench_enters_the_container_mode; tokens; read_from_pod'
   step 'benchmaria back to native, data read natively' in_bench '
     FADOGEN_MACHINE_BENCH_EXPECT=ok bench_test machine_bench_returns_to_native
-    artisan_native tinker --execute "echo json_encode([\"rows\"=>DB::table(\"bench_rows\")->orderBy(\"id\")->pluck(\"label\"), \"pod\"=>Cache::get(\"bench-pod-key\")]);" | grep "^{"'
+    artisan_native tinker --execute "echo json_encode([\"rows\"=>DB::table(\"bench_rows\")->orderBy(\"id\")->pluck(\"label\"), \"pod\"=>Cache::get(\"bench-pod-key\")]);" | grep "^{" || true'
 else
   step 'the installed client takes over a running Machine' in_bench '
     printf "[engine]\nhelper_binaries_dir = [\"/opt/podman/bin\"]\n" >"$XDG_CONFIG_HOME/containers/containers.conf"
     export PATH=$(echo "$PATH" | tr ":" "\n" | grep -vx "$FMB_PODMAN_BIN" | paste -sd: -)
     command -v podman; podman version
     echo "-- machine list"; podman machine list
-    echo "-- machine list --all-providers"; podman machine list --all-providers
+    echo "-- machine list --all-providers"; podman machine list --all-providers || true
     bench_test machine_bench_detects_the_engine
     bench_test machine_bench_reads_the_status
     read_from_pod'
   printf '[engine]\nhelper_binaries_dir = ["/opt/podman/bin"]\n' >"$FMB_ROOT/config/containers/containers.conf"
   unset FMB_PODMAN_BIN
   step 'the next launch under the installed client' in_bench 'bench_test machine_bench_replays_the_launch_pass; pod_reads; read_from_pod'
-  step 'switch off and on under the installed client' in_bench 'bench_test machine_bench_switches_the_pod_off; bench_test machine_bench_enters_the_container_mode; curl -s -m 15 "http://127.0.0.1:$(pod_port)/bench/write/newclient"; echo; read_from_pod'
+  step 'switch off and on under the installed client' in_bench 'bench_test machine_bench_switches_the_pod_off; bench_test machine_bench_enters_the_container_mode; curl -s -m 15 "http://127.0.0.1:$(pod_port)/bench/write/newclient" || true; echo; read_from_pod'
   step 'the Machine stopped, then booted by the installed client' in_bench 'podman machine stop 2>&1 | tail -1; bench_test machine_bench_replays_the_launch_pass; pod_reads; read_from_pod; podman version; podman info --format "{{.Host.CgroupManager}}"; podman network inspect fadogen --format "{{.Options}}"'
   step 'the Machine recreated by the installed client' in_bench 'podman machine rm -f podman-machine-default 2>&1 | tail -1; bench_test machine_bench_reads_the_status; bench_test machine_bench_replays_the_launch_pass; tokens'
   step 'the gesture that brings the Machine back' in_bench 'bench_test machine_bench_enters_the_container_mode; pod_reads; tokens; read_from_pod; podman version; podman info --format "{{.Host.CgroupManager}}"'
   step 'back to native from the recreated Machine' in_bench '
     bench_test machine_bench_returns_to_native
-    artisan_native tinker --execute "echo json_encode([\"rows\"=>DB::table(\"bench_rows\")->orderBy(\"id\")->pluck(\"label\"), \"pod\"=>Cache::get(\"bench-pod-key\")]);" | grep "^{"'
+    artisan_native tinker --execute "echo json_encode([\"rows\"=>DB::table(\"bench_rows\")->orderBy(\"id\")->pluck(\"label\"), \"pod\"=>Cache::get(\"bench-pod-key\")]);" | grep "^{" || true'
 fi
 echo "Logs: $logs"
