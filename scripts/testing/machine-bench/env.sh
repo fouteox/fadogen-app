@@ -36,6 +36,10 @@ bench_test() {
 # program is the first word: gvproxy names vfkit in its own arguments.
 vm_pid() { pgrep -f "^[^ ]*/(krunkit|vfkit) .*$FMB_ROOT" | head -1; }
 
+# The gvproxy of the bench VM, which carries its ssh port and the pods'
+# published ports.
+gvproxy_pid() { pgrep -f "^[^ ]*/gvproxy .*$FMB_TMP" | head -1; }
+
 # The pod of the project, as Podman inside the Machine sees it.
 pod_reads() {
   local p=fadogen-$FADOGEN_MACHINE_BENCH_NAME
@@ -66,6 +70,13 @@ read_from_pod() {
     sleep 2
   done
   echo "no JSON answer on port $port after 30 s"
+}
+
+# One write through the framework, sent the moment the gesture before it
+# returned, with no wait: what a developer's first request does. The answer
+# is printed whatever it is.
+write_right_after() {
+  echo "write $1: $(curl -s -m 15 "http://127.0.0.1:$(pod_port)/bench/write/$1" | head -c 300 || true)"
 }
 
 # What the app does to its Proxy local when it quits: each launch pass runs
