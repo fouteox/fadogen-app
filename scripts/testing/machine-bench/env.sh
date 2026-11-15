@@ -39,10 +39,10 @@ vm_pid() { pgrep -f "(krunkit|vfkit).*$FMB_ROOT" | head -1; }
 pod_reads() {
   local p=fadogen-$FADOGEN_MACHINE_BENCH_NAME
   echo "-- machine list"; podman machine list --all-providers 2>/dev/null || podman machine list
-  echo "-- units"; podman machine ssh -- systemctl --user list-units --all --no-legend "$p-*" 2>&1 | cut -c1-160
+  echo "-- units"; podman machine ssh -- systemctl --user list-units --all --no-legend "$p-*" 2>&1 | cut -c1-160 || true
   echo "-- containers"; podman ps -a --format '{{.Names}} {{.Status}}' 2>&1 | grep "$p" || true
   echo "-- volumes"; podman volume ls --format '{{.Name}}' 2>&1 | grep "$p" || true
-  echo "-- quadlet files"; podman machine ssh -- ls .config/containers/systemd 2>&1
+  echo "-- quadlet files"; podman machine ssh -- ls .config/containers/systemd 2>&1 || true
 }
 
 # The published port of the PHP member, from the reference copy of the pod.
