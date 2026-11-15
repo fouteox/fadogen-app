@@ -1742,7 +1742,10 @@ mod tests {
         assert_eq!(calls.len(), 16);
         assert_eq!(
             words(&calls[1]),
-            "podman image exists docker.io/dxflrs/garage:v2.4.1"
+            format!(
+                "podman image exists {}",
+                crate::domain::units::catalog::garage_image().reference()
+            )
         );
         assert_eq!(words(&calls[2]), "sh");
         assert!(
