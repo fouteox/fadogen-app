@@ -21,10 +21,61 @@ use crate::shared::shell::{Script, shell_quote};
 
 use super::cache_copy;
 use super::copy_due::CopyMember;
+use super::data_copy;
 use super::database;
+use super::manager::ModeHandles;
 use super::member_wait::{self, Settled, Unsettled};
 use super::projects::ProjectPod;
+use super::schema_dump;
 use super::units;
+
+/// What a launch owes a switched-on pod it finds running, once its own
+/// gestures are done: the proof that it serves, then the copy its members
+/// are still owed (issue #363). A copy that failed at a gesture, a VM
+/// killed under it, left its tokens standing, and nothing else would replay
+/// it before the next gesture: the site would serve empty members until
+/// then. The schema dump follows a copy that landed, as at the gesture.
+///
+/// A pod whose service does not run is left alone: stopped by hand, it
+/// keeps its stop (ADR 0017), and a start that failed in this pass was
+/// already reported by it. A service that failed is named.
+pub async fn settle_at_launch(
+    handles: &ModeHandles<'_, impl PodmanPort>,
+    pod: &ProjectPod,
+) -> Result<()> {
+    if !pod.enabled {
+        return Ok(());
+    }
+    let podman = handles.podman;
+    let service = pod.pod_service();
+    let bound = Duration::from_secs(pod_start_timeout(&pod.units()).unwrap_or_default().into());
+    match member_wait::settled(podman, &service, bound).await {
+        Ok(Settled::Active) => {}
+        Ok(Settled::Inactive) => return Ok(()),
+        Ok(Settled::Failed) => return Err(not_running(&service, "failed")),
+        Err(Unsettled::TimedOut(bound)) => {
+            return Err(not_running(
+                &service,
+                &Unsettled::still_activating("it", bound),
+            ));
+        }
+        Err(Unsettled::Unobserved | Unsettled::Indeterminate) => {
+            return Err(not_running(&service, "unobservable"));
+        }
+    }
+    verify(podman, pod).await?;
+    if data_copy::copy_into_member(handles, pod, handles.unit_paths, false).await? {
+        schema_dump::load_into_member(podman, pod).await?;
+    }
+    Ok(())
+}
+
+fn not_running(service: &str, state: &str) -> ServiceError {
+    ServiceError::UnitFailed {
+        name: service.to_string(),
+        detail: format!("the switched-on pod is {state}"),
+    }
+}
 
 /// Checks that the switched-on pod `pod`, whose service runs, serves: every
 /// member and the shared network are active, and each data member answers
@@ -56,14 +107,19 @@ pub async fn verify(podman: &impl PodmanPort, pod: &ProjectPod) -> Result<()> {
     Ok(())
 }
 
+/// The `TimeoutStartSec=` the pod's own Unit writes, in seconds.
+fn pod_start_timeout(units: &[Unit]) -> Option<u32> {
+    units.iter().find_map(|unit| match unit {
+        Unit::Pod(pod) => pod.start_timeout_seconds,
+        _ => None,
+    })
+}
+
 /// The members of `pod` with the start timeout each may take, then the
 /// shared network its pod joins, when the host has one.
 fn expected_services(pod: &ProjectPod, network: Option<String>) -> Vec<(String, Duration)> {
     let units = pod.units();
-    let pod_bound = units.iter().find_map(|unit| match unit {
-        Unit::Pod(pod) => pod.start_timeout_seconds,
-        _ => None,
-    });
+    let pod_bound = pod_start_timeout(&units);
     let mut expected: Vec<(String, Duration)> = units
         .iter()
         .filter_map(|unit| match unit {
