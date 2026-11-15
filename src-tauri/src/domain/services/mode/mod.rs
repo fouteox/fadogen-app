@@ -9,6 +9,7 @@ pub mod boot;
 pub mod cache_copy;
 pub mod cache_prefixes;
 pub mod copy_due;
+pub mod copy_witness;
 pub mod data_copy;
 pub mod database;
 pub mod engine;

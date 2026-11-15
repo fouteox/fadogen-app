@@ -24,6 +24,7 @@ use crate::domain::services::datastore::repository as datastore_repo;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mode::cache_copy::{CacheCopy, NativeReturnCache, copy_cache};
 use crate::domain::services::mode::copy_due::{self, CopyMember};
+use crate::domain::services::mode::copy_witness;
 use crate::domain::services::mode::database::{self, MysqlClient};
 use crate::domain::services::mode::engine::Platform;
 use crate::domain::services::mode::manager::ModeHandles;
@@ -280,14 +281,23 @@ pub async fn copy_into_member(
     // member: a member whose copy landed has been written to since, and the
     // retry the other one is owed must not copy over it.
     let reference_dir = &unit_paths.reference_dir;
+    // A volume recreated since its copy landed, a Machine removed and
+    // created again, is owed its data like a member never filled
+    // (issue #360).
+    copy_witness::mark_lost_copies(handles.podman, reference_dir, &pod.slug, &pod.volume_key)
+        .await?;
     let owed = copy_due::of_project(reference_dir, &pod.slug, &pod.volume_key)?;
     let mut project = ProjectCopy::default();
+    let mut landed = Vec::new();
     let database_settled = match &database {
         Some(copy) if entering || owed.database || copy.member_copy().is_due() => {
             let outcome = copy_database(handles.podman, copy, handles.emitter).await;
-            let landed = outcome.is_ok();
+            let copied = outcome.is_ok();
             project.record(outcome);
-            landed
+            if copied {
+                landed.push(CopyMember::Database);
+            }
+            copied
         }
         // Nothing of this member can cross, or nothing is owed to it.
         _ => true,
@@ -295,12 +305,34 @@ pub async fn copy_into_member(
     let cache_settled = match &cache {
         Some(copy) if entering || owed.cache || copy.member_copy().is_due() => {
             let outcome = copy_cache(handles.podman, copy, handles.emitter).await;
-            let landed = outcome.is_ok();
+            let copied = outcome.is_ok();
             project.record(outcome);
-            landed
+            if copied {
+                landed.push(CopyMember::Cache);
+            }
+            copied
         }
         _ => true,
     };
+    // Each volume a copy landed in is witnessed, so a later return can
+    // tell it from a volume recreated empty. One that cannot be witnessed
+    // surfaces: that return could no longer tell.
+    let witnessed: Vec<(CopyMember, String)> = pod
+        .data_volumes()
+        .into_iter()
+        .filter(|(member, _)| landed.contains(member))
+        .collect();
+    if let Err(e) = copy_witness::record(
+        handles.podman,
+        reference_dir,
+        &pod.slug,
+        &pod.volume_key,
+        &witnessed,
+    )
+    .await
+    {
+        project.record(Err(e));
+    }
     // A token is consumed once its member's copy has landed, or once it is
     // settled that nothing of that member crosses. One that cannot be
     // consumed surfaces: left standing, it would make the next gesture copy
@@ -336,7 +368,22 @@ pub async fn copy_back_to_native(
     emitter: &EventEmitter,
     platform: Platform,
 ) -> Result<()> {
-    let inputs = projects::native_plan_inputs(pool, &unit_paths.reference_dir, project_id).await?;
+    let mut inputs =
+        projects::native_plan_inputs(pool, &unit_paths.reference_dir, project_id).await?;
+    // A member whose volume was recreated since its copy landed holds none
+    // of the project's data: it is owed its data again, and the native
+    // instance stays the only truth (issue #360).
+    if copy_witness::mark_lost_copies(
+        podman,
+        &unit_paths.reference_dir,
+        &inputs.slug,
+        &inputs.volume_key,
+    )
+    .await?
+    {
+        inputs.copy_due =
+            copy_due::of_project(&unit_paths.reference_dir, &inputs.slug, &inputs.volume_key)?;
+    }
     let backups = &unit_paths.data_backup_dir;
     let database = NativeReturnCopy::read(&inputs, &unit_paths.reference_dir, platform)?;
     let cache = NativeReturnCache::read(&inputs, platform);

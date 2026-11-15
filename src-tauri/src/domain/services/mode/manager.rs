@@ -13,6 +13,7 @@ use crate::infra::podman::{Channel, PodmanPort};
 use crate::shared::event_emitter::EventEmitter;
 
 use super::copy_due;
+use super::copy_witness;
 use super::data_copy;
 use super::engine::{self, Platform};
 use super::images;
@@ -1203,8 +1204,9 @@ fn mark_copy_due(reference_dir: &std::path::Path, pod: &projects::ProjectPod) ->
 /// Consumes what is left of a project's copy-due tokens once it is native
 /// again: a member whose token still stood came back without a copy, its
 /// native instance being the only truth, and the next entry writes its own
-/// (ADR 0025). Only logged: a token surviving on a native project is
-/// harmless, that entry copies anyway.
+/// (ADR 0025), along with the witnesses of its copies. Only logged: a
+/// token surviving on a native project is harmless, that entry copies
+/// anyway.
 fn forget_copy_due(reference_dir: &std::path::Path, slug: &str, project_id: &str) {
     let Some(volume_key) = projects::volume_key(project_id) else {
         return;
@@ -1213,6 +1215,11 @@ fn forget_copy_due(reference_dir: &std::path::Path, slug: &str, project_id: &str
         if let Err(e) = copy_due::clear(reference_dir, slug, &volume_key, member) {
             log::warn!("[Mode] Copy-due token of {slug} not consumed: {e}");
         }
+    }
+    // The witnesses of its copies go too: the next entry copies anyway and
+    // witnesses its own.
+    if let Err(e) = copy_witness::forget(reference_dir, slug, &volume_key) {
+        log::warn!("[Mode] Copy witnesses of {slug} not dropped: {e}");
     }
 }
 
@@ -3889,7 +3896,8 @@ mod tests {
                 stdout: "H4sIAAAAAAAAA+3BMQ==\n".into(),
                 stderr: String::new(),
             }) // the member is saved
-            .ssh_output(ok_ssh()); // the native data is loaded into it
+            .ssh_output(ok_ssh()) // the native data is loaded into it
+            .ssh_output(volumes_created(&alpha.id, "copied", &["mariadb12"])); // the volume the copy landed in is witnessed
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
         let mut steps = RecordingProjectSteps::default();
@@ -3912,8 +3920,8 @@ mod tests {
 
         let calls = podman.calls();
         // The read of the member the copy runs in precedes its scripts.
-        assert_eq!(calls.len(), 10, "{calls:?}");
-        calls[8..]
+        assert_eq!(calls.len(), 11, "{calls:?}");
+        calls[8..10]
             .iter()
             .map(|call| match call {
                 PodmanCall::Ssh {
@@ -4014,6 +4022,7 @@ mod tests {
                 stderr: String::new(),
             }) // the member is saved
             .ssh_output(ok_ssh()) // the native data is loaded into it
+            .ssh_output(volumes_created(&project.id, "dumped", &["mariadb12"])) // the volume the copy landed in is witnessed
             .ssh_output(active()) // the load reads the member it runs in
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(0),
@@ -4041,7 +4050,7 @@ mod tests {
         .expect("the gesture succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 12);
+        assert_eq!(calls.len(), 13);
         let scripts: Vec<String> = calls
             .iter()
             .filter_map(|call| member_script(call, "'fadogen-dumped-db'"))
@@ -4231,7 +4240,8 @@ mod tests {
                 stdout: "H4sIAAAAAAAAA+3BMQ==\n".into(),
                 stderr: String::new(),
             }) // the member is saved again
-            .ssh_output(ok_ssh()); // the native data is loaded into it
+            .ssh_output(ok_ssh()) // the native data is loaded into it
+            .ssh_output(volumes_created(&project.id, "retried", &["mariadb12"])); // the volume the copy landed in is witnessed
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
         let mut steps = RecordingProjectSteps::default();
@@ -4252,7 +4262,7 @@ mod tests {
         .await
         .expect("the retry succeeds");
 
-        assert_eq!(podman.calls().len(), 10);
+        assert_eq!(podman.calls().len(), 11);
         assert!(
             std::fs::read_dir(&unit_paths.data_backup_dir)
                 .is_ok_and(|mut entries| entries.next().is_none()),
@@ -4368,6 +4378,28 @@ mod tests {
     }
 
     /// What a member's save answers: an empty gzip stream, base64-encoded.
+    /// What Podman answers when asked the creation date of a project's
+    /// data volumes, one per engine key, all created at the same instant.
+    fn volumes_created(
+        project_id: &str,
+        slug: &str,
+        engine_keys: &[&str],
+    ) -> crate::infra::podman::CommandOutput {
+        let volume_key = projects::volume_key(project_id).unwrap();
+        crate::infra::podman::CommandOutput {
+            code: Some(0),
+            stdout: engine_keys
+                .iter()
+                .map(|key| {
+                    format!(
+                        "fadogen-{slug}-{volume_key}-{key}-data 2026-11-15 17:02:11 +0000 UTC\n"
+                    )
+                })
+                .collect(),
+            stderr: String::new(),
+        }
+    }
+
     fn saved() -> crate::infra::podman::CommandOutput {
         crate::infra::podman::CommandOutput {
             code: Some(0),
@@ -4473,7 +4505,8 @@ mod tests {
             .ssh_output(ok_ssh()) // the identity SQL
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(saved()) // the member is saved
-            .ssh_output(ok_ssh()); // the native data is loaded into it
+            .ssh_output(ok_ssh()) // the native data is loaded into it
+            .ssh_output(volumes_created(&project.id, "owed", &["mariadb12"])); // the volume the copy landed in is witnessed
         gesture(
             &podman,
             &pool,
@@ -4547,7 +4580,8 @@ mod tests {
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(ok_ssh()) // the probe finds nothing left
             .ssh_output(saved()) // the member is saved
-            .ssh_output(ok_ssh()); // the native data is loaded into it
+            .ssh_output(ok_ssh()) // the native data is loaded into it
+            .ssh_output(volumes_created(&project.id, "extended", &["postgresql17"])); // the volume the copy landed in is witnessed
         gesture(
             &dropped,
             &pool,
@@ -4661,7 +4695,8 @@ mod tests {
             .ssh_output(member_is("activating"))
             .ssh_output(active()) // the member settled
             .ssh_output(saved()) // the member is saved
-            .ssh_output(ok_ssh()); // the native data is loaded into it
+            .ssh_output(ok_ssh()) // the native data is loaded into it
+            .ssh_output(volumes_created(&project.id, "replayed", &["mariadb12"])); // the volume the copy landed in is witnessed
         gesture(
             &second,
             &pool,
@@ -4727,7 +4762,8 @@ mod tests {
             .ssh_output(active()) // the copy reads the database member
             .ssh_output(saved()) // the database member is saved
             .ssh_output(ok_ssh()) // the native database is loaded into it
-            .ssh_output(member_is("failed")); // the cache member did not start
+            .ssh_output(member_is("failed")) // the cache member did not start
+            .ssh_output(volumes_created(&project.id, "cached", &["mariadb12"])); // the volume the copy landed in is witnessed
         let failure = gesture(
             &first,
             &pool,
@@ -4754,10 +4790,12 @@ mod tests {
             .ssh_output(ok_ssh()) // batched deposit
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // start the pod service
+            .ssh_output(volumes_created(&project.id, "cached", &["mariadb12"])) // the witnessed volume is the same
             .ssh_output(member_is("activating"))
             .ssh_output(active()) // the cache member settled
             .ssh_output(saved()) // the cache member is saved
-            .ssh_output(ok_ssh()); // the native keys are loaded into it
+            .ssh_output(ok_ssh()) // the native keys are loaded into it
+            .ssh_output(volumes_created(&project.id, "cached", &["redis8"])); // the volume the copy landed in is witnessed
         gesture(
             &second,
             &pool,
@@ -4800,7 +4838,12 @@ mod tests {
             .ssh_output(ok_ssh()) // the native database is loaded into it
             .ssh_output(active()) // the copy reads the cache member
             .ssh_output(saved()) // the cache member is saved
-            .ssh_output(ok_ssh()); // the native keys are loaded into it
+            .ssh_output(ok_ssh()) // the native keys are loaded into it
+            .ssh_output(volumes_created(
+                &project.id,
+                "ported",
+                &["mariadb12", "redis8"],
+            )); // the volume the copy landed in is witnessed
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
         let mut steps = RecordingProjectSteps::default();
@@ -4869,7 +4912,8 @@ mod tests {
                 code: Some(1),
                 stdout: String::new(),
                 stderr: String::new(),
-            }); // the cache member cannot be saved
+            }) // the cache member cannot be saved
+            .ssh_output(volumes_created(&project.id, "halfway", &["mariadb12"])); // the volume the copy landed in is witnessed
         gesture(
             &first,
             &pool,
@@ -4899,9 +4943,11 @@ mod tests {
             .ssh_output(ok_ssh()) // batched deposit
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // start the pod service
+            .ssh_output(volumes_created(&project.id, "halfway", &["mariadb12"])) // the witnessed volume is the same
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(saved()) // the cache member is saved
-            .ssh_output(ok_ssh()); // the native keys are loaded into it
+            .ssh_output(ok_ssh()) // the native keys are loaded into it
+            .ssh_output(volumes_created(&project.id, "halfway", &["redis8"])); // the volume the copy landed in is witnessed
         gesture(
             &second,
             &pool,
@@ -4921,6 +4967,64 @@ mod tests {
             copy_due_of(&unit_paths, "halfway", &project.id),
             copy_due::CopyDue::default()
         );
+    }
+
+    #[sqlx::test]
+    async fn a_volume_recreated_since_its_copy_never_comes_back_over_the_native_data(
+        pool: SqlitePool,
+    ) {
+        // The Machine was removed and created again: the pod runs on fresh
+        // empty volumes. The return reads the witness of the copy, finds
+        // another volume, and leaves the native instance alone, the only
+        // truth left of the project's data (issue #360).
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_with_a_native_mariadb(&pool, "recreated", "12", 3306).await;
+        claim_port(&pool, &project.id, 20777).await;
+        let entry = entry_up_to_the_restart()
+            .ssh_output(active()) // is-active for the identity reconciliation
+            .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(active()) // the copy reads the member it runs in
+            .ssh_output(saved()) // the member is saved
+            .ssh_output(ok_ssh()) // the native data is loaded into it
+            .ssh_output(volumes_created(&project.id, "recreated", &["mariadb12"])); // the volume the copy landed in is witnessed
+        gesture(
+            &entry,
+            &pool,
+            &unit_paths,
+            &project.id,
+            ProjectTarget::Container(true),
+        )
+        .await
+        .expect("the entry copies");
+        assert_eq!(
+            copy_due_of(&unit_paths, "recreated", &project.id),
+            copy_due::CopyDue::default()
+        );
+
+        // Only the read of the volume is scripted: a copy phase would panic
+        // on its first call.
+        let volume_key = projects::volume_key(&project.id).unwrap();
+        let recreated = ScriptedPodman::new().ssh_output(crate::infra::podman::CommandOutput {
+            code: Some(0),
+            stdout: format!(
+                "fadogen-recreated-{volume_key}-mariadb12-data 2026-11-15 18:40:52 +0000 UTC\n"
+            ),
+            stderr: String::new(),
+        });
+        let (emitter, _events) = recording_emitter();
+        data_copy::copy_back_to_native(
+            &recreated,
+            &pool,
+            &unit_paths,
+            &project.id,
+            &emitter,
+            Platform::MACOS_ARM64,
+        )
+        .await
+        .expect("the return goes through without a copy");
+
+        assert_eq!(recreated.calls().len(), 1);
+        assert!(copy_due_of(&unit_paths, "recreated", &project.id).database);
     }
 
     #[sqlx::test]
