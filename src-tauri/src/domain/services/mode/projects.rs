@@ -4768,7 +4768,7 @@ mod tests {
             .unwrap()
             .pods;
         let database = pods[0].database.as_ref().expect("database derived");
-        assert_eq!(database.image.tag, "18.6");
+        assert_eq!(database.image.tag, "18.7");
         let (volume, container) =
             catalog::project_database(&pods[0].spec()).expect("database member");
         assert_eq!(

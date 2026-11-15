@@ -58,6 +58,13 @@ pub const FRANKENPHP_HTTP_PORT: u16 = 8080;
 /// the current patch of its major and publishes a linux/arm64 variant,
 /// checked on the registry when it is written (ADR 0012, the default
 /// provider emulates no amd64).
+///
+/// The patch matters too when the copy goes from native to pod: the dump
+/// is read by the member's client, so a member older than the native
+/// server can miss what a newer patch writes. PostgreSQL 14.25, 15.20,
+/// 16.16, 17.12 and 18.7 keep a reserved `pg_attver` column option that an
+/// older `pg_dump` dumps as is and an older server refuses to load; from
+/// those releases on, `pg_dump` strips it and the server drops it.
 pub const MARIADB_IMAGE_REPOSITORY: &str = "docker.io/library/mariadb";
 const MARIADB_IMAGE_TAGS: &[(&str, &str)] =
     &[("10", "10.11.19"), ("11", "11.8.9"), ("12", "12.3.3")];
@@ -66,11 +73,11 @@ const MYSQL_IMAGE_TAGS: &[(&str, &str)] = &[("8", "8.4.11"), ("9", "9.7.2")];
 pub const POSTGRESQL_ADMIN_ROLE: &str = "_fadogen_admin";
 pub const POSTGRESQL_IMAGE_REPOSITORY: &str = "docker.io/library/postgres";
 const POSTGRESQL_IMAGE_TAGS: &[(&str, &str)] = &[
-    ("14", "14.24"),
-    ("15", "15.19"),
-    ("16", "16.15"),
-    ("17", "17.11"),
-    ("18", "18.6"),
+    ("14", "14.25"),
+    ("15", "15.20"),
+    ("16", "16.16"),
+    ("17", "17.12"),
+    ("18", "18.7"),
 ];
 pub const REDIS_IMAGE_REPOSITORY: &str = "docker.io/library/redis";
 const REDIS_IMAGE_TAGS: &[(&str, &str)] = &[("8", "8.10.1")];
@@ -1646,7 +1653,7 @@ mod tests {
         let image = database_image(DatabaseEngine::PostgreSql, "18")
             .expect("PostgreSQL 18 is a major the native side offers");
         assert_eq!(image.repository, "docker.io/library/postgres");
-        assert_eq!(image.tag, "18.6");
+        assert_eq!(image.tag, "18.7");
         let image = database_image(DatabaseEngine::MariaDb, "10")
             .expect("MariaDB 10 is a major the native side offers");
         assert_eq!(image.repository, "docker.io/library/mariadb");
@@ -1873,7 +1880,7 @@ TimeoutStartSec=90
 Description=Fadogen project myapp database
 
 [Container]
-Image=docker.io/library/postgres:17.11
+Image=docker.io/library/postgres:17.12
 ContainerName=fadogen-myapp-db
 Pod=fadogen-myapp.pod
 Environment=PGPORT=5432
