@@ -1961,9 +1961,11 @@ mod tests {
             let bin = dir.path().join("bin");
             std::fs::create_dir(&bin).unwrap();
             let log = dir.path().join("calls");
+            // One write per call: both ends of a pipe log at once, and a
+            // line written in pieces would interleave with the other's.
             let record = format!(
-                "#!/bin/sh\n{{ printf '%s' \"${{PGOPTIONS+PGOPTIONS=$PGOPTIONS }}${{PGDATABASE+PGDATABASE=$PGDATABASE }}${{MYSQL_PWD+MYSQL_PWD=$MYSQL_PWD }}${{0##*/}}\"; \
-                 for arg do printf ' %s' \"$arg\"; done; echo; }} >> \"{}\"\n",
+                "#!/bin/sh\nline=\"${{PGOPTIONS+PGOPTIONS=$PGOPTIONS }}${{PGDATABASE+PGDATABASE=$PGDATABASE }}${{MYSQL_PWD+MYSQL_PWD=$MYSQL_PWD }}${{0##*/}}\"\n\
+                 for arg do line=\"$line $arg\"; done\nprintf '%s\\n' \"$line\" >> \"{}\"\n",
                 log.display()
             );
             for program in ["psql", "mariadb", "mysql"] {
