@@ -104,7 +104,7 @@ step 'MariaDB 12 and Redis 8' '~/fadogen-bench/app/bin/mariadb/12/bin/mariadb -h
 step 'MySQL 9 and Valkey 9' 'bash ~/new-project.sh benchmysql mysql 3307 6380 && bash ~/round-trip.sh benchmysql'
 step 'PostgreSQL 18 and Redis 8' 'bash ~/new-project.sh benchpg pgsql 5432 6379 && bash ~/round-trip.sh benchpg'
 step 'pod left on for the reads' ". ~/bench-env.sh; pkill -o php-fpm; bench_test $tests::linux_bench_enters_the_container_mode | grep 'bench\] enter'; bench_test $tests::linux_bench_probes_the_project_write | grep 'bench\] probe'; bash ~/observe.sh benchmaria"
-step 'shared services and proxy' 'bash ~/shared.sh benchmaria; bash ~/proxy.sh benchmaria'
+step 'shared services and proxy' 'bash ~/shared.sh benchmaria && bash ~/proxy.sh benchmaria'
 step 'exec window of issue #204' 'bash ~/exec-gap.sh benchmaria'
 
 before=$(tart exec "$name" cat /proc/sys/kernel/random/boot_id)
