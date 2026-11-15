@@ -32,8 +32,9 @@ bench_test() {
     grep '\[bench\]\|test result\|panicked' | cut -c1-1200
 }
 
-# The process of the VM this bench created, whichever provider runs it.
-vm_pid() { pgrep -f "(krunkit|vfkit).*$FMB_ROOT" | head -1; }
+# The process of the VM this bench created, whichever provider runs it. The
+# program is the first word: gvproxy names vfkit in its own arguments.
+vm_pid() { pgrep -f "^[^ ]*/(krunkit|vfkit) .*$FMB_ROOT" | head -1; }
 
 # The pod of the project, as Podman inside the Machine sees it.
 pod_reads() {
