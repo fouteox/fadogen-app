@@ -962,7 +962,11 @@ async fn observe_service_states(
 /// empty (`test ! -d || ls`): any other listing failure, permissions, a
 /// transient I/O error, surfaces instead of masquerading as an empty
 /// Machine, which would schedule boot restarts for pods the user
-/// deliberately stopped (review of PR #63).
+/// deliberately stopped (review of PR #63). An empty file is not listed: a
+/// VM killed before the deposit reached its disk leaves the names behind
+/// with nothing in them, and the generator boots something else from them
+/// (issue #235), so the redeposit must rewrite them and the boot gestures
+/// must treat their pods as never booted.
 pub async fn quadlet_dir_listing(
     podman: &impl PodmanPort,
 ) -> Result<std::collections::HashSet<String>> {
@@ -970,7 +974,30 @@ pub async fn quadlet_dir_listing(
     let output = require_success(
         "ls",
         podman
-            .ssh(&["test", "!", "-d", dir, "||", "ls", "-1", dir], None)
+            .ssh(
+                &[
+                    "test",
+                    "!",
+                    "-d",
+                    dir,
+                    "||",
+                    "find",
+                    dir,
+                    "-mindepth",
+                    "1",
+                    "-maxdepth",
+                    "1",
+                    "-type",
+                    "f",
+                    "!",
+                    "-empty",
+                    "-exec",
+                    "basename",
+                    "{}",
+                    "\\;",
+                ],
+                None,
+            )
             .await,
     )?;
     Ok(output
@@ -1031,7 +1058,11 @@ pub(super) fn deposit_script(channel: Channel, files: &[(&str, &str)]) -> Result
         .line("umask 077")
         .line(quadlet_dir_assignment(channel))
         .line("mkdir -p \"$dir\"")
-        .line("while [ \"$#\" -gt 0 ]; do printf '%s' \"$2\" > \"$dir/$1\"; shift 2; done");
+        .line("while [ \"$#\" -gt 0 ]; do printf '%s' \"$2\" > \"$dir/$1\"; shift 2; done")
+        // On disk before the batch reads as written: a VM killed in the
+        // seconds after the write left every file empty, and the generator
+        // then turns an empty `.pod` into a pod of another name (issue #235).
+        .line("sync");
     Ok(script)
 }
 
@@ -1316,6 +1347,19 @@ mod tests {
                 .collect()
         );
 
+        // A file a killed VM left empty reads as absent, so the redeposit
+        // rewrites it and its pod reads as never booted (issue #235).
+        let truncated = quadlet_target(podman.channel(), "web.pod");
+        let emptied = podman.ssh(&[":", ">", &truncated], None).await.unwrap();
+        assert!(emptied.success(), "{}", emptied.stderr);
+        assert_eq!(
+            quadlet_dir_listing(&podman).await.unwrap(),
+            std::iter::once("old name.container".to_string()).collect()
+        );
+        deposit_files(&podman, &[("web.pod", "[Pod]\n")], reference.path())
+            .await
+            .unwrap();
+
         let target = quadlet_target(podman.channel(), "old name.container");
         let removed = podman.ssh(&["rm", "-f", &target], None).await.unwrap();
         assert!(removed.success(), "{}", removed.stderr);
@@ -1366,7 +1410,25 @@ mod tests {
         assert_eq!(
             podman.calls(),
             vec![PodmanCall::ssh(&[
-                "test", "!", "-d", dir, "||", "ls", "-1", dir
+                "test",
+                "!",
+                "-d",
+                dir,
+                "||",
+                "find",
+                dir,
+                "-mindepth",
+                "1",
+                "-maxdepth",
+                "1",
+                "-type",
+                "f",
+                "!",
+                "-empty",
+                "-exec",
+                "basename",
+                "{}",
+                "\\;",
             ])]
         );
     }
@@ -2840,7 +2902,7 @@ mod tests {
         // that were actually there, per file: a directory retaining
         // standalone.container but missing an enabled pod's `.pod` must not
         // read as "everything booted". ONLY an absent directory reads as
-        // empty (`test ! -d || ls`).
+        // empty (`test ! -d || find`).
         let podman = ScriptedPodman::new().ssh_output(ok_output(""));
         assert!(quadlet_dir_listing(&podman).await.unwrap().is_empty());
         assert_eq!(
@@ -2851,9 +2913,20 @@ mod tests {
                 "-d",
                 QUADLET_DIR,
                 "||",
-                "ls",
-                "-1",
+                "find",
                 QUADLET_DIR,
+                "-mindepth",
+                "1",
+                "-maxdepth",
+                "1",
+                "-type",
+                "f",
+                "!",
+                "-empty",
+                "-exec",
+                "basename",
+                "{}",
+                "\\;",
             ])]
         );
 
