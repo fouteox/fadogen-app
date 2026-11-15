@@ -91,6 +91,10 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       return i18n.t(
         "The default Podman Machine does not exist; switch a project back to Container mode to create it",
       );
+    case "machineStartTimedOut":
+      return i18n.t(
+        "The Podman Machine did not finish starting within 5 minutes; if it was cut off during its first boot, remove it with `podman machine rm -f` and switch a project to Container mode to create it again",
+      );
     case "unitFailed":
       return i18n.t("Unit {{name}} failed: {{detail}}", {
         name: interp(args.name),

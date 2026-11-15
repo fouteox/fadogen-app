@@ -39,6 +39,10 @@ pub enum ServiceError {
         "The default Podman Machine does not exist; switch a project back to Container mode to create it"
     )]
     MachineAbsent,
+    #[error(
+        "The Podman Machine did not finish starting within 5 minutes; if it was cut off during its first boot, remove it with `podman machine rm -f` and switch a project to Container mode to create it again"
+    )]
+    MachineStartTimedOut,
     #[error("Unit {name} failed: {detail}")]
     UnitFailed { name: String, detail: String },
     #[error("Pulling image {reference} failed: {detail}")]
