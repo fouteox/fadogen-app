@@ -44,6 +44,9 @@ pod_reads() {
   echo "-- containers"; podman ps -a --format '{{.Names}} {{.Status}}' 2>&1 | grep "$p" || true
   echo "-- volumes"; podman volume ls --format '{{.Name}}' 2>&1 | grep "$p" || true
   echo "-- quadlet files"; podman machine ssh -- ls .config/containers/systemd 2>&1 || true
+  echo "-- pods"; podman pod ps -a --format '{{.Name}} {{.Status}} {{.InfraID}}' 2>&1 || true
+  echo "-- journal of the pod service"
+  podman machine ssh -- journalctl --user -b --no-pager -n 25 -u "$p-pod.service" 2>&1 | cut -c1-300 || true
 }
 
 # The published port of the PHP member, from the reference copy of the pod.
@@ -55,9 +58,19 @@ pod_port() {
 
 # The project read through its own framework, from the pod.
 read_from_pod() {
-  local port; port=$(pod_port)
-  curl -s -m 15 "http://127.0.0.1:$port/bench/read" | grep '^{' | cut -c1-400 || echo "no JSON answer on port $port"
+  local port answer; port=$(pod_port)
+  # A member just started may not answer yet: up to 30 s before giving up.
+  for _ in $(seq 1 15); do
+    answer=$(curl -s -m 15 "http://127.0.0.1:$port/bench/read" | grep '^{' | cut -c1-400 || true)
+    [ -n "$answer" ] && { echo "$answer"; return 0; }
+    sleep 2
+  done
+  echo "no JSON answer on port $port after 30 s"
 }
+
+# What the app does to its Proxy local when it quits: each launch pass runs
+# in a process of its own, and the next one must find the ports free.
+app_quits() { pkill -f "$FMB_ROOT/app/bin/caddy" || true; sleep 1; }
 
 # Artisan of the project against the NATIVE services, from a throwaway
 # container of the bench Machine, which reaches the host loopback through
