@@ -11,9 +11,9 @@
 //! A host on [`Channel::Machine`] has no linger to keep, the Machine's own
 //! user carries it, and no command runs there at all.
 
-use crate::domain::servers::provisioning::shell_quote;
 use crate::domain::services::mode::model::HostWarning;
 use crate::infra::podman::{Channel, CommandOutput, PodmanPort};
+use crate::shared::shell::shell_quote;
 
 /// Makes sure the linger of the user running the app is on, and returns the
 /// warning the mode status carries when it is not and could not be turned on.

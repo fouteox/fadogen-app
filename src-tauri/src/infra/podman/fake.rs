@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use super::{Channel, CommandOutput, Machine, PodmanError, PodmanPort, Result, WslStatus};
+use crate::shared::shell::Script;
 
 /// One call made through the port, as recorded by [`ScriptedPodman`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +20,7 @@ pub enum PodmanCall {
     StartDefaultMachine,
     UserModeNetworking,
     WslStatus,
+    /// `stdin` is the script the call carried, as rendered.
     Ssh {
         command: Vec<String>,
         stdin: Option<Vec<u8>>,
@@ -32,6 +34,99 @@ impl PodmanCall {
             command: command.iter().map(ToString::to_string).collect(),
             stdin: None,
         }
+    }
+
+    /// The script this call carried on standard input, as text.
+    pub fn script(&self) -> Option<String> {
+        match self {
+            Self::Ssh {
+                stdin: Some(stdin), ..
+            } => Some(String::from_utf8(stdin.clone()).expect("a script is text")),
+            _ => None,
+        }
+    }
+
+    /// The value the script this call carried gives the variable `name`,
+    /// read back from its head as the shell would.
+    pub fn script_var(&self, name: &str) -> Option<String> {
+        script_var(&self.script()?, name)
+    }
+}
+
+/// The value `script`, a rendered [`Script`], gives the variable `name`:
+/// its head is one `NAME='…'` assignment per variable, each embedded quote
+/// written `'\''`.
+pub fn script_var(script: &str, name: &str) -> Option<String> {
+    let mut rest = script;
+    while let Some((declared, quoted)) = rest.split_once("='") {
+        if declared.is_empty()
+            || !declared
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return None;
+        }
+        let mut value = String::new();
+        let mut tail = quoted;
+        loop {
+            let (part, after) = tail.split_once('\'')?;
+            value.push_str(part);
+            match after.strip_prefix("\\''") {
+                Some(reopened) => {
+                    value.push('\'');
+                    tail = reopened;
+                }
+                None => {
+                    tail = after;
+                    break;
+                }
+            }
+        }
+        if declared == name {
+            return Some(value);
+        }
+        rest = tail.strip_prefix('\n')?;
+    }
+    None
+}
+
+/// What a fake `podman` received when a script the port recorded ran under
+/// a real `/bin/sh`: its arguments, word for word, and its standard input.
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct Replayed {
+    pub args: Vec<String>,
+    pub stdin: Vec<u8>,
+}
+
+/// Runs `script` by `/bin/sh` with a fake `podman` first on the `PATH`,
+/// which records its arguments and standard input instead of running
+/// anything, and returns what it received. The script must call it once.
+#[cfg(unix)]
+pub fn replay_podman(script: &str) -> Replayed {
+    let dir = tempfile::tempdir().unwrap();
+    crate::shared::test_exec::write_executable(
+        &dir.path().join("podman"),
+        "#!/bin/sh\nfor arg do printf '%s\\0' \"$arg\" >> \"$0.args\"; done\ncat > \"$0.stdin\"\n",
+        0o755,
+    );
+    let path = std::env::join_paths(
+        std::iter::once(dir.path().to_path_buf())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let status = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(script)
+        .env("PATH", path)
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success(), "{script}");
+    let args = std::fs::read_to_string(dir.path().join("podman.args")).unwrap();
+    Replayed {
+        args: args.split_terminator('\0').map(str::to_string).collect(),
+        stdin: std::fs::read(dir.path().join("podman.stdin")).unwrap(),
     }
 }
 
@@ -179,10 +274,10 @@ impl PodmanPort for ScriptedPodman {
         self.channel
     }
 
-    async fn ssh(&self, command: &[&str], stdin: Option<&[u8]>) -> Result<CommandOutput> {
+    async fn ssh(&self, command: &[&str], stdin: Option<&Script>) -> Result<CommandOutput> {
         self.record(PodmanCall::Ssh {
             command: command.iter().map(ToString::to_string).collect(),
-            stdin: stdin.map(<[u8]>::to_vec),
+            stdin: stdin.map(Script::render),
         });
         Self::next(&self.ssh_outputs, "ssh")
     }
@@ -230,7 +325,9 @@ mod tests {
         assert_eq!(podman.list_machines().await.unwrap().len(), 1);
         podman.init_default_machine().await.unwrap();
         podman.start_default_machine().await.unwrap();
-        let out = podman.ssh(&["true"], Some(b"payload")).await.unwrap();
+        let mut script = Script::new();
+        script.line("payload");
+        let out = podman.run_script(&script).await.unwrap();
         assert_eq!(out.stdout, "active\n");
 
         assert_eq!(
@@ -241,8 +338,8 @@ mod tests {
                 PodmanCall::InitDefaultMachine,
                 PodmanCall::StartDefaultMachine,
                 PodmanCall::Ssh {
-                    command: vec!["true".into()],
-                    stdin: Some(b"payload".to_vec()),
+                    command: vec!["sh".into()],
+                    stdin: Some(b"payload\n".to_vec()),
                 },
             ]
         );

@@ -7,10 +7,10 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::domain::servers::provisioning::shell_quote;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::units::catalog::{DatabaseEngine, ProjectDatabase};
 use crate::infra::podman::PodmanPort;
+use crate::shared::shell::{Script, shell_quote};
 
 use super::copy_due::CopyMember;
 use super::member_wait::{self, Settled, Unsettled};
@@ -308,9 +308,9 @@ pub(super) async fn reconcile(
     database: &ProjectDatabase,
 ) -> Result<()> {
     validate(database)?;
-    let script = reconciliation_script(database);
+    let script = reconciliation_script(database)?;
     let output = podman
-        .exec_with_input(&shell_quote(container), &["sh", "-s"], script.as_bytes())
+        .exec_script(&shell_quote(container), &script)
         .await
         .map_err(|_| ServiceError::InitFailed("database reconciliation transport failed".into()))?;
     if !output.success() {
@@ -412,87 +412,130 @@ impl MysqlClient {
     }
 }
 
-/// The client of the project's own login, over TCP on the member's
-/// loopback: what the `.env` connects as, and what the schema dump loads
-/// under so its objects belong to the project.
-pub(super) fn application_client(database: &ProjectDatabase, password: &str) -> String {
-    if database.engine == DatabaseEngine::PostgreSql {
-        format!(
-            "PGPASSWORD={} PGDATABASE={} psql -X --no-password -v ON_ERROR_STOP=1 -At -h 127.0.0.1 -p {} -U {}",
-            shell_quote(password),
-            shell_quote(&database.database),
-            database.port,
-            shell_quote(&database.username)
-        )
-    } else {
-        let client = MysqlClient::Shell.binary(database.engine);
-        format!(
-            "MYSQL_PWD={} {client} --protocol=tcp -h127.0.0.1 -P{} -u{} --database={} --binary-mode --batch --skip-column-names",
-            shell_quote(password),
-            database.port,
-            shell_quote(&database.username),
-            shell_quote(&database.database)
-        )
+/// What every client of the project's database reads, as variables:
+/// `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD` from the
+/// `.env`, and for the mysql family the binaries its engine names, `MYSQL`
+/// and `MYSQLADMIN`.
+fn identity(database: &ProjectDatabase) -> Result<Script> {
+    let mut script = Script::new();
+    script
+        .var("DB_PORT", database.port.to_string())?
+        .var("DB_DATABASE", &database.database)?
+        .var("DB_USERNAME", &database.username)?
+        .var("DB_PASSWORD", &database.password)?;
+    if database.engine != DatabaseEngine::PostgreSql {
+        script
+            .var("MYSQL", MysqlClient::Shell.binary(database.engine))?
+            .var("MYSQLADMIN", MysqlClient::Admin.binary(database.engine))?;
     }
+    Ok(script)
 }
 
-/// Whether the member's server answers on its loopback. The socket can
-/// become ready during the image's temporary bootstrap server, and a TCP
-/// probe prevents acting on its unfinished state. It answers on
+/// Two shell functions over the project's own database, with the variables
+/// they read.
+///
+/// `app <password> [option…]` is the client of the project's own login,
+/// over TCP on the member's loopback: what the `.env` connects as, and what
+/// the schema dump loads under so its objects belong to the project. The
+/// password is its first argument, so the reconciliation can try a wrong
+/// one too.
+///
+/// `ready` says whether the member's server answers on its loopback. The
+/// socket can become ready during the image's temporary bootstrap server,
+/// and a TCP probe prevents acting on its unfinished state. It answers on
 /// reachability alone, so it carries no credential.
-pub(super) fn tcp_ready(database: &ProjectDatabase) -> String {
+pub(super) fn application_client(database: &ProjectDatabase) -> Result<Script> {
+    let mut script = identity(database)?;
     if database.engine == DatabaseEngine::PostgreSql {
-        format!("pg_isready -h 127.0.0.1 -p {} -q", database.port)
+        script
+            .line("ready() { pg_isready -h 127.0.0.1 -p \"$DB_PORT\" -q >/dev/null 2>&1; }")
+            .line(
+                "app() { pw=$1; shift; PGPASSWORD=$pw PGDATABASE=$DB_DATABASE psql -X \
+                 --no-password -v ON_ERROR_STOP=1 -At -h 127.0.0.1 -p \"$DB_PORT\" -U \
+                 \"$DB_USERNAME\" \"$@\"; }",
+            );
     } else {
-        format!(
-            "{} --protocol=tcp -h127.0.0.1 -P{} ping",
-            MysqlClient::Admin.binary(database.engine),
-            database.port
-        )
+        script
+            .line(
+                "ready() { \"$MYSQLADMIN\" --protocol=tcp -h127.0.0.1 -P\"$DB_PORT\" ping \
+                 >/dev/null 2>&1; }",
+            )
+            .line(
+                "app() { pw=$1; shift; MYSQL_PWD=$pw \"$MYSQL\" --protocol=tcp -h127.0.0.1 \
+                 -P\"$DB_PORT\" -u\"$DB_USERNAME\" --database=\"$DB_DATABASE\" --binary-mode --batch \
+                 --skip-column-names \"$@\"; }",
+            );
     }
+    Ok(script)
 }
 
-fn reconciliation_script(database: &ProjectDatabase) -> String {
-    let (admin, sql) = match database.engine {
-        DatabaseEngine::MariaDb | DatabaseEngine::MySql => {
-            let client = MysqlClient::Shell.binary(database.engine);
-            let admin = format!(
-                "MYSQL_PWD={} {client} --protocol=socket -uroot --binary-mode --batch --skip-column-names",
-                shell_quote(&database.administrator_password)
-            );
-            (admin, mysql_sql(database))
-        }
-        DatabaseEngine::PostgreSql => {
-            let admin = format!(
-                "PGOPTIONS='-c search_path=pg_catalog' psql -X --no-password -v ON_ERROR_STOP=1 -U {POSTGRES_ADMIN} -p {} -d postgres",
-                database.port
-            );
-            (admin, postgres_sql(database))
-        }
-    };
-    let probe = application_client(database, &database.password);
-    let reject_wrong_password = if database.password.is_empty() {
-        String::new()
+/// Waits for [`application_client`]'s `ready`, a minute at most, exiting
+/// 10 when the server never answers.
+pub(super) const WAIT_READY: &str =
+    "i=0\nuntil ready; do i=$((i+1)); [ \"$i\" -lt 60 ] || exit 10; sleep 1; done";
+
+/// `admin [option…]`, the volume's administrator: the socket's `root` of
+/// the mysql family, whose password is `DB_ADMIN_PASSWORD`, or PostgreSQL's
+/// bootstrap superuser, `PG_ADMIN`, over the socket that trusts it.
+fn administrator(database: &ProjectDatabase) -> Result<Script> {
+    let mut script = Script::new();
+    if database.engine == DatabaseEngine::PostgreSql {
+        script.var("PG_ADMIN", POSTGRES_ADMIN)?;
+        script.line(
+            "admin() { PGOPTIONS='-c search_path=pg_catalog' psql -X --no-password -v \
+             ON_ERROR_STOP=1 -U \"$PG_ADMIN\" -p \"$DB_PORT\" -d postgres \"$@\"; }",
+        );
     } else {
-        let wrong = application_client(database, &format!("{}_fadogen_invalid", database.password));
-        format!(" && ! printf 'SELECT 1;\\n' | {wrong} >/dev/null 2>&1")
+        script.var("DB_ADMIN_PASSWORD", &database.administrator_password)?;
+        script.line(
+            "admin() { MYSQL_PWD=$DB_ADMIN_PASSWORD \"$MYSQL\" --protocol=socket -uroot \
+             --binary-mode --batch --skip-column-names \"$@\"; }",
+        );
+    }
+    Ok(script)
+}
+
+/// Rewrites PostgreSQL's rules file where the server names it: an image's
+/// data directory is not where its volume is mounted, PostgreSQL 18 keeping
+/// its data under /var/lib/postgresql/18/docker while mounting
+/// /var/lib/postgresql. The rules come from `HBA_SQL`.
+const POSTGRES_RELOAD_HBA: &str = "umask 077
+hba=$(printf 'SHOW hba_file;\\n' | admin -qAt)
+[ -n \"$hba\" ] || exit 40
+printf '%s' \"$HBA_SQL\" | admin -qAt > \"$hba.fadogen-pending\"
+chown postgres \"$hba.fadogen-pending\"
+sync -f \"$hba.fadogen-pending\"
+mv \"$hba.fadogen-pending\" \"$hba\"
+sync -f \"${hba%/*}\"
+printf 'SELECT pg_reload_conf();\\n' | admin >/dev/null 2>&1";
+
+/// Whether the login answers with its password, and, when it has one, is
+/// refused with another: a role left trusted would accept anything.
+const PROBE_LOGIN: &str = "probe() {
+  printf 'SELECT 1;\\n' | app \"$DB_PASSWORD\" >/dev/null 2>&1 || return 1
+  [ -z \"$DB_PASSWORD\" ] || ! printf 'SELECT 1;\\n' | app \"$DB_PASSWORD\"_fadogen_invalid >/dev/null 2>&1
+}";
+
+fn reconciliation_script(database: &ProjectDatabase) -> Result<Script> {
+    let sql = match database.engine {
+        DatabaseEngine::MariaDb | DatabaseEngine::MySql => mysql_sql(database),
+        DatabaseEngine::PostgreSql => postgres_sql(database),
     };
-    let ready = tcp_ready(database);
-    // The server names its own rules file: an image's data directory is
-    // not where its volume is mounted, PostgreSQL 18 keeping its data under
-    // /var/lib/postgresql/18/docker while mounting /var/lib/postgresql.
-    let reload = if database.engine == DatabaseEngine::PostgreSql {
-        format!(
-            "umask 077\nhba=$(printf 'SHOW hba_file;\\n' | {admin} -qAt)\n[ -n \"$hba\" ] || exit 40\nprintf '%s' {} | {admin} -qAt > \"$hba.fadogen-pending\"\nchown postgres \"$hba.fadogen-pending\"\nsync -f \"$hba.fadogen-pending\"\nmv \"$hba.fadogen-pending\" \"$hba\"\nsync -f \"${{hba%/*}}\"\nprintf 'SELECT pg_reload_conf();\\n' | {admin} >/dev/null 2>&1\n",
-            shell_quote(postgres_hba_sql())
-        )
-    } else {
-        String::new()
-    };
-    format!(
-        "set -eu\nready() {{ {ready} >/dev/null 2>&1; }}\ni=0\nuntil ready; do i=$((i+1)); [ \"$i\" -lt 60 ] || exit 10; sleep 1; done\nsql={}\nprintf '%s' \"$sql\" | {admin} >/dev/null 2>&1 || exit 20\n{reload}i=0\nuntil printf 'SELECT 1;\\n' | {probe} >/dev/null 2>&1{reject_wrong_password}; do i=$((i+1)); [ \"$i\" -lt 10 ] || exit 30; sleep 1; done\n",
-        shell_quote(&sql)
-    )
+    let mut script = application_client(database)?;
+    script.append(administrator(database)?);
+    script.var("SQL", sql)?;
+    script
+        .line("set -eu")
+        .line(WAIT_READY)
+        .line("printf '%s' \"$SQL\" | admin >/dev/null 2>&1 || exit 20");
+    if database.engine == DatabaseEngine::PostgreSql {
+        script.var("HBA_SQL", postgres_hba_sql())?;
+        script.line(POSTGRES_RELOAD_HBA);
+    }
+    script
+        .line(PROBE_LOGIN)
+        .line("i=0\nuntil probe; do i=$((i+1)); [ \"$i\" -lt 10 ] || exit 30; sleep 1; done");
+    Ok(script)
 }
 
 #[cfg(test)]
@@ -844,7 +887,16 @@ mod tests {
             (DatabaseEngine::PostgreSql, "pg_isready"),
         ] {
             let db = pod(engine).database.unwrap();
-            assert!(reconciliation_script(&db).contains(&format!("ready() {{ {executable} ")));
+            let script = String::from_utf8(reconciliation_script(&db).unwrap().render()).unwrap();
+            let ready = script
+                .lines()
+                .find(|line| line.starts_with("ready() { "))
+                .unwrap();
+            assert!(
+                ready.contains(executable)
+                    || script.contains(&format!("MYSQLADMIN='{executable}'")),
+                "{engine:?}: {script}"
+            );
         }
     }
 
@@ -855,7 +907,12 @@ mod tests {
         // /var/lib/postgresql/18/docker, where 14 to 17 mount the data
         // directory itself. A path spelled out here writes the rules where
         // no server reads them, and the reconciliation dies on the move.
-        let script = reconciliation_script(&pod(DatabaseEngine::PostgreSql).database.unwrap());
+        let script = String::from_utf8(
+            reconciliation_script(&pod(DatabaseEngine::PostgreSql).database.unwrap())
+                .unwrap()
+                .render(),
+        )
+        .unwrap();
         assert!(script.contains("SHOW hba_file;"));
         assert!(
             !script.contains("/var/lib/postgresql"),
@@ -867,9 +924,10 @@ mod tests {
     fn postgres_database_names_are_not_connection_strings() {
         let mut database = pod(DatabaseEngine::PostgreSql).database.unwrap();
         database.database = "host=127.0.0.1 port=1".into();
-        let script = reconciliation_script(&database);
-        assert!(script.contains("PGDATABASE='host=127.0.0.1 port=1'"));
-        assert!(!script.contains("-d 'host=127.0.0.1 port=1'"));
+        let script = String::from_utf8(reconciliation_script(&database).unwrap().render()).unwrap();
+        assert!(script.contains("DB_DATABASE='host=127.0.0.1 port=1'\n"));
+        assert!(script.contains("PGDATABASE=$DB_DATABASE psql"));
+        assert!(!script.contains("-d \"$DB_DATABASE\""));
     }
 
     #[test]
@@ -941,25 +999,23 @@ mod image_tests {
         async fn ssh(
             &self,
             _: &[&str],
-            _: Option<&[u8]>,
+            _: Option<&Script>,
         ) -> crate::infra::podman::Result<CommandOutput> {
             unreachable!()
         }
-        async fn exec_with_input(
+        async fn exec_script(
             &self,
             _: &str,
-            command: &[&str],
-            stdin: &[u8],
+            script: &Script,
         ) -> crate::infra::podman::Result<CommandOutput> {
             let mut child = tokio::process::Command::new("podman")
-                .args(["exec", "-i", &self.name])
-                .args(command)
+                .args(["exec", "-i", &self.name, "sh", "-s"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()?;
             let mut input = child.stdin.take().unwrap();
-            input.write_all(stdin).await?;
+            input.write_all(&script.render()).await?;
             input.shutdown().await?;
             drop(input);
             Ok(child.wait_with_output().await?.into())
@@ -971,12 +1027,10 @@ mod image_tests {
         db: &ProjectDatabase,
         sql: &str,
     ) -> CommandOutput {
-        let command = application_client(db, &db.password);
-        let script = format!("printf '%s' {} | {command}\n", shell_quote(sql));
-        container
-            .exec_with_input("", &["sh", "-s"], script.as_bytes())
-            .await
-            .unwrap()
+        let mut script = application_client(db).unwrap();
+        script.var("SQL", sql).unwrap();
+        script.line("printf '%s' \"$SQL\" | app \"$DB_PASSWORD\"");
+        run_script(container, &script).await
     }
 
     /// The identity a disposable member of `engine` starts under, its
@@ -1061,47 +1115,59 @@ mod image_tests {
     }
 
     /// Runs `script` in the member, as the load does.
-    async fn run_script(container: &DisposableDatabase, script: &str) -> CommandOutput {
-        container
-            .exec_with_input("", &["sh", "-s"], script.as_bytes())
-            .await
-            .unwrap()
+    async fn run_script(container: &DisposableDatabase, script: &Script) -> CommandOutput {
+        container.exec_script("", script).await.unwrap()
     }
 
     /// The schema `schema:dump` writes for `db`, by Laravel 12.58's own
     /// commands (`PostgresSchemaState`, `MySqlSchemaState`,
     /// `MariaDbSchemaState`), run as the administrator the way a native
     /// project's `root` login runs them.
-    fn schema_dump_script(db: &ProjectDatabase) -> String {
-        let name = shell_quote(&db.database);
+    fn schema_dump_script(db: &ProjectDatabase) -> Script {
+        let mut script = Script::new();
+        script
+            .var("DB_PORT", db.port.to_string())
+            .unwrap()
+            .var("DB_DATABASE", &db.database)
+            .unwrap()
+            .line("set -eu");
         match db.engine {
             DatabaseEngine::PostgreSql => {
-                let base = format!(
-                    "pg_dump --no-owner --no-acl --port={} --username={POSTGRES_ADMIN} --dbname={name}",
-                    db.port
+                script.var("PG_ADMIN", POSTGRES_ADMIN).unwrap();
+                script.line(
+                    "dump() { pg_dump --no-owner --no-acl --port=\"$DB_PORT\" \
+                     --username=\"$PG_ADMIN\" --dbname=\"$DB_DATABASE\" \"$@\"; }
+dump --schema-only
+dump -t migrations --data-only",
                 );
-                format!("set -eu\n{base} --schema-only\n{base} -t migrations --data-only\n")
             }
             DatabaseEngine::MySql | DatabaseEngine::MariaDb => {
-                let admin = format!(
-                    "MYSQL_PWD={} {} --protocol=socket --user=root --no-tablespaces --skip-add-locks \
-                     --skip-comments --skip-set-charset --tz-utc",
-                    shell_quote(&db.administrator_password),
-                    MysqlClient::Dump.binary(db.engine),
-                );
-                let base = if db.engine == DatabaseEngine::MySql {
-                    format!("{admin} --column-statistics=0 --set-gtid-purged=OFF {name}")
+                script
+                    .var("DB_ADMIN_PASSWORD", &db.administrator_password)
+                    .unwrap()
+                    .var("MYSQLDUMP", MysqlClient::Dump.binary(db.engine))
+                    .unwrap()
+                    .line(
+                        "dump() { MYSQL_PWD=$DB_ADMIN_PASSWORD \"$MYSQLDUMP\" --protocol=socket \
+                         --user=root --no-tablespaces --skip-add-locks --skip-comments \
+                         --skip-set-charset --tz-utc \"$@\"; }",
+                    );
+                if db.engine == DatabaseEngine::MySql {
+                    script.line(
+                        "base() { dump --column-statistics=0 --set-gtid-purged=OFF \"$DB_DATABASE\" \"$@\"; }",
+                    );
                 } else {
-                    format!("{admin} {name}")
-                };
+                    script.line("base() { dump \"$DB_DATABASE\" \"$@\"; }");
+                }
                 // `removeAutoIncrementingState` is a regex over the file.
-                format!(
-                    "set -eu\n{base} --routines --no-data | sed -E 's/ AUTO_INCREMENT=[0-9]+//'\n\
-                     {base} migrations --no-create-info --skip-extended-insert --skip-routines \
-                     --compact --complete-insert\n"
-                )
+                script.line(
+                    "base --routines --no-data | sed -E 's/ AUTO_INCREMENT=[0-9]+//'
+base migrations --no-create-info --skip-extended-insert --skip-routines --compact \
+                     --complete-insert",
+                );
             }
         }
+        script
     }
 
     /// A schema as a Laravel project migrates it: its `migrations` rows, a
@@ -1160,7 +1226,7 @@ mod image_tests {
             reconcile(&container, "unused", &fresh).await.unwrap();
             let loaded = run_script(
                 &container,
-                &super::super::schema_dump::load_script(&fresh, dump.as_bytes()),
+                &super::super::schema_dump::load_script(&fresh, dump.as_bytes()).unwrap(),
             )
             .await;
             assert!(loaded.success(), "{engine:?} load: {}", loaded.stderr);
@@ -1195,7 +1261,7 @@ mod image_tests {
             // A database that has a table is never loaded again.
             let again = run_script(
                 &container,
-                &super::super::schema_dump::load_script(&fresh, dump.as_bytes()),
+                &super::super::schema_dump::load_script(&fresh, dump.as_bytes()).unwrap(),
             )
             .await;
             assert!(again.success(), "{engine:?}: {}", again.stderr);
@@ -1213,7 +1279,8 @@ mod image_tests {
                 &super::super::schema_dump::load_script(
                     &broken,
                     b"CREATE TABLE first (id INTEGER);\nTHIS IS NOT SQL;\n",
-                ),
+                )
+                .unwrap(),
             )
             .await;
             assert_eq!(failed.code, Some(30), "{engine:?}: {}", failed.stdout);

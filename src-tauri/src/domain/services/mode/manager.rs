@@ -1368,7 +1368,7 @@ mod tests {
 
     use super::*;
     use crate::domain::services::mode::machine::MachineState;
-    use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
+    use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed, script_var};
     use crate::infra::podman::{Channel, Machine};
     use crate::shared::event_emitter::EventEmit;
 
@@ -1417,16 +1417,14 @@ mod tests {
     }
 
     /// The single ssh call `redeposit_raw_file` sends: the batched deposit
-    /// script for one file (issue #58), `sh` with the heredocs on stdin.
+    /// script for one file (issue #58), `sh` with the script on stdin.
     fn raw_deposit_call(file: &str, content: &str) -> PodmanCall {
         PodmanCall::Ssh {
             command: vec!["sh".to_string()],
             stdin: Some(
-                format!(
-                    "set -e\numask 077\nmkdir -p {dir}\ncat > {dir}/'{file}' <<'FADOGEN_UNIT_EOF'\n{content}FADOGEN_UNIT_EOF\n",
-                    dir = units::QUADLET_DIR
-                )
-                .into_bytes(),
+                units::deposit_script(Channel::Machine, &[(file, content)])
+                    .unwrap()
+                    .render(),
             ),
         }
     }
@@ -1746,10 +1744,13 @@ mod tests {
             words(&calls[1]),
             "podman image exists docker.io/dxflrs/garage:v2.4.1"
         );
+        assert_eq!(words(&calls[2]), "sh");
         assert!(
-            words(&calls[2]).starts_with("podman run --rm -i --user 0:0 --volume fadogen-storing-"),
-            "{}",
-            words(&calls[2])
+            calls[2]
+                .script_var("VOLUME")
+                .is_some_and(|volume| volume.starts_with("fadogen-storing-")),
+            "the configuration is written into the member's volume: {:?}",
+            calls[2].script()
         );
         assert!(
             matches!(&calls[3], PodmanCall::Ssh { stdin: Some(_), .. }),
@@ -3905,7 +3906,10 @@ mod tests {
 
         assert!(scripts[0].contains("mariadb-dump"));
         assert!(scripts[1].contains("DROP DATABASE IF EXISTS `copied`"));
-        assert!(scripts[1].contains("-h 'host.containers.internal'"));
+        assert_eq!(
+            script_var(&scripts[1], "GATEWAY").as_deref(),
+            Some("host.containers.internal")
+        );
     }
 
     #[sqlx::test]
@@ -3917,7 +3921,12 @@ mod tests {
         // reads the native instance on the pod's own pasta mapping.
         let scripts = copy_scripts_of_entering(pool, Channel::Local, LINUX_X64).await;
 
-        assert!(scripts[1].contains("-h '169.254.1.3'"), "{}", scripts[1]);
+        assert_eq!(
+            script_var(&scripts[1], "GATEWAY").as_deref(),
+            Some("169.254.1.3"),
+            "{}",
+            scripts[1]
+        );
         assert!(!scripts[1].contains("host.containers.internal"));
     }
 
@@ -4005,7 +4014,11 @@ mod tests {
             .collect();
         assert_eq!(scripts.len(), 4, "identity, save, copy, then the load");
         assert!(scripts[2].contains("mariadb-dump"), "the copy comes first");
-        assert!(scripts[3].contains("<<'FADOGEN_SCHEMA'"), "{}", scripts[3]);
+        assert!(
+            script_var(&scripts[3], "DUMP").is_some(),
+            "the load carries the dump: {}",
+            scripts[3]
+        );
     }
 
     #[sqlx::test]
@@ -4776,10 +4789,18 @@ mod tests {
 
         let database = scripts_run_in(&podman, "'fadogen-ported-db'");
         let load = database.last().expect("the database is loaded");
-        assert!(load.contains("-h '192.168.127.254'"), "{load}");
+        assert_eq!(
+            script_var(load, "GATEWAY").as_deref(),
+            Some("192.168.127.254"),
+            "{load}"
+        );
         let cache = scripts_run_in(&podman, "'fadogen-ported-cache'");
         let load = cache.last().expect("the cache is loaded");
-        assert!(load.contains("'192.168.127.254'"), "{load}");
+        assert_eq!(
+            script_var(load, "GATEWAY").as_deref(),
+            Some("192.168.127.254"),
+            "{load}"
+        );
         for script in database.iter().chain(&cache) {
             assert!(!script.contains("host.containers.internal"), "{script}");
         }

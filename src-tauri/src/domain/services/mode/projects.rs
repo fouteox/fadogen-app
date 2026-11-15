@@ -4840,10 +4840,10 @@ mod tests {
         assert!(!render(Platform::MACOS_ARM64).contains("User="));
     }
 
-    /// The `--volume` word of the write probe run on `platform` for `pod`,
-    /// as the remote shell receives it.
+    /// The `--volume` value of the write probe run on `platform` for `pod`,
+    /// as `podman` receives it.
     async fn probe_volume_on(platform: Platform, pod: &ProjectPod) -> String {
-        use crate::infra::podman::fake::{PodmanCall, ScriptedPodman};
+        use crate::infra::podman::fake::ScriptedPodman;
         let podman = ScriptedPodman::on(platform.podman_channel())
             .ssh_output(crate::infra::podman::CommandOutput::default());
         // The host side of the round trip is not arranged: only the
@@ -4851,14 +4851,11 @@ mod tests {
         let _ = super::super::probe::probe_project_write(&podman, platform, &pod.path, &pod.image)
             .await;
         let calls = podman.calls();
-        let [PodmanCall::Ssh { command, .. }] = calls.as_slice() else {
+        let [call] = calls.as_slice() else {
             panic!("one probe command expected, got {calls:?}");
         };
-        let at = command
-            .iter()
-            .position(|word| word == "--volume")
-            .expect("the probe mounts the project");
-        command[at + 1].clone()
+        call.script_var("VOLUME")
+            .expect("the probe mounts the project")
     }
 
     #[tokio::test]
@@ -4910,7 +4907,7 @@ mod tests {
                 .unwrap_or_default();
             assert_eq!(
                 probe_volume_on(platform, pod).await,
-                format!("'{name}:{name}{options}'"),
+                format!("{name}:{name}{options}"),
                 "{platform:?}"
             );
         }

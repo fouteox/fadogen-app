@@ -31,13 +31,13 @@ use tokio_util::sync::CancellationToken;
 
 use super::known_hosts;
 use super::model::ProvisioningEvent;
-use super::shell_quote;
 use crate::domain::servers::error::{Result, ServerError};
 use crate::domain::teams::model::Server;
 use crate::infra::error::InfraError;
 use crate::infra::ssh::{
     SshAuth, SshClient, SshConfig, generate_ed25519_keypair, public_key_from_private,
 };
+use crate::shared::shell::shell_quote;
 
 /// A freshly generated bootstrap keypair the caller persists into the blob once
 /// the new root key is deployed and verified (before the old one is purged).

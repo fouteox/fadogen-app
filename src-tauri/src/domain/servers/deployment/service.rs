@@ -3,10 +3,11 @@
 use super::{SiteDeployment, SiteRequest};
 use crate::domain::servers::{
     error::{Result, ServerError},
-    provisioning::{post_provision, shell_quote},
+    provisioning::post_provision,
 };
 use crate::domain::teams::model::Server;
 use crate::infra::ssh::SshClient;
+use crate::shared::shell::shell_quote;
 use sqlx::SqlitePool;
 use std::collections::BTreeMap;
 use tokio_util::sync::CancellationToken;

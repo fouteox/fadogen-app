@@ -13,6 +13,7 @@ use super::{
     WslStatus,
 };
 use crate::infra::command::silent_async_cmd;
+use crate::shared::shell::Script;
 
 /// Upper bound for the cheap probes (`--version`, `machine list`). Long
 /// operations (init, start, ssh) run unbounded: a Machine init downloads an
@@ -190,7 +191,8 @@ impl PodmanPort for PodmanCli {
     ///
     /// Both join `command` with spaces for a shell that re-splits it, so a
     /// word that must survive intact has to be shell-quoted by the caller.
-    async fn ssh(&self, command: &[&str], stdin: Option<&[u8]>) -> Result<CommandOutput> {
+    async fn ssh(&self, command: &[&str], stdin: Option<&Script>) -> Result<CommandOutput> {
+        let stdin = stdin.map(Script::render);
         let mut cmd = self.channel_command(command);
         if stdin.is_some() {
             cmd.stdin(Stdio::piped());
@@ -201,7 +203,7 @@ impl PodmanPort for PodmanCli {
             Channel::Local => PodmanError::Io(e),
         })?;
         if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
-            pipe.write_all(bytes).await?;
+            pipe.write_all(&bytes).await?;
             pipe.shutdown().await?;
         }
         Ok(child.wait_with_output().await?.into())
@@ -363,13 +365,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_channel_feeds_standard_input() {
+    async fn local_channel_runs_a_script_on_standard_input() {
         let podman = PodmanCli::for_os("linux");
-        let output = podman
-            .ssh(&["sh"], Some(b"echo from-stdin\n"))
-            .await
-            .unwrap();
-        assert_eq!(output.stdout, "from-stdin\n");
+        let mut script = Script::new();
+        script.var("WORD", "it's $HOME").unwrap();
+        script.line("printf '%s\\n' \"$WORD\"");
+        let output = podman.run_script(&script).await.unwrap();
+        assert_eq!(output.stdout, "it's $HOME\n");
     }
 
     #[tokio::test]
