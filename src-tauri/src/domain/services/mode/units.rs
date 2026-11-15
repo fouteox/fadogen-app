@@ -1239,6 +1239,9 @@ mod tests {
         async fn start_default_machine(&self) -> podman::Result<()> {
             unreachable!()
         }
+        async fn stop_default_machine(&self) -> podman::Result<()> {
+            unreachable!()
+        }
         async fn ssh(
             &self,
             command: &[&str],

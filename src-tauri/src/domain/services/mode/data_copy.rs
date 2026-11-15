@@ -2899,6 +2899,9 @@ mod image_tests {
         async fn start_default_machine(&self) -> crate::infra::podman::Result<()> {
             unreachable!()
         }
+        async fn stop_default_machine(&self) -> crate::infra::podman::Result<()> {
+            unreachable!()
+        }
         async fn ssh(
             &self,
             command: &[&str],

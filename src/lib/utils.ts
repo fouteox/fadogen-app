@@ -95,6 +95,11 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       return i18n.t(
         "The Podman Machine did not finish starting within 5 minutes; if it was cut off during its first boot, remove it with `podman machine rm -f` and switch a project to Container mode to create it again",
       );
+    case "machineUnreachable":
+      return i18n.t(
+        "The Podman Machine reads running but refuses every command: {{detail}}; remove it with `podman machine rm -f` and switch a project to Container mode to create it again",
+        { detail: interp(args.detail) },
+      );
     case "unitFailed":
       return i18n.t("Unit {{name}} failed: {{detail}}", {
         name: interp(args.name),
