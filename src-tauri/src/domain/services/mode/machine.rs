@@ -320,9 +320,15 @@ async fn restart_unreachable(
     log::warn!("[Machine] The default Machine reads running but refuses ssh: restarting it");
     write_boot_token(boot_token_dir);
     if let Err(e) = podman.stop_default_machine().await {
-        return Err(ServiceError::MachineUnreachable(format!(
-            "it could not be stopped to be started again: {e}"
-        )));
+        // The stop can take the VM down and still fail on what it cleans
+        // up after it, gvproxy first: a Machine read stopped is what the
+        // restart needs, whatever the command answered.
+        if observe(podman).await.map_err(unavailable)? != MachineState::Stopped {
+            return Err(ServiceError::MachineUnreachable(format!(
+                "it could not be stopped to be started again: {e}"
+            )));
+        }
+        log::warn!("[Machine] The stop failed but the Machine reads stopped, starting it: {e}");
     }
     emit_state(emitter, MachineState::Stopped);
     start(podman, emitter).await?;
@@ -605,12 +611,40 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_stop_that_fails_after_taking_the_vm_down_still_restarts_it() {
+        // Bench of issue #364: Podman 6.0.2 stops the VM, then fails on the
+        // pid file of the gvproxy that died: `unable to clean up gvproxy`.
+        let mut podman = ScriptedPodman::new().machines(vec![default_machine(true, false)]);
+        for _ in 0..SSH_PROBE_ATTEMPTS {
+            podman = podman.ssh_output(refused());
+        }
+        podman = podman
+            .stop_result(Err(command_failed(
+                "podman machine stop",
+                "Error: unable to clean up gvproxy: looking up PID 50788: process does not exist",
+            )))
+            .machines(vec![default_machine(false, false)])
+            .start_result(Ok(()))
+            .ssh_output(answered());
+        let (emitter, _states) = recording_emitter();
+
+        let booted = ensure_started_at_startup(&podman, &emitter, None)
+            .await
+            .unwrap();
+
+        assert!(booted);
+        assert!(podman.calls().contains(&PodmanCall::StartDefaultMachine));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_machine_that_refuses_ssh_and_cannot_be_stopped_is_named() {
         let mut podman = ScriptedPodman::new().machines(vec![default_machine(true, false)]);
         for _ in 0..SSH_PROBE_ATTEMPTS {
             podman = podman.ssh_output(refused());
         }
-        podman = podman.stop_result(Err(command_failed("podman machine stop", "boom")));
+        podman = podman
+            .stop_result(Err(command_failed("podman machine stop", "boom")))
+            .machines(vec![default_machine(true, false)]);
         let (emitter, _states) = recording_emitter();
 
         let err = ensure_started_at_startup(&podman, &emitter, None)

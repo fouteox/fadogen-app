@@ -182,6 +182,15 @@ impl PodmanPort for PodmanCli {
     }
 
     async fn stop_default_machine(&self) -> Result<()> {
+        // A gvproxy that died alone leaves its pid file behind, which
+        // `machine stop` refuses to clean up. WSL runs no gvproxy of this
+        // kind.
+        #[cfg(unix)]
+        if !self.wsl {
+            tokio::task::spawn_blocking(super::gvproxy::stop_orphan)
+                .await
+                .map_err(|e| PodmanError::Io(std::io::Error::other(e)))?;
+        }
         self.run_checked(
             &["machine", "stop", DEFAULT_MACHINE_NAME],
             Some(MACHINE_STOP_TIMEOUT),
