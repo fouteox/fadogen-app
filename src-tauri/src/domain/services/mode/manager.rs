@@ -1061,7 +1061,7 @@ written: {e}",
                             // and refills the member (issue #153). A copy
                             // that failed is retried by the next gesture, and
                             // the load with it.
-                            Ok(_) => {
+                            Ok(()) => {
                                 if let Err(e) = schema_dump::load_into_member(podman, &pod).await {
                                     // Its detail is a fixed phase, never
                                     // what a client said.
@@ -4888,7 +4888,7 @@ mod tests {
             .ssh_output(ok_ssh()); // the native data is loaded into it
         let (emitter, events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
-        super::super::serving::settle_at_launch(
+        let served = super::super::serving::settle_at_launch(
             &ModeHandles {
                 podman: &launch,
                 unit_paths: &unit_paths,
@@ -4901,6 +4901,7 @@ mod tests {
         )
         .await
         .expect("the launch copies what the member is owed");
+        assert!(served, "the pod was found serving");
 
         let scripts = scripts_run_in(&launch, "'fadogen-relaunched-db'");
         assert_eq!(scripts.len(), 3, "readiness, save, load: {scripts:?}");
@@ -4916,6 +4917,63 @@ mod tests {
                 .any(|event| event == crate::shared::constants::events::MODE_DATA_COPY_COMPLETE),
             "{events:?}"
         );
+    }
+
+    #[sqlx::test]
+    async fn the_launch_loads_a_schema_dump_still_owed_with_no_copy_due(pool: SqlitePool) {
+        // A load that failed after its copy consumed the token is retried
+        // by the next launch: the load keeps a database with a table, so
+        // it runs at every pass rather than behind a copy.
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_with_a_native_mariadb(&pool, "owed", "12", 3306).await;
+        dump_schema(&project);
+        claim_port(&pool, &project.id, 20777).await;
+        let pod = projects::resolve_project_pod(
+            &pool,
+            &unit_paths.php_settings_root,
+            &unit_paths.reference_dir,
+            &project.id,
+            true,
+            None,
+            NativeBuilds::all_served(),
+        )
+        .await
+        .unwrap();
+        let launch = ScriptedPodman::new()
+            .ssh_output(active()) // the pod's service runs
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                stdout: "active\nactive\nactive\n".into(),
+                stderr: String::new(),
+            }) // its members and the network run
+            .ssh_output(ok_ssh()) // the database accepts connections
+            .ssh_output(active()) // the load reads the member it runs in
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                stdout: "loaded\n".into(),
+                stderr: String::new(),
+            }); // the schema dump goes in
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+
+        let served = super::super::serving::settle_at_launch(
+            &ModeHandles {
+                podman: &launch,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
+            },
+            &pod,
+        )
+        .await
+        .expect("the launch loads the owed schema");
+
+        assert!(served, "the pod was found serving");
+        let scripts = scripts_run_in(&launch, "'fadogen-owed-db'");
+        assert_eq!(scripts.len(), 2, "readiness, then the load: {scripts:?}");
+        assert!(script_var(&scripts[1], "DUMP").is_some(), "{}", scripts[1]);
     }
 
     #[sqlx::test]
@@ -4940,7 +4998,7 @@ mod tests {
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
 
-        super::super::serving::settle_at_launch(
+        let served = super::super::serving::settle_at_launch(
             &ModeHandles {
                 podman: &launch,
                 unit_paths: &unit_paths,
@@ -4953,6 +5011,7 @@ mod tests {
         )
         .await
         .unwrap();
+        assert!(!served, "a stopped pod is not found serving");
 
         assert_eq!(
             launch.calls(),

@@ -252,15 +252,12 @@ impl NativeReturnCopy {
 /// project with nothing that can cross, no member, cache keys with no
 /// prefix of their own, or no native instance of a member's own engine and
 /// major on the shared port, switches without a copy, and says so.
-///
-/// Answers whether a copy landed, after which the member was emptied and
-/// refilled.
 pub async fn copy_into_member(
     handles: &ModeHandles<'_, impl PodmanPort>,
     pod: &ProjectPod,
     unit_paths: &UnitPaths,
     entering: bool,
-) -> Result<bool> {
+) -> Result<()> {
     let installed = datastore_repo::get_all_services(handles.pool)
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
@@ -362,10 +359,7 @@ pub async fn copy_into_member(
             ))));
         }
     }
-    let copied = project.copied;
-    project
-        .close(handles.emitter, &pod.project_id, &pod.slug, entering)
-        .map(|()| copied)
+    project.close(handles.emitter, &pod.project_id, &pod.slug, entering)
 }
 
 /// Copies a project's data back out of its pod, on the state the native

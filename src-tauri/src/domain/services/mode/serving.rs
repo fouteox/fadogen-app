@@ -34,24 +34,26 @@ use super::units;
 /// are still owed (issue #363). A copy that failed at a gesture, a VM
 /// killed under it, left its tokens standing, and nothing else would replay
 /// it before the next gesture: the site would serve empty members until
-/// then. The schema dump follows a copy that landed, as at the gesture.
+/// then. The schema dump follows at every pass, as at the launch's
+/// reconciliation boundary.
 ///
 /// A pod whose service does not run is left alone: stopped by hand, it
 /// keeps its stop (ADR 0017), and a start that failed in this pass was
-/// already reported by it. A service that failed is named.
+/// already reported by it. A service that failed is named. Answers whether
+/// the pod was found serving with its data owed nothing.
 pub async fn settle_at_launch(
     handles: &ModeHandles<'_, impl PodmanPort>,
     pod: &ProjectPod,
-) -> Result<()> {
+) -> Result<bool> {
     if !pod.enabled {
-        return Ok(());
+        return Ok(false);
     }
     let podman = handles.podman;
     let service = pod.pod_service();
     let bound = Duration::from_secs(pod_start_timeout(&pod.units()).unwrap_or_default().into());
     match member_wait::settled(podman, &service, bound).await {
         Ok(Settled::Active) => {}
-        Ok(Settled::Inactive) => return Ok(()),
+        Ok(Settled::Inactive) => return Ok(false),
         Ok(Settled::Failed) => return Err(not_running(&service, "failed")),
         Err(Unsettled::TimedOut(bound)) => {
             return Err(not_running(
@@ -64,10 +66,12 @@ pub async fn settle_at_launch(
         }
     }
     verify(podman, pod).await?;
-    if data_copy::copy_into_member(handles, pod, handles.unit_paths, false).await? {
-        schema_dump::load_into_member(podman, pod).await?;
-    }
-    Ok(())
+    data_copy::copy_into_member(handles, pod, handles.unit_paths, false).await?;
+    // Every pass, not only the one whose copy landed: the load keeps a
+    // database that has a table, and a load that failed after its copy
+    // consumed the token is owed until a pass completes it.
+    schema_dump::load_into_member(podman, pod).await?;
+    Ok(true)
 }
 
 fn not_running(service: &str, state: &str) -> ServiceError {

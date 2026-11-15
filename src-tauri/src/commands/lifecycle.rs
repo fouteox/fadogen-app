@@ -1738,6 +1738,16 @@ invalidated: {e}",
                     // copy a killed VM interrupted, would otherwise pass for
                     // a clean launch (issues #361, #362 and #363). A pod
                     // blocked or not fully deposited already reported why.
+                    // A pod no gesture of this pass drove and found serving
+                    // is reconciled: a pod failure recorded before this
+                    // pass, its serving check among them, is repaired, and
+                    // keeping it would hold the banner over a clean pass. A
+                    // driven pod's own loop decided its record.
+                    let driven: std::collections::HashSet<&str> = needing
+                        .iter()
+                        .map(|pod| pod.slug.as_str())
+                        .chain(boot_pending.keys().map(String::as_str))
+                        .collect();
                     let handles = mode::manager::ModeHandles {
                         podman: &state.podman,
                         unit_paths: &unit_paths,
@@ -1760,14 +1770,26 @@ invalidated: {e}",
                         if !(fully_deposited && shared_network_deposited) {
                             continue;
                         }
-                        if let Err(e) = mode::serving::settle_at_launch(&handles, pod).await {
-                            error!("[Startup] Pod {} not settled: {e}", pod.slug);
-                            let summary = format!("pod {} is not serving: {e}", pod.slug);
-                            let error: AppError = e.into();
-                            state
-                                .record_project_reconciliation_error(&pod.project_id, &error)
-                                .await;
-                            rollout_failure.get_or_insert(ServiceError::InitFailed(summary));
+                        match mode::serving::settle_at_launch(&handles, pod).await {
+                            Ok(serving) => {
+                                if serving && !driven.contains(pod.slug.as_str()) {
+                                    state
+                                        .clear_project_error_scoped(
+                                            &pod.project_id,
+                                            crate::state::ProjectErrorScope::PodReconciliation,
+                                        )
+                                        .await;
+                                }
+                            }
+                            Err(e) => {
+                                error!("[Startup] Pod {} not settled: {e}", pod.slug);
+                                let summary = format!("pod {} is not serving: {e}", pod.slug);
+                                let error: AppError = e.into();
+                                state
+                                    .record_project_reconciliation_error(&pod.project_id, &error)
+                                    .await;
+                                rollout_failure.get_or_insert(ServiceError::InitFailed(summary));
+                            }
                         }
                     }
                     // C1: the rollout can have first-deposited a copy-less
