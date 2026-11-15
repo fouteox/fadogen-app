@@ -217,13 +217,13 @@ map[isolate:strict]
 Ces trois lectures sont celles de l'étape « the Machine stopped, then booted by the installed
 client » du banc, après le redémarrage de la Machine par le client 6.0.2.
 
-| Étape | Mesure |
-| --- | --- |
+| Étape                                | Mesure                                                                           |
+| ------------------------------------ | -------------------------------------------------------------------------------- |
 | Reprise d'une Machine 5.8.10 allumée | `launch pass in 1.4009455s: None`, 5 unités actives, lecture et écriture du site |
-| Extinction puis allumage | `switch off ... 974.519208ms: Ok`, `enter ... 1.460884541s: Ok` |
-| Arrêt puis redémarrage de la Machine | `launch pass in 10.336821042s: None`, pod recréé proprement au boot |
-| Machine supprimée | `launch pass in 18.684209ms: Some(MachineAbsent)` |
-| Geste qui la recrée | Machine recréée sous libkrun, défaut de 6.0.2, `enter ... 50.579075583s: Ok` |
+| Extinction puis allumage             | `switch off ... 974.519208ms: Ok`, `enter ... 1.460884541s: Ok`                  |
+| Arrêt puis redémarrage de la Machine | `launch pass in 10.336821042s: None`, pod recréé proprement au boot              |
+| Machine supprimée                    | `launch pass in 18.684209ms: Some(MachineAbsent)`                                |
+| Geste qui la recrée                  | Machine recréée sous libkrun, défaut de 6.0.2, `enter ... 50.579075583s: Ok`     |
 
 Le passage de 5 à 6 ne change ni l'isolation du réseau, `isolate:strict` que l'app pose elle-même,
 ni le gestionnaire de cgroups, systemd des deux côtés. Les Units restent lues et pilotées. La
@@ -286,12 +286,12 @@ scripts/testing/bench-machine.sh upgrade 5.8.10 /tmp/fmb-final-c
 
 Les trois sortent en 0.
 
-| Coupure | libkrun | applehv |
-| --- | --- | --- |
-| 1, pod allumé | gvproxy 9229 survit et l'app l'arrête, `launch pass in 10.072922333s: None`, 5 unités actives, site lu avec `pod` | gvproxy 13806 survit et l'app l'arrête, `launch pass in 10.692192459s: None`, 5 unités actives, site lu avec `pod` |
-| 2, extinction pendant la coupure | gvproxy 10815 arrêté, `switch off ... 19.822285583s: Ok`, `launch pass in 417.547541ms: None`, `enter ... 1.781742334s: Ok`, site lu | gvproxy 14982 arrêté, `switch off ... 20.001706208s: Ok`, `launch pass in 409.671542ms: None`, `enter ... 1.706108916s: Ok`, site lu |
-| 3, copie de 600 000 lignes | aucun gvproxy survivant, copie `failed` avec sauvegarde et jetons gardés, passe `None` avec `big_rows` à 0, geste suivant `Ok` en 21,0 s avec `big_rows` à 600000 | même chose, geste suivant `Ok` en 20,7 s avec `big_rows` à 600000 |
-| Retour au natif | `return benchmaria in 10.378764458s: Ok`, `bench_rows` natif : `native-1`, `native-2`, `pod` | `return benchmaria in 10.099700542s: Ok`, `bench_rows` natif : `native-1`, `native-2`, `pod` |
+| Coupure                          | libkrun                                                                                                                                                           | applehv                                                                                                                              |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| 1, pod allumé                    | gvproxy 9229 survit et l'app l'arrête, `launch pass in 10.072922333s: None`, 5 unités actives, site lu avec `pod`                                                 | gvproxy 13806 survit et l'app l'arrête, `launch pass in 10.692192459s: None`, 5 unités actives, site lu avec `pod`                   |
+| 2, extinction pendant la coupure | gvproxy 10815 arrêté, `switch off ... 19.822285583s: Ok`, `launch pass in 417.547541ms: None`, `enter ... 1.781742334s: Ok`, site lu                              | gvproxy 14982 arrêté, `switch off ... 20.001706208s: Ok`, `launch pass in 409.671542ms: None`, `enter ... 1.706108916s: Ok`, site lu |
+| 3, copie de 600 000 lignes       | aucun gvproxy survivant, copie `failed` avec sauvegarde et jetons gardés, passe `None` avec `big_rows` à 0, geste suivant `Ok` en 21,0 s avec `big_rows` à 600000 | même chose, geste suivant `Ok` en 20,7 s avec `big_rows` à 600000                                                                    |
+| Retour au natif                  | `return benchmaria in 10.378764458s: Ok`, `bench_rows` natif : `native-1`, `native-2`, `pod`                                                                      | `return benchmaria in 10.099700542s: Ok`, `bench_rows` natif : `native-1`, `native-2`, `pod`                                         |
 
 La ligne `pod`, écrite dans le membre avant la première coupure, a survécu à trois arrêts brutaux et
 revient dans la base native. Le port ssh de la Machine reste le même à chaque redémarrage.
