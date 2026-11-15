@@ -273,7 +273,12 @@ async fn start(podman: &impl PodmanPort, emitter: &EventEmitter) -> Result<()> {
         }
         Err(e) => {
             emit_state(emitter, MachineState::Stopped);
-            Err(unavailable(e))
+            Err(match e {
+                // The port bounds the start: a VM that never answers its
+                // ssh is one the developer has to recreate, which says so.
+                podman::PodmanError::Timeout { .. } => ServiceError::MachineStartTimedOut,
+                e => unavailable(e),
+            })
         }
     }
 }
@@ -562,6 +567,27 @@ mod tests {
         // and the pod boot gestures, the whole image pre-pull, must leave
         // the token for the next launch to honor (issue #67).
         assert!(token_present(&tokens));
+    }
+
+    #[tokio::test]
+    async fn a_start_that_never_answers_asks_for_the_machine_to_be_recreated() {
+        // A VM killed during its first boot never answers its ssh again:
+        // the bounded start ends, and the error names the way out instead
+        // of a bare timeout (issue #235).
+        let podman = ScriptedPodman::new()
+            .machines(vec![default_machine(false, false)])
+            .start_result(Err(podman::PodmanError::Timeout {
+                command: "machine start podman-machine-default".into(),
+            }));
+        let (emitter, states) = recording_emitter();
+
+        let err = reconcile_for_switch(&podman, &emitter, None)
+            .await
+            .expect_err("the timeout surfaces");
+
+        assert!(matches!(err, ServiceError::MachineStartTimedOut), "{err}");
+        assert!(err.to_string().contains("podman machine rm -f"));
+        assert_eq!(emitted(&states), vec!["starting", "stopped"]);
     }
 
     #[tokio::test]

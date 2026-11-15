@@ -303,6 +303,11 @@ impl ErrorInfo for ServiceError {
                 "The default Podman Machine does not exist; switch a project back to Container mode to create it",
                 ErrorArgs::None {},
             ),
+            Self::MachineStartTimedOut => (
+                "machineStartTimedOut",
+                "The Podman Machine did not finish starting within 5 minutes; if it was cut off during its first boot, remove it with `podman machine rm -f` and switch a project to Container mode to create it again",
+                ErrorArgs::None {},
+            ),
             Self::UnitFailed { name, detail } => (
                 "unitFailed",
                 "Unit {{name}} failed: {{detail}}",

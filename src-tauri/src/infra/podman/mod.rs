@@ -20,6 +20,8 @@
 pub mod cli;
 #[cfg(test)]
 pub mod fake;
+#[cfg(unix)]
+mod gvproxy;
 
 use std::collections::BTreeMap;
 
