@@ -46,8 +46,10 @@ pod_reads() {
 }
 
 # The published port of the PHP member, from the reference copy of the pod.
+# The helpers below never fail: the steps run under `set -e`, and a read
+# that finds nothing is a measure, not a broken bench.
 pod_port() {
-  grep -rho '127.0.0.1:[0-9]*:8080' "$FADOGEN_MACHINE_BENCH_DATA" 2>/dev/null | grep -v '^$' | head -1 | cut -d: -f2
+  { grep -ho '127.0.0.1:[0-9]*:8080' "$FADOGEN_MACHINE_BENCH_DATA/units/fadogen-$FADOGEN_MACHINE_BENCH_NAME.pod" 2>/dev/null || true; } | head -1 | cut -d: -f2
 }
 
 # The project read through its own framework, from the pod.
@@ -69,6 +71,6 @@ mariadb_native() { "$FMB_SHARED/mariadb/12/bin/mariadb" -h127.0.0.1 -P3306 -uroo
 
 # The copy-due and member-owed tokens, and the backups of the copies.
 tokens() {
-  echo "-- tokens"; find "$FADOGEN_MACHINE_BENCH_DATA" \( -name '*.copy-due' -o -name '*.member-owed' \) -print 2>/dev/null | sed "s|$FMB_ROOT/||"
-  echo "-- backups"; ls -la "$FADOGEN_MACHINE_BENCH_DATA/data-backups" 2>/dev/null | tail -n +2
+  echo "-- tokens"; find "$FADOGEN_MACHINE_BENCH_DATA" \( -name '*.copy-due' -o -name '*.member-owed' \) -print 2>/dev/null | sed "s|$FMB_ROOT/||" || true
+  echo "-- backups"; ls -la "$FADOGEN_MACHINE_BENCH_DATA/data-backups" 2>/dev/null | tail -n +2 || true
 }
