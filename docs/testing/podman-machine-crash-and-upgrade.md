@@ -8,7 +8,8 @@ Sept défauts sont sortis des bancs. Quatre sont corrigés dans la même PR que 
 jamais déposé au premier passage en conteneur, #359, les fichiers Quadlet vidés par l'arrêt
 brutal, le gvproxy orphelin qui garde les ports et la Machine dont le démarrage ne rend jamais la
 main. La perte de la base native au retour depuis une Machine recréée, #360, est corrigée dans la
-même PR. Quatre autres restent ouverts : #361, #362, #363 et #364.
+même PR. Les quatre derniers, #361, #362, #363 et #364, sont corrigés par la PR #366 et
+rejoués plus bas, dans « Correctifs de #361 à #364 ».
 
 ## Poste et versions
 
@@ -319,6 +320,89 @@ site répond de nouveau. Le retour copie un membre rempli, et la base native gar
 Les contrôles du front passent, sans serveur de développement : `vp run lint` et
 `vp run format:check` à de0b4a7, puis `vp exec tsc --noEmit`, `vp run typecheck:tests` et
 `vp run i18n:check` à 842ec61, qui ne change que la clé de traduction.
+
+## Correctifs de #361 à #364
+
+Le script du banc mesure maintenant chacun des quatre défauts. Les étapes ajoutées :
+
+- #361 : `switched off then on, written to at once` éteint puis rallume le pod et écrit aussitôt.
+  La coupure 2 et la mise à jour écrivent elles aussi juste après le geste.
+- #362 : `a member stopped under a running pod` arrête l'unité de MariaDB par ssh dans la Machine,
+  pod toujours démarré, puis joue la passe de lancement et rallume le pod.
+- #363 : la passe qui suit la coupure 3 doit rendre `None` et lire `big_rows` à 600000, jetons
+  consommés.
+- #364 : `cut 4: gvproxy killed under a running VM` tue le seul gvproxy, VM toujours en marche, et
+  la passe suivante doit rendre `None`.
+
+### Premier passage, 79b2d9f
+
+La mise à jour sort en 0. Les deux scénarios d'arrêt brutal sortent en 101 à la coupure 4. L'app
+voit bien le ssh refusé et arrête la Machine pour la redémarrer, mais `podman machine stop` 6.0.2,
+VM pourtant arrêtée, sort en 125 :
+
+```
+unable to clean up gvproxy: looking up PID ...: process does not exist
+```
+
+L'app prenait cette sortie pour un arrêt manqué. Deux corrections, à 9eda304 : le fichier de PID
+de gvproxy qui ne nomme plus aucun processus est retiré avant l'arrêt, et un arrêt en erreur qui
+laisse la Machine lue `stopped` est suivi du démarrage.
+
+### Second passage, 9eda304
+
+```bash
+scripts/testing/bench-machine.sh crash libkrun /tmp/fmb-366b-libkrun
+scripts/testing/bench-machine.sh crash applehv /tmp/fmb-366b-applehv
+```
+
+Les deux sortent en 0, `/Users/Shared/Fadogen` rendu tel quel.
+
+| Étape                           | libkrun                                                                                                                            | applehv                                                 |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| #361, écriture après l'allumage | `enter benchmaria in 3.424623583s: Ok`, ligne `rightafter` écrite                                                                  | `enter ... 3.153325542s: Ok`, ligne `rightafter` écrite |
+| #362, membre arrêté sous le pod | passe `Some(InitFailed(...))` qui nomme `fadogen-benchmaria-db.service`, puis `enter ... Ok` et ligne `member` écrite              | même chose                                              |
+| #364, gvproxy tué               | trois refus ssh, Machine arrêtée puis redémarrée, `launch pass in 36.849706916s: None`, 6 unités actives, `ssh answers`            | même chose, `launch pass in 21.156960334s: None`        |
+| #363, copie coupée              | copie `failed`, jetons gardés, puis `launch pass in 30.39347575s: None` qui refait la copie, jetons consommés, `big_rows` à 600000 | même chose, `launch pass in 32.350457875s: None`        |
+| Retour au natif                 | `bench_rows` natif : `native-1`, `native-2`, `pod`, `cut2`, `rightafter`, `member`                                                 | même chose                                              |
+
+La passe qui suit la coupure 4 journalise le retrait du fichier de PID :
+
+```
+[bench] log WARN [Machine] The running Machine refused ssh (3/3): ssh: connect to host localhost port 64700: Connection refused
+[bench] log WARN [Machine] The default Machine reads running but refuses ssh: restarting it
+[bench] log WARN [Machine] The gvproxy pid file names 63942, which no longer runs: removing it
+[bench] event mode:machine-state-changed {"state":"stopped"}
+[bench] event mode:machine-state-changed {"state":"starting"}
+[bench] event mode:machine-state-changed {"state":"running"}
+[bench] launch pass in 36.849706916s: None
+```
+
+La coupure 3 joue aussi le dernier correctif de la revue de #365, le témoin du volume écrit avant
+la copie : interrompue par la VM tuée, la copie est reprise au lancement sur le même volume, sans
+que le lancement suivant la réclame de nouveau.
+
+### Troisième passage, 74ac4e8
+
+Le dernier commit fait retenter au lancement un chargement du schéma resté dû et efface l'erreur
+d'un pod trouvé réparé. Les quatre bancs ont été rejoués dessus :
+
+```bash
+scripts/testing/bench-machine.sh crash libkrun /tmp/fmb-366c-libkrun
+scripts/testing/bench-machine.sh crash applehv /tmp/fmb-366c-applehv
+scripts/testing/bench-machine.sh upgrade 5.8.10 /tmp/fmb-366c-upgrade
+make test-linux-bench
+```
+
+Tous sortent en 0. Les étapes de #361 à #364 rendent la même chose qu'au second passage : passe
+`None` après gvproxy tué, en 35,8 s sous libkrun et 21,9 s sous applehv, passe `None` qui refait la
+copie coupée avec `big_rows` à 600000, membre arrêté nommé puis rallumé. Sous la mise à jour,
+l'extinction puis l'allumage rendent `enter benchmaria in 3.312565333s: Ok` et l'écriture
+`newclient` passe aussitôt. Le banc Linux joue ses 44 étapes, 1668 tests verts, le seul `Err` étant
+le refus attendu d'un arbre qui n'appartient pas à l'utilisateur.
+
+Deux observations sans défaut. Sous applehv, le journal du pod porte `pasta[...]: Couldn't get any
+nameserver address` pendant l'arrêt de l'ancien pod, sans effet sur la suite. Au retour au natif,
+PHP-FPM 8.4 trouve un processus orphelin sur le port 9084 et l'arrête, comme avant cette PR.
 
 ## Non joué
 
