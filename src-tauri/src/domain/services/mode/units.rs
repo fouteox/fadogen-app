@@ -933,7 +933,7 @@ pub async fn observe_unit_states(
 }
 
 /// [`observe_unit_states`] on service names already derived.
-async fn observe_service_states(
+pub(super) async fn observe_service_states(
     podman: &impl PodmanPort,
     services: &[String],
 ) -> podman::Result<Vec<String>> {
@@ -1237,6 +1237,9 @@ mod tests {
             unreachable!()
         }
         async fn start_default_machine(&self) -> podman::Result<()> {
+            unreachable!()
+        }
+        async fn stop_default_machine(&self) -> podman::Result<()> {
             unreachable!()
         }
         async fn ssh(

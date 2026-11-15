@@ -43,6 +43,10 @@ pub enum ServiceError {
         "The Podman Machine did not finish starting within 5 minutes; if it was cut off during its first boot, remove it with `podman machine rm -f` and switch a project to Container mode to create it again"
     )]
     MachineStartTimedOut,
+    #[error(
+        "The Podman Machine reads running but refuses every command: {0}; remove it with `podman machine rm -f` and switch a project to Container mode to create it again"
+    )]
+    MachineUnreachable(String),
     #[error("Unit {name} failed: {detail}")]
     UnitFailed { name: String, detail: String },
     #[error("Pulling image {reference} failed: {detail}")]

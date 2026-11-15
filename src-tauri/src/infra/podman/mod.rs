@@ -183,6 +183,11 @@ pub trait PodmanPort: Send + Sync {
     /// Starts the default Machine (`podman machine start`).
     async fn start_default_machine(&self) -> Result<()>;
 
+    /// Stops the default Machine (`podman machine stop`). Only ever driven
+    /// on a Machine that reads running and refuses every ssh, which nothing
+    /// can use any more (issue #364).
+    async fn stop_default_machine(&self) -> Result<()>;
+
     /// Whether the default Machine runs with user-mode networking, read in
     /// `podman machine inspect`. `None` on a host where the mode is not a
     /// choice, and nothing is run there: only a WSL Machine can exist
