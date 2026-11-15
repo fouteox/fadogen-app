@@ -104,7 +104,7 @@ where
 mod tests {
     use super::*;
     use crate::domain::dns01::provider::Dns01Provider;
-    use crate::domain::servers::provisioning::post_provision::{service_command, stage_run};
+    use crate::domain::servers::provisioning::post_provision::{service_script, stage_run};
 
     const TOKEN: &str = "sentinelTokenValue0123456789abcdefghijKL";
     const ROOT: &str = "/home/admin/.fadogen/runs/id";
@@ -133,9 +133,12 @@ mod tests {
             format!("{ROOT}/dns01.token"),
             "the extra-var carries the absolute path, never the value"
         );
-        assert!(!staged.script.contains(TOKEN), "the playbook argv");
-        let argv = service_command("/home/admin", ROOT, "fadogen-admin-id.service");
-        assert!(!argv.contains(TOKEN));
+        assert!(
+            !String::from_utf8_lossy(&staged.script).contains(TOKEN),
+            "the playbook argv"
+        );
+        let service = service_script("/home/admin", ROOT, "fadogen-admin-id.service").unwrap();
+        assert!(!String::from_utf8_lossy(&service.render()).contains(TOKEN));
     }
 
     #[test]

@@ -15,6 +15,7 @@ use crate::domain::servers::model::AddCustomServerParams;
 use crate::domain::teams::model::{Server, ServerTunnel};
 use crate::infra::error::InfraError;
 use crate::infra::ssh::{SshAuth, SshClient, SshConfig};
+use crate::shared::shell::Script;
 
 /// Where the playbook bundle is uploaded on the target. Relative to the
 /// connecting user's home, so creating it needs no elevated permissions.
@@ -207,13 +208,10 @@ where
     }
     .await;
 
-    if become_file.is_some() {
-        let _ = ssh
-            .exec(&format!(
-                "rm -f {}",
-                crate::shared::shell::shell_quote(&format!("{REMOTE_ROOT}/{BECOME_FILE}"))
-            ))
-            .await;
+    if become_file.is_some()
+        && let Ok(remove) = transfer::remove_file(&format!("{REMOTE_ROOT}/{BECOME_FILE}"))
+    {
+        let _ = ssh.exec(&remove).await;
     }
     let _ = ssh.disconnect().await;
     result.map(|()| MANAGED_USER.to_string())
@@ -491,12 +489,7 @@ where
 async fn write_become_file(ssh: &SshClient, password: &str) -> Result<()> {
     let path = format!("{REMOTE_ROOT}/{BECOME_FILE}");
     ssh.upload(&path, password.as_bytes()).await?;
-    let output = ssh
-        .exec(&format!(
-            "chmod 600 {}",
-            crate::shared::shell::shell_quote(&path)
-        ))
-        .await?;
+    let output = ssh.exec(&transfer::make_private(&path)?).await?;
     if output.success() {
         Ok(())
     } else {
@@ -530,7 +523,7 @@ async fn validate_user(
     let ssh = known_hosts::connect_with_tofu(pool, &server.id, config)
         .await
         .map_err(|e| InfraError::Ssh(format!("user '{user}' not reachable by key: {e}")))?;
-    let output = ssh.exec("id -un").await?;
+    let output = ssh.exec(&Script::from_code("id -un")).await?;
     let _ = ssh.disconnect().await;
 
     if output.success() && output.stdout.trim() == user {
@@ -583,7 +576,7 @@ pub(crate) async fn verify_admin_via_tunnel(
         .await
         {
             Ok(ssh) => {
-                let output = ssh.exec("id -un").await;
+                let output = ssh.exec(&Script::from_code("id -un")).await;
                 let _ = ssh.disconnect().await;
                 match output {
                     Ok(o) if o.success() && o.stdout.trim() == ADMIN_USER => return Ok(()),
@@ -688,13 +681,13 @@ pub async fn verify_custom_server(params: &AddCustomServerParams) -> Result<()> 
 }
 
 /// Confirms root is reachable: directly, via passwordless sudo, or via the
-/// supplied sudo password (fed through a 0600 file, never argv).
+/// supplied sudo password (fed through a pipe, never argv nor a file).
 async fn verify_root_access(ssh: &SshClient, sudo_password: Option<&str>) -> Result<()> {
-    if ssh.exec("id -un").await?.stdout.trim() == "root" {
+    if ssh.exec(&Script::from_code("id -un")).await?.stdout.trim() == "root" {
         return Ok(());
     }
 
-    let passwordless = ssh.exec("sudo -n id -un").await?;
+    let passwordless = ssh.exec(&Script::from_code("sudo -n id -un")).await?;
     if passwordless.success() && passwordless.stdout.trim() == "root" {
         return Ok(());
     }
@@ -706,28 +699,12 @@ async fn verify_root_access(ssh: &SshClient, sudo_password: Option<&str>) -> Res
         ));
     };
 
-    // Feed the password to `sudo -S` via a 0600 file so it never appears in argv.
-    const CHECK_FILE: &str = ".fadogen-sudo-check";
-    ssh.upload(CHECK_FILE, format!("{password}\n").as_bytes())
-        .await?;
-    let _ = ssh
-        .exec(&format!(
-            "chmod 600 {}",
-            crate::shared::shell::shell_quote(CHECK_FILE)
-        ))
-        .await;
-    let output = ssh
-        .exec(&format!(
-            "sudo -S -k id -un < {}",
-            crate::shared::shell::shell_quote(CHECK_FILE)
-        ))
-        .await;
-    let _ = ssh
-        .exec(&format!(
-            "rm -f {}",
-            crate::shared::shell::shell_quote(CHECK_FILE)
-        ))
-        .await;
+    // The password reaches `sudo -S` through a pipe from the shell's own
+    // `printf`, a builtin: it never appears in an argv nor in a file.
+    let mut check = Script::new();
+    check.var("SUDO_PASSWORD", password)?;
+    check.line("printf '%s\\n' \"$SUDO_PASSWORD\" | sudo -S -k id -un");
+    let output = ssh.exec(&check).await;
 
     if output?.stdout.trim() == "root" {
         Ok(())

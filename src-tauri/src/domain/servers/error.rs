@@ -41,4 +41,10 @@ impl From<std::io::Error> for ServerError {
     }
 }
 
+impl From<crate::shared::shell::NulInValue> for ServerError {
+    fn from(e: crate::shared::shell::NulInValue) -> Self {
+        Self::Infra(e.into())
+    }
+}
+
 pub type Result<T> = std::result::Result<T, ServerError>;
