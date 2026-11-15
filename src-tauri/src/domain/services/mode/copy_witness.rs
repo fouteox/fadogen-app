@@ -6,8 +6,8 @@
 //! removed and recreated hands the pod fresh empty volumes, the project
 //! still reads as a container project, and the return to the Native mode
 //! then carried an empty member over the native data (issue #360). The
-//! witness is what remembers: one file per member, written once its copy
-//! has landed, holding the creation date Podman gives the volume. A volume
+//! witness is what remembers: one file per member, written just before its
+//! copy, holding the creation date Podman gives the volume. A volume
 //! whose date changed, or that is gone, was never filled: its member is
 //! owed its data again, which the copy-due token says, so the return keeps
 //! the native data and the next entry copies it into the new volume.
@@ -172,8 +172,9 @@ done"#,
     }
 }
 
-/// Witnesses the copies that just landed in `landed`, each member with its
-/// volume, after reading the date Podman created each volume at.
+/// Witnesses the volumes the copies of `landed` are about to land in, each
+/// member with its volume, after reading the date Podman created each
+/// volume at.
 pub async fn record(
     podman: &impl PodmanPort,
     reference_dir: &Path,
@@ -189,7 +190,7 @@ pub async fn record(
     for (member, volume) in landed {
         let Some(Some(created)) = dates.get(volume) else {
             return Err(ServiceError::InitFailed(format!(
-                "the copy of {slug} landed in the volume {volume}, which no longer exists"
+                "the copy of {slug} cannot land in the volume {volume}, which does not exist"
             )));
         };
         write(reference_dir, slug, volume_key, *member, volume, created).map_err(|e| {

@@ -288,51 +288,60 @@ pub async fn copy_into_member(
         .await?;
     let owed = copy_due::of_project(reference_dir, &pod.slug, &pod.volume_key)?;
     let mut project = ProjectCopy::default();
-    let mut landed = Vec::new();
-    let database_settled = match &database {
-        Some(copy) if entering || owed.database || copy.member_copy().is_due() => {
-            let outcome = copy_database(handles.podman, copy, handles.emitter).await;
-            let copied = outcome.is_ok();
-            project.record(outcome);
-            if copied {
-                landed.push(CopyMember::Database);
-            }
-            copied
-        }
-        // Nothing of this member can cross, or nothing is owed to it.
-        _ => true,
-    };
-    let cache_settled = match &cache {
-        Some(copy) if entering || owed.cache || copy.member_copy().is_due() => {
-            let outcome = copy_cache(handles.podman, copy, handles.emitter).await;
-            let copied = outcome.is_ok();
-            project.record(outcome);
-            if copied {
-                landed.push(CopyMember::Cache);
-            }
-            copied
-        }
-        _ => true,
-    };
-    // Each volume a copy landed in is witnessed, so a later return can
-    // tell it from a volume recreated empty. One that cannot be witnessed
-    // surfaces: that return could no longer tell.
+    let database_due = database
+        .as_ref()
+        .filter(|copy| entering || owed.database || copy.member_copy().is_due());
+    let cache_due = cache
+        .as_ref()
+        .filter(|copy| entering || owed.cache || copy.member_copy().is_due());
+    // The volume each copy is about to land in is witnessed BEFORE the
+    // copy, so a later return can tell it from a volume recreated empty.
+    // Witnessed after, a witness that could not be written would leave a
+    // landed copy, its token consumed, with nothing that ever retries it.
+    // Before, a witness that cannot be written refuses the copies: their
+    // tokens stand and the next gesture tries both again. A copy that then
+    // fails leaves its token, which still says the member is owed.
     let witnessed: Vec<(CopyMember, String)> = pod
         .data_volumes()
         .into_iter()
-        .filter(|(member, _)| landed.contains(member))
+        .filter(|(member, _)| match member {
+            CopyMember::Database => database_due.is_some(),
+            CopyMember::Cache => cache_due.is_some(),
+        })
         .collect();
-    if let Err(e) = copy_witness::record(
+    let witness = copy_witness::record(
         handles.podman,
         reference_dir,
         &pod.slug,
         &pod.volume_key,
         &witnessed,
     )
-    .await
-    {
+    .await;
+    let witness_written = witness.is_ok();
+    if let Err(e) = witness {
         project.record(Err(e));
     }
+    let database_settled = match database_due {
+        Some(_) if !witness_written => false,
+        Some(copy) => {
+            let outcome = copy_database(handles.podman, copy, handles.emitter).await;
+            let copied = outcome.is_ok();
+            project.record(outcome);
+            copied
+        }
+        // Nothing of this member can cross, or nothing is owed to it.
+        None => true,
+    };
+    let cache_settled = match cache_due {
+        Some(_) if !witness_written => false,
+        Some(copy) => {
+            let outcome = copy_cache(handles.podman, copy, handles.emitter).await;
+            let copied = outcome.is_ok();
+            project.record(outcome);
+            copied
+        }
+        None => true,
+    };
     // A token is consumed once its member's copy has landed, or once it is
     // settled that nothing of that member crosses. One that cannot be
     // consumed surfaces: left standing, it would make the next gesture copy

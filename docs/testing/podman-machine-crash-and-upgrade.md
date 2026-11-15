@@ -249,11 +249,11 @@ bench_rows cache cache_locks failed_jobs job_batches jobs migrations password_re
 ERROR 1146 (42S02) at line 1: Table 'benchmaria.bench_rows' doesn't exist
 ```
 
-Chaque copie qui aboutit vers un membre pose maintenant un témoin, la date de création que Podman
-donne au volume. Au début de chaque copie, un volume dont la date a changé, ou qui a disparu, fait
-poser le jeton copy-due de son membre. Le geste qui recrée la Machine recopie donc les données
-natives dans le volume neuf, et le retour ne copie jamais un membre qui ne les a pas reçues.
-L'ADR 0025 porte l'amendement.
+Chaque copie vers un membre pose maintenant un témoin juste avant de partir, la date de création que
+Podman donne au volume. Au début de chaque copie, un volume dont la date a changé, ou qui a disparu,
+fait poser le jeton copy-due de son membre. Le geste qui recrée la Machine recopie donc les données
+natives dans le volume neuf, et le retour ne copie jamais un membre qui ne les a pas reçues. L'ADR
+0025 porte l'amendement.
 
 ### Écart entre client et moteur
 

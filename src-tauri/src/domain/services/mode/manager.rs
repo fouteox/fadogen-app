@@ -3890,14 +3890,14 @@ mod tests {
                 stderr: String::new(),
             }) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(&alpha.id, "copied", &["mariadb12"])) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(0),
                 stdout: "H4sIAAAAAAAAA+3BMQ==\n".into(),
                 stderr: String::new(),
             }) // the member is saved
-            .ssh_output(ok_ssh()) // the native data is loaded into it
-            .ssh_output(volumes_created(&alpha.id, "copied", &["mariadb12"])); // the volume the copy landed in is witnessed
+            .ssh_output(ok_ssh()); // the native data is loaded into it
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
         let mut steps = RecordingProjectSteps::default();
@@ -3921,7 +3921,7 @@ mod tests {
         let calls = podman.calls();
         // The read of the member the copy runs in precedes its scripts.
         assert_eq!(calls.len(), 11, "{calls:?}");
-        calls[8..10]
+        calls[9..]
             .iter()
             .map(|call| match call {
                 PodmanCall::Ssh {
@@ -4015,6 +4015,7 @@ mod tests {
             .ssh_output(ok_ssh()) // restart the pod service
             .ssh_output(active()) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(&project.id, "dumped", &["mariadb12"])) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(0),
@@ -4022,7 +4023,6 @@ mod tests {
                 stderr: String::new(),
             }) // the member is saved
             .ssh_output(ok_ssh()) // the native data is loaded into it
-            .ssh_output(volumes_created(&project.id, "dumped", &["mariadb12"])) // the volume the copy landed in is witnessed
             .ssh_output(active()) // the load reads the member it runs in
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(0),
@@ -4234,14 +4234,14 @@ mod tests {
                 stderr: String::new(),
             }) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(&project.id, "retried", &["mariadb12"])) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(0),
                 stdout: "H4sIAAAAAAAAA+3BMQ==\n".into(),
                 stderr: String::new(),
             }) // the member is saved again
-            .ssh_output(ok_ssh()) // the native data is loaded into it
-            .ssh_output(volumes_created(&project.id, "retried", &["mariadb12"])); // the volume the copy landed in is witnessed
+            .ssh_output(ok_ssh()); // the native data is loaded into it
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
         let mut steps = RecordingProjectSteps::default();
@@ -4294,6 +4294,7 @@ mod tests {
                 stderr: String::new(),
             }) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(&project.id, "broken", &["mariadb12"])) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(0),
@@ -4330,7 +4331,7 @@ mod tests {
         .expect_err("the copy's failure surfaces");
         assert!(failure.to_string().contains("copied"), "{failure}");
 
-        assert_eq!(podman.calls().len(), 11);
+        assert_eq!(podman.calls().len(), 12);
         assert_eq!(
             project_mode(&pool, &project.id).await.unwrap(),
             DevMode::Container
@@ -4338,7 +4339,7 @@ mod tests {
         // Save, empty, reload, THEN render: the proxy follows a gesture
         // whose copy is settled, failure included (ADR 0025).
         assert_eq!(steps.steps.last(), Some(&PStep::ApplyProxy));
-        assert_eq!(steps.calls_before_the_proxy, Some(11));
+        assert_eq!(steps.calls_before_the_proxy, Some(12));
     }
 
     /// One gesture on `project_id`, on a fixed platform: a test never
@@ -4503,10 +4504,10 @@ mod tests {
             .ssh_output(ok_ssh()) // restart the pod service
             .ssh_output(active()) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(&project.id, "owed", &["mariadb12"])) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(saved()) // the member is saved
-            .ssh_output(ok_ssh()) // the native data is loaded into it
-            .ssh_output(volumes_created(&project.id, "owed", &["mariadb12"])); // the volume the copy landed in is witnessed
+            .ssh_output(ok_ssh()); // the native data is loaded into it
         gesture(
             &podman,
             &pool,
@@ -4543,6 +4544,7 @@ mod tests {
         let refused = entry_up_to_the_restart()
             .ssh_output(active()) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(&project.id, "extended", &["postgresql17"])) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(0),
@@ -4577,11 +4579,12 @@ mod tests {
             .ssh_output(ok_ssh()) // batched deposit
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // start the pod service
+            .ssh_output(volumes_created(&project.id, "extended", &["postgresql17"])) // the witnessed volumes are the same
+            .ssh_output(volumes_created(&project.id, "extended", &["postgresql17"])) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(ok_ssh()) // the probe finds nothing left
             .ssh_output(saved()) // the member is saved
-            .ssh_output(ok_ssh()) // the native data is loaded into it
-            .ssh_output(volumes_created(&project.id, "extended", &["postgresql17"])); // the volume the copy landed in is witnessed
+            .ssh_output(ok_ssh()); // the native data is loaded into it
         gesture(
             &dropped,
             &pool,
@@ -4669,6 +4672,7 @@ mod tests {
         let first = entry_up_to_the_restart()
             .ssh_output(active()) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(&project.id, "replayed", &["mariadb12"])) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(1),
@@ -4692,11 +4696,12 @@ mod tests {
             .ssh_output(ok_ssh()) // batched deposit
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // start the pod service
+            .ssh_output(volumes_created(&project.id, "replayed", &["mariadb12"])) // the witnessed volumes are the same
+            .ssh_output(volumes_created(&project.id, "replayed", &["mariadb12"])) // the volume the copy will land in is witnessed
             .ssh_output(member_is("activating"))
             .ssh_output(active()) // the member settled
             .ssh_output(saved()) // the member is saved
-            .ssh_output(ok_ssh()) // the native data is loaded into it
-            .ssh_output(volumes_created(&project.id, "replayed", &["mariadb12"])); // the volume the copy landed in is witnessed
+            .ssh_output(ok_ssh()); // the native data is loaded into it
         gesture(
             &second,
             &pool,
@@ -4759,11 +4764,15 @@ mod tests {
             .ssh_output(ok_ssh()) // restart the pod service
             .ssh_output(active()) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(
+                &project.id,
+                "cached",
+                &["mariadb12", "redis8"],
+            )) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the database member
             .ssh_output(saved()) // the database member is saved
             .ssh_output(ok_ssh()) // the native database is loaded into it
-            .ssh_output(member_is("failed")) // the cache member did not start
-            .ssh_output(volumes_created(&project.id, "cached", &["mariadb12"])); // the volume the copy landed in is witnessed
+            .ssh_output(member_is("failed")); // the cache member did not start
         let failure = gesture(
             &first,
             &pool,
@@ -4790,12 +4799,16 @@ mod tests {
             .ssh_output(ok_ssh()) // batched deposit
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // start the pod service
-            .ssh_output(volumes_created(&project.id, "cached", &["mariadb12"])) // the witnessed volume is the same
+            .ssh_output(volumes_created(
+                &project.id,
+                "cached",
+                &["mariadb12", "redis8"],
+            )) // the witnessed volumes are the same
+            .ssh_output(volumes_created(&project.id, "cached", &["redis8"])) // the volume the copy will land in is witnessed
             .ssh_output(member_is("activating"))
             .ssh_output(active()) // the cache member settled
             .ssh_output(saved()) // the cache member is saved
-            .ssh_output(ok_ssh()) // the native keys are loaded into it
-            .ssh_output(volumes_created(&project.id, "cached", &["redis8"])); // the volume the copy landed in is witnessed
+            .ssh_output(ok_ssh()); // the native keys are loaded into it
         gesture(
             &second,
             &pool,
@@ -4833,17 +4846,17 @@ mod tests {
             .ssh_output(ok_ssh()) // restart the pod service
             .ssh_output(active()) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(
+                &project.id,
+                "ported",
+                &["mariadb12", "redis8"],
+            )) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the database member
             .ssh_output(saved()) // the database member is saved
             .ssh_output(ok_ssh()) // the native database is loaded into it
             .ssh_output(active()) // the copy reads the cache member
             .ssh_output(saved()) // the cache member is saved
-            .ssh_output(ok_ssh()) // the native keys are loaded into it
-            .ssh_output(volumes_created(
-                &project.id,
-                "ported",
-                &["mariadb12", "redis8"],
-            )); // the volume the copy landed in is witnessed
+            .ssh_output(ok_ssh()); // the native keys are loaded into it
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
         let mut steps = RecordingProjectSteps::default();
@@ -4904,6 +4917,11 @@ mod tests {
             .ssh_output(ok_ssh()) // restart the pod service
             .ssh_output(active()) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(
+                &project.id,
+                "halfway",
+                &["mariadb12", "redis8"],
+            )) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(saved()) // the database member is saved
             .ssh_output(ok_ssh()) // the native database is loaded into it
@@ -4912,8 +4930,7 @@ mod tests {
                 code: Some(1),
                 stdout: String::new(),
                 stderr: String::new(),
-            }) // the cache member cannot be saved
-            .ssh_output(volumes_created(&project.id, "halfway", &["mariadb12"])); // the volume the copy landed in is witnessed
+            }); // the cache member cannot be saved
         gesture(
             &first,
             &pool,
@@ -4943,11 +4960,15 @@ mod tests {
             .ssh_output(ok_ssh()) // batched deposit
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // start the pod service
-            .ssh_output(volumes_created(&project.id, "halfway", &["mariadb12"])) // the witnessed volume is the same
+            .ssh_output(volumes_created(
+                &project.id,
+                "halfway",
+                &["mariadb12", "redis8"],
+            )) // the witnessed volumes are the same
+            .ssh_output(volumes_created(&project.id, "halfway", &["redis8"])) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(saved()) // the cache member is saved
-            .ssh_output(ok_ssh()) // the native keys are loaded into it
-            .ssh_output(volumes_created(&project.id, "halfway", &["redis8"])); // the volume the copy landed in is witnessed
+            .ssh_output(ok_ssh()); // the native keys are loaded into it
         gesture(
             &second,
             &pool,
@@ -4970,6 +4991,41 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn a_copy_whose_volume_cannot_be_witnessed_is_refused_and_stays_owed(pool: SqlitePool) {
+        // Witnessed after the copy, a witness that could not be written
+        // would leave a landed copy with its token consumed and nothing that
+        // ever retries it. Witnessed before, it refuses the copy: the token
+        // stands, and the next gesture tries both again.
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_with_a_native_mariadb(&pool, "unwitnessed", "12", 3306).await;
+        claim_port(&pool, &project.id, 20777).await;
+        let entry = entry_up_to_the_restart()
+            .ssh_output(active()) // is-active for the identity reconciliation
+            .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(125),
+                stdout: String::new(),
+                stderr: "Error: database is locked".into(),
+            }); // the volume cannot be inspected
+        gesture(
+            &entry,
+            &pool,
+            &unit_paths,
+            &project.id,
+            ProjectTarget::Container(true),
+        )
+        .await
+        .expect_err("the missing witness surfaces");
+
+        assert_eq!(
+            scripts_run_in(&entry, "'fadogen-unwitnessed-db'").len(),
+            1,
+            "the identity SQL alone, no copy phase"
+        );
+        assert!(copy_due_of(&unit_paths, "unwitnessed", &project.id).database);
+    }
+
+    #[sqlx::test]
     async fn a_volume_recreated_since_its_copy_never_comes_back_over_the_native_data(
         pool: SqlitePool,
     ) {
@@ -4983,10 +5039,10 @@ mod tests {
         let entry = entry_up_to_the_restart()
             .ssh_output(active()) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(&project.id, "recreated", &["mariadb12"])) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(saved()) // the member is saved
-            .ssh_output(ok_ssh()) // the native data is loaded into it
-            .ssh_output(volumes_created(&project.id, "recreated", &["mariadb12"])); // the volume the copy landed in is witnessed
+            .ssh_output(ok_ssh()); // the native data is loaded into it
         gesture(
             &entry,
             &pool,
