@@ -39,7 +39,7 @@ impl CopyMember {
     /// How a token names its member, between the volume and the extension:
     /// a volume name alone would need the catalog's engine keys to be told
     /// apart.
-    fn in_token_name(self) -> &'static str {
+    pub(super) fn in_token_name(self) -> &'static str {
         match self {
             Self::Database => "database",
             Self::Cache => "cache",
@@ -87,17 +87,29 @@ pub fn mark(reference_dir: &Path, volume: &str, member: CopyMember) -> std::io::
 /// The member a token file of this project names, `None` for any other
 /// file: another project's token, or a name this module never writes.
 fn member_of_token(slug: &str, volume_key: &str, file_name: &str) -> Option<CopyMember> {
-    let stem = file_name.strip_suffix(&format!(".{EXTENSION}"))?;
+    volume_and_member(slug, volume_key, file_name, EXTENSION).map(|(_, member)| member)
+}
+
+/// The volume and the member a file of this project named
+/// `<volume>.<member>.<extension>` stands for, `None` for any other file.
+/// Shared with the copy witnesses, which name their files the same way.
+pub(super) fn volume_and_member<'a>(
+    slug: &str,
+    volume_key: &str,
+    file_name: &'a str,
+    extension: &str,
+) -> Option<(&'a str, CopyMember)> {
+    let stem = file_name.strip_suffix(&format!(".{extension}"))?;
     let (volume, member) = stem.rsplit_once('.')?;
     let member = CopyMember::ALL
         .into_iter()
         .find(|candidate| candidate.in_token_name() == member)?;
     // The volume name carries the project's identity, slug and key: the
     // catalog's own predicate reads it, so a project named after another
-    // one's prefix never claims its tokens.
+    // one's prefix never claims its files.
     (volume.starts_with(&format!("fadogen-{slug}-{volume_key}-"))
         && catalog::file_belongs_to_project(slug, &format!("{volume}.volume")))
-    .then_some(member)
+    .then_some((volume, member))
 }
 
 /// The token files of one project, with the member each one names.

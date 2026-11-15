@@ -15,10 +15,18 @@ use super::{
 use crate::infra::command::silent_async_cmd;
 use crate::shared::shell::Script;
 
-/// Upper bound for the cheap probes (`--version`, `machine list`). Long
-/// operations (init, start, ssh) run unbounded: a Machine init downloads an
-/// image and a unit start may pull one.
+/// Upper bound for the cheap probes (`--version`, `machine list`). Init and
+/// ssh run unbounded: a Machine init downloads an image and a unit start
+/// may pull one.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Upper bound for `podman machine start`, which pulls nothing. A healthy
+/// start was measured under a minute, a first boot included. A VM killed
+/// during its first boot comes back in the emergency mode of Fedora CoreOS,
+/// Ignition having failed, and `machine start` then waits for its ssh
+/// forever without an error: the bench of issue #235 cut one after 111
+/// minutes.
+pub(crate) const MACHINE_START_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The variable that makes `wsl.exe` print UTF-8 instead of UTF-16. Podman
 /// decodes `wsl -l --quiet` as UTF-16: with the variable inherited it no
@@ -94,7 +102,11 @@ impl PodmanCli {
     /// Runs `podman <args>` to completion and returns its raw output, mapping
     /// a missing executable to [`PodmanError::NotInstalled`].
     async fn run(&self, args: &[&str], timeout: Option<Duration>) -> Result<CommandOutput> {
-        let output = self.command("podman", args).output();
+        let mut command = self.command("podman", args);
+        // A bounded command that outlives its bound is killed, never left
+        // running behind the error.
+        command.kill_on_drop(timeout.is_some());
+        let output = command.output();
         let output = match timeout {
             Some(limit) => {
                 tokio::time::timeout(limit, output)
@@ -149,8 +161,19 @@ impl PodmanPort for PodmanCli {
     }
 
     async fn start_default_machine(&self) -> Result<()> {
-        self.run_checked(&["machine", "start", DEFAULT_MACHINE_NAME], None)
-            .await?;
+        // A VM that died alone left its gvproxy holding the ports the new
+        // one needs. WSL runs no gvproxy of this kind.
+        #[cfg(unix)]
+        if !self.wsl {
+            tokio::task::spawn_blocking(super::gvproxy::stop_orphan)
+                .await
+                .map_err(|e| PodmanError::Io(std::io::Error::other(e)))?;
+        }
+        self.run_checked(
+            &["machine", "start", DEFAULT_MACHINE_NAME],
+            Some(MACHINE_START_TIMEOUT),
+        )
+        .await?;
         Ok(())
     }
 

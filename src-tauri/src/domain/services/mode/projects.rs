@@ -2393,7 +2393,9 @@ pub async fn remove_orphan_project_units(
     // ever consume them (ADR 0025).
     let tokens = super::copy_due::remove_orphans(reference_dir, &living)?
         // Likewise the tokens of the members its pod was owed.
-        | member_owed::remove_orphans(reference_dir, &living)?;
+        | member_owed::remove_orphans(reference_dir, &living)?
+        // And the witnesses of its copies.
+        | super::copy_witness::remove_orphans(reference_dir, &living)?;
     // The blind half runs after the host-driven scan: pending deletion
     // tombstones name residue the host files cannot (review of PR #63).
     let tombstoned = remove_tombstoned_residue(podman, pool, reference_dir).await?;

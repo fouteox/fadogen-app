@@ -24,6 +24,7 @@ use crate::domain::services::datastore::repository as datastore_repo;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mode::cache_copy::{CacheCopy, NativeReturnCache, copy_cache};
 use crate::domain::services::mode::copy_due::{self, CopyMember};
+use crate::domain::services::mode::copy_witness;
 use crate::domain::services::mode::database::{self, MysqlClient};
 use crate::domain::services::mode::engine::Platform;
 use crate::domain::services::mode::manager::ModeHandles;
@@ -280,26 +281,66 @@ pub async fn copy_into_member(
     // member: a member whose copy landed has been written to since, and the
     // retry the other one is owed must not copy over it.
     let reference_dir = &unit_paths.reference_dir;
+    // A volume recreated since its copy landed, a Machine removed and
+    // created again, is owed its data like a member never filled
+    // (issue #360).
+    copy_witness::mark_lost_copies(handles.podman, reference_dir, &pod.slug, &pod.volume_key)
+        .await?;
     let owed = copy_due::of_project(reference_dir, &pod.slug, &pod.volume_key)?;
     let mut project = ProjectCopy::default();
-    let database_settled = match &database {
-        Some(copy) if entering || owed.database || copy.member_copy().is_due() => {
+    let database_due = database
+        .as_ref()
+        .filter(|copy| entering || owed.database || copy.member_copy().is_due());
+    let cache_due = cache
+        .as_ref()
+        .filter(|copy| entering || owed.cache || copy.member_copy().is_due());
+    // The volume each copy is about to land in is witnessed BEFORE the
+    // copy, so a later return can tell it from a volume recreated empty.
+    // Witnessed after, a witness that could not be written would leave a
+    // landed copy, its token consumed, with nothing that ever retries it.
+    // Before, a witness that cannot be written refuses the copies: their
+    // tokens stand and the next gesture tries both again. A copy that then
+    // fails leaves its token, which still says the member is owed.
+    let witnessed: Vec<(CopyMember, String)> = pod
+        .data_volumes()
+        .into_iter()
+        .filter(|(member, _)| match member {
+            CopyMember::Database => database_due.is_some(),
+            CopyMember::Cache => cache_due.is_some(),
+        })
+        .collect();
+    let witness = copy_witness::record(
+        handles.podman,
+        reference_dir,
+        &pod.slug,
+        &pod.volume_key,
+        &witnessed,
+    )
+    .await;
+    let witness_written = witness.is_ok();
+    if let Err(e) = witness {
+        project.record(Err(e));
+    }
+    let database_settled = match database_due {
+        Some(_) if !witness_written => false,
+        Some(copy) => {
             let outcome = copy_database(handles.podman, copy, handles.emitter).await;
-            let landed = outcome.is_ok();
+            let copied = outcome.is_ok();
             project.record(outcome);
-            landed
+            copied
         }
         // Nothing of this member can cross, or nothing is owed to it.
-        _ => true,
+        None => true,
     };
-    let cache_settled = match &cache {
-        Some(copy) if entering || owed.cache || copy.member_copy().is_due() => {
+    let cache_settled = match cache_due {
+        Some(_) if !witness_written => false,
+        Some(copy) => {
             let outcome = copy_cache(handles.podman, copy, handles.emitter).await;
-            let landed = outcome.is_ok();
+            let copied = outcome.is_ok();
             project.record(outcome);
-            landed
+            copied
         }
-        _ => true,
+        None => true,
     };
     // A token is consumed once its member's copy has landed, or once it is
     // settled that nothing of that member crosses. One that cannot be
@@ -336,7 +377,22 @@ pub async fn copy_back_to_native(
     emitter: &EventEmitter,
     platform: Platform,
 ) -> Result<()> {
-    let inputs = projects::native_plan_inputs(pool, &unit_paths.reference_dir, project_id).await?;
+    let mut inputs =
+        projects::native_plan_inputs(pool, &unit_paths.reference_dir, project_id).await?;
+    // A member whose volume was recreated since its copy landed holds none
+    // of the project's data: it is owed its data again, and the native
+    // instance stays the only truth (issue #360).
+    if copy_witness::mark_lost_copies(
+        podman,
+        &unit_paths.reference_dir,
+        &inputs.slug,
+        &inputs.volume_key,
+    )
+    .await?
+    {
+        inputs.copy_due =
+            copy_due::of_project(&unit_paths.reference_dir, &inputs.slug, &inputs.volume_key)?;
+    }
     let backups = &unit_paths.data_backup_dir;
     let database = NativeReturnCopy::read(&inputs, &unit_paths.reference_dir, platform)?;
     let cache = NativeReturnCache::read(&inputs, platform);
