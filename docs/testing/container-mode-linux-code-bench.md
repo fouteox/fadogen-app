@@ -484,7 +484,7 @@ L'entrée compte les cinq secondes du contournement de [#204](https://github.com
 
 ### Services partagés et SMTP
 
-De vrais binaires liés au seul `127.0.0.1` de l'hôte, sur les ports de Fadogen : Mailpit v1.31.1, la version épinglée par `bundled-versions.json`, sur 8025 et 1025, et le Typesense 30.2 publié pour `linux-arm64` sur 8108. Le membre PHP a reçu `MAIL_HOST=169.254.1.3`, lu par `getenv` depuis Laravel.
+De vrais binaires liés au seul `127.0.0.1` de l'hôte, sur les ports de Fadogen : Mailpit v1.31.1, la version épinglée par `bundled-versions.json`, sur 8025 et 1025, et sur 8108 le Typesense que désigne `metadata-typesense-linux-arm64.json`, la métadonnée que l'app lit pour l'installer, archive vérifiée par sa somme. Le membre PHP a reçu `MAIL_HOST=169.254.1.3`, lu par `getenv` depuis Laravel.
 
 ```sh
 podman exec fadogen-benchmaria-php curl -s http://169.254.1.3:8108/health   # {"ok":true}
