@@ -1,4 +1,57 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Configuration spécifique à tauri-fadogen pour Renovate self-hosted. La politique commune est fournie par fouteox/renovate-runner."
+  "description": "Configuration spécifique à tauri-fadogen pour Renovate self-hosted. La politique commune est fournie par fouteox/renovate-runner.",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Images des membres de pod épinglées par major dans catalog.rs : chaque tag suit les patchs de sa major, que la règle plus bas empêche de changer.",
+      "managerFilePatterns": ["/(^|/)src-tauri/src/domain/units/catalog\\.rs$/"],
+      "matchStringsStrategy": "recursive",
+      "matchStrings": [
+        "pub const \\w+_IMAGE_REPOSITORY: &str = \"(?<depName>[^\"]+)\";\\s+const \\w+_IMAGE_TAGS: &\\[\\(&str, &str\\)\\] =\\s*&\\[[^\\]]*\\];",
+        "\\(\"\\d+\", \"(?<currentValue>[^\"]+)\"\\)"
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "regex:^v?(?<major>\\d+)\\.(?<minor>\\d+)(?:\\.(?<patch>\\d+))?$",
+      "depTypeTemplate": "pinned-major"
+    },
+    {
+      "customType": "regex",
+      "description": "Images des membres partagés à tag unique dans catalog.rs, Typesense et Garage.",
+      "managerFilePatterns": ["/(^|/)src-tauri/src/domain/units/catalog\\.rs$/"],
+      "matchStrings": [
+        "pub const \\w+_IMAGE_REPOSITORY: &str = \"(?<depName>[^\"]+)\";\\s+const \\w+_IMAGE_TAG: &str = \"(?<currentValue>[^\"]+)\";"
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "regex:^v?(?<major>\\d+)\\.(?<minor>\\d+)(?:\\.(?<patch>\\d+))?$",
+      "depTypeTemplate": "pinned-release"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Un membre porte la major que le projet utilise en natif, ADR 0025 : une nouvelle major s'ajoute au catalogue à la main, jamais par remplacement.",
+      "matchManagers": ["custom.regex"],
+      "matchDepTypes": ["pinned-major"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "Le tag écrit au catalogue est la release complète, jamais un alias flottant qu'une publication suivante réécrit : X.Y pour PostgreSQL et Typesense, qui ne publient que deux composantes.",
+      "matchManagers": ["custom.regex"],
+      "matchDepNames": ["docker.io/library/postgres", "docker.io/typesense/typesense"],
+      "allowedVersions": "/^\\d+\\.\\d+$/"
+    },
+    {
+      "description": "Le tag écrit au catalogue est la release complète, jamais un alias flottant qu'une publication suivante réécrit : X.Y.Z pour les autres images.",
+      "matchManagers": ["custom.regex"],
+      "matchDepNames": [
+        "docker.io/library/mariadb",
+        "docker.io/library/mysql",
+        "docker.io/library/redis",
+        "docker.io/valkey/valkey",
+        "docker.io/dxflrs/garage"
+      ],
+      "allowedVersions": "/^v?\\d+\\.\\d+\\.\\d+$/"
+    }
+  ]
 }

@@ -1653,11 +1653,11 @@ mod tests {
         let image = database_image(DatabaseEngine::PostgreSql, "18")
             .expect("PostgreSQL 18 is a major the native side offers");
         assert_eq!(image.repository, "docker.io/library/postgres");
-        assert_eq!(image.tag, "18.7");
+        assert_eq!(image_major(&image.tag), "18");
         let image = database_image(DatabaseEngine::MariaDb, "10")
             .expect("MariaDB 10 is a major the native side offers");
         assert_eq!(image.repository, "docker.io/library/mariadb");
-        assert_eq!(image.tag, "10.11.19");
+        assert_eq!(image_major(&image.tag), "10");
         assert_eq!(database_image(DatabaseEngine::PostgreSql, "13"), None);
     }
 
@@ -1778,12 +1778,13 @@ VolumeName=fadogen-myapp-a1b2c3d4-mariadb11-data
         spec.database = Some(&database);
         let (_, unit) = project_database(&spec).expect("database requested");
         assert_eq!(unit.file_name(), "fadogen-myapp-db.container");
-        let expected = "\
+        let expected = format!(
+            "\
 [Unit]
 Description=Fadogen project myapp database
 
 [Container]
-Image=docker.io/library/mariadb:11.8.9
+Image={image}
 ContainerName=fadogen-myapp-db
 Pod=fadogen-myapp.pod
 Exec=mariadbd --skip-name-resolve
@@ -1795,7 +1796,9 @@ Volume=fadogen-myapp-a1b2c3d4-mariadb11-data.volume:/var/lib/mysql
 [Service]
 Restart=always
 TimeoutStartSec=90
-";
+",
+            image = database.image.reference()
+        );
         assert_eq!(unit.render(), expected);
     }
 
@@ -1834,12 +1837,13 @@ TimeoutStartSec=90
         };
         spec.database = Some(&database);
         let (_, unit) = project_database(&spec).expect("database requested");
-        let expected = "\
+        let expected = format!(
+            "\
 [Unit]
 Description=Fadogen project myapp database
 
 [Container]
-Image=docker.io/library/mysql:8.4.11
+Image={image}
 ContainerName=fadogen-myapp-db
 Pod=fadogen-myapp.pod
 Exec=mysqld --skip-name-resolve
@@ -1851,7 +1855,9 @@ Volume=fadogen-myapp-a1b2c3d4-mysql8-data.volume:/var/lib/mysql
 [Service]
 Restart=always
 TimeoutStartSec=90
-";
+",
+            image = database.image.reference()
+        );
         assert_eq!(unit.render(), expected);
     }
 
@@ -1875,12 +1881,13 @@ TimeoutStartSec=90
         };
         spec.database = Some(&database);
         let (_, unit) = project_database(&spec).expect("database requested");
-        let expected = "\
+        let expected = format!(
+            "\
 [Unit]
 Description=Fadogen project myapp database
 
 [Container]
-Image=docker.io/library/postgres:17.12
+Image={image}
 ContainerName=fadogen-myapp-db
 Pod=fadogen-myapp.pod
 Environment=PGPORT=5432
@@ -1893,7 +1900,9 @@ Volume=fadogen-myapp-a1b2c3d4-postgresql17-data.volume:/var/lib/postgresql/data
 [Service]
 Restart=always
 TimeoutStartSec=90
-";
+",
+            image = database.image.reference()
+        );
         assert_eq!(unit.render(), expected);
     }
 
@@ -1999,12 +2008,13 @@ VolumeName=fadogen-myapp-a1b2c3d4-redis8-data
         spec.cache = Some(&cache);
         let (_, unit) = project_cache(&spec).expect("cache requested");
         assert_eq!(unit.file_name(), "fadogen-myapp-cache.container");
-        let expected = "\
+        let expected = format!(
+            "\
 [Unit]
 Description=Fadogen project myapp cache
 
 [Container]
-Image=docker.io/library/redis:8.10.1
+Image={image}
 ContainerName=fadogen-myapp-cache
 Pod=fadogen-myapp.pod
 Exec=redis-server --port 6380
@@ -2013,7 +2023,9 @@ Volume=fadogen-myapp-a1b2c3d4-redis8-data.volume:/data
 [Service]
 Restart=always
 TimeoutStartSec=90
-";
+",
+            image = cache.image.reference()
+        );
         assert_eq!(unit.render(), expected);
     }
 
@@ -2032,12 +2044,13 @@ TimeoutStartSec=90
         };
         spec.cache = Some(&cache);
         let (_, unit) = project_cache(&spec).expect("cache requested");
-        let expected = "\
+        let expected = format!(
+            "\
 [Unit]
 Description=Fadogen project myapp cache
 
 [Container]
-Image=docker.io/valkey/valkey:9.1.2
+Image={image}
 ContainerName=fadogen-myapp-cache
 Pod=fadogen-myapp.pod
 Exec=valkey-server --port 6379
@@ -2046,7 +2059,9 @@ Volume=fadogen-myapp-a1b2c3d4-valkey9-data.volume:/data
 [Service]
 Restart=always
 TimeoutStartSec=90
-";
+",
+            image = cache.image.reference()
+        );
         assert_eq!(unit.render(), expected);
     }
 
@@ -2625,12 +2640,12 @@ TimeoutStartSec=90
         // One tag each, checked on Docker Hub when it was written, arm64
         // variant included, which no test here can hold (ADR 0012). Garage
         // prefixes its releases with `v`.
-        for (image, repository, tag) in [
-            (typesense_image(), "docker.io/typesense/typesense", "30.1"),
-            (garage_image(), "docker.io/dxflrs/garage", "v2.4.1"),
+        for (image, repository) in [
+            (typesense_image(), "docker.io/typesense/typesense"),
+            (garage_image(), "docker.io/dxflrs/garage"),
         ] {
             assert_eq!(image.repository, repository);
-            assert_eq!(image.tag, tag);
+            let tag = image.tag.as_str();
             let version = tag.strip_prefix('v').unwrap_or(tag);
             assert!(
                 version.contains('.')
@@ -2666,11 +2681,12 @@ TimeoutStartSec=90
         );
         assert_eq!(
             unit.render(),
-            "[Unit]\n\
+            format!(
+                "[Unit]\n\
              Description=Fadogen project myapp Typesense\n\
              \n\
              [Container]\n\
-             Image=docker.io/typesense/typesense:30.1\n\
+             Image={}\n\
              ContainerName=fadogen-myapp-typesense\n\
              Pod=fadogen-myapp.pod\n\
              Exec=--data-dir=/data --api-key=fadogen-typesense-key --api-port=8108 --enable-cors\n\
@@ -2678,7 +2694,9 @@ TimeoutStartSec=90
              \n\
              [Service]\n\
              Restart=always\n\
-             TimeoutStartSec=90\n"
+             TimeoutStartSec=90\n",
+                typesense.image.reference()
+            )
         );
         // No member without the fact that asks for one.
         assert!(project_typesense(&windows_spec()).is_none());
@@ -2703,11 +2721,12 @@ TimeoutStartSec=90
         );
         assert_eq!(
             unit.render(),
-            "[Unit]\n\
+            format!(
+                "[Unit]\n\
              Description=Fadogen project myapp Garage\n\
              \n\
              [Container]\n\
-             Image=docker.io/dxflrs/garage:v2.4.1\n\
+             Image={}\n\
              ContainerName=fadogen-myapp-garage\n\
              Pod=fadogen-myapp.pod\n\
              Exec=/garage -c /etc/garage/garage.toml server\n\
@@ -2717,7 +2736,9 @@ TimeoutStartSec=90
              \n\
              [Service]\n\
              Restart=always\n\
-             TimeoutStartSec=90\n"
+             TimeoutStartSec=90\n",
+                garage.image.reference()
+            )
         );
         assert_eq!(
             project_garage_config_volume_name("myapp", "a1b2c3d4"),
