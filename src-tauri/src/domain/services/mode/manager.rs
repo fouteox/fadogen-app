@@ -1009,10 +1009,25 @@ written: {e}",
         };
         // The pod's service runs before its members serve: the gesture is
         // only done once every member and the network are active and each
-        // data member answers (issues #361 and #362). A pod that does not
-        // serve fails the gesture like a start that did not land.
+        // data member answers (issues #361 and #362). A `start` on a pod
+        // already running brings back no member that went down behind it:
+        // the developer's own gesture then recycles the pod once, and a
+        // pod that still does not serve fails the gesture like a start
+        // that did not land.
         match started {
-            Ok(()) => steps.verify_serving(podman, &pod).await,
+            Ok(()) => match steps.verify_serving(podman, &pod).await {
+                Err(failure) if !needing => {
+                    log::warn!(
+                        "[Mode] Pod {} runs without serving ({failure}): restarting it",
+                        pod.slug
+                    );
+                    match units::restart_services(podman, std::slice::from_ref(&service)).await {
+                        Ok(()) => steps.verify_serving(podman, &pod).await,
+                        Err(failure) => Err(failure),
+                    }
+                }
+                verified => verified,
+            },
             Err(failure) => Err(failure),
         }
     };
@@ -5931,6 +5946,81 @@ mod tests {
             calls[7],
             PodmanCall::ssh(&["systemctl", "--user", "start", "fadogen-alpha-pod.service"])
         );
+    }
+
+    #[sqlx::test]
+    async fn a_switch_on_recycles_once_a_running_pod_whose_member_went_down(pool: SqlitePool) {
+        // Issue #362: a member stopped behind the app while its pod ran.
+        // `start` is a no-op on the running pod, so the developer's gesture
+        // restarts it once, and succeeds when the pod then serves.
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let alpha = create_project(&pool, "alpha", "8.4").await;
+        claim_port(&pool, &alpha.id, 20777).await;
+        let down = crate::infra::podman::CommandOutput {
+            code: Some(3),
+            stdout: "inactive\nactive\n".into(),
+            stderr: String::new(),
+        };
+        let up = crate::infra::podman::CommandOutput {
+            code: Some(0),
+            stdout: "active\nactive\n".into(),
+            stderr: String::new(),
+        };
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // restart (first gesture, no marker)
+            .ssh_output(up.clone()) // the pod serves
+            .ssh_output(ok_ssh()) // image exists php (second gesture)
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // start (marker current)
+            .ssh_output(down) // the PHP member went down
+            .ssh_output(ok_ssh()) // restart
+            .ssh_output(up); // the pod serves
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps {
+            verify_serving_for_real: true,
+            ..RecordingProjectSteps::default()
+        };
+        let handles = ModeHandles {
+            podman: &podman,
+            unit_paths: &unit_paths,
+            pool: &pool,
+            emitter: &emitter,
+            mode_switch_lock: &lock,
+            platform: Platform::MACOS_ARM64,
+        };
+
+        for _ in 0..2 {
+            switch_project(
+                &handles,
+                &alpha.id,
+                ProjectTarget::Container(true),
+                &mut steps,
+            )
+            .await
+            .expect("the gesture succeeds");
+        }
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 12);
+        assert_eq!(
+            calls[8],
+            PodmanCall::ssh(&["systemctl", "--user", "start", "fadogen-alpha-pod.service"])
+        );
+        assert_eq!(
+            calls[10],
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "restart",
+                "fadogen-alpha-pod.service"
+            ])
+        );
+        assert!(projects::has_applied_marker(&unit_paths.reference_dir, "alpha").unwrap());
     }
 
     #[sqlx::test]
