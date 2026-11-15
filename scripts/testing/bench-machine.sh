@@ -116,7 +116,9 @@ step 'the Engine is detected' in_bench 'bench_test machine_bench_detects_the_eng
 step 'native MariaDB 12 and Redis 8 held' in_bench '
   rm -f "$FADOGEN_MACHINE_BENCH_RELEASE"
   export FADOGEN_MACHINE_BENCH_NATIVES=mariadb:12:3306,redis:8:6379
-  (cd "$FMB_REPO/src-tauri" && nohup cargo test --locked --lib commands::services::mode::machine_bench_tests::machine_bench_holds_the_native_services -- --ignored --nocapture --exact >"$FMB_ROOT/holder.log" 2>&1 </dev/null &)
+  # The redirections belong to the subshell: one left on cargo alone keeps
+  # the pipe to tee open, and the step never ends.
+  (cd "$FMB_REPO/src-tauri" && exec nohup cargo test --locked --lib commands::services::mode::machine_bench_tests::machine_bench_holds_the_native_services -- --ignored --nocapture --exact) >"$FMB_ROOT/holder.log" 2>&1 </dev/null &
   for _ in $(seq 1 240); do grep -q "natives held\|panicked\|FAILED" "$FMB_ROOT/holder.log" && break; sleep 5; done
   grep "\[bench\] \(php\|native\|log\)\|panicked" "$FMB_ROOT/holder.log" | cut -c1-300
   grep -q "natives held" "$FMB_ROOT/holder.log"'
