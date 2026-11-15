@@ -37,7 +37,7 @@ use crate::infra::error::InfraError;
 use crate::infra::ssh::{
     SshAuth, SshClient, SshConfig, generate_ed25519_keypair, public_key_from_private,
 };
-use crate::shared::shell::shell_quote;
+use crate::shared::shell::Script;
 
 /// A freshly generated bootstrap keypair the caller persists into the blob once
 /// the new root key is deployed and verified (before the old one is purged).
@@ -75,7 +75,9 @@ where
         "Deploying the new root SSH key…".to_string(),
     ));
     let ssh = connect_root(pool, server, old_private).await?;
-    let deployed = ssh.exec(&deploy_root_key_cmd(&new.public_openssh)).await;
+    let deployed = ssh
+        .exec(&deploy_root_key_script(&new.public_openssh)?)
+        .await;
     let _ = ssh.disconnect().await;
     let deployed = deployed?;
     if !deployed.success() {
@@ -136,7 +138,9 @@ where
         "Purging the old root SSH key…".to_string(),
     ));
     let ssh = connect_root(pool, server, new_private).await?;
-    let purged = ssh.exec(&purge_root_key_cmd(&old_blob, &new_public)).await;
+    let purged = ssh
+        .exec(&purge_root_key_script(&old_blob, &new_public)?)
+        .await;
     let _ = ssh.disconnect().await;
     let purged = purged?;
     if !purged.success() {
@@ -188,7 +192,7 @@ async fn verify_root_key(
     private_key: &str,
 ) -> Result<()> {
     let ssh = connect_root(pool, server, private_key).await?;
-    let output = ssh.exec("id -un").await;
+    let output = ssh.exec(&Script::from_code("id -un")).await;
     let _ = ssh.disconnect().await;
     let output = output?;
 
@@ -213,32 +217,48 @@ fn key_blob(public_openssh: &str) -> Result<String> {
         .ok_or_else(|| ServerError::Validation("malformed public key (no key blob)".into()))
 }
 
-/// Builds the idempotent shell that appends `new_public` to root's
-/// `authorized_keys` (under `$HOME`, the root user's home) if its line is not
-/// already present, creating the `.ssh` directory and file with the right modes.
-fn deploy_root_key_cmd(new_public: &str) -> String {
-    let key = shell_quote(new_public);
-    format!(
-        "set -eu; ak=\"$HOME/.ssh/authorized_keys\"; \
-         mkdir -p \"$HOME/.ssh\"; chmod 700 \"$HOME/.ssh\"; \
-         touch \"$ak\"; chmod 600 \"$ak\"; \
-         grep -qxF {key} \"$ak\" || printf '%s\\n' {key} >> \"$ak\""
-    )
+/// Appends `NEW_KEY` to root's `authorized_keys` (under `$HOME`, the root
+/// user's home) if its line is not already present, creating the `.ssh`
+/// directory and file with the right modes.
+const DEPLOY_ROOT_KEY: &str = r#"set -eu
+ak="$HOME/.ssh/authorized_keys"
+mkdir -p "$HOME/.ssh"
+chmod 700 "$HOME/.ssh"
+touch "$ak"
+chmod 600 "$ak"
+grep -qxF -- "$NEW_KEY" "$ak" || printf '%s\n' "$NEW_KEY" >> "$ak""#;
+
+/// Removes every `authorized_keys` line one of whose fields equals
+/// `OLD_BLOB` (robust to a provider-added comment or an options prefix),
+/// then asserts `NEW_KEY` is still present so a botched edit fails loudly
+/// rather than silently locking the server out. awk reads the blob from its
+/// environment, where no escape sequence is interpreted, unlike `awk -v`.
+const PURGE_ROOT_KEY: &str = r#"set -eu
+ak="$HOME/.ssh/authorized_keys"
+[ -f "$ak" ] || exit 1
+OLD_BLOB=$OLD_BLOB awk 'BEGIN { b = ENVIRON["OLD_BLOB"] } { for (i = 1; i <= NF; i++) if ($i == b) next } 1' "$ak" > "$ak.tmp"
+mv "$ak.tmp" "$ak"
+chmod 600 "$ak"
+grep -qxF -- "$NEW_KEY" "$ak""#;
+
+/// Builds the idempotent script that appends `new_public` to root's
+/// `authorized_keys`.
+fn deploy_root_key_script(new_public: &str) -> Result<Script> {
+    let mut script = Script::new();
+    script.var("NEW_KEY", new_public)?;
+    script.line(DEPLOY_ROOT_KEY);
+    Ok(script)
 }
 
-/// Builds the shell that removes every `authorized_keys` line whose key blob
-/// equals `old_blob` (robust to a provider-added comment or an options prefix),
-/// then asserts the new key is still present so a botched edit fails loudly rather
-/// than silently locking the server out.
-fn purge_root_key_cmd(old_blob: &str, new_public: &str) -> String {
-    let assign = shell_quote(&format!("b={old_blob}"));
-    let newkey = shell_quote(new_public);
-    format!(
-        "set -eu; ak=\"$HOME/.ssh/authorized_keys\"; [ -f \"$ak\" ] || exit 1; \
-         awk -v {assign} '{{for (i = 1; i <= NF; i++) if ($i == b) next}} 1' \"$ak\" > \"$ak.tmp\"; \
-         mv \"$ak.tmp\" \"$ak\"; chmod 600 \"$ak\"; \
-         grep -qxF {newkey} \"$ak\""
-    )
+/// Builds the script that removes the key whose blob is `old_blob` and
+/// asserts `new_public` survives.
+fn purge_root_key_script(old_blob: &str, new_public: &str) -> Result<Script> {
+    let mut script = Script::new();
+    script
+        .var("OLD_BLOB", old_blob)?
+        .var("NEW_KEY", new_public)?;
+    script.line(PURGE_ROOT_KEY);
+    Ok(script)
 }
 
 #[cfg(test)]
@@ -257,42 +277,81 @@ mod tests {
     }
 
     #[test]
-    fn deploy_root_key_cmd_appends_only_when_absent_and_quotes_the_key() {
-        let cmd = deploy_root_key_cmd("ssh-ed25519 AAAA");
-        // Idempotent: only appends if the exact line is absent.
-        assert!(cmd.contains("grep -qxF 'ssh-ed25519 AAAA'"));
-        assert!(cmd.contains(">> \"$ak\""));
-        // Targets root's own authorized_keys via $HOME (we connect as root).
-        assert!(cmd.contains("$HOME/.ssh/authorized_keys"));
-        // Pure key management, never touches the firewall or hardening.
-        for forbidden in [
-            "firewall",
-            "iptables",
-            "provision-server",
-            "PermitRootLogin",
-        ] {
-            assert!(!cmd.contains(forbidden), "{forbidden} must not appear");
+    fn key_management_never_touches_the_firewall_or_hardening() {
+        for script in [DEPLOY_ROOT_KEY, PURGE_ROOT_KEY] {
+            for forbidden in [
+                "firewall",
+                "iptables",
+                "provision-server",
+                "PermitRootLogin",
+            ] {
+                assert!(!script.contains(forbidden), "{forbidden} must not appear");
+            }
         }
     }
 
+    #[cfg(unix)]
+    fn run(script: &Script, home: &std::path::Path) -> std::process::Output {
+        crate::infra::ssh::run_like_a_server(script, b"", |command| {
+            command.current_dir(home).env("HOME", home);
+        })
+    }
+
+    #[cfg(unix)]
+    fn authorized_keys(home: &std::path::Path) -> String {
+        std::fs::read_to_string(home.join(".ssh/authorized_keys")).unwrap()
+    }
+
+    /// Keys are values: a comment a shell, `grep` or awk would read as
+    /// code or as a pattern reaches the file byte for byte, once.
+    #[cfg(unix)]
     #[test]
-    fn purge_root_key_cmd_removes_old_blob_and_asserts_the_new_key_survives() {
-        let cmd = purge_root_key_cmd("OLDBLOB", "ssh-ed25519 NEWBLOB n@h");
-        // Removes lines whose key blob matches the OLD key, by field, robust to a
-        // provider-added comment or options prefix.
-        assert!(cmd.contains("'b=OLDBLOB'"));
-        assert!(cmd.contains("if ($i == b) next"));
-        // Anti-lockout safety: the new key must still be present after the rewrite,
-        // or the command fails (never silently empties authorized_keys).
-        assert!(cmd.contains("grep -qxF 'ssh-ed25519 NEWBLOB n@h'"));
-        // Pure key management, never touches the firewall or hardening.
-        for forbidden in [
-            "firewall",
-            "iptables",
-            "provision-server",
-            "PermitRootLogin",
-        ] {
-            assert!(!cmd.contains(forbidden), "{forbidden} must not appear");
-        }
+    fn deploying_a_key_appends_it_once_whatever_it_carries() {
+        let home = tempfile::tempdir().unwrap();
+        let key = r"ssh-ed25519 AAAA it's $(touch WITNESS) \n .*";
+        let script = deploy_root_key_script(key).unwrap();
+        assert!(run(&script, home.path()).status.success());
+        assert!(run(&script, home.path()).status.success());
+        assert_eq!(authorized_keys(home.path()), format!("{key}\n"));
+        assert!(!home.path().join("WITNESS").exists());
+    }
+
+    /// The purge removes the old blob's lines only, the blob compared as
+    /// plain bytes, backslashes included, and fails when the new key is gone.
+    #[cfg(unix)]
+    #[test]
+    fn purging_removes_the_old_blob_and_keeps_the_new_key() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".ssh")).unwrap();
+        let new_key = "ssh-ed25519 NEW n@h $(touch WITNESS)";
+        let old_blob = r"OLD\nBLOB";
+        std::fs::write(
+            home.path().join(".ssh/authorized_keys"),
+            format!(
+                "ssh-ed25519 {old_blob} provider\nrestrict ssh-ed25519 {old_blob}\n\
+                 ssh-ed25519 OLD\nBLOB\n{new_key}\n"
+            ),
+        )
+        .unwrap();
+        let output = run(
+            &purge_root_key_script(old_blob, new_key).unwrap(),
+            home.path(),
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            authorized_keys(home.path()),
+            format!("ssh-ed25519 OLD\nBLOB\n{new_key}\n")
+        );
+        assert!(!home.path().join("WITNESS").exists());
+
+        let output = run(
+            &purge_root_key_script("NEW", "ssh-ed25519 ABSENT").unwrap(),
+            home.path(),
+        );
+        assert!(!output.status.success(), "a missing new key must fail");
     }
 }

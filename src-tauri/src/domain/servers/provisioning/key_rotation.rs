@@ -31,6 +31,7 @@ use crate::domain::servers::error::{Result, ServerError};
 use crate::domain::teams::model::Server;
 use crate::infra::error::InfraError;
 use crate::infra::ssh::generate_ed25519_keypair;
+use crate::shared::shell::Script;
 
 const ROTATE_KEYS_PLAYBOOK: &str = "playbooks/rotate-keys.yml";
 
@@ -203,7 +204,7 @@ async fn verify_key(
     private_key: &str,
 ) -> Result<()> {
     let ssh = post_provision::connect_as(pool, server, username, private_key).await?;
-    let output = ssh.exec("id -un").await;
+    let output = ssh.exec(&Script::from_code("id -un")).await;
     let _ = ssh.disconnect().await;
     let output = output?;
 

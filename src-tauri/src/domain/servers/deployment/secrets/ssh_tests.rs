@@ -18,7 +18,7 @@ struct Fixture {
 }
 
 async fn checked(ssh: &SshClient, command: &str) -> String {
-    let output = ssh.exec(command).await.unwrap();
+    let output = ssh.exec_raw(command).await.unwrap();
     assert!(output.success(), "Secret fixture command failed");
     output.stdout.trim().into()
 }
@@ -90,8 +90,10 @@ async fn site_secrets_over_real_ssh() {
     // Output exceeds the SSH receive window before the server starts reading.
     let input = vec![b'x'; 8 * 1024 * 1024];
     let session = ssh.open_session().await.unwrap();
+    // The input follows the framed script on the channel: the script's own
+    // standard input starts exactly where the launcher stopped reading.
     let duplex = tokio::time::timeout(Duration::from_secs(30), session.exec_with_stdin(
-        "python3 -c 'import sys; sys.stdout.write(\"y\" * 4194304); sys.stdout.flush(); print(len(sys.stdin.buffer.read()))'", &input,
+        &crate::shared::shell::Script::from_code("python3 -c 'import sys; sys.stdout.write(\"y\" * 4194304); sys.stdout.flush(); print(len(sys.stdin.buffer.read()))'"), &input,
     )).await.expect("SSH input and output must not deadlock").unwrap();
     assert!(duplex.success());
     assert_eq!(duplex.stdout.len(), 4 * 1024 * 1024 + "8388608\n".len());

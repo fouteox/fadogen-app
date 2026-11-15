@@ -43,4 +43,10 @@ impl From<keyring_core::Error> for InfraError {
     }
 }
 
+impl From<crate::shared::shell::NulInValue> for InfraError {
+    fn from(e: crate::shared::shell::NulInValue) -> Self {
+        InfraError::Ssh(e.to_string())
+    }
+}
+
 pub type Result<T> = std::result::Result<T, InfraError>;

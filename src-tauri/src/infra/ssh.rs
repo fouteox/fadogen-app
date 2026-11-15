@@ -25,6 +25,7 @@ use serde::Serialize;
 use tokio::io::AsyncWriteExt;
 
 use crate::infra::error::{InfraError, Result};
+use crate::shared::shell::Script;
 
 /// Send a keepalive after this much silence, so long-running playbooks (e.g. a
 /// firewall flush that briefly stalls traffic) don't drop the connection.
@@ -34,6 +35,77 @@ const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 /// an unreachable or half-open host (a VPS still booting) fails fast instead of
 /// hanging. Callers that expect a not-yet-ready target retry around this.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The one command every [`Script`] asks the server to run.
+///
+/// The account's login shell reads it first, and that shell may be bash,
+/// zsh, fish or another: the text holds no value, and neither `'` nor `\`,
+/// the only characters any of them reads inside single quotes, so each
+/// hands `/bin/sh` the same program. That program reads the script from
+/// standard input, framed by [`frame`]: its length in bytes on one line,
+/// which `read` takes byte by byte, then exactly that many bytes, which
+/// `dd` takes one at a time so nothing past the script is consumed. Only
+/// once the whole script is held does `eval` run it, so whatever follows
+/// on standard input is the script's own, and a command it runs that reads
+/// standard input never swallows the rest of the script.
+const LAUNCHER: &str = "/bin/sh -c 'IFS= read -r fadogen_length && fadogen_script=$(dd bs=1 count=\"$fadogen_length\" 2>/dev/null) && [ -n \"$fadogen_script\" ] && eval \"$fadogen_script\"'";
+
+/// What [`LAUNCHER`] reads ahead of the script's own input: the rendered
+/// script inside one `{ }` group, preceded by the group's length. A
+/// transfer cut short leaves the group open, a syntax error for `eval`, or
+/// brings nothing, which the launcher refuses, so a partial script never
+/// runs any of its lines and never passes for a success.
+fn frame(script: &Script) -> Vec<u8> {
+    let mut program = b"{\n".to_vec();
+    program.extend_from_slice(&script.render());
+    program.extend_from_slice(b"}\n");
+    let mut framed = format!("{}\n", program.len()).into_bytes();
+    framed.extend_from_slice(&program);
+    framed
+}
+
+/// Runs `script` the way a server runs it: a login shell, `sh` here, reads
+/// [`LAUNCHER`] as its command and gets the [`frame`] of `script`, then
+/// `input`, on its standard input. `configure` sets the directory and the
+/// environment the server would give it.
+#[cfg(all(test, unix))]
+pub(crate) fn run_like_a_server(
+    script: &Script,
+    input: &[u8],
+    configure: impl FnOnce(&mut std::process::Command),
+) -> std::process::Output {
+    run_with_login_shell("sh", script, input, configure)
+}
+
+#[cfg(all(test, unix))]
+fn run_with_login_shell(
+    login_shell: &str,
+    script: &Script,
+    input: &[u8],
+    configure: impl FnOnce(&mut std::process::Command),
+) -> std::process::Output {
+    use std::io::Write;
+    let mut command = std::process::Command::new(login_shell);
+    command
+        .arg("-c")
+        .arg(LAUNCHER)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure(&mut command);
+    let mut child = command.spawn().expect("spawn the login shell");
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let mut bytes = frame(script);
+    bytes.extend_from_slice(input);
+    // Written from a thread, so that a script whose output fills its pipe
+    // keeps draining. It may exit before it reads all of its input.
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(&bytes);
+    });
+    let output = child.wait_with_output().expect("wait for the login shell");
+    let _ = writer.join();
+    output
+}
 
 /// Authentication method for an SSH connection.
 pub enum SshAuth {
@@ -338,24 +410,44 @@ impl SshClient {
         })
     }
 
-    /// Runs a command and buffers its full output.
-    pub async fn exec(&self, command: &str) -> Result<CommandOutput> {
-        self.open_session()
-            .await?
-            .exec_buffered(command, None)
-            .await
+    /// Runs `script` and buffers its full output.
+    pub async fn exec(&self, script: &Script) -> Result<CommandOutput> {
+        self.open_session().await?.exec_buffered(script, &[]).await
     }
 
-    /// Runs a command, forwarding output chunks to `on_chunk` as they arrive,
+    /// Runs `script`, forwarding output chunks to `on_chunk` as they arrive,
     /// and returns the exit code.
-    pub async fn exec_streaming<F>(&self, command: &str, on_chunk: F) -> Result<i32>
+    pub async fn exec_streaming<F>(&self, script: &Script, on_chunk: F) -> Result<i32>
     where
         F: FnMut(SshChunk),
     {
         self.open_session()
             .await?
-            .exec_streaming_input(command, None, on_chunk)
+            .exec_streaming_input(LAUNCHER, &[&frame(script)], on_chunk)
             .await
+    }
+
+    /// Runs `command` as the server receives it, with no launcher and nothing
+    /// on its standard input. Tests use it for the commands that prepare or
+    /// inspect a disposable server, and to speak to an account whose
+    /// `authorized_keys` line forces its command: sshd hands that command the
+    /// request as `SSH_ORIGINAL_COMMAND`, which no shell reads.
+    #[cfg(test)]
+    pub async fn exec_raw(&self, command: &str) -> Result<CommandOutput> {
+        let session = self.open_session().await?;
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let exit_code = session
+            .exec_streaming_input(command, &[], |chunk| match chunk {
+                SshChunk::Stdout(bytes) => stdout.extend_from_slice(&bytes),
+                SshChunk::Stderr(bytes) => stderr.extend_from_slice(&bytes),
+            })
+            .await?;
+        Ok(CommandOutput {
+            exit_code,
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        })
     }
 
     /// Opens a session channel for one later command, so that a failure to open it is known
@@ -409,17 +501,19 @@ pub struct SessionChannel {
 }
 
 impl SessionChannel {
-    /// Sends bytes on stdin while draining output, then closes stdin with EOF.
-    pub async fn exec_with_stdin(self, command: &str, input: &[u8]) -> Result<CommandOutput> {
-        self.exec_buffered(command, Some(input)).await
+    /// Runs `script`, then hands it `input` on its standard input, sent
+    /// while the output drains and closed with EOF. The script reads `input`
+    /// as its own standard input, after the launcher has read the script.
+    pub async fn exec_with_stdin(self, script: &Script, input: &[u8]) -> Result<CommandOutput> {
+        self.exec_buffered(script, input).await
     }
 
-    async fn exec_buffered(self, command: &str, input: Option<&[u8]>) -> Result<CommandOutput> {
+    async fn exec_buffered(self, script: &Script, input: &[u8]) -> Result<CommandOutput> {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
 
         let exit_code = self
-            .exec_streaming_input(command, input, |chunk| match chunk {
+            .exec_streaming_input(LAUNCHER, &[&frame(script), input], |chunk| match chunk {
                 SshChunk::Stdout(bytes) => stdout.extend_from_slice(&bytes),
                 SshChunk::Stderr(bytes) => stderr.extend_from_slice(&bytes),
             })
@@ -432,10 +526,12 @@ impl SessionChannel {
         })
     }
 
+    /// Runs `command`, sends the pieces of `input` in order on its standard
+    /// input while the output drains, then closes it with EOF.
     async fn exec_streaming_input<F>(
         self,
         command: &str,
-        input: Option<&[u8]>,
+        input: &[&[u8]],
         mut on_chunk: F,
     ) -> Result<i32>
     where
@@ -445,10 +541,10 @@ impl SessionChannel {
         channel.exec(true, command).await.map_err(ssh_err)?;
         let (mut reader, writer) = channel.split();
         let send = async {
-            if let Some(input) = input {
-                writer.data(input).await.map_err(ssh_err)?;
-                writer.eof().await.map_err(ssh_err)?;
+            for piece in input {
+                writer.data(*piece).await.map_err(ssh_err)?;
             }
+            writer.eof().await.map_err(ssh_err)?;
             Ok::<_, InfraError>(())
         };
         let receive = async {
@@ -676,6 +772,7 @@ mod tests {
 #[cfg(test)]
 mod transport_tests {
     use super::{SshAuth, SshClient, SshConfig, generate_ed25519_keypair};
+    use crate::shared::shell::Script;
     use russh::keys::decode_secret_key;
     use russh::keys::ssh_key::{self, PublicKey};
     use russh::server::{self, Auth, Handler, Msg, Session};
@@ -706,6 +803,11 @@ mod transport_tests {
         exec_exit_signal: Option<russh::Sig>,
         /// In-memory filesystem backing the `sftp` subsystem.
         sftp_files: SftpFiles,
+        /// When set, the server runs each exec for real, as a server whose
+        /// login shell is `sh` would: `sh -c <command>`, fed the bytes the
+        /// client sent once it sends EOF. The fields above that shape an
+        /// answer are then ignored.
+        run_locally: bool,
     }
 
     struct TestHandler {
@@ -713,6 +815,9 @@ mod transport_tests {
         /// Session channels awaiting a subsystem request, which takes ownership
         /// of the channel stream.
         channels: HashMap<ChannelId, Channel<Msg>>,
+        /// For [`Behavior::run_locally`], each exec's command and the input
+        /// received so far.
+        execs: HashMap<ChannelId, (Vec<u8>, Vec<u8>)>,
     }
 
     impl Handler for TestHandler {
@@ -783,10 +888,15 @@ mod transport_tests {
         async fn exec_request(
             &mut self,
             channel: ChannelId,
-            _command: &[u8],
+            command: &[u8],
             session: &mut Session,
         ) -> Result<(), Self::Error> {
             self.channels.remove(&channel);
+            if self.behavior.run_locally {
+                session.channel_success(channel)?;
+                self.execs.insert(channel, (command.to_vec(), Vec::new()));
+                return Ok(());
+            }
             // Mirror a real sshd: acknowledge the (want-reply) exec, stream stdout,
             // report the exit status, then EOF + close so the client's wait loop
             // terminates.
@@ -801,6 +911,58 @@ mod transport_tests {
             session.close(channel)?;
             Ok(())
         }
+
+        async fn data(
+            &mut self,
+            channel: ChannelId,
+            data: &[u8],
+            _session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            if let Some((_, input)) = self.execs.get_mut(&channel) {
+                input.extend_from_slice(data);
+            }
+            Ok(())
+        }
+
+        async fn channel_eof(
+            &mut self,
+            channel: ChannelId,
+            session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            let Some((command, input)) = self.execs.remove(&channel) else {
+                return Ok(());
+            };
+            let output = run_with_input(&command, &input).await;
+            session.data(channel, output.stdout)?;
+            session.extended_data(channel, 1, output.stderr)?;
+            session.exit_status_request(channel, output.status.code().unwrap_or(255) as u32)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+            Ok(())
+        }
+    }
+
+    /// Runs `command` as a login shell `sh` would, with `input` on its
+    /// standard input.
+    async fn run_with_input(command: &[u8], input: &[u8]) -> std::process::Output {
+        use tokio::io::AsyncWriteExt;
+        let command = String::from_utf8(command.to_vec()).expect("a UTF-8 command");
+        let mut child = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(command)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn sh");
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        let input = input.to_vec();
+        let writer = tokio::spawn(async move {
+            let _ = stdin.write_all(&input).await;
+        });
+        let output = child.wait_with_output().await.expect("wait for sh");
+        let _ = writer.await;
+        output
     }
 
     /// SFTP server backed by [`SftpFiles`]: open honors `TRUNCATE`, writes land
@@ -892,6 +1054,7 @@ mod transport_tests {
                 let handler = TestHandler {
                     behavior: behavior.clone(),
                     channels: HashMap::new(),
+                    execs: HashMap::new(),
                 };
                 let config = Arc::new(server_config());
                 tokio::spawn(async move {
@@ -954,6 +1117,7 @@ mod transport_tests {
                 let handler = TestHandler {
                     behavior: behavior.clone(),
                     channels: HashMap::new(),
+                    execs: HashMap::new(),
                 };
                 let key = decode_secret_key(&host_private, None).expect("parse host key");
                 let config = Arc::new(server::Config {
@@ -1044,7 +1208,9 @@ mod transport_tests {
         let ssh = within(SshClient::connect(password_config(port, "pw")))
             .await
             .unwrap();
-        let out = within(ssh.exec("id -un")).await.expect("exec");
+        let out = within(ssh.exec(&Script::from_code("id -un")))
+            .await
+            .expect("exec");
         assert_eq!(out.stdout, "deploy\n");
         assert_eq!(out.exit_code, 0);
         assert!(out.success());
@@ -1063,7 +1229,9 @@ mod transport_tests {
         let ssh = within(SshClient::connect(password_config(port, "pw")))
             .await
             .unwrap();
-        let out = within(ssh.exec("false")).await.expect("exec");
+        let out = within(ssh.exec(&Script::from_code("false")))
+            .await
+            .expect("exec");
         assert_eq!(out.exit_code, 7);
         assert!(
             !out.success(),
@@ -1086,7 +1254,7 @@ mod transport_tests {
             .await
             .unwrap();
         let session = within(ssh.open_session()).await.expect("open");
-        let out = within(session.exec_with_stdin("id -un", b"input"))
+        let out = within(session.exec_with_stdin(&Script::from_code("id -un"), b"input"))
             .await
             .expect("exec");
         assert_eq!(out.stdout, "deploy\n");
@@ -1105,7 +1273,11 @@ mod transport_tests {
         let ssh = within(SshClient::connect(password_config(port, "pw")))
             .await
             .unwrap();
-        assert!(within(ssh.exec("mutate")).await.is_err());
+        assert!(
+            within(ssh.exec(&Script::from_code("mutate")))
+                .await
+                .is_err()
+        );
         let _ = within(ssh.disconnect()).await;
     }
 
@@ -1124,7 +1296,7 @@ mod transport_tests {
         let ssh = within(SshClient::connect(password_config(port, "pw")))
             .await
             .unwrap();
-        let out = within(ssh.exec("ansible-playbook site.yml"))
+        let out = within(ssh.exec(&Script::from_code("ansible-playbook site.yml")))
             .await
             .expect("exec");
         assert!(
@@ -1132,6 +1304,49 @@ mod transport_tests {
             "a command killed by a signal must not be reported as success"
         );
         assert_eq!(out.exit_code, 137, "SIGKILL maps to 128 + 9");
+        let _ = within(ssh.disconnect()).await;
+    }
+
+    /// A script crosses a real SSH channel to a server that runs it: its
+    /// values arrive intact, then the input that follows it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_script_and_its_input_cross_the_channel_intact() {
+        let port = start_server(Behavior {
+            accept_password: Some("pw".to_string()),
+            run_locally: true,
+            ..Default::default()
+        })
+        .await;
+        let ssh = within(SshClient::connect(password_config(port, "pw")))
+            .await
+            .unwrap();
+        let mut script = Script::new();
+        script.var("VALUE", "it's $(id) `id` \\ \n").unwrap();
+        script.line("printf '[%s]' \"$VALUE\"; exit 3");
+        let out = within(ssh.exec(&script)).await.expect("exec");
+        assert_eq!(out.stdout, "[it's $(id) `id` \\ \n]");
+        assert_eq!(out.exit_code, 3);
+
+        let input = vec![b'x'; 300_000];
+        let session = within(ssh.open_session()).await.unwrap();
+        let out = within(session.exec_with_stdin(&Script::from_code("wc -c"), &input))
+            .await
+            .expect("exec");
+        assert_eq!(out.stdout.trim(), "300000");
+
+        let mut chunks = Vec::new();
+        let code = within(
+            ssh.exec_streaming(&Script::from_code("echo streamed"), |chunk| {
+                chunks.push(chunk)
+            }),
+        )
+        .await
+        .expect("exec");
+        assert_eq!(code, 0);
+        assert!(chunks.iter().any(
+            |chunk| matches!(chunk, super::SshChunk::Stdout(bytes) if bytes == b"streamed\n")
+        ));
         let _ = within(ssh.disconnect()).await;
     }
 
@@ -1233,5 +1448,142 @@ mod transport_tests {
             Some(&b"A=1\n"[..]),
             "a shorter upload must not leave the previous tail behind"
         );
+    }
+}
+
+/// What a server's shell does with [`LAUNCHER`] and a [`frame`]: run through
+/// the login shells a server may have, cut short, or followed by input.
+#[cfg(all(test, unix))]
+mod launcher_tests {
+    use super::{LAUNCHER, Script, frame, run_with_login_shell};
+
+    /// Values a shell would read as code anywhere but inside a variable.
+    const HOSTILE: &[&str] = &[
+        "'",
+        "\"",
+        "$HOME",
+        "`touch WITNESS`",
+        "\\",
+        "\\'",
+        "line\nbreak",
+        "$(touch WITNESS)",
+        "; touch WITNESS",
+        "",
+        " spaced ",
+        "*",
+        "-n",
+        "}",
+        "{",
+        "été 東京 🦀",
+        "it's \"$(touch WITNESS)\" `touch WITNESS` ${HOME} \\'",
+    ];
+
+    /// The login shells installed here among those a server may give its
+    /// accounts.
+    fn login_shells() -> Vec<&'static str> {
+        ["sh", "dash", "bash", "zsh", "fish", "ksh", "mksh"]
+            .into_iter()
+            .filter(|shell| {
+                std::process::Command::new("sh")
+                    .args(["-c", "command -v \"$1\" >/dev/null", "sh", shell])
+                    .status()
+                    .is_ok_and(|status| status.success())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_launcher_carries_no_character_a_login_shell_reads_in_single_quotes() {
+        let quoted = LAUNCHER
+            .strip_prefix("/bin/sh -c '")
+            .and_then(|rest| rest.strip_suffix('\''))
+            .expect("one single-quoted program");
+        assert!(!quoted.contains('\''));
+        assert!(!quoted.contains('\\'));
+        assert!(!quoted.contains('\n'));
+    }
+
+    #[test]
+    fn hostile_values_reach_the_script_intact_under_every_login_shell() {
+        let shells = login_shells();
+        assert!(shells.contains(&"sh"));
+        for shell in shells {
+            let cwd = tempfile::tempdir().unwrap();
+            let mut script = Script::new();
+            for value in HOSTILE {
+                script.arg(value).unwrap();
+            }
+            script.var("VALUE", HOSTILE[HOSTILE.len() - 1]).unwrap();
+            script.line("for value do printf '[%s]' \"$value\"; done");
+            script.line("printf '<%s>' \"$VALUE\"");
+            let output = run_with_login_shell(shell, &script, b"", |command| {
+                command.current_dir(cwd.path());
+            });
+            assert!(
+                output.status.success(),
+                "{shell}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let expected: String = HOSTILE.iter().map(|value| format!("[{value}]")).collect();
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                format!("{expected}<{}>", HOSTILE[HOSTILE.len() - 1]),
+                "{shell}"
+            );
+            assert!(!cwd.path().join("WITNESS").exists(), "{shell} ran a value");
+        }
+    }
+
+    #[test]
+    fn the_input_after_the_script_is_the_script_s_standard_input() {
+        let input: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let output = run_with_login_shell("sh", &Script::from_code("exec cat"), &input, |_| {});
+        assert!(output.status.success());
+        assert_eq!(output.stdout, input);
+    }
+
+    #[test]
+    fn a_command_that_reads_standard_input_never_swallows_the_script() {
+        let output = run_with_login_shell("sh", &Script::from_code("cat\necho after"), b"", |_| {});
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), "after\n");
+    }
+
+    #[test]
+    fn the_exit_code_of_the_script_is_the_exit_code_of_the_command() {
+        let output = run_with_login_shell("sh", &Script::from_code("exit 7"), b"", |_| {});
+        assert_eq!(output.status.code(), Some(7));
+    }
+
+    /// A transfer cut anywhere before its end runs no line of the script.
+    #[test]
+    fn a_script_cut_short_runs_nothing() {
+        use std::io::Write;
+        let cwd = tempfile::tempdir().unwrap();
+        let mut script = Script::new();
+        script.var("VALUE", "{ } ; '").unwrap();
+        script.line("touch WITNESS");
+        script.line("show() { printf '%s' \"$VALUE\"; }");
+        script.line("show");
+        let framed = frame(&script);
+        let header = framed.iter().position(|&byte| byte == b'\n').unwrap() + 1;
+        for cut in header..framed.len() - 1 {
+            let mut child = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(LAUNCHER)
+                .current_dir(cwd.path())
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(&framed[..cut]).unwrap();
+            drop(stdin);
+            assert!(!child.wait().unwrap().success(), "cut at {cut}");
+            assert!(
+                !cwd.path().join("WITNESS").exists(),
+                "cut at {cut} ran a line"
+            );
+        }
     }
 }
