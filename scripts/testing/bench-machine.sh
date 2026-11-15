@@ -104,7 +104,9 @@ else
   curl -fsSL -o "$FMB_ROOT/podman-$arg.pkg" \
     "https://github.com/containers/podman/releases/download/v$arg/podman-installer-macos-arm64.pkg"
   pkgutil --expand-full "$FMB_ROOT/podman-$arg.pkg" "$FMB_ROOT/podman-$arg"
-  old_bin=$(dirname "$(find "$FMB_ROOT/podman-$arg" -path '*/opt/podman/bin/podman' -type f | head -1)")
+  # The payload root moved across releases, /opt/podman or podman alone.
+  old_bin=$(dirname "$(find "$FMB_ROOT/podman-$arg" -path '*/bin/podman' -type f | head -1)")
+  [ -x "$old_bin/podman" ] || { echo "no podman in the $arg installer" >&2; exit 1; }
   export FMB_PODMAN_BIN=$old_bin
   printf '[engine]\nhelper_binaries_dir = ["%s"]\n' "$old_bin" >"$FMB_ROOT/config/containers/containers.conf"
 fi

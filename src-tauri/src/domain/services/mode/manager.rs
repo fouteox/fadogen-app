@@ -833,8 +833,14 @@ pub async fn switch_project(
             pod.slug
         );
     } else {
-        match units::deposit_and_start(podman, &pod.units(), &unit_paths.reference_dir, None).await
-        {
+        // The static catalog travels with the pod: the pod joins the shared
+        // network, and a Machine this gesture created, or one no launch has
+        // reconciled since, holds no network file, so the Quadlet generator
+        // would refuse the pod and its service would never exist. Already
+        // there, it is rewritten in place, as every launch rewrites it.
+        let mut deposit = units::delivered_units_on(podman.channel());
+        deposit.extend(pod.units());
+        match units::deposit_and_start(podman, &deposit, &unit_paths.reference_dir, None).await {
             Ok(mut outcome) => {
                 if let Some(failure) = outcome.first_failure.take() {
                     log::warn!("[Mode] The deposit failed, the gesture continues: {failure}");
@@ -2216,7 +2222,32 @@ mod tests {
                 "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
             ])
         );
-        assert!(matches!(&calls[1], PodmanCall::Ssh { stdin: Some(_), .. }));
+        // The shared network rides in the batch of the pod that joins it,
+        // ahead of it: on a Machine no launch has reconciled, nothing else
+        // deposits it, and the generator refuses a pod whose network is
+        // missing.
+        let PodmanCall::Ssh {
+            stdin: Some(script),
+            ..
+        } = &calls[1]
+        else {
+            panic!(
+                "the deposit is one script on standard input: {:?}",
+                calls[1]
+            );
+        };
+        let script = String::from_utf8_lossy(script);
+        let network = units::delivered_units_on(Channel::Machine);
+        assert_eq!(network.len(), 1);
+        let network_at = script
+            .find(&format!("'{}'", network[0].file_name()))
+            .expect("the network file is in the batch");
+        assert!(script.contains(&network[0].render()));
+        let pod_at = script
+            .find("'fadogen-alpha.pod'")
+            .expect("the pod file is in the batch");
+        assert!(network_at < pod_at);
+        assert!(unit_paths.reference_dir.join("fadogen.network").is_file());
         assert_eq!(
             calls[2],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
