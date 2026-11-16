@@ -10,16 +10,17 @@ Le 2026-09-18, [#193](https://github.com/fouteox/tauri-fadogen/issues/193) ouvre
 
 Distributions qualifiées, par ce banc et par celui de [#147](container-mode-linux-rootless.md), toutes deux en arm64 sur VM Tart :
 
-| Distribution | Podman | Sécurité | Particularité                                  |
-| ------------ | ------ | -------- | ---------------------------------------------- |
-| Debian 13    | 5.4.2  | aucune   | le plancher, `getcap` hors du `PATH`           |
-| Fedora 42    | 5.8.2  | SELinux  | prérequis `libxcrypt-compat` pour le PHP natif |
+| Distribution | Podman | Sécurité | Particularité                                      |
+| ------------ | ------ | -------- | -------------------------------------------------- |
+| Debian 13    | 5.4.2  | aucune   | le plancher, `getcap` hors du `PATH`               |
+| Fedora 42    | 5.8.2  | SELinux  | prérequis `libxcrypt-compat` pour le PHP natif     |
+| Ubuntu 26.04 | 5.7.0  | AppArmor | serveur et poste de bureau, image bâtie localement |
 
 Non mesuré, et ouvert quand même :
 
-- x86_64, les deux VM étant arm64.
-- Ubuntu 26.04 avec AppArmor, faute d'image Tart : rien ne dit qu'AppArmor laisse passer le montage et pasta.
-- Un poste de bureau : qui tire `network-online.target` sous NetworkManager, et une règle polkit durcie pour le linger. Suivi par [#194](https://github.com/fouteox/tauri-fadogen/issues/194).
+- x86_64, toutes les VM étant arm64.
+
+Ubuntu 26.04, serveur et poste de bureau, s'ajoute le 2026-11-16 par le banc de [#194](https://github.com/fouteox/tauri-fadogen/issues/194), qui mesure aussi AppArmor, `network-online.target` sous NetworkManager et le refus du linger par une règle polkit durcie : voir [sa note](container-mode-ubuntu-2604-bench.md).
 
 Prérequis de Fedora 42 : le paquet `libxcrypt-compat`, par `sudo dnf install libxcrypt-compat`. Le PHP-FPM natif publié pour `linux-arm64` cherche `libcrypt.so.1`, que Fedora ne livre plus par défaut, et ne démarre pas sans lui. Le défaut frappe le PHP natif que le portail soit ouvert ou fermé, et le retour au natif d'un projet conteneur le rencontre. Faute du paquet, l'app nomme désormais la bibliothèque : depuis [#208](https://github.com/fouteox/tauri-fadogen/issues/208), un service natif que le chargeur dynamique refuse rend l'erreur `missingSharedLibrary`, qui porte le service et `libcrypt.so.1`, au lieu d'un code de sortie 127. L'app ne devine pas le nom du paquet, d'où ce prérequis, qui reste nommé tant que le build de PHP suivi par fadogen/binaries#19 n'est pas corrigé, et `libxcrypt-compat` reste dans les paquets Fedora du pilote.
 
@@ -665,7 +666,7 @@ Zéro refus AVC sur toute la journée du banc, trois bascules, trois retours, la
 - L'interface : la carte du Moteur, les événements rendus, le tray, et l'assemblage du statut par la commande Tauri. La voie des tests ne monte pas l'app, et aucun build Tauri n'a été lancé.
 - De vrais Reverb et Garage. Garage demande un cluster initialisé et Reverb une application PHP, que le banc n'a pas montés. La passerelle qu'ils emprunteraient est celle que Mailpit et Typesense prouvent.
 - Le Caddy lancé par l'app sur 443 servant une requête, et la chaîne PKI de l'onboarding, qui demande `pkexec`.
-- Le refus du linger par une règle polkit durcie, et un poste de bureau sous NetworkManager : #194, avec Ubuntu 26.04 et x86_64.
+- Le refus du linger par une règle polkit durcie, et un poste de bureau sous NetworkManager : joués depuis par [le banc d'Ubuntu 26.04](container-mode-ubuntu-2604-bench.md). x86_64 reste non joué.
 - Un démarrage à froid qui approcherait les 90 s.
 - L'interrupteur d'un projet sans quitter le mode, le balayage des orphelins à la suppression d'un projet, et Octane : hors de la liste du ticket.
 

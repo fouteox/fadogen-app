@@ -1,0 +1,11 @@
+bash scripts/testing/bench-linux-code.sh ubuntu /Users/florian/Developer/fadogen/bench-194/bench-194-results/bench-ubuntu-server
+Cloning disposable VM: fadogen-bench192-ubuntu-73a364
+Removed '/etc/systemd/system/timers.target.wants/apt-daily-upgrade.timer'.
+Removed '/etc/systemd/system/timers.target.wants/apt-daily.timer'.
+Synchronizing state of unattended-upgrades.service with SysV service script with /usr/lib/systemd/systemd-sysv-install.
+Executing: /usr/lib/systemd/systemd-sysv-install disable unattended-upgrades
+Removed '/etc/systemd/system/multi-user.target.wants/unattended-upgrades.service'.
+Holding fadogen-bench192-ubuntu-73a364: ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/var/folders/h_/6hwwmdw95q7fw_k0y_wqnb400000gn/T/tmp.fBEOyUkIIL/known_hosts -i /var/folders/h_/6hwwmdw95q7fw_k0y_wqnb400000gn/T/tmp.fBEOyUkIIL/key admin@192.168.64.40
+Deleted disposable VM: fadogen-bench192-ubuntu-73a364
+make: *** [test-linux-bench] Error 255
+FADOGEN_LINUX_BENCH_HOLD=$PWD/$R/HOLD-server make test-linux-bench    0.23s user 0.35s system 0% cpu 5:39.90 total

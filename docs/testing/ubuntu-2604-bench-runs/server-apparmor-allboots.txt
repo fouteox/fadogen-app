@@ -1,0 +1,28 @@
+IDX BOOT ID                          FIRST ENTRY                 LAST ENTRY
+ -1 19bf33fabfc24999917029567514f20a Mon 2026-11-16 01:02:45 UTC Mon 2026-11-16 01:11:32 UTC
+  0 2d682c184d81403a888ed1fb5f7be9d4 Mon 2026-11-16 01:11:35 UTC Mon 2026-11-16 01:12:19 UTC
+kernel lines, all boots: 1291
+AppArmor DENIED, all boots: 45
+Nov 16 01:02:50 fadogen-ubuntu2604-server-base kernel: audit: type=1400 audit(1794790970.780:186): apparmor="DENIED" operation="open" class="file" profile="who" name="/etc/nsswitch.conf" pid=1407 comm="who" requested_mask="r" denied_mask="r" fsuid=0 ouid=0
+Nov 16 01:02:50 fadogen-ubuntu2604-server-base kernel: audit: type=1400 audit(1794790970.780:187): apparmor="DENIED" operation="open" class="file" profile="who" name="/etc/passwd" pid=1407 comm="who" requested_mask="r" denied_mask="r" fsuid=0 ouid=0
+Nov 16 01:02:50 fadogen-ubuntu2604-server-base kernel: audit: type=1400 audit(1794790970.780:188): apparmor="DENIED" operation="open" class="file" profile="who" name="/etc/nsswitch.conf" pid=1407 comm="who" requested_mask="r" denied_mask="r" fsuid=0 ouid=0
+Nov 16 01:02:50 fadogen-ubuntu2604-server-base kernel: audit: type=1400 audit(1794790970.780:189): apparmor="DENIED" operation="open" class="file" profile="who" name="/etc/passwd" pid=1407 comm="who" requested_mask="r" denied_mask="r" fsuid=0 ouid=0
+Nov 16 01:02:51 fadogen-ubuntu2604-server-base kernel: audit: type=1400 audit(1794790971.366:190): apparmor="DENIED" operation="capable" class="cap" profile="ubuntu_pro_esm_cache_systemd_detect_virt" pid=1526 comm="systemd-detect-" capability=38  capname="perfmon"
+Nov 16 01:04:35 fadogen-ubuntu2604-server-base kernel: audit: type=1400 audit(1794791075.730:193): apparmor="DENIED" operation="open" class="file" profile="who" name="/etc/nsswitch.conf" pid=13983 comm="who" requested_mask="r" denied_mask="r" fsuid=0 ouid=0
+Nov 16 01:04:35 fadogen-ubuntu2604-server-base kernel: audit: type=1400 audit(1794791075.730:194): apparmor="DENIED" operation="open" class="file" profile="who" name="/etc/passwd" pid=13983 comm="who" requested_mask="r" denied_mask="r" fsuid=0 ouid=0
+Nov 16 01:04:35 fadogen-ubuntu2604-server-base kernel: audit: type=1400 audit(1794791075.731:195): apparmor="DENIED" operation="open" class="file" profile="who" name="/etc/nsswitch.conf" pid=13983 comm="who" requested_mask="r" denied_mask="r" fsuid=0 ouid=0
+Nov 16 01:04:35 fadogen-ubuntu2604-server-base kernel: audit: type=1400 audit(1794791075.731:196): apparmor="DENIED" operation="open" class="file" profile="who" name="/etc/passwd" pid=13983 comm="who" requested_mask="r" denied_mask="r" fsuid=0 ouid=0
+Nov 16 01:04:35 fadogen-ubuntu2604-server-base kernel: audit: type=1400 audit(1794791075.788:197): apparmor="DENIED" operation="open" class="file" profile="who" name="/etc/nsswitch.conf" pid=14000 comm="who" requested_mask="r" denied_mask="r" fsuid=0 ouid=0
+audit DENIED: 0
+      5 profile="fusermount3" comm="fusermount3"
+      1 profile="ubuntu_pro_esm_cache_systemd_detect_virt" comm="systemd-detect-"
+     39 profile="who" comm="who"
+---
+Nov 16 01:02:51 fadogen-ubuntu2604-server-base kernel: audit: type=1400 audit(1794790971.366:190): apparmor="DENIED" operation="capable" class="cap" profile="ubuntu_pro_esm_cache_systemd_detect_virt" pid=1526 comm="systemd-detect-" capability=38  capname="perfmon"
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base kernel: audit: type=1400 audit(1794791370.435:216): apparmor="DENIED" operation="capable" class="cap" profile="fusermount3" pid=40116 comm="fusermount3" capability=1  capname="dac_override"
+Nov 16 01:10:20 fadogen-ubuntu2604-server-base kernel: audit: type=1400 audit(1794791420.672:217): apparmor="DENIED" operation="capable" class="cap" profile="fusermount3" pid=42024 comm="fusermount3" capability=1  capname="dac_override"
+Nov 16 01:10:51 fadogen-ubuntu2604-server-base kernel: audit: type=1400 audit(1794791451.885:226): apparmor="DENIED" operation="capable" class="cap" profile="fusermount3" pid=43759 comm="fusermount3" capability=1  capname="dac_override"
+Nov 16 01:11:26 fadogen-ubuntu2604-server-base kernel: audit: type=1400 audit(1794791486.218:235): apparmor="DENIED" operation="capable" class="cap" profile="fusermount3" pid=45412 comm="fusermount3" capability=1  capname="dac_override"
+Nov 16 01:11:31 fadogen-ubuntu2604-server-base kernel: audit: type=1400 audit(1794791491.862:236): apparmor="DENIED" operation="capable" class="cap" profile="fusermount3" pid=46435 comm="fusermount3" capability=1  capname="dac_override"
+---
+1

@@ -1,0 +1,10 @@
+GNU xorriso 1.5.8.pl02 : RockRidge filesystem manipulator, libburnia project.
+
+Creating fadogen-ubuntu2604-server-base from ubuntu-26.04.1-live-server-arm64.iso
+Installed in 210s
+uid=1000(admin) gid=1000(admin) groups=1000(admin),4(adm),24(cdrom),27(sudo),30(dip),46(plugdev),100(users)
+enabled
+enabled
+Size on disk: 6.3G	/Users/florian/.tart/vms/fadogen-ubuntu2604-server-base
+Base image ready: fadogen-ubuntu2604-server-base
+bash scripts/testing/build-ubuntu-tart-image.sh server   5.29s user 0.53s system 2% cpu 3:46.24 total

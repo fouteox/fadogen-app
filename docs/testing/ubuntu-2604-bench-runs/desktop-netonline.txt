@@ -1,0 +1,90 @@
+boot_id before: c2e5922a-e402-4aed-ad7f-004d218a38a5
+boot_id after:  2b45d815-cf07-4949-ab72-b6e75d95c1d0
+
+$ (tart exec, no logind session) loginctl list-sessions --no-legend; loginctl show-user admin -p State -p Linger
+ 1  1000 admin       -     1133 manager       -    no -
+ 2 60578 gdm-greeter -     1799 manager-early -    no -
+c1 60578 gdm-greeter seat0 1791 greeter       tty1 no -
+State=lingering
+Linger=yes
+[rc=0]
+
+$ (tart exec, no logind session) systemctl is-active network-online.target; systemctl show network-online.target -p ActiveEnterTimestamp
+active
+ActiveEnterTimestamp=Mon 2026-11-16 01:44:30 UTC
+[rc=0]
+
+$ (tart exec, no logind session) systemctl list-dependencies --reverse network-online.target --no-pager
+network-online.target
+○ ├─cloud-config.service
+○ ├─cloud-final.service
+● ├─cups-browsed.service
+○ ├─fwupd-refresh.service
+○ └─whoopsie.service
+[rc=0]
+
+$ (tart exec, no logind session) systemctl show -p WantedBy -p RequiredBy network-online.target
+RequiredBy=
+WantedBy=whoopsie.service cloud-final.service cloud-config.service cups-browsed.service fwupd-refresh.service
+[rc=0]
+
+$ (tart exec, no logind session) for u in NetworkManager-wait-online.service systemd-networkd-wait-online.service NetworkManager.service systemd-networkd.service cloud-init.service cloud-config.service cloud-final.service cloud-init-network.service; do printf "%s: " $u; systemctl show $u -p LoadState -p UnitFileState -p ActiveState -p Result | tr "\n" " "; echo; done
+NetworkManager-wait-online.service: LoadState=loaded ActiveState=active UnitFileState=enabled Result=success 
+systemd-networkd-wait-online.service: LoadState=loaded ActiveState=inactive UnitFileState=disabled Result=success 
+NetworkManager.service: LoadState=loaded ActiveState=active UnitFileState=enabled Result=success 
+systemd-networkd.service: LoadState=loaded ActiveState=inactive UnitFileState=disabled Result=success 
+cloud-init.service: LoadState=not-found ActiveState=inactive UnitFileState= Result=success 
+cloud-config.service: LoadState=loaded ActiveState=inactive UnitFileState=enabled Result=success 
+cloud-final.service: LoadState=loaded ActiveState=inactive UnitFileState=enabled Result=success 
+cloud-init-network.service: LoadState=loaded ActiveState=inactive UnitFileState=enabled Result=success 
+[rc=0]
+
+$ (tart exec, no logind session) ls /etc/netplan/ && sudo cat /etc/netplan/*.yaml; ls /etc/cloud/cloud-init.disabled 2>&1
+00-installer-config.yaml
+01-network-manager-all.yaml
+# This is the network config written by 'subiquity'
+network:
+  ethernets:
+    enp0s1:
+      dhcp4: true
+      dhcp6: true
+      match:
+        macaddress: a2:39:99:59:5b:2c
+      set-name: enp0s1
+  version: 2
+# Let NetworkManager manage all devices on this system
+network:
+  version: 2
+  renderer: NetworkManager
+/etc/cloud/cloud-init.disabled
+[rc=0]
+
+$ (tart exec, no logind session) sudo -u admin XDG_RUNTIME_DIR=/run/user/1000 systemctl --user show podman-user-wait-network-online.service -p ExecMainStartTimestamp -p ExecMainExitTimestamp -p Result -p ActiveState
+ActiveState=active
+Result=success
+ExecMainStartTimestamp=Mon 2026-11-16 01:44:30 UTC
+ExecMainExitTimestamp=Mon 2026-11-16 01:44:31 UTC
+[rc=0]
+
+$ (tart exec, no logind session) sudo -u admin XDG_RUNTIME_DIR=/run/user/1000 systemctl --user show fadogen-benchmaria-pod.service -p ActiveState -p ActiveEnterTimestamp
+ActiveState=active
+ActiveEnterTimestamp=Mon 2026-11-16 01:44:31 UTC
+[rc=0]
+
+$ (tart exec, no logind session) sudo -u admin XDG_RUNTIME_DIR=/run/user/1000 journalctl --user -u podman-user-wait-network-online.service -b --no-pager | tail -5
+Nov 16 01:44:30 fadogen-ubuntu2604-desktop-base systemd[1133]: Starting podman-user-wait-network-online.service - Wait for system level network-online.target as user....
+Nov 16 01:44:30 fadogen-ubuntu2604-desktop-base sh[1233]: inactive
+Nov 16 01:44:31 fadogen-ubuntu2604-desktop-base sh[1457]: active
+Nov 16 01:44:31 fadogen-ubuntu2604-desktop-base systemd[1133]: Finished podman-user-wait-network-online.service - Wait for system level network-online.target as user..
+[rc=0]
+
+$ (tart exec, no logind session) systemd-analyze blame --no-pager | grep -i -E "wait-online|cloud" 
+  209ms NetworkManager-wait-online.service
+[rc=0]
+
+$ . ~/bench-env.sh; bench_test commands::services::mode::linux_bench_tests::linux_bench_replays_the_launch_pass | grep "bench\] \(launch\|linger\|network\)\|test result"
+[bench] launch pass in 614.555078ms: None
+[bench] linger_warning=None
+[bench] network_online_warning=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1692 filtered out; finished in 0.67s
+[rc=0]
