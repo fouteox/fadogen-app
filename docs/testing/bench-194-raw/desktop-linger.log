@@ -1,0 +1,105 @@
+$ pkill -x caddy  # orphan of the previous pass
+total 8
+drwxr-x--- 2 root polkitd 4096 Apr 10  2026 .
+drwxr-xr-x 3 root root    4096 Aug 26 09:26 ..
+
+$ pkaction --verbose --action-id org.freedesktop.login1.set-self-linger
+org.freedesktop.login1.set-self-linger:
+  description:       Allow non-logged-in user to run programs
+  message:           Explicit request is required to run programs as a non-logged-in user.
+  vendor:            The systemd Project
+  vendor_url:        https://systemd.io
+  icon:              
+  implicit any:      yes
+  implicit inactive: yes
+  implicit active:   yes
+
+[rc=0]
+
+$ ls -la /etc/polkit-1/rules.d /usr/share/polkit-1/rules.d; sudo grep -l -i linger /etc/polkit-1/rules.d/* /usr/share/polkit-1/rules.d/* 2>/dev/null
+ls: cannot open directory '/etc/polkit-1/rules.d': Permission denied
+
+/usr/share/polkit-1/rules.d:
+total 92
+drwxr-xr-x 2 root root 4096 Nov 16 01:35 .
+drwxr-xr-x 4 root root 4096 Nov 16 01:28 ..
+lrwxrwxrwx 1 root root   54 Sep 16 14:55 10-systemd-logind-root-ignore-inhibitors.rules -> 10-systemd-logind-root-ignore-inhibitors.rules.example
+-rw-r--r-- 1 root root  863 Sep 10 23:27 10-systemd-logind-root-ignore-inhibitors.rules.example
+-rw-r--r-- 1 root root  883 Jun 22 16:05 20-gdm.rules
+-rw-r--r-- 1 root root 1699 Jul  1 12:37 20-gnome-initial-setup.rules
+-rw-r--r-- 1 root root  504 Jul 21 09:06 20-gnome-remote-desktop.rules
+-rw-r--r-- 1 root root  104 Sep 11 17:30 49-ubuntu-admin.rules
+-rw-r--r-- 1 root root  325 Sep 11 17:30 50-default.rules
+-rw-r--r-- 1 root root 2370 May 21 00:00 com.endlessm.ParentalControls.rules
+-rw-r--r-- 1 root root 3373 Jun  5  2023 com.ubuntu.desktop.rules
+-rw-r--r-- 1 root root  260 Sep 10 23:27 empower.rules
+-rw-r--r-- 1 root root  523 Dec  6  2025 gamemode.rules
+-rw-r--r-- 1 root root  695 Jul  6 12:28 gnome-control-center.rules
+-rw-r--r-- 1 root root  182 Mar 20  2026 org.a11y.brlapi.rules
+-rw-r--r-- 1 root root  287 Feb  2  2026 org.freedesktop.GeoClue2.rules
+-rw-r--r-- 1 root root  282 Mar 19  2026 org.freedesktop.NetworkManager.rules
+-rw-r--r-- 1 root root  368 Sep  4  2025 org.freedesktop.bolt.rules
+-rw-r--r-- 1 root root  251 Jun 18 14:01 org.freedesktop.fwupd.rules
+-rw-r--r-- 1 root root  549 Jan 28  2026 org.freedesktop.packagekit.rules
+-rw-r--r-- 1 root root  594 Oct  5 16:42 org.gtk.vfs.file-operations.rules
+-rw-r--r-- 1 root root  519 Sep  2 15:04 sssd-pcsc.rules
+-rw-r--r-- 1 root root  565 Sep  2 15:04 sssd-realmd.rules
+-rw-r--r-- 1 root root  620 Sep 10 23:27 systemd-networkd.rules
+[rc=2]
+
+$ sudo loginctl disable-linger admin; loginctl show-user admin -p Linger; ls /var/lib/systemd/linger/
+Linger=no
+[rc=0]
+
+$ printf '%s\n' 'polkit.addRule(function(action, subject) {' '  if (action.id == "org.freedesktop.login1.set-self-linger" && subject.user == "admin") {' '    return polkit.Result.NO;' '  }' '});' | sudo tee /etc/polkit-1/rules.d/10-fadogen-bench-deny-linger.rules; sudo systemctl restart polkit.service 2>/dev/null || sudo systemctl restart polkitd.service; sleep 2
+polkit.addRule(function(action, subject) {
+  if (action.id == "org.freedesktop.login1.set-self-linger" && subject.user == "admin") {
+    return polkit.Result.NO;
+  }
+});
+[rc=0]
+
+$ loginctl enable-linger; echo "exit=$?"
+Could not enable linger: Access denied
+exit=1
+[rc=0]
+
+$ loginctl enable-linger admin; echo "exit=$?"
+Could not enable linger: Access denied
+exit=1
+[rc=0]
+
+$ loginctl show-user admin -p Linger
+Linger=no
+[rc=0]
+
+$ . ~/bench-env.sh; bench_test commands::services::mode::linux_bench_tests::linux_bench_replays_the_launch_pass | grep "bench\] \(launch\|linger\|network\)\|test result"
+[bench] launch pass in 621.389955ms: None
+[bench] linger_warning=Some(LingerDisabled { command: "sudo loginctl enable-linger 'admin'", stderr: "Could not enable linger: Access denied" })
+[bench] network_online_warning=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1692 filtered out; finished in 0.67s
+[rc=0]
+
+$ loginctl show-user admin -p Linger
+Linger=no
+[rc=0]
+$ pkill -x caddy
+
+$ sudo rm /etc/polkit-1/rules.d/10-fadogen-bench-deny-linger.rules; sudo systemctl restart polkit.service; sleep 2; loginctl enable-linger; echo "exit=$?"; loginctl show-user admin -p Linger
+exit=0
+Linger=yes
+[rc=0]
+
+$ . ~/bench-env.sh; bench_test commands::services::mode::linux_bench_tests::linux_bench_replays_the_launch_pass | grep "bench\] \(launch\|linger\|network\)\|test result"
+[bench] launch pass in 600.22496ms: None
+[bench] linger_warning=None
+[bench] network_online_warning=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1692 filtered out; finished in 0.64s
+[rc=0]
+$ (app turns it back on)
+Linger=no
+[bench] launch pass in 597.244761ms: None
+[bench] linger_warning=None
+[bench] network_online_warning=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1692 filtered out; finished in 0.64s
+Linger=yes

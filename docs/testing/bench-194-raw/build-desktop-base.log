@@ -1,0 +1,17 @@
+Downloading https://cdimage.ubuntu.com/ubuntu/releases/26.04/release/ubuntu-26.04.1-desktop-arm64.iso
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  1 3962M    1 46.8M    0     0   100M      0  0:00:39 --:--:--  0:00:39  100M  5 3962M    5  210M    0     0   143M      0  0:00:27  0:00:01  0:00:26  143M  9 3962M    9  370M    0     0   150M      0  0:00:26  0:00:02  0:00:24  150M 13 3962M   13  531M    0     0   153M      0  0:00:25  0:00:03  0:00:22  153M 17 3962M   17  697M    0     0   156M      0  0:00:25  0:00:04  0:00:21  156M 21 3962M   21  861M    0     0   157M      0  0:00:25  0:00:05  0:00:20  162M 25 3962M   25 1017M    0     0   157M      0  0:00:25  0:00:06  0:00:19  161M 29 3962M   29 1177M    0     0   157M      0  0:00:25  0:00:07  0:00:18  161M 33 3962M   33 1336M    0     0   157M      0  0:00:25  0:00:08  0:00:17  161M 37 3962M   37 1496M    0     0   158M      0  0:00:25  0:00:09  0:00:16  159M 40 3962M   40 1608M    0     0   153M      0  0:00:25  0:00:10  0:00:15  149M 44 3962M   44 1752M    0     0   152M      0  0:00:25  0:00:11  0:00:14  146M 47 3962M   47 1900M    0     0   152M      0  0:00:25  0:00:12  0:00:13  144M 51 3962M   51 2052M    0     0   152M      0  0:00:25  0:00:13  0:00:12  143M 55 3962M   55 2198M    0     0   151M      0  0:00:26  0:00:14  0:00:12  140M 59 3962M   59 2345M    0     0   151M      0  0:00:26  0:00:15  0:00:11  147M 63 3962M   63 2502M    0     0   151M      0  0:00:26  0:00:16  0:00:10  150M 67 3962M   67 2665M    0     0   152M      0  0:00:25  0:00:17  0:00:08  152M 71 3962M   71 2818M    0     0   152M      0  0:00:25  0:00:18  0:00:07  153M 74 3962M   74 2958M    0     0   152M      0  0:00:26  0:00:19  0:00:07  152M 78 3962M   78 3101M    0     0   151M      0  0:00:26  0:00:20  0:00:06  150M 81 3962M   81 3238M    0     0   150M      0  0:00:26  0:00:21  0:00:05  147M 85 3962M   85 3403M    0     0   151M      0  0:00:26  0:00:22  0:00:04  147M 90 3962M   90 3566M    0     0   151M      0  0:00:26  0:00:23  0:00:03  149M 94 3962M   94 3728M    0     0   152M      0  0:00:26  0:00:24  0:00:02  153M 98 3962M   98 3889M    0     0   152M      0  0:00:25  0:00:25 --:--:--  157M100 3962M  100 3962M    0     0   152M      0  0:00:25  0:00:25 --:--:--  161M
+GNU xorriso 1.5.8.pl02 : RockRidge filesystem manipulator, libburnia project.
+
+Creating fadogen-ubuntu2604-desktop-base from ubuntu-26.04.1-desktop-arm64.iso
+Installed in 496s
+uid=1000(admin) gid=1000(admin) groups=1000(admin),4(adm),24(cdrom),27(sudo),30(dip),46(plugdev),100(users),111(lpadmin)
+enabled
+enabled
+graphical.target
+enabled
+disabled
+Size on disk: 9.6G	/Users/florian/.tart/vms/fadogen-ubuntu2604-desktop-base
+Base image ready: fadogen-ubuntu2604-desktop-base
+bash scripts/testing/build-ubuntu-tart-image.sh desktop   28.38s user 2.42s system 5% cpu 9:12.57 total

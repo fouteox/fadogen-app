@@ -1,0 +1,234 @@
+bash scripts/testing/bench-linux-code.sh ubuntu /Users/florian/Developer/fadogen/bench-194/bench-194-results/bench-ubuntu-server
+Cloning disposable VM: fadogen-bench192-ubuntu-812680
+Connection to 192.168.64.48 port 22 [tcp/ssh] succeeded!
+Removed '/etc/systemd/system/timers.target.wants/apt-daily.timer'.
+Removed '/etc/systemd/system/timers.target.wants/apt-daily-upgrade.timer'.
+Synchronizing state of unattended-upgrades.service with SysV service script with /usr/lib/systemd/systemd-sysv-install.
+Executing: /usr/lib/systemd/systemd-sysv-install disable unattended-upgrades
+Removed '/etc/systemd/system/multi-user.target.wants/unattended-upgrades.service'.
+== Laravel tree
+ℹ️ NOTICE (generate-ssl): SSL mode is off, so we won't generate a self-signed SSL key pair.
+1:APP_NAME=benchmaria
+23:DB_CONNECTION=mariadb
+24:DB_HOST=127.0.0.1
+25:DB_PORT=3306
+26:DB_DATABASE=benchmaria
+27:DB_USERNAME=root
+28:DB_PASSWORD=
+40:CACHE_STORE=redis
+45:REDIS_CLIENT=phpredis
+46:REDIS_HOST=127.0.0.1
+47:REDIS_PASSWORD=null
+48:REDIS_PORT=6379
+52:MAIL_HOST=127.0.0.1
+53:MAIL_PORT=1025
+== the whole suite of the crate
+test result: ok. 1656 passed; 0 failed; 37 ignored; 0 measured; 0 filtered out; finished in 61.64s
+== the Engine is detected available
+[bench] detect PodmanStatus { installed: true, version: Some("5.7.0"), minimum_version: "5.4", platform_supported: true, probe_error: None, wsl_command: None, unavailable_reason: None }
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1692 filtered out; finished in 0.75s
+== native services
+[bench] php 8.4 installed in 3.970701645s
+[bench] native mariadb:12:3306 up in 11.616852362s
+[bench] native redis:8:6379 up in 1.036508575s
+[bench] native mysql:9:3307 up in 14.674306964s
+[bench] native valkey:9:6380 up in 557.74096ms
+[bench] native postgresql:18:5432 up in 4.069626089s
+[bench] natives held
+== MariaDB 12 and Redis 8
+
+== seed native
+4
+rows=2
+label before: ? /home/admin/Sites/benchmaria
+
+== enter
+[bench] enter benchmaria in 32.478755908s: Ok(())
+[bench] linger_warning=None
+[bench] network_online_warning=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1692 filtered out; finished in 32.52s
+
+== read from the pod, port 20000
+{"rows":["native-1","native-2"],"cache":"seeded-natively","pod_cache":null,"user":"0"}
+label after: ? /home/admin/Sites/benchmaria
+
+== write from the pod
+{"bytes":3,"file":"\/home\/admin\/Sites\/benchmaria\/storage\/app\/bench-pod.txt"}
+-rw-r--r-- 1 1000 1000 3 Nov 16 01:09 /home/admin/Sites/benchmaria/storage/app/bench-pod.txt
+
+== return
+[bench] plan NativeSwitchPlan { installs: [], env_writes: [], warnings: [] }
+[bench] plan applied in 7.818023114s: Ok(())
+[bench] return in 8.979851905s: Ok(())
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1692 filtered out; finished in 9.16s
+
+== read natively
+{"rows":["native-1","native-2","pod"],"native":"seeded-natively","pod":"written-by-pod"}
+== MySQL 9 and Valkey 9
+user	host
+root	localhost
+
+== seed native
+4
+rows=2
+label before: ? /home/admin/Sites/benchmysql
+
+== enter
+[bench] enter benchmysql in 34.868170259s: Ok(())
+[bench] linger_warning=None
+[bench] network_online_warning=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1692 filtered out; finished in 34.92s
+
+== read from the pod, port 20001
+{"rows":["native-1","native-2"],"cache":"seeded-natively","pod_cache":null,"user":"0"}
+label after: ? /home/admin/Sites/benchmysql
+
+== write from the pod
+{"bytes":3,"file":"\/home\/admin\/Sites\/benchmysql\/storage\/app\/bench-pod.txt"}
+-rw-r--r-- 1 1000 1000 3 Nov 16 01:10 /home/admin/Sites/benchmysql/storage/app/bench-pod.txt
+
+== return
+[bench] plan NativeSwitchPlan { installs: [], env_writes: [], warnings: [] }
+[bench] plan applied in 9.306049043s: Ok(())
+[bench] log WARN [PHP-FPM 8.4] Port 9084 occupied by orphan PHP process (PID 40177), killing its master (PID 40177) (attempt 1)...
+[bench] return in 11.821169675s: Ok(())
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1692 filtered out; finished in 11.97s
+
+== read natively
+{"rows":["native-1","native-2","pod"],"native":"seeded-natively","pod":"written-by-pod"}
+== PostgreSQL 18 and Redis 8
+CREATE DATABASE
+
+== seed native
+4
+rows=2
+label before: ? /home/admin/Sites/benchpg
+
+== enter
+[bench] enter benchpg in 20.665855419s: Ok(())
+[bench] linger_warning=None
+[bench] network_online_warning=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1692 filtered out; finished in 20.72s
+
+== read from the pod, port 20002
+{"rows":["native-1","native-2"],"cache":"seeded-natively","pod_cache":null,"user":"0"}
+label after: ? /home/admin/Sites/benchpg
+
+== write from the pod
+{"bytes":3,"file":"\/home\/admin\/Sites\/benchpg\/storage\/app\/bench-pod.txt"}
+-rw-r--r-- 1 1000 1000 3 Nov 16 01:10 /home/admin/Sites/benchpg/storage/app/bench-pod.txt
+
+== return
+[bench] plan NativeSwitchPlan { installs: [], env_writes: [], warnings: [] }
+[bench] plan applied in 7.020956846s: Ok(())
+[bench] log WARN [PHP-FPM 8.4] Port 9084 occupied by orphan PHP process (PID 42092), killing its master (PID 42089) (attempt 1)...
+[bench] return in 8.289047826s: Ok(())
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1692 filtered out; finished in 8.48s
+
+== read natively
+{"rows":["native-1","native-2","pod"],"native":"seeded-natively","pod":"written-by-pod"}
+== pod left on for the reads
+[bench] enter benchmaria in 15.448975638s: Ok(())
+[bench] probe in 206.108441ms: Ok(())
+[bench] probe of a tree the user does not own: Err(WriteProbeFailed { path: "/srv/fadogen-bench-foreign", detail: "tee: /srv/fadogen-bench-foreign/.fadogen-write-probe-fadogen-write-probe-1794791468850231333-1: Permission denied" })
+== generator
+fadogen-benchmaria-c134488b-mariadb12-data-volume.service
+fadogen-benchmaria-c134488b-redis8-data-volume.service
+fadogen-benchmaria-cache.service
+fadogen-benchmaria-db.service
+fadogen-benchmaria-php.service
+fadogen-benchmaria-pod.service
+== pod service
+[Unit]
+[X-Pod]
+[Service]
+TimeoutStartSec=90
+ExecStartPre=/usr/bin/podman pod create --infra-conmon-pidfile=%t/%N.pid --replace --exit-policy stop --publish 127.0.0.1:20000:8080 --network pasta:--map-host-loopback,169.254.1.3 --infra-name fadogen-benchmaria-infra --name fadogen-benchmaria
+Type=forking
+Restart=on-failure
+[Install]
+WantedBy=default.target
+== TimeoutStartUSec
+pod TimeoutStartUSec=1min 30s
+php TimeoutStartUSec=1min 30s
+db TimeoutStartUSec=1min 30s
+cache TimeoutStartUSec=1min 30s
+== php member
+--user 0:0 -v /home/admin/Sites/benchmaria:/home/admin/Sites/benchmaria:z -- --pod fadogen-benchmaria 
+uid=0(root) gid=0(root) groups=0(root)
+== pasta
+44095 /usr/bin/pasta --config-net --map-host-loopback 169.254.1.3 -t 127.0.0.1/20000-20000:8080-8080 --dns-forward 169.254.1.1 -u none -T none -U none --no-map-gw --quiet --netns /run/user/1000/netns/netns-64dc9439-8066-72bb-c4c7-6c6f5dd6b76c --map-guest-addr 
+== published port
+LISTEN 0      128        127.0.0.1:20000 0.0.0.0:*
+== linger
+Linger=yes
+total 0
+-rw-r--r-- 1 root root 0 Nov 16 01:08 admin
+== network-online
+active
+== caddy project file
+# Project: benchmaria
+# Auto-generated by Fadogen
+https://benchmaria.dev.localhost {
+    tls {
+        issuer internal {
+            ca local
+        }
+    }
+    reverse_proxy 127.0.0.1:20000
+}
+== shared services and proxy
+caddy
+mailpit
+typesense-30.2
+./mailpit v1.31.1 compiled with go1.27.1 on linux/arm64
+v2.11.4 h1:XKxkMTgNSizEvKG6QHue6cAsFOteU2qA61w2tKkCWi0=
+typesense 30.2
+LISTEN 0      4096       127.0.0.1:1025  0.0.0.0:*
+LISTEN 0      4096       127.0.0.1:8108  0.0.0.0:*
+LISTEN 0      4096       127.0.0.1:8025  0.0.0.0:*
+== env of the member
+{"MAIL_HOST":"169.254.1.3","TYPESENSE_HOST":false,"AWS_ENDPOINT":false,"REVERB_HOST":false,"DB_HOST":"127.0.0.1","REDIS_HOST":"127.0.0.1"}
+== typesense from the member
+{"ok":true}
+== mailpit ui from the member
+200
+== mail through Laravel
+{"sent":true,"host":"169.254.1.3"}
+{"total":1,"first":{"Subject":"Fadogen bench","To":"bench@example.com"}}
+{"rows":["native-1","native-2","pod"],"cache":"seeded-natively","pod_cache":"written-by-pod","user":"0"}
+== exec window of issue #204
+242 ms unit=activating exec rc=125 Error: no container with name or ID "fadogen-benchmaria-db" found: no such container 
+696 ms unit=activating exec rc=0 
+boot_id before: 19bf33fa-bfc2-4999-9170-29567514f20a
+boot_id after:  2d682c18-4d81-403a-888e-d1fb5f7be9d4
+State=lingering
+Linger=yes
+Id=fadogen-benchmaria-pod.service
+ActiveState=active
+ActiveEnterTimestamp=Mon 2026-11-16 01:11:38 UTC
+== launch pass after the reboot
+[bench] launch pass in 613.166273ms: None
+[bench] linger_warning=None
+[bench] network_online_warning=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1692 filtered out; finished in 0.66s
+ActiveEnterTimestamp=Mon 2026-11-16 01:11:38 UTC
+== admin API of the Proxy local out of reach of the pod
+[bench] admin socket /home/admin/fadogen-bench/app/caddy/admin.sock mode 600
+[bench] admin witness, HTTP port from the pod: (Some(0), "301")
+[bench] admin read from the pod: (Some(7), "000")
+[bench] admin read from the pod, Host forged: (Some(7), "000")
+[bench] admin load from the pod, Host forged: (Some(7), "000")
+[bench] reload through the socket: Ok(())
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1692 filtered out; finished in 0.67s
+== admin socket of the pinned Caddy
+test domain::services::caddy::admin_socket_tests::a_killed_proxy_local_restarts_over_its_stale_socket ... ok
+test domain::services::caddy::admin_socket_tests::a_socket_path_too_long_stops_caddy_instead_of_leaving_it_without_api ... ok
+test domain::services::caddy::admin_socket_tests::the_proxy_local_serves_its_admin_api_on_the_private_socket_only ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1690 filtered out; finished in 0.48s
+== AppArmor denials
+AppArmor DENIED: 0
+Logs: /Users/florian/Developer/fadogen/bench-194/bench-194-results/bench-ubuntu-server
+Holding fadogen-bench192-ubuntu-812680: ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/var/folders/h_/6hwwmdw95q7fw_k0y_wqnb400000gn/T/tmp.Jr46cbiJIH/known_hosts -i /var/folders/h_/6hwwmdw95q7fw_k0y_wqnb400000gn/T/tmp.Jr46cbiJIH/key admin@192.168.64.48
+Deleted disposable VM: fadogen-bench192-ubuntu-812680
+FADOGEN_LINUX_BENCH_HOLD=$PWD/$R/HOLD-server make test-linux-bench    0.60s user 1.13s system 0% cpu 19:09.62 total

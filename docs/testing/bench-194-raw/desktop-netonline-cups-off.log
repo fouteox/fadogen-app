@@ -1,0 +1,103 @@
+cups-browsed.service: WantedBy=multi-user.target ActiveState=active UnitFileState=enabled ConditionResult=yes 
+whoopsie.service: WantedBy= ActiveState=inactive UnitFileState=static ConditionResult=no 
+fwupd-refresh.service: WantedBy= ActiveState=inactive UnitFileState=static ConditionResult=no 
+cloud-config.service: WantedBy=cloud-init.target cloud-final.service ActiveState=inactive UnitFileState=enabled ConditionResult=no 
+Nov 16 01:44:30 fadogen-ubuntu2604-desktop-base systemd[1]: Started whoopsie.path - Start whoopsie on modification of the /var/crash directory.
+Nov 16 01:44:30 fadogen-ubuntu2604-desktop-base systemd[1]: Reached target network-online.target - Network is Online.
+Nov 16 01:44:30 fadogen-ubuntu2604-desktop-base systemd[1]: Started cups-browsed.service - Make remote CUPS printers available locally.
+$ sudo systemctl disable cups-browsed.service whoopsie.service
+Synchronizing state of whoopsie.service with SysV service script with /usr/lib/systemd/systemd-sysv-install.
+Executing: /usr/lib/systemd/systemd-sysv-install disable whoopsie
+Removed '/etc/systemd/system/multi-user.target.wants/cups-browsed.service'.
+Disabling 'whoopsie.service', but its triggering units are still active:
+whoopsie.path
+rc=0
+boot_id before: 2b45d815-cf07-4949-ab72-b6e75d95c1d0
+boot_id after:  21bcf17e-0d88-493e-817d-2e2302dae477
+
+$ (tart exec, no logind session) loginctl list-sessions --no-legend; loginctl show-user admin -p State -p Linger
+ 1  1000 admin       -     1138 manager       -    no -
+ 2 60578 gdm-greeter -     1527 manager-early -    no -
+c1 60578 gdm-greeter seat0 1519 greeter       tty1 no -
+State=lingering
+Linger=yes
+[rc=0]
+
+$ (tart exec, no logind session) systemctl is-active network-online.target; systemctl show network-online.target -p ActiveEnterTimestamp
+inactive
+ActiveEnterTimestamp=
+[rc=0]
+
+$ (tart exec, no logind session) systemctl list-dependencies --reverse network-online.target --no-pager
+network-online.target
+○ ├─cloud-config.service
+○ ├─cloud-final.service
+○ ├─fwupd-refresh.service
+○ └─whoopsie.service
+[rc=0]
+
+$ (tart exec, no logind session) systemctl show -p WantedBy -p RequiredBy network-online.target
+RequiredBy=
+WantedBy=cloud-config.service whoopsie.service fwupd-refresh.service cloud-final.service
+[rc=0]
+
+$ (tart exec, no logind session) for u in NetworkManager-wait-online.service systemd-networkd-wait-online.service NetworkManager.service systemd-networkd.service cloud-init.service cloud-config.service cloud-final.service cloud-init-network.service; do printf "%s: " $u; systemctl show $u -p LoadState -p UnitFileState -p ActiveState -p Result | tr "\n" " "; echo; done
+NetworkManager-wait-online.service: LoadState=loaded ActiveState=inactive UnitFileState=enabled Result=success 
+systemd-networkd-wait-online.service: LoadState=loaded ActiveState=inactive UnitFileState=disabled Result=success 
+NetworkManager.service: LoadState=loaded ActiveState=active UnitFileState=enabled Result=success 
+systemd-networkd.service: LoadState=loaded ActiveState=inactive UnitFileState=disabled Result=success 
+cloud-init.service: LoadState=not-found ActiveState=inactive UnitFileState= Result=success 
+cloud-config.service: LoadState=loaded ActiveState=inactive UnitFileState=enabled Result=success 
+cloud-final.service: LoadState=loaded ActiveState=inactive UnitFileState=enabled Result=success 
+cloud-init-network.service: LoadState=loaded ActiveState=inactive UnitFileState=enabled Result=success 
+[rc=0]
+
+$ (tart exec, no logind session) ls /etc/netplan/ && sudo cat /etc/netplan/*.yaml; ls /etc/cloud/cloud-init.disabled 2>&1
+00-installer-config.yaml
+01-network-manager-all.yaml
+# This is the network config written by 'subiquity'
+network:
+  ethernets:
+    enp0s1:
+      dhcp4: true
+      dhcp6: true
+      match:
+        macaddress: a2:39:99:59:5b:2c
+      set-name: enp0s1
+  version: 2
+# Let NetworkManager manage all devices on this system
+network:
+  version: 2
+  renderer: NetworkManager
+/etc/cloud/cloud-init.disabled
+[rc=0]
+
+$ (tart exec, no logind session) sudo -u admin XDG_RUNTIME_DIR=/run/user/1000 systemctl --user show podman-user-wait-network-online.service -p ExecMainStartTimestamp -p ExecMainExitTimestamp -p Result -p ActiveState
+ActiveState=failed
+Result=timeout
+ExecMainStartTimestamp=Mon 2026-11-16 01:46:53 UTC
+ExecMainExitTimestamp=Mon 2026-11-16 01:48:22 UTC
+[rc=0]
+
+$ (tart exec, no logind session) sudo -u admin XDG_RUNTIME_DIR=/run/user/1000 systemctl --user show fadogen-benchmaria-pod.service -p ActiveState -p ActiveEnterTimestamp
+ActiveState=active
+ActiveEnterTimestamp=Mon 2026-11-16 01:48:22 UTC
+[rc=0]
+
+$ (tart exec, no logind session) sudo -u admin XDG_RUNTIME_DIR=/run/user/1000 journalctl --user -u podman-user-wait-network-online.service -b --no-pager | tail -5
+Nov 16 01:48:22 fadogen-ubuntu2604-desktop-base systemd[1138]: podman-user-wait-network-online.service: start operation timed out. Terminating.
+Nov 16 01:48:22 fadogen-ubuntu2604-desktop-base systemd[1138]: podman-user-wait-network-online.service: Main process exited, code=killed, status=15/TERM
+Nov 16 01:48:22 fadogen-ubuntu2604-desktop-base systemd[1138]: podman-user-wait-network-online.service: Failed with result 'timeout'.
+Nov 16 01:48:22 fadogen-ubuntu2604-desktop-base systemd[1138]: Failed to start podman-user-wait-network-online.service - Wait for system level network-online.target as user..
+Nov 16 01:48:22 fadogen-ubuntu2604-desktop-base systemd[1138]: podman-user-wait-network-online.service: Consumed 1.149s CPU time over 1min 30.013s wall clock time, 4.6M memory peak.
+[rc=0]
+
+$ (tart exec, no logind session) systemd-analyze blame --no-pager | grep -i -E "wait-online|cloud" 
+[rc=1]
+
+$ . ~/bench-env.sh; bench_test commands::services::mode::linux_bench_tests::linux_bench_replays_the_launch_pass | grep "bench\] \(launch\|linger\|network\)\|test result"
+[bench] launch pass in 574.316246ms: None
+[bench] linger_warning=None
+[bench] network_online_warning=Some(NetworkOnlineInactive { command: "sudo mkdir -p /etc/systemd/system/user@1000.service.d\nprintf '[Unit]\\nWants=network-online.target\\nAfter=network-online.target\\n' | sudo tee /etc/systemd/system/user@1000.service.d/fadogen-network.conf >/dev/null\nsudo systemctl daemon-reload\nsudo systemctl start network-online.target", state: "inactive" })
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1692 filtered out; finished in 0.62s
+[rc=0]

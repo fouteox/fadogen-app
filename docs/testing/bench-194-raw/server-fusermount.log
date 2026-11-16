@@ -1,0 +1,176 @@
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base podman[39936]: 2026-11-16 01:09:29.445734886 +0000 UTC m=+0.041531054 container exec_died f58f21f4bf2c3b49aaf8ab671a56741a7acc51c12c6180bce87afb412c97ff92 (image=docker.io/library/redis:8.10.1, name=fado
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base podman[39852]: 2026-11-16 01:09:29.464031005 +0000 UTC m=+6.177400448 container exec_died f58f21f4bf2c3b49aaf8ab671a56741a7acc51c12c6180bce87afb412c97ff92 (image=docker.io/library/redis:8.10.1, name=fado
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base systemd[1370]: Started podman-39947.scope.
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base podman[39947]: 2026-11-16 01:09:29.566419533 +0000 UTC m=+0.054940104 container exec f58f21f4bf2c3b49aaf8ab671a56741a7acc51c12c6180bce87afb412c97ff92 (image=docker.io/library/redis:8.10.1, name=fadogen-b
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base podman[40008]: 2026-11-16 01:09:29.625816653 +0000 UTC m=+0.038251454 container exec_died f58f21f4bf2c3b49aaf8ab671a56741a7acc51c12c6180bce87afb412c97ff92 (image=docker.io/library/redis:8.10.1, name=fado
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base podman[39947]: 2026-11-16 01:09:29.641760855 +0000 UTC m=+0.130281468 container exec_died f58f21f4bf2c3b49aaf8ab671a56741a7acc51c12c6180bce87afb412c97ff92 (image=docker.io/library/redis:8.10.1, name=fado
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base systemd[1370]: Reload requested from client PID 40023 ('systemctl')...
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base systemd[1370]: Reloading...
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base systemd[1370]: Reloading finished in 36 ms.
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base systemd[1370]: Stopping fadogen-benchmaria-cache.service - Fadogen project benchmaria cache...
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base systemd[1370]: Stopping fadogen-benchmaria-db.service - Fadogen project benchmaria database...
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base systemd[1370]: Stopping fadogen-benchmaria-php.service - Fadogen project benchmaria PHP...
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base fadogen-benchmaria-db[39057]: 2026-11-16  1:09:29 0 [Note] mariadbd (initiated by: unknown): Normal shutdown
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base fadogen-benchmaria-db[39057]: 2026-11-16  1:09:29 0 [Note] InnoDB: FTS optimize thread exiting.
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base fadogen-benchmaria-db[39057]: 2026-11-16  1:09:29 0 [Note] InnoDB: Starting shutdown...
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base fadogen-benchmaria-db[39057]: 2026-11-16  1:09:29 0 [Note] InnoDB: Dumping buffer pool(s) to /var/lib/mysql/ib_buffer_pool
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base fadogen-benchmaria-db[39057]: 2026-11-16  1:09:29 0 [Note] InnoDB: Buffer pool(s) dump completed at 261116  1:09:29
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base fadogen-benchmaria-db[39057]: 2026-11-16  1:09:29 0 [Note] InnoDB: Removed temporary tablespace data file: "./ibtmp1"
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base fadogen-benchmaria-db[39057]: 2026-11-16  1:09:29 0 [Note] Shutdown completed; log sequence number 80375; transaction id 76
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base fadogen-benchmaria-db[39057]: 2026-11-16  1:09:29 0 [Note] mariadbd: Shutdown complete
+Nov 16 01:09:29 fadogen-ubuntu2604-server-base podman[40037]: 2026-11-16 01:09:29.963614898 +0000 UTC m=+0.122923323 container died 36eae113efdb7b7747d7ad6912d16c18c0400c14f6387013c9e27ed3ceccdf4c (image=docker.io/library/mariadb:12.3.3, name=fadogen
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base podman[40037]: 2026-11-16 01:09:30.058633241 +0000 UTC m=+0.217941666 container remove 36eae113efdb7b7747d7ad6912d16c18c0400c14f6387013c9e27ed3ceccdf4c (image=docker.io/library/mariadb:12.3.3, name=fadog
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base fadogen-benchmaria-db[40037]: fadogen-benchmaria-db
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base fadogen-benchmaria-cache[39087]: 1:signal-handler (1794791370) Received SIGTERM scheduling shutdown...
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base fadogen-benchmaria-cache[39087]: 1:M 16 Nov 2026 01:09:30.095 * User requested shutdown...
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base fadogen-benchmaria-cache[39087]: 1:M 16 Nov 2026 01:09:30.095 * Saving the final RDB snapshot before exiting.
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base fadogen-benchmaria-cache[39087]: 1:M 16 Nov 2026 01:09:30.095 * BGSAVE done, 2 keys saved, 0 keys skipped, 336 bytes written.
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base fadogen-benchmaria-cache[39087]: 1:M 16 Nov 2026 01:09:30.111 * DB saved on disk
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base fadogen-benchmaria-cache[39087]: 1:M 16 Nov 2026 01:09:30.111 # Redis is now ready to exit, bye bye...
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base podman[40036]: 2026-11-16 01:09:30.118463622 +0000 UTC m=+0.277728883 container died f58f21f4bf2c3b49aaf8ab671a56741a7acc51c12c6180bce87afb412c97ff92 (image=docker.io/library/redis:8.10.1, name=fadogen-b
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base podman[40036]: 2026-11-16 01:09:30.216481002 +0000 UTC m=+0.375746263 container remove f58f21f4bf2c3b49aaf8ab671a56741a7acc51c12c6180bce87afb412c97ff92 (image=docker.io/library/redis:8.10.1, name=fadogen
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base fadogen-benchmaria-cache[40036]: fadogen-benchmaria-cache
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base fadogen-benchmaria-php[39175]: 2026/11/16 01:09:30.232        INFO        shutting down apps, then terminating        {"signal": "SIGTERM"}
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base fadogen-benchmaria-php[39175]: 2026/11/16 01:09:30.232        WARN        exiting; byeee!! 👋        {"signal": "SIGTERM"}
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base fadogen-benchmaria-php[39175]: 2026/11/16 01:09:30.232        INFO        http        servers shutting down with eternal grace period
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base fadogen-benchmaria-php[39175]: 2026/11/16 01:09:30.233        INFO        frankenphp        FrankenPHP stopped 🐘
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base fadogen-benchmaria-php[39175]: 2026/11/16 01:09:30.235        INFO        shutdown complete        {"signal": "SIGTERM", "exit_code": 0}
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base podman[40038]: 2026-11-16 01:09:30.242939834 +0000 UTC m=+0.402370791 container died 78d3e906af150f04202eca9efec4994eb7c5878b82a4de24fdd03c9065e53239 (image=docker.io/serversideup/php:8.4.23-frankenphp-v
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base podman[40038]: 2026-11-16 01:09:30.328600132 +0000 UTC m=+0.488031090 container remove 78d3e906af150f04202eca9efec4994eb7c5878b82a4de24fdd03c9065e53239 (image=docker.io/serversideup/php:8.4.23-frankenphp
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base fadogen-benchmaria-php[40038]: fadogen-benchmaria-php
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base podman[40037]: 2026-11-16 01:09:30.329049892 +0000 UTC m=+0.488358317 pod stop 0c0c8525d20ae4c79dad68aafc0738fb997879f82db1bdc78406af113b307705 (image=, name=fadogen-benchmaria)
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base podman[40037]: 2026-11-16 01:09:30.354825272 +0000 UTC m=+0.514133696 container died d12406940fd6a3c98af1cad81bfc217e877ad48c3e430d513ba4928ccc011ece (image=, name=fadogen-benchmaria-infra, PODMAN_SYSTEM
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base kernel: audit: type=1400 audit(1794791370.435:216): apparmor="DENIED" operation="capable" class="cap" profile="fusermount3" pid=40116 comm="fusermount3" capability=1  capname="dac_override"
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base podman[40037]: 2026-11-16 01:09:30.48667996 +0000 UTC m=+0.645988385 container cleanup d12406940fd6a3c98af1cad81bfc217e877ad48c3e430d513ba4928ccc011ece (image=, name=fadogen-benchmaria-infra, pod_id=0c0c
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base systemd[1370]: Removed slice user-libpod_pod_0c0c8525d20ae4c79dad68aafc0738fb997879f82db1bdc78406af113b307705.slice - cgroup user-libpod_pod_0c0c8525d20ae4c79dad68aafc0738fb997879f82db1bdc78406af113b3077
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base podman[40037]: 2026-11-16 01:09:30.544262708 +0000 UTC m=+0.703571091 pod stop 0c0c8525d20ae4c79dad68aafc0738fb997879f82db1bdc78406af113b307705 (image=, name=fadogen-benchmaria)
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base podman[40038]: 2026-11-16 01:09:30.547582265 +0000 UTC m=+0.707013222 pod stop 0c0c8525d20ae4c79dad68aafc0738fb997879f82db1bdc78406af113b307705 (image=, name=fadogen-benchmaria)
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base podman[40036]: 2026-11-16 01:09:30.551336457 +0000 UTC m=+0.710601717 pod stop 0c0c8525d20ae4c79dad68aafc0738fb997879f82db1bdc78406af113b307705 (image=, name=fadogen-benchmaria)
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base podman[40122]: 2026-11-16 01:09:30.569402717 +0000 UTC m=+0.013345387 pod stop 0c0c8525d20ae4c79dad68aafc0738fb997879f82db1bdc78406af113b307705 (image=, name=fadogen-benchmaria)
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base systemd[1370]: Stopped fadogen-benchmaria-php.service - Fadogen project benchmaria PHP.
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base systemd[1370]: fadogen-benchmaria-php.service: Consumed 284ms CPU time over 33.278s wall clock time, 68.2M memory peak.
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base systemd[1370]: Stopped fadogen-benchmaria-db.service - Fadogen project benchmaria database.
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base systemd[1370]: fadogen-benchmaria-db.service: Consumed 3.333s CPU time over 33.282s wall clock time, 137.3M memory peak.
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base systemd[1370]: Stopped fadogen-benchmaria-cache.service - Fadogen project benchmaria cache.
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base fadogen-benchmaria-pod[40122]: fadogen-benchmaria
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base podman[40163]: 2026-11-16 01:09:30.65744043 +0000 UTC m=+0.072639307 container remove d12406940fd6a3c98af1cad81bfc217e877ad48c3e430d513ba4928ccc011ece (image=, name=fadogen-benchmaria-infra, pod_id=0c0c8
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base podman[40163]: 2026-11-16 01:09:30.673630531 +0000 UTC m=+0.088829408 pod remove 0c0c8525d20ae4c79dad68aafc0738fb997879f82db1bdc78406af113b307705 (image=, name=fadogen-benchmaria)
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base fadogen-benchmaria-pod[40163]: 0c0c8525d20ae4c79dad68aafc0738fb997879f82db1bdc78406af113b307705
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base systemd[1370]: Stopped fadogen-benchmaria-pod.service - Fadogen project benchmaria.
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base systemd[1370]: Started podman-40191.scope.
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base podman[40191]: 2026-11-16 01:09:30.898543993 +0000 UTC m=+0.040848186 container create ce8afeff8f20e0688a4f4724604d589f1766dcc2bf95ff684c94688a71014046 (image=docker.io/serversideup/php:8.4.23-frankenphp
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base kernel: overlayfs: fs on '/home/admin/.local/share/containers/storage/overlay/l/AINTGIBJB6ADZRTOKUHQ2NPZLE' does not support file handles, falling back to xino=off.
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base systemd[1370]: Started libpod-conmon-ce8afeff8f20e0688a4f4724604d589f1766dcc2bf95ff684c94688a71014046.scope.
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base systemd[1370]: Started libpod-ce8afeff8f20e0688a4f4724604d589f1766dcc2bf95ff684c94688a71014046.scope - libcrun container.
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base podman[40191]: 2026-11-16 01:09:30.948728267 +0000 UTC m=+0.091032460 container init ce8afeff8f20e0688a4f4724604d589f1766dcc2bf95ff684c94688a71014046 (image=docker.io/serversideup/php:8.4.23-frankenphp-v
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base podman[40191]: 2026-11-16 01:09:30.949883185 +0000 UTC m=+0.092187419 container start ce8afeff8f20e0688a4f4724604d589f1766dcc2bf95ff684c94688a71014046 (image=docker.io/serversideup/php:8.4.23-frankenphp-
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base podman[40191]: 2026-11-16 01:09:30.963543216 +0000 UTC m=+0.105847450 container attach ce8afeff8f20e0688a4f4724604d589f1766dcc2bf95ff684c94688a71014046 (image=docker.io/serversideup/php:8.4.23-frankenphp
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base podman[40191]: 2026-11-16 01:09:30.878979339 +0000 UTC m=+0.021283532 image pull f4ed2b616b62d75a3196f896d4f1ffcbab78344709ef07de22ed5232b851105d docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: 
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: --------------------------------------------------------------------
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]:  ____                             ____  _     _        _   _
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: / ___|  ___ _ ____   _____ _ __  / ___|(_) __| | ___  | | | |_ __
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: \___ \ / _ \  __\ \ / / _ \  __| \___ \| |/ _` |/ _ \ | | | |  _ \
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]:  ___) |  __/ |   \ V /  __/ |     ___) | | (_| |  __/ | |_| | |_) |
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: |____/ \___|_|    \_/ \___|_|    |____/|_|\__,_|\___|  \___/| .__/
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]:                                                             |_|
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: 
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: Brought to you by serversideup.net
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: --------------------------------------------------------------------
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: 
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: 📚 Documentation: https://serversideup.net/php/docs
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: 💬 Get Help: https://serversideup.net/php/community
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: 🙌 Sponsor: https://serversideup.net/sponsor
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: 
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: -------------------------------------
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: ℹ️ Container Information
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: -------------------------------------
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: 📦 Versions
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: • Image:         v4.5.1-30387987399
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: • PHP:           8.4.23
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: • OS:            Debian GNU/Linux 13 (trixie)
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: 
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: 👤 Container User
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: • User:          root
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: • UID:           0
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: • GID:           0
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: 
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: ⚡ Performance
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: • OPcache:       ❌ Disabled
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: • Memory Limit:  256M
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: • Upload Limit:  100M
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: 
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: 🔄 Runtime
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: • Docker CMD:     php artisan tinker --execute echo json_encode(["rows"=>DB::table("bench_rows")->orderBy("id")->pluck("label"), "native"=>Cache::get("bench-native-key"), "pod"=>
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: 
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: 👉 [NOTICE]: Improve PHP performance by setting PHP_OPCACHE_ENABLE=1 (recommended for production).
+Nov 16 01:09:30 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: ℹ️ NOTICE (generate-ssl): SSL mode is off, so we won't generate a self-signed SSL key pair.
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base unruffled_shamir[40215]: {"rows":["native-1","native-2","pod"],"native":"seeded-natively","pod":"written-by-pod"}
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base podman[40191]: 2026-11-16 01:09:31.065829043 +0000 UTC m=+0.208133278 container died ce8afeff8f20e0688a4f4724604d589f1766dcc2bf95ff684c94688a71014046 (image=docker.io/serversideup/php:8.4.23-frankenphp-v
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base podman[40191]: 2026-11-16 01:09:31.171536211 +0000 UTC m=+0.313840446 container remove ce8afeff8f20e0688a4f4724604d589f1766dcc2bf95ff684c94688a71014046 (image=docker.io/serversideup/php:8.4.23-frankenphp
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base sshd-session[38556]: Received disconnect from 192.168.64.1 port 50248:11: disconnected by user
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base sshd-session[38556]: Disconnected from user admin 192.168.64.1 port 50248
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base sshd-session[38497]: pam_unix(sshd:session): session closed for user admin
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base systemd-logind[919]: Session 12 logged out. Waiting for processes to exit.
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base sshd-session[40249]: Accepted publickey for admin from 192.168.64.1 port 50312 ssh2: ED25519 SHA256:f/JoTbHF+NxrW3nBfvPSzB0M8E2o4RyNMQzQedGUWz0
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base sshd-session[40249]: pam_unix(sshd:session): session opened for user admin(uid=1000) by admin(uid=0)
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base systemd-logind[919]: New session '13' of user 'admin' with class 'user' and type 'tty'.
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base systemd[1]: Started session-13.scope - Session 13 of User admin.
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base systemd[1370]: Started podman-40343.scope.
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base podman[40343]: 2026-11-16 01:09:31.874374353 +0000 UTC m=+0.034696040 container create 8aeb690406f24f86873025ea39cbdb6c8f537808bd0b7509c8eeef4581abd7d2 (image=docker.io/serversideup/php:8.4.23-frankenphp
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base kernel: overlayfs: fs on '/home/admin/.local/share/containers/storage/overlay/l/AINTGIBJB6ADZRTOKUHQ2NPZLE' does not support file handles, falling back to xino=off.
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base systemd[1370]: Started libpod-conmon-8aeb690406f24f86873025ea39cbdb6c8f537808bd0b7509c8eeef4581abd7d2.scope.
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base systemd[1370]: Started libpod-8aeb690406f24f86873025ea39cbdb6c8f537808bd0b7509c8eeef4581abd7d2.scope - libcrun container.
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base podman[40343]: 2026-11-16 01:09:31.924505422 +0000 UTC m=+0.084827109 container init 8aeb690406f24f86873025ea39cbdb6c8f537808bd0b7509c8eeef4581abd7d2 (image=docker.io/serversideup/php:8.4.23-frankenphp-v
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base podman[40343]: 2026-11-16 01:09:31.925605344 +0000 UTC m=+0.085927031 container start 8aeb690406f24f86873025ea39cbdb6c8f537808bd0b7509c8eeef4581abd7d2 (image=docker.io/serversideup/php:8.4.23-frankenphp-
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base podman[40343]: 2026-11-16 01:09:31.94057424 +0000 UTC m=+0.100895885 container attach 8aeb690406f24f86873025ea39cbdb6c8f537808bd0b7509c8eeef4581abd7d2 (image=docker.io/serversideup/php:8.4.23-frankenphp-
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base podman[40343]: 2026-11-16 01:09:31.856544118 +0000 UTC m=+0.016865805 image pull f4ed2b616b62d75a3196f896d4f1ffcbab78344709ef07de22ed5232b851105d docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: 
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: --------------------------------------------------------------------
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]:  ____                             ____  _     _        _   _
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: / ___|  ___ _ ____   _____ _ __  / ___|(_) __| | ___  | | | |_ __
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: \___ \ / _ \  __\ \ / / _ \  __| \___ \| |/ _` |/ _ \ | | | |  _ \
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]:  ___) |  __/ |   \ V /  __/ |     ___) | | (_| |  __/ | |_| | |_) |
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: |____/ \___|_|    \_/ \___|_|    |____/|_|\__,_|\___|  \___/| .__/
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]:                                                             |_|
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: 
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: Brought to you by serversideup.net
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: --------------------------------------------------------------------
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: 
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: 📚 Documentation: https://serversideup.net/php/docs
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: 💬 Get Help: https://serversideup.net/php/community
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: 🙌 Sponsor: https://serversideup.net/sponsor
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: 
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: -------------------------------------
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: ℹ️ Container Information
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: -------------------------------------
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: 📦 Versions
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: • Image:         v4.5.1-30387987399
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: • PHP:           8.4.23
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: • OS:            Debian GNU/Linux 13 (trixie)
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: 
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: 👤 Container User
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: • User:          root
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: • UID:           0
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: • GID:           0
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: 
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: ⚡ Performance
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: • OPcache:       ❌ Disabled
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: • Memory Limit:  256M
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: • Upload Limit:  100M
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: 
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: 🔄 Runtime
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: • Docker CMD:     php artisan migrate:fresh --force
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: 
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: 👉 [NOTICE]: Improve PHP performance by setting PHP_OPCACHE_ENABLE=1 (recommended for production).
+Nov 16 01:09:31 fadogen-ubuntu2604-server-base thirsty_goldwasser[40368]: ℹ️ NOTICE (generate-ssl): SSL mode is off, so we won't generate a self-signed SSL key pair.
+----
+      4 01:02
+      9 01:04
+      4 01:07
+      6 01:08
+      8 01:10
+      8 01:11
+/usr/bin/fusermount3
+fuse3: /usr/bin/fusermount3
+-rwsr-xr-x 1 root root 68024 Mar 21  2026 /usr/bin/fusermount3
