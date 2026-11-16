@@ -105,7 +105,15 @@ mod tests {
     fn a_live_caddy_is_found_by_its_caddyfile() {
         let dir = tempfile::tempdir().expect("temp dir");
         let fake = dir.path().join("caddy");
-        std::fs::copy("/bin/sh", &fake).expect("copy sh");
+        // Copied by a child process, for the reason `shared::test_exec`
+        // gives: a write descriptor held here would make the exec race
+        // `ETXTBSY` against a fork of another test thread.
+        let copied = std::process::Command::new("cp")
+            .arg("/bin/sh")
+            .arg(&fake)
+            .status()
+            .expect("run cp");
+        assert!(copied.success());
         let caddyfile = dir.path().join("Caddyfile");
         let spawn = |config: &Path| {
             std::process::Command::new(&fake)

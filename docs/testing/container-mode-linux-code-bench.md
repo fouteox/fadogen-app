@@ -199,6 +199,24 @@ Défaut du banc trouvé en chemin : `bench_state` n'appelait pas `ensure_certs_g
 
 Non joué : Fedora 42, la directive ne dépendant pas de la distribution, et Windows, porté par [#315](https://github.com/fouteox/tauri-fadogen/issues/315).
 
+## Rejeu pour #367
+
+Rejeu du 2026-11-16 sur Ubuntu 26.04 serveur, sur l'arbre du commit `9f461728` de la branche qui corrige [#367](https://github.com/fouteox/tauri-fadogen/issues/367), par `make test-linux-bench LINUX_BENCH_DISTRO=ubuntu`, pilote sorti en 0. Le banc rejoue désormais la passe de lancement une seconde fois sans reboot : le Caddy de la première passe survit au processus de test, comme il survit à une app tuée sans son cycle de fermeture, et porte la capacité de fichier qui le rend non dumpable.
+
+```
+== launch pass after the reboot
+[bench] launch pass in 821.986826ms: None
+== launch pass again, without a reboot
+[bench] log WARN [Caddy] Port 80 held by the Caddy of an earlier run (PID 1759), stopping it...
+[bench] launch pass in 708.912927ms: None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1699 filtered out; finished in 0.75s
+caddy processes: 1
+```
+
+Avant le correctif, la même seconde passe rendait `InitFailed("Port 80 is already in use by unknown (PID 0)")`. Les deux étapes du Proxy local qui suivent, API d'administration hors de portée du pod et socket du Caddy épinglé, passent sur le Caddy de la seconde passe.
+
+Au même banc, la suite entière du crate rendait un échec, le nouveau test `a_live_caddy_is_found_by_its_caddyfile`, en `ETXTBSY` : il copiait son faux Caddy depuis le processus de test. Il le copie depuis un enfant, comme `shared::test_exec` écrit ses exécutables. Les deux commits suivants, la lecture du port sous le verrou du démarrage et ce test, n'ont pas été rejoués sur la VM.
+
 ## Ce qui contredit ou déplace l'existant
 
 À lire d'abord. Sept défauts, chacun devenu une issue du milestone, aucun corrigé par ce banc. [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204) le sont depuis, voir le [rejeu](#rejeu-pour-203-et-204), qui renverse aussi le diagnostic du second. [#207](https://github.com/fouteox/tauri-fadogen/issues/207) l'est aussi, voir son [rejeu](#rejeu-pour-207).
