@@ -37,13 +37,19 @@ pub async fn start_caddy_internal(
 ) -> Result<()> {
     info!("[Caddy] Starting Caddy server...");
 
-    if caddy.running.read().await.is_some() {
-        debug!("[Caddy] Already running, skipping start");
-        return Ok(());
-    }
-
-    if let Some(occupant) = port_check::check_port_async(HTTP_PORT).await? {
-        stop_orphan_caddy(occupant).await?;
+    {
+        // Held through the port read and the orphan stop: a concurrent start
+        // spawns under this same guard in `spawn_singleton`, so the Caddy it
+        // is bringing up is recorded before this read, never taken for an
+        // orphan and stopped.
+        let slot = caddy.running.write().await;
+        if slot.is_some() {
+            debug!("[Caddy] Already running, skipping start");
+            return Ok(());
+        }
+        if let Some(occupant) = port_check::check_port_async(HTTP_PORT).await? {
+            stop_orphan_caddy(occupant).await?;
+        }
     }
 
     paths::ensure_dirs()?;
