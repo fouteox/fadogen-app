@@ -1,0 +1,27 @@
+    PID     ELAPSED COMMAND
+   2014       00:32 /home/admin/fadogen-bench/app/bin/caddy run --config /home/a
+[bench] log WARN [Linger] Linger of admin not known to be on: Could not enable linger: Access denied
+[bench] event mode:image-pull-complete
+[bench] log WARN [Caddy] Port 80 is already in use by unknown (PID 0)
+[bench] log ERROR [Startup] Proxy not re-reconciled after the rollout: Port 80 is already in use by unknown (PID 0)
+[bench] event mode:image-pull-complete
+[bench] launch pass in 476.91671ms: Some(InitFailed("Port 80 is already in use by unknown (PID 0)"))
+[bench] status has_container_projects=true has_machine=false machine=None podman=PodmanStatus { installed: true, version: Some("5.7.0"), minimum_version: "5.4", platform_supported: true, probe_error: None, wsl_command: None, unavailable_reason: None }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-pod.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "c134488b", role: Pod }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-php.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "c134488b", role: Php }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-db.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "c134488b", role: Database }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-cache.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "c134488b", role: Cache }) }
+[bench] unit UnitStatus { name: "fadogen-benchmysql-pod.service", active: false, desired_active: false, project: Some(ProjectUnit { identity: "ec5e96ab", role: Pod }) }
+[bench] unit UnitStatus { name: "fadogen-benchmysql-php.service", active: false, desired_active: false, project: Some(ProjectUnit { identity: "ec5e96ab", role: Php }) }
+[bench] unit UnitStatus { name: "fadogen-benchmysql-db.service", active: false, desired_active: false, project: Some(ProjectUnit { identity: "ec5e96ab", role: Database }) }
+[bench] unit UnitStatus { name: "fadogen-benchmysql-cache.service", active: false, desired_active: false, project: Some(ProjectUnit { identity: "ec5e96ab", role: Cache }) }
+[bench] unit UnitStatus { name: "fadogen-benchpg-pod.service", active: false, desired_active: false, project: Some(ProjectUnit { identity: "89a59afd", role: Pod }) }
+[bench] unit UnitStatus { name: "fadogen-benchpg-php.service", active: false, desired_active: false, project: Some(ProjectUnit { identity: "89a59afd", role: Php }) }
+[bench] unit UnitStatus { name: "fadogen-benchpg-db.service", active: false, desired_active: false, project: Some(ProjectUnit { identity: "89a59afd", role: Database }) }
+[bench] unit UnitStatus { name: "fadogen-benchpg-cache.service", active: false, desired_active: false, project: Some(ProjectUnit { identity: "89a59afd", role: Cache }) }
+[bench] linger_warning=Some(LingerDisabled { command: "sudo loginctl enable-linger 'admin'", stderr: "Could not enable linger: Access denied" })
+[bench] network_online_warning=None
+thread 'commands::services::mode::linux_bench_tests::linux_bench_replays_the_launch_pass' (2962) panicked at src/commands/services/mode/linux_bench_tests.rs:299:5:
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1692 filtered out; finished in 0.51s
+    PID    PPID     ELAPSED COMMAND
+   2014       1       00:33 /home/admin/fadogen-bench/app/bin/caddy run --config

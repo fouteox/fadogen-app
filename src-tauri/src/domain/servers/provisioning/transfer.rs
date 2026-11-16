@@ -2,9 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use super::shell_quote;
-use crate::infra::error::Result;
+use crate::infra::error::{InfraError, Result};
 use crate::infra::ssh::SshClient;
+use crate::shared::shell::Script;
 
 /// A single file to place on the remote host, relative to the bundle root.
 pub struct RemoteFile {
@@ -18,8 +18,14 @@ pub struct RemoteFile {
 pub async fn upload_files(ssh: &SshClient, remote_root: &str, files: &[RemoteFile]) -> Result<()> {
     let dirs = parent_dirs(remote_root, files);
     if !dirs.is_empty() {
-        let quoted: Vec<String> = dirs.iter().map(|dir| shell_quote(dir)).collect();
-        ssh.exec(&format!("mkdir -p {}", quoted.join(" "))).await?;
+        let output = ssh.exec(&mkdir_script(&dirs)?).await?;
+        if !output.success() {
+            return Err(InfraError::Ssh(format!(
+                "failed to create the bundle directories (exit {}): {}",
+                output.exit_code,
+                output.stderr.trim()
+            )));
+        }
     }
 
     for file in files {
@@ -28,6 +34,32 @@ pub async fn upload_files(ssh: &SshClient, remote_root: &str, files: &[RemoteFil
     }
 
     Ok(())
+}
+
+/// Sets the file `path` to mode 0600.
+pub(crate) fn make_private(path: &str) -> Result<Script> {
+    let mut script = Script::new();
+    script.var("FILE", path)?;
+    script.line("chmod 600 -- \"$FILE\"");
+    Ok(script)
+}
+
+/// Removes the file `path`, if it exists.
+pub(crate) fn remove_file(path: &str) -> Result<Script> {
+    let mut script = Script::new();
+    script.var("FILE", path)?;
+    script.line("rm -f -- \"$FILE\"");
+    Ok(script)
+}
+
+/// Creates every directory of `dirs`, given as the script's parameters.
+fn mkdir_script(dirs: &[String]) -> Result<Script> {
+    let mut script = Script::new();
+    for dir in dirs {
+        script.arg(dir)?;
+    }
+    script.line("mkdir -p -- \"$@\"");
+    Ok(script)
 }
 
 /// Computes the sorted, de-duplicated set of parent directories that must exist

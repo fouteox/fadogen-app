@@ -10,7 +10,8 @@ endif
 # Where the disposable VM qualification writes its logs.
 VM_LOGS ?= /tmp/fadogen-deployment-qualification
 
-# The distribution of the Linux code bench, debian or fedora, and its logs.
+# The distribution of the Linux code bench, debian, fedora, ubuntu or
+# ubuntu-desktop, and its logs.
 LINUX_BENCH_DISTRO ?= debian
 LINUX_BENCH_LOGS ?= /tmp/fadogen-linux-code-bench
 
@@ -29,6 +30,7 @@ help:
 	@echo "make test-containers   Pinned database images, creates containers on this host"
 	@echo "make test-vm           Deployment through a disposable Tart VM, ~20 minutes"
 	@echo "make test-linux-bench  The Container mode code on a disposable Linux Tart VM, ~40 minutes"
+	@echo "                       LINUX_BENCH_DISTRO=debian, fedora, ubuntu or ubuntu-desktop"
 	@echo ""
 	@echo "make reset             Delete the dev application data"
 
@@ -106,8 +108,10 @@ test-containers:
 test-vm:
 	python3 scripts/testing/qualify-deployment-tart.py --output $(VM_LOGS)
 
-# Clones a disposable Debian or Fedora VM and drives the Container mode of the
-# crate on it. Needs Tart and macOS local network access.
+# Clones a disposable Debian, Fedora or Ubuntu 26.04 VM and drives the
+# Container mode of the crate on it. Needs Tart and macOS local network access.
+# The Ubuntu base images are built locally first by
+# scripts/testing/build-ubuntu-tart-image.sh, server or desktop.
 # See docs/testing/container-mode-linux-code-bench.md.
 test-linux-bench:
 	bash scripts/testing/bench-linux-code.sh $(LINUX_BENCH_DISTRO) $(LINUX_BENCH_LOGS)

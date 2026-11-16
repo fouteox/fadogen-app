@@ -28,15 +28,16 @@ use std::time::Duration;
 use sqlx::SqlitePool;
 use tokio_util::sync::CancellationToken;
 
+use super::model::ProvisioningEvent;
 use super::post_provision;
 use super::service::ADMIN_USER;
 use super::service::REMOTE_ROOT;
-use super::{model::ProvisioningEvent, shell_quote};
 use crate::domain::integrations::credentials::IntegrationCredentials;
 use crate::domain::integrations::providers::cloudflare;
 use crate::domain::servers::error::{Result, ServerError};
 use crate::domain::teams::model::Server;
 use crate::infra::error::InfraError;
+use crate::shared::shell::Script;
 
 /// Keep polling the Cloudflare connections API for this long while waiting for the
 /// freshly swapped connector to register at the edge before repointing DNS.
@@ -101,6 +102,29 @@ const CONNECTOR_SECRET_NAME: &str = "cloudflared-token";
 /// The connector's Quadlet-generated user service under `deploy`.
 const CONNECTOR_UNIT: &str = "cloudflared.service";
 
+/// The swap script: tries the new token, rolls back to the old one when the
+/// connector never goes active with it, and records which in `RESULT_FILE`.
+const SWAP: &str = r#"set -u
+exec 9>"$LOCK_FILE"
+flock -n 9 || exit 0
+new_token=$(cat "$NEW_TOKEN_FILE")
+old_token=$(cat "$OLD_TOKEN_FILE")
+uid=$(id -u "$DEPLOY_USER")
+swap() {
+  printf '%s' "$1" | runuser -u "$DEPLOY_USER" -- env "XDG_RUNTIME_DIR=/run/user/$uid" \
+    podman secret create --replace "$SECRET_NAME" - >/dev/null 2>&1 \
+  && timeout 120 runuser -u "$DEPLOY_USER" -- env "XDG_RUNTIME_DIR=/run/user/$uid" \
+    systemctl --user restart "$CONNECTOR_UNIT" >/dev/null 2>&1
+}
+if swap "$new_token"
+then
+  printf '%s' ok > "$RESULT_FILE"
+else
+  swap "$old_token" || true
+  printf '%s' rolledback > "$RESULT_FILE"
+fi
+rm -f -- "$NEW_TOKEN_FILE" "$OLD_TOKEN_FILE""#;
+
 /// Builds the self-contained shell script that swaps the connector Unit to the
 /// new token, rolling back to the old token if the new one never goes active.
 ///
@@ -116,44 +140,30 @@ const CONNECTOR_UNIT: &str = "cloudflared.service";
 /// than interleaving), and the in-script rollback guarantees the host always
 /// ends with exactly one live connector, new on success, old on failure. The
 /// tokens are read from 0600 files (referenced by absolute path, since the unit
-/// runs with no fixed cwd), never passed on this script's argv.
+/// runs with no fixed cwd), never passed on this script's argv, and every
+/// path is a variable of the script.
 fn swap_script(
     new_token_path: &str,
     old_token_path: &str,
     result_path: &str,
     lock_path: &str,
-) -> String {
-    let new = shell_quote(new_token_path);
-    let old = shell_quote(old_token_path);
-    let result = shell_quote(result_path);
-    let lock = shell_quote(lock_path);
-    let deploy = shell_quote(super::service::MANAGED_USER);
-    let secret = shell_quote(CONNECTOR_SECRET_NAME);
-    let unit = shell_quote(CONNECTOR_UNIT);
-    format!(
-        "#!/bin/sh\n\
-         set -u\n\
-         exec 9>{lock}\n\
-         flock -n 9 || exit 0\n\
-         new_token=$(cat {new})\n\
-         old_token=$(cat {old})\n\
-         uid=$(id -u {deploy})\n\
-         swap() {{\n\
-           printf '%s' \"$1\" | runuser -u {deploy} -- env \"XDG_RUNTIME_DIR=/run/user/$uid\" \\\n\
-             podman secret create --replace {secret} - >/dev/null 2>&1 \\\n\
-           && timeout 120 runuser -u {deploy} -- env \"XDG_RUNTIME_DIR=/run/user/$uid\" \\\n\
-             systemctl --user restart {unit} >/dev/null 2>&1\n\
-         }}\n\
-         if swap \"$new_token\"\n\
-         then\n\
-           printf '%s' ok > {result}\n\
-         else\n\
-           swap \"$old_token\" || true\n\
-           printf '%s' rolledback > {result}\n\
-         fi\n\
-         rm -f {new} {old}\n",
-    )
+) -> Result<Script> {
+    let mut script = Script::new();
+    script
+        .var("NEW_TOKEN_FILE", new_token_path)?
+        .var("OLD_TOKEN_FILE", old_token_path)?
+        .var("RESULT_FILE", result_path)?
+        .var("LOCK_FILE", lock_path)?
+        .var("DEPLOY_USER", super::service::MANAGED_USER)?
+        .var("SECRET_NAME", CONNECTOR_SECRET_NAME)?
+        .var("CONNECTOR_UNIT", CONNECTOR_UNIT)?;
+    script.line(SWAP);
+    Ok(script)
 }
+
+/// Launches the uploaded swap script `SWAP_SCRIPT` in a detached transient
+/// unit named after the run.
+const LAUNCH: &str = r#"sudo systemd-run --no-block --collect "--unit=fadogen-cf-swap-$RUN_ID" /bin/sh "$SWAP_SCRIPT""#;
 
 /// Launches the detached connector swap and returns as soon as it is enqueued,
 /// the session then dies when the old connector stops (expected).
@@ -189,7 +199,7 @@ where
         // The unit runs detached with no fixed cwd, so everything is addressed by
         // absolute path under the admin home.
         let home = {
-            let output = ssh.exec("echo \"$HOME\"").await?;
+            let output = ssh.exec(&Script::from_code("echo \"$HOME\"")).await?;
             let home = output.stdout.trim().to_string();
             if !output.success() || home.is_empty() {
                 return Err(InfraError::Ssh(
@@ -200,7 +210,10 @@ where
             home
         };
         let dir = format!("{home}/{REMOTE_ROOT}");
-        ssh.exec(&format!("mkdir -p {}", shell_quote(&dir))).await?;
+        let mut mkdir = Script::new();
+        mkdir.var("DIR", &dir)?;
+        mkdir.line("mkdir -p -- \"$DIR\"");
+        ssh.exec(&mkdir).await?;
 
         let new_path = format!("{dir}/.cf-new-token-{run_id}");
         let old_path = format!("{dir}/.cf-old-token-{run_id}");
@@ -211,9 +224,7 @@ where
 
         for (path, contents) in [(&new_path, new_token), (&old_path, old_token)] {
             ssh.upload(path, contents.as_bytes()).await?;
-            let chmod = ssh
-                .exec(&format!("chmod 600 {}", shell_quote(path)))
-                .await?;
+            let chmod = ssh.exec(&super::transfer::make_private(path)?).await?;
             if !chmod.success() {
                 return Err(InfraError::Ssh(format!(
                     "failed to secure the connector token file (exit {})",
@@ -223,19 +234,19 @@ where
             }
         }
 
-        let script = swap_script(&new_path, &old_path, &result_path, &lock_path);
-        ssh.upload(&script_path, script.as_bytes()).await?;
+        let script = swap_script(&new_path, &old_path, &result_path, &lock_path)?;
+        ssh.upload(&script_path, &script.render()).await?;
 
         // `--no-block` returns the instant the job is enqueued, so this exec
         // completes over the still-live session before the swap collapses it;
         // `--collect` GCs the transient unit so a retry re-runs cleanly. `admin`
         // has passwordless sudo, so no tty/become password is needed.
-        let launch = ssh
-            .exec(&format!(
-                "sudo systemd-run --no-block --collect --unit=fadogen-cf-swap-{run_id} /bin/sh {}",
-                shell_quote(&script_path)
-            ))
-            .await?;
+        let mut launch = Script::new();
+        launch
+            .var("RUN_ID", run_id)?
+            .var("SWAP_SCRIPT", &script_path)?;
+        launch.line(LAUNCH);
+        let launch = ssh.exec(&launch).await?;
         if !launch.success() {
             return Err(InfraError::Ssh(format!(
                 "failed to launch the connector swap (exit {}): {}",
@@ -385,15 +396,14 @@ mod tests {
     /// rotation reaches the server exclusively through the tunnel.)
     #[test]
     fn swap_script_only_touches_the_connector() {
-        let script = swap_script("/h/.cf-new", "/h/.cf-old", "/h/.cf-res", "/h/.cf-lock");
-        assert!(!script.contains("firewall"));
-        assert!(!script.contains("provision-server"));
-        assert!(!script.contains("prepare-ssh"));
-        assert!(!script.contains("iptables"));
+        assert!(!SWAP.contains("firewall"));
+        assert!(!SWAP.contains("provision-server"));
+        assert!(!SWAP.contains("prepare-ssh"));
+        assert!(!SWAP.contains("iptables"));
         // The host-service era is over: the connector is a rootless Unit under
         // deploy (ADR 0005), so the host `cloudflared service` verbs must never
         // reappear here.
-        assert!(!script.contains("cloudflared service"));
+        assert!(!SWAP.contains("cloudflared service"));
     }
 
     /// The script swaps to the new token and, on failure, rolls back to the old
@@ -403,28 +413,124 @@ mod tests {
     /// check (the Unit is only active once the Cloudflare connection is up).
     #[test]
     fn swap_script_replaces_the_secret_and_rolls_back_to_old() {
-        let script = swap_script(
-            "/home/admin/.fadogen/ansible/.cf-new-token-r1",
-            "/home/admin/.fadogen/ansible/.cf-old-token-r1",
-            "/home/admin/.fadogen/ansible/.cf-swap-r1.result",
-            "/home/admin/.fadogen/ansible/.cf-swap.lock",
-        );
         // The secret is replaced in place (same name the Unit references) and fed
         // through stdin, never argv.
-        assert!(script.contains("podman secret create --replace 'cloudflared-token' -"));
+        assert!(SWAP.contains("podman secret create --replace \"$SECRET_NAME\" -"));
         // The restart recreates the container, which re-reads the env secret; the
         // blocking user-scope restart doubles as the Notify-gated success check.
-        assert!(script.contains("systemctl --user restart 'cloudflared.service'"));
+        assert!(SWAP.contains("systemctl --user restart \"$CONNECTOR_UNIT\""));
         // Everything runs as the deploy user, owner of the rootless Unit.
-        assert!(script.contains("runuser -u 'deploy'"));
+        assert!(SWAP.contains("runuser -u \"$DEPLOY_USER\""));
         // The new token is tried first; the rollback path re-installs the OLD
         // token, the anti-lockout keystone.
-        assert!(script.contains("swap \"$new_token\""));
-        assert!(script.contains("swap \"$old_token\""));
+        assert!(SWAP.contains("swap \"$new_token\""));
+        assert!(SWAP.contains("swap \"$old_token\""));
         // Serialized so a second swap bails instead of interleaving.
-        assert!(script.contains("flock -n 9"));
-        // Tokens are read from their absolute 0600 files, never argv.
-        assert!(script.contains("'/home/admin/.fadogen/ansible/.cf-new-token-r1'"));
-        assert!(script.contains("'/home/admin/.fadogen/ansible/.cf-old-token-r1'"));
+        assert!(SWAP.contains("flock -n 9"));
+        let script = swap_script("/n", "/o", "/r", "/l").unwrap();
+        let rendered = String::from_utf8(script.render()).unwrap();
+        assert!(rendered.contains("DEPLOY_USER='deploy'"));
+        assert!(rendered.contains("SECRET_NAME='cloudflared-token'"));
+        assert!(rendered.contains("CONNECTOR_UNIT='cloudflared.service'"));
+    }
+
+    /// Fakes of the tools the swap runs, under `dir/bin`: `runuser` runs the
+    /// command after `--`, `podman` stores the secret it reads in
+    /// `dir/secret`, and `systemctl` succeeds only when that secret is `good`.
+    #[cfg(target_os = "linux")]
+    fn fake_tools(dir: &std::path::Path) -> std::path::PathBuf {
+        use crate::shared::test_exec::write_executable;
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let secret = dir.join("secret");
+        let secret = secret.to_str().unwrap();
+        for (name, body) in [
+            ("id", "echo 1000".to_string()),
+            (
+                "runuser",
+                "while [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"".to_string(),
+            ),
+            ("podman", format!("cat > '{secret}'")),
+            ("systemctl", format!("[ \"$(cat '{secret}')\" = good ]")),
+        ] {
+            write_executable(&bin.join(name), &format!("#!/bin/sh\n{body}\n"), 0o700);
+        }
+        bin
+    }
+
+    /// Runs the swap from `dir`, where every path it is given lives in a
+    /// directory whose name a shell would read as code.
+    #[cfg(target_os = "linux")]
+    fn swap(dir: &std::path::Path, new_token: &str) -> (String, String) {
+        let bin = fake_tools(dir);
+        let files = dir.join("it's $(touch WITNESS) `touch WITNESS`");
+        std::fs::create_dir_all(&files).unwrap();
+        let path = |name: &str| files.join(name).to_str().unwrap().to_string();
+        std::fs::write(path("new"), new_token).unwrap();
+        std::fs::write(path("old"), "old $(touch WITNESS)").unwrap();
+        let script =
+            swap_script(&path("new"), &path("old"), &path("result"), &path("lock")).unwrap();
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(String::from_utf8(script.render()).unwrap())
+            .current_dir(dir)
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(!dir.join("WITNESS").exists());
+        assert!(!files.join("new").exists() && !files.join("old").exists());
+        (
+            std::fs::read_to_string(path("result")).unwrap(),
+            std::fs::read_to_string(dir.join("secret")).unwrap(),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_working_new_token_stays_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(swap(dir.path(), "good"), ("ok".into(), "good".into()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failing_new_token_rolls_back_to_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            swap(dir.path(), "bad"),
+            ("rolledback".into(), "old $(touch WITNESS)".into())
+        );
+    }
+
+    /// The launch hands `systemd-run` the run's unit and the script's path
+    /// as one word each.
+    #[cfg(unix)]
+    #[test]
+    fn the_launch_names_the_run_and_the_script() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::shared::test_exec::write_executable(
+            &dir.path().join("sudo"),
+            "#!/bin/sh\nfor a do printf '%s\\n' \"$a\"; done\n",
+            0o700,
+        );
+        let mut launch = Script::new();
+        launch
+            .var("RUN_ID", "r1")
+            .unwrap()
+            .var("SWAP_SCRIPT", "/home/it's $(id)/.cf-swap-r1.sh")
+            .unwrap();
+        launch.line(LAUNCH);
+        let output = crate::infra::ssh::run_like_a_server(&launch, b"", |command| {
+            command.env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()));
+        });
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            "systemd-run\n--no-block\n--collect\n--unit=fadogen-cf-swap-r1\n/bin/sh\n\
+             /home/it's $(id)/.cf-swap-r1.sh\n"
+        );
     }
 }

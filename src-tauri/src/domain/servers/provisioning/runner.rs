@@ -7,9 +7,10 @@ use uuid::Uuid;
 
 use super::model::ProvisioningEvent;
 use super::output::{LineAssembler, summarize_failures, task_label};
-use super::shell_quote;
+use super::transfer;
 use crate::infra::error::{InfraError, Result};
 use crate::infra::ssh::{SshChunk, SshClient};
+use crate::shared::shell::Script;
 
 /// Parameters for a single playbook run.
 pub struct PlaybookRun<'a> {
@@ -50,13 +51,13 @@ where
     // keeping any secret variable out of the remote argv.
     let vars_file = stage_extra_vars(ssh, run, &run_id).await?;
 
-    let command = build_command(run, vars_file.as_deref(), &run_id)?;
+    let script = playbook_script(run, vars_file.as_deref(), &run_id)?;
 
     let mut assembler = LineAssembler::new();
     let mut transcript: Vec<String> = Vec::new();
 
     let outcome = {
-        let stream = ssh.exec_streaming(&command, |chunk| {
+        let stream = ssh.exec_streaming(&script, |chunk| {
             let bytes = match chunk {
                 SshChunk::Stdout(bytes) | SshChunk::Stderr(bytes) => bytes,
             };
@@ -73,15 +74,17 @@ where
             result = stream => Some(result),
             () = cancel.cancelled() => {
                 // Actively terminate the remote run; dropping the channel doesn't.
-                let _ = ssh.exec(&cancel_kill_command(&run_id)).await;
+                if let Ok(kill) = cancel_kill_script(&run_id) {
+                    let _ = ssh.exec(&kill).await;
+                }
                 None
             }
         }
     };
 
     // Best-effort cleanup of the staged vars file, whatever the outcome.
-    if let Some(path) = &vars_file {
-        let _ = ssh.exec(&format!("rm -f {}", shell_quote(path))).await;
+    if let Some(Ok(remove)) = vars_file.as_deref().map(transfer::remove_file) {
+        let _ = ssh.exec(&remove).await;
     }
 
     let exit_code = match outcome {
@@ -119,12 +122,10 @@ async fn stage_extra_vars(
     let json = serde_json::to_string(run.extra_vars).map_err(|e| InfraError::Ssh(e.to_string()))?;
     let path = format!("{}/.fadogen-extra-vars-{run_id}.json", run.remote_root);
     ssh.upload(&path, json.as_bytes()).await?;
-    let chmod = ssh
-        .exec(&format!("chmod 600 {}", shell_quote(&path)))
-        .await?;
+    let chmod = ssh.exec(&transfer::make_private(&path)?).await?;
     if !chmod.success() {
         // Don't leave a secret-bearing file behind at default perms on failure.
-        let _ = ssh.exec(&format!("rm -f {}", shell_quote(&path))).await;
+        let _ = ssh.exec(&transfer::remove_file(&path)?).await;
         return Err(InfraError::Ssh(format!(
             "failed to secure extra-vars file (exit {})",
             chmod.exit_code
@@ -133,40 +134,65 @@ async fn stage_extra_vars(
     Ok(Some(path))
 }
 
-/// Builds the remote shell command for an on-target (local connection) run.
-pub(super) fn build_command(
-    run: &PlaybookRun<'_>,
+/// Runs each playbook named by the script's positional parameters, in
+/// order, from `ANSIBLE_ROOT` over a local connection, and stops at the first
+/// that fails, with its exit code. The optional words are left out when
+/// their variable is empty.
+const PLAYBOOKS: &str = r#"for playbook do
+  (
+    cd "$ANSIBLE_ROOT" &&
+    export PATH="$HOME/.local/bin:$PATH" &&
+    ansible-playbook -i 'localhost,' -c local "$playbook" \
+      ${VARS_FILE:+-e "@$VARS_FILE"} \
+      -e "$RUN_MARKER" \
+      ${TAGS:+--tags "$TAGS"} \
+      ${BECOME_FILE:+--become-password-file "$BECOME_FILE"}
+  ) || exit
+done"#;
+
+/// The script of an on-target (local connection) run of `playbooks`, each
+/// a path relative to `remote_root`.
+pub(super) fn playbooks_script(
+    remote_root: &str,
+    playbooks: &[&str],
+    tags: &[String],
+    become_password_file: Option<&str>,
     vars_file: Option<&str>,
     run_id: &str,
-) -> Result<String> {
-    let mut command = format!(
-        "cd {} && PATH=\"$HOME/.local/bin:$PATH\" ansible-playbook -i 'localhost,' -c local {}",
-        shell_quote(run.remote_root),
-        shell_quote(run.playbook),
-    );
-
-    if let Some(path) = vars_file {
-        // The command runs after `cd {remote_root}` and the vars file is staged
-        // directly under it, so reference it by name. Passing the full
-        // `{remote_root}/...` path here would re-resolve against the changed
+) -> Result<Script> {
+    let mut script = Script::new();
+    script
+        .var("ANSIBLE_ROOT", remote_root)?
+        // The command runs from `remote_root` and the vars file is staged
+        // directly under it, so it is named relative to it. Its full
+        // `{remote_root}/...` path would re-resolve against the changed
         // working directory and double the prefix.
-        let name = path.rsplit('/').next().unwrap_or(path);
-        command.push_str(&format!(" -e @{}", shell_quote(name)));
+        .var(
+            "VARS_FILE",
+            vars_file.map_or("", |path| path.rsplit('/').next().unwrap_or(path)),
+        )?
+        // Per-run marker (a no-op ansible var) present in argv so
+        // cancellation can target exactly this run with `pkill -f`.
+        .var("RUN_MARKER", run_marker(run_id))?
+        .var("TAGS", tags.join(","))?
+        .var("BECOME_FILE", become_password_file.unwrap_or(""))?;
+    for playbook in playbooks {
+        script.arg(playbook)?;
     }
+    script.line(PLAYBOOKS);
+    Ok(script)
+}
 
-    // Per-run marker (a no-op ansible var) present in argv so cancellation can
-    // target exactly this run with `pkill -f`.
-    command.push_str(&format!(" -e {}", shell_quote(&run_marker(run_id))));
-
-    if !run.tags.is_empty() {
-        command.push_str(&format!(" --tags {}", shell_quote(&run.tags.join(","))));
-    }
-
-    if let Some(path) = run.become_password_file {
-        command.push_str(&format!(" --become-password-file {}", shell_quote(path)));
-    }
-
-    Ok(command)
+/// The script of the single playbook `run`.
+fn playbook_script(run: &PlaybookRun<'_>, vars_file: Option<&str>, run_id: &str) -> Result<Script> {
+    playbooks_script(
+        run.remote_root,
+        &[run.playbook],
+        run.tags,
+        run.become_password_file,
+        vars_file,
+        run_id,
+    )
 }
 
 /// The no-op ansible variable carrying the per-run id, present in the remote argv.
@@ -174,107 +200,145 @@ fn run_marker(run_id: &str) -> String {
     format!("fadogen_run_id={run_id}")
 }
 
-/// Builds the remote command that terminates a cancelled run, matched by its
-/// argv marker.
-fn cancel_kill_command(run_id: &str) -> String {
+/// The pattern that matches a run's marker in the argv of its processes.
+/// Bracketing the first character keeps the `pkill` that carries it from
+/// matching its own argv and terminating itself: `[f]adogen...` matches the
+/// literal `fadogen...` in the run's argv but not the bracketed form.
+fn cancel_pattern(run_id: &str) -> String {
     let marker = run_marker(run_id);
-    // Bracket the first character so this `pkill` invocation's own argv (which
-    // contains the pattern) does not match it and terminate itself: `[f]adogen...`
-    // matches the literal `fadogen...` in the run's argv but not the bracketed form.
-    let pattern = format!("[{}]{}", &marker[..1], &marker[1..]);
-    format!("pkill -TERM -f {}", shell_quote(&pattern))
+    format!("[{}]{}", &marker[..1], &marker[1..])
 }
 
-#[cfg(test)]
+/// Terminates a cancelled run, matched by its argv marker.
+fn cancel_kill_script(run_id: &str) -> Result<Script> {
+    let mut script = Script::new();
+    script.var("PATTERN", cancel_pattern(run_id))?;
+    script.line("pkill -TERM -f \"$PATTERN\"");
+    Ok(script)
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::infra::ssh::run_like_a_server;
+    use crate::shared::test_exec::write_executable;
+    use std::path::Path;
 
-    fn run_with<'a>(
-        extra_vars: &'a BTreeMap<String, String>,
-        tags: &'a [String],
-    ) -> PlaybookRun<'a> {
-        PlaybookRun {
-            remote_root: "/opt/fadogen/ansible",
-            playbook: "playbooks/provision.yml",
-            extra_vars,
-            tags,
-            become_password_file: None,
-        }
+    /// A home whose `.local/bin` holds an `ansible-playbook` that prints its
+    /// working directory, then each of its arguments.
+    fn home_with_fake_ansible() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".local/bin")).unwrap();
+        write_executable(
+            &home.path().join(".local/bin/ansible-playbook"),
+            "#!/bin/sh\npwd\nfor a do printf '[%s]' \"$a\"; done\necho\n[ ! -e fail ] || exit 4\n",
+            0o700,
+        );
+        home
+    }
+
+    fn run(script: &Script, home: &Path) -> std::process::Output {
+        run_like_a_server(script, b"", |command| {
+            command.current_dir(home).env("HOME", home);
+        })
+    }
+
+    fn root_in(home: &Path, name: &str) -> String {
+        let root = home.join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        root.to_str().unwrap().to_string()
     }
 
     #[test]
-    fn build_command_uses_local_connection() {
-        let command = build_command(&run_with(&BTreeMap::new(), &[]), None, "rid").unwrap();
-        assert!(command.contains("cd '/opt/fadogen/ansible'"));
-        assert!(command.contains("ansible-playbook -i 'localhost,' -c local"));
-        assert!(command.contains("'playbooks/provision.yml'"));
-        assert!(!command.contains("-e @"));
-        assert!(!command.contains("--tags"));
-    }
-
-    #[test]
-    fn build_command_references_extra_vars_file_not_argv() {
-        // Variables (which may carry secrets) must be referenced from the staged
-        // file, never serialized onto the argv. The file lives in `remote_root`
-        // (the run's cwd after `cd`), so it is referenced by name, a path that
-        // repeats `remote_root` would re-resolve against the cwd and double the
-        // prefix.
-        let command = build_command(
-            &run_with(&BTreeMap::new(), &[]),
-            Some("/opt/fadogen/ansible/.fadogen-extra-vars.json"),
-            "rid",
+    fn a_run_passes_every_value_as_one_word_from_the_root() {
+        let home = home_with_fake_ansible();
+        let root = root_in(home.path(), "it's $(touch WITNESS) `id` *");
+        let tags = vec!["fire wall".to_string(), "$HOME".to_string()];
+        let script = playbooks_script(
+            &root,
+            &["playbooks/a b.yml"],
+            &tags,
+            Some(".become 'pass'"),
+            Some(&format!("{root}/.fadogen-extra-vars-x.json")),
+            "abc123",
         )
         .unwrap();
-        assert!(command.contains("-e @'.fadogen-extra-vars.json'"));
+        let output = run(&script, home.path());
         assert!(
-            !command.contains("-e @'/opt/fadogen/ansible/.fadogen-extra-vars.json'"),
-            "must reference the vars file by name, not by a remote_root-prefixed path"
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!(
+                "{root}\n[-i][localhost,][-c][local][playbooks/a b.yml][-e][@.fadogen-extra-vars-x.json]\
+                 [-e][fadogen_run_id=abc123][--tags][fire wall,$HOME]\
+                 [--become-password-file][.become 'pass']\n"
+            )
+        );
+        assert!(!home.path().join("WITNESS").exists());
+        assert!(!Path::new(&root).join("WITNESS").exists());
+    }
+
+    #[test]
+    fn empty_options_leave_their_words_out() {
+        let home = home_with_fake_ansible();
+        let root = root_in(home.path(), "root");
+        let script = playbooks_script(&root, &["p.yml"], &[], None, None, "rid").unwrap();
+        let output = run(&script, home.path());
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("{root}\n[-i][localhost,][-c][local][p.yml][-e][fadogen_run_id=rid]\n")
         );
     }
 
     #[test]
-    fn build_command_embeds_cancel_marker() {
-        let command = build_command(&run_with(&BTreeMap::new(), &[]), None, "abc123").unwrap();
-        assert!(command.contains("-e 'fadogen_run_id=abc123'"));
+    fn playbooks_run_in_order_and_the_first_failure_stops_the_rest() {
+        let home = home_with_fake_ansible();
+        let root = root_in(home.path(), "root");
+        let script =
+            playbooks_script(&root, &["one.yml", "two.yml"], &[], None, None, "rid").unwrap();
+        let output = run(&script, home.path());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.find("[one.yml]").unwrap() < stdout.find("[two.yml]").unwrap());
+
+        std::fs::write(Path::new(&root).join("fail"), "").unwrap();
+        let output = run(&script, home.path());
+        assert_eq!(output.status.code(), Some(4));
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains("[one.yml]"));
+        assert!(!stdout.contains("[two.yml]"));
     }
 
     #[test]
-    fn build_command_joins_tags() {
-        let tags = vec!["firewall".to_string(), "close_ssh".to_string()];
-        let command = build_command(&run_with(&BTreeMap::new(), &tags), None, "rid").unwrap();
-        assert!(command.contains("--tags 'firewall,close_ssh'"));
-    }
-
-    #[test]
-    fn build_command_omits_become_file_by_default() {
-        let command = build_command(&run_with(&BTreeMap::new(), &[]), None, "rid").unwrap();
-        assert!(!command.contains("--become-password-file"));
-    }
-
-    #[test]
-    fn build_command_passes_become_file_when_set() {
-        let vars = BTreeMap::new();
-        let run = PlaybookRun {
-            remote_root: "/opt/fadogen/ansible",
-            playbook: "playbooks/provision.yml",
-            extra_vars: &vars,
-            tags: &[],
-            become_password_file: Some(".become-pass"),
+    fn the_cancel_pattern_matches_the_run_but_not_itself() {
+        let pattern = cancel_pattern("abc123");
+        assert_eq!(pattern, "[f]adogen_run_id=abc123");
+        let regex = |text: &str| {
+            std::process::Command::new("grep")
+                .args(["-q", "--", &pattern])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .and_then(|mut child| {
+                    use std::io::Write;
+                    child.stdin.take().unwrap().write_all(text.as_bytes())?;
+                    child.wait()
+                })
+                .unwrap()
+                .success()
         };
-        let command = build_command(&run, None, "rid").unwrap();
-        assert!(command.contains("--become-password-file '.become-pass'"));
+        assert!(regex("ansible-playbook -e fadogen_run_id=abc123"));
+        assert!(!regex("pkill -TERM -f [f]adogen_run_id=abc123"));
     }
 
     #[test]
-    fn cancel_kill_command_targets_marker_without_self_matching() {
-        let cmd = cancel_kill_command("abc123");
-        assert!(cmd.starts_with("pkill -TERM -f "));
-        // The first marker character is bracketed so `pkill`'s own argv does not
-        // match the pattern (a classic self-termination footgun).
-        assert!(cmd.contains("[f]adogen_run_id=abc123"));
-        assert!(
-            !cmd.contains("'fadogen_run_id=abc123'"),
-            "pkill pattern must not match its own argv"
-        );
+    fn the_extra_vars_file_is_secured_and_removed_by_its_path() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("it's $(id).json");
+        std::fs::write(&path, "{}").unwrap();
+        let remove = transfer::remove_file(path.to_str().unwrap()).unwrap();
+        assert!(run(&remove, home.path()).status.success());
+        assert!(!path.exists());
     }
 }

@@ -17,13 +17,14 @@ use sqlx::SqlitePool;
 use tokio_util::sync::CancellationToken;
 
 use super::model::ProvisioningEvent;
-use super::runner::{self, PlaybookRun};
+use super::runner;
 use super::service::ADMIN_USER;
-use super::{assets, bootstrap, known_hosts, shell_quote, transfer};
+use super::{assets, bootstrap, known_hosts, transfer};
 use crate::domain::servers::error::{Result, ServerError};
 use crate::domain::teams::model::Server;
 use crate::infra::error::InfraError;
 use crate::infra::ssh::{SshAuth, SshClient, SshConfig};
+use crate::shared::shell::Script;
 
 /// A sensitive value written to a 0600 file on the target, never passed on argv.
 ///
@@ -103,7 +104,7 @@ pub(crate) async fn connect_as(
 /// Resolves the connecting user's home directory, for building absolute paths to
 /// uploaded secret files.
 async fn resolve_home(ssh: &SshClient) -> Result<String> {
-    let output = ssh.exec("echo \"$HOME\"").await?;
+    let output = ssh.exec(&Script::from_code("echo \"$HOME\"")).await?;
     let home = output.stdout.trim();
     if output.success() && !home.is_empty() {
         Ok(home.to_string())
@@ -148,22 +149,25 @@ where
     let result = async {
         // Uploads never share a mutable tree. The private parent protects even
         // newly-created SFTP files before their final mode is applied.
-        checked_exec(&ssh, &format!("umask 077; mkdir -p {}", shell_quote(&root))).await?;
+        let mut create = Script::new();
+        create.var("RUN_ROOT", &root)?;
+        create.line("umask 077; mkdir -p -- \"$RUN_ROOT\"");
+        checked_exec(&ssh, &create).await?;
         transfer::upload_files(&ssh, &root, &assets::bundle()).await?;
         let staged = stage_run(&root, &id, playbooks, extra_vars, secret_files)?;
         for (target, contents) in &staged.private_files {
             ssh.upload(target, contents).await?;
-            checked_exec(&ssh, &format!("chmod 600 {}", shell_quote(target))).await?;
+            checked_exec(&ssh, &transfer::make_private(target)?).await?;
         }
-        ssh.upload(&format!("{root}/run.sh"), staged.script.as_bytes()).await?;
+        ssh.upload(&format!("{root}/run.sh"), &staged.script).await?;
         if cancel.is_cancelled() {
             return Err(InfraError::Ssh("provisioning cancelled".into()));
         }
-        let command = service_command(&home, &root, &unit);
+        let service = service_script(&home, &root, &unit)?;
         let mut assembler = super::output::LineAssembler::new();
         let mut transcript = Vec::new();
         let code = {
-        let stream = ssh.exec_streaming(&command, |chunk| {
+        let stream = ssh.exec_streaming(&service, |chunk| {
             let bytes = match chunk {
                 crate::infra::ssh::SshChunk::Stdout(bytes) | crate::infra::ssh::SshChunk::Stderr(bytes) => bytes,
             };
@@ -182,7 +186,7 @@ where
                 // The marker prevents a not-yet-registered service from starting
                 // mutations. Once registered, stop waits for the whole cgroup,
                 // including sudo descendants, before releasing its inherited lock.
-                let stop = cancel_command(&root, &unit);
+                let stop = cancel_script(&root, &unit)?;
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(45), ssh.exec(&stop)).await;
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(45), &mut stream).await;
                 return Err(InfraError::Ssh("provisioning cancelled; remote service stop requested".into()));
@@ -199,12 +203,9 @@ where
     // ExecStopPost owns cleanup once a service has started. Only remove a
     // pre-service staging directory when systemd confirms the unit is absent;
     // an unknown SSH outcome must never race a still-running remote operation.
-    let cleanup = format!(
-        "state=$(sudo -n systemctl show {} -p LoadState --value) && [ \"$state\" = not-found ] && rm -rf -- {}",
-        shell_quote(&unit),
-        shell_quote(&root)
-    );
-    let _ = ssh.exec(&cleanup).await;
+    if let Ok(cleanup) = cleanup_script(&root, &unit) {
+        let _ = ssh.exec(&cleanup).await;
+    }
     let _ = ssh.disconnect().await;
     result.map_err(ServerError::from)
 }
@@ -215,7 +216,7 @@ where
 /// and the script carry their absolute paths.
 pub(super) struct StagedRun {
     pub private_files: Vec<(String, Vec<u8>)>,
-    pub script: String,
+    pub script: Vec<u8>,
 }
 
 pub(super) fn stage_run(
@@ -244,28 +245,19 @@ pub(super) fn stage_run(
     let vars_file = format!("{root}/.fadogen-vars.json");
     let json = serde_json::to_vec(&vars).map_err(|e| InfraError::Ssh(e.to_string()))?;
     private_files.push((vars_file.clone(), json));
-    let mut commands = vec![
-        bootstrap::bootstrap_script(None),
-        bootstrap::roles_command(root),
+    let steps = [
+        bootstrap::bootstrap_script(None)?,
+        bootstrap::roles_script(root)?,
+        runner::playbooks_script(root, playbooks, &[], None, Some(&vars_file), id)?,
     ];
-    for playbook in playbooks {
-        let run = PlaybookRun {
-            remote_root: root,
-            playbook,
-            extra_vars: &vars,
-            tags: &[],
-            become_password_file: None,
-        };
-        commands.push(runner::build_command(&run, Some(&vars_file), id)?);
-    }
     Ok(StagedRun {
         private_files,
-        script: sequence_script(root, &commands),
+        script: sequence_script(root, steps)?.render(),
     })
 }
 
-async fn checked_exec(ssh: &SshClient, command: &str) -> crate::infra::error::Result<()> {
-    let output = ssh.exec(command).await?;
+async fn checked_exec(ssh: &SshClient, script: &Script) -> crate::infra::error::Result<()> {
+    let output = ssh.exec(script).await?;
     if output.success() {
         Ok(())
     } else {
@@ -276,27 +268,42 @@ async fn checked_exec(ssh: &SshClient, command: &str) -> crate::infra::error::Re
     }
 }
 
-fn cancel_command(root: &str, unit: &str) -> String {
-    format!(
-        "touch {} && sudo -n systemctl stop {}",
-        shell_quote(&format!("{root}/cancelled")),
-        shell_quote(unit)
-    )
+/// Marks the run cancelled, which keeps a service not yet registered from
+/// starting, then stops a registered one, which waits for its whole cgroup.
+fn cancel_script(root: &str, unit: &str) -> crate::infra::error::Result<Script> {
+    let mut script = Script::new();
+    script.var("RUN_ROOT", root)?.var("UNIT", unit)?;
+    script.line("touch -- \"$RUN_ROOT/cancelled\" && sudo -n systemctl stop -- \"$UNIT\"");
+    Ok(script)
 }
 
-fn sequence_script(root: &str, commands: &[String]) -> String {
-    // flock's descriptor is inherited by the shell and all mutating descendants.
-    // Failure in any step prevents later playbooks from running.
-    let mut script = format!(
-        "set -eu\numask 077\n[ ! -e {} ] || exit 125\n",
-        shell_quote(&format!("{root}/cancelled"))
+/// Removes the run's directory once systemd confirms its unit is absent.
+fn cleanup_script(root: &str, unit: &str) -> crate::infra::error::Result<Script> {
+    let mut script = Script::new();
+    script.var("RUN_ROOT", root)?.var("UNIT", unit)?;
+    script.line(
+        "state=$(sudo -n systemctl show \"$UNIT\" -p LoadState --value) && \
+         [ \"$state\" = not-found ] && rm -rf -- \"$RUN_ROOT\"",
     );
-    for command in commands {
-        script.push_str("(\n");
-        script.push_str(command);
-        script.push_str("\n)\n");
+    Ok(script)
+}
+
+/// Runs `steps` in order, each in its own subshell, from a private umask,
+/// unless the run was cancelled first.
+///
+/// flock's descriptor is inherited by the shell and all mutating descendants.
+/// Failure in any step prevents later steps from running.
+fn sequence_script(
+    root: &str,
+    steps: impl IntoIterator<Item = Script>,
+) -> crate::infra::error::Result<Script> {
+    let mut script = Script::new();
+    script.var("ANSIBLE_ROOT", root)?;
+    script.line("set -eu\numask 077\n[ ! -e \"$ANSIBLE_ROOT/cancelled\" ] || exit 125");
+    for step in steps {
+        script.line("(").append(step).line(")");
     }
-    script
+    Ok(script)
 }
 
 fn systemd_word(value: &str) -> String {
@@ -310,60 +317,72 @@ fn systemd_word(value: &str) -> String {
     )
 }
 
-pub(super) fn service_command(home: &str, root: &str, unit: &str) -> String {
-    let cleanup = format!("ExecStopPost=/bin/rm -rf -- {}", systemd_word(root));
-    let args = [
-        "sudo",
-        "-n",
-        "systemd-run",
-        "--quiet",
-        "--wait",
-        "--pipe",
-        "--collect",
-        "--service-type=exec",
-        "--expand-environment=no",
-        "--uid=admin",
-        "--property=KillMode=control-group",
-        "--property=TimeoutStopSec=30s",
-        "--property=UMask=0077",
-    ];
-    format!(
-        "{} {} {} {} {} {} /usr/bin/flock -w 60 {} /bin/sh {}",
-        args.join(" "),
-        shell_quote(&format!("--unit={unit}")),
-        shell_quote(&format!("--setenv=HOME={home}")),
-        "--setenv=USER=admin --setenv=LOGNAME=admin",
-        shell_quote(&format!("--working-directory={root}")),
-        shell_quote(&format!("--property={cleanup}")),
-        shell_quote(&format!("{home}/.fadogen/admin-provisioning.lock")),
-        shell_quote(&format!("{root}/run.sh"))
-    )
+/// Runs the staged `run.sh` as a transient `admin` service holding the
+/// provisioning lock, its output piped back over the session. The service's
+/// own cleanup is a systemd property, a value written in systemd's syntax.
+const SERVICE: &str = r#"sudo -n systemd-run --quiet --wait --pipe --collect \
+  --service-type=exec --expand-environment=no --uid=admin \
+  --property=KillMode=control-group --property=TimeoutStopSec=30s \
+  --property=UMask=0077 \
+  "--unit=$UNIT" "--setenv=HOME=$ADMIN_HOME" \
+  --setenv=USER=admin --setenv=LOGNAME=admin \
+  "--working-directory=$RUN_ROOT" "--property=$CLEANUP" \
+  /usr/bin/flock -w 60 "$ADMIN_HOME/.fadogen/admin-provisioning.lock" \
+  /bin/sh "$RUN_ROOT/run.sh""#;
+
+pub(super) fn service_script(
+    home: &str,
+    root: &str,
+    unit: &str,
+) -> crate::infra::error::Result<Script> {
+    let mut script = Script::new();
+    script
+        .var("UNIT", unit)?
+        .var("ADMIN_HOME", home)?
+        .var("RUN_ROOT", root)?
+        .var(
+            "CLEANUP",
+            format!("ExecStopPost=/bin/rm -rf -- {}", systemd_word(root)),
+        )?;
+    script.line(SERVICE);
+    Ok(script)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A step that touches `path`, given as a value.
+    fn touch(path: &std::path::Path) -> Script {
+        let mut script = Script::new();
+        script.var("MARKER", path.to_str().unwrap()).unwrap();
+        script.line("touch -- \"$MARKER\"");
+        script
+    }
+
+    fn rendered(script: &Script) -> String {
+        String::from_utf8(script.render()).unwrap()
+    }
+
     #[test]
     fn sequence_stops_before_later_mutations_after_failure_or_cancellation() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_str().unwrap();
         let marker = dir.path().join("mutated");
-        let mutate = format!("touch {}", shell_quote(marker.to_str().unwrap()));
-        let run = |commands: &[String]| {
+        let run = |steps: Vec<Script>| {
             std::process::Command::new("sh")
                 .arg("-c")
-                .arg(sequence_script(root, commands))
+                .arg(rendered(&sequence_script(root, steps).unwrap()))
                 .status()
                 .unwrap()
         };
-        assert!(!run(&["false".into(), mutate.clone()]).success());
+        assert!(!run(vec![Script::from_code("false"), touch(&marker)]).success());
         assert!(!marker.exists());
         std::fs::write(dir.path().join("cancelled"), "").unwrap();
-        assert!(!run(std::slice::from_ref(&mutate)).success());
+        assert!(!run(vec![touch(&marker)]).success());
         assert!(!marker.exists());
         std::fs::remove_file(dir.path().join("cancelled")).unwrap();
-        assert!(run(&[mutate]).success());
+        assert!(run(vec![touch(&marker)]).success());
         assert!(marker.exists());
     }
 
@@ -374,17 +393,20 @@ mod tests {
         let root = dir.path().to_str().unwrap();
         let sudo = dir.path().join("sudo");
         crate::shared::test_exec::write_executable(&sudo, "#!/bin/sh\nexit 5\n", 0o700);
-        let status = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(cancel_command(root, "fadogen-admin-id.service"))
-            .env("PATH", format!("{root}:/usr/bin:/bin"))
-            .status()
-            .unwrap();
-        assert!(!status.success());
+        let output = crate::infra::ssh::run_like_a_server(
+            &cancel_script(root, "fadogen-admin-id.service").unwrap(),
+            b"",
+            |command| {
+                command.env("PATH", format!("{root}:/usr/bin:/bin"));
+            },
+        );
+        assert!(!output.status.success());
         assert!(dir.path().join("cancelled").exists());
         let status = std::process::Command::new("sh")
             .arg("-c")
-            .arg(sequence_script(root, &["exit 0".into()]))
+            .arg(rendered(
+                &sequence_script(root, [Script::from_code("exit 0")]).unwrap(),
+            ))
             .status()
             .unwrap();
         assert_eq!(status.code(), Some(125));
@@ -396,15 +418,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let lock = dir.path().join("lock");
         let release = dir.path().join("release");
-        let waiter = format!(
-            "while [ ! -e {} ]; do sleep 0.01; done",
-            shell_quote(release.to_str().unwrap())
-        );
-        let child = format!("timeout 10 sh -c {} &", shell_quote(&waiter));
+        // The waiter reads the release path from its environment.
+        let child = "timeout 10 sh -c 'while [ ! -e \"$RELEASE\" ]; do sleep 0.01; done' &";
         assert!(
             std::process::Command::new("flock")
                 .arg(&lock)
-                .args(["sh", "-c", &child])
+                .args(["sh", "-c", child])
+                .env("RELEASE", &release)
                 .status()
                 .unwrap()
                 .success()
@@ -438,21 +458,15 @@ mod tests {
         let lock = dir.path().join("lock");
         let acquired = dir.path().join("acquired");
         let release = dir.path().join("release");
-        let waiter = format!(
-            "while [ ! -e {} ]; do sleep 0.01; done",
-            shell_quote(release.to_str().unwrap())
-        );
         let mut holder = std::process::Command::new("flock")
             .arg(&lock)
             .args([
                 "sh",
                 "-c",
-                &format!(
-                    "touch {}; timeout 10 sh -c {}",
-                    shell_quote(acquired.to_str().unwrap()),
-                    shell_quote(&waiter)
-                ),
+                "touch \"$ACQUIRED\"; timeout 10 sh -c 'while [ ! -e \"$RELEASE\" ]; do sleep 0.01; done'",
             ])
+            .env("ACQUIRED", &acquired)
+            .env("RELEASE", &release)
             .spawn()
             .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -461,10 +475,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let marker = dir.path().join("mutated");
-        let script = sequence_script(
-            root,
-            &[format!("touch {}", shell_quote(marker.to_str().unwrap()))],
-        );
+        let script = rendered(&sequence_script(root, [touch(&marker)]).unwrap());
         let mut waiting = std::process::Command::new("flock")
             .args(["-w", "5"])
             .arg(&lock)
@@ -478,20 +489,60 @@ mod tests {
         assert!(!marker.exists());
     }
 
+    /// The service holds one bounded lock for the whole admin cgroup, and
+    /// every value reaches `systemd-run` as one word: a fake `sudo` prints
+    /// the words it receives. Only the systemd property doubles its `$`,
+    /// which systemd reads back once.
+    #[cfg(unix)]
     #[test]
     fn service_holds_one_bounded_lock_for_the_entire_admin_cgroup() {
-        let command = service_command(
-            "/home/admin",
-            "/home/admin/.fadogen/runs/id",
-            "fadogen-admin-id.service",
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().to_str().unwrap();
+        crate::shared::test_exec::write_executable(
+            &dir.path().join("sudo"),
+            "#!/bin/sh\nfor a do printf '%s\\n' \"$a\"; done\n",
+            0o700,
         );
-        assert!(command.contains("--wait --pipe --collect"));
-        assert!(command.contains("--uid=admin"));
-        assert!(command.contains("KillMode=control-group"));
-        assert!(command.contains("ExecStopPost=/bin/rm -rf --"));
-        assert!(command.contains(
-            "/usr/bin/flock -w 60 '/home/admin/.fadogen/admin-provisioning.lock' /bin/sh"
-        ));
-        assert!(!command.contains("--close"));
+        let home = "/home/it's $(id)";
+        let root = "/home/it's $(id)/.fadogen/runs/id";
+        let output = crate::infra::ssh::run_like_a_server(
+            &service_script(home, root, "fadogen-admin-id.service").unwrap(),
+            b"",
+            |command| {
+                command.env("PATH", format!("{bin}:/usr/bin:/bin"));
+            },
+        );
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let words: Vec<&str> = stdout.lines().collect();
+        assert_eq!(
+            words,
+            [
+                "-n",
+                "systemd-run",
+                "--quiet",
+                "--wait",
+                "--pipe",
+                "--collect",
+                "--service-type=exec",
+                "--expand-environment=no",
+                "--uid=admin",
+                "--property=KillMode=control-group",
+                "--property=TimeoutStopSec=30s",
+                "--property=UMask=0077",
+                "--unit=fadogen-admin-id.service",
+                "--setenv=HOME=/home/it's $(id)",
+                "--setenv=USER=admin",
+                "--setenv=LOGNAME=admin",
+                "--working-directory=/home/it's $(id)/.fadogen/runs/id",
+                "--property=ExecStopPost=/bin/rm -rf -- \"/home/it's $$(id)/.fadogen/runs/id\"",
+                "/usr/bin/flock",
+                "-w",
+                "60",
+                "/home/it's $(id)/.fadogen/admin-provisioning.lock",
+                "/bin/sh",
+                "/home/it's $(id)/.fadogen/runs/id/run.sh",
+            ]
+        );
     }
 }

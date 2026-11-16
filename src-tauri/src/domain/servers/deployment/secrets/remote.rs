@@ -1,12 +1,13 @@
 //! SSH publication adapter; values travel on stdin, never in argv or files.
 use super::SecretPublication;
+use crate::domain::servers::provisioning::transfer;
 use crate::domain::servers::{
     deployment::service,
     error::{Result, ServerError},
-    provisioning::shell_quote,
 };
 use crate::domain::teams::model::Server;
 use crate::infra::ssh::{CommandOutput, SshClient};
+use crate::shared::shell::Script;
 use sqlx::SqlitePool;
 use std::time::Duration;
 
@@ -112,7 +113,7 @@ pub(super) async fn publish_over_ssh(
     );
     let prepared = within(PREPARATION_TIMEOUT, async {
         let reading = ssh
-            .exec("test -d .local/bin && test -d .config/fadogen && cat /proc/sys/kernel/random/boot_id /proc/uptime")
+            .exec(&Script::from_code("test -d .local/bin && test -d .config/fadogen && cat /proc/sys/kernel/random/boot_id /proc/uptime"))
             .await?;
         let read_at = tokio::time::Instant::now();
         if !reading.success() {
@@ -132,7 +133,7 @@ pub(super) async fn publish_over_ssh(
             let deadline = read_at + PUBLISHER_BUDGET + CLOCK_MARGIN;
             run_publisher(deadline, async {
                 Ok(channel
-                    .exec_with_stdin(&publisher_command(&path, &clock), &input)
+                    .exec_with_stdin(&publisher_script(&path, &clock)?, &input)
                     .await?)
             })
             .await
@@ -140,11 +141,9 @@ pub(super) async fn publish_over_ssh(
         Err(e) => Err(e),
     };
     // A preparation past its deadline may already have uploaded the script.
-    let _ = tokio::time::timeout(
-        CLEANUP_TIMEOUT,
-        ssh.exec(&format!("rm -f {}", shell_quote(&path))),
-    )
-    .await;
+    if let Ok(remove) = transfer::remove_file(&path) {
+        let _ = tokio::time::timeout(CLEANUP_TIMEOUT, ssh.exec(&remove)).await;
+    }
     let output = result?;
     let expected = format!(
         "fadogen-{}-app-secret-{}",
@@ -175,16 +174,21 @@ async fn run_publisher(
     }
 }
 
-/// The command that runs the uploaded publisher at `path` as the supervisor of its own
+/// The script that runs the uploaded publisher at `path` as the supervisor of its own
 /// publication, which it starts only on the boot `clock` was read on and while
-/// [`PUBLISHER_BUDGET`] has not passed on the server's uptime since that reading.
-fn publisher_command(path: &str, clock: &ServerClock) -> String {
-    format!(
-        "exec python3 {} {} {}",
-        shell_quote(path),
-        shell_quote(&clock.boot_id),
-        clock.uptime_secs + PUBLISHER_BUDGET.as_secs()
-    )
+/// [`PUBLISHER_BUDGET`] has not passed on the server's uptime since that reading. The
+/// publisher replaces the shell and reads the request on the standard input it inherits.
+fn publisher_script(path: &str, clock: &ServerClock) -> Result<Script> {
+    let mut script = Script::new();
+    script
+        .var("PUBLISHER", path)?
+        .var("BOOT_ID", &clock.boot_id)?
+        .var(
+            "DEADLINE",
+            (clock.uptime_secs + PUBLISHER_BUDGET.as_secs()).to_string(),
+        )?;
+    script.line("exec python3 \"$PUBLISHER\" \"$BOOT_ID\" \"$DEADLINE\"");
+    Ok(script)
 }
 
 fn publication_error() -> ServerError {
@@ -279,20 +283,35 @@ mod tests {
         );
     }
 
+    /// The publisher gets the boot and its deadline as its arguments, and the
+    /// request, which follows the script on the channel, as its standard input:
+    /// a fake `python3` prints both.
+    #[cfg(unix)]
     #[test]
     fn the_supervisor_gets_the_read_boot_and_its_deadline() {
+        let bin = tempfile::tempdir().unwrap();
+        crate::shared::test_exec::write_executable(
+            &bin.path().join("python3"),
+            "#!/bin/sh\nfor a do printf '[%s]' \"$a\"; done\ncat\n",
+            0o700,
+        );
         let clock = ServerClock {
             boot_id: BOOT.into(),
             uptime_secs: 1000,
         };
-        let path = ".local/bin/fadogen-secret-publish.py";
+        let path = ".local/bin/it's $(id).py";
+        let request = b"{\"value\": \"it's $(id)\"}\n";
+        let output = crate::infra::ssh::run_like_a_server(
+            &publisher_script(path, &clock).unwrap(),
+            request,
+            |command| {
+                command.env("PATH", format!("{}:/usr/bin:/bin", bin.path().display()));
+            },
+        );
+        assert!(output.status.success());
         assert_eq!(
-            publisher_command(path, &clock),
-            format!(
-                "exec python3 {} {} 1400",
-                shell_quote(path),
-                shell_quote(BOOT)
-            )
+            String::from_utf8(output.stdout).unwrap(),
+            format!("[{path}][{BOOT}][1400]{{\"value\": \"it's $(id)\"}}\n")
         );
     }
 

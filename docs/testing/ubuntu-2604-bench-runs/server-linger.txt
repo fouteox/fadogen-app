@@ -1,0 +1,68 @@
+
+$ pkaction --verbose --action-id org.freedesktop.login1.set-self-linger
+org.freedesktop.login1.set-self-linger:
+  description:       Allow non-logged-in user to run programs
+  message:           Explicit request is required to run programs as a non-logged-in user.
+  vendor:            The systemd Project
+  vendor_url:        https://systemd.io
+  icon:              
+  implicit any:      yes
+  implicit inactive: yes
+  implicit active:   yes
+
+[rc=0]
+
+$ ls -la /etc/polkit-1/rules.d /usr/share/polkit-1/rules.d; sudo grep -l -i linger /etc/polkit-1/rules.d/* /usr/share/polkit-1/rules.d/* 2>/dev/null
+ls: cannot open directory '/etc/polkit-1/rules.d': Permission denied
+
+/usr/share/polkit-1/rules.d:
+total 40
+drwxr-xr-x 2 root root 4096 Nov 16 01:02 .
+drwxr-xr-x 4 root root 4096 Nov 16 01:01 ..
+lrwxrwxrwx 1 root root   54 Sep 16 14:55 10-systemd-logind-root-ignore-inhibitors.rules -> 10-systemd-logind-root-ignore-inhibitors.rules.example
+-rw-r--r-- 1 root root  863 Sep 10 23:27 10-systemd-logind-root-ignore-inhibitors.rules.example
+-rw-r--r-- 1 root root  104 Sep 11 17:30 49-ubuntu-admin.rules
+-rw-r--r-- 1 root root  325 Sep 11 17:30 50-default.rules
+-rw-r--r-- 1 root root  260 Sep 10 23:27 empower.rules
+-rw-r--r-- 1 root root  368 Sep  4  2025 org.freedesktop.bolt.rules
+-rw-r--r-- 1 root root  251 Jun 18 14:01 org.freedesktop.fwupd.rules
+-rw-r--r-- 1 root root  549 Jan 28  2026 org.freedesktop.packagekit.rules
+-rw-r--r-- 1 root root  620 Sep 10 23:27 systemd-networkd.rules
+[rc=2]
+
+$ sudo loginctl disable-linger admin; loginctl show-user admin -p Linger; ls /var/lib/systemd/linger/
+Linger=no
+[rc=0]
+
+$ printf '%s\n' 'polkit.addRule(function(action, subject) {' '  if (action.id == "org.freedesktop.login1.set-self-linger" && subject.user == "admin") {' '    return polkit.Result.NO;' '  }' '});' | sudo tee /etc/polkit-1/rules.d/10-fadogen-bench-deny-linger.rules; sudo systemctl restart polkit.service 2>/dev/null || sudo systemctl restart polkitd.service; sleep 2
+polkit.addRule(function(action, subject) {
+  if (action.id == "org.freedesktop.login1.set-self-linger" && subject.user == "admin") {
+    return polkit.Result.NO;
+  }
+});
+[rc=0]
+
+$ loginctl enable-linger; echo "exit=$?"
+Could not enable linger: Access denied
+exit=1
+[rc=0]
+
+$ loginctl enable-linger admin; echo "exit=$?"
+Could not enable linger: Access denied
+exit=1
+[rc=0]
+
+$ loginctl show-user admin -p Linger
+Linger=no
+[rc=0]
+
+$ . ~/bench-env.sh; bench_test commands::services::mode::linux_bench_tests::linux_bench_replays_the_launch_pass | grep "bench\] \(launch\|linger\|network\)\|test result"
+[bench] launch pass in 498.049872ms: Some(InitFailed("Port 80 is already in use by unknown (PID 0)"))
+[bench] linger_warning=Some(LingerDisabled { command: "sudo loginctl enable-linger 'admin'", stderr: "Could not enable linger: Access denied" })
+[bench] network_online_warning=None
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1692 filtered out; finished in 0.54s
+[rc=0]
+
+$ loginctl show-user admin -p Linger
+Linger=no
+[rc=0]

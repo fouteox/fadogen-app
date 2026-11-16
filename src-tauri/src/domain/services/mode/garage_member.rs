@@ -14,7 +14,6 @@ use sha2::{Digest, Sha256};
 use super::machine;
 use super::member_wait::{self, Settled, Unsettled};
 use super::projects::ProjectPod;
-use crate::domain::servers::provisioning::shell_quote;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::garage::buckets::ensure_bucket_with;
 use crate::domain::services::garage::config::render_config;
@@ -24,6 +23,7 @@ use crate::domain::units::catalog::{
     GARAGE_MEMBER_META_DIR, GARAGE_MEMBER_S3_PORT,
 };
 use crate::infra::podman::PodmanPort;
+use crate::shared::shell::{Script, shell_quote};
 
 /// The RPC secret of a project's single node: 32 bytes in hexadecimal, as
 /// Garage requires. Derived from the project's identity and not drawn, so
@@ -66,33 +66,29 @@ pub async fn write_config(podman: &impl PodmanPort, pod: &ProjectPod) -> Result<
         return Ok(());
     }
     let config = member_config(pod)?;
-    let volume = format!(
-        "{}:{GARAGE_MEMBER_CONFIG_DIR}",
-        catalog::project_garage_config_volume_name(&pod.slug, &pod.volume_key)
-    );
-    let image = pod.image.reference();
-    // One word for the channel's shell, which re-splits the command.
-    let script = shell_quote(&format!(
-        "cat > {GARAGE_MEMBER_CONFIG_PATH}.tmp && mv {GARAGE_MEMBER_CONFIG_PATH}.tmp \
-         {GARAGE_MEMBER_CONFIG_PATH}"
-    ));
-    let command = [
-        "podman",
-        "run",
-        "--rm",
-        "-i",
-        "--user",
-        "0:0",
-        "--volume",
-        &volume,
-        "--entrypoint",
-        "sh",
-        &image,
-        "-c",
-        &script,
-    ];
+    // The configuration and every word of the command are variables of the
+    // script the port runs. The throwaway container's own shell reads the
+    // file's path as its first argument and the file on its standard input:
+    // neither is ever read as code.
+    let mut script = Script::new();
+    script
+        .var("CONFIG", &config)?
+        .var(
+            "VOLUME",
+            format!(
+                "{}:{GARAGE_MEMBER_CONFIG_DIR}",
+                catalog::project_garage_config_volume_name(&pod.slug, &pod.volume_key)
+            ),
+        )?
+        .var("IMAGE", pod.image.reference())?
+        .var("CONFIG_PATH", GARAGE_MEMBER_CONFIG_PATH)?
+        .line(
+            "printf '%s' \"$CONFIG\" | podman run --rm -i --user 0:0 --volume \"$VOLUME\" \
+             --entrypoint sh \"$IMAGE\" -c 'cat > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"' sh \
+             \"$CONFIG_PATH\"",
+        );
     let output = podman
-        .ssh(&command, Some(config.as_bytes()))
+        .run_script(&script)
         .await
         .map_err(machine::unavailable)?;
     if output.success() {
@@ -225,6 +221,8 @@ mod tests {
     use crate::domain::services::php::model::PhpConfig;
     use crate::domain::units::catalog::ProjectGarage;
     use crate::infra::podman::CommandOutput;
+    #[cfg(unix)]
+    use crate::infra::podman::fake::replay_podman;
     use crate::infra::podman::fake::{PodmanCall, ScriptedPodman};
 
     const CONTAINER: &str = "fadogen-myapp-garage";
@@ -321,6 +319,7 @@ mod tests {
         assert!(podman.calls().is_empty());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_configuration_reaches_its_volume_through_the_php_image() {
         // The Garage image has no shell to write a file with: a throwaway
@@ -332,13 +331,14 @@ mod tests {
         write_config(&podman, &pod).await.unwrap();
 
         let calls = podman.calls();
-        let [PodmanCall::Ssh { command, stdin }] = calls.as_slice() else {
+        let [call @ PodmanCall::Ssh { command, .. }] = calls.as_slice() else {
             panic!("one command, got {calls:?}");
         };
+        assert_eq!(command, &["sh"]);
+        let replayed = replay_podman(&call.script().expect("the write is a script"));
         assert_eq!(
-            command,
-            &[
-                "podman",
+            replayed.args,
+            [
                 "run",
                 "--rm",
                 "-i",
@@ -350,11 +350,17 @@ mod tests {
                 "sh",
                 "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
                 "-c",
-                "'cat > /etc/garage/garage.toml.tmp && mv /etc/garage/garage.toml.tmp \
-                 /etc/garage/garage.toml'",
+                "cat > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"",
+                "sh",
+                "/etc/garage/garage.toml",
             ]
         );
-        let config = String::from_utf8(stdin.clone().expect("the file travels on stdin")).unwrap();
+        assert_eq!(
+            replayed.stdin,
+            member_config(&pod).unwrap().as_bytes(),
+            "the file travels on stdin byte for byte"
+        );
+        let config = String::from_utf8(replayed.stdin).unwrap();
         for line in [
             "metadata_dir = \"/var/lib/garage/meta\"",
             "data_dir = \"/var/lib/garage/data\"",

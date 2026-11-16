@@ -1,12 +1,18 @@
 #!/bin/bash
+# The strings passed to vm and step run in the VM shell: expanding them there is the point.
+# shellcheck disable=SC2016,SC2029,SC2088
 # Runs Fadogen's own Container mode code on a disposable Tart VM (issue #192).
 #
-# Usage: bench-linux-code.sh <debian|fedora> <new log directory>
+# Usage: bench-linux-code.sh <debian|fedora|ubuntu|ubuntu-desktop> <new log directory>
 #
 # Clones a VM that did not exist, never selects one that does, and deletes it
 # on the way out. Builds no Tauri app: the crate's ignored bench tests run
 # under `cargo test --lib`, as the Linux job of the CI compiles them. See
 # docs/testing/container-mode-linux-code-bench.md.
+#
+# Cirrus Labs publishes no Ubuntu 26.04 image: ubuntu and ubuntu-desktop clone
+# the local base VMs that scripts/testing/build-ubuntu-tart-image.sh builds
+# from the official ISOs, and follow the APT path of Debian.
 set -euo pipefail
 
 distro=$1
@@ -16,10 +22,19 @@ vm_scripts=$repo/scripts/testing/linux-code-bench
 case $distro in
   debian) image=ghcr.io/cirruslabs/debian:trixie ;;
   fedora) image=ghcr.io/cirruslabs/fedora:42 ;;
+  ubuntu) variant=server ;;
+  ubuntu-desktop) variant=desktop ;;
   *) echo "unknown distribution: $distro" >&2; exit 2 ;;
 esac
+if [ -n "${variant:-}" ]; then
+  image=fadogen-ubuntu2604-$variant-base
+  tart list --quiet | grep -qx "$image" || {
+    echo "base VM $image missing: scripts/testing/build-ubuntu-tart-image.sh $variant $image" >&2
+    exit 2
+  }
+fi
 mkdir "$logs"
-name=fadogen-bench192-$distro-$(uuidgen | tr 'A-Z' 'a-z' | cut -c1-6)
+name=fadogen-bench192-$distro-$(uuidgen | tr '[:upper:]' '[:lower:]' | cut -c1-6)
 keys=$(mktemp -d)
 cleanup() {
   # A bench that fails is measured by hand before its VM goes: the VM is held
@@ -53,6 +68,10 @@ if command -v apt-get >/dev/null; then
   # The image schedules unattended upgrades, which would hold the APT lock mid-run.
   systemctl disable --now apt-daily.timer apt-daily-upgrade.timer
   systemd-run --wait --quiet --property=After=apt-daily.service --property=After=apt-daily-upgrade.service true
+  # Ubuntu also runs unattended-upgrades as a service of its own.
+  if systemctl cat unattended-upgrades.service >/dev/null 2>&1; then
+    systemctl disable --now unattended-upgrades.service
+  fi
 fi
 # vmnet's DNS forwarder answers SERVFAIL to names without IPv6 records.
 mkdir -p /etc/systemd/resolved.conf.d
@@ -76,7 +95,7 @@ vm() { ssh "${options[@]}" "admin@$ip" "$@" </dev/null; }
 step() { echo "== $1"; shift; vm "$@" 2>&1 | tee -a "$logs/bench.log"; }
 
 # zsh is what the shell integration tests run, as the Linux job of the CI installs it.
-if [ "$distro" = debian ]; then
+if [ "$distro" != fedora ]; then
   vm 'export DEBIAN_FRONTEND=noninteractive; sudo apt-get update -qq && sudo apt-get install -y -qq build-essential pkg-config libssl-dev curl git rsync jq libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libcap2-bin xdg-utils podman uidmap passt dbus-user-session zsh' >"$logs/packages.log" 2>&1
 else
   # libxcrypt-compat is what the published native PHP needs on Fedora (issue #208).
@@ -104,7 +123,7 @@ step 'MariaDB 12 and Redis 8' '~/fadogen-bench/app/bin/mariadb/12/bin/mariadb -h
 step 'MySQL 9 and Valkey 9' 'bash ~/new-project.sh benchmysql mysql 3307 6380 && bash ~/round-trip.sh benchmysql'
 step 'PostgreSQL 18 and Redis 8' 'bash ~/new-project.sh benchpg pgsql 5432 6379 && bash ~/round-trip.sh benchpg'
 step 'pod left on for the reads' ". ~/bench-env.sh; pkill -o php-fpm; bench_test $tests::linux_bench_enters_the_container_mode | grep 'bench\] enter'; bench_test $tests::linux_bench_probes_the_project_write | grep 'bench\] probe'; bash ~/observe.sh benchmaria"
-step 'shared services and proxy' 'bash ~/shared.sh benchmaria; bash ~/proxy.sh benchmaria'
+step 'shared services and proxy' 'bash ~/shared.sh benchmaria && bash ~/proxy.sh benchmaria'
 step 'exec window of issue #204' 'bash ~/exec-gap.sh benchmaria'
 
 before=$(tart exec "$name" cat /proc/sys/kernel/random/boot_id)
@@ -124,8 +143,16 @@ sleep 15
 ip=$(tart ip --wait 120 "$name")
 sed -i '' "s/^[0-9.]* /$ip /" "$keys/known_hosts"
 step 'launch pass after the reboot' ". ~/bench-env.sh; cp ~/fadogen-bench/shared/caddy ~/fadogen-bench/app/bin/caddy; sudo setcap cap_net_bind_service=+ep ~/fadogen-bench/app/bin/caddy; bench_test $tests::linux_bench_replays_the_launch_pass | grep 'bench\] \(launch\|log\|linger\|network\)\|test result'; systemctl --user show fadogen-benchmaria-pod.service -p ActiveEnterTimestamp"
+# Issue #367: the Caddy of the pass above outlived its test process, as it
+# outlives an app killed without its shutdown, and the next pass stops it.
+step 'launch pass again, without a reboot' ". ~/bench-env.sh; bench_test $tests::linux_bench_replays_the_launch_pass | grep 'bench\] \(launch\|log\)\|test result'; echo \"caddy processes: \$(pgrep -c -x caddy)\""
 step 'admin API of the Proxy local out of reach of the pod' ". ~/bench-env.sh; bench_test $tests::linux_bench_keeps_the_admin_api_from_the_pod | grep 'bench\] \(admin\|reload\|log\)\|test result'"
 step 'admin socket of the pinned Caddy' ". ~/bench-env.sh; cd ~/fadogen/src-tauri && FADOGEN_CADDY_BINARY=\$HOME/fadogen-bench/shared/caddy cargo test --locked --lib admin_socket_tests -- --ignored --test-threads=1 2>&1 | grep '^test '"
+if [ "${distro%-desktop}" = ubuntu ]; then
+  # The journal is persistent on Ubuntu, and the kernel transport read without
+  # -k, which implies -b, covers both boots of the bench, by profile.
+  step 'AppArmor denials' 'sudo journalctl _TRANSPORT=kernel --no-pager | grep "apparmor=\"DENIED\"" | grep -o "profile=\"[^\"]*\"" | sort | uniq -c; echo "AppArmor DENIED, every boot: $(sudo journalctl _TRANSPORT=kernel --no-pager | grep -c "apparmor=\"DENIED\"")"'
+fi
 if [ "$distro" = fedora ]; then
   # ausearch reads standard input when it is no terminal.
   step 'AVC denials' 'echo "AVC today: $(sudo ausearch -m avc -ts today </dev/null 2>/dev/null | grep -c "^type=AVC")"'

@@ -32,7 +32,7 @@ struct Fixture {
 }
 
 async fn checked(ssh: &SshClient, command: &str) -> String {
-    let output = ssh.exec(command).await.unwrap();
+    let output = ssh.exec_raw(command).await.unwrap();
     assert!(
         output.success(),
         "Fixture command failed: {}",
@@ -508,9 +508,9 @@ PY"#).await;
         .await
         .unwrap();
     for forbidden in ["id", "remove", "rollback"] {
-        assert!(!ci.exec(forbidden).await.unwrap().success());
+        assert!(!ci.exec_raw(forbidden).await.unwrap().success());
     }
-    let deployed = ci.exec(&image('b')).await.unwrap();
+    let deployed = ci.exec_raw(&image('b')).await.unwrap();
     assert!(
         deployed.success(),
         "restricted CI deployment failed: {}",
@@ -541,7 +541,7 @@ PY"#).await;
         "removed key must no longer authenticate"
     );
     assert!(
-        !ci.exec(&image('b')).await.unwrap().success(),
+        !ci.exec_raw(&image('b')).await.unwrap().success(),
         "authenticated old session must not recreate the site"
     );
     assert!(
@@ -595,7 +595,7 @@ async fn load(ssh: &SshClient, config: &serde_json::Value, forced: bool) -> (Str
 async fn proxy_id(ssh: &SshClient) -> String {
     let runtime = "export XDG_RUNTIME_DIR=/run/user/$(id -u);";
     let output = ssh
-        .exec(&format!(
+        .exec_raw(&format!(
             "{runtime} podman inspect fadogen-caddy --format '{{{{.Id}}}}'"
         ))
         .await
@@ -604,7 +604,7 @@ async fn proxy_id(ssh: &SshClient) -> String {
         return output.stdout.trim().to_string();
     }
     let state = ssh
-        .exec(&format!(
+        .exec_raw(&format!(
             "{runtime} podman ps -a; systemctl --user status caddy.service caddy.socket --no-pager; \
              journalctl --user -u caddy.service -n 120 --no-pager; \
              journalctl _SYSTEMD_USER_UNIT=caddy.service -n 120 --no-pager"
@@ -632,7 +632,7 @@ async fn dns01_token_over_real_ssh() {
     } = connect_fixture().await;
     let admin = ".config/fadogen/caddy/admin.sock";
     if ssh
-        .exec(&format!("test -S {admin}"))
+        .exec_raw(&format!("test -S {admin}"))
         .await
         .unwrap()
         .exit_code
@@ -958,7 +958,7 @@ async fn dns01_issuance_over_real_ssh() {
         ssh,
     } = connect_fixture().await;
     if ssh
-        .exec("test -S .config/fadogen/caddy/admin.sock")
+        .exec_raw("test -S .config/fadogen/caddy/admin.sock")
         .await
         .unwrap()
         .exit_code

@@ -600,6 +600,8 @@ export default interface Resources {
     "Terminal": "Terminal",
     "Testing": "Testing",
     "The DNS host is read from the domain's nameservers. This server must hold a DNS-01 token for its zone, and the ACME email must be set. To change this choice later, remove the site and link it again.": "The DNS host is read from the domain's nameservers. This server must hold a DNS-01 token for its zone, and the ACME email must be set. To change this choice later, remove the site and link it again.",
+    "The Podman Machine did not finish starting within 5 minutes; if it was cut off during its first boot, remove it with `podman machine rm -f` and switch a project to Container mode to create it again": "The Podman Machine did not finish starting within 5 minutes; if it was cut off during its first boot, remove it with `podman machine rm -f` and switch a project to Container mode to create it again",
+    "The Podman Machine reads running but refuses every command: {{detail}}; remove it with `podman machine rm -f` and switch a project to Container mode to create it again": "The Podman Machine reads running but refuses every command: {{detail}}; remove it with `podman machine rm -f` and switch a project to Container mode to create it again",
     "The Podman Machine is unavailable: {{detail}}": "The Podman Machine is unavailable: {{detail}}",
     "The bucket AWS_BUCKET names must exist: create it with the Create bucket button of this page, while Garage runs.": "The bucket AWS_BUCKET names must exist: create it with the Create bucket button of this page, while Garage runs.",
     "The bucket name {{name}} ends with a suffix S3 reserves": "The bucket name {{name}} ends with a suffix S3 reserves",

@@ -13,11 +13,24 @@ use super::{
     WslStatus,
 };
 use crate::infra::command::silent_async_cmd;
+use crate::shared::shell::Script;
 
-/// Upper bound for the cheap probes (`--version`, `machine list`). Long
-/// operations (init, start, ssh) run unbounded: a Machine init downloads an
-/// image and a unit start may pull one.
+/// Upper bound for the cheap probes (`--version`, `machine list`). Init and
+/// ssh run unbounded: a Machine init downloads an image and a unit start
+/// may pull one.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Upper bound for `podman machine start`, which pulls nothing. A healthy
+/// start was measured under a minute, a first boot included. A VM killed
+/// during its first boot comes back in the emergency mode of Fedora CoreOS,
+/// Ignition having failed, and `machine start` then waits for its ssh
+/// forever without an error: the bench of issue #235 cut one after 111
+/// minutes.
+pub(crate) const MACHINE_START_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Upper bound for `podman machine stop`, which asks the VM process to
+/// shut its guest down, then kills it once its own wait is over.
+const MACHINE_STOP_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The variable that makes `wsl.exe` print UTF-8 instead of UTF-16. Podman
 /// decodes `wsl -l --quiet` as UTF-16: with the variable inherited it no
@@ -93,7 +106,11 @@ impl PodmanCli {
     /// Runs `podman <args>` to completion and returns its raw output, mapping
     /// a missing executable to [`PodmanError::NotInstalled`].
     async fn run(&self, args: &[&str], timeout: Option<Duration>) -> Result<CommandOutput> {
-        let output = self.command("podman", args).output();
+        let mut command = self.command("podman", args);
+        // A bounded command that outlives its bound is killed, never left
+        // running behind the error.
+        command.kill_on_drop(timeout.is_some());
+        let output = command.output();
         let output = match timeout {
             Some(limit) => {
                 tokio::time::timeout(limit, output)
@@ -148,8 +165,37 @@ impl PodmanPort for PodmanCli {
     }
 
     async fn start_default_machine(&self) -> Result<()> {
-        self.run_checked(&["machine", "start", DEFAULT_MACHINE_NAME], None)
-            .await?;
+        // A VM that died alone left its gvproxy holding the ports the new
+        // one needs. WSL runs no gvproxy of this kind.
+        #[cfg(unix)]
+        if !self.wsl {
+            tokio::task::spawn_blocking(super::gvproxy::stop_orphan)
+                .await
+                .map_err(|e| PodmanError::Io(std::io::Error::other(e)))?;
+        }
+        self.run_checked(
+            &["machine", "start", DEFAULT_MACHINE_NAME],
+            Some(MACHINE_START_TIMEOUT),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn stop_default_machine(&self) -> Result<()> {
+        // A gvproxy that died alone leaves its pid file behind, which
+        // `machine stop` refuses to clean up. WSL runs no gvproxy of this
+        // kind.
+        #[cfg(unix)]
+        if !self.wsl {
+            tokio::task::spawn_blocking(super::gvproxy::stop_orphan)
+                .await
+                .map_err(|e| PodmanError::Io(std::io::Error::other(e)))?;
+        }
+        self.run_checked(
+            &["machine", "stop", DEFAULT_MACHINE_NAME],
+            Some(MACHINE_STOP_TIMEOUT),
+        )
+        .await?;
         Ok(())
     }
 
@@ -190,7 +236,8 @@ impl PodmanPort for PodmanCli {
     ///
     /// Both join `command` with spaces for a shell that re-splits it, so a
     /// word that must survive intact has to be shell-quoted by the caller.
-    async fn ssh(&self, command: &[&str], stdin: Option<&[u8]>) -> Result<CommandOutput> {
+    async fn ssh(&self, command: &[&str], stdin: Option<&Script>) -> Result<CommandOutput> {
+        let stdin = stdin.map(Script::render);
         let mut cmd = self.channel_command(command);
         if stdin.is_some() {
             cmd.stdin(Stdio::piped());
@@ -201,7 +248,7 @@ impl PodmanPort for PodmanCli {
             Channel::Local => PodmanError::Io(e),
         })?;
         if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
-            pipe.write_all(bytes).await?;
+            pipe.write_all(&bytes).await?;
             pipe.shutdown().await?;
         }
         Ok(child.wait_with_output().await?.into())
@@ -363,13 +410,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_channel_feeds_standard_input() {
+    async fn local_channel_runs_a_script_on_standard_input() {
         let podman = PodmanCli::for_os("linux");
-        let output = podman
-            .ssh(&["sh"], Some(b"echo from-stdin\n"))
-            .await
-            .unwrap();
-        assert_eq!(output.stdout, "from-stdin\n");
+        let mut script = Script::new();
+        script.var("WORD", "it's $HOME").unwrap();
+        script.line("printf '%s\\n' \"$WORD\"");
+        let output = podman.run_script(&script).await.unwrap();
+        assert_eq!(output.stdout, "it's $HOME\n");
     }
 
     #[tokio::test]

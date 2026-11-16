@@ -1,0 +1,357 @@
+
+$ cat /etc/os-release
+PRETTY_NAME="Ubuntu 26.04.1 LTS"
+NAME="Ubuntu"
+VERSION_ID="26.04"
+VERSION="26.04.1 LTS (Resolute Raccoon)"
+VERSION_CODENAME=resolute
+ID=ubuntu
+ID_LIKE=debian
+HOME_URL="https://www.ubuntu.com/"
+SUPPORT_URL="https://help.ubuntu.com/"
+BUG_REPORT_URL="https://bugs.launchpad.net/ubuntu/"
+PRIVACY_POLICY_URL="https://www.ubuntu.com/legal/terms-and-policies/privacy-policy"
+UBUNTU_CODENAME=resolute
+LOGO=ubuntu-logo
+[rc=0]
+
+$ uname -r; uname -m
+7.0.0-43-generic
+aarch64
+[rc=0]
+
+$ podman --version
+podman version 5.7.0
+[rc=0]
+
+$ dpkg-query -W -f='${Package} ${Version}\n' podman netavark aardvark-dns passt crun conmon systemd polkitd apparmor uidmap dbus-user-session libpod-dev 2>&1 | grep -v 'no packages'
+aardvark-dns 1.16.0-3
+apparmor 5.0.2-0ubuntu1~26.04.1
+conmon 2.1.13+ds1-2
+crun 1.21-1ubuntu3
+dbus-user-session 1.16.2-2ubuntu4
+netavark 1.16.1-3.1
+passt 0.0~git20260120.386b5f5-1
+podman 5.7.0+ds2-3build1
+polkitd 127-2ubuntu1.1
+systemd 259.9-0ubuntu0.1
+uidmap 1:4.17.4-2ubuntu3
+[rc=0]
+
+$ apt-cache policy podman | head -4
+podman:
+  Installed: 5.7.0+ds2-3build1
+  Candidate: 5.7.0+ds2-3build1
+  Version table:
+[rc=0]
+
+$ sudo aa-status
+apparmor module is loaded.
+230 profiles are loaded.
+152 profiles are in enforce mode.
+   /snap/snapd/27709/usr/lib/snapd/snap-confine
+   /usr/bin/man
+   /usr/bin/papers
+   /usr/bin/papers-previewer
+   /usr/bin/papers-previewer//sanitized_helper
+   /usr/bin/papers-thumbnailer
+   /usr/bin/papers//bwrap_trans
+   /usr/bin/papers//glycin
+   /usr/bin/papers//sanitized_helper
+   /usr/bin/papers//snap_browsers
+   /usr/bin/papers//snap_browsers//getent
+   /usr/bin/papers//snap_browsers//systemctl
+   /usr/bin/wsdd
+   /usr/lib/cups/backend/cups-pdf
+   /usr/lib/snapd/snap-confine
+   /usr/libexec/geoclue
+   /usr/sbin/chronyd
+   /usr/sbin/cups-browsed
+   /usr/sbin/cupsd
+   /usr/sbin/cupsd//third_party
+   :glycin:bwrap
+   :glycin:loaders
+   alsamixer
+   babeld
+   bfdd
+   bgpd
+   bwrap
+   dig
+   dnstracer
+   eigrpd
+   fabricd
+   fusermount3
+   gs
+   hostname
+   iotop-c
+   ipa_verify
+   irssi
+   isisd
+   john
+   ldpd
+   linux-boot-prober
+   locale
+   locale//compressor
+   lsb_release
+   lsblk
+   lsusb
+   man_filter
+   man_groff
+   mbsync
+   mosquitto
+   nc.openbsd
+   nhrpd
+   notify-send
+   nslookup
+   nvidia_modprobe
+   nvidia_modprobe//kmod
+   os-prober
+   ospf6d
+   ospfd
+   passt
+   pasta
+   pathd
+   pbrd
+   pim6d
+   pimd
+   plasmashell
+   plasmashell//QtWebEngineProcess
+   proftpd
+   qpdf
+   ripd
+   ripngd
+   rsyslogd
+   sbuild
+   sbuild-abort
+   sbuild-adduser
+   sbuild-apt
+   sbuild-checkpackages
+   sbuild-clean
+   sbuild-createchroot
+   sbuild-destroychroot
+   sbuild-distupgrade
+   sbuild-hold
+   sbuild-shell
+   sbuild-unhold
+   sbuild-update
+   sbuild-upgrade
+   snap-update-ns.desktop-security-center
+   snap-update-ns.firefox
+   snap-update-ns.mesa-2404
+   snap-update-ns.prompting-client
+   snap-update-ns.snap-store
+   snap-update-ns.snapd-desktop-integration
+   snap.desktop-security-center.desktop-security-center
+   snap.desktop-security-center.hook.configure
+   snap.firefox.firefox
+   snap.firefox.geckodriver
+   snap.firefox.hook.configure
+   snap.firefox.hook.disconnect-plug-host-hunspell
+   snap.firefox.hook.install
+   snap.firefox.hook.post-refresh
+   snap.mesa-2404.component-monitor
+   snap.mesa-2404.hook.connect-plug-kernel-gpu-2404
+   snap.mesa-2404.hook.disconnect-plug-kernel-gpu-2404
+   snap.mesa-2404.hook.install
+   snap.mesa-2404.hook.post-refresh
+   snap.prompting-client.daemon
+   snap.prompting-client.echo
+   snap.prompting-client.hook.configure
+   snap.prompting-client.logging-level
+   snap.prompting-client.scripted
+   snap.snap-store.hook.configure
+   snap.snap-store.packagekit-session-installer
+   snap.snap-store.show-updates
+   snap.snap-store.snap-store
+   snap.snapd-desktop-integration.hook.configure
+   snap.snapd-desktop-integration.snapd-desktop-integration
+   ssh-keyscan
+   staticd
+   systemd-detect-virt
+   tcpdump
+   tinyproxy
+   tnftp
+   tnftp//cmds
+   tnftp//dash
+   tnftp//dash//more
+   transmission-cli
+   transmission-daemon
+   transmission-gtk
+   transmission-qt
+   tshark
+   tshark//dumpcap
+   ubuntu_pro_apt_news
+   ubuntu_pro_esm_cache
+   ubuntu_pro_esm_cache//apt_methods
+   ubuntu_pro_esm_cache//apt_methods_gpgv
+   ubuntu_pro_esm_cache//cloud_id
+   ubuntu_pro_esm_cache//dpkg
+   ubuntu_pro_esm_cache//ps
+   ubuntu_pro_esm_cache//ubuntu_distro_info
+   ubuntu_pro_esm_cache_systemctl
+   ubuntu_pro_esm_cache_systemd_detect_virt
+   unix-chkpwd
+   unpriv_bwrap
+   unprivileged_userns
+   vrrpd
+   wg
+   wg-quick
+   wg-quick//ip
+   wg-quick//nft
+   wg-quick//sysctl
+   who
+   znc
+3 profiles are in complain mode.
+   /usr/sbin/sssd
+   Xorg
+   Xorg_wrap
+0 profiles are in prompt mode.
+0 profiles are in kill mode.
+75 profiles are in unconfined mode.
+   1password
+   Discord
+   MongoDB Compass
+   QtWebEngineProcess
+   balena-etcher
+   brave
+   buildah
+   cam
+   ch-checkns
+   ch-run
+   chrome
+   chromium
+   crun
+   desktop-icons-ng
+   devhelp
+   element-desktop
+   epiphany
+   evolution
+   firefox
+   flatpak
+   foliate
+   geary
+   github-desktop
+   goldendict
+   kchmviewer
+   keybase
+   lc-compliance
+   libcamerify
+   linux-sandbox
+   loupe
+   lxc-attach
+   lxc-create
+   lxc-destroy
+   lxc-execute
+   lxc-stop
+   lxc-unshare
+   lxc-usernsexec
+   mmdebstrap
+   msedge
+   notepadqq
+   obsidian
+   opam
+   opera
+   pageedit
+   podman
+   polypane
+   privacybrowser
+   qcam
+   qmapshack
+   qutebrowser
+   rootlesskit
+   rpm
+   rssguard
+   runc
+   scide
+   signal-desktop
+   slack
+   slirp4netns
+   steam
+   stress-ng
+   surfshark
+   systemd-coredump
+   thunderbird
+   trinity
+   tup
+   tuxedo-control-center
+   userbindmount
+   uwsgi-core
+   vdens
+   virtiofsd
+   vivaldi-bin
+   vpnns
+   vscode
+   wike
+   wpcom
+19 processes have profiles defined.
+10 processes are in enforce mode.
+   /usr/libexec/geoclue (2469) 
+   /usr/sbin/chronyd (971) 
+   /usr/sbin/chronyd (1003) 
+   /usr/sbin/cups-browsed (1272) 
+   /usr/sbin/cupsd (1110) 
+   /usr/bin/fusermount3 (1281) fusermount3
+   /usr/bin/fusermount3 (1938) fusermount3
+   /usr/bin/pasta (1544) pasta
+   /usr/sbin/rsyslogd (949) rsyslogd
+   /snap/snapd-desktop-integration/396/usr/bin/user-session-helper (1207) snap.snapd-desktop-integration.snapd-desktop-integration
+0 processes are in complain mode.
+0 processes are in prompt mode.
+0 processes are in kill mode.
+9 processes are unconfined but have a profile defined.
+   /catatonit (1556) crun
+   /usr/sbin/mariadbd (1596) crun
+   /usr/local/bin/frankenphp (1606) crun
+   /usr/local/bin/redis-server (1623) crun
+   /usr/bin/catatonit (1474) podman
+   /usr/bin/conmon (1554) podman
+   /usr/bin/conmon (1594) podman
+   /usr/bin/conmon (1604) podman
+   /usr/bin/conmon (1621) podman
+0 processes are in mixed mode.
+[rc=0]
+
+$ ls /etc/apparmor.d/ | grep -i -E "podman|crun|runc|passt|pasta|conmon|buildah|unprivileged|userns"
+buildah
+bwrap-userns-restrict
+crun
+lxc-usernsexec
+podman
+runc
+unprivileged_userns
+usr.bin.passt
+usr.bin.pasta
+[rc=0]
+
+$ sysctl kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone 2>&1
+kernel.apparmor_restrict_unprivileged_userns = 1
+kernel.unprivileged_userns_clone = 1
+[rc=0]
+
+$ sudo journalctl -k --no-pager | grep -i apparmor | grep -v "apparmor=\"STATUS\"" | tail -40
+Nov 16 01:43:30 fadogen-ubuntu2604-desktop-base kernel: AppArmor: AppArmor initialized
+Nov 16 01:43:30 fadogen-ubuntu2604-desktop-base kernel: AppArmor: AppArmor secmark mediation reserved: ready to be enabled
+Nov 16 01:43:30 fadogen-ubuntu2604-desktop-base kernel: AppArmor: AppArmor Filesystem Enabled
+Nov 16 01:43:30 fadogen-ubuntu2604-desktop-base kernel: AppArmor: AppArmor sha256 policy hashing enabled
+Nov 16 01:43:30 fadogen-ubuntu2604-desktop-base kernel: evm: security.apparmor
+Nov 16 01:43:30 fadogen-ubuntu2604-desktop-base systemd[1]: systemd 259.9-0ubuntu0.1 running in system mode (+PAM +AUDIT +SELINUX +APPARMOR +IMA +IPE +SMACK +SECCOMP +GCRYPT -GNUTLS +OPENSSL +ACL +BLKID +CURL +ELFUTILS +FIDO2 +IDN2 -IDN +KMOD +LIBCRYPTSETUP +LIBCRYPTSETUP_PLUGINS +LIBFDISK +PCRE2 +PWQUALITY +P11KIT +QRENCODE +TPM2 +BZIP2 +LZ4 +XZ +ZLIB +ZSTD +BPF_FRAMEWORK +BTF -XKBCOMMON -UTMP +SYSVINIT +LIBARCHIVE)
+Nov 16 01:43:32 fadogen-ubuntu2604-desktop-base systemd[1]: systemd 259.9-0ubuntu0.1 running in system mode (+PAM +AUDIT +SELINUX +APPARMOR +IMA +IPE +SMACK +SECCOMP +GCRYPT -GNUTLS +OPENSSL +ACL +BLKID +CURL +ELFUTILS +FIDO2 +IDN2 -IDN +KMOD +LIBCRYPTSETUP +LIBCRYPTSETUP_PLUGINS +LIBFDISK +PCRE2 +PWQUALITY +P11KIT +QRENCODE +TPM2 +BZIP2 +LZ4 +XZ +ZLIB +ZSTD +BPF_FRAMEWORK +BTF -XKBCOMMON -UTMP +SYSVINIT +LIBARCHIVE)
+Nov 16 01:43:45 fadogen-ubuntu2604-desktop-base kernel: audit: type=1400 audit(1794793425.622:242): apparmor="DENIED" operation="capable" class="cap" profile="fusermount3" pid=1938 comm="fusermount3" capability=1  capname="dac_override"
+Nov 16 01:43:45 fadogen-ubuntu2604-desktop-base kernel: audit: type=1400 audit(1794793425.622:243): apparmor="DENIED" operation="capable" class="cap" profile="fusermount3" pid=1938 comm="fusermount3" capability=7  capname="setuid"
+Nov 16 01:43:45 fadogen-ubuntu2604-desktop-base kernel: audit: type=1400 audit(1794793425.622:244): apparmor="DENIED" operation="capable" class="cap" profile="fusermount3" pid=1939 comm="fusermount3" capability=7  capname="setuid"
+Nov 16 01:43:45 fadogen-ubuntu2604-desktop-base kernel: audit: type=1400 audit(1794793425.629:245): apparmor="DENIED" operation="open" class="file" profile="snap-update-ns.snapd-desktop-integration" name="/run/gdm3/home/gdm-greeter/" pid=1945 comm="snap-update-ns" requested_mask="r" denied_mask="r" fsuid=60578 ouid=60578
+Nov 16 01:43:45 fadogen-ubuntu2604-desktop-base kernel: audit: type=1400 audit(1794793425.629:246): apparmor="DENIED" operation="open" class="file" profile="/usr/lib/snapd/snap-confine" name="/run/gdm3/" pid=1858 comm="snap-confine" requested_mask="r" denied_mask="r" fsuid=60578 ouid=0
+[rc=0]
+
+$ sudo journalctl -k --no-pager | grep -c "apparmor=\"DENIED\""
+5
+[rc=0]
+
+$ sudo dmesg | grep -i denied | tail -20; echo "dmesg DENIED lines: $(sudo dmesg | grep -ci denied)"
+[   15.681159] audit: type=1400 audit(1794793425.622:242): apparmor="DENIED" operation="capable" class="cap" profile="fusermount3" pid=1938 comm="fusermount3" capability=1  capname="dac_override"
+[   15.681161] audit: type=1400 audit(1794793425.622:243): apparmor="DENIED" operation="capable" class="cap" profile="fusermount3" pid=1938 comm="fusermount3" capability=7  capname="setuid"
+[   15.681190] audit: type=1400 audit(1794793425.622:244): apparmor="DENIED" operation="capable" class="cap" profile="fusermount3" pid=1939 comm="fusermount3" capability=7  capname="setuid"
+[   15.689067] audit: type=1400 audit(1794793425.629:245): apparmor="DENIED" operation="open" class="file" profile="snap-update-ns.snapd-desktop-integration" name="/run/gdm3/home/gdm-greeter/" pid=1945 comm="snap-update-ns" requested_mask="r" denied_mask="r" fsuid=60578 ouid=60578
+[   15.689658] audit: type=1400 audit(1794793425.629:246): apparmor="DENIED" operation="open" class="file" profile="/usr/lib/snapd/snap-confine" name="/run/gdm3/" pid=1858 comm="snap-confine" requested_mask="r" denied_mask="r" fsuid=60578 ouid=0
+dmesg DENIED lines: 5
+[rc=0]

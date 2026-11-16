@@ -20,6 +20,7 @@ use crate::domain::units::catalog;
 use crate::domain::units::model::{NetworkUnit, Unit};
 use crate::domain::units::quadlet::Quadlet;
 use crate::infra::podman::{self, Channel, CommandOutput, PodmanPort};
+use crate::shared::shell::Script;
 
 /// Quadlet directory of the `core` user, on the VM disk (never the shared
 /// virtiofs mount). The `~` is expanded by the Machine's shell. Production
@@ -32,7 +33,7 @@ pub fn quadlet_target(channel: Channel, file_name: &str) -> String {
     format!(
         "{}/{}",
         quadlet_dir(channel),
-        crate::domain::servers::provisioning::shell_quote(file_name)
+        crate::shared::shell::shell_quote(file_name)
     )
 }
 
@@ -932,7 +933,7 @@ pub async fn observe_unit_states(
 }
 
 /// [`observe_unit_states`] on service names already derived.
-async fn observe_service_states(
+pub(super) async fn observe_service_states(
     podman: &impl PodmanPort,
     services: &[String],
 ) -> podman::Result<Vec<String>> {
@@ -961,7 +962,11 @@ async fn observe_service_states(
 /// empty (`test ! -d || ls`): any other listing failure, permissions, a
 /// transient I/O error, surfaces instead of masquerading as an empty
 /// Machine, which would schedule boot restarts for pods the user
-/// deliberately stopped (review of PR #63).
+/// deliberately stopped (review of PR #63). An empty file is not listed: a
+/// VM killed before the deposit reached its disk leaves the names behind
+/// with nothing in them, and the generator boots something else from them
+/// (issue #235), so the redeposit must rewrite them and the boot gestures
+/// must treat their pods as never booted.
 pub async fn quadlet_dir_listing(
     podman: &impl PodmanPort,
 ) -> Result<std::collections::HashSet<String>> {
@@ -969,7 +974,30 @@ pub async fn quadlet_dir_listing(
     let output = require_success(
         "ls",
         podman
-            .ssh(&["test", "!", "-d", dir, "||", "ls", "-1", dir], None)
+            .ssh(
+                &[
+                    "test",
+                    "!",
+                    "-d",
+                    dir,
+                    "||",
+                    "find",
+                    dir,
+                    "-mindepth",
+                    "1",
+                    "-maxdepth",
+                    "1",
+                    "-type",
+                    "f",
+                    "!",
+                    "-empty",
+                    "-exec",
+                    "basename",
+                    "{}",
+                    "\\;",
+                ],
+                None,
+            )
             .await,
     )?;
     Ok(output
@@ -1005,40 +1033,37 @@ pub async fn unit_logs(
     Ok(output.stdout.lines().map(str::to_string).collect())
 }
 
-/// Base heredoc delimiter of the batched deposit script.
-const DEPOSIT_HEREDOC: &str = "FADOGEN_UNIT_EOF";
-
-/// The delimiter the batched deposit script can safely use: the base one,
-/// extended until no content line collides with it, a colliding line
-/// would terminate its heredoc early and corrupt the file.
-fn deposit_heredoc_delimiter(files: &[(&str, &str)]) -> String {
-    let mut delimiter = DEPOSIT_HEREDOC.to_string();
-    while files
-        .iter()
-        .any(|(_, content)| content.lines().any(|line| line == delimiter))
-    {
-        delimiter.push('_');
+/// The line that names the Quadlet directory `dir` for the shell of
+/// `channel`, [`quadlet_dir`] spelled as an assignment: the expansion is
+/// never re-split, and the deposit reads it back as `"$dir"`.
+fn quadlet_dir_assignment(channel: Channel) -> &'static str {
+    match channel {
+        Channel::Machine => "dir=$HOME/.config/containers/systemd",
+        Channel::Local => "dir=${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd",
     }
-    delimiter
 }
 
-/// The `sh` script depositing every file of the batch: one quoted-delimiter
-/// heredoc per file, `set -e` so a failing write aborts the rest, the
-/// whole batch then reads unconfirmed. The renders always end with a
-/// newline (`render_file` terminates every line); a content that did not
-/// would gain the one the heredoc grammar requires, a systemd-equivalent
-/// file.
-fn deposit_script(dir: &str, files: &[(&str, &str)]) -> String {
-    let delimiter = deposit_heredoc_delimiter(files);
-    let mut script = format!("set -e\numask 077\nmkdir -p {dir}\n");
+/// The `sh` script depositing every file of the batch, `set -e` so a
+/// failing write aborts the rest, the whole batch then reads unconfirmed.
+/// Each file travels as two positional parameters, its name then its
+/// content, and is written by `printf '%s'`: the content reaches the file
+/// byte for byte, and the shell never reads a line of it.
+pub(super) fn deposit_script(channel: Channel, files: &[(&str, &str)]) -> Result<Script> {
+    let mut script = Script::new();
     for (file_name, content) in files {
-        let quoted = crate::domain::servers::provisioning::shell_quote(file_name);
-        let terminator = if content.ends_with('\n') { "" } else { "\n" };
-        script.push_str(&format!(
-            "cat > {dir}/{quoted} <<'{delimiter}'\n{content}{terminator}{delimiter}\n"
-        ));
+        script.arg(file_name)?.arg(content)?;
     }
     script
+        .line("set -e")
+        .line("umask 077")
+        .line(quadlet_dir_assignment(channel))
+        .line("mkdir -p \"$dir\"")
+        .line("while [ \"$#\" -gt 0 ]; do printf '%s' \"$2\" > \"$dir/$1\"; shift 2; done")
+        // On disk before the batch reads as written: a VM killed in the
+        // seconds after the write left every file empty, and the generator
+        // then turns an empty `.pod` into a pod of another name (issue #235).
+        .line("sync");
+    Ok(script)
 }
 
 /// Writes every file of the batch in ONE call of the port (issue #58):
@@ -1062,12 +1087,12 @@ async fn deposit_files(
     files: &[(&str, &str)],
     reference_dir: &Path,
 ) -> Result<()> {
+    let script = deposit_script(podman.channel(), files)?;
     let token = reference_dir.join(DEPOSIT_PENDING_TOKEN);
     std::fs::write(&token, b"").map_err(|e| {
         ServiceError::InitFailed(format!("the deposit token could not be written: {e}"))
     })?;
-    let script = deposit_script(quadlet_dir(podman.channel()), files);
-    match podman.ssh(&["sh"], Some(script.as_bytes())).await {
+    match podman.run_script(&script).await {
         Ok(output) if output.success() => Ok(()),
         Ok(output) => Err(ServiceError::UnitFailed {
             name: files
@@ -1214,12 +1239,15 @@ mod tests {
         async fn start_default_machine(&self) -> podman::Result<()> {
             unreachable!()
         }
+        async fn stop_default_machine(&self) -> podman::Result<()> {
+            unreachable!()
+        }
         async fn ssh(
             &self,
             command: &[&str],
-            stdin: Option<&[u8]>,
+            stdin: Option<&Script>,
         ) -> podman::Result<CommandOutput> {
-            let quote = crate::domain::servers::provisioning::shell_quote;
+            let quote = crate::shared::shell::shell_quote;
             let home = format!("HOME={}", quote(&self.home.to_string_lossy()));
             let xdg = match &self.xdg_config_home {
                 Some(dir) => format!("export XDG_CONFIG_HOME={}", quote(&dir.to_string_lossy())),
@@ -1322,6 +1350,19 @@ mod tests {
                 .collect()
         );
 
+        // A file a killed VM left empty reads as absent, so the redeposit
+        // rewrites it and its pod reads as never booted (issue #235).
+        let truncated = quadlet_target(podman.channel(), "web.pod");
+        let emptied = podman.ssh(&[":", ">", &truncated], None).await.unwrap();
+        assert!(emptied.success(), "{}", emptied.stderr);
+        assert_eq!(
+            quadlet_dir_listing(&podman).await.unwrap(),
+            std::iter::once("old name.container".to_string()).collect()
+        );
+        deposit_files(&podman, &[("web.pod", "[Pod]\n")], reference.path())
+            .await
+            .unwrap();
+
         let target = quadlet_target(podman.channel(), "old name.container");
         let removed = podman.ssh(&["rm", "-f", &target], None).await.unwrap();
         assert!(removed.success(), "{}", removed.stderr);
@@ -1372,7 +1413,25 @@ mod tests {
         assert_eq!(
             podman.calls(),
             vec![PodmanCall::ssh(&[
-                "test", "!", "-d", dir, "||", "ls", "-1", dir
+                "test",
+                "!",
+                "-d",
+                dir,
+                "||",
+                "find",
+                dir,
+                "-mindepth",
+                "1",
+                "-maxdepth",
+                "1",
+                "-type",
+                "f",
+                "!",
+                "-empty",
+                "-exec",
+                "basename",
+                "{}",
+                "\\;",
             ])]
         );
     }
@@ -1616,19 +1675,13 @@ mod tests {
         vec![NetworkUnit::new("fadogen").into(), container("standalone")]
     }
 
-    /// The single ssh call a batched deposit sends: `sh` with the heredoc
-    /// script on standard input, one quoted-delimiter heredoc per file
+    /// The single ssh call a batched deposit sends: `sh` with the deposit
+    /// script on standard input, each file a pair of positional parameters
     /// (issue #58).
     fn batch_deposit_call(files: &[(&str, &str)]) -> PodmanCall {
-        let mut script = format!("set -e\numask 077\nmkdir -p {QUADLET_DIR}\n");
-        for (file, content) in files {
-            script.push_str(&format!(
-                "cat > {QUADLET_DIR}/'{file}' <<'FADOGEN_UNIT_EOF'\n{content}FADOGEN_UNIT_EOF\n"
-            ));
-        }
         PodmanCall::Ssh {
             command: vec!["sh".to_string()],
-            stdin: Some(script.into_bytes()),
+            stdin: Some(deposit_script(Channel::Machine, files).unwrap().render()),
         }
     }
 
@@ -2100,26 +2153,33 @@ mod tests {
         assert!(dir.path().join(DEPOSIT_PENDING_TOKEN).exists());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn the_heredoc_delimiter_dodges_colliding_content_lines() {
-        // A content line equal to the delimiter would terminate its heredoc
-        // early and corrupt the deposited file: the delimiter grows until
-        // no line collides.
-        assert_eq!(
-            deposit_heredoc_delimiter(&[("a.container", "[Container]\nImage=x\n")]),
-            "FADOGEN_UNIT_EOF"
-        );
-        assert_eq!(
-            deposit_heredoc_delimiter(&[("a.container", "FADOGEN_UNIT_EOF\n")]),
-            "FADOGEN_UNIT_EOF_"
-        );
-        assert_eq!(
-            deposit_heredoc_delimiter(&[
-                ("a.container", "FADOGEN_UNIT_EOF\n"),
-                ("b.container", "FADOGEN_UNIT_EOF_\n")
-            ]),
-            "FADOGEN_UNIT_EOF__"
-        );
+    fn a_deposited_file_carries_its_content_byte_for_byte() {
+        // The content is a value, never a line of the script: a line that
+        // would have closed a heredoc, a quote, a missing final newline
+        // and a `$` all land as they were rendered.
+        let scratch = tempfile::tempdir().unwrap();
+        let files = [
+            (
+                "a'b.container",
+                "FADOGEN_UNIT_EOF\nExec=echo '$HOME' `id`\n",
+            ),
+            ("c.container", "no final newline"),
+        ];
+        let script = deposit_script(Channel::Local, &files).unwrap();
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(String::from_utf8(script.render()).unwrap())
+            .env("HOME", scratch.path())
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let dir = scratch.path().join(".config/containers/systemd");
+        for (name, content) in files {
+            assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), content);
+        }
     }
 
     #[tokio::test]
@@ -2845,7 +2905,7 @@ mod tests {
         // that were actually there, per file: a directory retaining
         // standalone.container but missing an enabled pod's `.pod` must not
         // read as "everything booted". ONLY an absent directory reads as
-        // empty (`test ! -d || ls`).
+        // empty (`test ! -d || find`).
         let podman = ScriptedPodman::new().ssh_output(ok_output(""));
         assert!(quadlet_dir_listing(&podman).await.unwrap().is_empty());
         assert_eq!(
@@ -2856,9 +2916,20 @@ mod tests {
                 "-d",
                 QUADLET_DIR,
                 "||",
-                "ls",
-                "-1",
+                "find",
                 QUADLET_DIR,
+                "-mindepth",
+                "1",
+                "-maxdepth",
+                "1",
+                "-type",
+                "f",
+                "!",
+                "-empty",
+                "-exec",
+                "basename",
+                "{}",
+                "\\;",
             ])]
         );
 

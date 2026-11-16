@@ -39,6 +39,14 @@ pub enum ServiceError {
         "The default Podman Machine does not exist; switch a project back to Container mode to create it"
     )]
     MachineAbsent,
+    #[error(
+        "The Podman Machine did not finish starting within 5 minutes; if it was cut off during its first boot, remove it with `podman machine rm -f` and switch a project to Container mode to create it again"
+    )]
+    MachineStartTimedOut,
+    #[error(
+        "The Podman Machine reads running but refuses every command: {0}; remove it with `podman machine rm -f` and switch a project to Container mode to create it again"
+    )]
+    MachineUnreachable(String),
     #[error("Unit {name} failed: {detail}")]
     UnitFailed { name: String, detail: String },
     #[error("Pulling image {reference} failed: {detail}")]
@@ -186,6 +194,14 @@ impl From<sqlx::Error> for ServiceError {
 impl From<std::io::Error> for ServiceError {
     fn from(e: std::io::Error) -> Self {
         Self::Infra(e.into())
+    }
+}
+
+/// A value a script cannot carry is input the app refuses, like any other
+/// it could not hand on intact.
+impl From<crate::shared::shell::NulInValue> for ServiceError {
+    fn from(e: crate::shared::shell::NulInValue) -> Self {
+        Self::InvalidInput(e.to_string())
     }
 }
 

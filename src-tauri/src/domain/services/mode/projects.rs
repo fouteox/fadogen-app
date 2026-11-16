@@ -2393,7 +2393,9 @@ pub async fn remove_orphan_project_units(
     // ever consume them (ADR 0025).
     let tokens = super::copy_due::remove_orphans(reference_dir, &living)?
         // Likewise the tokens of the members its pod was owed.
-        | member_owed::remove_orphans(reference_dir, &living)?;
+        | member_owed::remove_orphans(reference_dir, &living)?
+        // And the witnesses of its copies.
+        | super::copy_witness::remove_orphans(reference_dir, &living)?;
     // The blind half runs after the host-driven scan: pending deletion
     // tombstones name residue the host files cannot (review of PR #63).
     let tombstoned = remove_tombstoned_residue(podman, pool, reference_dir).await?;
@@ -4631,7 +4633,7 @@ mod tests {
             .unwrap()
             .pods;
         let database = pods[0].database.as_ref().expect("database derived");
-        assert_eq!(database.image.tag, "12.3.3");
+        assert_eq!(catalog::image_major(&database.image.tag), "12");
         let (volume, _) = catalog::project_database(&pods[0].spec()).expect("database member");
         assert_eq!(
             volume.file_name(),
@@ -4768,7 +4770,7 @@ mod tests {
             .unwrap()
             .pods;
         let database = pods[0].database.as_ref().expect("database derived");
-        assert_eq!(database.image.tag, "18.6");
+        assert_eq!(catalog::image_major(&database.image.tag), "18");
         let (volume, container) =
             catalog::project_database(&pods[0].spec()).expect("database member");
         assert_eq!(
@@ -4840,10 +4842,10 @@ mod tests {
         assert!(!render(Platform::MACOS_ARM64).contains("User="));
     }
 
-    /// The `--volume` word of the write probe run on `platform` for `pod`,
-    /// as the remote shell receives it.
+    /// The `--volume` value of the write probe run on `platform` for `pod`,
+    /// as `podman` receives it.
     async fn probe_volume_on(platform: Platform, pod: &ProjectPod) -> String {
-        use crate::infra::podman::fake::{PodmanCall, ScriptedPodman};
+        use crate::infra::podman::fake::ScriptedPodman;
         let podman = ScriptedPodman::on(platform.podman_channel())
             .ssh_output(crate::infra::podman::CommandOutput::default());
         // The host side of the round trip is not arranged: only the
@@ -4851,14 +4853,11 @@ mod tests {
         let _ = super::super::probe::probe_project_write(&podman, platform, &pod.path, &pod.image)
             .await;
         let calls = podman.calls();
-        let [PodmanCall::Ssh { command, .. }] = calls.as_slice() else {
+        let [call] = calls.as_slice() else {
             panic!("one probe command expected, got {calls:?}");
         };
-        let at = command
-            .iter()
-            .position(|word| word == "--volume")
-            .expect("the probe mounts the project");
-        command[at + 1].clone()
+        call.script_var("VOLUME")
+            .expect("the probe mounts the project")
     }
 
     #[tokio::test]
@@ -4910,7 +4909,7 @@ mod tests {
                 .unwrap_or_default();
             assert_eq!(
                 probe_volume_on(platform, pod).await,
-                format!("'{name}:{name}{options}'"),
+                format!("{name}:{name}{options}"),
                 "{platform:?}"
             );
         }

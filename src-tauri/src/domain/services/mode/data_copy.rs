@@ -19,12 +19,12 @@ use std::path::{Path, PathBuf};
 
 use sqlx::SqlitePool;
 
-use crate::domain::servers::provisioning::shell_quote;
 use crate::domain::services::datastore::model::{ServiceType, ServiceVersion};
 use crate::domain::services::datastore::repository as datastore_repo;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mode::cache_copy::{CacheCopy, NativeReturnCache, copy_cache};
 use crate::domain::services::mode::copy_due::{self, CopyMember};
+use crate::domain::services::mode::copy_witness;
 use crate::domain::services::mode::database::{self, MysqlClient};
 use crate::domain::services::mode::engine::Platform;
 use crate::domain::services::mode::manager::ModeHandles;
@@ -37,6 +37,7 @@ use crate::infra::podman::PodmanPort;
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
 use crate::shared::events as typed_events;
+use crate::shared::shell::{Script, shell_quote};
 
 /// The login Fadogen's native database instances answer on: every engine
 /// is initialized with a passwordless superuser, which is what a project's
@@ -280,26 +281,66 @@ pub async fn copy_into_member(
     // member: a member whose copy landed has been written to since, and the
     // retry the other one is owed must not copy over it.
     let reference_dir = &unit_paths.reference_dir;
+    // A volume recreated since its copy landed, a Machine removed and
+    // created again, is owed its data like a member never filled
+    // (issue #360).
+    copy_witness::mark_lost_copies(handles.podman, reference_dir, &pod.slug, &pod.volume_key)
+        .await?;
     let owed = copy_due::of_project(reference_dir, &pod.slug, &pod.volume_key)?;
     let mut project = ProjectCopy::default();
-    let database_settled = match &database {
-        Some(copy) if entering || owed.database || copy.member_copy().is_due() => {
+    let database_due = database
+        .as_ref()
+        .filter(|copy| entering || owed.database || copy.member_copy().is_due());
+    let cache_due = cache
+        .as_ref()
+        .filter(|copy| entering || owed.cache || copy.member_copy().is_due());
+    // The volume each copy is about to land in is witnessed BEFORE the
+    // copy, so a later return can tell it from a volume recreated empty.
+    // Witnessed after, a witness that could not be written would leave a
+    // landed copy, its token consumed, with nothing that ever retries it.
+    // Before, a witness that cannot be written refuses the copies: their
+    // tokens stand and the next gesture tries both again. A copy that then
+    // fails leaves its token, which still says the member is owed.
+    let witnessed: Vec<(CopyMember, String)> = pod
+        .data_volumes()
+        .into_iter()
+        .filter(|(member, _)| match member {
+            CopyMember::Database => database_due.is_some(),
+            CopyMember::Cache => cache_due.is_some(),
+        })
+        .collect();
+    let witness = copy_witness::record(
+        handles.podman,
+        reference_dir,
+        &pod.slug,
+        &pod.volume_key,
+        &witnessed,
+    )
+    .await;
+    let witness_written = witness.is_ok();
+    if let Err(e) = witness {
+        project.record(Err(e));
+    }
+    let database_settled = match database_due {
+        Some(_) if !witness_written => false,
+        Some(copy) => {
             let outcome = copy_database(handles.podman, copy, handles.emitter).await;
-            let landed = outcome.is_ok();
+            let copied = outcome.is_ok();
             project.record(outcome);
-            landed
+            copied
         }
         // Nothing of this member can cross, or nothing is owed to it.
-        _ => true,
+        None => true,
     };
-    let cache_settled = match &cache {
-        Some(copy) if entering || owed.cache || copy.member_copy().is_due() => {
+    let cache_settled = match cache_due {
+        Some(_) if !witness_written => false,
+        Some(copy) => {
             let outcome = copy_cache(handles.podman, copy, handles.emitter).await;
-            let landed = outcome.is_ok();
+            let copied = outcome.is_ok();
             project.record(outcome);
-            landed
+            copied
         }
-        _ => true,
+        None => true,
     };
     // A token is consumed once its member's copy has landed, or once it is
     // settled that nothing of that member crosses. One that cannot be
@@ -336,7 +377,22 @@ pub async fn copy_back_to_native(
     emitter: &EventEmitter,
     platform: Platform,
 ) -> Result<()> {
-    let inputs = projects::native_plan_inputs(pool, &unit_paths.reference_dir, project_id).await?;
+    let mut inputs =
+        projects::native_plan_inputs(pool, &unit_paths.reference_dir, project_id).await?;
+    // A member whose volume was recreated since its copy landed holds none
+    // of the project's data: it is owed its data again, and the native
+    // instance stays the only truth (issue #360).
+    if copy_witness::mark_lost_copies(
+        podman,
+        &unit_paths.reference_dir,
+        &inputs.slug,
+        &inputs.volume_key,
+    )
+    .await?
+    {
+        inputs.copy_due =
+            copy_due::of_project(&unit_paths.reference_dir, &inputs.slug, &inputs.volume_key)?;
+    }
     let backups = &unit_paths.data_backup_dir;
     let database = NativeReturnCopy::read(&inputs, &unit_paths.reference_dir, platform)?;
     let cache = NativeReturnCache::read(&inputs, platform);
@@ -519,8 +575,8 @@ pub async fn copy_database(
         podman,
         &copy.member_copy(),
         emitter,
-        preflight(copy),
-        |phase, backup| Ok(engine_script(copy, phase, backup)),
+        preflight(copy)?,
+        |phase, backup| engine_script(copy, phase, backup),
     )
     .await
 }
@@ -529,15 +585,18 @@ pub async fn copy_database(
 /// into the pod has one, and only for PostgreSQL: the way back loads as the
 /// native superuser, and the mysql family loads as `root` over the member's
 /// own socket, so neither is refused an extension.
-fn preflight(copy: &DataCopy<'_>) -> Option<Preflight> {
-    (copy.direction == CopyDirection::ToContainer
-        && copy.member.engine == DatabaseEngine::PostgreSql)
-        .then(|| Preflight {
-            script: postgres_extensions_probe(copy),
-            unread: "the extensions of the native database could not be read, the target was left \
-                     untouched",
-            verdict: refuse_superuser_extensions,
-        })
+fn preflight(copy: &DataCopy<'_>) -> Result<Option<Preflight>> {
+    if copy.direction != CopyDirection::ToContainer
+        || copy.member.engine != DatabaseEngine::PostgreSql
+    {
+        return Ok(None);
+    }
+    Ok(Some(Preflight {
+        script: postgres_extensions_probe(copy)?,
+        unread: "the extensions of the native database could not be read, the target was left \
+                 untouched",
+        verdict: refuse_superuser_extensions,
+    }))
 }
 
 /// Refuses a copy whose source carries an extension the load could not
@@ -564,7 +623,7 @@ fn refuse_superuser_extensions(copy: &MemberCopy<'_>, printed: &str) -> Result<(
 /// script printed is handed to `verdict` alone; what it said on standard
 /// error reaches neither the failure nor the logs.
 pub(super) struct Preflight {
-    script: String,
+    script: Script,
     /// What a failure of the script itself leaves behind, the sentence the
     /// developer reads.
     unread: &'static str,
@@ -572,7 +631,7 @@ pub(super) struct Preflight {
 }
 
 /// The script one phase runs, in the spelling the member's engine reads.
-fn engine_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> String {
+fn engine_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> Result<Script> {
     match copy.member.engine {
         DatabaseEngine::MariaDb | DatabaseEngine::MySql => mysql_script(copy, phase, backup),
         DatabaseEngine::PostgreSql => postgres_script(copy, phase, backup),
@@ -635,7 +694,7 @@ pub(super) async fn run_member_copy(
     copy: &MemberCopy<'_>,
     emitter: &EventEmitter,
     preflight: Option<Preflight>,
-    script: impl Fn(Phase, Option<&str>) -> Result<String>,
+    script: impl Fn(Phase, Option<&str>) -> Result<Script>,
 ) -> Result<()> {
     // On the way back the member is the SOURCE, and a project whose pod is
     // switched off still carries its data out of it: the member runs for
@@ -684,11 +743,7 @@ async fn run_preflight(
     preflight: &Preflight,
 ) -> Result<()> {
     let output = podman
-        .exec_with_input(
-            &shell_quote(&copy.container),
-            &["sh", "-s"],
-            preflight.script.as_bytes(),
-        )
+        .exec_script(&shell_quote(&copy.container), &preflight.script)
         .await
         .map_err(|_| copy.failure("the member could not be reached"))?;
     if !output.success() {
@@ -761,7 +816,7 @@ async fn run_copy(
     podman: &impl PodmanPort,
     copy: &MemberCopy<'_>,
     emitter: &EventEmitter,
-    script: &impl Fn(Phase, Option<&str>) -> Result<String>,
+    script: &impl Fn(Phase, Option<&str>) -> Result<Script>,
 ) -> Result<()> {
     let encoded = run(podman, copy, emitter, script, Phase::Backup, None).await?;
     write_backup(&copy.backup, &encoded)?;
@@ -794,7 +849,7 @@ async fn run(
     podman: &impl PodmanPort,
     copy: &MemberCopy<'_>,
     emitter: &EventEmitter,
-    script: &impl Fn(Phase, Option<&str>) -> Result<String>,
+    script: &impl Fn(Phase, Option<&str>) -> Result<Script>,
     phase: Phase,
     backup: Option<&str>,
 ) -> Result<String> {
@@ -807,11 +862,7 @@ async fn run(
     );
     let script = script(phase, backup)?;
     let output = podman
-        .exec_with_input(
-            &shell_quote(&copy.container),
-            &["sh", "-s"],
-            script.as_bytes(),
-        )
+        .exec_script(&shell_quote(&copy.container), &script)
         .await
         .map_err(|_| copy.failure("the member could not be reached"))?;
     if !output.success() {
@@ -872,52 +923,93 @@ impl Side {
     }
 }
 
-/// How a client of the mysql family addresses one side.
-fn mysql_client(copy: &DataCopy<'_>, client: MysqlClient, side: Side) -> String {
-    let member = &copy.member;
-    let program = client.binary(member.engine);
-    if side.is_the_member(copy.direction) {
-        // `MARIADB_ROOT_HOST=localhost`, `MYSQL_ROOT_HOST=localhost` for
-        // MySQL, keeps the member's administrator off TCP, so it is reached
-        // over the container's own socket.
-        format!(
-            "MYSQL_PWD={} {program} --protocol=socket -u{NATIVE_ADMINISTRATOR}",
-            shell_quote(member.administrator_password)
-        )
-    } else {
-        // The native instance, joined through the host gateway on the very
-        // port the project's `.env` names, with the passwordless superuser
-        // Fadogen's installation leaves.
-        format!(
-            "{program} --protocol=tcp -h {} -P{} -u{NATIVE_ADMINISTRATOR}",
-            shell_quote(copy.gateway),
-            member.port
-        )
+/// Everything a copy's scripts read of the member, as variables: its port,
+/// its database, and the address of the host gateway, `DB_PORT`,
+/// `DB_DATABASE` and `GATEWAY`, then the login of the native instance,
+/// `NATIVE_ADMIN`, and the dump's receipt, `RECEIPT`.
+fn copy_variables(copy: &DataCopy<'_>) -> Result<Script> {
+    let mut script = Script::new();
+    script
+        .var("DB_PORT", copy.member.port.to_string())?
+        .var("DB_DATABASE", copy.member.database)?
+        .var("GATEWAY", copy.gateway)?
+        .var("NATIVE_ADMIN", NATIVE_ADMINISTRATOR)?
+        .var("RECEIPT", DUMP_RECEIPT)?;
+    Ok(script)
+}
+
+/// Waits for one side to answer before touching it, a minute at most,
+/// exiting 10 when it never does: a member this gesture has just started,
+/// or a native instance the plan has just installed, both accept a socket
+/// well before they serve. `wait_for target_ready` names the probe, a shell
+/// function each script defines, and every probe used here answers on
+/// reachability alone, so none needs a credential of its own.
+pub(super) const WAIT_FOR: &str = "wait_for() {
+  i=0
+  until \"$1\" >/dev/null 2>&1; do i=$((i+1)); [ \"$i\" -lt 60 ] || exit 10; sleep 1; done
+}";
+
+/// Which shell function addresses each side, by direction: the target of a
+/// switch INTO the container is the member, and so is the source of a
+/// switch back out of it. `target_side` and `source_side` run their
+/// arguments against one side, `target_ready` and `source_ready` probe it.
+pub(super) fn sides(direction: CopyDirection) -> &'static str {
+    match direction {
+        CopyDirection::ToContainer => {
+            "target_side() { member_side \"$@\"; }
+source_side() { native_side \"$@\"; }
+target_ready() { member_ready; }
+source_ready() { native_ready; }"
+        }
+        CopyDirection::ToNative => {
+            "target_side() { native_side \"$@\"; }
+source_side() { member_side \"$@\"; }
+target_ready() { native_ready; }
+source_ready() { member_ready; }"
+        }
     }
 }
 
-/// The dump options: a consistent snapshot of an InnoDB schema, its
-/// routines, triggers and events, with binary columns hex-encoded. Both
-/// engines' dumps read them the same way.
-const MYSQL_DUMP_OPTIONS: &str =
-    "--single-transaction --skip-lock-tables --routines --triggers --events --hex-blob";
+/// How a client of the mysql family reaches each side, `<side>_side
+/// <binary> [option…]`, and how it is probed.
+///
+/// `MARIADB_ROOT_HOST=localhost`, `MYSQL_ROOT_HOST=localhost` for MySQL,
+/// keeps the member's administrator off TCP, so it is reached over the
+/// container's own socket with the volume's administrator password, which
+/// travels in the environment. The native instance is joined through the
+/// host gateway on the very port the project's `.env` names, with the
+/// passwordless superuser Fadogen's installation leaves.
+const MYSQL_SIDES: &str = "member_side() { program=$1; shift; MYSQL_PWD=$DB_ADMIN_PASSWORD \"$program\" --protocol=socket -u\"$NATIVE_ADMIN\" \"$@\"; }
+native_side() { program=$1; shift; \"$program\" --protocol=tcp -h \"$GATEWAY\" -P\"$DB_PORT\" -u\"$NATIVE_ADMIN\" \"$@\"; }
+member_ready() { member_side \"$MYSQLADMIN\" ping; }
+native_ready() { native_side \"$MYSQLADMIN\" ping; }";
 
-/// Waits for one side to answer before touching it: a member this gesture
-/// has just started, or a native instance the plan has just installed, both
-/// accept a socket well before they serve. Every probe used here answers on
-/// reachability alone, so none needs a credential of its own.
-pub(super) fn ready_loop(name: &str, probe: &str) -> String {
-    format!(
-        "{name}() {{ {probe} >/dev/null 2>&1; }}\ni=0\nuntil {name}; do i=$((i+1)); [ \"$i\" -lt 60 ] \
-         || exit 10; sleep 1; done\n"
-    )
-}
-
-fn mysql_ready(copy: &DataCopy<'_>, name: &str, side: Side) -> String {
-    ready_loop(
-        name,
-        &format!("{} ping", mysql_client(copy, MysqlClient::Admin, side)),
-    )
+/// The dump of each side of a member of the mysql family: a consistent
+/// snapshot of an InnoDB schema, its routines, triggers and events, with
+/// binary columns hex-encoded, of the database it carries, selected the way
+/// that family spells it.
+///
+/// MySQL alone is told to leave its GTIDs out, and MariaDB would not
+/// understand the option. MySQL runs with GTIDs on out of the box, and
+/// `mysqldump` then writes the source server's `GTID_PURGED` into the dump.
+/// The two sides of a switch are independent servers, each with a
+/// transaction history of its own, and a target refuses identifiers it has
+/// already executed: `@@GLOBAL.GTID_PURGED cannot be changed: the added gtid
+/// set must not overlap with @@GLOBAL.GTID_EXECUTED`. Unasked for, that
+/// kills the way back, the member's dump carries what the first copy poured
+/// into it, which is the native side's own history, and the restore from
+/// the backup with it, the backup carrying the target's history too.
+/// MariaDB writes no GTIDs by default and `mariadb-dump` has no such option.
+fn mysql_dumps(engine: DatabaseEngine) -> &'static str {
+    if engine == DatabaseEngine::MariaDb {
+        "dump_options() { \"$@\" --single-transaction --skip-lock-tables --routines --triggers --events --hex-blob --databases \"$DB_DATABASE\"; }
+target_dump() { dump_options target_side \"$MYSQLDUMP\"; }
+source_dump() { dump_options source_side \"$MYSQLDUMP\"; }"
+    } else {
+        "dump_options() { \"$@\" --single-transaction --skip-lock-tables --routines --triggers --events --hex-blob --set-gtid-purged=OFF --databases \"$DB_DATABASE\"; }
+target_dump() { dump_options target_side \"$MYSQLDUMP\"; }
+source_dump() { dump_options source_side \"$MYSQLDUMP\"; }"
+    }
 }
 
 /// A dump whose own failure would otherwise be swallowed: a POSIX shell has
@@ -931,129 +1023,150 @@ pub(super) const DUMP_RECEIPT: &str = "/tmp/fadogen-dump.rc";
 /// four, so the encoder is given a channel of its own and standard output
 /// goes to standard error. Nothing is silenced by that: a client still says
 /// what it was handed, next to the errors it raises anyway.
-pub(super) const BACKUP_CHANNEL: &str = "exec 3>&1 1>&2\n";
+pub(super) const BACKUP_CHANNEL: &str = "exec 3>&1 1>&2";
 
-/// Where a backup phase encodes the dump it reads: the channel opened
-/// above, which carries nothing else.
-const BACKUP_ENCODER: &str = "gzip | base64 >&3";
+/// The target's dump, gzipped and base64-encoded on the channel opened by
+/// [`BACKUP_CHANNEL`], which carries nothing else, its failure written to
+/// the receipt.
+const BACKUP_TARGET: &str = "rm -f \"$RECEIPT\"
+{ target_dump || echo failed > \"$RECEIPT\"; } | gzip | base64 >&3
+[ ! -s \"$RECEIPT\" ] || exit 21";
 
-/// One side's dump piped into the other's client, or into the host's own
-/// encoder. `dump` names its database itself: each family selects one its
-/// own way.
-fn dump_pipe(dump: &str, into: &str) -> String {
-    format!(
-        "rm -f {DUMP_RECEIPT}\n{{ {dump} || echo failed > {DUMP_RECEIPT}; }} | {into}\n\
-         [ ! -s {DUMP_RECEIPT} ] || exit 21\n"
-    )
-}
+/// The source's dump piped into the target's loading client,
+/// `target_load`, its receipt checked the same way.
+const LOAD_FROM_SOURCE: &str = "rm -f \"$RECEIPT\"
+{ source_dump || echo failed > \"$RECEIPT\"; } | target_load
+[ ! -s \"$RECEIPT\" ] || exit 21";
 
-/// One SQL payload handed to a client, quoted whole before the shell ever
-/// sees it, exactly as the identity reconciliation does.
-///
-/// The database name comes from the project's `.env`, which the developer
-/// does not always write themselves, and a name carrying a quote would
-/// otherwise close the literal and run the rest as commands. The member
-/// reaches the shared native instance as a passwordless superuser, so that
-/// would reach every other project's data.
-fn sql_statement(sql: &str, client: &str) -> String {
-    format!("printf '%s' {} | {client}\n", shell_quote(sql))
-}
+/// The backup this gesture took, `BACKUP`, decoded into the target's
+/// loading client. The host already refused anything outside the base64
+/// alphabet in [`decode_base64`].
+const RESTORE_BACKUP: &str = "printf '%s\\n' \"$BACKUP\" | base64 -d | gzip -d | target_load";
 
-/// What MySQL alone has to be told, and MariaDB would not understand.
-///
-/// MySQL runs with GTIDs on out of the box, and `mysqldump` then writes the
-/// source server's `GTID_PURGED` into the dump. The two sides of a switch
-/// are independent servers, each with a transaction history of its own, and
-/// a target refuses identifiers it has already executed: `@@GLOBAL.
-/// GTID_PURGED cannot be changed: the added gtid set must not overlap with
-/// @@GLOBAL.GTID_EXECUTED`. Unasked for, that kills the way back, the
-/// member's dump carries what the first copy poured into it, which is the
-/// native side's own history, and the restore from the backup with it, the
-/// backup carrying the target's history too. MariaDB writes no GTIDs by
-/// default and `mariadb-dump` has no such option.
-fn mysql_gtid_option(engine: DatabaseEngine) -> &'static str {
-    if engine == DatabaseEngine::MariaDb {
-        ""
-    } else {
-        " --set-gtid-purged=OFF"
+/// Declares the backup a restore reads, `BACKUP`, when the phase has one.
+fn backup_variable(script: &mut Script, backup: Option<&str>) -> Result<()> {
+    if let Some(backup) = backup {
+        script.var("BACKUP", backup)?;
     }
+    Ok(())
 }
 
-/// The dump of one side of a member of the mysql family, the database it
-/// carries selected the way that family spells it.
-fn mysql_dump(copy: &DataCopy<'_>, side: Side) -> String {
-    format!(
-        "{} {MYSQL_DUMP_OPTIONS}{} --databases {}",
-        mysql_client(copy, MysqlClient::Dump, side),
-        mysql_gtid_option(copy.member.engine),
-        shell_quote(copy.member.database)
-    )
-}
-
-fn mysql_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> String {
-    let target = mysql_client(copy, MysqlClient::Shell, Side::Target);
+/// One phase of the mysql family. Every SQL payload is a variable, handed
+/// whole to the client by `printf`: the database name comes from the
+/// project's `.env`, which the developer does not always write themselves,
+/// and the member reaches the shared native instance as a passwordless
+/// superuser, so a name read as code would reach every other project's
+/// data.
+fn mysql_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> Result<Script> {
+    let engine = copy.member.engine;
     let quoted = mysql_identifier(copy.member.database);
-    let ready_target = mysql_ready(copy, "target_ready", Side::Target);
-    // A target with no database yet, a freshly installed native instance,
-    // is saved as an empty one rather than refusing the switch.
-    let ensure = sql_statement(
-        &format!("CREATE DATABASE IF NOT EXISTS {quoted};\n"),
-        &target,
-    );
-    let empty = sql_statement(
-        &format!("DROP DATABASE IF EXISTS {quoted};\nCREATE DATABASE {quoted};\n"),
-        &target,
-    );
+    let mut script = copy_variables(copy)?;
+    script
+        .var("DB_ADMIN_PASSWORD", copy.member.administrator_password)?
+        .var("MYSQL", MysqlClient::Shell.binary(engine))?
+        .var("MYSQLDUMP", MysqlClient::Dump.binary(engine))?
+        .var("MYSQLADMIN", MysqlClient::Admin.binary(engine))?
+        .line("set -eu")
+        .line(WAIT_FOR)
+        .line(MYSQL_SIDES)
+        .line(sides(copy.direction))
+        .line(mysql_dumps(engine))
+        .line("target_load() { target_side \"$MYSQL\"; }");
     match phase {
-        Phase::Backup => format!(
-            "set -eu\n{BACKUP_CHANNEL}{ready_target}{ensure}{}",
-            dump_pipe(&mysql_dump(copy, Side::Target), BACKUP_ENCODER)
-        ),
-        Phase::Load => format!(
-            "set -eu\n{ready_target}{}{empty}{}",
-            mysql_ready(copy, "source_ready", Side::Source),
-            dump_pipe(&mysql_dump(copy, Side::Source), &target)
-        ),
-        // The heredoc's delimiter cannot appear in its body: the backup
-        // reached the host through `decode_base64`, which refuses anything
-        // outside the base64 alphabet, and `FADOGEN_BACKUP` carries an
-        // underscore. A backup that could close the heredoc never became a
-        // backup at all.
-        Phase::Restore => format!(
-            "set -eu\n{ready_target}{}base64 -d <<'FADOGEN_BACKUP' | gzip -d | {target}\n{}\n\
-             FADOGEN_BACKUP\n",
-            sql_statement(&format!("DROP DATABASE IF EXISTS {quoted};\n"), &target),
-            backup.unwrap_or_default()
-        ),
+        // A target with no database yet, a freshly installed native
+        // instance, is saved as an empty one rather than refusing the
+        // switch.
+        Phase::Backup => {
+            script.var(
+                "ENSURE_SQL",
+                format!("CREATE DATABASE IF NOT EXISTS {quoted};\n"),
+            )?;
+            script
+                .line(BACKUP_CHANNEL)
+                .line("wait_for target_ready")
+                .line("printf '%s' \"$ENSURE_SQL\" | target_load")
+                .line(BACKUP_TARGET);
+        }
+        Phase::Load => {
+            script.var(
+                "EMPTY_SQL",
+                format!("DROP DATABASE IF EXISTS {quoted};\nCREATE DATABASE {quoted};\n"),
+            )?;
+            script
+                .line("wait_for target_ready")
+                .line("wait_for source_ready")
+                .line("printf '%s' \"$EMPTY_SQL\" | target_load")
+                .line(LOAD_FROM_SOURCE);
+        }
+        Phase::Restore => {
+            script.var("DROP_SQL", format!("DROP DATABASE IF EXISTS {quoted};\n"))?;
+            backup_variable(&mut script, backup)?;
+            script
+                .line("wait_for target_ready")
+                .line("printf '%s' \"$DROP_SQL\" | target_load")
+                .line(RESTORE_BACKUP);
+        }
     }
+    Ok(script)
 }
 
 fn mysql_identifier(value: &str) -> String {
     format!("`{}`", value.replace('`', "``"))
 }
 
-/// Where a PostgreSQL client finds one side, and as whom.
+/// Where a PostgreSQL client finds each side, and as whom,
+/// `<side>_side <program> [option…]`, and how each side is probed.
 ///
 /// The member answers on the container's own socket, where the `local all
 /// all trust` rule its HBA file opens with lets the volume's bootstrap
-/// superuser in whatever user `podman exec` lands on. The native instance is
-/// joined through the host gateway on the very port the project's `.env`
-/// names, gvproxy makes that connection arrive on the host's own loopback,
-/// which `initdb --auth-host=trust` trusts, as the passwordless superuser
-/// Fadogen's installation leaves. Neither side asks for a password, so none
-/// travels.
-fn postgres_connection(copy: &DataCopy<'_>, side: Side) -> String {
-    let member = &copy.member;
-    if side.is_the_member(copy.direction) {
-        format!("-p {} -U {}", member.port, database::POSTGRES_ADMIN)
-    } else {
-        format!(
-            "-h {} -p {} -U {NATIVE_ADMINISTRATOR}",
-            shell_quote(copy.gateway),
-            member.port
-        )
-    }
-}
+/// superuser, `PG_ADMIN`, in whatever user `podman exec` lands on. The
+/// native instance is joined through the host gateway on the very port the
+/// project's `.env` names, gvproxy makes that connection arrive on the
+/// host's own loopback, which `initdb --auth-host=trust` trusts, as the
+/// passwordless superuser Fadogen's installation leaves. Neither side asks
+/// for a password, so none travels.
+///
+/// The probes go over TCP on both sides, never the socket: the socket
+/// already answers while the image runs the temporary bootstrap server of
+/// a fresh volume, which serves no network, and a copy must never act on
+/// that unfinished cluster, the identity reconciliation waits the same way
+/// for the same reason. `pg_isready` answers on reachability alone, so it
+/// carries no credential; it is pointed at the maintenance database
+/// because a probe without one has the server look for a database named
+/// after the user it fell back to.
+const POSTGRES_SIDES: &str = "member_side() { \"$@\" -p \"$DB_PORT\" -U \"$PG_ADMIN\"; }
+native_side() { \"$@\" -h \"$GATEWAY\" -p \"$DB_PORT\" -U \"$NATIVE_ADMIN\"; }
+member_ready() { pg_isready -q -d postgres -h 127.0.0.1 -p \"$DB_PORT\"; }
+native_ready() { pg_isready -q -d postgres -h \"$GATEWAY\" -p \"$DB_PORT\"; }";
+
+/// The clients of a PostgreSQL copy, over [`POSTGRES_SIDES`].
+///
+/// `target_admin` is the administrative client of the target, on the
+/// maintenance database every cluster has: PostgreSQL refuses to drop the
+/// database its own session is connected to.
+///
+/// `target_load` reloads the target, in the project's own database and
+/// under the role that side gives its objects to, `TARGET_OWNER`.
+/// `ON_ERROR_STOP` is to psql what the receipt file is to the pipe: without
+/// it a dump that breaks loads halfway and psql still exits zero. The load
+/// is one transaction, so a target it cannot fill stays empty rather than
+/// half full. The session role costs the member's load its superuser: a
+/// dump creating an extension only a superuser can create,
+/// `pg_stat_statements` and the rest of contrib's untrusted ones, would fail
+/// here where the way back loads as a superuser and passes (#169). The probe
+/// the copy runs first names those and refuses the copy before the target is
+/// touched (issue #309). An extension the pinned image does not ship at all,
+/// PostGIS for one, is a different refusal, and no role would lift it
+/// (ADR 0015).
+///
+/// `<side>_dump` reads one side in plain SQL: the only form the backup's own
+/// channel carries, and the one both phases load the same way. The owner
+/// and the grants are left out because the two sides share no role, and
+/// the load hands every object it creates to the target's own role instead.
+const POSTGRES_CLIENTS: &str = "target_admin() { target_side env PGOPTIONS='-c search_path=pg_catalog' psql -X --no-password -v ON_ERROR_STOP=1 -d postgres; }
+target_load() { target_side env PGOPTIONS=\"-c role=$TARGET_OWNER\" PGDATABASE=\"$DB_DATABASE\" psql -X --no-password -v ON_ERROR_STOP=1 --single-transaction; }
+target_dump() { target_side env PGDATABASE=\"$DB_DATABASE\" pg_dump --no-password --no-owner --no-privileges; }
+source_dump() { source_side env PGDATABASE=\"$DB_DATABASE\" pg_dump --no-password --no-owner --no-privileges; }";
 
 /// The role the copy leaves the objects it loads to on one side. In the pod
 /// that is the role every application login starts its sessions as, so the
@@ -1069,74 +1182,19 @@ fn postgres_owner(copy: &DataCopy<'_>, side: Side) -> &'static str {
     }
 }
 
-/// The administrative client of one side, on the maintenance database every
-/// cluster has: PostgreSQL refuses to drop the database its own session is
-/// connected to.
-fn postgres_admin(copy: &DataCopy<'_>, side: Side) -> String {
-    format!(
-        "PGOPTIONS='-c search_path=pg_catalog' psql -X --no-password -v ON_ERROR_STOP=1 {} -d \
-         postgres",
-        postgres_connection(copy, side)
-    )
-}
-
-/// The client that reloads one side, in the project's own database and
-/// under the role that side gives its objects to. `ON_ERROR_STOP` is to
-/// psql what the receipt file is to the pipe: without it a dump that breaks
-/// loads halfway and psql still exits zero. The load is one transaction, so
-/// a target it cannot fill stays empty rather than half full.
-///
-/// The session role costs the member's load its superuser: a dump creating
-/// an extension only a superuser can create, `pg_stat_statements` and the
-/// rest of contrib's untrusted ones, would fail here where the way back
-/// loads as a superuser and passes (#169). The probe the copy runs first
-/// names those and refuses the copy before the target is touched (issue
-/// #309). An extension the pinned image does not ship at all, PostGIS for
-/// one, is a different refusal, and no role would lift it (ADR 0015).
-fn postgres_load(copy: &DataCopy<'_>, side: Side) -> String {
-    format!(
-        "PGOPTIONS={} PGDATABASE={} psql -X --no-password -v ON_ERROR_STOP=1 --single-transaction \
-         {}",
-        shell_quote(&format!("-c role={}", postgres_owner(copy, side))),
-        shell_quote(copy.member.database),
-        postgres_connection(copy, side)
-    )
-}
-
-/// The dump of one side, in plain SQL: the only form the backup's own
-/// channel carries, and the one both phases load the same way. The owner
-/// and the grants are left out because the two sides share no role, and the
-/// load hands every object it creates to the target's own role instead.
-fn postgres_dump(copy: &DataCopy<'_>, side: Side) -> String {
-    format!(
-        "PGDATABASE={} pg_dump --no-password --no-owner --no-privileges {}",
-        shell_quote(copy.member.database),
-        postgres_connection(copy, side)
-    )
-}
-
-/// Whether one side answers yet. Over TCP on both sides, never the socket:
-/// the socket already answers while the image runs the temporary bootstrap
-/// server of a fresh volume, which serves no network, and a copy must never
-/// act on that unfinished cluster, the identity reconciliation waits the
-/// same way for the same reason. `pg_isready` answers on reachability alone,
-/// so it carries no credential; it is pointed at the maintenance database
-/// because a probe without one has the server look for a database named
-/// after the user it fell back to.
-fn postgres_probe(copy: &DataCopy<'_>, side: Side) -> String {
-    let address = if side.is_the_member(copy.direction) {
-        "127.0.0.1".to_string()
-    } else {
-        shell_quote(copy.gateway)
-    };
-    format!(
-        "pg_isready -q -d postgres -h {address} -p {}",
-        copy.member.port
-    )
-}
-
-fn postgres_ready(copy: &DataCopy<'_>, name: &str, side: Side) -> String {
-    ready_loop(name, &postgres_probe(copy, side))
+/// The variables and functions every PostgreSQL script of a copy starts
+/// with.
+fn postgres_frame(copy: &DataCopy<'_>) -> Result<Script> {
+    let mut script = copy_variables(copy)?;
+    script
+        .var("PG_ADMIN", database::POSTGRES_ADMIN)?
+        .var("TARGET_OWNER", postgres_owner(copy, Side::Target))?
+        .line("set -eu")
+        .line(WAIT_FOR)
+        .line(POSTGRES_SIDES)
+        .line(sides(copy.direction))
+        .line(POSTGRES_CLIENTS);
+    Ok(script)
 }
 
 /// Administrative payloads pin their search path and their string literals,
@@ -1172,35 +1230,39 @@ fn postgres_ensure(database: &str, owner: &str) -> String {
     )
 }
 
-fn postgres_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> String {
+fn postgres_script(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> Result<Script> {
     let database = copy.member.database;
     let owner = postgres_owner(copy, Side::Target);
-    let admin = postgres_admin(copy, Side::Target);
-    let target = postgres_load(copy, Side::Target);
-    let ready_target = postgres_ready(copy, "target_ready", Side::Target);
-    let empty = sql_statement(&postgres_empty(database, owner), &admin);
+    let mut script = postgres_frame(copy)?;
     match phase {
-        Phase::Backup => format!(
-            "set -eu\n{BACKUP_CHANNEL}{ready_target}{}{}",
-            sql_statement(&postgres_ensure(database, owner), &admin),
-            dump_pipe(&postgres_dump(copy, Side::Target), BACKUP_ENCODER)
-        ),
-        Phase::Load => format!(
-            "set -eu\n{ready_target}{}{empty}{}",
-            postgres_ready(copy, "source_ready", Side::Source),
-            dump_pipe(&postgres_dump(copy, Side::Source), &target)
-        ),
+        Phase::Backup => {
+            script.var("ENSURE_SQL", postgres_ensure(database, owner))?;
+            script
+                .line(BACKUP_CHANNEL)
+                .line("wait_for target_ready")
+                .line("printf '%s' \"$ENSURE_SQL\" | target_admin")
+                .line(BACKUP_TARGET);
+        }
+        Phase::Load => {
+            script.var("EMPTY_SQL", postgres_empty(database, owner))?;
+            script
+                .line("wait_for target_ready")
+                .line("wait_for source_ready")
+                .line("printf '%s' \"$EMPTY_SQL\" | target_admin")
+                .line(LOAD_FROM_SOURCE);
+        }
         // A plain dump names no database of its own, so the target is built
-        // again before the backup goes back in. The heredoc's delimiter
-        // cannot appear in its body: the backup reached the host through
-        // `decode_base64`, which refuses anything outside the base64
-        // alphabet, and `FADOGEN_BACKUP` carries an underscore.
-        Phase::Restore => format!(
-            "set -eu\n{ready_target}{empty}base64 -d <<'FADOGEN_BACKUP' | gzip -d | {target}\n{}\n\
-             FADOGEN_BACKUP\n",
-            backup.unwrap_or_default()
-        ),
+        // again before the backup goes back in.
+        Phase::Restore => {
+            script.var("EMPTY_SQL", postgres_empty(database, owner))?;
+            backup_variable(&mut script, backup)?;
+            script
+                .line("wait_for target_ready")
+                .line("printf '%s' \"$EMPTY_SQL\" | target_admin")
+                .line(RESTORE_BACKUP);
+        }
     }
+    Ok(script)
 }
 
 /// The extensions of the source the load cannot bring in under the owner
@@ -1218,29 +1280,25 @@ const POSTGRES_SUPERUSER_EXTENSIONS: &str = "SELECT CASE WHEN v.name IS NOT NULL
      pg_available_extension_versions v ON v.name = e.extname AND v.version = e.extversion WHERE \
      v.name IS NULL OR (v.superuser AND NOT v.trusted) ORDER BY 1;\n";
 
-/// The client that reads the source's catalog, in the project's own
-/// database, where its extensions live. `-q` keeps the preamble's command
-/// tags off standard output, `-At` leaves one bare name per line.
-fn postgres_catalog_client(copy: &DataCopy<'_>) -> String {
-    format!(
-        "PGDATABASE={} psql -X --no-password -q -At -v ON_ERROR_STOP=1 {}",
-        shell_quote(copy.member.database),
-        postgres_connection(copy, Side::Source)
-    )
-}
-
 /// The probe a copy into the container runs before it saves the target: the
 /// source names the extensions the load would be refused, and a copy that
 /// could not land is refused while the target is still intact (issue #309).
-fn postgres_extensions_probe(copy: &DataCopy<'_>) -> String {
-    format!(
-        "set -eu\n{}{}",
-        postgres_ready(copy, "source_ready", Side::Source),
-        sql_statement(
-            &format!("{POSTGRES_SQL_PREAMBLE}{POSTGRES_SUPERUSER_EXTENSIONS}"),
-            &postgres_catalog_client(copy)
+/// It reads the source's catalog in the project's own database, where its
+/// extensions live; `-q` keeps the preamble's command tags off standard
+/// output, `-At` leaves one bare name per line.
+fn postgres_extensions_probe(copy: &DataCopy<'_>) -> Result<Script> {
+    let mut script = postgres_frame(copy)?;
+    script
+        .var(
+            "EXTENSIONS_SQL",
+            format!("{POSTGRES_SQL_PREAMBLE}{POSTGRES_SUPERUSER_EXTENSIONS}"),
+        )?
+        .line(
+            "source_catalog() { source_side env PGDATABASE=\"$DB_DATABASE\" psql -X --no-password -q -At -v ON_ERROR_STOP=1; }",
         )
-    )
+        .line("wait_for source_ready")
+        .line("printf '%s' \"$EXTENSIONS_SQL\" | source_catalog");
+    Ok(script)
 }
 
 /// The names the probe printed, `None` when a line is not shaped like an
@@ -1316,8 +1374,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_mysql_dump_leaves_the_source_servers_own_transaction_history_behind() {
+    #[tokio::test]
+    async fn a_mysql_dump_leaves_the_source_servers_own_transaction_history_behind() {
         // MySQL runs with GTIDs on out of the box, and its dump replays the
         // source's `GTID_PURGED` on the target: two independent servers,
         // each with a history of its own, and the target refuses the
@@ -1333,22 +1391,25 @@ mod tests {
                 member_start_timeout: MEMBER_START_TIMEOUT,
                 project_id: "ab123456",
             };
-            for side in [Side::Source, Side::Target] {
-                let dump = mysql_dump(&copy, side);
+            let program = MysqlClient::Dump.binary(copy.member.engine);
+            // The backup dumps the target, the load the source.
+            for phase in [Phase::Backup, Phase::Load] {
+                let dumps = calls_to(&copy, phase, program).await;
+                assert_eq!(dumps.len(), 1, "{phase:?}: {dumps:?}");
                 // Both separators are pinned: spliced without its own
                 // space the flag would glue to the option before it, and
                 // the dump would refuse the whole line.
                 assert_eq!(
-                    dump.contains(" --set-gtid-purged=OFF --databases "),
+                    dumps[0].ends_with(" --set-gtid-purged=OFF --databases app"),
                     copy.member.engine == DatabaseEngine::MySql,
-                    "only mysqldump is told to leave them out: {dump}"
+                    "only mysqldump is told to leave them out: {dumps:?}"
                 );
             }
         }
     }
 
-    #[test]
-    fn each_engine_of_the_mysql_family_is_addressed_by_its_own_binaries() {
+    #[tokio::test]
+    async fn each_engine_of_the_mysql_family_is_addressed_by_its_own_binaries() {
         // MariaDB renamed all three of its clients and MySQL kept the
         // original names; neither image carries the other's, so every line
         // the copy writes is spelled for the engine its member runs, the
@@ -1366,23 +1427,21 @@ mod tests {
                 member_start_timeout: MEMBER_START_TIMEOUT,
                 project_id: "ab123456",
             };
-            for side in [Side::Source, Side::Target] {
-                assert!(
-                    mysql_client(&copy, MysqlClient::Shell, side).contains(shell),
-                    "{:?} {side:?} is handed its SQL by {shell}",
-                    copy.member.engine
-                );
-                assert!(
-                    mysql_dump(&copy, side).contains(dump),
-                    "{:?} {side:?} is read by {dump}",
-                    copy.member.engine
-                );
-                assert!(
-                    mysql_ready(&copy, "probe", side).contains(admin),
-                    "{:?} {side:?} answers {admin}",
-                    copy.member.engine
-                );
-            }
+            // The load reaches both sides: each is probed, the target is
+            // handed its SQL and the source is read.
+            let engine = copy.member.engine;
+            let probes = calls_to(&copy, Phase::Load, admin).await;
+            assert_eq!(probes.len(), 2, "{engine:?} probes both sides by {admin}");
+            assert!(probes.iter().all(|call| call.ends_with(" ping")));
+            assert!(
+                !calls_to(&copy, Phase::Load, shell).await.is_empty(),
+                "{engine:?} is handed its SQL by {shell}"
+            );
+            assert_eq!(
+                calls_to(&copy, Phase::Load, dump).await.len(),
+                1,
+                "{engine:?} is read by {dump}"
+            );
         }
     }
 
@@ -1532,18 +1591,23 @@ mod tests {
         assert_eq!(calls.len(), 2);
         // The backup reads the target, the member, over its own socket,
         // the only way its root account is reachable.
-        let backup = script(&calls[0]);
-        assert!(backup.contains("mariadb-dump"));
-        assert!(backup.contains("--protocol=socket"));
-        assert!(!backup.contains("host.containers.internal"));
+        let (_, backup) = replayed(&script(&calls[0])).await;
+        let dumped = named(backup, "mariadb-dump");
+        assert_eq!(dumped.len(), 1, "{dumped:?}");
+        assert!(dumped[0].starts_with("MYSQL_PWD=admin-secret mariadb-dump --protocol=socket"));
+        assert!(!dumped[0].contains("host.containers.internal"));
         // The load empties the target and reads the source through the host
         // gateway, both clients running inside the member.
-        let load = script(&calls[1]);
-        assert!(load.contains("DROP DATABASE IF EXISTS `app`"));
-        assert!(load.contains("-h 'host.containers.internal'"));
+        let (handed, load) = replayed(&script(&calls[1])).await;
+        assert_eq!(
+            handed.matches("DROP DATABASE IF EXISTS `app`").count(),
+            1,
+            "the source side is only ever read: {handed}"
+        );
+        let read = named(load, "mariadb-dump");
         assert!(
-            !load.contains("DROP DATABASE IF EXISTS `app`;\nDROP"),
-            "the source side is only ever read"
+            read[0].starts_with("mariadb-dump --protocol=tcp -h host.containers.internal -P3306"),
+            "{read:?}"
         );
         assert!(
             std::fs::read_dir(dir.path()).is_ok_and(|mut entries| entries.next().is_none()),
@@ -1592,21 +1656,26 @@ mod tests {
         // the phases follow them.
         let calls = &podman.calls()[2..];
         assert_eq!(calls.len(), 2);
-        let backup = script(&calls[0]);
-        assert!(backup.contains("pg_dump"));
-        assert!(backup.contains("--no-owner --no-privileges"));
+        let (_, backup) = replayed(&script(&calls[0])).await;
+        let dumped = named(backup, "pg_dump");
+        assert_eq!(dumped.len(), 1, "{dumped:?}");
+        assert!(dumped[0].contains("--no-owner --no-privileges"));
         assert!(
-            !backup.contains("host.containers.internal"),
-            "the target is the member, reached on its own socket"
+            dumped[0].ends_with(" -p 5432 -U _fadogen_admin"),
+            "the target is the member, reached on its own socket: {dumped:?}"
         );
-        let load = script(&calls[1]);
+        let (_, load) = replayed(&script(&calls[1])).await;
+        let read = named(load.clone(), "pg_dump");
         assert!(
-            load.contains("-h 'host.containers.internal'"),
-            "the source is the native instance, joined through the gateway"
+            read[0].ends_with(" -h host.containers.internal -p 5432 -U root"),
+            "the source is the native instance, joined through the gateway: {read:?}"
         );
+        let loaded = named(load, "psql");
         assert!(
-            load.contains("--single-transaction"),
-            "a load that breaks halfway leaves the target empty, not half full"
+            loaded
+                .iter()
+                .any(|call| call.contains("--single-transaction -p 5432 -U _fadogen_admin")),
+            "a load that breaks halfway leaves the target empty, not half full: {loaded:?}"
         );
         assert!(
             std::fs::read_dir(dir.path()).is_ok_and(|mut entries| entries.next().is_none()),
@@ -1736,8 +1805,16 @@ mod tests {
         );
         // The backup reads the target, which on the way back is the native
         // instance, through the host gateway.
-        assert!(script(&calls[2]).contains("-h 'host.containers.internal'"));
-        assert!(script(&calls[3]).contains("--protocol=socket"));
+        let (_, backup) = replayed(&script(&calls[2])).await;
+        assert!(
+            named(backup, "mariadb-dump")[0].contains("-h host.containers.internal"),
+            "the backup reads the native instance"
+        );
+        let (_, load) = replayed(&script(&calls[3])).await;
+        assert!(
+            named(load, "mariadb-dump")[0].contains("--protocol=socket"),
+            "the load reads the member over its own socket"
+        );
         assert_eq!(
             calls[4],
             PodmanCall::ssh(&["systemctl", "--user", "stop", "fadogen-app-db.service"])
@@ -1807,7 +1884,8 @@ mod tests {
             PodmanCall::ssh(&["systemctl", "--user", "start", "fadogen-app-db.service"]),
             "the blocking start precedes every phase"
         );
-        assert!(script(&calls[2]).contains("-h 'host.containers.internal'"));
+        let (_, backup) = replayed(&script(&calls[2])).await;
+        assert!(named(backup, "mariadb-dump")[0].contains("-h host.containers.internal"));
     }
 
     /// The plan's inputs for a project whose `.env` names a MariaDB on
@@ -1924,49 +2002,143 @@ mod tests {
     /// can be handed that its own pipe reads to the end.
     const EMPTY_BACKUP: &str = "H4sIAAAAAAAAAwMAAAAAAAAAAAA=";
 
-    /// One phase's script with every client replaced: `cat` for the ones
-    /// that are handed SQL, so what the shell gives a server comes back on
-    /// standard output, `true` for the ones that only have to answer.
-    fn stubbed(copy: &DataCopy<'_>, phase: Phase, backup: Option<&str>) -> String {
-        let mut script = engine_script(copy, phase, backup);
-        for side in [Side::Source, Side::Target] {
-            for (client, stub) in [
-                (postgres_admin(copy, side), "cat"),
-                (postgres_load(copy, side), "cat"),
-                (postgres_dump(copy, side), "true"),
-                (postgres_probe(copy, side), "true"),
-                (mysql_client(copy, MysqlClient::Shell, side), "cat"),
-                (mysql_dump(copy, side), "true"),
-                (
-                    format!("{} ping", mysql_client(copy, MysqlClient::Admin, side)),
-                    "true",
-                ),
-            ] {
-                script = script.replace(&client, stub);
-            }
-        }
-        script
+    /// The clients of both engines, as fakes on a PATH of their own: each
+    /// writes the line it was called with to `calls`, the variables a
+    /// client reads from its environment first, then the ones that are
+    /// handed SQL give it back on standard output, so what the shell gives a
+    /// server comes back there, and the others only answer.
+    struct FakeClients {
+        dir: tempfile::TempDir,
     }
 
-    /// One phase run by a real shell, its two channels kept apart. A phase
-    /// that does not run at all is a failure of its own: these scripts are
+    impl FakeClients {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            let log = dir.path().join("calls");
+            // One write per call: both ends of a pipe log at once, and a
+            // line written in pieces would interleave with the other's.
+            let record = format!(
+                "#!/bin/sh\nline=\"${{PGOPTIONS+PGOPTIONS=$PGOPTIONS }}${{PGDATABASE+PGDATABASE=$PGDATABASE }}${{MYSQL_PWD+MYSQL_PWD=$MYSQL_PWD }}${{0##*/}}\"\n\
+                 for arg do line=\"$line $arg\"; done\nprintf '%s\\n' \"$line\" >> \"{}\"\n",
+                log.display()
+            );
+            for program in ["psql", "mariadb", "mysql"] {
+                crate::shared::test_exec::write_executable(
+                    &bin.join(program),
+                    &format!("{record}cat\n"),
+                    0o755,
+                );
+            }
+            for program in [
+                "pg_dump",
+                "pg_isready",
+                "mariadb-dump",
+                "mariadb-admin",
+                "mysqldump",
+                "mysqladmin",
+            ] {
+                crate::shared::test_exec::write_executable(&bin.join(program), &record, 0o755);
+            }
+            Self { dir }
+        }
+
+        /// Runs `script`, as rendered, by a real shell from the fakes' own
+        /// directory.
+        async fn run(&self, script: &str) -> std::process::Output {
+            tokio::process::Command::new("sh")
+                .arg("-c")
+                .arg(script)
+                .current_dir(self.dir.path())
+                .env(
+                    "PATH",
+                    format!(
+                        "{}:{}",
+                        self.dir.path().join("bin").display(),
+                        std::env::var("PATH").unwrap_or_default()
+                    ),
+                )
+                .env_remove("PGOPTIONS")
+                .env_remove("PGDATABASE")
+                .env_remove("MYSQL_PWD")
+                .output()
+                .await
+                .unwrap()
+        }
+
+        /// Every call a client received, in order.
+        fn calls(&self) -> Vec<String> {
+            std::fs::read_to_string(self.dir.path().join("calls"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect()
+        }
+    }
+
+    /// One phase run by a real shell against [`FakeClients`], its two
+    /// channels kept apart, with every call a client received. A phase that
+    /// does not run at all is a failure of its own: these scripts are
     /// written for the `/bin/sh` of the images.
-    async fn run_phase(copy: &DataCopy<'_>, phase: Phase) -> (String, String) {
-        let script = stubbed(copy, phase, Some(EMPTY_BACKUP));
-        let output = tokio::process::Command::new("sh")
-            .arg("-c")
-            .arg(&script)
-            .output()
-            .await
-            .unwrap();
+    async fn run_phase_with_calls(
+        copy: &DataCopy<'_>,
+        phase: Phase,
+    ) -> (String, String, Vec<String>) {
+        let script = engine_script(copy, phase, Some(EMPTY_BACKUP)).unwrap();
+        let clients = FakeClients::new();
+        let output = clients
+            .run(&String::from_utf8(script.render()).unwrap())
+            .await;
         assert!(
             output.status.success(),
-            "{phase:?} did not run: {}\n{script}",
-            String::from_utf8_lossy(&output.stderr)
+            "{phase:?} did not run: {}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+            String::from_utf8_lossy(&script.render())
         );
         (
             String::from_utf8_lossy(&output.stdout).into_owned(),
             String::from_utf8_lossy(&output.stderr).into_owned(),
+            clients.calls(),
+        )
+    }
+
+    async fn run_phase(copy: &DataCopy<'_>, phase: Phase) -> (String, String) {
+        let (stdout, stderr, _) = run_phase_with_calls(copy, phase).await;
+        (stdout, stderr)
+    }
+
+    /// The calls of one phase to `program`.
+    async fn calls_to(copy: &DataCopy<'_>, phase: Phase, program: &str) -> Vec<String> {
+        let (_, _, calls) = run_phase_with_calls(copy, phase).await;
+        named(calls, program)
+    }
+
+    /// The calls among `calls` to `program`.
+    fn named(calls: Vec<String>, program: &str) -> Vec<String> {
+        calls
+            .into_iter()
+            .filter(|call| {
+                call.split(' ')
+                    .find(|word| !word.contains('='))
+                    .is_some_and(|word| word == program)
+            })
+            .collect()
+    }
+
+    /// A script the port recorded, run against [`FakeClients`]: what it
+    /// handed the clients on standard output and error, and every call.
+    async fn replayed(script: &str) -> (String, Vec<String>) {
+        let clients = FakeClients::new();
+        let output = clients.run(script).await;
+        assert!(output.status.success(), "{output:?}\n{script}");
+        (
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+            clients.calls(),
         )
     }
 
@@ -1998,13 +2170,18 @@ mod tests {
                 member_start_timeout: MEMBER_START_TIMEOUT,
                 project_id: "ab123456",
             };
+            let loads = calls_to(&copy, Phase::Load, "psql").await;
             assert!(
-                postgres_load(&copy, Side::Target).contains(&format!("-c role={owner}")),
-                "{direction:?} loads under the target's own role"
+                loads.iter().any(|call| call
+                    .starts_with(&format!("PGOPTIONS=-c role={owner} PGDATABASE=app psql"))),
+                "{direction:?} loads under the target's own role: {loads:?}"
             );
+            let dumps = calls_to(&copy, Phase::Load, "pg_dump").await;
             assert!(
-                postgres_dump(&copy, Side::Source).contains("--no-owner --no-privileges"),
-                "{direction:?} reads no owner it could not restore"
+                dumps
+                    .iter()
+                    .all(|call| call.contains("--no-owner --no-privileges")),
+                "{direction:?} reads no owner it could not restore: {dumps:?}"
             );
             for phase in [Phase::Load, Phase::Restore] {
                 let handed = handed_to_the_target(&copy, phase).await;
@@ -2397,40 +2574,37 @@ mod tests {
         // the target, and never reads what a client printed (issue #309).
         let dir = tempfile::tempdir().unwrap();
         let copy = postgres_into_the_container(dir.path());
-        let probe = postgres_extensions_probe(&copy);
-        let client = postgres_catalog_client(&copy);
+        let probe = String::from_utf8(postgres_extensions_probe(&copy).unwrap().render()).unwrap();
+        let clients = FakeClients::new();
+        let output = clients.run(&probe).await;
+        assert!(output.status.success(), "{output:?}");
+        let calls = clients.calls();
+        let catalog = named(calls.clone(), "psql");
+        assert_eq!(catalog.len(), 1, "{calls:?}");
+        let client = &catalog[0];
         assert!(
-            client.contains("-h 'host.containers.internal' -p 5432 -U root"),
+            client.ends_with("-h host.containers.internal -p 5432 -U root"),
             "the source is the native instance, joined as the copy joins it: {client}"
         );
         assert!(
-            client.contains("PGDATABASE='app'"),
-            "in the project's own database: {client}"
+            client.starts_with("PGDATABASE=app psql"),
+            "in the project's own database, and as the native superuser, not the owner: {client}"
         );
         assert!(
             client.contains(" -q -At "),
             "one bare name per line, no command tag: {client}"
         );
         assert!(client.contains("ON_ERROR_STOP=1"));
+        let ready = named(calls, "pg_isready");
         assert!(
-            !client.contains("role="),
-            "the probe reads as the native superuser, not the owner: {client}"
+            !ready.is_empty()
+                && ready
+                    .iter()
+                    .all(|call| call.contains("-h host.containers.internal")),
+            "only the source is waited for: {ready:?}"
         );
-        assert!(probe.contains(&postgres_probe(&copy, Side::Source)));
-        assert!(!probe.contains(&postgres_probe(&copy, Side::Target)));
 
-        // What the client is handed, read back through a real shell whose
-        // clients are replaced by `cat` and `true`.
-        let stubbed = probe
-            .replace(&client, "cat")
-            .replace(&postgres_probe(&copy, Side::Source), "true");
-        let output = tokio::process::Command::new("sh")
-            .arg("-c")
-            .arg(&stubbed)
-            .output()
-            .await
-            .unwrap();
-        assert!(output.status.success(), "{stubbed}");
+        // What the client is handed, read back from its standard output.
         let handed = String::from_utf8(output.stdout).unwrap();
         assert!(
             handed.starts_with(POSTGRES_SQL_PREAMBLE),
@@ -2465,17 +2639,18 @@ mod tests {
             member,
             ..into_the_container(dir.path())
         };
-        let stubbed = postgres_extensions_probe(&copy)
-            .replace(&postgres_probe(&copy, Side::Source), "true")
-            .replace("psql", "true");
-        let output = tokio::process::Command::new("sh")
-            .arg("-c")
-            .arg(&stubbed)
-            .output()
-            .await
-            .unwrap();
-        assert!(output.status.success(), "{stubbed}");
-        assert!(!witness.exists(), "the name ran instead of being quoted");
+        let probe = String::from_utf8(postgres_extensions_probe(&copy).unwrap().render()).unwrap();
+        let clients = FakeClients::new();
+        let output = clients.run(&probe).await;
+        assert!(output.status.success(), "{output:?}");
+        assert!(!witness.exists(), "the name ran instead of being a value");
+        let calls = clients.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.starts_with(&format!("PGDATABASE={hostile} psql "))),
+            "the name reaches the client intact: {calls:?}"
+        );
     }
 
     #[tokio::test]
@@ -2718,10 +2893,13 @@ mod image_tests {
         async fn start_default_machine(&self) -> crate::infra::podman::Result<()> {
             unreachable!()
         }
+        async fn stop_default_machine(&self) -> crate::infra::podman::Result<()> {
+            unreachable!()
+        }
         async fn ssh(
             &self,
             command: &[&str],
-            _: Option<&[u8]>,
+            _: Option<&Script>,
         ) -> crate::infra::podman::Result<CommandOutput> {
             assert_eq!(
                 command[..3],
@@ -2734,27 +2912,28 @@ mod image_tests {
                 stderr: String::new(),
             })
         }
-        async fn exec_with_input(
+        async fn exec_script(
             &self,
             _: &str,
-            command: &[&str],
-            stdin: &[u8],
+            script: &Script,
         ) -> crate::infra::podman::Result<CommandOutput> {
-            Ok(exec_in(&self.member, command, stdin).await)
+            Ok(exec_in(&self.member, script).await)
         }
     }
 
-    async fn exec_in(container: &str, command: &[&str], stdin: &[u8]) -> CommandOutput {
+    async fn exec_in(container: &str, script: &Script) -> CommandOutput {
         let mut child = tokio::process::Command::new("podman")
-            .args(["exec", "-i", container])
-            .args(command)
+            .args(["exec", "-i", container, "sh", "-s"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .expect("podman exec");
         let mut input = child.stdin.take().expect("stdin");
-        input.write_all(stdin).await.expect("write stdin");
+        input
+            .write_all(&script.render())
+            .await
+            .expect("write stdin");
         input.shutdown().await.expect("close stdin");
         drop(input);
         child.wait_with_output().await.expect("exec output").into()
@@ -2778,62 +2957,61 @@ mod image_tests {
     }
 
     impl Admin<'_> {
-        /// The client, on `database` or on the maintenance database of the
-        /// engine when there is none yet.
-        fn client(&self, database: Option<&str>) -> String {
-            match self.engine {
-                DatabaseEngine::PostgreSql => format!(
-                    "PGDATABASE={} psql -X --no-password -v ON_ERROR_STOP=1 -At -p {} -U {}",
-                    shell_quote(database.unwrap_or("postgres")),
-                    self.port,
-                    self.user
-                ),
-                DatabaseEngine::MariaDb | DatabaseEngine::MySql => format!(
-                    "MYSQL_PWD={} {} --protocol=socket -u{} --binary-mode --batch \
-                     --skip-column-names{}",
-                    shell_quote(self.password),
-                    MysqlClient::Shell.binary(self.engine),
-                    self.user,
-                    database.map_or(String::new(), |name| format!(
-                        " --database={}",
-                        shell_quote(name)
-                    ))
-                ),
-            }
+        /// The variables every script of this server reads: its port, its
+        /// user and password, and the clients of its engine.
+        fn variables(&self) -> Script {
+            let mut script = Script::new();
+            script
+                .var("PORT", self.port.to_string())
+                .unwrap()
+                .var("ADMIN_USER", self.user)
+                .unwrap()
+                .var("ADMIN_PASSWORD", self.password)
+                .unwrap()
+                .var("CLIENT", MysqlClient::Shell.binary(self.engine))
+                .unwrap()
+                .var("ADMIN_CLIENT", MysqlClient::Admin.binary(self.engine))
+                .unwrap();
+            script
         }
 
+        /// Runs `sql` on `database`, or on the maintenance database of the
+        /// engine when there is none yet.
         async fn run(&self, database: Option<&str>, sql: &str) -> CommandOutput {
-            exec_in(
-                self.container,
-                &["sh", "-s"],
-                format!(
-                    "printf '%s' {} | {}\n",
-                    shell_quote(sql),
-                    self.client(database)
-                )
-                .as_bytes(),
-            )
-            .await
+            let mut script = self.variables();
+            script
+                .var("DATABASE", database.unwrap_or_default())
+                .unwrap()
+                .var("SQL", sql)
+                .unwrap();
+            match self.engine {
+                DatabaseEngine::PostgreSql => script.line(
+                    "printf '%s' \"$SQL\" | PGDATABASE=\"${DATABASE:-postgres}\" psql -X \
+                     --no-password -v ON_ERROR_STOP=1 -At -p \"$PORT\" -U \"$ADMIN_USER\"",
+                ),
+                DatabaseEngine::MariaDb | DatabaseEngine::MySql => script.line(
+                    "printf '%s' \"$SQL\" | MYSQL_PWD=\"$ADMIN_PASSWORD\" \"$CLIENT\" \
+                     --protocol=socket -u\"$ADMIN_USER\" --binary-mode --batch \
+                     --skip-column-names ${DATABASE:+\"--database=$DATABASE\"}",
+                ),
+            };
+            exec_in(self.container, &script).await
         }
 
         /// Waits over TCP, not the socket: the socket answers during the
         /// image's temporary bootstrap server, which serves no network.
         async fn wait_ready(&self) {
-            let probe = match self.engine {
+            let mut probe = self.variables();
+            match self.engine {
                 DatabaseEngine::PostgreSql => {
-                    format!("pg_isready -q -d postgres -h 127.0.0.1 -p {}\n", self.port)
+                    probe.line("pg_isready -q -d postgres -h 127.0.0.1 -p \"$PORT\"")
                 }
-                DatabaseEngine::MariaDb | DatabaseEngine::MySql => format!(
-                    "{} --protocol=tcp -h127.0.0.1 -P{} ping\n",
-                    MysqlClient::Admin.binary(self.engine),
-                    self.port
-                ),
+                DatabaseEngine::MariaDb | DatabaseEngine::MySql => {
+                    probe.line("\"$ADMIN_CLIENT\" --protocol=tcp -h127.0.0.1 -P\"$PORT\" ping")
+                }
             };
             for _ in 0..60 {
-                if exec_in(self.container, &["sh", "-s"], probe.as_bytes())
-                    .await
-                    .success()
-                {
+                if exec_in(self.container, &probe).await.success() {
                     return;
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -3147,18 +3325,20 @@ mod image_tests {
 
         // The identity the reconciliation created survives the copy: the
         // project's own login still reaches its database.
-        let probe = exec_in(
-            &bench.member,
-            &["sh", "-s"],
-            format!(
-                "printf 'SELECT COUNT(*) FROM `durable`;\\n' | MYSQL_PWD=secret {} \
-                 --protocol=tcp -h127.0.0.1 -P{port} -uapp --database={database} --batch \
-                 --skip-column-names\n",
-                MysqlClient::Shell.binary(engine)
-            )
-            .as_bytes(),
-        )
-        .await;
+        let mut login = Script::new();
+        login
+            .var("CLIENT", MysqlClient::Shell.binary(engine))
+            .unwrap()
+            .var("PORT", port.to_string())
+            .unwrap()
+            .var("DATABASE", database)
+            .unwrap()
+            .line(
+                "printf 'SELECT COUNT(*) FROM `durable`;\\n' | MYSQL_PWD=secret \"$CLIENT\" \
+                 --protocol=tcp -h127.0.0.1 -P\"$PORT\" -uapp --database=\"$DATABASE\" \
+                 --batch --skip-column-names",
+            );
+        let probe = exec_in(&bench.member, &login).await;
         assert!(probe.success(), "the project's own login: {}", probe.stderr);
         assert_eq!(probe.stdout.trim(), "3");
     }
@@ -3269,27 +3449,29 @@ mod image_tests {
         // copy brought in and creates one of its own. Without the handover
         // those objects would belong to the administrator and the project
         // would be locked out of its own schema.
-        let application = format!(
-            "PGPASSWORD={} PGDATABASE={} psql -X --no-password -v ON_ERROR_STOP=1 -At -h 127.0.0.1 \
-             -p {port} -U {}",
-            shell_quote(&db.password),
-            shell_quote(database),
-            shell_quote(&db.username)
-        );
-        let migration = exec_in(
-            &bench.member,
-            &["sh", "-s"],
-            format!(
-                "printf '%s' {} | {application}\n",
-                shell_quote(
-                    "ALTER TABLE durable ADD COLUMN note text;\nCREATE TABLE migrated (id int \
-                     PRIMARY KEY);\nINSERT INTO migrated VALUES (1);\nINSERT INTO durable VALUES \
-                     (3, 'written in the pod', 'migrated');\n"
-                )
+        let mut application = Script::new();
+        application
+            .var("PGPASSWORD", &db.password)
+            .unwrap()
+            .var("PGDATABASE", database)
+            .unwrap()
+            .var("PORT", port.to_string())
+            .unwrap()
+            .var("LOGIN", &db.username)
+            .unwrap()
+            .var(
+                "SQL",
+                "ALTER TABLE durable ADD COLUMN note text;\nCREATE TABLE migrated (id int \
+                 PRIMARY KEY);\nINSERT INTO migrated VALUES (1);\nINSERT INTO durable VALUES \
+                 (3, 'written in the pod', 'migrated');\n",
             )
-            .as_bytes(),
-        )
-        .await;
+            .unwrap()
+            .line("export PGPASSWORD PGDATABASE")
+            .line(
+                "printf '%s' \"$SQL\" | psql -X --no-password -v ON_ERROR_STOP=1 -At -h 127.0.0.1 \
+                 -p \"$PORT\" -U \"$LOGIN\"",
+            );
+        let migration = exec_in(&bench.member, &application).await;
         assert!(
             migration.success(),
             "the project's own login migrates what the copy brought in: {}",
@@ -3427,8 +3609,7 @@ mod image_tests {
         // to create, and the preamble's command tags stay off the output.
         let fresh = exec_in(
             &bench.member,
-            &["sh", "-s"],
-            postgres_extensions_probe(&into_container).as_bytes(),
+            &postgres_extensions_probe(&into_container).unwrap(),
         )
         .await;
         assert!(fresh.success(), "{major}: the probe runs: {}", fresh.stderr);
@@ -3495,12 +3676,9 @@ mod image_tests {
             .run(Some(database), "CREATE EXTENSION pg_trgm;")
             .await;
         assert!(created.success(), "{major}: {}", created.stderr);
-        let removed = exec_in(
-            &bench.native,
-            &["sh", "-s"],
-            b"rm \"$(pg_config --sharedir)\"/extension/pg_trgm.control\n",
-        )
-        .await;
+        let mut removal = Script::new();
+        removal.line("rm \"$(pg_config --sharedir)\"/extension/pg_trgm.control");
+        let removed = exec_in(&bench.native, &removal).await;
         assert!(removed.success(), "{major}: {}", removed.stderr);
         let copied = member_admin.fingerprint(database, "durable").await;
         let failure = copy_database(&bench, &into_container, &silent_emitter())

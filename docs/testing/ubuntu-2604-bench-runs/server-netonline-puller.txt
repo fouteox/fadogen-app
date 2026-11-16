@@ -1,0 +1,49 @@
+open-iscsi.service: Wants=remote-fs-pre.target network-online.target WantedBy=sysinit.target ActiveState=inactive UnitFileState=enabled ConditionResult=no ConditionTimestamp=Mon 2026-11-16 01:13:01 UTC 
+iscsid.service: Wants=remote-fs-pre.target network-online.target WantedBy= ActiveState=inactive UnitFileState=disabled ConditionResult=no ConditionTimestamp= 
+iscsid.socket: Wants= WantedBy=sockets.target ActiveState=active UnitFileState=enabled ConditionResult=yes ConditionTimestamp=Mon 2026-11-16 01:13:01 UTC 
+fwupd-refresh.service: Wants=network-online.target WantedBy= ActiveState=inactive UnitFileState=static ConditionResult=no ConditionTimestamp= 
+fwupd-refresh.timer: Wants= WantedBy=timers.target ActiveState=active UnitFileState=enabled ConditionResult=yes ConditionTimestamp=Mon 2026-11-16 01:13:01 UTC 
+
+Wants=network-online.target remote-fs-pre.target
+After=network-online.target iscsid.service
+ConditionDirectoryNotEmpty=|/var/lib/iscsi/nodes
+ConditionDirectoryNotEmpty=|/sys/class/iscsi_session
+RemainAfterExit=true
+WantedBy=sysinit.target
+
+Nov 16 01:13:01 fadogen-ubuntu2604-server-base systemd[1]: Listening on iscsid.socket - Open-iSCSI iscsid Socket.
+Nov 16 01:13:01 fadogen-ubuntu2604-server-base systemd[1]: Reached target network-online.target - Network is Online.
+Nov 16 01:13:01 fadogen-ubuntu2604-server-base systemd[1]: open-iscsi.service - Login to default iSCSI targets skipped, no trigger condition checks were met.
+Nov 16 01:13:01 fadogen-ubuntu2604-server-base systemd[1065]: Starting podman-user-wait-network-online.service - Wait for system level network-online.target as user....
+Nov 16 01:13:01 fadogen-ubuntu2604-server-base systemd[1065]: Finished podman-user-wait-network-online.service - Wait for system level network-online.target as user..
+Nov 16 01:15:04 fadogen-ubuntu2604-server-base tart-guest-agent[926]: {"level":"info","ts":1794791704.370933,"caller":"rpc/exec.go:51","msg":"executing [\"bash\", \"-c\", \"systemctl is-active network
+Nov 16 01:15:04 fadogen-ubuntu2604-server-base tart-guest-agent[926]: {"level":"info","ts":1794791704.4094582,"caller":"rpc/exec.go:51","msg":"executing [\"bash\", \"-c\", \"systemctl list-dependencie
+Nov 16 01:15:04 fadogen-ubuntu2604-server-base tart-guest-agent[926]: {"level":"info","ts":1794791704.4467318,"caller":"rpc/exec.go:51","msg":"executing [\"bash\", \"-c\", \"systemctl show -p WantedBy
+Nov 16 01:15:04 fadogen-ubuntu2604-server-base tart-guest-agent[926]: {"level":"info","ts":1794791704.6073232,"caller":"rpc/exec.go:51","msg":"executing [\"bash\", \"-c\", \"sudo -u admin XDG_RUNTIME_
+Nov 16 01:15:04 fadogen-ubuntu2604-server-base sudo[1730]: admin :  PWD=/ ; USER=admin ; COMMAND=/usr/bin/systemctl --user show podman-user-wait-network-online.service -p ExecMainStartTimestamp -p Exe
+Nov 16 01:15:04 fadogen-ubuntu2604-server-base tart-guest-agent[926]: {"level":"info","ts":1794791704.6844106,"caller":"rpc/exec.go:51","msg":"executing [\"bash\", \"-c\", \"sudo -u admin XDG_RUNTIME_
+Nov 16 01:15:04 fadogen-ubuntu2604-server-base sudo[1737]: admin :  PWD=/ ; USER=admin ; COMMAND=/usr/bin/journalctl --user -u podman-user-wait-network-online.service -b --no-pager
+-rw-r--r-- 1 root root 132 Nov 16 01:02 /etc/cloud/cloud-init.disabled
+Disabled by Ubuntu live installer after first boot.
+To re-enable cloud-init on this image run:
+  sudo cloud-init clean --machine-id
+
+datasource:
+  None:
+    metadata: {instance-id: 3c16f503-0fe6-49a6-b304-60899edf56cf}
+    userdata_raw: "#cloud-config\ngrowpart:\n  mode: 'off'\nhostname: fadogen-ubuntu2604-server-base\n\
+      locale: en_US.UTF-8\nresize_rootfs: false\nssh_pwauth: false\ntimezone: Etc/UTC\n\
+      users: []\nwrite_files:\n- content: \"Disabled by Ubuntu live installer after\
+      \ first boot.\\nTo re-enable cloud-init\\\n    \\ on this image run:\\n  sudo\
+      \ cloud-init clean --machine-id\\n\"\n  defer: true\n  path: /etc/cloud/cloud-init.disabled\n"
+datasource_list: [None]
+total 36
+drwxr-xr-x 2 root root 4096 Nov 16 01:00 .
+drwxr-xr-x 5 root root 4096 Nov 16 01:02 ..
+-rw------- 1 root root   28 Nov 16 00:59 00-subiquity-disable-cloudinit-networking.cfg
+-rw-r--r-- 1 root root 2071 Feb 27  2026 05_logging.cfg
+-rw-r--r-- 1 root root   28 Nov 16 01:00 20-disable-cc-dpkg-grub.cfg
+-rw-r--r-- 1 root root  348 Aug 26 07:06 90_dpkg.cfg
+-rw------- 1 root root  574 Nov 16 01:00 99-installer.cfg
+-rw-r--r-- 1 root root  167 Feb 27  2026 README
+-rw-r--r-- 1 root root   35 Nov 16 00:59 curtin-preserve-sources.cfg

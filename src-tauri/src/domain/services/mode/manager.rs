@@ -13,6 +13,7 @@ use crate::infra::podman::{Channel, PodmanPort};
 use crate::shared::event_emitter::EventEmitter;
 
 use super::copy_due;
+use super::copy_witness;
 use super::data_copy;
 use super::engine::{self, Platform};
 use super::images;
@@ -833,8 +834,14 @@ pub async fn switch_project(
             pod.slug
         );
     } else {
-        match units::deposit_and_start(podman, &pod.units(), &unit_paths.reference_dir, None).await
-        {
+        // The static catalog travels with the pod: the pod joins the shared
+        // network, and a Machine this gesture created, or one no launch has
+        // reconciled since, holds no network file, so the Quadlet generator
+        // would refuse the pod and its service would never exist. Already
+        // there, it is rewritten in place, as every launch rewrites it.
+        let mut deposit = units::delivered_units_on(podman.channel());
+        deposit.extend(pod.units());
+        match units::deposit_and_start(podman, &deposit, &unit_paths.reference_dir, None).await {
             Ok(mut outcome) => {
                 if let Some(failure) = outcome.first_failure.take() {
                     log::warn!("[Mode] The deposit failed, the gesture continues: {failure}");
@@ -995,10 +1002,33 @@ written: {e}",
         }
     } else {
         let service = pod.pod_service();
-        if needing {
+        let started = if needing {
             units::restart_services(podman, std::slice::from_ref(&service)).await
         } else {
             units::start_services(podman, std::slice::from_ref(&service)).await
+        };
+        // The pod's service runs before its members serve: the gesture is
+        // only done once every member and the network are active and each
+        // data member answers (issues #361 and #362). A `start` on a pod
+        // already running brings back no member that went down behind it:
+        // the developer's own gesture then recycles the pod once, and a
+        // pod that still does not serve fails the gesture like a start
+        // that did not land.
+        match started {
+            Ok(()) => match steps.verify_serving(podman, &pod).await {
+                Err(failure) if !needing => {
+                    log::warn!(
+                        "[Mode] Pod {} runs without serving ({failure}): restarting it",
+                        pod.slug
+                    );
+                    match units::restart_services(podman, std::slice::from_ref(&service)).await {
+                        Ok(()) => steps.verify_serving(podman, &pod).await,
+                        Err(failure) => Err(failure),
+                    }
+                }
+                verified => verified,
+            },
+            Err(failure) => Err(failure),
         }
     };
     let gesture_ok = gesture.is_ok();
@@ -1197,8 +1227,9 @@ fn mark_copy_due(reference_dir: &std::path::Path, pod: &projects::ProjectPod) ->
 /// Consumes what is left of a project's copy-due tokens once it is native
 /// again: a member whose token still stood came back without a copy, its
 /// native instance being the only truth, and the next entry writes its own
-/// (ADR 0025). Only logged: a token surviving on a native project is
-/// harmless, that entry copies anyway.
+/// (ADR 0025), along with the witnesses of its copies. Only logged: a
+/// token surviving on a native project is harmless, that entry copies
+/// anyway.
 fn forget_copy_due(reference_dir: &std::path::Path, slug: &str, project_id: &str) {
     let Some(volume_key) = projects::volume_key(project_id) else {
         return;
@@ -1207,6 +1238,11 @@ fn forget_copy_due(reference_dir: &std::path::Path, slug: &str, project_id: &str
         if let Err(e) = copy_due::clear(reference_dir, slug, &volume_key, member) {
             log::warn!("[Mode] Copy-due token of {slug} not consumed: {e}");
         }
+    }
+    // The witnesses of its copies go too: the next entry copies anyway and
+    // witnesses its own.
+    if let Err(e) = copy_witness::forget(reference_dir, slug, &volume_key) {
+        log::warn!("[Mode] Copy witnesses of {slug} not dropped: {e}");
     }
 }
 
@@ -1368,7 +1404,7 @@ mod tests {
 
     use super::*;
     use crate::domain::services::mode::machine::MachineState;
-    use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
+    use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed, script_var};
     use crate::infra::podman::{Channel, Machine};
     use crate::shared::event_emitter::EventEmit;
 
@@ -1417,16 +1453,14 @@ mod tests {
     }
 
     /// The single ssh call `redeposit_raw_file` sends: the batched deposit
-    /// script for one file (issue #58), `sh` with the heredocs on stdin.
+    /// script for one file (issue #58), `sh` with the script on stdin.
     fn raw_deposit_call(file: &str, content: &str) -> PodmanCall {
         PodmanCall::Ssh {
             command: vec!["sh".to_string()],
             stdin: Some(
-                format!(
-                    "set -e\numask 077\nmkdir -p {dir}\ncat > {dir}/'{file}' <<'FADOGEN_UNIT_EOF'\n{content}FADOGEN_UNIT_EOF\n",
-                    dir = units::QUADLET_DIR
-                )
-                .into_bytes(),
+                units::deposit_script(Channel::Machine, &[(file, content)])
+                    .unwrap()
+                    .render(),
             ),
         }
     }
@@ -1509,6 +1543,7 @@ mod tests {
         EnsureFpm(String),
         ApplyProxy,
         PurgePathCaches(std::path::PathBuf),
+        VerifyServing(String),
     }
 
     /// Records the steps a project switch drives, and can make the write
@@ -1543,9 +1578,25 @@ mod tests {
         purge_failure: Option<ServiceError>,
         mode_read_at_purge: Option<(&'a SqlitePool, String)>,
         seen_at_purge: Option<(DevMode, Option<usize>)>,
+        /// Whether the check that the started pod serves runs for real,
+        /// against the scripted Podman, instead of answering Ok.
+        verify_serving_for_real: bool,
     }
 
     impl ProjectSwitchSteps for RecordingProjectSteps<'_> {
+        async fn verify_serving(
+            &mut self,
+            podman: &impl PodmanPort,
+            pod: &crate::domain::services::mode::projects::ProjectPod,
+        ) -> Result<()> {
+            self.steps.push(PStep::VerifyServing(pod.slug.clone()));
+            if self.verify_serving_for_real {
+                super::super::serving::verify(podman, pod).await
+            } else {
+                Ok(())
+            }
+        }
+
         async fn native_builds(
             &mut self,
             asked: super::super::native_plan::SharedUse,
@@ -1744,12 +1795,18 @@ mod tests {
         assert_eq!(calls.len(), 16);
         assert_eq!(
             words(&calls[1]),
-            "podman image exists docker.io/dxflrs/garage:v2.4.1"
+            format!(
+                "podman image exists {}",
+                crate::domain::units::catalog::garage_image().reference()
+            )
         );
+        assert_eq!(words(&calls[2]), "sh");
         assert!(
-            words(&calls[2]).starts_with("podman run --rm -i --user 0:0 --volume fadogen-storing-"),
-            "{}",
-            words(&calls[2])
+            calls[2]
+                .script_var("VOLUME")
+                .is_some_and(|volume| volume.starts_with("fadogen-storing-")),
+            "the configuration is written into the member's volume: {:?}",
+            calls[2].script()
         );
         assert!(
             matches!(&calls[3], PodmanCall::Ssh { stdin: Some(_), .. }),
@@ -2167,6 +2224,69 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn a_switch_on_whose_pod_does_not_serve_fails_and_records_nothing_applied(
+        pool: SqlitePool,
+    ) {
+        // Issue #362: the pod's service started, the network it joins did
+        // not. The gesture names the unit instead of reporting success, and
+        // leaves no applied marker, so the next launch comes back to it.
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let alpha = create_project(&pool, "alpha", "8.4").await;
+        claim_port(&pool, &alpha.id, 20777).await;
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php: present
+            .ssh_output(ok_ssh()) // batched deposit of the pod and its member
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // restart fadogen-alpha-pod.service
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(3),
+                stdout: "active\ninactive\n".into(),
+                stderr: String::new(),
+            }); // is-active of the PHP member and the network
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps {
+            verify_serving_for_real: true,
+            ..RecordingProjectSteps::default()
+        };
+
+        let failure = switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
+            },
+            &alpha.id,
+            ProjectTarget::Container(true),
+            &mut steps,
+        )
+        .await
+        .expect_err("a pod that does not serve fails the gesture");
+
+        assert!(
+            matches!(&failure, ServiceError::UnitFailed { name, .. } if name == "fadogen-network.service"),
+            "{failure:?}"
+        );
+        assert_eq!(
+            podman.calls()[4],
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "is-active",
+                "fadogen-alpha-php.service",
+                "fadogen-network.service",
+            ])
+        );
+        assert!(!projects::has_applied_marker(&unit_paths.reference_dir, "alpha").unwrap());
+        // The proxy still follows the recorded state, like after any
+        // failure past the deposit.
+        assert_eq!(steps.steps.last(), Some(&PStep::ApplyProxy));
+    }
+
+    #[sqlx::test]
     async fn switch_project_on_deposits_with_install_reloads_then_starts(pool: SqlitePool) {
         // Switching a project on IS the enablement gesture of ADR 0017:
         // redeposit the pod file WITH its [Install] section, daemon-reload,
@@ -2212,7 +2332,32 @@ mod tests {
                 "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
             ])
         );
-        assert!(matches!(&calls[1], PodmanCall::Ssh { stdin: Some(_), .. }));
+        // The shared network rides in the batch of the pod that joins it,
+        // ahead of it: on a Machine no launch has reconciled, nothing else
+        // deposits it, and the generator refuses a pod whose network is
+        // missing.
+        let PodmanCall::Ssh {
+            stdin: Some(script),
+            ..
+        } = &calls[1]
+        else {
+            panic!(
+                "the deposit is one script on standard input: {:?}",
+                calls[1]
+            );
+        };
+        let script = String::from_utf8_lossy(script);
+        let network = units::delivered_units_on(Channel::Machine);
+        assert_eq!(network.len(), 1);
+        let network_at = script
+            .find(&format!("'{}'", network[0].file_name()))
+            .expect("the network file is in the batch");
+        assert!(script.contains(&network[0].render()));
+        let pod_at = script
+            .find("'fadogen-alpha.pod'")
+            .expect("the pod file is in the batch");
+        assert!(network_at < pod_at);
+        assert!(unit_paths.reference_dir.join("fadogen.network").is_file());
         assert_eq!(
             calls[2],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
@@ -2240,11 +2385,13 @@ mod tests {
                 // The Engine and the Machine are made ready on demand, by
                 // the first project that needs them (ADR 0025), then the
                 // images are ensured, the write probe runs, the project's
-                // tunnel goes down (its Caddyfile is PHP-FPM only) and the
-                // proxy follows the new desired state.
+                // tunnel goes down (its Caddyfile is PHP-FPM only), the
+                // started pod is checked to serve, and the proxy follows
+                // the new desired state.
                 PStep::EnsureRuntime,
                 PStep::Probe("alpha".into()),
                 PStep::StopTunnel,
+                PStep::VerifyServing("alpha".into()),
                 PStep::ApplyProxy
             ]
         );
@@ -2996,6 +3143,14 @@ mod tests {
     }
 
     impl ProjectSwitchSteps for MachineReconcilingSteps<'_> {
+        async fn verify_serving(
+            &mut self,
+            _podman: &impl PodmanPort,
+            _pod: &crate::domain::services::mode::projects::ProjectPod,
+        ) -> Result<()> {
+            Ok(())
+        }
+
         async fn ensure_container_runtime(&mut self) -> Result<()> {
             machine::reconcile_for_switch(self.podman, self.emitter, Some(self.reference_dir)).await
         }
@@ -3425,6 +3580,7 @@ mod tests {
                 PStep::Probe("purged-entry".into()),
                 PStep::PurgePathCaches(project.path.clone().into()),
                 PStep::StopTunnel,
+                PStep::VerifyServing("purged-entry".into()),
                 PStep::ApplyProxy,
             ]
         );
@@ -3848,6 +4004,7 @@ mod tests {
                 stderr: String::new(),
             }) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(&alpha.id, "copied", &["mariadb12"])) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(0),
@@ -3877,8 +4034,8 @@ mod tests {
 
         let calls = podman.calls();
         // The read of the member the copy runs in precedes its scripts.
-        assert_eq!(calls.len(), 10, "{calls:?}");
-        calls[8..]
+        assert_eq!(calls.len(), 11, "{calls:?}");
+        calls[9..]
             .iter()
             .map(|call| match call {
                 PodmanCall::Ssh {
@@ -3905,7 +4062,10 @@ mod tests {
 
         assert!(scripts[0].contains("mariadb-dump"));
         assert!(scripts[1].contains("DROP DATABASE IF EXISTS `copied`"));
-        assert!(scripts[1].contains("-h 'host.containers.internal'"));
+        assert_eq!(
+            script_var(&scripts[1], "GATEWAY").as_deref(),
+            Some("host.containers.internal")
+        );
     }
 
     #[sqlx::test]
@@ -3917,7 +4077,12 @@ mod tests {
         // reads the native instance on the pod's own pasta mapping.
         let scripts = copy_scripts_of_entering(pool, Channel::Local, LINUX_X64).await;
 
-        assert!(scripts[1].contains("-h '169.254.1.3'"), "{}", scripts[1]);
+        assert_eq!(
+            script_var(&scripts[1], "GATEWAY").as_deref(),
+            Some("169.254.1.3"),
+            "{}",
+            scripts[1]
+        );
         assert!(!scripts[1].contains("host.containers.internal"));
     }
 
@@ -3964,6 +4129,7 @@ mod tests {
             .ssh_output(ok_ssh()) // restart the pod service
             .ssh_output(active()) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(&project.id, "dumped", &["mariadb12"])) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(0),
@@ -3998,14 +4164,18 @@ mod tests {
         .expect("the gesture succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 12);
+        assert_eq!(calls.len(), 13);
         let scripts: Vec<String> = calls
             .iter()
             .filter_map(|call| member_script(call, "'fadogen-dumped-db'"))
             .collect();
         assert_eq!(scripts.len(), 4, "identity, save, copy, then the load");
         assert!(scripts[2].contains("mariadb-dump"), "the copy comes first");
-        assert!(scripts[3].contains("<<'FADOGEN_SCHEMA'"), "{}", scripts[3]);
+        assert!(
+            script_var(&scripts[3], "DUMP").is_some(),
+            "the load carries the dump: {}",
+            scripts[3]
+        );
     }
 
     #[sqlx::test]
@@ -4178,6 +4348,7 @@ mod tests {
                 stderr: String::new(),
             }) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(&project.id, "retried", &["mariadb12"])) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(0),
@@ -4205,7 +4376,7 @@ mod tests {
         .await
         .expect("the retry succeeds");
 
-        assert_eq!(podman.calls().len(), 10);
+        assert_eq!(podman.calls().len(), 11);
         assert!(
             std::fs::read_dir(&unit_paths.data_backup_dir)
                 .is_ok_and(|mut entries| entries.next().is_none()),
@@ -4237,6 +4408,7 @@ mod tests {
                 stderr: String::new(),
             }) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(&project.id, "broken", &["mariadb12"])) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(0),
@@ -4273,7 +4445,7 @@ mod tests {
         .expect_err("the copy's failure surfaces");
         assert!(failure.to_string().contains("copied"), "{failure}");
 
-        assert_eq!(podman.calls().len(), 11);
+        assert_eq!(podman.calls().len(), 12);
         assert_eq!(
             project_mode(&pool, &project.id).await.unwrap(),
             DevMode::Container
@@ -4281,7 +4453,7 @@ mod tests {
         // Save, empty, reload, THEN render: the proxy follows a gesture
         // whose copy is settled, failure included (ADR 0025).
         assert_eq!(steps.steps.last(), Some(&PStep::ApplyProxy));
-        assert_eq!(steps.calls_before_the_proxy, Some(11));
+        assert_eq!(steps.calls_before_the_proxy, Some(12));
     }
 
     /// One gesture on `project_id`, on a fixed platform: a test never
@@ -4321,6 +4493,28 @@ mod tests {
     }
 
     /// What a member's save answers: an empty gzip stream, base64-encoded.
+    /// What Podman answers when asked the creation date of a project's
+    /// data volumes, one per engine key, all created at the same instant.
+    fn volumes_created(
+        project_id: &str,
+        slug: &str,
+        engine_keys: &[&str],
+    ) -> crate::infra::podman::CommandOutput {
+        let volume_key = projects::volume_key(project_id).unwrap();
+        crate::infra::podman::CommandOutput {
+            code: Some(0),
+            stdout: engine_keys
+                .iter()
+                .map(|key| {
+                    format!(
+                        "fadogen-{slug}-{volume_key}-{key}-data 2026-11-15 17:02:11 +0000 UTC\n"
+                    )
+                })
+                .collect(),
+            stderr: String::new(),
+        }
+    }
+
     fn saved() -> crate::infra::podman::CommandOutput {
         crate::infra::podman::CommandOutput {
             code: Some(0),
@@ -4424,6 +4618,7 @@ mod tests {
             .ssh_output(ok_ssh()) // restart the pod service
             .ssh_output(active()) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(&project.id, "owed", &["mariadb12"])) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(saved()) // the member is saved
             .ssh_output(ok_ssh()); // the native data is loaded into it
@@ -4463,6 +4658,7 @@ mod tests {
         let refused = entry_up_to_the_restart()
             .ssh_output(active()) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(&project.id, "extended", &["postgresql17"])) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(0),
@@ -4497,6 +4693,8 @@ mod tests {
             .ssh_output(ok_ssh()) // batched deposit
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // start the pod service
+            .ssh_output(volumes_created(&project.id, "extended", &["postgresql17"])) // the witnessed volumes are the same
+            .ssh_output(volumes_created(&project.id, "extended", &["postgresql17"])) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(ok_ssh()) // the probe finds nothing left
             .ssh_output(saved()) // the member is saved
@@ -4588,6 +4786,7 @@ mod tests {
         let first = entry_up_to_the_restart()
             .ssh_output(active()) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(&project.id, "replayed", &["mariadb12"])) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(1),
@@ -4611,6 +4810,8 @@ mod tests {
             .ssh_output(ok_ssh()) // batched deposit
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // start the pod service
+            .ssh_output(volumes_created(&project.id, "replayed", &["mariadb12"])) // the witnessed volumes are the same
+            .ssh_output(volumes_created(&project.id, "replayed", &["mariadb12"])) // the volume the copy will land in is witnessed
             .ssh_output(member_is("activating"))
             .ssh_output(active()) // the member settled
             .ssh_output(saved()) // the member is saved
@@ -4630,6 +4831,196 @@ mod tests {
         assert_eq!(
             copy_due_of(&unit_paths, "replayed", &project.id),
             copy_due::CopyDue::default()
+        );
+    }
+
+    #[sqlx::test]
+    async fn the_launch_replays_the_copy_a_running_pod_is_still_owed(pool: SqlitePool) {
+        // Issue #363: a VM killed under the copy left its token standing,
+        // and the Machine brought the pod back with an empty member. The
+        // launch that finds it running copies before calling it settled,
+        // instead of serving the empty member until the next gesture.
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_with_a_native_mariadb(&pool, "relaunched", "12", 3306).await;
+        claim_port(&pool, &project.id, 20777).await;
+        let failed = entry_up_to_the_restart()
+            .ssh_output(active()) // is-active for the identity reconciliation
+            .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(&project.id, "relaunched", &["mariadb12"])) // the volume the copy will land in is witnessed
+            .ssh_output(active()) // the copy reads the member it runs in
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(1),
+                stdout: String::new(),
+                stderr: String::new(),
+            }); // the member cannot be saved
+        gesture(
+            &failed,
+            &pool,
+            &unit_paths,
+            &project.id,
+            ProjectTarget::Container(true),
+        )
+        .await
+        .expect_err("the copy's failure surfaces");
+        assert!(copy_due_of(&unit_paths, "relaunched", &project.id).database);
+
+        let pod = projects::resolve_project_pods(
+            &pool,
+            &unit_paths.reference_dir,
+            &unit_paths.php_settings_root,
+        )
+        .await
+        .unwrap()
+        .pods
+        .remove(0);
+        let launch = ScriptedPodman::new()
+            .ssh_output(active()) // the pod's service runs
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                stdout: "active\nactive\nactive\n".into(),
+                stderr: String::new(),
+            }) // its members and the network run
+            .ssh_output(ok_ssh()) // the database accepts connections
+            .ssh_output(volumes_created(&project.id, "relaunched", &["mariadb12"])) // the witnessed volume is the same
+            .ssh_output(volumes_created(&project.id, "relaunched", &["mariadb12"])) // the volume the copy will land in is witnessed
+            .ssh_output(active()) // the copy reads the member it runs in
+            .ssh_output(saved()) // the member is saved
+            .ssh_output(ok_ssh()); // the native data is loaded into it
+        let (emitter, events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let served = super::super::serving::settle_at_launch(
+            &ModeHandles {
+                podman: &launch,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
+            },
+            &pod,
+        )
+        .await
+        .expect("the launch copies what the member is owed");
+        assert!(served, "the pod was found serving");
+
+        let scripts = scripts_run_in(&launch, "'fadogen-relaunched-db'");
+        assert_eq!(scripts.len(), 3, "readiness, save, load: {scripts:?}");
+        assert_eq!(
+            copy_due_of(&unit_paths, "relaunched", &project.id),
+            copy_due::CopyDue::default()
+        );
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|event| event == crate::shared::constants::events::MODE_DATA_COPY_COMPLETE),
+            "{events:?}"
+        );
+    }
+
+    #[sqlx::test]
+    async fn the_launch_loads_a_schema_dump_still_owed_with_no_copy_due(pool: SqlitePool) {
+        // A load that failed after its copy consumed the token is retried
+        // by the next launch: the load keeps a database with a table, so
+        // it runs at every pass rather than behind a copy.
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_with_a_native_mariadb(&pool, "owed", "12", 3306).await;
+        dump_schema(&project);
+        claim_port(&pool, &project.id, 20777).await;
+        let pod = projects::resolve_project_pod(
+            &pool,
+            &unit_paths.php_settings_root,
+            &unit_paths.reference_dir,
+            &project.id,
+            true,
+            None,
+            NativeBuilds::all_served(),
+        )
+        .await
+        .unwrap();
+        let launch = ScriptedPodman::new()
+            .ssh_output(active()) // the pod's service runs
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                stdout: "active\nactive\nactive\n".into(),
+                stderr: String::new(),
+            }) // its members and the network run
+            .ssh_output(ok_ssh()) // the database accepts connections
+            .ssh_output(active()) // the load reads the member it runs in
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                stdout: "loaded\n".into(),
+                stderr: String::new(),
+            }); // the schema dump goes in
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+
+        let served = super::super::serving::settle_at_launch(
+            &ModeHandles {
+                podman: &launch,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
+            },
+            &pod,
+        )
+        .await
+        .expect("the launch loads the owed schema");
+
+        assert!(served, "the pod was found serving");
+        let scripts = scripts_run_in(&launch, "'fadogen-owed-db'");
+        assert_eq!(scripts.len(), 2, "readiness, then the load: {scripts:?}");
+        assert!(script_var(&scripts[1], "DUMP").is_some(), "{}", scripts[1]);
+    }
+
+    #[sqlx::test]
+    async fn the_launch_leaves_a_pod_stopped_by_hand_alone(pool: SqlitePool) {
+        // Its stop is kept (ADR 0017): nothing is read past its service,
+        // and nothing is owed to it until it runs again.
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_with_a_native_mariadb(&pool, "stopped", "12", 3306).await;
+        claim_port(&pool, &project.id, 20777).await;
+        let pod = projects::resolve_project_pod(
+            &pool,
+            &unit_paths.php_settings_root,
+            &unit_paths.reference_dir,
+            &project.id,
+            true,
+            None,
+            NativeBuilds::all_served(),
+        )
+        .await
+        .unwrap();
+        let launch = ScriptedPodman::new().ssh_output(member_is("inactive"));
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+
+        let served = super::super::serving::settle_at_launch(
+            &ModeHandles {
+                podman: &launch,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
+            },
+            &pod,
+        )
+        .await
+        .unwrap();
+        assert!(!served, "a stopped pod is not found serving");
+
+        assert_eq!(
+            launch.calls(),
+            vec![PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "is-active",
+                "fadogen-stopped-pod.service",
+            ])]
         );
     }
 
@@ -4677,6 +5068,11 @@ mod tests {
             .ssh_output(ok_ssh()) // restart the pod service
             .ssh_output(active()) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(
+                &project.id,
+                "cached",
+                &["mariadb12", "redis8"],
+            )) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the database member
             .ssh_output(saved()) // the database member is saved
             .ssh_output(ok_ssh()) // the native database is loaded into it
@@ -4707,6 +5103,12 @@ mod tests {
             .ssh_output(ok_ssh()) // batched deposit
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // start the pod service
+            .ssh_output(volumes_created(
+                &project.id,
+                "cached",
+                &["mariadb12", "redis8"],
+            )) // the witnessed volumes are the same
+            .ssh_output(volumes_created(&project.id, "cached", &["redis8"])) // the volume the copy will land in is witnessed
             .ssh_output(member_is("activating"))
             .ssh_output(active()) // the cache member settled
             .ssh_output(saved()) // the cache member is saved
@@ -4748,6 +5150,11 @@ mod tests {
             .ssh_output(ok_ssh()) // restart the pod service
             .ssh_output(active()) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(
+                &project.id,
+                "ported",
+                &["mariadb12", "redis8"],
+            )) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the database member
             .ssh_output(saved()) // the database member is saved
             .ssh_output(ok_ssh()) // the native database is loaded into it
@@ -4776,10 +5183,18 @@ mod tests {
 
         let database = scripts_run_in(&podman, "'fadogen-ported-db'");
         let load = database.last().expect("the database is loaded");
-        assert!(load.contains("-h '192.168.127.254'"), "{load}");
+        assert_eq!(
+            script_var(load, "GATEWAY").as_deref(),
+            Some("192.168.127.254"),
+            "{load}"
+        );
         let cache = scripts_run_in(&podman, "'fadogen-ported-cache'");
         let load = cache.last().expect("the cache is loaded");
-        assert!(load.contains("'192.168.127.254'"), "{load}");
+        assert_eq!(
+            script_var(load, "GATEWAY").as_deref(),
+            Some("192.168.127.254"),
+            "{load}"
+        );
         for script in database.iter().chain(&cache) {
             assert!(!script.contains("host.containers.internal"), "{script}");
         }
@@ -4806,6 +5221,11 @@ mod tests {
             .ssh_output(ok_ssh()) // restart the pod service
             .ssh_output(active()) // is-active for the identity reconciliation
             .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(
+                &project.id,
+                "halfway",
+                &["mariadb12", "redis8"],
+            )) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(saved()) // the database member is saved
             .ssh_output(ok_ssh()) // the native database is loaded into it
@@ -4844,6 +5264,12 @@ mod tests {
             .ssh_output(ok_ssh()) // batched deposit
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // start the pod service
+            .ssh_output(volumes_created(
+                &project.id,
+                "halfway",
+                &["mariadb12", "redis8"],
+            )) // the witnessed volumes are the same
+            .ssh_output(volumes_created(&project.id, "halfway", &["redis8"])) // the volume the copy will land in is witnessed
             .ssh_output(active()) // the copy reads the member it runs in
             .ssh_output(saved()) // the cache member is saved
             .ssh_output(ok_ssh()); // the native keys are loaded into it
@@ -4866,6 +5292,99 @@ mod tests {
             copy_due_of(&unit_paths, "halfway", &project.id),
             copy_due::CopyDue::default()
         );
+    }
+
+    #[sqlx::test]
+    async fn a_copy_whose_volume_cannot_be_witnessed_is_refused_and_stays_owed(pool: SqlitePool) {
+        // Witnessed after the copy, a witness that could not be written
+        // would leave a landed copy with its token consumed and nothing that
+        // ever retries it. Witnessed before, it refuses the copy: the token
+        // stands, and the next gesture tries both again.
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_with_a_native_mariadb(&pool, "unwitnessed", "12", 3306).await;
+        claim_port(&pool, &project.id, 20777).await;
+        let entry = entry_up_to_the_restart()
+            .ssh_output(active()) // is-active for the identity reconciliation
+            .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(125),
+                stdout: String::new(),
+                stderr: "Error: database is locked".into(),
+            }); // the volume cannot be inspected
+        gesture(
+            &entry,
+            &pool,
+            &unit_paths,
+            &project.id,
+            ProjectTarget::Container(true),
+        )
+        .await
+        .expect_err("the missing witness surfaces");
+
+        assert_eq!(
+            scripts_run_in(&entry, "'fadogen-unwitnessed-db'").len(),
+            1,
+            "the identity SQL alone, no copy phase"
+        );
+        assert!(copy_due_of(&unit_paths, "unwitnessed", &project.id).database);
+    }
+
+    #[sqlx::test]
+    async fn a_volume_recreated_since_its_copy_never_comes_back_over_the_native_data(
+        pool: SqlitePool,
+    ) {
+        // The Machine was removed and created again: the pod runs on fresh
+        // empty volumes. The return reads the witness of the copy, finds
+        // another volume, and leaves the native instance alone, the only
+        // truth left of the project's data (issue #360).
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_with_a_native_mariadb(&pool, "recreated", "12", 3306).await;
+        claim_port(&pool, &project.id, 20777).await;
+        let entry = entry_up_to_the_restart()
+            .ssh_output(active()) // is-active for the identity reconciliation
+            .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(&project.id, "recreated", &["mariadb12"])) // the volume the copy will land in is witnessed
+            .ssh_output(active()) // the copy reads the member it runs in
+            .ssh_output(saved()) // the member is saved
+            .ssh_output(ok_ssh()); // the native data is loaded into it
+        gesture(
+            &entry,
+            &pool,
+            &unit_paths,
+            &project.id,
+            ProjectTarget::Container(true),
+        )
+        .await
+        .expect("the entry copies");
+        assert_eq!(
+            copy_due_of(&unit_paths, "recreated", &project.id),
+            copy_due::CopyDue::default()
+        );
+
+        // Only the read of the volume is scripted: a copy phase would panic
+        // on its first call.
+        let volume_key = projects::volume_key(&project.id).unwrap();
+        let recreated = ScriptedPodman::new().ssh_output(crate::infra::podman::CommandOutput {
+            code: Some(0),
+            stdout: format!(
+                "fadogen-recreated-{volume_key}-mariadb12-data 2026-11-15 18:40:52 +0000 UTC\n"
+            ),
+            stderr: String::new(),
+        });
+        let (emitter, _events) = recording_emitter();
+        data_copy::copy_back_to_native(
+            &recreated,
+            &pool,
+            &unit_paths,
+            &project.id,
+            &emitter,
+            Platform::MACOS_ARM64,
+        )
+        .await
+        .expect("the return goes through without a copy");
+
+        assert_eq!(recreated.calls().len(), 1);
+        assert!(copy_due_of(&unit_paths, "recreated", &project.id).database);
     }
 
     #[sqlx::test]
@@ -5186,6 +5705,14 @@ mod tests {
     }
 
     impl ProjectSwitchSteps for MutatingProjectSteps {
+        async fn verify_serving(
+            &mut self,
+            _podman: &impl PodmanPort,
+            _pod: &crate::domain::services::mode::projects::ProjectPod,
+        ) -> Result<()> {
+            Ok(())
+        }
+
         async fn ensure_container_runtime(&mut self) -> Result<()> {
             Ok(())
         }
@@ -5478,6 +6005,81 @@ mod tests {
             calls[7],
             PodmanCall::ssh(&["systemctl", "--user", "start", "fadogen-alpha-pod.service"])
         );
+    }
+
+    #[sqlx::test]
+    async fn a_switch_on_recycles_once_a_running_pod_whose_member_went_down(pool: SqlitePool) {
+        // Issue #362: a member stopped behind the app while its pod ran.
+        // `start` is a no-op on the running pod, so the developer's gesture
+        // restarts it once, and succeeds when the pod then serves.
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let alpha = create_project(&pool, "alpha", "8.4").await;
+        claim_port(&pool, &alpha.id, 20777).await;
+        let down = crate::infra::podman::CommandOutput {
+            code: Some(3),
+            stdout: "inactive\nactive\n".into(),
+            stderr: String::new(),
+        };
+        let up = crate::infra::podman::CommandOutput {
+            code: Some(0),
+            stdout: "active\nactive\n".into(),
+            stderr: String::new(),
+        };
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // restart (first gesture, no marker)
+            .ssh_output(up.clone()) // the pod serves
+            .ssh_output(ok_ssh()) // image exists php (second gesture)
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // start (marker current)
+            .ssh_output(down) // the PHP member went down
+            .ssh_output(ok_ssh()) // restart
+            .ssh_output(up); // the pod serves
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps {
+            verify_serving_for_real: true,
+            ..RecordingProjectSteps::default()
+        };
+        let handles = ModeHandles {
+            podman: &podman,
+            unit_paths: &unit_paths,
+            pool: &pool,
+            emitter: &emitter,
+            mode_switch_lock: &lock,
+            platform: Platform::MACOS_ARM64,
+        };
+
+        for _ in 0..2 {
+            switch_project(
+                &handles,
+                &alpha.id,
+                ProjectTarget::Container(true),
+                &mut steps,
+            )
+            .await
+            .expect("the gesture succeeds");
+        }
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 12);
+        assert_eq!(
+            calls[8],
+            PodmanCall::ssh(&["systemctl", "--user", "start", "fadogen-alpha-pod.service"])
+        );
+        assert_eq!(
+            calls[10],
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "restart",
+                "fadogen-alpha-pod.service"
+            ])
+        );
+        assert!(projects::has_applied_marker(&unit_paths.reference_dir, "alpha").unwrap());
     }
 
     #[sqlx::test]

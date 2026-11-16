@@ -10,16 +10,17 @@ Le 2026-09-18, [#193](https://github.com/fouteox/tauri-fadogen/issues/193) ouvre
 
 Distributions qualifiées, par ce banc et par celui de [#147](container-mode-linux-rootless.md), toutes deux en arm64 sur VM Tart :
 
-| Distribution | Podman | Sécurité | Particularité                                  |
-| ------------ | ------ | -------- | ---------------------------------------------- |
-| Debian 13    | 5.4.2  | aucune   | le plancher, `getcap` hors du `PATH`           |
-| Fedora 42    | 5.8.2  | SELinux  | prérequis `libxcrypt-compat` pour le PHP natif |
+| Distribution | Podman | Sécurité | Particularité                                      |
+| ------------ | ------ | -------- | -------------------------------------------------- |
+| Debian 13    | 5.4.2  | aucune   | le plancher, `getcap` hors du `PATH`               |
+| Fedora 42    | 5.8.2  | SELinux  | prérequis `libxcrypt-compat` pour le PHP natif     |
+| Ubuntu 26.04 | 5.7.0  | AppArmor | serveur et poste de bureau, image bâtie localement |
 
 Non mesuré, et ouvert quand même :
 
-- x86_64, les deux VM étant arm64.
-- Ubuntu 26.04 avec AppArmor, faute d'image Tart : rien ne dit qu'AppArmor laisse passer le montage et pasta.
-- Un poste de bureau : qui tire `network-online.target` sous NetworkManager, et une règle polkit durcie pour le linger. Suivi par [#194](https://github.com/fouteox/tauri-fadogen/issues/194).
+- x86_64, toutes les VM étant arm64.
+
+Ubuntu 26.04, serveur et poste de bureau, s'ajoute le 2026-11-16 par le banc de [#194](https://github.com/fouteox/tauri-fadogen/issues/194), qui mesure aussi AppArmor, `network-online.target` sous NetworkManager et le refus du linger par une règle polkit durcie : voir [sa note](container-mode-ubuntu-2604-bench.md).
 
 Prérequis de Fedora 42 : le paquet `libxcrypt-compat`, par `sudo dnf install libxcrypt-compat`. Le PHP-FPM natif publié pour `linux-arm64` cherche `libcrypt.so.1`, que Fedora ne livre plus par défaut, et ne démarre pas sans lui. Le défaut frappe le PHP natif que le portail soit ouvert ou fermé, et le retour au natif d'un projet conteneur le rencontre. Faute du paquet, l'app nomme désormais la bibliothèque : depuis [#208](https://github.com/fouteox/tauri-fadogen/issues/208), un service natif que le chargeur dynamique refuse rend l'erreur `missingSharedLibrary`, qui porte le service et `libcrypt.so.1`, au lieu d'un code de sortie 127. L'app ne devine pas le nom du paquet, d'où ce prérequis, qui reste nommé tant que le build de PHP suivi par fadogen/binaries#19 n'est pas corrigé, et `libxcrypt-compat` reste dans les paquets Fedora du pilote.
 
@@ -197,6 +198,26 @@ Défaut du banc trouvé en chemin : `bench_state` n'appelait pas `ensure_certs_g
 Étrangers à #313, au même banc : la suite entière du crate rend `1573 passed; 2 failed; 27 ignored`, les deux échecs étant des tests de l'intégration zsh, `a_zdotdir_set_by_zshenv_moves_only_the_later_files` et `every_zsh_puts_the_shims_directory_first`, sur une VM où `which zsh` ne rend rien. Et `shared.sh` ne récupère plus l'archive de Typesense, `gzip: stdin: not in gzip format`, si bien que la ligne « typesense from the member » reste vide.
 
 Non joué : Fedora 42, la directive ne dépendant pas de la distribution, et Windows, porté par [#315](https://github.com/fouteox/tauri-fadogen/issues/315).
+
+## Rejeu pour #367
+
+Rejeu du 2026-11-16 sur Ubuntu 26.04 serveur, sur l'arbre du commit `9f461728` de la branche qui corrige [#367](https://github.com/fouteox/tauri-fadogen/issues/367), par `make test-linux-bench LINUX_BENCH_DISTRO=ubuntu`, pilote sorti en 0. Le banc rejoue désormais la passe de lancement une seconde fois sans reboot : le Caddy de la première passe survit au processus de test, comme il survit à une app tuée sans son cycle de fermeture, et porte la capacité de fichier qui le rend non dumpable.
+
+```
+== launch pass after the reboot
+[bench] launch pass in 821.986826ms: None
+== launch pass again, without a reboot
+[bench] log WARN [Caddy] Port 80 held by the Caddy of an earlier run (PID 1759), stopping it...
+[bench] launch pass in 708.912927ms: None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1699 filtered out; finished in 0.75s
+caddy processes: 1
+```
+
+Avant le correctif, la même seconde passe rendait `InitFailed("Port 80 is already in use by unknown (PID 0)")`. Les deux étapes du Proxy local qui suivent, API d'administration hors de portée du pod et socket du Caddy épinglé, passent sur le Caddy de la seconde passe.
+
+Au même banc, la suite entière du crate rendait un échec, le nouveau test `a_live_caddy_is_found_by_its_caddyfile`, en `ETXTBSY` : il copiait son faux Caddy depuis le processus de test. Il le copie depuis un enfant, comme `shared::test_exec` écrit ses exécutables.
+
+Rejoué le même jour sur l'arbre du commit `b799282b`, qui ajoute la lecture du port sous le verrou du démarrage et ce test corrigé : la seconde passe arrête l'orphelin et rend `None` en 666 ms, un seul processus `caddy` reste, les deux étapes d'administration passent, et la suite entière du crate rend `1663 passed; 0 failed; 37 ignored`.
 
 ## Ce qui contredit ou déplace l'existant
 
@@ -484,7 +505,7 @@ L'entrée compte les cinq secondes du contournement de [#204](https://github.com
 
 ### Services partagés et SMTP
 
-De vrais binaires liés au seul `127.0.0.1` de l'hôte, sur les ports de Fadogen : Mailpit v1.31.1, la version épinglée par `bundled-versions.json`, sur 8025 et 1025, et le Typesense 30.2 publié pour `linux-arm64` sur 8108. Le membre PHP a reçu `MAIL_HOST=169.254.1.3`, lu par `getenv` depuis Laravel.
+De vrais binaires liés au seul `127.0.0.1` de l'hôte, sur les ports de Fadogen : Mailpit v1.31.1, la version épinglée par `bundled-versions.json`, sur 8025 et 1025, et sur 8108 le Typesense que désigne `metadata-typesense-linux-arm64.json`, la métadonnée que l'app lit pour l'installer, archive vérifiée par sa somme. Le membre PHP a reçu `MAIL_HOST=169.254.1.3`, lu par `getenv` depuis Laravel.
 
 ```sh
 podman exec fadogen-benchmaria-php curl -s http://169.254.1.3:8108/health   # {"ok":true}
@@ -665,7 +686,7 @@ Zéro refus AVC sur toute la journée du banc, trois bascules, trois retours, la
 - L'interface : la carte du Moteur, les événements rendus, le tray, et l'assemblage du statut par la commande Tauri. La voie des tests ne monte pas l'app, et aucun build Tauri n'a été lancé.
 - De vrais Reverb et Garage. Garage demande un cluster initialisé et Reverb une application PHP, que le banc n'a pas montés. La passerelle qu'ils emprunteraient est celle que Mailpit et Typesense prouvent.
 - Le Caddy lancé par l'app sur 443 servant une requête, et la chaîne PKI de l'onboarding, qui demande `pkexec`.
-- Le refus du linger par une règle polkit durcie, et un poste de bureau sous NetworkManager : #194, avec Ubuntu 26.04 et x86_64.
+- Le refus du linger par une règle polkit durcie, et un poste de bureau sous NetworkManager : joués depuis par [le banc d'Ubuntu 26.04](container-mode-ubuntu-2604-bench.md). x86_64 reste non joué.
 - Un démarrage à froid qui approcherait les 90 s.
 - L'interrupteur d'un projet sans quitter le mode, le balayage des orphelins à la suppression d'un projet, et Octane : hors de la liste du ticket.
 

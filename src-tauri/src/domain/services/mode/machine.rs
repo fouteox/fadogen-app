@@ -1,12 +1,13 @@
 //! Reconciliation of the default Machine (ADR 0003).
 //!
-//! Fadogen drives the user's default Machine and never stops it: the boundary
-//! has no stop operation at all. Switching to the Container mode creates the
-//! Machine when it is missing (upstream defaults, rootless, no volume
-//! option) and starts it when it is stopped; a running Machine, rootful
-//! included, is reused as is. At app startup the bar is lower: a stopped
-//! Machine is started, a missing one is NOT created (creation only happens
-//! on an explicit switch) and the error stays visible on the dashboard.
+//! Fadogen drives the user's default Machine. Switching to the Container
+//! mode creates the Machine when it is missing (upstream defaults, rootless,
+//! no volume option) and starts it when it is stopped; a running Machine,
+//! rootful included, is reused as is once its ssh answers. At app startup
+//! the bar is lower: a stopped Machine is started, a missing one is NOT
+//! created (creation only happens on an explicit switch) and the error
+//! stays visible on the dashboard. The one Machine Fadogen ever stops is a
+//! running one that refuses every ssh, to start it again (issue #364).
 //!
 //! A host on [`Channel::Local`] has no Machine: the Engine runs on the host
 //! itself, which is always ready. Every entry point here then returns at
@@ -120,7 +121,13 @@ pub async fn reconcile_for_switch(
         return Ok(());
     }
     match observe(podman).await.map_err(unavailable)? {
-        MachineState::Running => Ok(()),
+        MachineState::Running => {
+            if answers_ssh(podman).await {
+                Ok(())
+            } else {
+                restart_unreachable(podman, emitter, boot_token_dir).await
+            }
+        }
         MachineState::Starting | MachineState::Creating => {
             write_boot_token(boot_token_dir);
             wait_until_running(podman, emitter, TRANSITION_TIMEOUT).await
@@ -216,7 +223,17 @@ async fn ensure_started_at_startup(
         return Ok(false);
     }
     match observe(podman).await.map_err(unavailable)? {
-        MachineState::Running => Ok(false),
+        // A restart boots the VM again: systemd brings the enabled pods
+        // back, and the caller owes the boot gestures as after any boot.
+        MachineState::Running => {
+            if answers_ssh(podman).await {
+                Ok(false)
+            } else {
+                restart_unreachable(podman, emitter, boot_token_dir)
+                    .await
+                    .map(|()| true)
+            }
+        }
         // A transition another actor started: the deposit and the pod
         // reconciliation run right after, and a half-booted VM would fail
         // their ssh spuriously with nothing retrying until the next launch.
@@ -261,6 +278,69 @@ pub async fn boot_owed_at_startup(
     Ok(booted || owed)
 }
 
+/// How many times, and how far apart, a Machine read running is asked to
+/// answer its ssh before it is called unreachable: a single refusal must
+/// not restart a Machine whose pods run.
+const SSH_PROBE_ATTEMPTS: u32 = 3;
+const SSH_PROBE_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Whether the Machine read running answers its ssh. gvproxy carries the
+/// ssh port of the VM: a gvproxy that died alone leaves the VM running,
+/// Podman still reading the Machine `running`, and every command refused,
+/// the pods' published ports with them (issue #364).
+async fn answers_ssh(podman: &impl PodmanPort) -> bool {
+    for attempt in 1..=SSH_PROBE_ATTEMPTS {
+        match podman.ssh(&["true"], None).await {
+            Ok(output) if output.success() => return true,
+            Ok(output) => log::warn!(
+                "[Machine] The running Machine refused ssh ({attempt}/{SSH_PROBE_ATTEMPTS}): {}",
+                output.stderr.trim()
+            ),
+            Err(e) => log::warn!(
+                "[Machine] The running Machine refused ssh ({attempt}/{SSH_PROBE_ATTEMPTS}): {e}"
+            ),
+        }
+        if attempt < SSH_PROBE_ATTEMPTS {
+            tokio::time::sleep(SSH_PROBE_PAUSE).await;
+        }
+    }
+    false
+}
+
+/// Brings back a Machine read running that refuses its ssh: nothing can
+/// reach it any more, its pods included, so it is stopped, which takes its
+/// VM down, then started like any stopped Machine, which first stops the
+/// gvproxy a dead VM leaves behind. A Machine that still refuses its ssh
+/// once started again is named, never mistaken for a ready one.
+async fn restart_unreachable(
+    podman: &impl PodmanPort,
+    emitter: &EventEmitter,
+    boot_token_dir: Option<&std::path::Path>,
+) -> Result<()> {
+    log::warn!("[Machine] The default Machine reads running but refuses ssh: restarting it");
+    write_boot_token(boot_token_dir);
+    if let Err(e) = podman.stop_default_machine().await {
+        // The stop can take the VM down and still fail on what it cleans
+        // up after it, gvproxy first: a Machine read stopped is what the
+        // restart needs, whatever the command answered.
+        if observe(podman).await.map_err(unavailable)? != MachineState::Stopped {
+            return Err(ServiceError::MachineUnreachable(format!(
+                "it could not be stopped to be started again: {e}"
+            )));
+        }
+        log::warn!("[Machine] The stop failed but the Machine reads stopped, starting it: {e}");
+    }
+    emit_state(emitter, MachineState::Stopped);
+    start(podman, emitter).await?;
+    if answers_ssh(podman).await {
+        Ok(())
+    } else {
+        Err(ServiceError::MachineUnreachable(
+            "it still refuses ssh once started again".into(),
+        ))
+    }
+}
+
 /// Starts the default Machine, bracketing the wait with state events. On
 /// failure the last steady state (stopped) is emitted so the dashboard never
 /// stays stuck on a transition.
@@ -273,7 +353,12 @@ async fn start(podman: &impl PodmanPort, emitter: &EventEmitter) -> Result<()> {
         }
         Err(e) => {
             emit_state(emitter, MachineState::Stopped);
-            Err(unavailable(e))
+            Err(match e {
+                // The port bounds the start: a VM that never answers its
+                // ssh is one the developer has to recreate, which says so.
+                podman::PodmanError::Timeout { .. } => ServiceError::MachineStartTimedOut,
+                e => unavailable(e),
+            })
         }
     }
 }
@@ -411,7 +496,9 @@ mod tests {
     async fn switch_reuses_a_running_machine_as_is() {
         // Rootful included: the list does not expose rootfulness and the
         // reconciliation never inspects it, a running Machine is reused as is.
-        let podman = ScriptedPodman::new().machines(vec![default_machine(true, false)]);
+        let podman = ScriptedPodman::new()
+            .machines(vec![default_machine(true, false)])
+            .ssh_output(answered());
         let (emitter, states) = recording_emitter();
         let tokens = token_dir();
 
@@ -419,10 +506,156 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(podman.calls(), vec![PodmanCall::ListMachines]);
+        // Its ssh answers: nothing more is asked of it.
+        assert_eq!(podman.calls(), vec![PodmanCall::ListMachines, ssh_probe()]);
         assert!(emitted(&states).is_empty());
         // No boot happened: nothing is owed, no token is written.
         assert!(!token_present(&tokens));
+    }
+
+    fn answered() -> crate::infra::podman::CommandOutput {
+        crate::infra::podman::CommandOutput {
+            code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+        }
+    }
+
+    /// What `podman machine ssh` answers when gvproxy, which carries the
+    /// ssh port, is gone (bench of issue #235).
+    fn refused() -> crate::infra::podman::CommandOutput {
+        crate::infra::podman::CommandOutput {
+            code: Some(255),
+            stdout: String::new(),
+            stderr: "ssh: connect to host localhost port 55261: Connection refused".into(),
+        }
+    }
+
+    fn ssh_probe() -> PodmanCall {
+        PodmanCall::ssh(&["true"])
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_running_machine_that_refuses_ssh_is_restarted_at_startup() {
+        // Issue #364: gvproxy died alone, the VM still runs, and Podman
+        // reads the Machine running while every command is refused.
+        let podman = ScriptedPodman::new()
+            .machines(vec![default_machine(true, false)])
+            .ssh_output(refused())
+            .ssh_output(refused())
+            .ssh_output(refused())
+            .stop_result(Ok(()))
+            .start_result(Ok(()))
+            .ssh_output(answered());
+        let (emitter, states) = recording_emitter();
+        let tokens = token_dir();
+
+        let booted = ensure_started_at_startup(&podman, &emitter, Some(tokens.path()))
+            .await
+            .unwrap();
+
+        // The VM booted again: the pods systemd brings back are owed their
+        // boot gestures, and the token says so before anything moved.
+        assert!(booted);
+        assert!(token_present(&tokens));
+        assert_eq!(
+            podman.calls(),
+            vec![
+                PodmanCall::ListMachines,
+                ssh_probe(),
+                ssh_probe(),
+                ssh_probe(),
+                PodmanCall::StopDefaultMachine,
+                PodmanCall::StartDefaultMachine,
+                ssh_probe(),
+            ]
+        );
+        assert_eq!(emitted(&states), vec!["stopped", "starting", "running"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_single_refused_ssh_restarts_nothing() {
+        // A Machine whose pods run is never restarted on one refusal.
+        let podman = ScriptedPodman::new()
+            .machines(vec![default_machine(true, false)])
+            .ssh_output(refused())
+            .ssh_output(answered());
+        let (emitter, states) = recording_emitter();
+
+        reconcile_for_switch(&podman, &emitter, None).await.unwrap();
+
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ListMachines, ssh_probe(), ssh_probe()]
+        );
+        assert!(emitted(&states).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_machine_that_still_refuses_ssh_once_restarted_is_named() {
+        let mut podman = ScriptedPodman::new().machines(vec![default_machine(true, false)]);
+        for _ in 0..SSH_PROBE_ATTEMPTS {
+            podman = podman.ssh_output(refused());
+        }
+        podman = podman.stop_result(Ok(())).start_result(Ok(()));
+        for _ in 0..SSH_PROBE_ATTEMPTS {
+            podman = podman.ssh_output(refused());
+        }
+        let (emitter, _states) = recording_emitter();
+
+        let err = reconcile_for_switch(&podman, &emitter, None)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, ServiceError::MachineUnreachable(_)), "{err}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_that_fails_after_taking_the_vm_down_still_restarts_it() {
+        // Bench of issue #364: Podman 6.0.2 stops the VM, then fails on the
+        // pid file of the gvproxy that died: `unable to clean up gvproxy`.
+        let mut podman = ScriptedPodman::new().machines(vec![default_machine(true, false)]);
+        for _ in 0..SSH_PROBE_ATTEMPTS {
+            podman = podman.ssh_output(refused());
+        }
+        podman = podman
+            .stop_result(Err(command_failed(
+                "podman machine stop",
+                "Error: unable to clean up gvproxy: looking up PID 50788: process does not exist",
+            )))
+            .machines(vec![default_machine(false, false)])
+            .start_result(Ok(()))
+            .ssh_output(answered());
+        let (emitter, _states) = recording_emitter();
+
+        let booted = ensure_started_at_startup(&podman, &emitter, None)
+            .await
+            .unwrap();
+
+        assert!(booted);
+        assert!(podman.calls().contains(&PodmanCall::StartDefaultMachine));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_machine_that_refuses_ssh_and_cannot_be_stopped_is_named() {
+        let mut podman = ScriptedPodman::new().machines(vec![default_machine(true, false)]);
+        for _ in 0..SSH_PROBE_ATTEMPTS {
+            podman = podman.ssh_output(refused());
+        }
+        podman = podman
+            .stop_result(Err(command_failed("podman machine stop", "boom")))
+            .machines(vec![default_machine(true, false)]);
+        let (emitter, _states) = recording_emitter();
+
+        let err = ensure_started_at_startup(&podman, &emitter, None)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, ServiceError::MachineUnreachable(_)), "{err}");
+        assert!(
+            !podman.calls().contains(&PodmanCall::StartDefaultMachine),
+            "nothing is started over a VM that was not stopped"
+        );
     }
 
     #[tokio::test]
@@ -565,6 +798,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_start_that_never_answers_asks_for_the_machine_to_be_recreated() {
+        // A VM killed during its first boot never answers its ssh again:
+        // the bounded start ends, and the error names the way out instead
+        // of a bare timeout (issue #235).
+        let podman = ScriptedPodman::new()
+            .machines(vec![default_machine(false, false)])
+            .start_result(Err(podman::PodmanError::Timeout {
+                command: "machine start podman-machine-default".into(),
+            }));
+        let (emitter, states) = recording_emitter();
+
+        let err = reconcile_for_switch(&podman, &emitter, None)
+            .await
+            .expect_err("the timeout surfaces");
+
+        assert!(matches!(err, ServiceError::MachineStartTimedOut), "{err}");
+        assert!(err.to_string().contains("podman machine rm -f"));
+        assert_eq!(emitted(&states), vec!["starting", "stopped"]);
+    }
+
+    #[tokio::test]
     async fn startup_writes_the_boot_token_before_a_start_that_fails() {
         let podman = ScriptedPodman::new()
             .machines(vec![default_machine(false, false)])
@@ -627,7 +881,9 @@ mod tests {
 
     #[tokio::test]
     async fn startup_leaves_a_running_machine_alone() {
-        let podman = ScriptedPodman::new().machines(vec![default_machine(true, false)]);
+        let podman = ScriptedPodman::new()
+            .machines(vec![default_machine(true, false)])
+            .ssh_output(answered());
         let (emitter, states) = recording_emitter();
         let tokens = token_dir();
 
@@ -638,7 +894,7 @@ mod tests {
         // Already running: no boot happened this launch, systemd already
         // decided which pods run, the app starts none of them (ADR 0017).
         assert!(!booted);
-        assert_eq!(podman.calls(), vec![PodmanCall::ListMachines]);
+        assert_eq!(podman.calls(), vec![PodmanCall::ListMachines, ssh_probe()]);
         assert!(emitted(&states).is_empty());
         // No token either: a token left by a PREVIOUS launch's boot must
         // survive this observation untouched, and none must appear.
@@ -721,7 +977,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_running_machine_still_owes_the_boot_a_token_records() {
-        let podman = ScriptedPodman::new().machines(vec![default_machine(true, false)]);
+        let podman = ScriptedPodman::new()
+            .machines(vec![default_machine(true, false)])
+            .ssh_output(answered());
         let (emitter, _states) = recording_emitter();
         let tokens = token_dir();
         super::super::projects::mark_machine_boot_pending(tokens.path()).unwrap();
@@ -731,12 +989,14 @@ mod tests {
             .unwrap();
 
         assert!(owed);
-        assert_eq!(podman.calls(), vec![PodmanCall::ListMachines]);
+        assert_eq!(podman.calls(), vec![PodmanCall::ListMachines, ssh_probe()]);
     }
 
     #[tokio::test]
     async fn a_running_machine_without_a_token_owes_nothing() {
-        let podman = ScriptedPodman::new().machines(vec![default_machine(true, false)]);
+        let podman = ScriptedPodman::new()
+            .machines(vec![default_machine(true, false)])
+            .ssh_output(answered());
         let (emitter, _states) = recording_emitter();
         let tokens = token_dir();
 

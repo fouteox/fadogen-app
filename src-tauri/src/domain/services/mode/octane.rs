@@ -21,10 +21,10 @@ use std::time::Duration;
 use notify::RecursiveMode;
 use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
 
-use crate::domain::servers::provisioning::shell_quote;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mode::engine::Platform;
 use crate::infra::podman::PodmanPort;
+use crate::shared::shell::shell_quote;
 
 /// The default `octane.watch` paths of Laravel Octane, used whenever the
 /// project's `config/octane.php` does not yield a usable list.

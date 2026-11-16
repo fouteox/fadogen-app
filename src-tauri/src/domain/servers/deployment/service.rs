@@ -3,10 +3,11 @@
 use super::{SiteDeployment, SiteRequest};
 use crate::domain::servers::{
     error::{Result, ServerError},
-    provisioning::{post_provision, shell_quote},
+    provisioning::{post_provision, transfer},
 };
 use crate::domain::teams::model::Server;
 use crate::infra::ssh::SshClient;
+use crate::shared::shell::Script;
 use sqlx::SqlitePool;
 use std::collections::BTreeMap;
 use tokio_util::sync::CancellationToken;
@@ -70,26 +71,36 @@ pub(super) async fn connect(pool: &SqlitePool, server: &Server) -> Result<SshCli
     post_provision::connect_as(pool, server, "deploy", private).await
 }
 
-async fn checked(ssh: &SshClient, command: &str) -> Result<String> {
-    let result = ssh.exec(command).await?;
+async fn checked(ssh: &SshClient, script: &Script) -> Result<String> {
+    let result = ssh.exec(script).await?;
     if !result.success() {
         return Err(ServerError::Validation(result.stderr.trim().to_string()));
     }
     Ok(result.stdout)
 }
 
+/// Uploads the runtime under a name of its own, runs it with `arguments`
+/// and removes it, whatever the outcome.
 async fn run_script(ssh: &SshClient, arguments: &[&str]) -> Result<String> {
-    checked(ssh, "mkdir -p .local/bin").await?;
-    let script = format!(".local/bin/fadogen-site-deploy-{}", Uuid::new_v4());
-    ssh.upload(&script, include_bytes!("runtime.py")).await?;
-    let args = arguments
-        .iter()
-        .map(|arg| shell_quote(arg))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let result = checked(ssh, &format!("python3 {} {args}", shell_quote(&script))).await;
-    let _ = ssh.exec(&format!("rm -f {}", shell_quote(&script))).await;
+    let runtime = format!(".local/bin/fadogen-site-deploy-{}", Uuid::new_v4());
+    let run = runtime_script(&runtime, arguments)?;
+    let remove = transfer::remove_file(&runtime)?;
+    checked(ssh, &Script::from_code("mkdir -p .local/bin")).await?;
+    ssh.upload(&runtime, include_bytes!("runtime.py")).await?;
+    let result = checked(ssh, &run).await;
+    let _ = ssh.exec(&remove).await;
     result
+}
+
+/// Runs the runtime uploaded at `runtime` with `arguments`.
+fn runtime_script(runtime: &str, arguments: &[&str]) -> Result<Script> {
+    let mut script = Script::new();
+    script.var("RUNTIME", runtime)?;
+    for argument in arguments {
+        script.arg(argument)?;
+    }
+    script.line("python3 \"$RUNTIME\" \"$@\"");
+    Ok(script)
 }
 
 pub async fn deploy(
@@ -111,16 +122,19 @@ pub(super) async fn deploy_configuration(
     image: &str,
 ) -> Result<SiteDeployment> {
     let ssh = connect(pool, server).await?;
-    checked(&ssh, "test -x .local/bin/fadogen-caddy-render && test -S .config/fadogen/caddy/admin.sock || { echo 'Prepare the production proxy with a published Fadogen Caddy image first' >&2; exit 1; }").await?;
+    checked(&ssh, &Script::from_code("test -x .local/bin/fadogen-caddy-render && test -S .config/fadogen/caddy/admin.sock || { echo 'Prepare the production proxy with a published Fadogen Caddy image first' >&2; exit 1; }")).await?;
     checked(
         &ssh,
-        "mkdir -p .config/fadogen/sites && chmod 700 .config/fadogen .config/fadogen/sites",
+        &Script::from_code(
+            "mkdir -p .config/fadogen/sites && chmod 700 .config/fadogen .config/fadogen/sites",
+        ),
     )
     .await?;
     let staged = format!(".config/fadogen/sites/.pending-{}.json", Uuid::new_v4());
+    let remove = transfer::remove_file(&staged)?;
     ssh.upload(&staged, configuration.as_bytes()).await?;
     let result = run_script(&ssh, &[site_id, image, &staged]).await;
-    let _ = ssh.exec(&format!("rm -f {}", shell_quote(&staged))).await;
+    let _ = ssh.exec(&remove).await;
     parse(&result?)
 }
 
@@ -133,6 +147,26 @@ pub async fn remove(pool: &SqlitePool, server: &Server, site_id: &str) -> Result
     let ssh = connect(pool, server).await?;
     run_script(&ssh, &[site_id, "remove"]).await?;
     Ok(())
+}
+
+/// Installs `key` as the site's bounded deployment key, and the runtime
+/// staged at `staged` as the one its forced command runs.
+///
+/// The `authorized_keys` line is a value here, but sshd later hands its
+/// forced command to the login shell of `deploy`, which reads it as code.
+/// Its only part that varies is `site_id`, which the caller restricts to
+/// `[a-z0-9-]`, and `key_install.py` refuses any line whose forced command
+/// is not exactly this one, so that shell only ever reads constant words.
+fn key_install_script(site_id: &str, key: &str, staged: &str) -> Result<Script> {
+    let marker = format!("fadogen-site:{site_id}");
+    let line = format!(
+        "restrict,command=\"/usr/bin/flock -w 300 /home/deploy/.config/fadogen/deployment.lock python3 /home/deploy/.local/bin/fadogen-site-deploy --locked {site_id}\" {key} {marker}"
+    );
+    let mut script = Script::new();
+    script.var("PROGRAM", include_str!("key_install.py"))?;
+    script.arg(&marker)?.arg(&line)?.arg(staged)?;
+    script.line("python3 -c \"$PROGRAM\" \"$@\"");
+    Ok(script)
 }
 
 fn parse(output: &str) -> Result<SiteDeployment> {
@@ -172,34 +206,17 @@ pub async fn configure_key(
             "Use a dedicated Ed25519 deployment key".into(),
         ));
     }
-    let ssh = connect(pool, server).await?;
-    checked(
-        &ssh,
-        &format!(
-            "test -f {}",
-            shell_quote(&format!(".config/fadogen/sites/{site_id}.json"))
-        ),
-    )
-    .await?;
     let staged = format!(".local/bin/.fadogen-site-deploy-{}", Uuid::new_v4());
+    let install = key_install_script(site_id, &key, &staged)?;
+    let remove = transfer::remove_file(&staged)?;
+    let mut registered = Script::new();
+    registered.var("SITE_ID", site_id)?;
+    registered.line("test -f \".config/fadogen/sites/$SITE_ID.json\"");
+    let ssh = connect(pool, server).await?;
+    checked(&ssh, &registered).await?;
     ssh.upload(&staged, include_bytes!("runtime.py")).await?;
-    let marker = format!("fadogen-site:{site_id}");
-    let line = format!(
-        "restrict,command=\"/usr/bin/flock -w 300 /home/deploy/.config/fadogen/deployment.lock python3 /home/deploy/.local/bin/fadogen-site-deploy --locked {site_id}\" {key} {marker}"
-    );
-    let program = include_str!("key_install.py");
-    let result = checked(
-        &ssh,
-        &format!(
-            "python3 -c {} {} {} {}",
-            shell_quote(program),
-            shell_quote(&marker),
-            shell_quote(&line),
-            shell_quote(&staged)
-        ),
-    )
-    .await;
-    let _ = ssh.exec(&format!("rm -f {}", shell_quote(&staged))).await;
+    let result = checked(&ssh, &install).await;
+    let _ = ssh.exec(&remove).await;
     result?;
     Ok(())
 }

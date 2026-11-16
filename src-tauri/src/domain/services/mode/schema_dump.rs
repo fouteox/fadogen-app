@@ -9,10 +9,10 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::domain::servers::provisioning::shell_quote;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::units::catalog::{self, DatabaseEngine, ProjectDatabase};
 use crate::infra::podman::PodmanPort;
+use crate::shared::shell::{Script, shell_quote};
 
 use super::copy_due::CopyMember;
 use super::database;
@@ -67,48 +67,55 @@ pub fn choose(tree: &Path, connection: &str) -> SchemaDump {
 /// the load fails, 31 when a broken load of the mysql family could not be
 /// emptied again. Says `kept` when the database already had a table, and
 /// `loaded` once the dump went in.
-pub(super) fn load_script(database: &ProjectDatabase, dump: &[u8]) -> String {
-    let client = database::application_client(database, &database.password);
-    let (count, load, on_failure) = match database.engine {
+pub(super) fn load_script(database: &ProjectDatabase, dump: &[u8]) -> Result<Script> {
+    let mut script = database::application_client(database)?;
+    let count = match database.engine {
+        DatabaseEngine::PostgreSql => {
+            "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON \
+             n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'f') AND n.nspname NOT IN \
+             ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_';"
+        }
+        DatabaseEngine::MariaDb | DatabaseEngine::MySql => {
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE();"
+        }
+    };
+    script
+        .var("COUNT_SQL", count)?
+        .var("DUMP", encode(dump))?
+        .line("set -eu")
+        .line(database::WAIT_READY)
+        .line("tables=$(printf '%s' \"$COUNT_SQL\" | app \"$DB_PASSWORD\" 2>/dev/null) || exit 20")
+        .line("[ \"$tables\" = 0 ] || { echo kept; exit 0; }")
+        .line("umask 077")
+        .line("dump=$(mktemp)")
+        .line("trap 'rm -f \"$dump\"' EXIT")
+        .line("printf '%s\\n' \"$DUMP\" | base64 -d > \"$dump\"");
+    match database.engine {
         // The session role the reconciliation gives the login makes the
         // owner role create every object, as it does for `migrate`, and the
         // single transaction leaves a dump that breaks nothing behind.
-        DatabaseEngine::PostgreSql => (
-            "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON \
-             n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'f') AND n.nspname NOT IN \
-             ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_';",
-            format!("{client} --single-transaction"),
-            "exit 30".to_string(),
-        ),
+        DatabaseEngine::PostgreSql => {
+            script.line(
+                "app \"$DB_PASSWORD\" --single-transaction < \"$dump\" >/dev/null 2>&1 || exit 30",
+            );
+        }
         // Each statement commits on its own here. The database was found
         // without a table, so what a broken load leaves is the load's own,
         // and the database is emptied again for the next pass to retry.
         DatabaseEngine::MariaDb | DatabaseEngine::MySql => {
             let name = database::mysql_identifier(&database.database);
-            (
-                "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE();",
-                client.clone(),
-                format!(
-                    "{{ printf '%s' {} | {client} >/dev/null 2>&1 || exit 31; exit 30; }}",
-                    shell_quote(&format!("DROP DATABASE {name}; CREATE DATABASE {name};"))
-                ),
-            )
+            script.var(
+                "RESET_SQL",
+                format!("DROP DATABASE {name}; CREATE DATABASE {name};"),
+            )?;
+            script.line(
+                "app \"$DB_PASSWORD\" < \"$dump\" >/dev/null 2>&1 || { printf '%s' \"$RESET_SQL\" \
+                 | app \"$DB_PASSWORD\" >/dev/null 2>&1 || exit 31; exit 30; }",
+            );
         }
-    };
-    // The heredoc's delimiter cannot appear in its body, which carries the
-    // base64 alphabet alone, and `FADOGEN_SCHEMA` has an underscore.
-    format!(
-        "set -eu\nready() {{ {ready} >/dev/null 2>&1; }}\ni=0\nuntil ready; do i=$((i+1)); \
-         [ \"$i\" -lt 60 ] || exit 10; sleep 1; done\n\
-         tables=$(printf '%s' {count} | {client} 2>/dev/null) || exit 20\n\
-         [ \"$tables\" = 0 ] || {{ echo kept; exit 0; }}\n\
-         umask 077\ndump=$(mktemp)\ntrap 'rm -f \"$dump\"' EXIT\n\
-         base64 -d > \"$dump\" <<'FADOGEN_SCHEMA'\n{encoded}\nFADOGEN_SCHEMA\n\
-         {load} < \"$dump\" >/dev/null 2>&1 || {on_failure}\necho loaded\n",
-        ready = database::tcp_ready(database),
-        count = shell_quote(count),
-        encoded = encode(dump),
-    )
+    }
+    script.line("echo loaded");
+    Ok(script)
 }
 
 /// What one pass did with a project's schema dump.
@@ -165,12 +172,9 @@ pub async fn load_into_member(podman: &impl PodmanPort, pod: &ProjectPod) -> Res
             return Err(failure("the database member's activity could not be read"));
         }
     }
+    let script = load_script(database, &dump)?;
     let output = podman
-        .exec_with_input(
-            &shell_quote(&container),
-            &["sh", "-s"],
-            load_script(database, &dump).as_bytes(),
-        )
+        .exec_script(&shell_quote(&container), &script)
         .await
         .map_err(|_| failure("the database member could not be reached"))?;
     // The phase is one of a few fixed sentences, never what a client said:
@@ -391,13 +395,18 @@ mod tests {
         DatabaseEngine::PostgreSql,
     ];
 
-    /// The body of the script's heredoc, decoded back.
+    /// The script as the member's shell reads it.
+    fn text(script: &Script) -> String {
+        String::from_utf8(script.render()).expect("the script is text")
+    }
+
+    /// The dump the script carries in its `DUMP` variable, decoded back.
     fn carried_dump(script: &str) -> Vec<u8> {
         use base64::Engine;
         let body = script
-            .split_once("<<'FADOGEN_SCHEMA'\n")
-            .and_then(|(_, rest)| rest.split_once("\nFADOGEN_SCHEMA\n"))
-            .expect("a heredoc")
+            .split_once("\nDUMP='")
+            .and_then(|(_, rest)| rest.split_once('\''))
+            .expect("a DUMP variable")
             .0
             .replace('\n', "");
         base64::engine::general_purpose::STANDARD
@@ -405,13 +414,24 @@ mod tests {
             .unwrap()
     }
 
+    /// The line of the script that loads the decoded dump.
+    fn load_line(script: &str) -> &str {
+        script
+            .lines()
+            .find(|line| line.contains("< \"$dump\""))
+            .expect("the load reads the decoded file")
+    }
+
     #[test]
     fn the_dump_loads_under_the_project_login_and_never_the_administrator() {
         for engine in ENGINES {
             let db = database(engine);
-            let script = load_script(&db, b"CREATE TABLE users (id INT);\n");
-            let login = database::application_client(&db, &db.password);
-            assert!(script.contains(&login), "{engine:?}: {script}");
+            let script = text(&load_script(&db, b"CREATE TABLE users (id INT);\n").unwrap());
+            assert!(
+                load_line(&script).starts_with("app \"$DB_PASSWORD\""),
+                "{engine:?}: {script}"
+            );
+            assert!(script.contains("DB_USERNAME='app_user'\n"), "{engine:?}");
             assert!(!script.contains("admin-secret"), "{engine:?}");
             assert!(!script.contains("--protocol=socket"), "{engine:?}");
             assert!(!script.contains("_fadogen_admin"), "{engine:?}");
@@ -420,16 +440,17 @@ mod tests {
 
     #[test]
     fn the_load_stops_at_the_first_error() {
-        let postgres = load_script(&database(DatabaseEngine::PostgreSql), b"SELECT 1;\n");
+        let postgres =
+            text(&load_script(&database(DatabaseEngine::PostgreSql), b"SELECT 1;\n").unwrap());
         assert!(postgres.contains("ON_ERROR_STOP=1"));
         assert!(
-            postgres.contains("--single-transaction"),
+            load_line(&postgres).contains("--single-transaction"),
             "a dump that breaks leaves the database empty: {postgres}"
         );
         for engine in [DatabaseEngine::MariaDb, DatabaseEngine::MySql] {
             // The batch client of the mysql family stops at the first error
             // unless it is told to go on.
-            let script = load_script(&database(engine), b"SELECT 1;\n");
+            let script = text(&load_script(&database(engine), b"SELECT 1;\n").unwrap());
             assert!(!script.contains("--force"), "{engine:?}");
         }
     }
@@ -437,7 +458,7 @@ mod tests {
     #[test]
     fn a_database_with_a_table_is_left_before_any_load() {
         for engine in ENGINES {
-            let script = load_script(&database(engine), b"SELECT 1;\n");
+            let script = text(&load_script(&database(engine), b"SELECT 1;\n").unwrap());
             let count = script
                 .find("tables=$(")
                 .unwrap_or_else(|| panic!("{engine:?}: no count in {script}"));
@@ -446,9 +467,9 @@ mod tests {
             assert!(count < kept && kept < load, "{engine:?}: {script}");
             assert!(script.contains("[ \"$tables\" = 0 ] || { echo kept; exit 0; }"));
         }
-        let postgres = load_script(&database(DatabaseEngine::PostgreSql), b"");
+        let postgres = text(&load_script(&database(DatabaseEngine::PostgreSql), b"").unwrap());
         assert!(postgres.contains("pg_catalog.pg_class"), "{postgres}");
-        let mysql = load_script(&database(DatabaseEngine::MySql), b"");
+        let mysql = text(&load_script(&database(DatabaseEngine::MySql), b"").unwrap());
         assert!(
             mysql.contains("information_schema.tables WHERE table_schema = DATABASE()"),
             "{mysql}"
@@ -461,20 +482,25 @@ mod tests {
         // each statement, so the database the load found empty is emptied
         // again: left with the tables created before the failure, it would
         // read as filled, and no later pass would ever load it.
-        let postgres = load_script(&database(DatabaseEngine::PostgreSql), b"");
+        let postgres = text(&load_script(&database(DatabaseEngine::PostgreSql), b"").unwrap());
         assert!(!postgres.contains("DROP DATABASE"), "{postgres}");
         for engine in [DatabaseEngine::MariaDb, DatabaseEngine::MySql] {
             let mut db = database(engine);
             db.database = "a`b".into();
-            let script = load_script(&db, b"");
-            let load = script.lines().find(|l| l.contains("< \"$dump\"")).unwrap();
+            let script = text(&load_script(&db, b"").unwrap());
             assert!(
-                load.ends_with(&format!(
-                    ">/dev/null 2>&1 || {{ printf '%s' {} | {} >/dev/null 2>&1 || exit 31; exit 30; }}",
-                    shell_quote("DROP DATABASE `a``b`; CREATE DATABASE `a``b`;"),
-                    database::application_client(&db, &db.password)
+                script.contains(&format!(
+                    "RESET_SQL={}\n",
+                    shell_quote("DROP DATABASE `a``b`; CREATE DATABASE `a``b`;")
                 )),
-                "{engine:?}: {load}"
+                "{engine:?}: {script}"
+            );
+            assert!(
+                load_line(&script).ends_with(
+                    ">/dev/null 2>&1 || { printf '%s' \"$RESET_SQL\" | app \"$DB_PASSWORD\" \
+                     >/dev/null 2>&1 || exit 31; exit 30; }"
+                ),
+                "{engine:?}: {script}"
             );
         }
     }
@@ -482,55 +508,94 @@ mod tests {
     #[test]
     fn the_server_is_waited_for_over_tcp_first() {
         for engine in ENGINES {
-            let db = database(engine);
-            let script = load_script(&db, b"");
-            assert!(
-                script.starts_with(&format!(
-                    "set -eu\nready() {{ {} >/dev/null 2>&1; }}\n",
-                    database::tcp_ready(&db)
-                )),
-                "{engine:?}: {script}"
-            );
+            let script = text(&load_script(&database(engine), b"").unwrap());
+            let ready = script
+                .lines()
+                .find(|line| line.starts_with("ready() { "))
+                .expect("a readiness probe");
+            assert!(ready.contains("127.0.0.1"), "{engine:?}: {ready}");
+            let wait = script.find("until ready;").expect("a wait");
+            assert!(wait < script.find("tables=$(").unwrap(), "{engine:?}");
             assert!(script.contains("|| exit 10;"));
         }
     }
 
     #[test]
-    fn the_dump_travels_encoded_and_nothing_reaches_the_shell_unquoted() {
-        // A dump is project data: nothing of it may close the heredoc or
-        // run as a command, and a database name carrying a quote must stay
-        // one argument.
+    fn the_dump_travels_as_a_value_and_nothing_reaches_the_shell_as_code() {
+        // A dump is project data: nothing of it may run as a command, and a
+        // database name carrying a quote must stay one value.
         let dump = b"INSERT INTO t VALUES ('$(touch /pwned)');\nFADOGEN_SCHEMA\n`id`\n\0\xff";
         for engine in ENGINES {
             let mut db = database(engine);
             db.database = "it's $(app)".into();
-            let script = load_script(&db, dump);
+            let script = text(&load_script(&db, dump).unwrap());
             assert_eq!(carried_dump(&script), dump, "{engine:?}");
             assert!(!script.contains("touch /pwned"), "{engine:?}");
-            assert!(script.contains(&shell_quote("it's $(app)")), "{engine:?}");
-            // Every line of the heredoc stays short enough for any base64.
-            let body = script
-                .split_once("<<'FADOGEN_SCHEMA'\n")
-                .unwrap()
-                .1
-                .split_once("\nFADOGEN_SCHEMA\n")
-                .unwrap()
-                .0;
-            assert!(body.lines().all(|line| line.len() <= 76));
+            assert!(
+                script.contains(&format!("DB_DATABASE={}\n", shell_quote("it's $(app)"))),
+                "{engine:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_empty_database_receives_the_dump_byte_for_byte_under_a_real_shell() {
+        // Every client is a fake on the PATH: it answers `0` to the count
+        // and keeps what the load hands it. The dump and the name are as
+        // hostile as a project can make them, and nothing of them runs.
+        let dump: &[u8] = b"INSERT INTO t VALUES ('$(touch WITNESS)');\n`touch WITNESS`\n\xff";
+        for engine in ENGINES {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            let client = format!(
+                "#!/bin/sh\ncat > \"{dir}/stdin\"\nif grep -q 'COUNT\\|count' \"{dir}/stdin\"; \
+                 then echo 0; else mv \"{dir}/stdin\" \"{dir}/loaded\"; fi\n",
+                dir = dir.path().display()
+            );
+            for program in ["psql", "mariadb", "mysql"] {
+                crate::shared::test_exec::write_executable(&bin.join(program), &client, 0o755);
+            }
+            for program in ["pg_isready", "mariadb-admin", "mysqladmin"] {
+                crate::shared::test_exec::write_executable(
+                    &bin.join(program),
+                    "#!/bin/sh\n",
+                    0o755,
+                );
+            }
+            let mut db = database(engine);
+            db.database = "it's $(touch WITNESS)".into();
+            db.password = "p'w `touch WITNESS`".into();
+            let script = load_script(&db, dump).unwrap();
+            let output = tokio::process::Command::new("sh")
+                .arg("-c")
+                .arg(text(&script))
+                .current_dir(dir.path())
+                .env(
+                    "PATH",
+                    format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+                )
+                .output()
+                .await
+                .unwrap();
+            assert!(output.status.success(), "{engine:?}: {output:?}");
+            assert_eq!(String::from_utf8_lossy(&output.stdout), "loaded\n");
+            assert_eq!(std::fs::read(dir.path().join("loaded")).unwrap(), dump);
+            assert!(!dir.path().join("WITNESS").exists(), "{engine:?}");
         }
     }
 
     #[test]
     fn no_client_says_anything_the_host_would_read() {
         for engine in ENGINES {
-            let script = load_script(&database(engine), b"");
+            let script = text(&load_script(&database(engine), b"").unwrap());
             let tables = script.lines().find(|l| l.starts_with("tables=$(")).unwrap();
             assert!(tables.contains("2>/dev/null"), "{tables}");
-            let load = script
-                .lines()
-                .find(|l| l.contains("< \"$dump\""))
-                .expect("the load reads the decoded file");
-            assert!(load.contains(" < \"$dump\" >/dev/null 2>&1 || "), "{load}");
+            assert!(
+                load_line(&script).contains(" < \"$dump\" >/dev/null 2>&1 || "),
+                "{script}"
+            );
         }
     }
 
