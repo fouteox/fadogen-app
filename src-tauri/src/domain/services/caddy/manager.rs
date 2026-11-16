@@ -4,8 +4,9 @@
 
 use super::caddyfile::{ProjectProxyTargets, generate_main_caddyfile, write_project_caddyfile};
 use super::model::{CaddyServiceState, RunningCaddy};
+use super::orphan;
 use crate::domain::projects::repository::SqliteProjectRepository;
-use crate::domain::services::core::port_check;
+use crate::domain::services::core::port_check::{self, PortUser};
 use crate::domain::services::core::process::{
     PrimaryStream, SINGLETON_READY_TIMEOUT, SingletonProcess, spawn_singleton, stop_service,
 };
@@ -41,15 +42,8 @@ pub async fn start_caddy_internal(
         return Ok(());
     }
 
-    if let Some(user) = port_check::check_port(HTTP_PORT)? {
-        warn!(
-            "[Caddy] Port {} is already in use by {} (PID {})",
-            HTTP_PORT, user.process_name, user.pid
-        );
-        return Err(ServiceError::PortInUse {
-            port: user.port,
-            process_info: format!("{} (PID {})", user.process_name, user.pid),
-        });
+    if let Some(occupant) = port_check::check_port_async(HTTP_PORT).await? {
+        stop_orphan_caddy(occupant).await?;
     }
 
     paths::ensure_dirs()?;
@@ -116,6 +110,62 @@ pub async fn start_caddy_internal(
         },
     )
     .await
+}
+
+/// How long a stopped orphan Caddy is given to let go of port 80.
+const ORPHAN_RELEASE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn port_in_use(user: &PortUser) -> ServiceError {
+    ServiceError::PortInUse {
+        port: user.port,
+        process_info: format!("{} (PID {})", user.process_name, user.pid),
+    }
+}
+
+/// Frees port 80 from a Caddy an earlier run of the app left behind, as the
+/// start of PHP-FPM stops its own orphan. No Caddy of this run is recorded
+/// when this is reached, so every process serving the app's Caddyfile is an
+/// orphan. An occupant the socket table names and that is not one of them is
+/// foreign, and reported. One it does not name, the non dumpable Caddy of
+/// Linux, is taken for the orphan when there is one, and the port read again
+/// once it is stopped.
+async fn stop_orphan_caddy(occupant: PortUser) -> Result<()> {
+    let caddyfile = paths::caddyfile_path()?;
+    let orphans = tokio::task::spawn_blocking(move || orphan::own_caddy_pids(&caddyfile))
+        .await
+        .unwrap_or_default();
+    let ours = if occupant.pid == 0 {
+        !orphans.is_empty()
+    } else {
+        orphans.contains(&occupant.pid)
+    };
+    if !ours {
+        warn!(
+            "[Caddy] Port {} is already in use by {} (PID {})",
+            HTTP_PORT, occupant.process_name, occupant.pid
+        );
+        return Err(port_in_use(&occupant));
+    }
+
+    for orphan_pid in orphans {
+        warn!(
+            "[Caddy] Port {} held by the Caddy of an earlier run (PID {}), stopping it...",
+            HTTP_PORT, orphan_pid
+        );
+        tokio::task::spawn_blocking(move || crate::infra::pid::kill_process(orphan_pid))
+            .await
+            .ok();
+    }
+    port_check::wait_until_unheld(HTTP_PORT, ORPHAN_RELEASE_TIMEOUT).await?;
+    if let Some(still) = port_check::check_port_async(HTTP_PORT).await? {
+        warn!(
+            "[Caddy] Port {} still in use by {} (PID {}) after the orphan stopped",
+            HTTP_PORT, still.process_name, still.pid
+        );
+        return Err(port_in_use(&still));
+    }
+    info!("[Caddy] Orphan stopped, port {} free", HTTP_PORT);
+    Ok(())
 }
 
 /// Stops Caddy (internal implementation).

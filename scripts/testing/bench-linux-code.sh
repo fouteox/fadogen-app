@@ -143,6 +143,9 @@ sleep 15
 ip=$(tart ip --wait 120 "$name")
 sed -i '' "s/^[0-9.]* /$ip /" "$keys/known_hosts"
 step 'launch pass after the reboot' ". ~/bench-env.sh; cp ~/fadogen-bench/shared/caddy ~/fadogen-bench/app/bin/caddy; sudo setcap cap_net_bind_service=+ep ~/fadogen-bench/app/bin/caddy; bench_test $tests::linux_bench_replays_the_launch_pass | grep 'bench\] \(launch\|log\|linger\|network\)\|test result'; systemctl --user show fadogen-benchmaria-pod.service -p ActiveEnterTimestamp"
+# Issue #367: the Caddy of the pass above outlived its test process, as it
+# outlives an app killed without its shutdown, and the next pass stops it.
+step 'launch pass again, without a reboot' ". ~/bench-env.sh; bench_test $tests::linux_bench_replays_the_launch_pass | grep 'bench\] \(launch\|log\)\|test result'; echo \"caddy processes: \$(pgrep -c -x caddy)\""
 step 'admin API of the Proxy local out of reach of the pod' ". ~/bench-env.sh; bench_test $tests::linux_bench_keeps_the_admin_api_from_the_pod | grep 'bench\] \(admin\|reload\|log\)\|test result'"
 step 'admin socket of the pinned Caddy' ". ~/bench-env.sh; cd ~/fadogen/src-tauri && FADOGEN_CADDY_BINARY=\$HOME/fadogen-bench/shared/caddy cargo test --locked --lib admin_socket_tests -- --ignored --test-threads=1 2>&1 | grep '^test '"
 if [ "${distro%-desktop}" = ubuntu ]; then

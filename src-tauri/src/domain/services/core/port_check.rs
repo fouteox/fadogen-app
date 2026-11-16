@@ -169,10 +169,45 @@ pub async fn wait_for_port_release(port: u16, timeout: std::time::Duration) {
     );
 }
 
+/// Waits until nothing listens on `port` any more, read from the socket table,
+/// and tells whether it got there before `timeout`. A bind probe cannot tell
+/// for a port below 1024 under Linux, where an unprivileged process is refused
+/// the bind whoever holds the port.
+pub async fn wait_until_unheld(port: u16, timeout: std::time::Duration) -> Result<bool> {
+    use tokio::time::{Instant, sleep};
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        let held = tokio::task::spawn_blocking(move || listening_socket_pids(port))
+            .await
+            .map_err(|e| ServiceError::ConfigGeneration(format!("Port-check task panicked: {e}")))??
+            .is_some();
+        if !held {
+            return Ok(true);
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+
+    #[tokio::test]
+    async fn wait_until_unheld_follows_the_listener() {
+        let listener =
+            TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).expect("bind ephemeral");
+        let port = listener.local_addr().expect("addr").port();
+
+        let short = std::time::Duration::from_millis(200);
+        assert!(!wait_until_unheld(port, short).await.expect("query sockets"));
+        drop(listener);
+        assert!(wait_until_unheld(port, short).await.expect("query sockets"));
+    }
 
     /// The singletons' readiness: true while our process listens on the port,
     /// false once nothing does.
