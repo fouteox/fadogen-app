@@ -437,7 +437,7 @@ mod tests {
     /// Fakes of the tools the swap runs, under `dir/bin`: `runuser` runs the
     /// command after `--`, `podman` stores the secret it reads in
     /// `dir/secret`, and `systemctl` succeeds only when that secret is `good`.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn fake_tools(dir: &std::path::Path) -> std::path::PathBuf {
         use crate::shared::test_exec::write_executable;
         let bin = dir.join("bin");
@@ -460,7 +460,7 @@ mod tests {
 
     /// Runs the swap from `dir`, where every path it is given lives in a
     /// directory whose name a shell would read as code.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn swap(dir: &std::path::Path, new_token: &str) -> (String, String) {
         let bin = fake_tools(dir);
         let files = dir.join("it's $(touch WITNESS) `touch WITNESS`");

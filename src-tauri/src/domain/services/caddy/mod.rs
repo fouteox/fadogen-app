@@ -12,6 +12,7 @@ mod capabilities;
 mod extract;
 pub mod manager;
 pub mod model;
+mod orphan;
 pub mod pki;
 
 // Re-export public items
