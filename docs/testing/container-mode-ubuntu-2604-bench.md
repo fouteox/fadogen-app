@@ -1,36 +1,36 @@
-# Banc #194 : Ubuntu 26.04 LTS, serveur et poste de bureau
+# Mode conteneur sous Ubuntu 26.04, serveur et poste de bureau
 
-Banc du 2026-11-16, de 00:36 à 01:52 UTC, sur l'arbre de `origin/main` au commit `5a43c140`, worktree jetable `/Users/florian/Developer/fadogen/bench-194`, sans commit. Chaque mesure porte sa commande et sa sortie brute, extraite des journaux de ce dossier, que le texte nomme.
+Banc de [#194](https://github.com/fouteox/tauri-fadogen/issues/194), le 2026-11-16 de 00:36 à 01:52 UTC, sur l'arbre du commit `5a43c140`, dans un worktree jetable. Il prolonge [le banc du code sous Linux](container-mode-linux-code-bench.md), qui n'avait joué que Debian 13 et Fedora 42 faute d'image Tart d'Ubuntu 26.04, et en reprend le pilote et les gestes. Chaque mesure porte sa commande et sa sortie brute. Les journaux sont versés dans [`ubuntu-2604-bench-runs/`](ubuntu-2604-bench-runs/), tels que le banc les a écrits, et le texte les nomme.
 
 - Hôte : macOS 27.2.1, build `26B131`, Tart 2.41.1, réseau partagé par défaut.
-- Outils ajoutés sur le Mac : `xorriso` 1.5.8 par `brew install xorriso`, que le script d'image exige. `vncdotool` dans un venv du scratchpad, pour un diagnostic.
+- Outils ajoutés sur le Mac : `xorriso` 1.5.8 par `brew install xorriso`, que le script d'image exige. `vncdotool` dans un environnement Python jetable, pour lire l'écran de l'installeur.
 - Deux images de base gardées, construites par le nouveau script `scripts/testing/build-ubuntu-tart-image.sh` :
 
-| VM                                | ISO                                  | Taille sur disque | Construction             |
-| --------------------------------- | ------------------------------------ | ----------------- | ------------------------ |
-| `fadogen-ubuntu2604-server-base`  | `ubuntu-26.04.1-live-server-arm64.iso` | 5,8 Gio           | 3 min 46, install 210 s  |
+| VM                                | ISO                                    | Taille sur disque | Construction                                   |
+| --------------------------------- | -------------------------------------- | ----------------- | ---------------------------------------------- |
+| `fadogen-ubuntu2604-server-base`  | `ubuntu-26.04.1-live-server-arm64.iso` | 5,8 Gio           | 3 min 46, install 210 s                        |
 | `fadogen-ubuntu2604-desktop-base` | `ubuntu-26.04.1-desktop-arm64.iso`     | 9,6 Gio           | 9 min 12 avec le téléchargement, install 496 s |
 
-- Deux VM jetables, une à la fois, 4 vCPU, 12 Gio, 40 Go : `fadogen-bench192-ubuntu-812680` et `fadogen-bench192-ubuntu-desktop-240c96`, supprimées par le pilote. `tart list` ne porte plus que les deux images de base et les images Cirrus de Florian.
-- Cache des ISO : `~/Library/Caches/fadogen-bench/`, 6,7 Gio par `du -sh`, ISO server 2,9 Gio et desktop 3,9 Gio, plus le `.deb` de l'agent. Le Mac était à 98 % de remplissage pendant le banc : `rm -rf ~/Library/Caches/fadogen-bench` rend la place, le script retéléchargeant et revérifiant au besoin.
+- Deux VM jetables, une à la fois, 4 vCPU, 12 Gio, 40 Go : `fadogen-bench192-ubuntu-812680` et `fadogen-bench192-ubuntu-desktop-240c96`, supprimées par le pilote. `tart list` ne porte plus que les deux images de base et les images Cirrus déjà présentes.
+- Cache des ISO : `~/Library/Caches/fadogen-bench/`, 6,7 Gio par `du -sh`, ISO server 2,9 Gio et desktop 3,9 Gio, plus le `.deb` de l'agent. `rm -rf ~/Library/Caches/fadogen-bench` rend la place, le script retéléchargeant et revérifiant au besoin.
 
 ## Tableau des mesures
 
-| Mesure                                                     | Ubuntu 26.04 server                             | Ubuntu 26.04 desktop                              |
-| ---------------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------- |
-| 1. Versions                                                | passée                                          | passée                                            |
-| 2. AppArmor : montage au même chemin                       | passée                                          | passée                                            |
-| 2. AppArmor : pasta avec `--map-host-loopback`             | passée, pasta confiné en enforce                | passée, pasta confiné en enforce                  |
-| 2. AppArmor : refus sur podman, crun, conmon, passt, pasta | aucun                                           | aucun                                             |
-| 3. `network-online.target` après un boot ordinaire         | active, tirée par `open-iscsi.service`          | active, tirée par `cups-browsed.service`          |
-| 3. Sans son tireur : avertissement et correctif            | passée, attente de 89 s puis correctif prouvé   | passée, attente de 89 s puis correctif prouvé     |
-| 3. Avec cloud-init coupé                                   | sans objet : l'installeur le coupe déjà          | sans objet : l'installeur le coupe déjà            |
-| 4. `set-self-linger` sous la règle par défaut              | permis, `implicit any: yes`                     | permis, `implicit any: yes`                       |
-| 4. Règle durcie : `loginctl enable-linger` et `linger_warning` | passée                                       | passée                                            |
-| Suite entière du crate                                     | `1656 passed; 0 failed; 37 ignored`             | `1656 passed; 0 failed; 37 ignored`               |
-| Pilote `make test-linux-bench` complet                     | vert                                            | vert                                              |
-| 5. x86_64                                                  | non jouée, hors de ce banc                       | non jouée                                         |
-| Interface, événements rendus, tray                         | non jouée, aucun build Tauri                     | non jouée                                         |
+| Mesure                                                         | Ubuntu 26.04 server                           | Ubuntu 26.04 desktop                          |
+| -------------------------------------------------------------- | --------------------------------------------- | --------------------------------------------- |
+| 1. Versions                                                    | passée                                        | passée                                        |
+| 2. AppArmor : montage au même chemin                           | passée                                        | passée                                        |
+| 2. AppArmor : pasta avec `--map-host-loopback`                 | passée, pasta confiné en enforce              | passée, pasta confiné en enforce              |
+| 2. AppArmor : refus sur podman, crun, conmon, passt, pasta     | aucun                                         | aucun                                         |
+| 3. `network-online.target` après un boot ordinaire             | active, tirée par `open-iscsi.service`        | active, tirée par `cups-browsed.service`      |
+| 3. Sans son tireur : avertissement et correctif                | passée, attente de 89 s puis correctif prouvé | passée, attente de 89 s puis correctif prouvé |
+| 3. Avec cloud-init coupé                                       | sans objet : l'installeur le coupe déjà       | sans objet : l'installeur le coupe déjà       |
+| 4. `set-self-linger` sous la règle par défaut                  | permis, `implicit any: yes`                   | permis, `implicit any: yes`                   |
+| 4. Règle durcie : `loginctl enable-linger` et `linger_warning` | passée                                        | passée                                        |
+| Suite entière du crate                                         | `1656 passed; 0 failed; 37 ignored`           | `1656 passed; 0 failed; 37 ignored`           |
+| Pilote `make test-linux-bench` complet                         | vert                                          | vert                                          |
+| 5. x86_64                                                      | non jouée, hors de ce banc                    | non jouée                                     |
+| Interface, événements rendus, tray                             | non jouée, aucun build Tauri                  | non jouée                                     |
 
 Un défaut du code est apparu hors des mesures demandées, décrit à part : [le Caddy orphelin](#défaut-un-caddy-orphelin-rend-la-passe-de-lancement-en-échec).
 
@@ -43,7 +43,7 @@ FADOGEN_LINUX_BENCH_HOLD=$PWD/bench-194-results/HOLD-server make test-linux-benc
 FADOGEN_LINUX_BENCH_HOLD=$PWD/bench-194-results/HOLD-desktop make test-linux-bench LINUX_BENCH_DISTRO=ubuntu-desktop LINUX_BENCH_LOGS=$PWD/bench-194-results/bench-ubuntu-desktop
 ```
 
-Journaux du pilote : `driver-ubuntu-server.log`, `driver-ubuntu-desktop.log`, et `bench-ubuntu-*/{bench.log,packages.log,tart-run.log}`. Les mesures à la main passent par `measure.sh` de ce dossier, sur la VM retenue : `versions`, `apparmor`, `reboot`, `netonline`, `launch`, `linger`, `linger-restore`. Ce que `netonline` lit passe par `tart exec`, l'agent invité, qui n'ouvre aucune session logind.
+Journaux du pilote : `driver-ubuntu-server.txt`, `driver-ubuntu-desktop.txt`, et `bench-ubuntu-*/{bench,packages,tart-run}.txt`. Les mesures à la main ont été jouées en SSH sur la VM retenue par `FADOGEN_LINUX_BENCH_HOLD`, par un script de banc non versé dont chaque commande est recopiée ici avec sa sortie. Ce que `netonline` lit passe par `tart exec`, l'agent invité, qui n'ouvre aucune session logind.
 
 ## Durées des gestes
 
@@ -89,7 +89,7 @@ Le Moteur est détecté disponible sur les deux :
 
 ## 1. Versions, passée
 
-`measure.sh … versions`, journaux `server-versions-apparmor.log` et `desktop-versions-apparmor.log`, identiques sur les deux :
+`measure.sh … versions`, journaux `server-versions-apparmor.txt` et `desktop-versions-apparmor.txt`, identiques sur les deux :
 
 ```
 $ cat /etc/os-release
@@ -123,7 +123,7 @@ podman:                    Candidate: 5.7.0+ds2-3build1
 passt:                     Candidate: 0.0~git20260120.386b5f5-1
 ```
 
-La liste de paquets de Debian passe telle quelle, `packages.log` sans erreur. Le poste de bureau installe `ubuntu-desktop-minimal 1.570.3`, la sélection par défaut de l'ISO.
+La liste de paquets de Debian passe telle quelle, `packages.txt` sans erreur. Le poste de bureau installe `ubuntu-desktop-minimal 1.570.3`, la sélection par défaut de l'ISO.
 
 ## 2. AppArmor, passée
 
@@ -195,7 +195,7 @@ Pasta avec `--map-host-loopback`, étapes `pasta` et `shared services and proxy`
 
 ### Refus, pendant et après le banc
 
-Le journal est persistant. `journalctl -k` implique `-b` et ne lit que le boot courant : c'est ce que l'étape du pilote faisait au banc server, qui rendait `AppArmor DENIED: 0`, corrigée depuis pour lire le transport noyau de tous les boots. Compte à la main sur le serveur, les deux boots du banc, `server-apparmor-allboots.log` :
+Le journal est persistant. `journalctl -k` implique `-b` et ne lit que le boot courant : c'est ce que l'étape du pilote faisait au banc server, qui rendait `AppArmor DENIED: 0`, corrigée depuis pour lire le transport noyau de tous les boots. Compte à la main sur le serveur, les deux boots du banc, `server-apparmor-allboots.txt` :
 
 ```
 $ sudo journalctl _TRANSPORT=kernel --no-pager | grep "apparmor=\"DENIED\"" | grep -o "profile=\"[^\"]*\"" | sort | uniq -c
@@ -219,7 +219,7 @@ $ sudo dmesg | grep -ci denied        # boot courant, après le reboot du banc
 AppArmor DENIED, every boot: 41
 ```
 
-Aucun refus ne porte sur `podman`, `crun`, `conmon`, `passt` ni `pasta`. Lecture des autres, `server-fusermount.log` et `desktop-apparmor-detail.log` :
+Aucun refus ne porte sur `podman`, `crun`, `conmon`, `passt` ni `pasta`. Lecture des autres, `server-fusermount.txt` et `desktop-apparmor-detail.txt` :
 
 - `who` : `open` de `/etc/nsswitch.conf` et `/etc/passwd`, le motd d'Ubuntu à chaque connexion SSH. Le compte monte avec mes propres connexions, 39 puis 45.
 - `fusermount3` : `capable … capname="dac_override"`, au moment de l'arrêt du conteneur infra d'un pod, à chaque retour au natif. Sur le poste, aussi au boot, hors de tout pod. Sans effet mesurable : les arrêts et les retours rendent `Ok(())`.
@@ -239,7 +239,7 @@ Lu par l'agent invité, sans session ouverte, après `sudo systemctl reboot` et 
 
 ### Serveur, active, tirée par `open-iscsi.service`
 
-`server-netonline-cloudinit-on.log` et `server-netonline-puller.log` :
+`server-netonline-cloudinit-on.txt` et `server-netonline-puller.txt` :
 
 ```
 $ loginctl list-sessions --no-legend
@@ -280,7 +280,7 @@ To re-enable cloud-init on this image run:
   sudo cloud-init clean --machine-id
 ```
 
-À la place, la mesure a été refaite sans le vrai tireur, `sudo systemctl disable open-iscsi.service`, le cas d'un serveur où rien ne tire la cible. `server-netonline-iscsi-off.log` :
+À la place, la mesure a été refaite sans le vrai tireur, `sudo systemctl disable open-iscsi.service`, le cas d'un serveur où rien ne tire la cible. `server-netonline-iscsi-off.txt` :
 
 ```
 $ systemctl is-active network-online.target
@@ -294,7 +294,7 @@ fadogen-benchmaria-pod.service: ActiveEnterTimestamp=Mon 2026-11-16 01:17:23 UTC
 [bench] network_online_warning=Some(NetworkOnlineInactive { command: "sudo mkdir -p /etc/systemd/system/user@1000.service.d\nprintf '[Unit]\\nWants=network-online.target\\nAfter=network-online.target\\n' | sudo tee /etc/systemd/system/user@1000.service.d/fadogen-network.conf >/dev/null\nsudo systemctl daemon-reload\nsudo systemctl start network-online.target", state: "inactive" })
 ```
 
-Le pod attend 89 s. La commande de l'avertissement collée telle quelle, puis un reboot, `server-netonline-fix.log` :
+Le pod attend 89 s. La commande de l'avertissement collée telle quelle, puis un reboot, `server-netonline-fix.txt` :
 
 ```
 rc=0
@@ -309,7 +309,7 @@ fadogen-benchmaria-pod.service: ActiveEnterTimestamp=Mon 2026-11-16 01:18:14 UTC
 
 ### Poste de bureau, active, tirée par `cups-browsed.service`
 
-`desktop-netonline.log` :
+`desktop-netonline.txt` :
 
 ```
 $ loginctl list-sessions --no-legend
@@ -339,7 +339,7 @@ cups-browsed.service: WantedBy=multi-user.target ActiveState=active UnitFileStat
 whoopsie.service: WantedBy= ActiveState=inactive UnitFileState=static ConditionResult=no
 ```
 
-Sans elle, `sudo systemctl disable cups-browsed.service whoopsie.service`, le cas d'un poste sans impression réseau, `desktop-netonline-cups-off.log` :
+Sans elle, `sudo systemctl disable cups-browsed.service whoopsie.service`, le cas d'un poste sans impression réseau, `desktop-netonline-cups-off.txt` :
 
 ```
 $ systemctl is-active network-online.target
@@ -350,7 +350,7 @@ fadogen-benchmaria-pod.service: ActiveEnterTimestamp=Mon 2026-11-16 01:48:22 UTC
 [bench] network_online_warning=Some(NetworkOnlineInactive { command: "sudo mkdir -p /etc/systemd/system/user@1000.service.d\n…", state: "inactive" })
 ```
 
-`NetworkManager-wait-online.service` est activée mais rien ne la tire sans la cible. La commande collée, puis un reboot, `desktop-netonline-fix.log` :
+`NetworkManager-wait-online.service` est activée mais rien ne la tire sans la cible. La commande collée, puis un reboot, `desktop-netonline-fix.txt` :
 
 ```
 WantedBy=fwupd-refresh.service cloud-config.service cloud-final.service whoopsie.service user@1000.service
@@ -364,7 +364,7 @@ Ce qui tranche la question de #194 pour Ubuntu 26.04 : sur une installation par 
 
 ## 4. Linger et polkit, passée
 
-`server-linger.log`, `server-linger-restore.log`, `desktop-linger.log`, mêmes sorties sur les deux.
+`server-linger.txt`, `server-linger-restore.txt`, `desktop-linger.txt`, mêmes sorties sur les deux.
 
 ```
 $ pkaction --verbose --action-id org.freedesktop.login1.set-self-linger
@@ -420,9 +420,9 @@ Le refus ne refuse rien d'autre, la passe rend `None`, et l'avertissement porte 
 
 ## Défaut : un Caddy orphelin rend la passe de lancement en échec
 
-Non corrigé, décrit seulement.
+Non corrigé, ouvert en [#367](https://github.com/fouteox/tauri-fadogen/issues/367).
 
-Sur le serveur, la première passe de lancement jouée sous la règle durcie, sans reboot depuis la passe précédente, rend une erreur sans rapport avec le linger, `server-linger.log` puis `server-port80-replay.log` :
+Sur le serveur, la première passe de lancement jouée sous la règle durcie, sans reboot depuis la passe précédente, rend une erreur sans rapport avec le linger, `server-linger.txt` puis `server-port80-replay.txt` :
 
 ```
 [bench] log WARN [Caddy] Port 80 is already in use by unknown (PID 0)
@@ -431,7 +431,7 @@ Sur le serveur, la première passe de lancement jouée sous la règle durcie, sa
 test result: FAILED. 0 passed; 1 failed
 ```
 
-Le port 80 est tenu par le Proxy local qu'a lancé la passe précédente : le processus de test s'est terminé sans le cycle de fermeture de l'app, qui arrête Caddy dans `src-tauri/src/app/lifecycle.rs:30`, et Caddy reste orphelin. `server-port80.log` :
+Le port 80 est tenu par le Proxy local qu'a lancé la passe précédente : le processus de test s'est terminé sans le cycle de fermeture de l'app, qui arrête Caddy dans `src-tauri/src/app/lifecycle.rs:30`, et Caddy reste orphelin. `server-port80.txt` :
 
 ```
 $ ss -ltnpH "( sport = :80 or sport = :443 )"            # en admin
@@ -461,7 +461,7 @@ Dans l'app réelle, le cas suit un arrêt sans le cycle de fermeture, un crash o
 
 ## Script d'image et pilote
 
-Fichiers modifiés dans le worktree, non commités : `scripts/testing/build-ubuntu-tart-image.sh`, nouveau, `scripts/testing/bench-linux-code.sh` et `Makefile`.
+Fichiers versés avec cette note : `scripts/testing/build-ubuntu-tart-image.sh`, nouveau, `scripts/testing/bench-linux-code.sh` et `Makefile`.
 
 - Le script épingle l'ISO 26.04.1 et son SHA-256, vérifie aussi qu'il figure dans le `SHA256SUMS` publié, épingle `tart-guest-agent` 0.15.0 et son SHA-256. Il clone l'ISO en APFS et y ajoute une session `xorriso` qui ne porte que le `grub.cfg` modifié, `autoinstall noprompt` avant `---` : quelques Mo au lieu d'une seconde ISO. Seed NoCloud `cidata` en second disque.
 - L'autoinstall de l'ISO desktop arm64 marche tel quel, avec le même seed. Aucun repli par `ubuntu-desktop` sur le serveur. Le premier boot lit `graphical.target`, NetworkManager activé, `display-manager.service` vers `gdm3.service`, et le poste démarre sur le greeter GDM.
@@ -479,7 +479,7 @@ Fichiers modifiés dans le worktree, non commités : `scripts/testing/build-ubun
 - Les refus de `who` montent avec chaque connexion SSH, le motd les déclenchant.
 - Deux passes de lancement sans reboot entre elles : la seconde échoue sur le Caddy orphelin de la première, voir le défaut.
 - Un `bash` en cours d'exécution ne s'édite pas : attendre la fin du script avant de toucher au fichier.
-- Le Mac était à 98 % de remplissage, 13 Gio libres au plus bas pendant le banc server : une VM de banc retenue pèse environ 8 Gio de plus que son image.
+- Une VM de banc retenue pèse environ 8 Gio de plus que son image, et le cache des ISO 6,7 Gio : prévoir une vingtaine de Gio libres.
 
 ## Non joué
 
@@ -487,4 +487,4 @@ Fichiers modifiés dans le worktree, non commités : `scripts/testing/build-ubun
 - L'interface, les événements rendus, le tray : aucun build Tauri.
 - Une session graphique ouverte sur le poste : les mesures lisent un boot ordinaire, greeter GDM affiché, personne connecté.
 - Fedora 43, et un poste Debian ou Fedora installé depuis son ISO, que l'issue cite aussi.
-- Le défaut du Caddy orphelin sous Debian et Fedora.
+- Le défaut du Caddy orphelin sous Debian et Fedora, suivi par [#367](https://github.com/fouteox/tauri-fadogen/issues/367).
