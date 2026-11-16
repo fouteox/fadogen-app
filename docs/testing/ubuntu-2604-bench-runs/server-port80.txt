@@ -1,0 +1,26 @@
+LISTEN 0      4096   *:80  *:*
+LISTEN 0      4096   *:443 *:*
+---
+LISTEN 0      4096   *:80  *:* users:(("caddy",pid=2014,fd=9))
+LISTEN 0      4096   *:443 *:* users:(("caddy",pid=2014,fd=7))
+---
+    PID    PPID     ELAPSED USER     COMMAND
+   2014       1       00:20 admin    /home/admin/fadogen-bench/app/bin/caddy run --config /home/admin/fadogen-bench/app/config/caddy/Caddyfile --adapter caddyfile
+---
+/home/admin/fadogen-bench/app/bin/caddy cap_net_bind_service=ep
+lrwxrwxrwx 1 root root 0 Nov 16 01:20 /proc/2014/exe
+ls: cannot open file '/proc/2014/exe': Permission denied
+caddy pid 2014, owner admin
+ls: cannot open directory '/proc/2014/fd': Permission denied
+4
+suid_dumpable=2
+CapPrm:	0000000000000400
+CapEff:	0000000000000400
+--- kill the orphan
+no caddy left
+[bench] log WARN [Linger] Linger of admin not known to be on: Could not enable linger: Access denied
+[bench] launch pass in 599.799142ms: None
+[bench] linger_warning=Some(LingerDisabled { command: "sudo loginctl enable-linger 'admin'", stderr: "Could not enable linger: Access denied" })
+[bench] network_online_warning=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1692 filtered out; finished in 0.64s
+Linger=no

@@ -1,0 +1,20 @@
+$ pkill -x caddy  # orphan of the previous pass
+
+$ sudo rm /etc/polkit-1/rules.d/10-fadogen-bench-deny-linger.rules; sudo systemctl restart polkit.service; sleep 2; loginctl enable-linger; echo "exit=$?"; loginctl show-user admin -p Linger
+exit=0
+Linger=yes
+[rc=0]
+
+$ . ~/bench-env.sh; bench_test commands::services::mode::linux_bench_tests::linux_bench_replays_the_launch_pass | grep "bench\] \(launch\|linger\|network\)\|test result"
+[bench] launch pass in 597.419097ms: None
+[bench] linger_warning=None
+[bench] network_online_warning=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1692 filtered out; finished in 0.64s
+[rc=0]
+ls: cannot open directory '/etc/polkit-1/rules.d/': Permission denied
+Linger=no
+[bench] launch pass in 581.77508ms: None
+[bench] linger_warning=None
+[bench] network_online_warning=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1692 filtered out; finished in 0.62s
+Linger=yes

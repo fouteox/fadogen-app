@@ -121,6 +121,11 @@ const EXCLUSION_REASONS: { pattern: string; because: string }[] = [
       "raw GitHub Actions run logs kept verbatim as evidence, cited line by line by the Windows WSL bench note and ADR 0025, never rewritten",
   },
   {
+    pattern: "docs/testing/ubuntu-2604-bench-runs/**",
+    because:
+      "raw Tart bench logs kept verbatim as evidence, cited by the Ubuntu 26.04 bench note and ADR 0025, never rewritten",
+  },
+  {
     pattern: "scripts/tests/golden/**",
     because:
       "golden renderer output compared byte for byte, reviewed through the tests that read it",
