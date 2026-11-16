@@ -69,7 +69,7 @@ pub const MARIADB_IMAGE_REPOSITORY: &str = "docker.io/library/mariadb";
 const MARIADB_IMAGE_TAGS: &[(&str, &str)] =
     &[("10", "10.11.19"), ("11", "11.8.9"), ("12", "12.3.3")];
 pub const MYSQL_IMAGE_REPOSITORY: &str = "docker.io/library/mysql";
-const MYSQL_IMAGE_TAGS: &[(&str, &str)] = &[("8", "8.4.11"), ("9", "9.7.2")];
+const MYSQL_IMAGE_TAGS: &[(&str, &str)] = &[("8", "8.4.13"), ("9", "9.7.2")];
 pub const POSTGRESQL_ADMIN_ROLE: &str = "_fadogen_admin";
 pub const POSTGRESQL_IMAGE_REPOSITORY: &str = "docker.io/library/postgres";
 const POSTGRESQL_IMAGE_TAGS: &[(&str, &str)] = &[
