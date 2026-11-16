@@ -215,7 +215,9 @@ caddy processes: 1
 
 Avant le correctif, la même seconde passe rendait `InitFailed("Port 80 is already in use by unknown (PID 0)")`. Les deux étapes du Proxy local qui suivent, API d'administration hors de portée du pod et socket du Caddy épinglé, passent sur le Caddy de la seconde passe.
 
-Au même banc, la suite entière du crate rendait un échec, le nouveau test `a_live_caddy_is_found_by_its_caddyfile`, en `ETXTBSY` : il copiait son faux Caddy depuis le processus de test. Il le copie depuis un enfant, comme `shared::test_exec` écrit ses exécutables. Les deux commits suivants, la lecture du port sous le verrou du démarrage et ce test, n'ont pas été rejoués sur la VM.
+Au même banc, la suite entière du crate rendait un échec, le nouveau test `a_live_caddy_is_found_by_its_caddyfile`, en `ETXTBSY` : il copiait son faux Caddy depuis le processus de test. Il le copie depuis un enfant, comme `shared::test_exec` écrit ses exécutables.
+
+Rejoué le même jour sur l'arbre du commit `b799282b`, qui ajoute la lecture du port sous le verrou du démarrage et ce test corrigé : la seconde passe arrête l'orphelin et rend `None` en 666 ms, un seul processus `caddy` reste, les deux étapes d'administration passent, et la suite entière du crate rend `1663 passed; 0 failed; 37 ignored`.
 
 ## Ce qui contredit ou déplace l'existant
 
