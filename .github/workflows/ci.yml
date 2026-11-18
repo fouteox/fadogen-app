@@ -215,7 +215,7 @@ jobs:
       # that releases would be checking something nobody ships.
       # `--profile minimal` is what the action installs, and neither clippy nor
       # rustfmt is part of it, hence the explicit components.
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         timeout-minutes: 10
         with:
           components: rustfmt, clippy
