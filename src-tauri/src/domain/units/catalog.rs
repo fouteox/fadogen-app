@@ -69,7 +69,7 @@ pub const MARIADB_IMAGE_REPOSITORY: &str = "docker.io/library/mariadb";
 const MARIADB_IMAGE_TAGS: &[(&str, &str)] =
     &[("10", "10.11.19"), ("11", "11.8.9"), ("12", "12.3.3")];
 pub const MYSQL_IMAGE_REPOSITORY: &str = "docker.io/library/mysql";
-const MYSQL_IMAGE_TAGS: &[(&str, &str)] = &[("8", "8.4.11"), ("9", "9.7.2")];
+const MYSQL_IMAGE_TAGS: &[(&str, &str)] = &[("8", "8.4.13"), ("9", "9.7.4")];
 pub const POSTGRESQL_ADMIN_ROLE: &str = "_fadogen_admin";
 pub const POSTGRESQL_IMAGE_REPOSITORY: &str = "docker.io/library/postgres";
 const POSTGRESQL_IMAGE_TAGS: &[(&str, &str)] = &[
@@ -80,9 +80,9 @@ const POSTGRESQL_IMAGE_TAGS: &[(&str, &str)] = &[
     ("18", "18.7"),
 ];
 pub const REDIS_IMAGE_REPOSITORY: &str = "docker.io/library/redis";
-const REDIS_IMAGE_TAGS: &[(&str, &str)] = &[("8", "8.10.1")];
+const REDIS_IMAGE_TAGS: &[(&str, &str)] = &[("8", "8.10.3")];
 pub const VALKEY_IMAGE_REPOSITORY: &str = "docker.io/valkey/valkey";
-const VALKEY_IMAGE_TAGS: &[(&str, &str)] = &[("9", "9.1.2")];
+const VALKEY_IMAGE_TAGS: &[(&str, &str)] = &[("9", "9.1.3")];
 
 /// Images of the two shared services that become pod members where the
 /// platform has no native build of them (ADR 0025), pinned like the rest.
