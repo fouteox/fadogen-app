@@ -54,6 +54,12 @@
       "allowedVersions": "/^v?\\d+\\.\\d+\\.\\d+$/"
     },
     {
+      "description": "Le catalogue écrit un tag, jamais un digest : ses motifs ne capturent aucun digest. La politique commune active docker:pinDigests, et Renovate 44.251 propose alors un pinDigest pour ces images, qu'il ne peut pas écrire (« Digest is not updated »), ce qui fait échouer la branche pin-dependencies à chaque run.",
+      "matchManagers": ["custom.regex"],
+      "matchUpdateTypes": ["pinDigest"],
+      "enabled": false
+    },
+    {
       "description": "age 0.12 dépend de ml-kem 0.2, qui fige kem à 0.3.0-pre.0, alors que russh tire ml-kem 0.3 et donc kem 0.3.0 : Cargo ne peut pas tenir deux kem 0.3 dans un même graphe. La branche 0.11 reçoit les mêmes correctifs, 0.11.5 portant ceux de 0.12.1. Retirer cette règle quand une version d'age passe à ml-kem 0.3, déjà le cas sur la branche main de str4d/rage.",
       "matchManagers": ["cargo"],
       "matchPackageNames": ["age"],
