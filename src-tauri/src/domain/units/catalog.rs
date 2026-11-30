@@ -80,7 +80,7 @@ const POSTGRESQL_IMAGE_TAGS: &[(&str, &str)] = &[
     ("18", "18.7"),
 ];
 pub const REDIS_IMAGE_REPOSITORY: &str = "docker.io/library/redis";
-const REDIS_IMAGE_TAGS: &[(&str, &str)] = &[("8", "8.10.3")];
+const REDIS_IMAGE_TAGS: &[(&str, &str)] = &[("8", "8.12.0")];
 pub const VALKEY_IMAGE_REPOSITORY: &str = "docker.io/valkey/valkey";
 const VALKEY_IMAGE_TAGS: &[(&str, &str)] = &[("9", "9.1.4")];
 
