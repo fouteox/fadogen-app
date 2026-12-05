@@ -282,6 +282,14 @@ jobs:
       # their availability. The globs only ever look at names, and nothing this
       # job runs reads the contents: the whole suite passes against empty
       # files. The real binaries stay where they matter, in release.yml.
+      # The placeholders take the date of this workflow file, not the date of
+      # the job. checkout removes them with the rest of the ignored files, and
+      # placeholders touched seconds earlier made cargo rebuild the crate on
+      # every job: `Dirty fadogen: the file resources/php-ci.placeholder has
+      # changed`. git rewrites this file only when it differs from the last
+      # checkout on the runner, so the date moves when the list below can have
+      # changed and holds otherwise, and a job whose Rust sources did not
+      # change compiles nothing.
       - name: Stub bundled resources
         id: resources
         run: |
@@ -332,7 +340,7 @@ jobs:
         if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
         timeout-minutes: 20
         working-directory: src-tauri
-        run: cargo check --workspace --locked -v 2>&1 | grep -v '^ *Fresh '
+        run: cargo check --workspace --locked
 
       # `-D warnings` is what makes this a guard. Bare `cargo clippy` prints
       # the lint and exits 0, so it would report the defect in the log and mark
