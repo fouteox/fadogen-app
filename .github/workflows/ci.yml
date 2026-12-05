@@ -293,6 +293,7 @@ jobs:
                 src-tauri/resources/mailpit \
                 src-tauri/resources/composer.phar \
                 src-tauri/resources/fadogen-shim
+          touch -r .github/workflows/ci.yml src-tauri/resources/* src-tauri/resources
 
       # Same reasoning as the frontend job: independent defects should surface
       # together, so each check below runs even after a failed sibling. The
@@ -331,7 +332,7 @@ jobs:
         if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
         timeout-minutes: 20
         working-directory: src-tauri
-        run: cargo check --workspace --locked
+        run: cargo check --workspace --locked -v 2>&1 | grep -v '^ *Fresh '
 
       # `-D warnings` is what makes this a guard. Bare `cargo clippy` prints
       # the lint and exits 0, so it would report the defect in the log and mark
