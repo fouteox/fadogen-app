@@ -248,7 +248,6 @@ jobs:
       # changes and whenever it passes the ceiling. The job after that pays one
       # cold build.
       - name: Keep the build directory on the runner
-        id: target
         env:
           CEILING_MB: "20000"
         run: |
@@ -391,7 +390,7 @@ jobs:
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
       # On the runner's disk for the reason the build directory is: a cache
-      # action sent these 242 MB to GitHub, 93 to 270 s in the logs of early
+      # action sent these 242 MB to GitHub, 93 to 505 s in the logs of early
       # December 2026. Directories of earlier digests go, so the disk holds
       # one set of builds.
       - name: Keep service builds on the runner
