@@ -208,6 +208,16 @@ jobs:
           echo "::error::apt-get failed after 3 attempts"
           exit 1
 
+      # The runner keeps ~/.cargo and ~/.rustup between jobs, but not the PATH
+      # entry the action below adds for the job it runs in. Without it the
+      # action finds no rustup and downloads the 20 MB installer again on every
+      # job: 62 s on 2026-12-05, and a failed job when that download was cut.
+      - name: Reuse the rustup of the runner
+        run: |
+          if [ -x "$HOME/.cargo/bin/rustup" ]; then
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+
       # This SHA is the action's `stable` branch, so it still installs whatever
       # stable is on the day it runs: the pin freezes the action's code, not
       # the compiler. That matches release.yml, which builds the shipped
@@ -261,10 +271,6 @@ jobs:
           printf '%s\n' "$toolchain" > "$store/toolchain"
           echo "CARGO_TARGET_DIR=$target" >> "$GITHUB_ENV"
           df -h "$store"
-          # Temporary, for the measurement of this pull request.
-          command -v rustup cargo rustc || true
-          ls -la "$HOME/.cargo/bin" || true
-          du -sh "$HOME/.cargo" "$HOME/.cargo/registry" "$HOME/.rustup" "$store" 2>/dev/null || true
 
       # tauri.conf.json declares `bundle.resources` globs into
       # src-tauri/resources/, which is gitignored and filled by
