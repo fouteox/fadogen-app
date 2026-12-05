@@ -261,6 +261,10 @@ jobs:
           printf '%s\n' "$toolchain" > "$store/toolchain"
           echo "CARGO_TARGET_DIR=$target" >> "$GITHUB_ENV"
           df -h "$store"
+          # Temporary, for the measurement of this pull request.
+          command -v rustup cargo rustc || true
+          ls -la "$HOME/.cargo/bin" || true
+          du -sh "$HOME/.cargo" "$HOME/.cargo/registry" "$HOME/.rustup" "$store" 2>/dev/null || true
 
       # tauri.conf.json declares `bundle.resources` globs into
       # src-tauri/resources/, which is gitignored and filled by
