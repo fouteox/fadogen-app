@@ -18,6 +18,21 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Every repository path the `rust` job reads, as git pathspecs: the crate
+  # workspace, and what the crate reaches outside it. build.rs reads
+  # bundled-versions.json, and include_str! pulls in the Caddy Containerfile
+  # and two recorded bench runs under docs/. This file is on the list because
+  # it holds the job. The `changes` job skips `rust` on a pull request that
+  # touches none of them, and the last cargo step of `rust` fails when the
+  # crate compiles a tracked file this list does not cover.
+  RUST_JOB_INPUTS: >-
+    src-tauri
+    bundled-versions.json
+    containers
+    docs/testing/windows-wsl-bench-runs
+    .github/workflows/ci.yml
+
 # The split is one job per toolchain, not one job per command. The seven
 # frontend checks share a single `bun install`, and the four cargo commands
 # share a single compiled dependency graph; both are far more expensive than
@@ -25,6 +40,55 @@ permissions:
 # a few seconds of parallelism. Frontend and Rust share nothing, so they run
 # side by side and a broken Rust build still reports the frontend verdict.
 jobs:
+  # Decides whether `rust` has anything to say about a pull request. Measured
+  # over the pull request runs of 14 November to 5 December 2026: 25 of 137
+  # ran the whole job, 290 seconds at the median, on a diff that held none of
+  # its inputs, a dependency bump of the frontend or a Renovate setting.
+  # A job-level condition rather than a `paths` filter on the workflow: the
+  # filter would drop the frontend verdict along with the Rust one.
+  changes:
+    runs-on: [self-hosted, linux, ARM64, lima]
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          # The test merge and its two parents, nothing older.
+          fetch-depth: 2
+
+      # A pull request is checked out as GitHub's test merge of its head into
+      # main. The diff against the first parent of that merge is what the pull
+      # request itself changes, whatever main gained since the branch started:
+      # the event's base commit can lag behind the main that was merged.
+      # `rust` is skipped on one answer only, a readable diff with no input in
+      # it. A push to main, a manual run, a checkout that is not the expected
+      # merge or a git error all leave it running.
+      - name: Look for the inputs of the rust job in the pull request
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          rust=true
+          if [ "$EVENT_NAME" = pull_request ]; then
+            read -ra inputs <<< "$RUST_JOB_INPUTS"
+            read -ra merge <<< "$(git rev-list --parents -n 1 HEAD)"
+            if [ "${#merge[@]}" -eq 3 ] && [ "${merge[2]}" = "$PR_HEAD" ]; then
+              if changed="$(git diff --name-only --no-renames "${merge[1]}" "${merge[0]}" -- "${inputs[@]}")"; then
+                if [ -z "$changed" ]; then
+                  rust=false
+                else
+                  printf '%s\n' "$changed"
+                fi
+              fi
+            fi
+          fi
+          echo "rust=$rust"
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+
   frontend:
     runs-on: [self-hosted, linux, ARM64, lima]
     timeout-minutes: 15
@@ -158,6 +222,11 @@ jobs:
     # published for linux-arm64 as well as linux-x86_64.
     runs-on: [self-hosted, linux, ARM64, lima]
     timeout-minutes: 30
+    # Skipped only when `changes` answered that the pull request holds none of
+    # this job's inputs. `!cancelled()` keeps it running when `changes` failed
+    # and gave no answer at all.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
     env:
       RUSTUP_MAX_RETRIES: 10
       # Keep debug assertions while leaving space for OCI qualification and caches.
@@ -312,6 +381,73 @@ jobs:
         timeout-minutes: 20
         working-directory: src-tauri
         run: cargo test --workspace --locked
+
+      # RUST_JOB_INPUTS is only as good as its list. The steps above compiled
+      # every target of the workspace, and rustc wrote down each file it read:
+      # the dep-info of a crate names its sources and whatever include_str!,
+      # include_bytes! and the sqlx and include_dir macros pulled in, and the
+      # output of a build script names its rerun-if-changed paths. A new
+      # reference from the crate to a file outside src-tauri is itself a change
+      # under src-tauri, so this job runs on the pull request that adds it and
+      # this step refuses it until the list covers the file.
+      - name: Check that the path filter covers every file the crate compiles
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        timeout-minutes: 5
+        working-directory: src-tauri
+        run: |
+          python3 - <<'PY'
+          import glob, json, os, re, subprocess, sys
+
+          root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
+          meta = json.loads(subprocess.check_output(
+              ["cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"], text=True))
+          workspace = meta["workspace_root"]
+          target = meta["target_directory"]
+
+          read = set()
+          # rustc runs from the workspace root and writes relative paths from there.
+          for dep_info in glob.glob(os.path.join(target, "debug", "deps", "*.d")):
+              with open(dep_info, encoding="utf-8") as lines:
+                  for line in lines:
+                      line = line.rstrip("\n")
+                      if line.endswith(":") and not line.startswith("#"):
+                          read.add(os.path.normpath(os.path.join(workspace, line[:-1].replace("\\ ", " "))))
+          # A build script runs from its own package directory.
+          for package in meta["packages"]:
+              directory = os.path.dirname(package["manifest_path"])
+              pattern = re.compile(re.escape(package["name"]) + r"-[0-9a-f]{16}")
+              for output in glob.glob(os.path.join(target, "debug", "build", "*", "output")):
+                  if not pattern.fullmatch(os.path.basename(os.path.dirname(output))):
+                      continue
+                  with open(output, encoding="utf-8") as lines:
+                      for line in lines:
+                          match = re.match(r"cargo::?rerun-if-changed=(.+)", line.rstrip("\n"))
+                          if match:
+                              read.add(os.path.normpath(os.path.join(directory, match.group(1))))
+
+          def inside(path, directory):
+              return path == directory or path.startswith(directory + os.sep)
+
+          if not any(inside(path, os.path.join(workspace, "src")) for path in read):
+              sys.exit("No dep-info names a source of the workspace: the path filter cannot be checked.")
+
+          outside = sorted(
+              os.path.relpath(path, root)
+              for path in read
+              if inside(path, root) and not inside(path, workspace) and not inside(path, target)
+          )
+          tracked = set(subprocess.check_output(
+              ["git", "-C", root, "ls-files", "-z", "--", *outside], text=True).split("\0")) if outside else set()
+          inputs = os.environ["RUST_JOB_INPUTS"].split()
+          missing = [
+              path for path in outside
+              if path in tracked and not any(path == entry or path.startswith(entry + "/") for entry in inputs)
+          ]
+          print("Compiled from outside the workspace:", *[path for path in outside if path in tracked], sep="\n  ")
+          if missing:
+              print("Not covered by RUST_JOB_INPUTS:", *missing, sep="\n  ")
+              sys.exit(1)
+          PY
 
       # The qualification below fetches each service's published build. The
       # cache key is the digest of the metadata files themselves, so a newly
