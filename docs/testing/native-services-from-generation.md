@@ -67,10 +67,10 @@ Without its environment variable a test fails on its first assertion rather
 than running, which is what keeps a bare `cargo test -- --ignored` from
 downloading builds and starting servers nobody asked for. The Reverb one, which
 starts nothing, is gated on `FADOGEN_SERVICE_FIXTURES` alone. CI sets all three
-in the `rust` job, right after `cargo test`, and caches `src-tauri/.fixtures`
-under a key made of the digest of the metadata files: a newly published version
-misses the cache rather than being served a stale build, and a rerun downloads
-nothing.
+in the `rust` job, right after `cargo test`, and points `src-tauri/.fixtures`
+at a directory of its persistent runner named after the digest of the metadata
+files: a newly published version starts from an empty directory rather than
+being served a stale build, and a rerun downloads nothing.
 
 ## One at a time
 

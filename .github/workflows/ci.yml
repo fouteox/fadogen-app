@@ -208,6 +208,16 @@ jobs:
           echo "::error::apt-get failed after 3 attempts"
           exit 1
 
+      # The runner keeps ~/.cargo and ~/.rustup between jobs, but not the PATH
+      # entry the action below adds for the job it runs in. Without it the
+      # action finds no rustup and downloads the 20 MB installer again on every
+      # job: 62 s on 2026-12-05, and a failed job when that download was cut.
+      - name: Reuse the rustup of the runner
+        run: |
+          if [ -x "$HOME/.cargo/bin/rustup" ]; then
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+
       # This SHA is the action's `stable` branch, so it still installs whatever
       # stable is on the day it runs: the pin freezes the action's code, not
       # the compiler. That matches release.yml, which builds the shipped
@@ -220,16 +230,46 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      # `workspaces` as in release.yml: the crates live under src-tauri, not at
-      # the repository root.
-      # `cache-on-failure` because this is a guard: its whole job is to go red,
-      # and the run right after a red one is the fix being pushed. With the
-      # default (save only on success), every iteration of a failing pull
-      # request would rebuild the dependency graph from scratch.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: src-tauri
-          cache-on-failure: true
+      # The build directory stays on this VM's disk, outside the workspace that
+      # checkout wipes. The runner is persistent, serves this repository alone
+      # and takes one job at a time, so what a job compiles is already where the
+      # next one looks for it. A cache action packed the same directory, sent
+      # it to GitHub and brought it back: over the 40 runs before 2026-12-05
+      # the restore took 37 s at the median and the save 25 s, the archive
+      # weighed 911 MB, and on a slow uplink one save reached 1,008 s. A cache
+      # saved by a pull request is also invisible to the others, so a pull
+      # request opened before main had saved one for the current compiler
+      # built the 912 crates again and sent its own copy.
+      # cross-target-check.yml and release.yml run on hosted runners, which
+      # start empty: they keep their cache action.
+      # Cargo never removes what it stops using. A new compiler rebuilds
+      # everything under names of its own and a dependency bump leaves the
+      # previous version behind, so the directory is emptied when `rustc -vV`
+      # changes and whenever it passes the ceiling. The job after that pays one
+      # cold build.
+      - name: Keep the build directory on the runner
+        env:
+          CEILING_MB: "20000"
+        run: |
+          set -euo pipefail
+          store="$HOME/.cache/fadogen-ci"
+          target="$store/target"
+          mkdir -p "$target"
+          toolchain="$(rustc -vV)"
+          size="$(du -sm "$target" | cut -f1)"
+          if [ "$(cat "$store/toolchain" 2>/dev/null || true)" != "$toolchain" ]; then
+            echo "New compiler, ${size} MB of build directory emptied"
+            rm -rf "$target"
+          elif [ "$size" -ge "$CEILING_MB" ]; then
+            echo "Build directory at ${size} MB, over ${CEILING_MB} MB, emptied"
+            rm -rf "$target"
+          else
+            echo "Build directory at ${size} MB, kept"
+          fi
+          mkdir -p "$target"
+          printf '%s\n' "$toolchain" > "$store/toolchain"
+          echo "CARGO_TARGET_DIR=$target" >> "$GITHUB_ENV"
+          df -h "$store"
 
       # tauri.conf.json declares `bundle.resources` globs into
       # src-tauri/resources/, which is gitignored and filled by
@@ -241,6 +281,14 @@ jobs:
       # their availability. The globs only ever look at names, and nothing this
       # job runs reads the contents: the whole suite passes against empty
       # files. The real binaries stay where they matter, in release.yml.
+      # The placeholders take the date of this workflow file, not the date of
+      # the job. checkout removes them with the rest of the ignored files, and
+      # placeholders touched seconds earlier made cargo rebuild the crate on
+      # every job: `Dirty fadogen: the file resources/php-ci.placeholder has
+      # changed`. git rewrites this file only when it differs from the last
+      # checkout on the runner, so the date moves when the list below can have
+      # changed and holds otherwise, and a job whose Rust sources did not
+      # change compiles nothing.
       - name: Stub bundled resources
         id: resources
         run: |
@@ -252,6 +300,7 @@ jobs:
                 src-tauri/resources/mailpit \
                 src-tauri/resources/composer.phar \
                 src-tauri/resources/fadogen-shim
+          touch -r .github/workflows/ci.yml src-tauri/resources/* src-tauri/resources
 
       # Same reasoning as the frontend job: independent defects should surface
       # together, so each check below runs even after a failed sibling. The
@@ -313,14 +362,16 @@ jobs:
         working-directory: src-tauri
         run: cargo test --workspace --locked
 
-      # The qualification below fetches each service's published build. The
-      # cache key is the digest of the metadata files themselves, so a newly
-      # published version misses the cache instead of being served a stale
-      # one, and a green rerun downloads nothing. The platform pair follows
-      # the runner, with the arm64 spelling the binaries host uses. Reverb is a Laravel application rather
-      # than a binary, so it publishes one build for every platform, and so
-      # does Composer, a phar. PHP and Composer serve the generation bench
-      # further down, which also keeps Composer's download cache in there.
+      # The qualification below fetches each service's published build into
+      # src-tauri/.fixtures, which the step after this one points at a directory
+      # of the runner named after the digest of the metadata files themselves:
+      # a newly published version starts from an empty directory instead of
+      # being served a stale build, and a rerun downloads nothing. The platform
+      # pair follows the runner, with the arm64 spelling the binaries host uses.
+      # Reverb is a Laravel application rather than a binary, so it publishes
+      # one build for every platform, and so does Composer, a phar. PHP and
+      # Composer serve the generation bench further down, which also keeps
+      # Composer's download cache in there.
       - name: Resolve published service versions
         if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
         id: service-fixtures
@@ -338,12 +389,28 @@ jobs:
           } | sha256sum | cut -d' ' -f1)
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
-      - name: Cache service builds
-        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: src-tauri/.fixtures
-          key: service-fixtures-${{ runner.os }}-${{ runner.arch }}-${{ steps.service-fixtures.outputs.key }}
+      # On the runner's disk for the reason the build directory is: a cache
+      # action sent these 242 MB to GitHub, 93 to 505 s in the logs of early
+      # December 2026. Directories of earlier digests go, so the disk holds
+      # one set of builds.
+      # Only with a digest: when the step above fails there is none, and an
+      # empty name would prune every directory. The benches then fetch into
+      # the workspace, as on a machine that kept nothing.
+      - name: Keep service builds on the runner
+        if: ${{ !cancelled() && steps.service-fixtures.outcome == 'success' }}
+        env:
+          KEY: ${{ steps.service-fixtures.outputs.key }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$KEY" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::No digest of the service metadata: nothing pruned, nothing linked"
+            exit 1
+          fi
+          store="$HOME/.cache/fadogen-ci/fixtures"
+          mkdir -p "$store/$KEY"
+          find "$store" -mindepth 1 -maxdepth 1 ! -name "$KEY" -exec rm -rf {} +
+          ln -sfn "$store/$KEY" src-tauri/.fixtures
+          du -sh "$store/$KEY"
 
       # What a generated project writes has to match what the native services
       # run on. These benches fetch each service's own build, start a
