@@ -44,11 +44,11 @@ and git configuration, and setting six of its own:
 
 Production code is unchanged: `CommandRunner` is the seam #161 put there. The
 Composer download cache is the one thing kept outside the temporary directory,
-about 27 MiB, so a second run pays no network for the packages. On CI it rides
-in the `src-tauri/.fixtures` cache, which is saved once per key: a package
-published after that save is downloaded again on every run until a new PHP or
-Composer changes the key. Git needs no identity from a home: the initial commit carries its own
-through `-c`.
+about 27 MiB, so a second run pays no network for the packages. On CI it lives
+in the directory of the persistent runner that `src-tauri/.fixtures` points at:
+a package published since the last run is downloaded once and stays until a new
+service, PHP or Composer build starts a new directory. Git needs no identity
+from a home: the initial commit carries its own through `-c`.
 
 ## Reproduce
 
@@ -65,8 +65,8 @@ FADOGEN_DISPOSABLE_GENERATION_TESTS=1 cargo test --lib real_generation_tests -- 
 Without the variable the test fails on its first assertion rather than running.
 `make test` leaves it out: the scaffold resolves `laravel/laravel:^12` against
 Packagist on every run, so it needs the network even on a warm cache. CI runs it
-in the `rust` job, and the key of the `src-tauri/.fixtures` cache digests the
-PHP and Composer metadata with those of the services.
+in the `rust` job, and the name of the directory behind `src-tauri/.fixtures`
+digests the PHP and Composer metadata with those of the services.
 
 Measured on 2026-09-18, macOS arm64: 13.7 s on a cold cache, PHP, Composer and
 the packages downloaded, and 4.4 s on a warm one. The chain played by hand on
