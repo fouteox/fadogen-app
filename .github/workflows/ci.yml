@@ -24,8 +24,8 @@ env:
   # bundled-versions.json, and include_str! pulls in the Caddy Containerfile
   # and two recorded bench runs under docs/. This file is on the list because
   # it holds the job. The `changes` job skips `rust` on a pull request that
-  # touches none of them, and the last cargo step of `rust` fails when the
-  # crate compiles a tracked file this list does not cover.
+  # touches none of them, and a step of `rust` fails when the crate compiles
+  # a tracked file this list does not cover.
   RUST_JOB_INPUTS: >-
     src-tauri
     bundled-versions.json
@@ -402,51 +402,69 @@ jobs:
           meta = json.loads(subprocess.check_output(
               ["cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"], text=True))
           workspace = meta["workspace_root"]
-          target = meta["target_directory"]
+          debug = os.path.join(meta["target_directory"], "debug")
+
+          def found(*parts):
+              return glob.glob(os.path.join(debug, *parts))
+
+          def stop(message):
+              print(f"::error::{message}")
+              sys.exit(1)
 
           read = set()
           # rustc runs from the workspace root and writes relative paths from there.
-          for dep_info in glob.glob(os.path.join(target, "debug", "deps", "*.d")):
+          # Cargo keeps its dep-info in deps/ or in build/<package>/<hash>/out/,
+          # depending on the layout its version gives the target directory.
+          for dep_info in found("deps", "*.d") + found("build", "*", "*", "out", "*.d"):
               with open(dep_info, encoding="utf-8") as lines:
                   for line in lines:
                       line = line.rstrip("\n")
                       if line.endswith(":") and not line.startswith("#"):
                           read.add(os.path.normpath(os.path.join(workspace, line[:-1].replace("\\ ", " "))))
-          # A build script runs from its own package directory.
+          # A build script runs from its own package directory. What it printed is
+          # in build/<package>-<hash>/output or in build/<package>/<hash>/run/stdout.
           for package in meta["packages"]:
+              name = package["name"]
               directory = os.path.dirname(package["manifest_path"])
-              pattern = re.compile(re.escape(package["name"]) + r"-[0-9a-f]{16}")
-              for output in glob.glob(os.path.join(target, "debug", "build", "*", "output")):
-                  if not pattern.fullmatch(os.path.basename(os.path.dirname(output))):
-                      continue
+              hashed = re.compile(re.escape(name) + r"-[0-9a-f]{16}")
+              outputs = [
+                  output for output in found("build", "*", "output")
+                  if hashed.fullmatch(os.path.basename(os.path.dirname(output)))
+              ] + found("build", glob.escape(name), "*", "run", "stdout")
+              if not outputs and any("custom-build" in target["kind"] for target in package["targets"]):
+                  stop(f"No output of the build script of {name}: the path filter cannot be checked.")
+              for output in outputs:
                   with open(output, encoding="utf-8") as lines:
                       for line in lines:
                           match = re.match(r"cargo::?rerun-if-changed=(.+)", line.rstrip("\n"))
                           if match:
                               read.add(os.path.normpath(os.path.join(directory, match.group(1))))
 
+          for package in meta["packages"]:
+              sources = [target["src_path"] for target in package["targets"] if "custom-build" not in target["kind"]]
+              if not any(source in read for source in sources):
+                  stop(f"No dep-info names a source of {package['name']}: the path filter cannot be checked.")
+
           def inside(path, directory):
               return path == directory or path.startswith(directory + os.sep)
-
-          if not any(inside(path, os.path.join(workspace, "src")) for path in read):
-              sys.exit("No dep-info names a source of the workspace: the path filter cannot be checked.")
 
           outside = sorted(
               os.path.relpath(path, root)
               for path in read
-              if inside(path, root) and not inside(path, workspace) and not inside(path, target)
+              if inside(path, root) and not inside(path, workspace)
           )
-          tracked = set(subprocess.check_output(
-              ["git", "-C", root, "ls-files", "-z", "--", *outside], text=True).split("\0")) if outside else set()
+          # A build script may name a directory: git lists the tracked files under it,
+          # and each of them has to be covered.
+          tracked = sorted(filter(None, subprocess.check_output(
+              ["git", "--literal-pathspecs", "-C", root, "ls-files", "-z", "--", *outside], text=True).split("\0"))) if outside else []
           inputs = os.environ["RUST_JOB_INPUTS"].split()
           missing = [
-              path for path in outside
-              if path in tracked and not any(path == entry or path.startswith(entry + "/") for entry in inputs)
+              path for path in tracked
+              if not any(path == entry or path.startswith(entry + "/") for entry in inputs)
           ]
-          print("Compiled from outside the workspace:", *[path for path in outside if path in tracked], sep="\n  ")
+          print("Compiled from outside the workspace:", *tracked, sep="\n  ")
           if missing:
-              print("Not covered by RUST_JOB_INPUTS:", *missing, sep="\n  ")
-              sys.exit(1)
+              stop("RUST_JOB_INPUTS does not cover " + ", ".join(missing))
           PY
 
       # The qualification below fetches each service's published build. The
