@@ -393,12 +393,19 @@ jobs:
       # action sent these 242 MB to GitHub, 93 to 505 s in the logs of early
       # December 2026. Directories of earlier digests go, so the disk holds
       # one set of builds.
+      # Only with a digest: when the step above fails there is none, and an
+      # empty name would prune every directory. The benches then fetch into
+      # the workspace, as on a machine that kept nothing.
       - name: Keep service builds on the runner
-        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.service-fixtures.outcome == 'success' }}
         env:
           KEY: ${{ steps.service-fixtures.outputs.key }}
         run: |
           set -euo pipefail
+          if [[ ! "$KEY" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::No digest of the service metadata: nothing pruned, nothing linked"
+            exit 1
+          fi
           store="$HOME/.cache/fadogen-ci/fixtures"
           mkdir -p "$store/$KEY"
           find "$store" -mindepth 1 -maxdepth 1 ! -name "$KEY" -exec rm -rf {} +
