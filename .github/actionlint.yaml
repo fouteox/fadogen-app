@@ -1,5 +1,0 @@
-self-hosted-runner:
-  # Lima VMs on the maintainer's Mac (gitops operations/ci-runners).
-  labels:
-    - lima
-    - lima-trusted

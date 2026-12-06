@@ -17,40 +17,36 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
-      release-body: ${{ steps.notes.outputs.body }}
       release-id: ${{ steps.create-release.outputs.id }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Generate release notes
-        id: notes
+      # One step, every value read from the environment: the generated notes
+      # are built from pull request titles, which their authors can still edit
+      # after the merge. Expanded by the expression syntax inside `run:`, a
+      # title such as `"; curl ... | sh; "` would run in a job that can write
+      # to the repository.
+      - name: Generate release notes and create the draft release
+        id: create-release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
         run: |
-          TAG="${{ github.ref_name }}"
+          set -euo pipefail
           PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
           if [ -n "$PREV_TAG" ]; then
-            BODY=$(gh api repos/${{ github.repository }}/releases/generate-notes \
+            BODY=$(gh api "repos/${REPO}/releases/generate-notes" \
               -f tag_name="$TAG" \
               -f previous_tag_name="$PREV_TAG" \
               --jq '.body')
           else
             BODY="Initial release"
           fi
-          echo "body<<EOF" >> "$GITHUB_OUTPUT"
-          echo "$BODY" >> "$GITHUB_OUTPUT"
-          echo "EOF" >> "$GITHUB_OUTPUT"
-
-      - name: Create draft release
-        id: create-release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${{ github.ref_name }}"
-          BODY="${{ steps.notes.outputs.body }}"
-          RELEASE_ID=$(gh api "repos/${{ github.repository }}/releases" \
+          RELEASE_ID=$(gh api "repos/${REPO}/releases" \
             -f tag_name="$TAG" \
             -f name="$TAG" \
             -f body="$BODY" \
@@ -61,6 +57,9 @@ jobs:
 
   build:
     needs: prepare
+    # The signing secrets belong in this environment, restricted to `v*` tags
+    # in the repository settings, so that no other ref can read them.
+    environment: release
     strategy:
       fail-fast: false
       matrix:
@@ -83,7 +82,9 @@ jobs:
     env:
       RUSTUP_MAX_RETRIES: 10
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Patch version from tag
         shell: bash
@@ -121,16 +122,18 @@ jobs:
           echo "::error::apt-get failed after 3 attempts"
           exit 1
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         timeout-minutes: 10
         with:
           targets: ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
 
       - name: Install frontend dependencies
         timeout-minutes: 5
@@ -205,13 +208,12 @@ jobs:
       - name: Generate latest.json and publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release-id }}
         run: |
-          TAG="${{ github.ref_name }}"
           VERSION="${TAG#v}"
-          REPO="${{ github.repository }}"
           BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
-
-          RELEASE_ID="${{ needs.prepare.outputs.release-id }}"
           RELEASE_NOTES=$(gh api "repos/${REPO}/releases/${RELEASE_ID}" \
             --jq '.body // ""')
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, waitForElementToBeRemoved } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { modeKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
@@ -239,8 +239,8 @@ describe("opening a journal from a project's page", () => {
 
     observe(null);
 
-    await waitFor(() =>
-      expect(screen.queryByRole("heading", { name: "fadogen-app-php Logs" })).toBeNull(),
+    await waitForElementToBeRemoved(() =>
+      screen.queryByRole("heading", { name: "fadogen-app-php Logs" }),
     );
     expect(logButtons()[0]!.disabled).toBe(true);
   });
@@ -379,7 +379,7 @@ describe("a project whose data never reached its pod", () => {
 
     record(recordedState());
 
-    await waitFor(() => expect(screen.queryByText(OWED)).toBeNull());
+    await waitForElementToBeRemoved(() => screen.queryByText(OWED));
   });
 });
 

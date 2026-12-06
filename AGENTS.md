@@ -65,9 +65,13 @@ Le montage d'un arbre vivant suit trois règles, chacune mesurée :
 - Une mise à jour qui ne vient pas d'un gestionnaire d'événement, écriture dans le cache ou mutation
   résolue, s'attend par `waitFor`, jamais par une assertion synchrone qui passerait avant elle.
 
-Trois pièges attrapés. `toContain("disabled")` est un faux ami, le mot vivant dans les classes
+Quatre pièges attrapés. `toContain("disabled")` est un faux ami, le mot vivant dans les classes
 Tailwind : viser l'attribut rendu. Un faux objet de type généré doit être complet, donc typé par le
-type généré lui-même. Et un `rerender` qui reçoit le même élément React ne re-rend rien.
+type généré lui-même. Un `rerender` qui reçoit le même élément React ne re-rend rien. Et un matcher
+qui échoue sur un élément du DOM, `expect(élément).toBeNull()` par exemple, coûte environ 4,5 s, Bun
+formatant tout le nœud happy-dom dans son message : dans un `waitFor`, dont le premier tour échoue
+par construction, il mange le timeout de 5 s d'un test. Attendre une disparition par
+`waitForElementToBeRemoved`, et ne passer à `expect` dans un `waitFor` qu'un booléen ou un nombre.
 
 Le bout en bout est exclu sous macOS, Apple ne publiant aucun WebDriver pour WKWebView.
 
@@ -111,7 +115,7 @@ Le domaine n'importe jamais Tauri : il émet ses événements via le trait `Even
 
 ### Issue tracker
 
-Les issues vivent dans les GitHub Issues du dépôt (`fouteox/tauri-fadogen`), via la CLI `gh`. Voir `docs/agents/issue-tracker.md`. Labels de triage canoniques : `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`.
+Les issues vivent dans les GitHub Issues du dépôt (`fouteox/fadogen-app`), via la CLI `gh`. Voir `docs/agents/issue-tracker.md`. Labels de triage canoniques : `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`.
 
 ### Domain docs
 

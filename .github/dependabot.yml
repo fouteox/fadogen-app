@@ -1,0 +1,84 @@
+version: 2
+
+# Every ecosystem keeps a three-day cooldown, the same window as
+# `minimumReleaseAge` in bunfig.toml and `exclude-newer` in pyproject.toml.
+# A shorter one would propose versions the package managers then refuse to
+# resolve. Cooldown never delays a security update.
+#
+# Minor and patch updates of an ecosystem share one pull request, so a busy
+# week costs one CI run per ecosystem. Major updates stay outside the groups
+# and open a pull request each, since they are the ones that need reading.
+#
+# Not covered: the pinned images of src-tauri/src/domain/units/catalog.rs.
+# Dependabot reads manifests, not Rust constants, so those tags are bumped by
+# hand, within their major, as ADR 0015 and ADR 0025 describe.
+updates:
+  - package-ecosystem: cargo
+    # The workspace root: it covers crates/fadogen-shim and Cargo.lock.
+    directory: /src-tauri
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      rust:
+        update-types: [minor, patch]
+    ignore:
+      # age 0.12 depends on ml-kem 0.2, which pins kem to 0.3.0-pre.0, while
+      # russh pulls ml-kem 0.3 and therefore kem 0.3.0: Cargo cannot hold two
+      # kem 0.3 in one graph. The 0.11 line receives the same fixes, 0.11.5
+      # carrying those of 0.12.1. Remove this entry once a release of age
+      # moves to ml-kem 0.3.
+      - dependency-name: age
+        versions: [">= 0.12.0, < 0.13.0"]
+
+  - package-ecosystem: bun
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      frontend:
+        update-types: [minor, patch]
+
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      provisioning-tests:
+        update-types: [minor, patch]
+
+  # Every action is pinned to a commit SHA: Dependabot moves the SHA and the
+  # version comment next to it together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      actions:
+        update-types: [minor, patch]
+
+  # The production proxy image. Its base images are pinned by tag and
+  # digest, and Dependabot moves both.
+  - package-ecosystem: docker
+    directory: /containers/caddy
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: chore(deps)

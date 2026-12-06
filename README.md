@@ -7,4 +7,4 @@ Environnement de développement local pour projets Laravel, Symfony et SPA : ser
 - Vocabulaire du domaine : [CONTEXT.md](CONTEXT.md)
 - Décisions d'architecture : [docs/adr/](docs/adr/)
 - Instructions agents et conventions : [AGENTS.md](AGENTS.md)
-- Travail en cours : [GitHub Issues](https://github.com/fouteox/tauri-fadogen/issues)
+- Travail en cours : [GitHub Issues](https://github.com/fouteox/fadogen-app/issues)

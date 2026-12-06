@@ -1,9 +1,8 @@
 name: CI
 
-# Runs on the maintainer's Mac, in a persistent Lima VM labelled `lima`
-# (gitops operations/ci-runners), so no runner minute is billed and every pull
-# request gets the guard. That VM keeps its system between jobs, which is why
-# no job here receives a secret or a write permission.
+# Runs on GitHub-hosted runners, which start empty for every job, so a pull
+# request from a fork never reaches a machine that outlives it. Pull request
+# code runs here, which is why no job receives a secret or a write permission.
 on:
   pull_request:
     branches: [main]
@@ -26,7 +25,7 @@ permissions:
 # side by side and a broken Rust build still reports the frontend verdict.
 jobs:
   frontend:
-    runs-on: [self-hosted, linux, ARM64, lima]
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 15
     steps:
       # Pinned like review-rules.yml. A retargeted tag here would run
@@ -155,9 +154,11 @@ jobs:
     # cross-target-check.yml covers macOS and Windows on demand, and
     # release.yml still builds all four targets.
     # The runner is ARM64. Every service build this job qualifies is
-    # published for linux-arm64 as well as linux-x86_64.
-    runs-on: [self-hosted, linux, ARM64, lima]
-    timeout-minutes: 30
+    # published for linux-arm64 as well as linux-x86_64. Ubuntu 26.04 rather
+    # than 24.04 because its Podman clears the 5.4 floor of engine.rs, which
+    # the database qualification below runs against, where 24.04 ships 4.9.
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 60
     env:
       RUSTUP_MAX_RETRIES: 10
       # Keep debug assertions while leaving space for OCI qualification and caches.
@@ -208,16 +209,6 @@ jobs:
           echo "::error::apt-get failed after 3 attempts"
           exit 1
 
-      # The runner keeps ~/.cargo and ~/.rustup between jobs, but not the PATH
-      # entry the action below adds for the job it runs in. Without it the
-      # action finds no rustup and downloads the 20 MB installer again on every
-      # job: 62 s on 2026-12-05, and a failed job when that download was cut.
-      - name: Reuse the rustup of the runner
-        run: |
-          if [ -x "$HOME/.cargo/bin/rustup" ]; then
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          fi
-
       # This SHA is the action's `stable` branch, so it still installs whatever
       # stable is on the day it runs: the pin freezes the action's code, not
       # the compiler. That matches release.yml, which builds the shipped
@@ -230,46 +221,16 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      # The build directory stays on this VM's disk, outside the workspace that
-      # checkout wipes. The runner is persistent, serves this repository alone
-      # and takes one job at a time, so what a job compiles is already where the
-      # next one looks for it. A cache action packed the same directory, sent
-      # it to GitHub and brought it back: over the 40 runs before 2026-12-05
-      # the restore took 37 s at the median and the save 25 s, the archive
-      # weighed 911 MB, and on a slow uplink one save reached 1,008 s. A cache
-      # saved by a pull request is also invisible to the others, so a pull
-      # request opened before main had saved one for the current compiler
-      # built the 912 crates again and sent its own copy.
-      # cross-target-check.yml and release.yml run on hosted runners, which
-      # start empty: they keep their cache action.
-      # Cargo never removes what it stops using. A new compiler rebuilds
-      # everything under names of its own and a dependency bump leaves the
-      # previous version behind, so the directory is emptied when `rustc -vV`
-      # changes and whenever it passes the ceiling. The job after that pays one
-      # cold build.
-      - name: Keep the build directory on the runner
-        env:
-          CEILING_MB: "20000"
-        run: |
-          set -euo pipefail
-          store="$HOME/.cache/fadogen-ci"
-          target="$store/target"
-          mkdir -p "$target"
-          toolchain="$(rustc -vV)"
-          size="$(du -sm "$target" | cut -f1)"
-          if [ "$(cat "$store/toolchain" 2>/dev/null || true)" != "$toolchain" ]; then
-            echo "New compiler, ${size} MB of build directory emptied"
-            rm -rf "$target"
-          elif [ "$size" -ge "$CEILING_MB" ]; then
-            echo "Build directory at ${size} MB, over ${CEILING_MB} MB, emptied"
-            rm -rf "$target"
-          else
-            echo "Build directory at ${size} MB, kept"
-          fi
-          mkdir -p "$target"
-          printf '%s\n' "$toolchain" > "$store/toolchain"
-          echo "CARGO_TARGET_DIR=$target" >> "$GITHUB_ENV"
-          df -h "$store"
+      # Same settings as cross-target-check.yml, plus one: only main saves.
+      # A cache saved by a pull request is visible to that pull request alone,
+      # so saving there would upload the whole target directory for a single
+      # reader, and every pull request opened after main has saved one starts
+      # from it anyway.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # tauri.conf.json declares `bundle.resources` globs into
       # src-tauri/resources/, which is gitignored and filled by
@@ -281,14 +242,6 @@ jobs:
       # their availability. The globs only ever look at names, and nothing this
       # job runs reads the contents: the whole suite passes against empty
       # files. The real binaries stay where they matter, in release.yml.
-      # The placeholders take the date of this workflow file, not the date of
-      # the job. checkout removes them with the rest of the ignored files, and
-      # placeholders touched seconds earlier made cargo rebuild the crate on
-      # every job: `Dirty fadogen: the file resources/php-ci.placeholder has
-      # changed`. git rewrites this file only when it differs from the last
-      # checkout on the runner, so the date moves when the list below can have
-      # changed and holds otherwise, and a job whose Rust sources did not
-      # change compiles nothing.
       - name: Stub bundled resources
         id: resources
         run: |
@@ -300,7 +253,6 @@ jobs:
                 src-tauri/resources/mailpit \
                 src-tauri/resources/composer.phar \
                 src-tauri/resources/fadogen-shim
-          touch -r .github/workflows/ci.yml src-tauri/resources/* src-tauri/resources
 
       # Same reasoning as the frontend job: independent defects should surface
       # together, so each check below runs even after a failed sibling. The
@@ -324,8 +276,8 @@ jobs:
       # error planted in crates/fadogen-shim: bare `cargo check` and `cargo test`
       # both exit 0, `--workspace` exits 101. It also brings the shim's 9 unit
       # tests into `cargo test`, where they had never run.
-      # `--locked` because Renovate opens dependency bumps on this repository
-      # hourly (#90). Without it, a Cargo.toml whose Cargo.lock was not updated
+      # `--locked` because Dependabot opens dependency bumps on this repository
+      # every week (#90). Without it, a Cargo.toml whose Cargo.lock was not updated
       # makes cargo re-resolve and rewrite the lockfile inside the runner: the
       # check passes, the rewrite dies with the runner, and the repository is
       # left with a stale lockfile. Measured: exit 0 and a changed lockfile
@@ -363,11 +315,11 @@ jobs:
         run: cargo test --workspace --locked
 
       # The qualification below fetches each service's published build into
-      # src-tauri/.fixtures, which the step after this one points at a directory
-      # of the runner named after the digest of the metadata files themselves:
-      # a newly published version starts from an empty directory instead of
-      # being served a stale build, and a rerun downloads nothing. The platform
-      # pair follows the runner, with the arm64 spelling the binaries host uses.
+      # src-tauri/.fixtures, which the step after this one restores from a cache
+      # keyed on the digest of the metadata files themselves: a newly published
+      # version starts from an empty directory instead of being served a stale
+      # build, and a rerun downloads nothing. The platform pair follows the
+      # runner, with the arm64 spelling the binaries host uses.
       # Reverb is a Laravel application rather than a binary, so it publishes
       # one build for every platform, and so does Composer, a phar. PHP and
       # Composer serve the generation bench further down, which also keeps
@@ -389,28 +341,16 @@ jobs:
           } | sha256sum | cut -d' ' -f1)
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
-      # On the runner's disk for the reason the build directory is: a cache
-      # action sent these 242 MB to GitHub, 93 to 505 s in the logs of early
-      # December 2026. Directories of earlier digests go, so the disk holds
-      # one set of builds.
-      # Only with a digest: when the step above fails there is none, and an
-      # empty name would prune every directory. The benches then fetch into
-      # the workspace, as on a machine that kept nothing.
-      - name: Keep service builds on the runner
+      # Only with a digest: when the step above fails there is none, and the
+      # benches then fetch into the workspace, as on a machine that kept
+      # nothing. The key holds the whole digest, so no build of an earlier
+      # version is ever restored.
+      - name: Keep service builds between runs
         if: ${{ !cancelled() && steps.service-fixtures.outcome == 'success' }}
-        env:
-          KEY: ${{ steps.service-fixtures.outputs.key }}
-        run: |
-          set -euo pipefail
-          if [[ ! "$KEY" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error::No digest of the service metadata: nothing pruned, nothing linked"
-            exit 1
-          fi
-          store="$HOME/.cache/fadogen-ci/fixtures"
-          mkdir -p "$store/$KEY"
-          find "$store" -mindepth 1 -maxdepth 1 ! -name "$KEY" -exec rm -rf {} +
-          ln -sfn "$store/$KEY" src-tauri/.fixtures
-          du -sh "$store/$KEY"
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: src-tauri/.fixtures
+          key: service-fixtures-${{ runner.os }}-${{ runner.arch }}-${{ steps.service-fixtures.outputs.key }}
 
       # What a generated project writes has to match what the native services
       # run on. These benches fetch each service's own build, start a
@@ -446,7 +386,27 @@ jobs:
           FADOGEN_DISPOSABLE_GENERATION_TESTS: "1"
         run: cargo test --locked --lib real_generation_tests -- --ignored --nocapture
 
-      # Real database images run only in CI, under the VM's rootless Podman.
+      # The runner image installs MySQL, and with it an AppArmor profile that
+      # attaches to any /usr/sbin/mysqld by path. Rootless Podman runs its
+      # containers unconfined, so that profile confines the mysqld of the
+      # pinned image too: denied /etc/my.cnf and its own error messages, it
+      # opens its compiled-in socket instead of the one its clients read from
+      # the same file. Unloading the profile leaves the image's server as its
+      # image describes it, and the check fails if one is still loaded.
+      - name: Unload the host's mysqld AppArmor profile
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        timeout-minutes: 2
+        run: |
+          grep -l /usr/sbin/mysqld /etc/apparmor.d/* 2>/dev/null | while read -r profile; do
+            echo "Unloading $profile"
+            sudo apparmor_parser --remove "$profile"
+          done
+          if sudo grep mysqld /sys/kernel/security/apparmor/profiles; then
+            echo "::error::A mysqld AppArmor profile is still loaded"
+            exit 1
+          fi
+
+      # Real database images run only in CI, under the runner's rootless Podman.
       # No ports are published and the tests remove their containers, volumes
       # and networks. All but the first carry a project's data across both
       # switches between two real servers, one playing the native instance.

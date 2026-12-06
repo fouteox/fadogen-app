@@ -6,7 +6,7 @@ Chaque affirmation porte sa commande et sa sortie. Ce qui est lu et non mesuré 
 
 ## Ouverture du portail par #193
 
-Le 2026-09-18, [#193](https://github.com/fouteox/tauri-fadogen/issues/193) ouvre `supports_container_mode` à Linux dans le code, x86_64 comme aarch64, sans liste de distributions ni garde d'architecture. Le plancher Podman 5.4 et la sonde d'écriture sont les gardes d'un hôte que personne n'a mesuré, et un pod qui ne démarre pas attrape un pasta refusé. Windows et macOS Intel restent refusés. Le banc ne porte plus aucun correctif local à la VM : `open-portal.sh` et son étape sont supprimés, et l'arbre tourne tel que l'hôte l'envoie.
+Le 2026-09-18, [#193](https://github.com/fouteox/fadogen-app/issues/193) ouvre `supports_container_mode` à Linux dans le code, x86_64 comme aarch64, sans liste de distributions ni garde d'architecture. Le plancher Podman 5.4 et la sonde d'écriture sont les gardes d'un hôte que personne n'a mesuré, et un pod qui ne démarre pas attrape un pasta refusé. Windows et macOS Intel restent refusés. Le banc ne porte plus aucun correctif local à la VM : `open-portal.sh` et son étape sont supprimés, et l'arbre tourne tel que l'hôte l'envoie.
 
 Distributions qualifiées, par ce banc et par celui de [#147](container-mode-linux-rootless.md), toutes deux en arm64 sur VM Tart :
 
@@ -20,9 +20,9 @@ Non mesuré, et ouvert quand même :
 
 - x86_64, toutes les VM étant arm64.
 
-Ubuntu 26.04, serveur et poste de bureau, s'ajoute le 2026-11-16 par le banc de [#194](https://github.com/fouteox/tauri-fadogen/issues/194), qui mesure aussi AppArmor, `network-online.target` sous NetworkManager et le refus du linger par une règle polkit durcie : voir [sa note](container-mode-ubuntu-2604-bench.md).
+Ubuntu 26.04, serveur et poste de bureau, s'ajoute le 2026-11-16 par le banc de [#194](https://github.com/fouteox/fadogen-app/issues/194), qui mesure aussi AppArmor, `network-online.target` sous NetworkManager et le refus du linger par une règle polkit durcie : voir [sa note](container-mode-ubuntu-2604-bench.md).
 
-Prérequis de Fedora 42 : le paquet `libxcrypt-compat`, par `sudo dnf install libxcrypt-compat`. Le PHP-FPM natif publié pour `linux-arm64` cherche `libcrypt.so.1`, que Fedora ne livre plus par défaut, et ne démarre pas sans lui. Le défaut frappe le PHP natif que le portail soit ouvert ou fermé, et le retour au natif d'un projet conteneur le rencontre. Faute du paquet, l'app nomme désormais la bibliothèque : depuis [#208](https://github.com/fouteox/tauri-fadogen/issues/208), un service natif que le chargeur dynamique refuse rend l'erreur `missingSharedLibrary`, qui porte le service et `libcrypt.so.1`, au lieu d'un code de sortie 127. L'app ne devine pas le nom du paquet, d'où ce prérequis, qui reste nommé tant que le build de PHP suivi par fadogen/binaries#19 n'est pas corrigé, et `libxcrypt-compat` reste dans les paquets Fedora du pilote.
+Prérequis de Fedora 42 : le paquet `libxcrypt-compat`, par `sudo dnf install libxcrypt-compat`. Le PHP-FPM natif publié pour `linux-arm64` cherche `libcrypt.so.1`, que Fedora ne livre plus par défaut, et ne démarre pas sans lui. Le défaut frappe le PHP natif que le portail soit ouvert ou fermé, et le retour au natif d'un projet conteneur le rencontre. Faute du paquet, l'app nomme désormais la bibliothèque : depuis [#208](https://github.com/fouteox/fadogen-app/issues/208), un service natif que le chargeur dynamique refuse rend l'erreur `missingSharedLibrary`, qui porte le service et `libcrypt.so.1`, au lieu d'un code de sortie 127. L'app ne devine pas le nom du paquet, d'où ce prérequis, qui reste nommé tant que le build de PHP suivi par fadogen/binaries#19 n'est pas corrigé, et `libxcrypt-compat` reste dans les paquets Fedora du pilote.
 
 L'étape qui prouvait le portail fermé, `linux_bench_main_keeps_the_portal_closed`, est remplacée par sa preuve inverse, `linux_bench_detects_an_available_engine` : sur l'arbre intact, un vrai Moteur au-dessus du plancher répond et plus rien ne bloque. Le geste réel qui suivait le refus n'a plus d'objet, les entrées du banc le jouant sur les trois projets.
 
@@ -48,13 +48,13 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1243 filtered out; f
 | Réentrée de MariaDB 12             | 16,0 s    | 16,4 s    |
 | Passe de lancement après le reboot | 115 ms    | 111 ms    |
 
-Chaque geste rend `Ok(())`, tirage des images compris à la première entrée, et la passe de lancement rend `None`, `linger_warning=None` et `network_online_warning=None`. La sonde d'écriture passe sur l'arbre du projet et refuse l'arbre de root, par `Permission denied` sous Debian et par le `lsetxattr` du relabel sous Fedora, qui rend `AVC today: 0`. La suite entière du crate rend sur les deux distributions `1223 passed; 1 failed; 20 ignored`, le seul échec étant celui de `vp::watcher`, issue [#214](https://github.com/fouteox/tauri-fadogen/issues/214).
+Chaque geste rend `Ok(())`, tirage des images compris à la première entrée, et la passe de lancement rend `None`, `linger_warning=None` et `network_online_warning=None`. La sonde d'écriture passe sur l'arbre du projet et refuse l'arbre de root, par `Permission denied` sous Debian et par le `lsetxattr` du relabel sous Fedora, qui rend `AVC today: 0`. La suite entière du crate rend sur les deux distributions `1223 passed; 1 failed; 20 ignored`, le seul échec étant celui de `vp::watcher`, issue [#214](https://github.com/fouteox/fadogen-app/issues/214).
 
-Décisions portées par les défauts que le banc a ouverts : [#203](https://github.com/fouteox/tauri-fadogen/issues/203) à [#207](https://github.com/fouteox/tauri-fadogen/issues/207) sont corrigées et fermées, [#208](https://github.com/fouteox/tauri-fadogen/issues/208) et [#209](https://github.com/fouteox/tauri-fadogen/issues/209), qui ne bloquaient pas l'ouverture, sont corrigées à leur tour, la seconde au [rejeu pour #209](#rejeu-pour-209), [#214](https://github.com/fouteox/tauri-fadogen/issues/214), l'échec de `vp::watcher` sous Linux, est corrigée au [rejeu pour #214](#rejeu-pour-214) et étrangère au mode conteneur.
+Décisions portées par les défauts que le banc a ouverts : [#203](https://github.com/fouteox/fadogen-app/issues/203) à [#207](https://github.com/fouteox/fadogen-app/issues/207) sont corrigées et fermées, [#208](https://github.com/fouteox/fadogen-app/issues/208) et [#209](https://github.com/fouteox/fadogen-app/issues/209), qui ne bloquaient pas l'ouverture, sont corrigées à leur tour, la seconde au [rejeu pour #209](#rejeu-pour-209), [#214](https://github.com/fouteox/fadogen-app/issues/214), l'échec de `vp::watcher` sous Linux, est corrigée au [rejeu pour #214](#rejeu-pour-214) et étrangère au mode conteneur.
 
 ## Rejeu pour #203 et #204
 
-Rejeu du 2026-09-18, sur la branche qui corrige [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204), par `make test-linux-bench` d'un seul tenant, une VM jetable par distribution, 4 vCPU et 12 Gio, `rustc` étant tué à 6 Gio quand la suite entière du crate compile. Aucun contournement : à cette date le portail était le seul correctif local à la VM, et [#193](#ouverture-du-portail-par-193) l'a retiré depuis. Les mesures de #192 plus bas restent celles de leur jour, contournements compris.
+Rejeu du 2026-09-18, sur la branche qui corrige [#203](https://github.com/fouteox/fadogen-app/issues/203) et [#204](https://github.com/fouteox/fadogen-app/issues/204), par `make test-linux-bench` d'un seul tenant, une VM jetable par distribution, 4 vCPU et 12 Gio, `rustc` étant tué à 6 Gio quand la suite entière du crate compile. Aucun contournement : à cette date le portail était le seul correctif local à la VM, et [#193](#ouverture-du-portail-par-193) l'a retiré depuis. Les mesures de #192 plus bas restent celles de leur jour, contournements compris.
 
 Le correctif est une attente partagée, `mode::member_wait::settled` : tant que le membre répond `activating`, `is-active` est relu toutes les 250 ms, dans la borne du `TimeoutStartSec` que son Unit écrit. `database::finish` l'appelle pour le membre base, et la copie vers le conteneur pour le membre où elle s'exécute, base ou cache.
 
@@ -92,7 +92,7 @@ Le sens du retour au natif n'a pas été mesuré pour cette fenêtre : lu dans l
 
 ## Rejeu pour #207
 
-Rejeu du 2026-09-18 sur Debian 13 puis Fedora 42, sur la branche qui corrige [#207](https://github.com/fouteox/tauri-fadogen/issues/207), par `make test-linux-bench LINUX_BENCH_DISTRO=debian`, une VM jetable à 4 vCPU et 12 Gio. L'ajout de `/usr/sbin` au `PATH` est retiré de `bench-env.sh`, et aucun autre script du banc n'appelle `getcap`. Le seul `setcap` du pilote passe par `sudo`, dont le `secure_path` de Debian porte `/usr/sbin`, lu dans `/etc/sudoers` de la VM.
+Rejeu du 2026-09-18 sur Debian 13 puis Fedora 42, sur la branche qui corrige [#207](https://github.com/fouteox/fadogen-app/issues/207), par `make test-linux-bench LINUX_BENCH_DISTRO=debian`, une VM jetable à 4 vCPU et 12 Gio. L'ajout de `/usr/sbin` au `PATH` est retiré de `bench-env.sh`, et aucun autre script du banc n'appelle `getcap`. Le seul `setcap` du pilote passe par `sudo`, dont le `secure_path` de Debian porte `/usr/sbin`, lu dans `/etc/sudoers` de la VM.
 
 Le correctif cherche `getcap` dans les entrées absolues du `PATH`, puis dans `/usr/sbin` et `/sbin`. La lecture rend un `Result` : un outil introuvable, ou un `getcap` qui se plaint sur stderr en sortant en 0 comme le fait celui de libcap, remonte sous son propre `kind` d'erreur, et seule une capacité lue comme absente renvoie encore vers la PKI.
 
@@ -115,7 +115,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1241 filtered out; f
 ActiveEnterTimestamp=Fri 2026-09-18 18:37:15 UTC
 ```
 
-Le reste du banc passe comme au [rejeu précédent](#rejeu-pour-203-et-204), pilote sorti en 0 : les trois entrées et retours, MariaDB 12, MySQL 9 et PostgreSQL 18, les services partagés et le proxy. La suite entière du crate rend `1221 passed; 1 failed`, le seul échec étant celui de `vp::watcher`, issue [#214](https://github.com/fouteox/tauri-fadogen/issues/214).
+Le reste du banc passe comme au [rejeu précédent](#rejeu-pour-203-et-204), pilote sorti en 0 : les trois entrées et retours, MariaDB 12, MySQL 9 et PostgreSQL 18, les services partagés et le proxy. La suite entière du crate rend `1221 passed; 1 failed`, le seul échec étant celui de `vp::watcher`, issue [#214](https://github.com/fouteox/fadogen-app/issues/214).
 
 Fedora 42 rejouée le même jour sur le même arbre, pilote sorti en 0. `getcap` y vit dans `/usr/bin`, donc dans le `PATH` : le rejeu prouve que la résolution ne casse pas le cas qui marchait.
 
@@ -132,7 +132,7 @@ Le même relevé fait par `tart exec … sudo -u admin` aurait menti : `sudo` im
 
 ## Rejeu pour #209
 
-Rejeu du 2026-09-18 sur Debian 13, sur l'arbre du commit `5b879e35` de la branche qui corrige [#209](https://github.com/fouteox/tauri-fadogen/issues/209), par `make test-linux-bench LINUX_BENCH_DISTRO=debian`, une VM jetable à 4 vCPU et 12 Gio, pilote sorti en 0. Le `pkill -o php-fpm` que `round-trip.sh` jouait avant chaque retour est retiré : le PHP-FPM laissé par le processus de test précédent est désormais l'affaire du nettoyage d'orphelin de l'app, qui remonte du processus lu sur le port à son maître avant de tuer.
+Rejeu du 2026-09-18 sur Debian 13, sur l'arbre du commit `5b879e35` de la branche qui corrige [#209](https://github.com/fouteox/fadogen-app/issues/209), par `make test-linux-bench LINUX_BENCH_DISTRO=debian`, une VM jetable à 4 vCPU et 12 Gio, pilote sorti en 0. Le `pkill -o php-fpm` que `round-trip.sh` jouait avant chaque retour est retiré : le PHP-FPM laissé par le processus de test précédent est désormais l'affaire du nettoyage d'orphelin de l'app, qui remonte du processus lu sur le port à son maître avant de tuer.
 
 Le premier retour ne croise aucun orphelin. Les deux suivants le croisent, la lecture du port y rend un worker, et le maître tombe au premier essai :
 
@@ -145,13 +145,13 @@ Le premier retour ne croise aucun orphelin. Les deux suivants le croisent, la le
 [bench] return in 7.396706354s: Ok(())
 ```
 
-Le banc d'origine épuisait ses trois essais sur des workers et rendait `PortInUse`. Le reste du banc passe comme aux rejeux précédents : les trois entrées et retours, les services partagés et le proxy, la passe de lancement après le reboot. La suite entière du crate rend `1238 passed; 1 failed; 20 ignored`, le seul échec étant celui de `vp::watcher`, issue [#214](https://github.com/fouteox/tauri-fadogen/issues/214).
+Le banc d'origine épuisait ses trois essais sur des workers et rendait `PortInUse`. Le reste du banc passe comme aux rejeux précédents : les trois entrées et retours, les services partagés et le proxy, la passe de lancement après le reboot. La suite entière du crate rend `1238 passed; 1 failed; 20 ignored`, le seul échec étant celui de `vp::watcher`, issue [#214](https://github.com/fouteox/fadogen-app/issues/214).
 
 Non joué : Fedora 42, le chemin ne dépendant pas de la distribution, et le cas où la lecture du port rend le maître lui-même, que seul le test de la fonction pure tient. Le commit qui suit l'arbre joué ne fait que resserrer la visibilité du module.
 
 ## Rejeu pour #214
 
-Rejeu du 2026-09-19 sur Debian 13, noyau `6.12.105+deb13-arm64`, sur l'arbre du commit `523688fd` de la branche qui corrige [#214](https://github.com/fouteox/tauri-fadogen/issues/214), par `make test-linux-bench LINUX_BENCH_DISTRO=debian` avec `FADOGEN_LINUX_BENCH_HOLD`, une VM jetable à 4 vCPU et 12 Gio, pilote sorti en 0. La suite entière du crate rend `1241 passed; 0 failed; 20 ignored` : le dernier échec sous Linux est tombé.
+Rejeu du 2026-09-19 sur Debian 13, noyau `6.12.105+deb13-arm64`, sur l'arbre du commit `523688fd` de la branche qui corrige [#214](https://github.com/fouteox/fadogen-app/issues/214), par `make test-linux-bench LINUX_BENCH_DISTRO=debian` avec `FADOGEN_LINUX_BENCH_HOLD`, une VM jetable à 4 vCPU et 12 Gio, pilote sorti en 0. La suite entière du crate rend `1241 passed; 0 failed; 20 ignored` : le dernier échec sous Linux est tombé.
 
 La trace est prise ensuite à la main dans la VM retenue, par un `eprintln!` de chaque événement reçu par le debouncer, posé dans la seule VM. Sur le watcher de `main`, `f9c53b30`, `installing_a_version_by_hand_emits_one_env_changed_event` joué trois fois rend trois fois la même chose :
 
@@ -173,7 +173,7 @@ Non joué : Fedora 42, inotify ne dépendant pas de la distribution, et la séqu
 
 ## Rejeu pour #313
 
-Rejeu du 2026-09-28 sur Debian 13, sur l'arbre du commit `e73a859c` de la branche qui corrige [#313](https://github.com/fouteox/tauri-fadogen/issues/313), par `make test-linux-bench` d'un seul tenant, une VM jetable à 4 vCPU et 12 Gio, pilote sorti en 0. Le Proxy local sert désormais son API d'administration sur `admin.sock`, dans le dossier de données de Caddy, en mode `0600`, et plus sur `localhost:2019`.
+Rejeu du 2026-09-28 sur Debian 13, sur l'arbre du commit `e73a859c` de la branche qui corrige [#313](https://github.com/fouteox/fadogen-app/issues/313), par `make test-linux-bench` d'un seul tenant, une VM jetable à 4 vCPU et 12 Gio, pilote sorti en 0. Le Proxy local sert désormais son API d'administration sur `admin.sock`, dans le dossier de données de Caddy, en mode `0600`, et plus sur `localhost:2019`.
 
 Deux étapes suivent la passe de lancement. La première sonde le Proxy local que cette passe a démarré, depuis le membre PHP du pod de `benchmaria`, par la passerelle `169.254.1.3` que pasta mappe sur le loopback de l'hôte. Le témoin joint le port HTTP du même Caddy par la même passerelle, pour qu'un port d'administration muet ne soit pas une passerelle morte. La seconde joue la qualification ignorée sur le Caddy 2.11.4 épinglé de la VM.
 
@@ -193,15 +193,15 @@ test domain::services::caddy::admin_socket_tests::the_proxy_local_serves_its_adm
 
 curl sort en 7, connexion refusée, sur les trois requêtes, alors que le triage du 2026-09-27 lisait 403 sans `Host` forgé, 200 avec, et un `POST /load` que l'hôte servait aussitôt. Le rechargement de l'app, `caddy reload --config`, rejoint le socket par l'adresse que le Caddyfile porte.
 
-Défaut du banc trouvé en chemin : `bench_state` n'appelait pas `ensure_certs_generated`, que tout lancement de l'app appelle. Le dossier `pki` restait vide, et le Proxy local que la passe de lancement réconcilie paniquait sur la racine absente, dans `caddypki.(*CA).Provision`, par `index out of range [0] with length 0`, avec ou sans la directive `admin`. La passe rendait `InitFailed("... Caddy exited during startup (exit status: 2)")`. `bench_state` génère désormais l'autorité, et la passe rend `None` en 232 ms. Les rejeux précédents rendaient `None` sans ce correctif : la cause de l'écart n'est pas isolée. La piste la plus probable, non vérifiée, est la surveillance de démarrage des singletons de [#219](https://github.com/fouteox/tauri-fadogen/issues/219), qui fait remonter la mort de Caddy.
+Défaut du banc trouvé en chemin : `bench_state` n'appelait pas `ensure_certs_generated`, que tout lancement de l'app appelle. Le dossier `pki` restait vide, et le Proxy local que la passe de lancement réconcilie paniquait sur la racine absente, dans `caddypki.(*CA).Provision`, par `index out of range [0] with length 0`, avec ou sans la directive `admin`. La passe rendait `InitFailed("... Caddy exited during startup (exit status: 2)")`. `bench_state` génère désormais l'autorité, et la passe rend `None` en 232 ms. Les rejeux précédents rendaient `None` sans ce correctif : la cause de l'écart n'est pas isolée. La piste la plus probable, non vérifiée, est la surveillance de démarrage des singletons de [#219](https://github.com/fouteox/fadogen-app/issues/219), qui fait remonter la mort de Caddy.
 
 Étrangers à #313, au même banc : la suite entière du crate rend `1573 passed; 2 failed; 27 ignored`, les deux échecs étant des tests de l'intégration zsh, `a_zdotdir_set_by_zshenv_moves_only_the_later_files` et `every_zsh_puts_the_shims_directory_first`, sur une VM où `which zsh` ne rend rien. Et `shared.sh` ne récupère plus l'archive de Typesense, `gzip: stdin: not in gzip format`, si bien que la ligne « typesense from the member » reste vide.
 
-Non joué : Fedora 42, la directive ne dépendant pas de la distribution, et Windows, porté par [#315](https://github.com/fouteox/tauri-fadogen/issues/315).
+Non joué : Fedora 42, la directive ne dépendant pas de la distribution, et Windows, porté par [#315](https://github.com/fouteox/fadogen-app/issues/315).
 
 ## Rejeu pour #367
 
-Rejeu du 2026-11-16 sur Ubuntu 26.04 serveur, sur l'arbre du commit `9f461728` de la branche qui corrige [#367](https://github.com/fouteox/tauri-fadogen/issues/367), par `make test-linux-bench LINUX_BENCH_DISTRO=ubuntu`, pilote sorti en 0. Le banc rejoue désormais la passe de lancement une seconde fois sans reboot : le Caddy de la première passe survit au processus de test, comme il survit à une app tuée sans son cycle de fermeture, et porte la capacité de fichier qui le rend non dumpable.
+Rejeu du 2026-11-16 sur Ubuntu 26.04 serveur, sur l'arbre du commit `9f461728` de la branche qui corrige [#367](https://github.com/fouteox/fadogen-app/issues/367), par `make test-linux-bench LINUX_BENCH_DISTRO=ubuntu`, pilote sorti en 0. Le banc rejoue désormais la passe de lancement une seconde fois sans reboot : le Caddy de la première passe survit au processus de test, comme il survit à une app tuée sans son cycle de fermeture, et porte la capacité de fichier qui le rend non dumpable.
 
 ```
 == launch pass after the reboot
@@ -221,19 +221,19 @@ Rejoué le même jour sur l'arbre du commit `b799282b`, qui ajoute la lecture du
 
 ## Ce qui contredit ou déplace l'existant
 
-À lire d'abord. Sept défauts, chacun devenu une issue du milestone, aucun corrigé par ce banc. [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204) le sont depuis, voir le [rejeu](#rejeu-pour-203-et-204), qui renverse aussi le diagnostic du second. [#207](https://github.com/fouteox/tauri-fadogen/issues/207) l'est aussi, voir son [rejeu](#rejeu-pour-207).
+À lire d'abord. Sept défauts, chacun devenu une issue du milestone, aucun corrigé par ce banc. [#203](https://github.com/fouteox/fadogen-app/issues/203) et [#204](https://github.com/fouteox/fadogen-app/issues/204) le sont depuis, voir le [rejeu](#rejeu-pour-203-et-204), qui renverse aussi le diagnostic du second. [#207](https://github.com/fouteox/fadogen-app/issues/207) l'est aussi, voir son [rejeu](#rejeu-pour-207).
 
-- **La première bascule d'un projet qui porte une base échoue à chaque fois sur un hôte local.** `database::finish` lit l'état du membre base juste après le `restart` du pod, le trouve `activating` et le tient pour indéterminé. Reproduit sur les deux distributions, et le geste rejoué échoue de même tant que le défaut est là. Sous macOS l'aller-retour de `podman machine ssh` cachait la course. Issue [#203](https://github.com/fouteox/tauri-fadogen/issues/203).
-- **La copie sauvegarde le membre avant que son serveur réponde.** L'Unit lit `active` 0,6 s avant que MariaDB accepte une connexion, et la phase de sauvegarde tombe dans cette fenêtre : `the target could not be saved`. Issue [#204](https://github.com/fouteox/tauri-fadogen/issues/204).
-- **Un échec entre l'écriture du mode et la copie fait perdre les données natives.** Le premier geste qui aboutit ensuite ne se voit plus entrant, réussit sur une base vide, et le retour au natif recopie ce vide sur l'instance native en effaçant la sauvegarde, chaque geste répondant `Ok`. Indépendant de la plateforme, révélé ici par les deux défauts précédents. Issue [#205](https://github.com/fouteox/tauri-fadogen/issues/205), qui touche l'amendement de #142 à l'ADR 0025.
-- **Sept tests de `mode::manager` échouent sous Linux**, le code qu'ils traversent lisant la plateforme courante. Issue [#206](https://github.com/fouteox/tauri-fadogen/issues/206).
-- **Le Proxy local ne démarre pas sous Debian** : `getcap` vit dans `/usr/sbin`, hors du `PATH` d'un utilisateur, et l'app conclut que Caddy n'a pas sa capacité. Issue [#207](https://github.com/fouteox/tauri-fadogen/issues/207).
-- **Le PHP-FPM natif de `linux-arm64` ne démarre pas sous Fedora 42**, faute de `libcrypt.so.1`. Issue [#208](https://github.com/fouteox/tauri-fadogen/issues/208).
-- **Le nettoyage d'un PHP-FPM orphelin tue des workers et non le maître.** Issue [#209](https://github.com/fouteox/tauri-fadogen/issues/209). Corrigé, voir le [rejeu pour #209](#rejeu-pour-209).
+- **La première bascule d'un projet qui porte une base échoue à chaque fois sur un hôte local.** `database::finish` lit l'état du membre base juste après le `restart` du pod, le trouve `activating` et le tient pour indéterminé. Reproduit sur les deux distributions, et le geste rejoué échoue de même tant que le défaut est là. Sous macOS l'aller-retour de `podman machine ssh` cachait la course. Issue [#203](https://github.com/fouteox/fadogen-app/issues/203).
+- **La copie sauvegarde le membre avant que son serveur réponde.** L'Unit lit `active` 0,6 s avant que MariaDB accepte une connexion, et la phase de sauvegarde tombe dans cette fenêtre : `the target could not be saved`. Issue [#204](https://github.com/fouteox/fadogen-app/issues/204).
+- **Un échec entre l'écriture du mode et la copie fait perdre les données natives.** Le premier geste qui aboutit ensuite ne se voit plus entrant, réussit sur une base vide, et le retour au natif recopie ce vide sur l'instance native en effaçant la sauvegarde, chaque geste répondant `Ok`. Indépendant de la plateforme, révélé ici par les deux défauts précédents. Issue [#205](https://github.com/fouteox/fadogen-app/issues/205), qui touche l'amendement de #142 à l'ADR 0025.
+- **Sept tests de `mode::manager` échouent sous Linux**, le code qu'ils traversent lisant la plateforme courante. Issue [#206](https://github.com/fouteox/fadogen-app/issues/206).
+- **Le Proxy local ne démarre pas sous Debian** : `getcap` vit dans `/usr/sbin`, hors du `PATH` d'un utilisateur, et l'app conclut que Caddy n'a pas sa capacité. Issue [#207](https://github.com/fouteox/fadogen-app/issues/207).
+- **Le PHP-FPM natif de `linux-arm64` ne démarre pas sous Fedora 42**, faute de `libcrypt.so.1`. Issue [#208](https://github.com/fouteox/fadogen-app/issues/208).
+- **Le nettoyage d'un PHP-FPM orphelin tue des workers et non le maître.** Issue [#209](https://github.com/fouteox/fadogen-app/issues/209). Corrigé, voir le [rejeu pour #209](#rejeu-pour-209).
 
-Les cinq premières bloquent #193. Avec les défauts [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204) contournés dans la seule VM, tout le reste confirme les décisions de #184 à #191 : le dépôt par le canal local, `TimeoutStartSec=90` lu à `1min 30s` sous Fedora où le défaut vaut `45s`, la section `[Service]` d'un `.pod` transmise par un vrai Podman, `User=0:0` et `:z`, la Copie des données dans les deux sens pour les trois moteurs de base et les deux caches contre de vrais natifs, la passerelle `169.254.1.3`, le linger activé par l'app, l'avertissement network-online et son correctif, le retour après reboot, et zéro refus AVC.
+Les cinq premières bloquent #193. Avec les défauts [#203](https://github.com/fouteox/fadogen-app/issues/203) et [#204](https://github.com/fouteox/fadogen-app/issues/204) contournés dans la seule VM, tout le reste confirme les décisions de #184 à #191 : le dépôt par le canal local, `TimeoutStartSec=90` lu à `1min 30s` sous Fedora où le défaut vaut `45s`, la section `[Service]` d'un `.pod` transmise par un vrai Podman, `User=0:0` et `:z`, la Copie des données dans les deux sens pour les trois moteurs de base et les deux caches contre de vrais natifs, la passerelle `169.254.1.3`, le linger activé par l'app, l'avertissement network-online et son correctif, le retour après reboot, et zéro refus AVC.
 
-Un fait tranche une question que l'ADR 0025 laissait à la qualification live : le MySQL natif, initialisé par `mysqld --initialize-insecure`, ne porte que `root@localhost`, et la connexion venue du pod par la passerelle y correspond, la copie passant dans les deux sens. L'ADR ne reçoit pas d'amendement de ce banc : rien n'y est contredit, et la décision que [#205](https://github.com/fouteox/tauri-fadogen/issues/205) appelle lui reviendra.
+Un fait tranche une question que l'ADR 0025 laissait à la qualification live : le MySQL natif, initialisé par `mysqld --initialize-insecure`, ne porte que `root@localhost`, et la connexion venue du pod par la passerelle y correspond, la copie passant dans les deux sens. L'ADR ne reçoit pas d'amendement de ce banc : rien n'y est contredit, et la décision que [#205](https://github.com/fouteox/fadogen-app/issues/205) appelle lui reviendra.
 
 ## Comment le code tourne sur la VM
 
@@ -265,7 +265,7 @@ Fedora rend la même sortie avec `version: Some("5.8.2")`. Le portail s'ouvrait 
 >         self == Self::MACOS_ARM64 || self.os == "linux"
 ```
 
-Au banc de #192, deux autres correctifs locaux à la VM contournaient [#203](https://github.com/fouteox/tauri-fadogen/issues/203) et [#204](https://github.com/fouteox/tauri-fadogen/issues/204) pour mesurer la suite : `workaround-activating.py` attendait que le membre base quitte `activating`, `workaround-ready.py` laissait cinq secondes avant la sauvegarde. Les deux défauts corrigés dans le code, ces scripts sont supprimés, et le [rejeu](#rejeu-pour-203-et-204) tourne sans eux. Le portail, dernier correctif local à la VM, est parti avec [#193](#ouverture-du-portail-par-193) : le banc n'en porte plus aucun. Côté environnement, `libxcrypt-compat` est installé sous Fedora pour [#208](https://github.com/fouteox/tauri-fadogen/issues/208), et le Caddy épinglé reçoit `cap_net_bind_service` par `setcap`, ce que pose l'onboarding de l'app. zsh est installé sur les deux distributions, comme le fait le job Linux de la CI depuis [#295](https://github.com/fouteox/tauri-fadogen/issues/295) : `every_zsh_puts_the_shims_directory_first` et `a_zdotdir_set_by_zshenv_moves_only_the_later_files` lancent un vrai zsh, et la suite entière du crate rendait sans lui ces deux échecs au banc du 2026-09-28. Le `PATH` de `bench-env.sh` ne porte plus `/usr/sbin` : l'app résout `getcap` elle-même depuis [#207](https://github.com/fouteox/tauri-fadogen/issues/207), voir son [rejeu](#rejeu-pour-207).
+Au banc de #192, deux autres correctifs locaux à la VM contournaient [#203](https://github.com/fouteox/fadogen-app/issues/203) et [#204](https://github.com/fouteox/fadogen-app/issues/204) pour mesurer la suite : `workaround-activating.py` attendait que le membre base quitte `activating`, `workaround-ready.py` laissait cinq secondes avant la sauvegarde. Les deux défauts corrigés dans le code, ces scripts sont supprimés, et le [rejeu](#rejeu-pour-203-et-204) tourne sans eux. Le portail, dernier correctif local à la VM, est parti avec [#193](#ouverture-du-portail-par-193) : le banc n'en porte plus aucun. Côté environnement, `libxcrypt-compat` est installé sous Fedora pour [#208](https://github.com/fouteox/fadogen-app/issues/208), et le Caddy épinglé reçoit `cap_net_bind_service` par `setcap`, ce que pose l'onboarding de l'app. zsh est installé sur les deux distributions, comme le fait le job Linux de la CI depuis [#295](https://github.com/fouteox/fadogen-app/issues/295) : `every_zsh_puts_the_shims_directory_first` et `a_zdotdir_set_by_zshenv_moves_only_the_later_files` lancent un vrai zsh, et la suite entière du crate rendait sans lui ces deux échecs au banc du 2026-09-28. Le `PATH` de `bench-env.sh` ne porte plus `/usr/sbin` : l'app résout `getcap` elle-même depuis [#207](https://github.com/fouteox/fadogen-app/issues/207), voir son [rejeu](#rejeu-pour-207).
 
 ## Banc
 
@@ -282,27 +282,27 @@ Le pilote `scripts/testing/bench-linux-code.sh` et les scripts de `scripts/testi
 
 Le tableau est celui du banc de #192. Ses lignes « sans contournement » et « avec contournement » disent l'état de ce jour-là : au [rejeu](#rejeu-pour-203-et-204), le démarrage du pod, la réconciliation de la base et les quatre copies passent sans aucun contournement, sur les deux distributions.
 
-| Mesure du ticket                                    | Debian 13                                                                               | Fedora 42                                                                               |
-| --------------------------------------------------- | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| Dépôt par le canal local, retour au `daemon-reload` | passée                                                                                  | passée                                                                                  |
-| Démarrage du pod d'un Laravel réel                  | échouée sans contournement, [#203](https://github.com/fouteox/tauri-fadogen/issues/203) | échouée sans contournement, [#203](https://github.com/fouteox/tauri-fadogen/issues/203) |
-| `TimeoutStartSec=90` sur le pod et chaque membre    | passée                                                                                  | passée, défaut `45s`                                                                    |
-| Section `[Service]` d'un `.pod` sur un vrai Podman  | passée, 5.4.2                                                                           | passée, 5.8.2                                                                           |
-| Écriture du membre PHP, `User=0:0` et `:z`          | passée                                                                                  | passée, arbre relabellisé                                                               |
-| Sonde d'écriture                                    | passée, et refus prouvé                                                                 | passée, et refus prouvé                                                                 |
-| Réconciliation de la base                           | passée avec contournement                                                               | passée avec contournement                                                               |
-| Copie MariaDB 12, deux sens                         | passée avec contournements                                                              | passée avec contournements                                                              |
-| Copie MySQL 9, deux sens, natif en `root@localhost` | passée avec contournements                                                              | passée avec contournements                                                              |
-| Copie PostgreSQL 18, deux sens                      | passée avec contournements                                                              | passée avec contournements                                                              |
-| Copie du cache, Redis 8 et Valkey 9, deux sens      | passée avec contournements                                                              | passée avec contournements                                                              |
-| Mailpit et Typesense réels en `169.254.1.3`, SMTP   | passée                                                                                  | passée                                                                                  |
-| Reverb et Garage réels                              | non jouée                                                                               | non jouée                                                                               |
-| Proxy local vers le port publié                     | partielle, [#207](https://github.com/fouteox/tauri-fadogen/issues/207)                  | partielle                                                                               |
-| Linger activé par l'app                             | passée                                                                                  | passée                                                                                  |
-| Avertissement network-online et son correctif       | passée                                                                                  | cible active, rien à avertir                                                            |
-| Retour après reboot, `boot_id`, passe de lancement  | passée                                                                                  | passée                                                                                  |
-| Zéro refus AVC                                      | sans objet                                                                              | passée                                                                                  |
-| Interface, événements rendus, tray                  | non jouée                                                                               | non jouée                                                                               |
+| Mesure du ticket                                    | Debian 13                                                                             | Fedora 42                                                                             |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Dépôt par le canal local, retour au `daemon-reload` | passée                                                                                | passée                                                                                |
+| Démarrage du pod d'un Laravel réel                  | échouée sans contournement, [#203](https://github.com/fouteox/fadogen-app/issues/203) | échouée sans contournement, [#203](https://github.com/fouteox/fadogen-app/issues/203) |
+| `TimeoutStartSec=90` sur le pod et chaque membre    | passée                                                                                | passée, défaut `45s`                                                                  |
+| Section `[Service]` d'un `.pod` sur un vrai Podman  | passée, 5.4.2                                                                         | passée, 5.8.2                                                                         |
+| Écriture du membre PHP, `User=0:0` et `:z`          | passée                                                                                | passée, arbre relabellisé                                                             |
+| Sonde d'écriture                                    | passée, et refus prouvé                                                               | passée, et refus prouvé                                                               |
+| Réconciliation de la base                           | passée avec contournement                                                             | passée avec contournement                                                             |
+| Copie MariaDB 12, deux sens                         | passée avec contournements                                                            | passée avec contournements                                                            |
+| Copie MySQL 9, deux sens, natif en `root@localhost` | passée avec contournements                                                            | passée avec contournements                                                            |
+| Copie PostgreSQL 18, deux sens                      | passée avec contournements                                                            | passée avec contournements                                                            |
+| Copie du cache, Redis 8 et Valkey 9, deux sens      | passée avec contournements                                                            | passée avec contournements                                                            |
+| Mailpit et Typesense réels en `169.254.1.3`, SMTP   | passée                                                                                | passée                                                                                |
+| Reverb et Garage réels                              | non jouée                                                                             | non jouée                                                                             |
+| Proxy local vers le port publié                     | partielle, [#207](https://github.com/fouteox/fadogen-app/issues/207)                  | partielle                                                                             |
+| Linger activé par l'app                             | passée                                                                                | passée                                                                                |
+| Avertissement network-online et son correctif       | passée                                                                                | cible active, rien à avertir                                                          |
+| Retour après reboot, `boot_id`, passe de lancement  | passée                                                                                | passée                                                                                |
+| Zéro refus AVC                                      | sans objet                                                                            | passée                                                                                |
+| Interface, événements rendus, tray                  | non jouée                                                                             | non jouée                                                                             |
 
 ## Debian 13, le plancher
 
@@ -315,7 +315,7 @@ cargo test --locked --lib -- mode:: units:: podman::
 # test result: FAILED. 483 passed; 7 failed; 11 ignored
 ```
 
-Les sept échecs sont ceux de [#206](https://github.com/fouteox/tauri-fadogen/issues/206), tous dans `mode::manager::tests` :
+Les sept échecs sont ceux de [#206](https://github.com/fouteox/fadogen-app/issues/206), tous dans `mode::manager::tests` :
 
 ```
 a_deposited_unit_no_pod_copy_can_attribute_is_not_observed
@@ -355,7 +355,7 @@ Ils relient leurs conteneurs par un bridge nommé et ne disent donc rien de la p
 
 Chacun n'écoute que `127.0.0.1`, lu par `ss -ltnH`. Le MariaDB natif porte `root@127.0.0.1`, `root@::1` et `root@localhost`, le MySQL natif `root@localhost` seul, lus par `SELECT user,host FROM mysql.user`.
 
-### Défaut [#203](https://github.com/fouteox/tauri-fadogen/issues/203) : le membre `activating`
+### Défaut [#203](https://github.com/fouteox/fadogen-app/issues/203) : le membre `activating`
 
 Première entrée en conteneur, arbre de main, portail ouvert, sans contournement :
 
@@ -374,9 +374,9 @@ systemctl --user is-active fadogen-benchmaria-db.service   # active
 
 Le geste rejoué rend la même erreur en 1,4 s. Fedora la rend en 7,1 s.
 
-### Défaut [#204](https://github.com/fouteox/tauri-fadogen/issues/204) : la sauvegarde avant le serveur
+### Défaut [#204](https://github.com/fouteox/fadogen-app/issues/204) : la sauvegarde avant le serveur
 
-Contournement de [#203](https://github.com/fouteox/tauri-fadogen/issues/203) en place, pod déjà déposé :
+Contournement de [#203](https://github.com/fouteox/fadogen-app/issues/203) en place, pod déjà déposé :
 
 ```
 [bench] log WARN [Mode] The data of benchmaria was not copied: The data of benchmaria could not be copied: the target could not be saved
@@ -393,9 +393,9 @@ L'écart entre l'Unit et le serveur, par `ready-gap.sh`, depuis le `start` du po
 1682 ms unit=active server=ready
 ```
 
-### Défaut [#205](https://github.com/fouteox/tauri-fadogen/issues/205) : les données natives perdues
+### Défaut [#205](https://github.com/fouteox/fadogen-app/issues/205) : les données natives perdues
 
-La chaîne complète, chaque geste étant celui de l'app. Le natif porte `native-1` et `native-2`, relus par `select label from benchmaria.bench_rows` avant le retour. Les deux premières entrées échouent sur [#203](https://github.com/fouteox/tauri-fadogen/issues/203), et la première a déjà écrit le mode conteneur. Le contournement de [#203](https://github.com/fouteox/tauri-fadogen/issues/203) posé, une troisième entrée bute sur un oubli du banc, la version PHP par défaut, voir les pièges. La quatrième aboutit : c'est le premier geste réussi, comme le serait celui d'un utilisateur une fois [#203](https://github.com/fouteox/tauri-fadogen/issues/203) corrigé, ou après tout autre échec passager entre l'écriture du mode et la copie.
+La chaîne complète, chaque geste étant celui de l'app. Le natif porte `native-1` et `native-2`, relus par `select label from benchmaria.bench_rows` avant le retour. Les deux premières entrées échouent sur [#203](https://github.com/fouteox/fadogen-app/issues/203), et la première a déjà écrit le mode conteneur. Le contournement de [#203](https://github.com/fouteox/fadogen-app/issues/203) posé, une troisième entrée bute sur un oubli du banc, la version PHP par défaut, voir les pièges. La quatrième aboutit : c'est le premier geste réussi, comme le serait celui d'un utilisateur une fois [#203](https://github.com/fouteox/fadogen-app/issues/203) corrigé, ou après tout autre échec passager entre l'écriture du mode et la copie.
 
 ```
 [bench] enter benchmaria in 557.13481ms: Ok(())
@@ -417,7 +417,7 @@ ls -la ~/fadogen-bench/app/data-backups   # vide
 
 ### Réconciliation de la base
 
-Le membre base naît avec un administrateur à mot de passe tiré au sort, et le projet garde le `.env` que Fadogen donne à un natif, `DB_USERNAME=root` et `DB_PASSWORD=` vide. Que Laravel lise la base depuis le pod avec ce `.env`, par `/bench/read`, est donc la preuve que `database::finish` a réconcilié l'identité du membre, pour MariaDB, MySQL et PostgreSQL : les sorties sont celles de la section de la copie. Sans le contournement de [#203](https://github.com/fouteox/tauri-fadogen/issues/203) cette réconciliation n'est jamais atteinte.
+Le membre base naît avec un administrateur à mot de passe tiré au sort, et le projet garde le `.env` que Fadogen donne à un natif, `DB_USERNAME=root` et `DB_PASSWORD=` vide. Que Laravel lise la base depuis le pod avec ce `.env`, par `/bench/read`, est donc la preuve que `database::finish` a réconcilié l'identité du membre, pour MariaDB, MySQL et PostgreSQL : les sorties sont celles de la section de la copie. Sans le contournement de [#203](https://github.com/fouteox/fadogen-app/issues/203) cette réconciliation n'est jamais atteinte.
 
 ### Dépôt, générateur et `[Service]` d'un `.pod`
 
@@ -495,13 +495,13 @@ La sonde seule, par `linux_bench_probes_the_project_write`, sur l'arbre du proje
 
 La ligne et la clé écrites dans le pod sont dans le natif au retour, la clé native à TTL a traversé dans les deux sens, `data-backups` est vide après chaque copie réussie, et le plan de retour ne demande rien, `NativeSwitchPlan { installs: [], env_writes: [], warnings: [] }`.
 
-| Projet                   | Entrée, tirage des images compris | Plan et copie de retour | Retour entier                                                    |
-| ------------------------ | --------------------------------- | ----------------------- | ---------------------------------------------------------------- |
-| MariaDB 12 et Redis 8    | 18,5 s                            | 6,6 s                   | voir [#209](https://github.com/fouteox/tauri-fadogen/issues/209) |
-| MySQL 9 et Valkey 9      | 41,2 s                            | 8,2 s                   | 15,8 s                                                           |
-| PostgreSQL 18 et Redis 8 | 24,9 s                            | 6,0 s                   | 14,4 s                                                           |
+| Projet                   | Entrée, tirage des images compris | Plan et copie de retour | Retour entier                                                  |
+| ------------------------ | --------------------------------- | ----------------------- | -------------------------------------------------------------- |
+| MariaDB 12 et Redis 8    | 18,5 s                            | 6,6 s                   | voir [#209](https://github.com/fouteox/fadogen-app/issues/209) |
+| MySQL 9 et Valkey 9      | 41,2 s                            | 8,2 s                   | 15,8 s                                                         |
+| PostgreSQL 18 et Redis 8 | 24,9 s                            | 6,0 s                   | 14,4 s                                                         |
 
-L'entrée compte les cinq secondes du contournement de [#204](https://github.com/fouteox/tauri-fadogen/issues/204). Le retour du premier projet a copié ses données et persisté le mode natif, puis rendu `PortInUse { port: 9084, process_info: "php-fpm (PID 37136)" }` : c'est [#209](https://github.com/fouteox/tauri-fadogen/issues/209), le PHP-FPM laissé par le processus de test précédent. Le script tuait depuis ce maître avant chaque retour, contournement retiré au [rejeu pour #209](#rejeu-pour-209).
+L'entrée compte les cinq secondes du contournement de [#204](https://github.com/fouteox/fadogen-app/issues/204). Le retour du premier projet a copié ses données et persisté le mode natif, puis rendu `PortInUse { port: 9084, process_info: "php-fpm (PID 37136)" }` : c'est [#209](https://github.com/fouteox/fadogen-app/issues/209), le PHP-FPM laissé par le processus de test précédent. Le script tuait depuis ce maître avant chaque retour, contournement retiré au [rejeu pour #209](#rejeu-pour-209).
 
 ### Services partagés et SMTP
 
@@ -538,7 +538,7 @@ curl -sk --resolve benchmaria.dev.localhost:8443:127.0.0.1 https://benchmaria.de
 # {"rows":["native-1","native-2","pod"],"cache":"seeded-natively","pod_cache":"written-by-pod","user":"0"}
 ```
 
-Réserve : le Caddy que l'app lance elle-même, sur 443 et avec son Caddyfile principal, n'a pas servi de requête au banc. La passe de lancement le réconcilie sans erreur une fois [#207](https://github.com/fouteox/tauri-fadogen/issues/207) contourné, voir plus bas.
+Réserve : le Caddy que l'app lance elle-même, sur 443 et avec son Caddyfile principal, n'a pas servi de requête au banc. La passe de lancement le réconcilie sans erreur une fois [#207](https://github.com/fouteox/fadogen-app/issues/207) contourné, voir plus bas.
 
 ### Linger
 
@@ -550,7 +550,7 @@ Linger=yes
 [bench] linger_warning=None
 ```
 
-L'heure du fichier est celle du premier geste : c'est `ensure_container_runtime` qui l'a posé, avant l'échec de [#203](https://github.com/fouteox/tauri-fadogen/issues/203). Le refus par une règle polkit durcie reste non joué.
+L'heure du fichier est celle du premier geste : c'est `ensure_container_runtime` qui l'a posé, avant l'échec de [#203](https://github.com/fouteox/fadogen-app/issues/203). Le refus par une règle polkit durcie reste non joué.
 
 ### Reboot et passe de lancement
 
@@ -574,7 +574,7 @@ Le projet répond sur son port publié avec ses données. Puis `linux_bench_repl
 ActiveEnterTimestamp=Fri 2026-09-18 13:56:42 UTC
 ```
 
-Aucun geste : l'horodatage du pod n'a pas bougé, ce que `boot::plan` promettait d'un hôte local depuis #185. Avant le contournement de [#207](https://github.com/fouteox/tauri-fadogen/issues/207) la même passe rendait `Some(InitFailed("Config generation failed: Caddy requires port-binding capability. Complete PKI setup first."))`, la capacité pourtant posée. La passe journalise à chaque fois `Ignoring reference file with an unsafe name: .database`, le dossier des reçus de base : un bruit, sans effet.
+Aucun geste : l'horodatage du pod n'a pas bougé, ce que `boot::plan` promettait d'un hôte local depuis #185. Avant le contournement de [#207](https://github.com/fouteox/fadogen-app/issues/207) la même passe rendait `Some(InitFailed("Config generation failed: Caddy requires port-binding capability. Complete PKI setup first."))`, la capacité pourtant posée. La passe journalise à chaque fois `Ignoring reference file with an unsafe name: .database`, le dossier des reçus de base : un bruit, sans effet.
 
 ### Avertissement network-online et son correctif
 
@@ -607,7 +607,7 @@ La transposition que #191 laissait à prouver tient sur un hôte où rien d'autr
 
 Versions relevées : Fedora Linux 42 Cloud Edition, noyau `6.14.0-63.fc42.aarch64`, Podman `5.8.2-1.fc42`, netavark `1.17.2-1`, aardvark-dns `1.17.1-1`, passt `0^20260120.g386b5f5-1`, crun `1.27.1-1`, conmon `2.2.1-2`, container-selinux `2.247.0-1`, selinux-policy `42.24-1`, systemd `257.13-1`. SELinux `Enforcing`. L'image livrait Podman 5.4.1, monté en 5.8.2 par `dnf upgrade`.
 
-Mêmes scripts et mêmes tests. Arbre intact : `483 passed; 7 failed`, les sept de [#206](https://github.com/fouteox/tauri-fadogen/issues/206), et le portail fermé prouvé par le même test. Les natifs s'installent par l'app, MariaDB en 20,8 s, MySQL en 18,9 s, PostgreSQL en 5,9 s. [#203](https://github.com/fouteox/tauri-fadogen/issues/203) se reproduit à l'identique. Le défaut [#207](https://github.com/fouteox/tauri-fadogen/issues/207) n'apparaît pas, `getcap` étant dans `/usr/bin`.
+Mêmes scripts et mêmes tests. Arbre intact : `483 passed; 7 failed`, les sept de [#206](https://github.com/fouteox/fadogen-app/issues/206), et le portail fermé prouvé par le même test. Les natifs s'installent par l'app, MariaDB en 20,8 s, MySQL en 18,9 s, PostgreSQL en 5,9 s. [#203](https://github.com/fouteox/fadogen-app/issues/203) se reproduit à l'identique. Le défaut [#207](https://github.com/fouteox/fadogen-app/issues/207) n'apparaît pas, `getcap` étant dans `/usr/bin`.
 
 ### `TimeoutStartSec`, la mesure qui discrimine
 
@@ -657,7 +657,7 @@ MariaDB entre en 18,9 s et revient en 14,6 s, PostgreSQL en 30,6 s et 15,1 s. Le
 
 Dans l'ordre : l'environnement du membre lu par Laravel, Typesense et Mailpit depuis le membre, le mail envoyé puis relu dans Mailpit, et le projet lu à travers le Caddy épinglé.
 
-Le premier retour au natif a d'abord rendu une erreur, données copiées et mode persisté : c'est [#208](https://github.com/fouteox/tauri-fadogen/issues/208), levé pour la suite par `libxcrypt-compat`.
+Le premier retour au natif a d'abord rendu une erreur, données copiées et mode persisté : c'est [#208](https://github.com/fouteox/fadogen-app/issues/208), levé pour la suite par `libxcrypt-compat`.
 
 ```
 [bench] log ERROR [PHP-FPM 8.4 stderr] /home/admin/fadogen-bench/app/bin/php84/php-fpm: error while loading shared libraries: libcrypt.so.1: cannot open shared object file: No such file or directory
@@ -698,9 +698,9 @@ Zéro refus AVC sur toute la journée du banc, trois bascules, trois retours, la
 - La page d'erreur de Laravel pèse 600 Ko sur quelques lignes : ne jamais l'imprimer, filtrer la réponse par `grep '^{'`.
 - Un `rsync --delete` du dépôt défait les correctifs locaux à la VM : pousser ensuite les seuls fichiers qui changent.
 - Créer le projet par un conteneur monté en `:z` relabellise l'arbre avant la mesure du `:z` de l'app. Monter avec `--security-opt label=disable`, et rendre le label par `restorecon -RF`.
-- Après un échec de [#203](https://github.com/fouteox/tauri-fadogen/issues/203) ou de [#204](https://github.com/fouteox/tauri-fadogen/issues/204) le projet est déjà en conteneur : le geste suivant ne copie plus, et un retour au natif détruit la semence. Arrêter le script à l'échec de l'entrée.
+- Après un échec de [#203](https://github.com/fouteox/fadogen-app/issues/203) ou de [#204](https://github.com/fouteox/fadogen-app/issues/204) le projet est déjà en conteneur : le geste suivant ne copie plus, et un retour au natif détruit la semence. Arrêter le script à l'échec de l'entrée.
 - Sans version PHP par défaut en base, le rendu du Caddyfile principal échoue, `PHP default version not set` : l'onboarding de l'app la pose, le banc aussi.
 - Le gestionnaire systemd de l'utilisateur naît avec la première session SSH, donc avant l'installation de `dbus-user-session`, et des étapes enchaînées ne le laissent jamais s'arrêter : `/run/user/1000/bus` n'existe pas, Podman avertit `The cgroupv2 manager is set to systemd but there is no systemd user session available`, et tout `podman exec` dans un conteneur né d'une Unit rend 126, `crun: write file …/cgroup.procs: Permission denied`. Le pilote lance `systemctl --user daemon-reload` puis `start dbus.socket` après les paquets. Le banc conduit à la main ne l'avait pas vu, ses pauses laissant le gestionnaire renaître.
 - `a || nohup b … </dev/null &` met en arrière-plan un sous-shell, que les redirections de `b` ne concernent pas et qui garde la session SSH ouverte. Écrire `a || { nohup b … </dev/null & }`. Payé vingt minutes sur `shared.sh`.
 - `FADOGEN_LINUX_BENCH_HOLD` retient la VM à toute sortie du pilote, réussite comprise, le piège étant posé sur `EXIT` : supprimer le fichier pour finir un banc vert.
-- Debian 13 n'a ni `bc` ni `getcap` dans le `PATH` d'un utilisateur. Compter en millisecondes par `date +%s%N`, et appeler `/usr/sbin/getcap` par son chemin dans une mesure à la main. L'app, elle, le résout sans ce `PATH` depuis [#207](https://github.com/fouteox/tauri-fadogen/issues/207), et `sudo setcap` passe par le `secure_path` de sudo.
+- Debian 13 n'a ni `bc` ni `getcap` dans le `PATH` d'un utilisateur. Compter en millisecondes par `date +%s%N`, et appeler `/usr/sbin/getcap` par son chemin dans une mesure à la main. L'app, elle, le résout sans ce `PATH` depuis [#207](https://github.com/fouteox/fadogen-app/issues/207), et `sudo setcap` passe par le `secure_path` de sudo.

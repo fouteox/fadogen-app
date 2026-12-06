@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  waitForElementToBeRemoved,
+} from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { Toaster, toast } from "sonner";
 import type { AppError, ServiceCredentials } from "@/bindings";
@@ -149,7 +155,7 @@ describe("the bucket gesture of the Garage page", () => {
 
     observe("stopped");
 
-    await waitFor(() => expect(screen.queryByTitle(CREATE_BUCKET)).toBeNull());
+    await waitForElementToBeRemoved(() => screen.queryByTitle(CREATE_BUCKET));
   });
 
   test("is withdrawn while an operation on Garage is in progress", async () => {
