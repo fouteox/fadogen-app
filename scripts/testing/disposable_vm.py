@@ -67,7 +67,9 @@ fi
 # The Fedora image ships no SELinux policy. Installing one later turns SELinux on
 # at the next boot, which then relabels the whole disk and reboots again: it is
 # installed here, on a disk still small, and the relabel done before the VM is
-# handed out. Prints whether the VM must reboot for it.
+# handed out. An unlabeled disk cannot boot enforcing, systemd itself having no
+# label to start under, so the relabel boot runs permissive and enforcing comes
+# with the boot after it. Prints whether the VM must reboot for it.
 # The guest agent is copied into /run at every boot, where it would be labeled
 # var_run_t and refused execution: it gets the label the agent's own installer
 # gives it under SELinux, applied once the copy exists.
@@ -79,7 +81,7 @@ if command -v dnf >/dev/null && [ ! -d /etc/selinux/targeted/policy ]; then
     mkdir -p /etc/systemd/system/incus-agent.service.d
     printf '[Service]\nExecStartPre=/usr/sbin/restorecon /run/incus_agent/incus-agent\n' \
         >/etc/systemd/system/incus-agent.service.d/selinux.conf
-    sed -i 's/^SELINUX=.*/SELINUX=enforcing/' /etc/selinux/config
+    sed -i 's/^SELINUX=.*/SELINUX=permissive/' /etc/selinux/config
     touch /.autorelabel
     echo relabel
 fi
@@ -128,6 +130,10 @@ def create(distro, vm, cpu, memory, disk, log_path):
         logged(root_argv(vm, ['bash', '-c', CONTRACT]))
         if 'relabel' in run(*root_argv(vm, ['bash', '-c', SELINUX]), capture=True, timeout=1200).split():
             log.write('SELinux policy installed, rebooting to relabel\n')
+            log.flush()
+            reboot(vm)
+            logged(root_argv(vm, ['sed', '-i', 's/^SELINUX=.*/SELINUX=enforcing/', '/etc/selinux/config']))
+            log.write('Disk relabeled, rebooting enforcing\n')
             log.flush()
             reboot(vm)
             logged(root_argv(vm, ['getenforce']), check=False)
