@@ -3,7 +3,7 @@
   "configVersion": 0,
   "workspaces": {
     "": {
-      "name": "tauri-fadogen",
+      "name": "fadogen",
       "dependencies": {
         "@base-ui/react": "^1.8.0",
         "@tailwindcss/vite": "^4.3.3",

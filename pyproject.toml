@@ -8,6 +8,6 @@ dependencies = ["ansible-core==2.21.4"]
 
 [tool.uv]
 package = false
-# Three-day cooldown, like Renovate: uv resolves no version published less
-# than 72 hours ago.
+# Three-day cooldown, the same as Dependabot's in .github/dependabot.yml: uv
+# resolves no version published less than 72 hours ago.
 exclude-newer = "3 days"

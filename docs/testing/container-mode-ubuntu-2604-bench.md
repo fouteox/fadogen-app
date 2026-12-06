@@ -1,6 +1,6 @@
 # Mode conteneur sous Ubuntu 26.04, serveur et poste de bureau
 
-Banc de [#194](https://github.com/fouteox/tauri-fadogen/issues/194), le 2026-11-16 de 00:36 à 01:52 UTC, sur l'arbre du commit `5a43c140`, dans un worktree jetable. Il prolonge [le banc du code sous Linux](container-mode-linux-code-bench.md), qui n'avait joué que Debian 13 et Fedora 42 faute d'image Tart d'Ubuntu 26.04, et en reprend le pilote et les gestes. Chaque mesure porte sa commande et sa sortie brute. Les journaux sont versés dans [`ubuntu-2604-bench-runs/`](ubuntu-2604-bench-runs/), tels que le banc les a écrits, et le texte les nomme.
+Banc de [#194](https://github.com/fouteox/fadogen-app/issues/194), le 2026-11-16 de 00:36 à 01:52 UTC, sur l'arbre du commit `5a43c140`, dans un worktree jetable. Il prolonge [le banc du code sous Linux](container-mode-linux-code-bench.md), qui n'avait joué que Debian 13 et Fedora 42 faute d'image Tart d'Ubuntu 26.04, et en reprend le pilote et les gestes. Chaque mesure porte sa commande et sa sortie brute. Les journaux sont versés dans [`ubuntu-2604-bench-runs/`](ubuntu-2604-bench-runs/), tels que le banc les a écrits, et le texte les nomme.
 
 - Hôte : macOS 27.2.1, build `26B131`, Tart 2.41.1, réseau partagé par défaut.
 - Outils ajoutés sur le Mac : `xorriso` 1.5.8 par `brew install xorriso`, que le script d'image exige. `vncdotool` dans un environnement Python jetable, pour lire l'écran de l'installeur.
@@ -420,7 +420,7 @@ Le refus ne refuse rien d'autre, la passe rend `None`, et l'avertissement porte 
 
 ## Défaut : un Caddy orphelin rend la passe de lancement en échec
 
-Non corrigé, ouvert en [#367](https://github.com/fouteox/tauri-fadogen/issues/367).
+Non corrigé, ouvert en [#367](https://github.com/fouteox/fadogen-app/issues/367).
 
 Sur le serveur, la première passe de lancement jouée sous la règle durcie, sans reboot depuis la passe précédente, rend une erreur sans rapport avec le linger, `server-linger.txt` puis `server-port80-replay.txt` :
 
@@ -487,4 +487,4 @@ Fichiers versés avec cette note : `scripts/testing/build-ubuntu-tart-image.sh`,
 - L'interface, les événements rendus, le tray : aucun build Tauri.
 - Une session graphique ouverte sur le poste : les mesures lisent un boot ordinaire, greeter GDM affiché, personne connecté.
 - Fedora 43, et un poste Debian ou Fedora installé depuis son ISO, que l'issue cite aussi.
-- Le défaut du Caddy orphelin sous Debian et Fedora, suivi par [#367](https://github.com/fouteox/tauri-fadogen/issues/367).
+- Le défaut du Caddy orphelin sous Debian et Fedora, suivi par [#367](https://github.com/fouteox/fadogen-app/issues/367).

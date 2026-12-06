@@ -1,8 +1,7 @@
 name: Review rules
 
-# Runs on the maintainer's Mac, in a persistent Lima VM labelled `lima`, like
-# ci.yml. That VM keeps its system between jobs: nothing here receives a
-# secret or a write permission.
+# Runs pull request code on a GitHub-hosted runner, like ci.yml: nothing here
+# receives a secret or a write permission.
 on:
   pull_request:
     branches: [main]
@@ -19,7 +18,7 @@ permissions:
 
 jobs:
   coverage:
-    runs-on: [self-hosted, linux, ARM64, lima]
+    runs-on: ubuntu-26.04-arm
     steps:
       # Pinned like setup-bun below. A retargeted tag here would run
       # different code with the repository token and could alter the tree

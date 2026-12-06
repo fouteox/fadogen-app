@@ -3,5 +3,5 @@
 
 fn main() {
     let _ = fix_path_env::fix();
-    tauri_fadogen_lib::run()
+    fadogen_lib::run()
 }

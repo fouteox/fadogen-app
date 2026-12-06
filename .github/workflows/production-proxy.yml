@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   contracts:
-    runs-on: [self-hosted, linux, ARM64, lima]
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,7 +39,7 @@ jobs:
           uv run --locked ansible-playbook --syntax-check -i localhost, src-tauri/ansible/playbooks/configure-dns01-token.yml
 
   image:
-    runs-on: [self-hosted, linux, ARM64, lima]
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 40
     needs: contracts
     steps:
@@ -66,9 +66,9 @@ jobs:
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
     needs: image
-    # A disposable Lima VM, cloned for this job and destroyed after it: the
-    # persistent `lima` VMs run pull request code and never see this token.
-    runs-on: [self-hosted, linux, ARM64, lima-trusted]
+    # A hosted runner starts empty and is destroyed after the job, so nothing
+    # a previous job left behind can reach this token.
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 40
     permissions:
       contents: read
@@ -97,6 +97,6 @@ jobs:
           push: true
           tags: ghcr.io/${{ github.repository_owner }}/fadogen-caddy:sha-${{ github.sha }}
           # Built from scratch: the `fadogen-caddy` cache is written by the
-          # image job on a persistent VM that also runs pull request code, so
-          # reading it here would let that VM shape the published layers.
+          # image job of any dispatched branch, so reading it here would let
+          # a branch other than main shape the published layers.
           no-cache: true

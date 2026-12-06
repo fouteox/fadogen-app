@@ -111,7 +111,7 @@ Le domaine n'importe jamais Tauri : il émet ses événements via le trait `Even
 
 ### Issue tracker
 
-Les issues vivent dans les GitHub Issues du dépôt (`fouteox/tauri-fadogen`), via la CLI `gh`. Voir `docs/agents/issue-tracker.md`. Labels de triage canoniques : `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`.
+Les issues vivent dans les GitHub Issues du dépôt (`fouteox/fadogen-app`), via la CLI `gh`. Voir `docs/agents/issue-tracker.md`. Labels de triage canoniques : `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`.
 
 ### Domain docs
 
