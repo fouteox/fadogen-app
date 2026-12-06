@@ -2,8 +2,9 @@
 """Disposable Linux VMs for the benches, run by Incus.
 
 Every VM handed out keeps one contract: an `admin` account with passwordless
-sudo, a running SSH server, and commands run as admin through the Incus guest
-agent before any SSH connection exists. A VM is always created under a new
+sudo, a running SSH server, commands run as admin through the Incus guest
+agent before any SSH connection exists, and on Fedora SELinux enforcing, as a
+stock install runs it. A VM is always created under a new
 name, never selected among existing ones, and its caller deletes it on the
 way out.
 
@@ -12,6 +13,7 @@ prepares on a GitHub-hosted x64 runner, as the VM benches workflow does.
 
 As a command, for the benches written in shell:
 
+    disposable_vm.py exists <name>
     disposable_vm.py create <distro> <name> --cpu N --memory MIB --disk GIB --log FILE
     disposable_vm.py exec [--input] <name> -- <command>...
     disposable_vm.py ip <name>
@@ -62,6 +64,21 @@ fi
 '''
 
 
+# The Fedora image ships no SELinux policy. Installing one later turns SELinux on
+# at the next boot, which then relabels the whole disk and reboots again: it is
+# installed here, on a disk still small, and the relabel done before the VM is
+# handed out. Prints whether the VM must reboot for it.
+SELINUX = r'''
+set -eu
+if command -v dnf >/dev/null && [ ! -d /etc/selinux/targeted/policy ]; then
+    dnf -y -q install selinux-policy-targeted
+    sed -i 's/^SELINUX=.*/SELINUX=enforcing/' /etc/selinux/config
+    touch /.autorelabel
+    echo relabel
+fi
+'''
+
+
 def run(*args, capture=False, timeout=1800, **kwargs):
     return subprocess.run(args, check=True, text=True, capture_output=capture,
                           timeout=timeout, **kwargs).stdout
@@ -102,6 +119,11 @@ def create(distro, vm, cpu, memory, disk, log_path):
         logged(root_argv(vm, ['sh', '-c', 'if command -v cloud-init >/dev/null; then cloud-init status --wait; fi']),
                check=False)
         logged(root_argv(vm, ['bash', '-c', CONTRACT]))
+        if 'relabel' in run(*root_argv(vm, ['bash', '-c', SELINUX]), capture=True, timeout=1200).split():
+            log.write('SELinux policy installed, rebooting to relabel\n')
+            log.flush()
+            reboot(vm)
+            logged(root_argv(vm, ['getenforce']), check=False)
 
 
 def start(vm):
@@ -228,7 +250,7 @@ def main():
     execution.add_argument('--input', action='store_true', help='Pass standard input to the command')
     execution.add_argument('name')
     execution.add_argument('command', nargs=argparse.REMAINDER)
-    for verb in ('ip', 'reboot', 'delete'):
+    for verb in ('exists', 'ip', 'reboot', 'delete'):
         verbs.add_parser(verb).add_argument('name')
     args = parser.parse_args()
     if args.verb == 'create':
@@ -237,6 +259,8 @@ def main():
         command = args.command[1:] if args.command[:1] == ['--'] else args.command
         argv = exec_argv(args.name, command, stdin=args.input)
         os.execvp(argv[0], argv)
+    elif args.verb == 'exists':
+        raise SystemExit(0 if exists(args.name) else 1)
     elif args.verb == 'ip':
         print(ip(args.name))
     elif args.verb == 'reboot':

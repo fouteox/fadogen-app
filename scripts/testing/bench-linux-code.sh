@@ -25,6 +25,7 @@ esac
 mkdir "$logs"
 name=fadogen-bench192-$distro-$(od -An -N3 -tx1 /dev/urandom | tr -d " \n")
 keys=$(mktemp -d)
+created=false
 cleanup() {
   # A bench that fails is measured by hand before its VM goes: the VM is held
   # for as long as the file FADOGEN_LINUX_BENCH_HOLD names exists.
@@ -33,6 +34,8 @@ cleanup() {
     while [ -e "$FADOGEN_LINUX_BENCH_HOLD" ]; do sleep 5; done
   fi
   rm -rf "$keys"
+  # A name that was already taken belongs to another VM, never deleted here.
+  if [ "$created" = false ]; then return; fi
   if ! vms delete "$name"; then
     echo "Could not delete the disposable VM: $name" >&2
     exit 1
@@ -41,6 +44,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
+if vms exists "$name"; then
+  echo "A VM named $name already exists" >&2
+  exit 1
+fi
+created=true
 echo "Creating disposable VM: $name"
 # rustc is killed at 6 GiB when the whole suite of the crate compiles.
 vms create "$distro" "$name" --cpu 4 --memory 12288 --disk 40 --log "$logs/vm-create.log"

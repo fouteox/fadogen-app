@@ -8,7 +8,7 @@ workflow runs it on a GitHub-hosted x64 runner.
 ## Reproduce
 
 On GitHub, dispatch `.github/workflows/vm-benches.yml` on the branch to
-qualify, or open a pull request that touches the deployment code. Its
+qualify, or open a pull request that touches the crate under `src-tauri/`. Its
 `deployment` job prepares the runner with `scripts/testing/setup-incus-host.sh`,
 runs the controller below and uploads its logs as an artifact.
 

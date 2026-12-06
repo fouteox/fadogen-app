@@ -6,20 +6,13 @@ name: VM benches
 # request code runs here, which is why no job receives a secret or a write
 # permission. See docs/testing/deployment-vm.md and
 # docs/testing/container-mode-linux-code-bench.md.
+# Both benches run the crate itself, so any change to it starts them: a list
+# of the modules they reach would miss the next one they come to depend on.
 on:
   pull_request:
     branches: [main]
     paths:
-      - src-tauri/Cargo.lock
-      - src-tauri/ansible/**
-      - src-tauri/src/domain/servers/**
-      - src-tauri/src/domain/teams/sync/**
-      - src-tauri/src/infra/ssh.rs
-      - src-tauri/src/commands/lifecycle.rs
-      - src-tauri/src/commands/services/mode.rs
-      - src-tauri/src/commands/services/mode/**
-      - src-tauri/src/domain/services/mode/**
-      - src-tauri/src/infra/podman/**
+      - src-tauri/**
       - containers/caddy/**
       - scripts/testing/**
       - .github/workflows/vm-benches.yml

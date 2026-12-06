@@ -8,8 +8,8 @@ Chaque affirmation porte sa commande et sa sortie. Ce qui est lu et non mesuré 
 
 The bench runs on disposable Incus VMs, x86_64, on GitHub-hosted runners: the
 `linux-code` jobs of `.github/workflows/vm-benches.yml`, one per distribution,
-dispatched on a branch or started by a pull request that touches the Container
-mode code, upload the driver's logs as artifacts. On any Linux host with KVM,
+dispatched on a branch or started by a pull request that touches the crate
+under `src-tauri/`, upload the driver's logs as artifacts. On any Linux host with KVM,
 prepared once by `sudo scripts/testing/setup-incus-host.sh`, the same driver runs
 through `make test-linux-bench LINUX_BENCH_DISTRO=debian`, `fedora`, `ubuntu` or
 `ubuntu-desktop`. The images are `images:debian/13/cloud`,

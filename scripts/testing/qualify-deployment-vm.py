@@ -54,6 +54,9 @@ def main():
     # A VM stays on the host until deleted, so termination must still reach the cleanup below.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     name = 'fadogen-qualification-' + uuid.uuid4().hex[:12]
+    # A name that was already taken belongs to another VM, never deleted here.
+    if disposable_vm.exists(name):
+        raise RuntimeError('A VM named ' + name + ' already exists')
     with tempfile.TemporaryDirectory(prefix='fadogen-qualification-') as temporary:
         keys = Path(temporary)
 
