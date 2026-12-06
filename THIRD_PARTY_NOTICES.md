@@ -51,8 +51,8 @@ binaries.fadogen.app. Those packages are produced in public by
   on macOS and Linux, and its packages carry a `license` directory with the notices of PHP and of
   every library linked into it, which Fadogen keeps when it installs the version. On Windows it is
   the official NTS build from windows.php.net, with its `license.txt`.
-- Typesense is the official archive from typesense.org, Composer the official PHAR from
-  getcomposer.org.
+- Typesense is the official archive from typesense.org, to which the packager adds the GPL-3.0
+  text of the release tag, and Composer the official PHAR from getcomposer.org.
 
 | Component                                            | License                                              | Upstream                                                                                                                                                                                       |
 | ---------------------------------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
