@@ -110,6 +110,28 @@ fn installed_shells(login: &Shell, path: &OsStr) -> Vec<(Shell, PathBuf)> {
         .collect()
 }
 
+/// What the app's own environment exports about where the shells look,
+/// read once from the process by its caller so that nothing below depends
+/// on the environment the app, or a test, happens to run in.
+#[cfg(unix)]
+#[derive(Clone, Default)]
+struct Exported {
+    /// `$ZDOTDIR`, where zsh looks for its startup files instead of `$HOME`.
+    zdotdir: Option<OsString>,
+    /// `$XDG_CONFIG_HOME`, where fish and nushell read their configuration.
+    xdg_config_home: Option<OsString>,
+}
+
+#[cfg(unix)]
+impl Exported {
+    fn from_process() -> Self {
+        Self {
+            zdotdir: std::env::var_os("ZDOTDIR"),
+            xdg_config_home: std::env::var_os("XDG_CONFIG_HOME"),
+        }
+    }
+}
+
 /// Where the shells look for their startup files.
 #[cfg(unix)]
 struct ShellDirs {
@@ -129,7 +151,7 @@ struct ShellDirs {
 #[cfg(unix)]
 impl ShellDirs {
     /// Reads the directories for `shell`, found at `shell_path`, given the
-    /// `home` and the `exported_zdotdir` of the app's environment. A zsh user
+    /// `home` and what the app's environment `exported`. A zsh user
     /// usually sets `ZDOTDIR` in `~/.zshenv`, which an app launched from the
     /// desktop never reads, so zsh itself is asked when it is not exported:
     /// `-fc` reads no user file and gives the directory of `.zshenv`, `-ilc`
@@ -141,13 +163,13 @@ impl ShellDirs {
         shell: &Shell,
         shell_path: &Path,
         home: PathBuf,
-        exported_zdotdir: Option<OsString>,
+        exported: &Exported,
         timeout: Duration,
     ) -> Self {
         let zdotdir = |flags| {
             (*shell == Shell::Zsh)
                 .then(|| {
-                    resolve_zdotdir(exported_zdotdir.clone(), || {
+                    resolve_zdotdir(exported.zdotdir.clone(), || {
                         super::login_shell_var(shell_path, flags, "ZDOTDIR", timeout)
                     })
                 })
@@ -158,7 +180,9 @@ impl ShellDirs {
             zdotdir: zdotdir("-ilc"),
             home,
             // A relative value is invalid and is ignored.
-            xdg_config_home: std::env::var_os("XDG_CONFIG_HOME")
+            xdg_config_home: exported
+                .xdg_config_home
+                .clone()
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute()),
             nu_autoload: (*shell == Shell::Nu)
@@ -519,34 +543,28 @@ fn enable_shell_integration_unix() -> Result<Vec<ShellWarning>> {
         &super::login_shell(),
         &std::env::var_os("PATH").unwrap_or_default(),
         &home,
-        std::env::var_os("ZDOTDIR"),
+        &Exported::from_process(),
         Duration::from_secs(10),
     )
 }
 
 /// Integrates the login shell found at `login_path`, then each shell
-/// integrated whenever installed that `path` holds, for `home` and the
-/// `exported_zdotdir` of the app's environment. Each shell asked for its
+/// integrated whenever installed that `path` holds, for `home` and what the
+/// app's environment `exported`. Each shell asked for its
 /// directories has `timeout` to answer.
 #[cfg(unix)]
 fn integrate(
     login_path: &Path,
     path: &OsStr,
     home: &Path,
-    exported_zdotdir: Option<OsString>,
+    exported: &Exported,
     timeout: Duration,
 ) -> Result<Vec<ShellWarning>> {
     let login = Shell::from_path(login_path);
     let installed = installed_shells(&login, path);
     let mut warnings = Vec::new();
     for (shell, shell_path) in std::iter::once((login, login_path.to_path_buf())).chain(installed) {
-        let dirs = ShellDirs::from_env(
-            &shell,
-            &shell_path,
-            home.to_path_buf(),
-            exported_zdotdir.clone(),
-            timeout,
-        );
+        let dirs = ShellDirs::from_env(&shell, &shell_path, home.to_path_buf(), exported, timeout);
         warnings.extend(install_for(&shell, &dirs)?);
     }
     Ok(warnings)
@@ -959,7 +977,10 @@ mod tests {
                 &Shell::Zsh,
                 Path::new("/nonexistent/zsh"),
                 PathBuf::from("/home/me"),
-                Some(zdotdir.into()),
+                &Exported {
+                    zdotdir: Some(zdotdir.into()),
+                    ..Exported::default()
+                },
                 Duration::from_secs(5),
             );
             assert_eq!(
@@ -1221,7 +1242,13 @@ mod tests {
         /// Configures nushell found at `nu` for `home`, asking it within
         /// `timeout`.
         fn install_for_nu(nu: &Path, home: &Path, timeout: Duration) -> Vec<ShellWarning> {
-            let dirs = ShellDirs::from_env(&Shell::Nu, nu, home.to_path_buf(), None, timeout);
+            let dirs = ShellDirs::from_env(
+                &Shell::Nu,
+                nu,
+                home.to_path_buf(),
+                &Exported::default(),
+                timeout,
+            );
             install_for(&Shell::Nu, &dirs).unwrap()
         }
 
@@ -1340,7 +1367,7 @@ mod tests {
                 &Shell::Zsh,
                 &shell,
                 home.to_path_buf(),
-                None,
+                &Exported::default(),
                 Duration::from_secs(10),
             );
             install_for(&Shell::Zsh, &dirs).unwrap();
@@ -1450,7 +1477,14 @@ mod tests {
             let (_zsh_root, zsh) = zsh_in(home);
             let (_bin, path) = path_with_fish();
 
-            let warnings = integrate(&zsh, &path, home, None, Duration::from_secs(10)).unwrap();
+            let warnings = integrate(
+                &zsh,
+                &path,
+                home,
+                &Exported::default(),
+                Duration::from_secs(10),
+            )
+            .unwrap();
 
             let block = format!(
                 "{FADOGEN_MARKER}\n{}\n",
@@ -1484,7 +1518,7 @@ mod tests {
                 Path::new(SH_LOGIN),
                 nu_root.path().as_os_str(),
                 home.path(),
-                None,
+                &Exported::default(),
                 Duration::from_secs(5),
             )
             .unwrap();
@@ -1514,7 +1548,7 @@ mod tests {
                     Path::new(SH_LOGIN),
                     nu_root.path().as_os_str(),
                     home.path(),
-                    None,
+                    &Exported::default(),
                     Duration::from_millis(300),
                 )
                 .unwrap();
@@ -1548,10 +1582,22 @@ mod tests {
             std::fs::set_permissions(&read_only_conf_d, std::fs::Permissions::from_mode(0o555))
                 .unwrap();
 
-            let warnings =
-                integrate(&fish, &path, home.path(), None, Duration::from_secs(5)).unwrap();
-            let unwritable =
-                integrate(&fish, &path, read_only.path(), None, Duration::from_secs(5)).unwrap();
+            let warnings = integrate(
+                &fish,
+                &path,
+                home.path(),
+                &Exported::default(),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            let unwritable = integrate(
+                &fish,
+                &path,
+                read_only.path(),
+                &Exported::default(),
+                Duration::from_secs(5),
+            )
+            .unwrap();
 
             assert_eq!(warnings, vec![]);
             let conf_d = home.path().join(".config/fish/conf.d");
@@ -1577,7 +1623,7 @@ mod tests {
                 &nu,
                 nu_root.path().as_os_str(),
                 home.path(),
-                None,
+                &Exported::default(),
                 Duration::from_secs(5),
             )
             .unwrap();
@@ -1597,7 +1643,7 @@ mod tests {
                 Path::new("/usr/local/bin/tcsh"),
                 &path,
                 home.path(),
-                None,
+                &Exported::default(),
                 Duration::from_secs(5),
             )
             .unwrap();
@@ -1617,6 +1663,35 @@ mod tests {
                     .join(".config/fish/conf.d/fadogen.fish")
                     .exists()
             );
+        }
+
+        /// An exported `XDG_CONFIG_HOME` takes fish's snippet there, whatever
+        /// the environment the integration itself runs in.
+        #[test]
+        fn fish_follows_the_exported_xdg_config_home() {
+            let shims = shims();
+            let home = TempDir::new().unwrap();
+            let xdg = TempDir::new().unwrap();
+            let (_bin, path) = path_with_fish();
+
+            let warnings = integrate(
+                Path::new(SH_LOGIN),
+                &path,
+                home.path(),
+                &Exported {
+                    xdg_config_home: Some(xdg.path().into()),
+                    ..Exported::default()
+                },
+                Duration::from_secs(5),
+            )
+            .unwrap();
+
+            assert_eq!(warnings, vec![]);
+            assert_eq!(
+                std::fs::read_to_string(xdg.path().join("fish/conf.d/fadogen.fish")).unwrap(),
+                format!("{GENERATED_HEADER}\n{}\n", fish_line(&shims))
+            );
+            assert!(!home.path().join(".config").exists());
         }
 
         #[test]
