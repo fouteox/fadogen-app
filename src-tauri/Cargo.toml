@@ -106,7 +106,7 @@ dirs = "6"
 notify = "8"
 
 # Process inspection (cross-platform)
-sysinfo = "0.39"
+sysinfo = "0.40"
 
 # Port detection (cross-platform)
 netstat2 = "0.11"
