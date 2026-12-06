@@ -1,5 +1,5 @@
 import i18n, { type TFunction } from "i18next";
-import type { InstallPhase } from "@/bindings";
+import type { InstallPhase, Support } from "@/bindings";
 import { SERVICE_STATUS, type ServiceStatus } from "@/types";
 import { cn, formatCalendarDay } from "@/lib/utils";
 
@@ -47,19 +47,40 @@ export function getUpdateLabel(
 }
 
 /**
- * What an installed service says once upstream support of its major ended,
- * `null` while it is supported. The version keeps working but receives no
- * update anymore.
+ * The badge a listed service wears while Homebrew retires its major, `null`
+ * while it is supported.
  */
-export function getSupportEndedNotice(
-  t: TFunction,
-  supportEndedOn: string | null,
-  locale?: string,
-): string | null {
-  if (supportEndedOn === null) return null;
-  return t("Upstream support ended on {{date}}. This version no longer receives updates.", {
-    date: formatCalendarDay(supportEndedOn, locale),
-  });
+export function getSupportBadge(t: TFunction, support: Support): string | null {
+  switch (support.state) {
+    case "supported":
+      return null;
+    case "deprecated":
+      return t("Deprecated");
+    case "ended":
+      return t("End of life");
+  }
+}
+
+/**
+ * What an installed service's page says while Homebrew retires its major,
+ * `null` while it is supported. A deprecated version still receives updates
+ * until Homebrew stops building it, then keeps working without any.
+ */
+export function getSupportNotice(t: TFunction, support: Support, locale?: string): string | null {
+  switch (support.state) {
+    case "supported":
+      return null;
+    case "deprecated":
+      return support.updatesEndOn === null
+        ? t("This version is deprecated and will stop receiving updates.")
+        : t("This version is deprecated: it stops receiving updates on {{date}}.", {
+            date: formatCalendarDay(support.updatesEndOn, locale),
+          });
+    case "ended":
+      return t("This version has received no updates since {{date}}.", {
+        date: formatCalendarDay(support.since, locale),
+      });
+  }
 }
 
 export function getInstallPhaseLabel(phase: InstallPhase): string {

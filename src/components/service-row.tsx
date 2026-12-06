@@ -9,6 +9,7 @@ import {
   getServiceStatusLabel,
   getServiceStatusBadgeClasses,
   getServiceStatusBadgeVariant,
+  getSupportBadge,
   getUpdateLabel,
   isServiceBusy,
   isTransientStatus,
@@ -31,6 +32,7 @@ export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
     }),
   );
   const { t } = useTranslation();
+  const supportBadge = getSupportBadge(t, service.support);
   const isInstalling = isTransientStatus(service.status);
   const isDownloading = downloadProgress !== null;
 
@@ -62,9 +64,9 @@ export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
         >
           {getServiceStatusLabel(service.status)}
         </Badge>
-        {service.supportEndedOn !== null && (
+        {supportBadge !== null && (
           <Badge variant="outline" className="border-warning/40 text-warning">
-            {t("End of life")}
+            {supportBadge}
           </Badge>
         )}
         {service.updateAvailable && !isInstalling && (
