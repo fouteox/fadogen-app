@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha512"
 	"encoding/base64"
+	"io"
 	"strings"
 	"testing"
 )
@@ -48,8 +49,7 @@ func TestProductionPackagesLeavesTheDevTreeOut(t *testing.T) {
 	    "node_modules/esbuild": {"version": "0.28.0", "resolved": "https://registry.npmjs.org/esbuild/-/esbuild-0.28.0.tgz", "integrity": "sha512-b", "dev": true},
 	    "node_modules/a/node_modules/vue": {"version": "3.5.0", "resolved": "https://registry.npmjs.org/vue/-/vue-3.5.0.tgz", "integrity": "sha512-a"},
 	    "node_modules/b/node_modules/@scope/pkg": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/@scope/pkg/-/pkg-1.0.0.tgz", "integrity": "sha512-c"},
-	    "node_modules/alias": {"name": "real", "version": "2.0.0", "resolved": "https://registry.npmjs.org/real/-/real-2.0.0.tgz", "integrity": "sha512-d"},
-	    "node_modules/c/node_modules/bundled": {"version": "1.0.0", "inBundle": true}
+	    "node_modules/alias": {"name": "real", "version": "2.0.0", "resolved": "https://registry.npmjs.org/real/-/real-2.0.0.tgz", "integrity": "sha512-d"}
 	  }
 	}`
 	packages, err := productionPackages([]byte(lock))
@@ -70,6 +70,7 @@ func TestProductionPackagesRefusesWhatHasNoVerifiableTarball(t *testing.T) {
 		"a link":            `"node_modules/a": {"version": "1.0.0", "link": true, "resolved": "packages/a"}`,
 		"no integrity":      `"node_modules/a": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"}`,
 		"a workspace entry": `"packages/a": {"version": "1.0.0"}`,
+		"a bundled entry":   `"node_modules/c/node_modules/bundled": {"version": "1.0.0", "inBundle": true}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			lock := `{"lockfileVersion": 3, "packages": {"": {}, ` + entry + `}}`
@@ -152,5 +153,33 @@ func TestLockfileURLPinsTheBuildCommit(t *testing.T) {
 		if _, err := lockfileURL(source, revision); err == nil {
 			t.Errorf("%q: accepted", revision)
 		}
+	}
+}
+
+func TestBoundedReaderStopsATarballThatUnpacksTooFar(t *testing.T) {
+	archive := tarball(t, map[string]string{
+		"package/package.json": `{"name": "p", "license": "MIT"}`,
+		"package/dist/big.js":  strings.Repeat("0", 4096),
+	})
+	drain := func(limit int64) error {
+		gz, err := gzip.NewReader(bytes.NewReader(archive))
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader := tar.NewReader(&boundedReader{r: gz, limit: limit})
+		for {
+			if _, err := reader.Next(); err != nil {
+				if err == io.EOF {
+					return nil
+				}
+				return err
+			}
+		}
+	}
+	if err := drain(1 << 20); err != nil {
+		t.Fatalf("refused a tarball under the bound: %v", err)
+	}
+	if err := drain(2048); err == nil || !strings.Contains(err.Error(), "unpacks to more than 2048 bytes") {
+		t.Fatalf("got %v", err)
 	}
 }

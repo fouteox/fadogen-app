@@ -7,8 +7,9 @@ import (
 )
 
 // satisfiable reports whether an SPDX license expression can be honored
-// with accepted licenses only: an OR needs one accepted side, an AND both,
-// and `X WITH exception` needs X, the exception only adding permissions.
+// with accepted licenses only: an OR needs one accepted side and an AND
+// both. `X WITH exception` is never satisfied, since the accepted list
+// names no exception and an unreviewed one could add terms of its own.
 func satisfiable(expression string, accepted map[string]bool) (bool, error) {
 	tokens := spdxTokens(expression)
 	if len(tokens) == 0 {
@@ -122,6 +123,7 @@ func (p *spdxParser) atom() (bool, error) {
 			return false, fmt.Errorf("WITH names no exception")
 		}
 		p.pos++
+		return false, nil
 	}
 	return p.accepted[license], nil
 }

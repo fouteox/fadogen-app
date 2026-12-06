@@ -54,9 +54,10 @@ type npmPackage struct {
 // productionPackages lists the packages of a lockfile that are not marked
 // dev, the closure of the production dependencies. It is a superset of what
 // a bundler keeps, which is the safe direction for a notice. A package
-// installed inside another one's tarball, inBundle, travels in that tarball
-// and is read from it. A linked workspace package has no tarball to verify
-// and fails, as does an entry without its resolved URL or integrity.
+// installed inside another one's tarball, inBundle, fails: its license may
+// live only in a nested package.json that no review reads. A linked
+// workspace package has no tarball to verify and fails too, as does an
+// entry without its resolved URL or integrity.
 func productionPackages(data []byte) ([]npmPackage, error) {
 	var lock lockfile
 	if err := json.Unmarshal(data, &lock); err != nil {
@@ -70,7 +71,11 @@ func productionPackages(data []byte) ([]npmPackage, error) {
 	var packages []npmPackage
 	var problems []error
 	for key, entry := range lock.Packages {
-		if key == "" || entry.Dev || entry.InBundle {
+		if key == "" || entry.Dev {
+			continue
+		}
+		if entry.InBundle {
+			problems = append(problems, fmt.Errorf("%s: a bundled dependency, whose own package.json no review reads", key))
 			continue
 		}
 		if !strings.HasPrefix(key, "node_modules/") && !strings.Contains(key, "/node_modules/") {
@@ -250,6 +255,33 @@ func sha512Integrity(integrity string) ([]byte, error) {
 	return nil, fmt.Errorf("integrity %q holds no sha512 digest", integrity)
 }
 
+// maxUnpackedSize bounds what one npm tarball may unpack to. The largest
+// package Mailpit bundles, bootstrap, unpacks to about 9 MiB. The bound keeps
+// a compression bomb that matches its locked integrity from stalling a
+// generation.
+const maxUnpackedSize = 256 << 20
+
+// boundedReader passes at most limit+1 bytes, then fails every read. The
+// failure comes with no data, since io.ReadFull drops an error that arrives
+// with the bytes it asked for.
+type boundedReader struct {
+	r     io.Reader
+	read  int64
+	limit int64
+}
+
+func (b *boundedReader) Read(p []byte) (int, error) {
+	if b.read > b.limit {
+		return 0, fmt.Errorf("the tarball unpacks to more than %d bytes", b.limit)
+	}
+	if left := b.limit + 1 - b.read; int64(len(p)) > left {
+		p = p[:left]
+	}
+	n, err := b.r.Read(p)
+	b.read += int64(n)
+	return n, err
+}
+
 // tarballContents reads the license and notice files of an npm tarball and
 // its package.json. Every entry sits under one top directory, package/ for
 // nearly all of them, which is stripped.
@@ -259,7 +291,7 @@ func tarballContents(tarball []byte) ([]File, []byte, error) {
 		return nil, nil, err
 	}
 	defer func() { _ = gz.Close() }()
-	reader := tar.NewReader(gz)
+	reader := tar.NewReader(&boundedReader{r: gz, limit: maxUnpackedSize})
 	var files []File
 	var manifest []byte
 	for {
