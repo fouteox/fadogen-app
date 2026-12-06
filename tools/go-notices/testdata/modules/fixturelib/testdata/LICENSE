@@ -1,0 +1,2 @@
+This file sits under testdata, which no build links: go-notices must never
+collect it, and the classifier would identify no license in it.

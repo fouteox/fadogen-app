@@ -447,3 +447,73 @@ jobs:
           cargo test --locked --lib a_postgresql_project_carries_its_data_across_both_switches -- --ignored --nocapture
           cargo test --locked --lib a_redis_project_carries_its_cache_keys_across_both_switches -- --ignored --nocapture
           cargo test --locked --lib a_valkey_project_carries_its_cache_keys_across_both_switches -- --ignored --nocapture
+
+      # licenses/<component>/THIRD_PARTY.md, which release.yml writes into every
+      # installer: the license and notice files of every Go module linked into
+      # Caddy, Mailpit and cloudflared, and of the npm packages of Mailpit's
+      # web interface. Running the tool here on the real linux-arm64 binaries
+      # makes a pin bump that brings an unaccepted license, an unidentified
+      # file or a download that does not match the binary fail on its pull
+      # request rather than on the next release tag.
+      # These steps come last on purpose: they replace the stubs of Caddy,
+      # Mailpit and cloudflared with the real binaries, and tauri-build
+      # watches every bundled resource, so any cargo command after them would
+      # run the build script again and recompile the crate.
+      # The module cache is neither restored nor saved: setup-go has no way to
+      # save from main alone, as rust-cache does above, and the downloads take
+      # about a minute.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        with:
+          go-version-file: tools/go-notices/go.mod
+          cache: false
+
+      # Same toolchain as the step above selected: setup-go puts its gofmt
+      # first on PATH. The tests build a binary from testdata and serve its
+      # dependency from a file:// module proxy, without the network.
+      - name: Go notices tool checks
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
+        timeout-minutes: 10
+        working-directory: tools/go-notices
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt would rewrite: $unformatted"
+            exit 1
+          fi
+          go vet ./...
+          go test ./...
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        id: bun
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
+        with:
+          bun-version: 1.4.4
+
+      # The CI bootstrap exception of AGENTS.md, as in the frontend job: vp
+      # lives in the dependencies installed here.
+      - name: Install frontend dependencies
+        id: bun-install
+        if: ${{ !cancelled() && steps.bun.outcome == 'success' }}
+        timeout-minutes: 5
+        run: bun install --frozen-lockfile
+
+      # Mailpit and cloudflared are found through the GitHub releases API,
+      # which allows an unauthenticated runner 60 requests an hour per
+      # address, so the job's token goes along, read-only as the workflow's
+      # permissions set it, the way setup-go and setup-bun receive it.
+      - name: Set up Caddy, Mailpit and cloudflared
+        id: go-programs
+        if: ${{ !cancelled() && steps.bun-install.outcome == 'success' }}
+        timeout-minutes: 10
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./node_modules/.bin/vp exec bun scripts/setup-binaries.ts --only caddy,mailpit,cloudflared
+
+      - name: Go license notices
+        if: ${{ !cancelled() && steps.go-programs.outcome == 'success' }}
+        timeout-minutes: 15
+        working-directory: tools/go-notices
+        run: go run . -root ../.. -out "$RUNNER_TEMP/licenses"

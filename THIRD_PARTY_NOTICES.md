@@ -32,12 +32,37 @@ Where each license text travels:
   release archive the binary comes from. The build fails when an archive lacks it.
 - cloudflared: `licenses/cloudflared/LICENSE`, fetched from its source tree at the pinned tag,
   since the release is a bare binary.
+- The modules linked into Caddy, Mailpit and cloudflared: `licenses/caddy/THIRD_PARTY.md`,
+  `licenses/mailpit/THIRD_PARTY.md` and `licenses/cloudflared/THIRD_PARTY.md`, described below.
 - PHP: the `license` directory of the package, with the notices of PHP and of every linked
   library, which Fadogen keeps when it installs the version, as `php84/license` for PHP 8.4. On
   Windows, the `license.txt` of the official build stays in the installed version as well.
 - Composer: the MIT text inside the PHAR.
 - Mozilla CA certificate bundle: the MPL-2.0 notice at the head of `cacert.pem`.
 - fadogen-shim: Fadogen's own license, `licenses/fadogen/LICENSE`.
+
+### Inside Caddy, Mailpit and cloudflared
+
+Caddy, Mailpit and cloudflared are Go programs, and the Go linker puts the code of every module
+they use into their binary: about 150 modules for Caddy, 55 for Mailpit and 65 for cloudflared,
+under Apache-2.0, BSD-2-Clause, BSD-3-Clause, MIT, CC0-1.0 and OFL-1.1, the last one for a font
+that a Caddy dependency embeds. Mailpit also embeds a web interface bundled from npm packages,
+under the same licenses and ISC, MPL-2.0, Python-2.0 and BlueOak-1.0.0, plus ICU, NAIST-2003 and
+Unicode-DFS-2016 for Unicode data that one of them vendors. The Windows build of cloudflared also
+links the startup code of the MinGW-w64 runtime.
+
+[tools/go-notices](tools/go-notices) writes `licenses/<component>/THIRD_PARTY.md` when a release
+is built, from the binary each installer carries. It reads the modules from the build
+information of the binary, downloads each one from the Go module proxy and checks it against the
+sum the binary records, then keeps every license and notice file of the module, outside its test
+data. For Mailpit it adds every package of its `package-lock.json` that is not a development
+dependency, at the commit the binary was built from, each checked against the integrity of the
+lockfile; a package that ships no license file is listed with the license its `package.json`
+declares. The licenses must all be in the accepted list of
+[tools/go-notices/config.json](tools/go-notices/config.json), which is the list above, and every
+file the classifier cannot judge is answered by a reviewed exception there. Any other outcome
+fails the generation, which CI also runs on every pull request. Each MPL-2.0 package is listed
+with the address of the exact archive of its source.
 
 ## Downloaded on demand
 

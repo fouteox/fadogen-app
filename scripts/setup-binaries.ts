@@ -19,6 +19,7 @@ import type {
 } from "./types/index.js";
 import { assertDefined } from "./types/index.js";
 import { bundledLicensePath, copyArchiveLicense, writeLicenseText } from "./bundled-licenses.js";
+import { selectSteps, type SetupStep } from "./setup-selection.js";
 import BUNDLED_VERSIONS from "../bundled-versions.json" with { type: "json" };
 
 // === Constants ===
@@ -567,6 +568,7 @@ async function setupCloudflared(config: PlatformConfig): Promise<void> {
 // === Main ===
 
 async function main(): Promise<void> {
+  const steps = selectSteps(process.argv.slice(2));
   const config = getPlatformConfig();
   if (!config) {
     console.warn(`[!] Unsupported platform: ${process.platform}/${process.arch}`);
@@ -579,13 +581,18 @@ async function main(): Promise<void> {
   console.log(`\n[Fadogen] Setting up binaries (${config.targetTriple})...\n`);
   console.log(`  Resources: ${path.resolve(RESOURCES_DIR)}\n`);
 
-  await setupCaddy(config);
-  await setupCacert();
-  await setupMailpit(config);
-  await setupCloudflared(config);
-  await setupPhp();
-  await setupComposer();
-  await setupFadogenShim();
+  const setups: Record<SetupStep, () => Promise<void>> = {
+    caddy: () => setupCaddy(config),
+    cacert: setupCacert,
+    mailpit: () => setupMailpit(config),
+    cloudflared: () => setupCloudflared(config),
+    php: setupPhp,
+    composer: setupComposer,
+    "fadogen-shim": setupFadogenShim,
+  };
+  for (const step of steps) {
+    await setups[step]();
+  }
 
   console.log("\n[Fadogen] Ready!\n");
 }

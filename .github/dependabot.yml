@@ -58,6 +58,22 @@ updates:
       provisioning-tests:
         update-types: [minor, patch]
 
+  # The notices tool of the bundled Go programs, its own module. The
+  # go-licenses version is the classifier whose corpus decides which license
+  # files need an exception in its config.json, so a bump of it may ask for a
+  # review of those exceptions.
+  - package-ecosystem: gomod
+    directory: /tools/go-notices
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      go-notices:
+        update-types: [minor, patch]
+
   # Every action is pinned to a commit SHA: Dependabot moves the SHA and the
   # version comment next to it together.
   - package-ecosystem: github-actions

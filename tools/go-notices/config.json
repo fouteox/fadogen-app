@@ -1,0 +1,135 @@
+{
+  "accepted": [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "MIT",
+    "ISC",
+    "CC0-1.0",
+    "OFL-1.1",
+    "Python-2.0",
+    "BlueOak-1.0.0",
+    "MPL-2.0",
+    "ICU",
+    "NAIST-2003",
+    "Unicode-DFS-2016"
+  ],
+  "components": [
+    {
+      "name": "caddy",
+      "title": "Caddy",
+      "binary": "caddy",
+      "pin": "caddy",
+      "version": {
+        "dependency": "github.com/caddyserver/caddy/v2"
+      }
+    },
+    {
+      "name": "mailpit",
+      "title": "Mailpit",
+      "binary": "mailpit",
+      "pin": "mailpit",
+      "version": {
+        "ldflag": "github.com/axllent/mailpit/config.Version"
+      },
+      "npm": {
+        "repository": "axllent/mailpit",
+        "lockfile": "package-lock.json"
+      }
+    },
+    {
+      "name": "cloudflared",
+      "title": "cloudflared",
+      "binary": "cloudflared",
+      "pin": "cloudflared",
+      "version": {
+        "ldflag": "main.Version"
+      },
+      "cgo": [
+        {
+          "goos": "darwin",
+          "reason": "On macOS, cloudflared loads libSystem, libresolv, CoreFoundation and Security at run time. They are part of the operating system, and none of their code travels in the binary. The C code it links is the runtime/cgo package of Go, under the license of the Go standard library.",
+          "texts": []
+        },
+        {
+          "goos": "windows",
+          "reason": "On Windows, cloudflared is linked by the MinGW-Builds GCC. It loads the Universal C Runtime of the system at run time, and links statically the startup code of the MinGW-w64 runtime, whose license asks for the notices below, and parts of libgcc, which the GCC Runtime Library Exception lets any program carry without a notice.",
+          "toolchainMarker": "Built by MinGW-Builds project",
+          "texts": [
+            {
+              "title": "MinGW-w64 runtime",
+              "url": "https://raw.githubusercontent.com/mingw-w64/mingw-w64/v14.0.0/COPYING.MinGW-w64-runtime/COPYING.MinGW-w64-runtime.txt",
+              "sha256": "1db8da07b436c68833c0673ffee3d9fcb2526047f3820b81661865dfedc79a1f"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "exceptions": [
+    {
+      "ecosystem": "go",
+      "package": "github.com/quic-go/quic-go",
+      "path": "assets/LICENSE.md",
+      "sha256": "2c8d4ff4244edf09d99dcd428d278e47a059d24f0030b38c1ab38e93b1c8030c",
+      "omit": true,
+      "reason": "The logo and trademark policy of the quic-go brand assets, the images under assets/. They are no part of the Go packages a program links, whose code is under the MIT license of the module root."
+    },
+    {
+      "ecosystem": "go",
+      "package": "github.com/chungthuang/quic-go",
+      "path": "assets/LICENSE.md",
+      "sha256": "2c8d4ff4244edf09d99dcd428d278e47a059d24f0030b38c1ab38e93b1c8030c",
+      "omit": true,
+      "reason": "The fork of quic-go that cloudflared links carries the same brand asset policy as quic-go, for the images under assets/ that no program links."
+    },
+    {
+      "ecosystem": "go",
+      "package": "github.com/slackhq/nebula",
+      "path": "dist/windows/wintun/LICENSE.txt",
+      "sha256": "183adac21e7d96c508c8fd34d394b7b6708bc81564ad1bad61ab66143a008cd2",
+      "omit": true,
+      "reason": "The Wintun prebuilt binaries license covers wintun.dll, which Nebula's own Windows release ships next to its executable. The module only keeps the text under dist/, and no Go package of it embeds the DLL."
+    },
+    {
+      "ecosystem": "go",
+      "package": "modernc.org/memory",
+      "path": "LICENSE-LOGO",
+      "sha256": "5ae5bee3072a841376451b48d8cfcec7188e10543926d5870828d36c8a750dc5",
+      "omit": true,
+      "reason": "A link to the Wikimedia page of the logo image in the repository, which no program links."
+    },
+    {
+      "ecosystem": "go",
+      "package": "modernc.org/sqlite",
+      "path": "LICENSE-SQLITE",
+      "sha256": "8438c9c89b849131ead81d5435cb97fcf052df5b0b286dda8a2d4c29e6cb3fd0",
+      "notice": true,
+      "reason": "The public domain dedication of SQLite, whose C code modernc.org/sqlite translates to Go. It asks for nothing, and is kept as the notice of that code."
+    },
+    {
+      "ecosystem": "npm",
+      "package": "minimatch",
+      "path": "LICENSE.md",
+      "sha256": "2c7c5d22ed5a8ee968c64757710979afcd77438c48b4a265b94e615babd8a901",
+      "licenses": ["BlueOak-1.0.0"],
+      "reason": "The Blue Oak Model License 1.0.0, which licenseclassifier v2.0.0, the corpus of go-licenses v2.0.1, does not know."
+    },
+    {
+      "ecosystem": "npm",
+      "package": "argparse",
+      "path": "LICENSE",
+      "sha256": "de4d1f2d2ad5ad0cfd1657a106476b31cb5db5ef9d1ff842b237c0c81f0c8a23",
+      "licenses": ["Python-2.0"],
+      "reason": "The Python Software Foundation License stack that SPDX names Python-2.0. The classifier reports its historical parts, the BeOpen, CNRI and CWI terms, one by one."
+    },
+    {
+      "ecosystem": "npm",
+      "package": "dompurify",
+      "path": "src/license_header",
+      "sha256": "5803fa925ae1703b9c752921c95a321570e6cabf06fcf2de895ddaf1687cebef",
+      "notice": true,
+      "reason": "The template of the @license comment that DOMPurify prints at the head of its builds, naming its Apache-2.0 and MPL-2.0 licenses, whose full texts the package ships as LICENSE."
+    }
+  ]
+}

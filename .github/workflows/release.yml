@@ -170,6 +170,41 @@ jobs:
           mkdir -p resources/licenses
           cargo about generate --workspace --fail about.hbs -o resources/licenses/rust.md
 
+      # The bundled binaries, set up before tauri-action so that the notices
+      # below describe the very files it bundles. Its beforeBuildCommand runs
+      # setup:binaries again and finds every resource up to date through the
+      # versions manifest. The token raises the rate limit of the GitHub
+      # releases API, which locates Mailpit and cloudflared. vp is looked up
+      # through PATH, where the Git Bash of the Windows runner also finds the
+      # vp.exe shim that bun installs there.
+      - name: Set up bundled binaries
+        timeout-minutes: 15
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          export PATH="$PWD/node_modules/.bin:$PATH"
+          vp run setup:binaries
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        timeout-minutes: 5
+        with:
+          go-version-file: tools/go-notices/go.mod
+          cache: false
+
+      # licenses/<component>/THIRD_PARTY.md in every installer: the license and
+      # notice files of every Go module linked into Caddy, Mailpit and
+      # cloudflared, read from the build information of the binaries just set
+      # up, so each job describes its own platform, and of the npm packages of
+      # Mailpit's web interface. ci.yml runs the same tool on every pull
+      # request, so a license outside the accepted list of
+      # tools/go-notices/config.json is caught there first.
+      - name: Go license notices
+        timeout-minutes: 15
+        shell: bash
+        working-directory: tools/go-notices
+        run: go run . -root ../..
+
       - name: Import Apple certificate
         if: runner.os == 'macOS'
         env:
