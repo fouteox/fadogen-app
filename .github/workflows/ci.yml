@@ -32,7 +32,7 @@ jobs:
       # different code with the repository token and could alter the tree
       # before the checks see it, which is exactly how a guard is made to
       # pass on something other than what it claims to check.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # This job runs code the pull request controls, and checkout
           # otherwise leaves github.token in the local git config where
@@ -167,7 +167,7 @@ jobs:
       CARGO_INCREMENTAL: 0
       RUST_TEST_THREADS: 2
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
