@@ -241,11 +241,13 @@ jobs:
       # services on every pull request would make the guard slow and hostage to
       # their availability. The globs only ever look at names, and nothing this
       # job runs reads the contents: the whole suite passes against empty
-      # files. The real binaries stay where they matter, in release.yml.
+      # files. The real binaries stay where they matter, in release.yml. The
+      # licenses directory is mapped as a directory, which must exist and may
+      # be empty.
       - name: Stub bundled resources
         id: resources
         run: |
-          mkdir -p src-tauri/resources
+          mkdir -p src-tauri/resources/licenses
           touch src-tauri/resources/php-ci.placeholder \
                 src-tauri/resources/caddy \
                 src-tauri/resources/cloudflared \
@@ -313,6 +315,27 @@ jobs:
         timeout-minutes: 20
         working-directory: src-tauri
         run: cargo test --workspace --locked
+
+      # release.yml writes licenses/rust.md into every installer with the same
+      # cargo-about command. Running it here makes a dependency bump that
+      # brings a license outside the accepted list of about.toml fail on its
+      # pull request rather than on the next release tag. The output goes to
+      # the runner's temporary directory and the tree is left as checked out.
+      # A prebuilt, checksummed cargo-about rather than `cargo install`, which
+      # would compile it on every run.
+      - name: Install cargo-about
+        id: cargo-about
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        timeout-minutes: 5
+        uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        with:
+          tool: cargo-about@0.9.3
+
+      - name: Rust license notices
+        if: ${{ !cancelled() && steps.cargo-about.outcome == 'success' }}
+        timeout-minutes: 10
+        working-directory: src-tauri
+        run: cargo about generate --locked --workspace --fail about.hbs -o "$RUNNER_TEMP/rust.md"
 
       # The qualification below fetches each service's published build into
       # src-tauri/.fixtures, which the step after this one restores from a cache

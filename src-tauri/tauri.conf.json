@@ -51,15 +51,17 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "resources": [
-      "resources/php-*.*",
-      "resources/caddy*",
-      "resources/cloudflared*",
-      "resources/cacert.pem",
-      "resources/mailpit*",
-      "resources/composer.phar",
-      "resources/fadogen-shim*"
-    ],
+    "resources": {
+      "resources/php-*.*": "resources/",
+      "resources/caddy*": "resources/",
+      "resources/cloudflared*": "resources/",
+      "resources/cacert.pem": "resources/cacert.pem",
+      "resources/mailpit*": "resources/",
+      "resources/composer.phar": "resources/composer.phar",
+      "resources/fadogen-shim*": "resources/",
+      "resources/licenses/": "licenses/",
+      "../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md"
+    },
     "macOS": {
       "minimumSystemVersion": "14.0"
     },

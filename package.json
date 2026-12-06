@@ -6,7 +6,7 @@
   "scripts": {
     "setup:binaries": "vp exec bun scripts/setup-binaries.ts",
     "dev": "vp dev",
-    "build": "tsc && vp build",
+    "build": "tsc && vp build && vp exec bun scripts/stage-frontend-license.ts",
     "preview": "vp preview",
     "tauri": "tauri",
     "typecheck:scripts": "tsc --project tsconfig.scripts.json",

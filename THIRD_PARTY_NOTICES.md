@@ -11,6 +11,9 @@ Every Fadogen installer carries these programs next to the application. Their ve
 in [bundled-versions.json](bundled-versions.json), and
 [scripts/setup-binaries.ts](scripts/setup-binaries.ts) fetches them at build time.
 
+Every installer also carries a `licenses` directory with this file and the license texts listed
+below each table.
+
 | Component                                                            | Role                                               | License                                         | Obtained from                                                                   |
 | -------------------------------------------------------------------- | -------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------- |
 | [Caddy](https://github.com/caddyserver/caddy)                        | Local proxy                                        | Apache-2.0                                      | GitHub releases of caddyserver/caddy                                            |
@@ -20,6 +23,18 @@ in [bundled-versions.json](bundled-versions.json), and
 | [Composer](https://getcomposer.org)                                  | PHP dependency manager                             | MIT                                             | binaries.fadogen.app, the official PHAR                                         |
 | [Mozilla CA certificate bundle](https://curl.se/docs/caextract.html) | Trust store of PHP                                 | MPL-2.0                                         | curl.se, extracted from Mozilla's certificate store                             |
 | fadogen-shim                                                         | `php` command that picks the project's PHP version | MIT                                             | This repository, [src-tauri/crates/fadogen-shim](src-tauri/crates/fadogen-shim) |
+
+Where each license text travels:
+
+- Caddy and Mailpit: `licenses/caddy/LICENSE` and `licenses/mailpit/LICENSE`, copied from the
+  release archive the binary comes from. The build fails when an archive lacks it.
+- cloudflared: `licenses/cloudflared/LICENSE`, fetched from its source tree at the pinned tag,
+  since the release is a bare binary.
+- PHP: the `license` directory of the package, with the notices of PHP and of every linked
+  library, which Fadogen keeps when it installs the version, as `php84/license` for PHP 8.4. On
+  Windows, the `license.txt` of the official build stays in the installed version as well.
+- Composer: the MIT text inside the PHAR.
+- Mozilla CA certificate bundle: the MPL-2.0 notice at the head of `cacert.pem`.
 
 ## Downloaded on demand
 
@@ -34,7 +49,8 @@ binaries.fadogen.app. Those packages are produced in public by
 - On Windows, database and cache engines are the vendors' own archives, repackaged.
 - PHP is built from source with [static-php-cli](https://github.com/crazywhalecc/static-php-cli)
   on macOS and Linux, and its packages carry a `license` directory with the notices of PHP and of
-  every library linked into it. On Windows it is the official NTS build from windows.php.net.
+  every library linked into it, which Fadogen keeps when it installs the version. On Windows it is
+  the official NTS build from windows.php.net, with its `license.txt`.
 - Typesense is the official archive from typesense.org, Composer the official PHAR from
   getcomposer.org.
 
@@ -89,8 +105,17 @@ The application binary links several hundred Rust crates, locked in
 [src-tauri/Cargo.lock](src-tauri/Cargo.lock), and its interface bundles JavaScript packages locked
 in [bun.lock](bun.lock). Nearly all of them are under MIT, Apache-2.0 or both. The others use
 BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, MPL-2.0, CC0-1.0, BSL-1.0, Unlicense,
-CDLA-Permissive-2.0 or bzip2-1.0.6. Each crate's license text is in its source on crates.io, and
-each package's in its npm tarball.
+CDLA-Permissive-2.0 or bzip2-1.0.6.
+
+Their texts travel in every installer:
+
+- `licenses/rust.md` reproduces the license of each crate linked into the application binary and
+  into fadogen-shim. [cargo-about](https://github.com/EmbarkStudios/cargo-about) generates it from
+  `Cargo.lock` when a release is built, under the accepted list of
+  [src-tauri/about.toml](src-tauri/about.toml), which is the list above. A crate under any other
+  license fails the generation, which CI also runs on every pull request.
+- `licenses/frontend.md` gives the name, version, license and license text of every npm package
+  that Vite bundles into the interface. The same file is served with the interface itself.
 
 Tauri renders the interface with the system web view: WebKit on macOS, WebView2 on Windows and
 WebKitGTK on Linux. The Linux AppImage carries WebKitGTK, GTK and the shared libraries they load,

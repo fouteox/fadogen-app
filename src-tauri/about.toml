@@ -1,0 +1,40 @@
+# cargo-about configuration for licenses/rust.md, the notice of every crate
+# linked into the application binary and the fadogen-shim. release.yml writes
+# it into the bundle and ci.yml generates it as a check.
+#
+# The accepted list is the one THIRD_PARTY_NOTICES.md summarizes. A crate
+# whose license expression cannot be satisfied from it fails the generation,
+# so a new license family enters only through a change to this list, reviewed
+# together with that summary. For a crate offered under several licenses, the
+# first accepted one in this order is the one reproduced.
+accepted = [
+  "MIT",
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "MPL-2.0",
+  "CC0-1.0",
+  "BSL-1.0",
+  "Unlicense",
+  "CDLA-Permissive-2.0",
+  "bzip2-1.0.6",
+]
+
+# The release matrix of release.yml. A crate that only another platform pulls
+# in never reaches an installer.
+targets = [
+  "aarch64-apple-darwin",
+  "x86_64-pc-windows-msvc",
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+]
+
+# What build scripts and tests depend on is never linked into a binary.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# The workspace's own crates are Fadogen itself, under its own LICENSE.
+private = { ignore = true }

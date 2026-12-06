@@ -10,8 +10,9 @@
 //! - Windows: zip, PHP-CGI
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs::File;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use log::{debug, info};
 use sqlx::SqlitePool;
@@ -24,6 +25,10 @@ use crate::infra::error::InfraError;
 #[cfg(unix)]
 use crate::infra::set_executable;
 use crate::infra::{BINARIES_BASE_URL, DOWNLOAD_TIMEOUT, fetch_json, paths};
+
+/// Directory of a Unix PHP package, kept in the installed version, that holds
+/// the notices of PHP and of every library linked into it.
+const LICENSE_DIR: &str = "license";
 
 /// Returns the PHP metadata URL for the current platform and architecture.
 fn metadata_url() -> String {
@@ -119,7 +124,26 @@ fn extract_version_from_filename(archive_path: &Path) -> Option<String> {
     }
 }
 
-/// Extracts a tar.gz archive to a version subdirectory.
+/// Path of an archive entry inside the package's `license/` directory,
+/// relative to it. None for an entry outside it, or one whose path does not
+/// stay inside it.
+fn license_entry(path: &Path) -> Option<PathBuf> {
+    let mut components = path.components().filter(|c| *c != Component::CurDir);
+    if components.next()? != Component::Normal(OsStr::new(LICENSE_DIR)) {
+        return None;
+    }
+    let mut relative = PathBuf::new();
+    for component in components {
+        match component {
+            Component::Normal(part) => relative.push(part),
+            _ => return None,
+        }
+    }
+    Some(relative)
+}
+
+/// Extracts a tar.gz archive to a version subdirectory: the FPM and CLI
+/// binaries, the extensions and the `license/` directory.
 fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     use flate2::read::GzDecoder;
     use tar::Archive;
@@ -152,10 +176,17 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<()> {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
 
-        let is_dir = entry.header().entry_type().is_dir();
+        let entry_type = entry.header().entry_type();
+        let is_dir = entry_type.is_dir();
 
         // Determine the destination path within the version directory
-        let dest_path = if filename == "php-fpm" || filename == "php-cli" {
+        let dest_path = if let Some(relative) = license_entry(&path) {
+            // Notices are plain text: a link here could point anywhere.
+            if !(entry_type.is_file() || is_dir) {
+                continue;
+            }
+            version_dir.join(LICENSE_DIR).join(relative)
+        } else if filename == "php-fpm" || filename == "php-cli" {
             version_dir.join(&filename)
         } else if path_str.contains("extensions/") || filename.ends_with(".so") {
             version_dir.join("extensions").join(&filename)
@@ -324,12 +355,140 @@ pub async fn remove_php_binaries(version: &str) -> Result<()> {
             }
         }
 
-        let ext_dir = paths::extensions_dir(version)?;
-        if tokio::fs::try_exists(&ext_dir).await.unwrap_or(false) {
-            tokio::fs::remove_dir_all(&ext_dir).await?;
+        let license_dir = paths::php_version_dir(version)?.join(LICENSE_DIR);
+        for dir in [paths::extensions_dir(version)?, license_dir] {
+            if tokio::fs::try_exists(&dir).await.unwrap_or(false) {
+                tokio::fs::remove_dir_all(&dir).await?;
+            }
         }
     }
 
     info!("[PHP Remove] PHP {} binaries removed", version);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+
+    /// Writes a tar.gz laid out as a fadogen/binaries Unix PHP package, with
+    /// the given files and symbolic links.
+    fn write_unix_package(path: &Path, entries: &[(&str, &[u8])], links: &[(&str, &str)]) {
+        let encoder = GzEncoder::new(File::create(path).unwrap(), Compression::fast());
+        let mut builder = tar::Builder::new(encoder);
+        for (name, contents) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(contents.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, name, *contents).unwrap();
+        }
+        for (name, target) in links {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_size(0);
+            header.set_mode(0o777);
+            builder.append_link(&mut header, name, target).unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap();
+    }
+
+    #[test]
+    fn the_unix_package_keeps_its_license_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("php-8.4.tar.gz");
+        write_unix_package(
+            &archive,
+            &[
+                ("./php-fpm", b"fpm"),
+                ("./php-cli", b"cli"),
+                ("./extensions/redis.so", b"so"),
+                ("./license/php_0.txt", b"PHP License"),
+                ("./license/lib_openssl_0.txt", b"OpenSSL notice"),
+                ("./PROVENANCE.json", b"{}"),
+            ],
+            &[],
+        );
+        let dest = dir.path().join("bin");
+
+        extract_archive(&archive, &dest).unwrap();
+
+        let version_dir = dest.join("php84");
+        assert_eq!(
+            std::fs::read(version_dir.join("license/php_0.txt")).unwrap(),
+            b"PHP License"
+        );
+        assert_eq!(
+            std::fs::read(version_dir.join("license/lib_openssl_0.txt")).unwrap(),
+            b"OpenSSL notice"
+        );
+        assert!(version_dir.join("php-fpm").is_file());
+        assert!(version_dir.join("extensions/redis.so").is_file());
+        assert!(!version_dir.join("PROVENANCE.json").exists());
+    }
+
+    #[test]
+    fn a_link_in_the_license_directory_is_not_extracted() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("php-8.4.tar.gz");
+        write_unix_package(
+            &archive,
+            &[
+                ("./php-fpm", b"fpm"),
+                ("./license/php_0.txt", b"PHP License"),
+            ],
+            &[("./license/elsewhere.txt", "/etc/hostname")],
+        );
+        let dest = dir.path().join("bin");
+
+        extract_archive(&archive, &dest).unwrap();
+
+        let license_dir = dest.join("php84/license");
+        assert!(license_dir.join("php_0.txt").is_file());
+        assert!(
+            std::fs::symlink_metadata(license_dir.join("elsewhere.txt")).is_err(),
+            "the link must not be created"
+        );
+    }
+
+    #[test]
+    fn a_license_entry_never_leaves_its_directory() {
+        assert_eq!(
+            license_entry(Path::new("./license/lib_icu_0.txt")),
+            Some(PathBuf::from("lib_icu_0.txt"))
+        );
+        assert_eq!(license_entry(Path::new("license")), Some(PathBuf::new()));
+        assert_eq!(license_entry(Path::new("license/../php-fpm")), None);
+        assert_eq!(license_entry(Path::new("extensions/license")), None);
+        assert_eq!(license_entry(Path::new("/license/php_0.txt")), None);
+    }
+
+    #[test]
+    fn the_windows_package_keeps_its_license_file() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("php-8.4.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&archive).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, contents) in [
+            ("php-8.4.17/php-cgi.exe", b"cgi".as_slice()),
+            ("php-8.4.17/license.txt", b"PHP License".as_slice()),
+        ] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(contents).unwrap();
+        }
+        zip.finish().unwrap();
+        let dest = dir.path().join("bin");
+
+        extract_archive(&archive, &dest).unwrap();
+
+        assert_eq!(
+            std::fs::read(dest.join("php84/license.txt")).unwrap(),
+            b"PHP License"
+        );
+    }
 }
