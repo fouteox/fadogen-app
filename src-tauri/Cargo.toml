@@ -103,7 +103,7 @@ chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
 
 # Directory watching
-notify = "8"
+notify = "9"
 
 # Process inspection (cross-platform)
 sysinfo = "0.39"
