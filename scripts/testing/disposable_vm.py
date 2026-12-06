@@ -68,10 +68,17 @@ fi
 # at the next boot, which then relabels the whole disk and reboots again: it is
 # installed here, on a disk still small, and the relabel done before the VM is
 # handed out. Prints whether the VM must reboot for it.
+# The guest agent is copied into /run at every boot, where it would be labeled
+# var_run_t and refused execution: it gets the label the agent's own installer
+# gives it under SELinux, applied once the copy exists.
 SELINUX = r'''
 set -eu
 if command -v dnf >/dev/null && [ ! -d /etc/selinux/targeted/policy ]; then
-    dnf -y -q install selinux-policy-targeted
+    dnf -y -q install selinux-policy-targeted policycoreutils-python-utils
+    semanage fcontext -a -t bin_t /run/incus_agent/incus-agent
+    mkdir -p /etc/systemd/system/incus-agent.service.d
+    printf '[Service]\nExecStartPre=/usr/sbin/restorecon /run/incus_agent/incus-agent\n' \
+        >/etc/systemd/system/incus-agent.service.d/selinux.conf
     sed -i 's/^SELINUX=.*/SELINUX=enforcing/' /etc/selinux/config
     touch /.autorelabel
     echo relabel
@@ -132,7 +139,8 @@ def start(vm):
     while subprocess.run(root_argv(vm, ['true']), stdin=subprocess.DEVNULL,
                          capture_output=True, timeout=60).returncode:
         if time.monotonic() >= deadline:
-            raise RuntimeError('The guest agent of ' + vm + ' did not answer after boot')
+            raise RuntimeError('The guest agent of ' + vm + ' did not answer after boot. Console:\n'
+                               + console_tail(vm))
         time.sleep(2)
     settle(vm, time.monotonic() + 900)
 
@@ -155,7 +163,7 @@ def settle(vm, deadline):
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             pass
         if time.monotonic() >= deadline:
-            raise RuntimeError(vm + ' did not finish booting')
+            raise RuntimeError(vm + ' did not finish booting. Console:\n' + console_tail(vm))
         time.sleep(2)
 
 
@@ -163,11 +171,24 @@ def state(vm):
     return json.loads(run('incus', 'query', '/1.0/instances/' + vm + '/state', capture=True, timeout=60))
 
 
+def status(vm):
+    # The instance record rather than its state: the state endpoint asks QEMU,
+    # which stops answering while the VM shuts down.
+    try:
+        return json.loads(run('incus', 'query', '/1.0/instances/' + vm, capture=True, timeout=60)).get('status')
+    except subprocess.CalledProcessError:
+        return None
+
+
 def ip(vm):
     deadline = time.monotonic() + 120
     while True:
+        try:
+            network = state(vm).get('network') or {}
+        except subprocess.CalledProcessError:
+            network = {}
         # Only the interfaces Incus attached have a host side, which leaves out any bridge the guest made.
-        for interface in (state(vm).get('network') or {}).values():
+        for interface in network.values():
             if interface.get('host_name'):
                 for address in interface.get('addresses') or []:
                     if address.get('family') == 'inet' and address.get('scope') == 'global':
@@ -175,6 +196,13 @@ def ip(vm):
         if time.monotonic() >= deadline:
             raise RuntimeError(vm + ' has no IPv4 address')
         time.sleep(2)
+
+
+def console_tail(vm, lines=60):
+    """The end of the guest console, to say why a guest went silent."""
+    result = subprocess.run(['incus', 'console', vm, '--show-log'], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=60)
+    return '\n'.join((result.stdout + result.stderr).splitlines()[-lines:])
 
 
 def boot_id(vm):
@@ -205,7 +233,7 @@ def reboot(vm):
         if after and after != before:
             return before, settle(vm, deadline)
         if time.monotonic() >= deadline:
-            raise RuntimeError(vm + ' did not come back from its reboot')
+            raise RuntimeError(vm + ' did not come back from its reboot. Console:\n' + console_tail(vm))
         time.sleep(2)
 
 
@@ -215,7 +243,7 @@ def power_cycle(vm):
     # A poweroff inside the guest runs the whole systemd shutdown before the VM stops.
     leave_behind(vm, ['systemctl', 'poweroff'], 60)
     deadline = time.monotonic() + 180
-    while state(vm).get('status') != 'Stopped':
+    while status(vm) != 'Stopped':
         if time.monotonic() >= deadline:
             raise RuntimeError(vm + ' did not stop after its poweroff')
         time.sleep(2)
