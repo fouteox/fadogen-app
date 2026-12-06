@@ -150,6 +150,26 @@ jobs:
           echo "::error::bun install failed after 3 attempts"
           exit 1
 
+      # licenses/rust.md in every installer: the license text of each crate
+      # linked into the binary, under the accepted list of about.toml. ci.yml
+      # runs the same generation on every pull request, so a license outside
+      # that list is caught there first. Not `--locked` here: the version patch
+      # above rewrote Cargo.toml, so cargo updates the lock entry of fadogen
+      # itself, and no dependency moves with it.
+      - name: Install cargo-about
+        timeout-minutes: 5
+        uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        with:
+          tool: cargo-about@0.9.3
+
+      - name: Rust license notices
+        timeout-minutes: 10
+        shell: bash
+        working-directory: src-tauri
+        run: |
+          mkdir -p resources/licenses
+          cargo about generate --workspace --fail about.hbs -o resources/licenses/rust.md
+
       - name: Import Apple certificate
         if: runner.os == 'macOS'
         env:

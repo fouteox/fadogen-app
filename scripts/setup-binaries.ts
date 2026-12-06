@@ -2,6 +2,7 @@
 /**
  * Downloads and sets up binaries into resources/ for Tauri bundling.
  * The Rust app extracts them to app_data_dir/bin/ at boot via extract_bundled_binary().
+ * The license text of each third-party binary goes to resources/licenses/.
  */
 
 import fs from "fs";
@@ -17,6 +18,7 @@ import type {
   Checksum,
 } from "./types/index.js";
 import { assertDefined } from "./types/index.js";
+import { bundledLicensePath, copyArchiveLicense, writeLicenseText } from "./bundled-licenses.js";
 import BUNDLED_VERSIONS from "../bundled-versions.json" with { type: "json" };
 
 // === Constants ===
@@ -41,6 +43,9 @@ const BINARIES_URL = "https://binaries.fadogen.app";
 const CADDY_URL = "https://github.com/caddyserver/caddy/releases/download";
 const MAILPIT_REPO = "axllent/mailpit";
 const CLOUDFLARED_REPO = "cloudflare/cloudflared";
+// cloudflared ships as a bare binary, so its license comes from the source
+// tree at the pinned tag.
+const CLOUDFLARED_LICENSE_URL = `https://raw.githubusercontent.com/${CLOUDFLARED_REPO}/${CLOUDFLARED_VERSION}/LICENSE`;
 const CACERT_URL = "https://curl.se/ca/cacert.pem";
 
 // === Platform Config ===
@@ -106,11 +111,22 @@ function writeVersionsManifest(manifest: VersionsManifest): void {
  * enough: on a checkout populated by an earlier run, a pin bump must replace
  * the stale file, so the version recorded at setup time is compared with the
  * pinned one. Resources without a pin (`version` null) only check presence.
+ * A binary bundled with its license text is set up again when that text is
+ * missing, since both come from the same release.
  */
-function shouldSetup(resourcePath: string, label: string, version: string | null): boolean {
+function shouldSetup(
+  resourcePath: string,
+  label: string,
+  version: string | null,
+  licensePath?: string,
+): boolean {
   if (!fs.existsSync(resourcePath)) return true;
   if (version !== null && readVersionsManifest()[path.basename(resourcePath)] !== version) {
     console.log(`  ↻ ${label} (replacing outdated resource)`);
+    return true;
+  }
+  if (licensePath !== undefined && !fs.existsSync(licensePath)) {
+    console.log(`  ↻ ${label} (license text missing)`);
     return true;
   }
   console.log(`  ✓ ${label}`);
@@ -183,6 +199,11 @@ async function extractArchive(archivePath: string, destDir: string): Promise<voi
   }
 }
 
+/**
+ * Downloads an archive and copies its binary to `resourcePath`. With a
+ * `licensePath`, the LICENSE shipped next to the binary is copied there first,
+ * and its absence fails the setup before the binary is written.
+ */
 async function downloadAndExtractBinary(
   url: string,
   archiveName: string,
@@ -190,6 +211,7 @@ async function downloadAndExtractBinary(
   resourcePath: string,
   label: string,
   checksum: Checksum,
+  licensePath?: string,
 ): Promise<void> {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), `${label.toLowerCase()}-`));
   const tempArchive = path.join(tempDir, archiveName);
@@ -199,6 +221,10 @@ async function downloadAndExtractBinary(
   try {
     console.log(`  → Extracting ${label} binary...`);
     await extractArchive(tempArchive, tempDir);
+
+    if (licensePath !== undefined) {
+      copyArchiveLicense(tempDir, licensePath, label);
+    }
 
     const extractedBinary = path.join(tempDir, binaryName);
     makeExecutable(extractedBinary);
@@ -272,8 +298,9 @@ async function setupCaddy(config: PlatformConfig): Promise<void> {
   const isZip = config.caddyAsset.endsWith(".zip");
   const binaryName = isZip ? "caddy.exe" : "caddy";
   const resourcePath = path.join(RESOURCES_DIR, binaryName);
+  const licensePath = bundledLicensePath(RESOURCES_DIR, "caddy");
 
-  if (!shouldSetup(resourcePath, `Caddy ${CADDY_VERSION}`, CADDY_VERSION)) return;
+  if (!shouldSetup(resourcePath, `Caddy ${CADDY_VERSION}`, CADDY_VERSION, licensePath)) return;
 
   const assetFileName = `caddy_${CADDY_VERSION}_${config.caddyAsset}`;
   const url = `${CADDY_URL}/v${CADDY_VERSION}/${assetFileName}`;
@@ -281,7 +308,15 @@ async function setupCaddy(config: PlatformConfig): Promise<void> {
   const checksum = await fetchCaddyChecksum(assetFileName);
 
   console.log(`  ↓ Caddy ${CADDY_VERSION}...`);
-  await downloadAndExtractBinary(url, archiveName, binaryName, resourcePath, "Caddy", checksum);
+  await downloadAndExtractBinary(
+    url,
+    archiveName,
+    binaryName,
+    resourcePath,
+    "Caddy",
+    checksum,
+    licensePath,
+  );
   recordVersion(resourcePath, CADDY_VERSION);
   console.log(`  ✓ Caddy ${CADDY_VERSION}`);
 }
@@ -421,10 +456,11 @@ async function setupMailpit(config: PlatformConfig): Promise<void> {
   const isZip = config.mailpitAsset.endsWith(".zip");
   const binaryName = isZip ? "mailpit.exe" : "mailpit";
   const resourcePath = path.join(RESOURCES_DIR, binaryName);
+  const licensePath = bundledLicensePath(RESOURCES_DIR, "mailpit");
 
   const version = MAILPIT_VERSION.replace(/^v/, "");
 
-  if (!shouldSetup(resourcePath, `Mailpit ${version}`, MAILPIT_VERSION)) return;
+  if (!shouldSetup(resourcePath, `Mailpit ${version}`, MAILPIT_VERSION, licensePath)) return;
 
   const release = await fetchJson<GitHubRelease>(
     `https://api.github.com/repos/${MAILPIT_REPO}/releases/tags/${MAILPIT_VERSION}`,
@@ -444,6 +480,7 @@ async function setupMailpit(config: PlatformConfig): Promise<void> {
     resourcePath,
     "Mailpit",
     checksumFromDigest(asset, "Mailpit"),
+    licensePath,
   );
   recordVersion(resourcePath, MAILPIT_VERSION);
   console.log(`  ✓ Mailpit ${version}`);
@@ -453,16 +490,20 @@ async function setupMailpit(config: PlatformConfig): Promise<void> {
 
 /**
  * Downloads cloudflared binary to resources/ for Tauri bundling.
- * macOS uses a .tgz archive; Linux/Windows are standalone binaries.
+ * macOS uses a .tgz archive; Linux/Windows are standalone binaries. Neither
+ * carries a license, so the text is fetched from the source at the pinned tag.
  */
 async function setupCloudflared(config: PlatformConfig): Promise<void> {
   const isWindows = config.cloudflaredAsset.endsWith(".exe");
   const binaryName = isWindows ? "cloudflared.exe" : "cloudflared";
   const resourcePath = path.join(RESOURCES_DIR, binaryName);
+  const licensePath = bundledLicensePath(RESOURCES_DIR, "cloudflared");
 
   const version = CLOUDFLARED_VERSION;
 
-  if (!shouldSetup(resourcePath, `Cloudflared ${version}`, CLOUDFLARED_VERSION)) return;
+  if (!shouldSetup(resourcePath, `Cloudflared ${version}`, CLOUDFLARED_VERSION, licensePath)) {
+    return;
+  }
 
   const release = await fetchJson<GitHubRelease>(
     `https://api.github.com/repos/${CLOUDFLARED_REPO}/releases/tags/${CLOUDFLARED_VERSION}`,
@@ -473,6 +514,9 @@ async function setupCloudflared(config: PlatformConfig): Promise<void> {
   }
 
   console.log(`  ↓ Cloudflared ${version}...`);
+
+  const licenseText = await (await fetchWithRetry(CLOUDFLARED_LICENSE_URL)).text();
+  writeLicenseText(licenseText, licensePath, "Cloudflared");
 
   const checksum = checksumFromDigest(asset, "Cloudflared");
 

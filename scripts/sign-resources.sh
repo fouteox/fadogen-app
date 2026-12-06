@@ -20,6 +20,9 @@ fi
 
 RESOURCES_DIR="src-tauri/resources"
 
+# Top-level files only: resources/licenses/ holds the license texts, which are
+# bundled as they are and never signed.
+
 signed=0
 for file in "$RESOURCES_DIR"/*; do
   [ -f "$file" ] || continue

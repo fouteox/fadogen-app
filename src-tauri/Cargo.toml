@@ -9,6 +9,7 @@ authors = ["Fadogen"]
 license = "MIT"
 repository = "https://github.com/fouteox/fadogen-app"
 edition = "2024"
+publish = false
 default-run = "fadogen"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

@@ -3,6 +3,7 @@ import { defineConfig } from "vite-plus";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { FRONTEND_NOTICE } from "./scripts/bundled-licenses";
 
 const host = process.env.TAURI_DEV_HOST;
 
@@ -34,6 +35,8 @@ export default defineConfig({
       "src/routeTree.gen.ts",
       "src/i18n/i18next.d.ts",
       "src/i18n/resources.d.ts",
+      // A Markdown template that oxfmt reads as Handlebars HTML and reflows.
+      "src-tauri/about.hbs",
       // Golden outputs, compared byte for byte.
       "scripts/tests/golden/**",
       "src-tauri/src/domain/servers/deployment/testdata/**",
@@ -48,6 +51,10 @@ export default defineConfig({
 
   build: {
     chunkSizeWarningLimit: 1000,
+    // The name, version, license and license text of every npm package that
+    // ends up in the bundle, written next to the assets and copied into the
+    // installers by scripts/stage-frontend-license.ts.
+    license: { fileName: FRONTEND_NOTICE },
   },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`

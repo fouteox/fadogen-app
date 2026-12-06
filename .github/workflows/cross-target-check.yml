@@ -95,7 +95,7 @@ jobs:
       - name: Stub bundled resources
         id: resources
         run: |
-          mkdir -p src-tauri/resources
+          mkdir -p src-tauri/resources/licenses
           touch src-tauri/resources/php-ci.placeholder \
                 src-tauri/resources/caddy \
                 src-tauri/resources/cloudflared \
