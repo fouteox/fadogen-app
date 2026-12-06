@@ -15,6 +15,7 @@ on:
       - src-tauri/src/domain/servers/**
       - src-tauri/src/domain/teams/sync/**
       - src-tauri/src/infra/ssh.rs
+      - src-tauri/src/commands/lifecycle.rs
       - src-tauri/src/commands/services/mode.rs
       - src-tauri/src/commands/services/mode/**
       - src-tauri/src/domain/services/mode/**

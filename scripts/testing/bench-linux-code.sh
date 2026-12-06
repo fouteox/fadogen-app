@@ -32,8 +32,11 @@ cleanup() {
     echo "Holding $name: ssh ${options[*]:-} admin@${ip:-}"
     while [ -e "$FADOGEN_LINUX_BENCH_HOLD" ]; do sleep 5; done
   fi
-  vms delete "$name" || true
   rm -rf "$keys"
+  if ! vms delete "$name"; then
+    echo "Could not delete the disposable VM: $name" >&2
+    exit 1
+  fi
   echo "Deleted disposable VM: $name"
 }
 trap cleanup EXIT
@@ -94,7 +97,7 @@ vm 'mkdir -p ~/fadogen/src-tauri/resources/licenses ~/Sites ~/fadogen-bench && c
 php_image=docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1
 tests=commands::services::mode::linux_bench_tests
 step 'Laravel tree' "cd ~/Sites && podman run --rm --user 0:0 --security-opt label=disable -v \$HOME/Sites:\$HOME/Sites -w \$HOME/Sites $php_image composer create-project --no-interaction --quiet laravel/laravel benchmaria 2>&1 | tail -1; bash ~/project-setup.sh benchmaria mariadb 3306 6379"
-step 'the whole suite of the crate' '. ~/bench-env.sh; cd ~/fadogen/src-tauri && cargo test --locked --lib >/tmp/suite.log 2>&1; grep "^test result\|^    [a-z_]*::\|panicked at" /tmp/suite.log; grep -A12 "^---- " /tmp/suite.log | cut -c1-400'
+step 'the whole suite of the crate' '. ~/bench-env.sh; cd ~/fadogen/src-tauri && { cargo test --locked --lib >/tmp/suite.log 2>&1 || bench_failed "the whole suite of the crate"; }; grep "^test result\|^    [a-z_]*::\|panicked at" /tmp/suite.log; grep -A12 "^---- " /tmp/suite.log | cut -c1-400'
 step 'the Engine is detected available' ". ~/bench-env.sh; bench_test $tests::linux_bench_detects_an_available_engine | grep 'bench\]\|test result'"
 step 'native services' 'bash ~/hold-natives.sh mariadb:12:3306,redis:8:6379,mysql:9:3307,valkey:9:6380,postgresql:18:5432'
 step 'MariaDB 12 and Redis 8' '~/fadogen-bench/app/bin/mariadb/12/bin/mariadb -h127.0.0.1 -uroot -e "CREATE DATABASE IF NOT EXISTS benchmaria"; bash ~/round-trip.sh benchmaria'
@@ -116,12 +119,8 @@ step 'launch pass after the reboot' ". ~/bench-env.sh; cp ~/fadogen-bench/shared
 # Issue #367: the Caddy of the pass above outlived its test process, as it
 # outlives an app killed without its shutdown, and the next pass stops it.
 step 'launch pass again, without a reboot' ". ~/bench-env.sh; bench_test $tests::linux_bench_replays_the_launch_pass | grep 'bench\] \(launch\|log\)\|test result'; echo \"caddy processes: \$(pgrep -c -x caddy)\""
-# Where nothing pulls network-online.target at boot, as on the Ubuntu desktop
-# image, the pod starts 90 s late and the launch pass above warns of it. The
-# reads below need it running, and the wait says how long it took.
-step 'pod running before the reads from it' 'for waited in $(seq 0 150); do systemctl --user is-active --quiet fadogen-benchmaria-pod.service && { echo "pod active after waiting ${waited} s"; exit 0; }; sleep 1; done; echo "pod still $(systemctl --user is-active fadogen-benchmaria-pod.service) after 150 s"; exit 1'
 step 'admin API of the Proxy local out of reach of the pod' ". ~/bench-env.sh; bench_test $tests::linux_bench_keeps_the_admin_api_from_the_pod | grep 'bench\] \(admin\|reload\|log\)\|test result'"
-step 'admin socket of the pinned Caddy' ". ~/bench-env.sh; cd ~/fadogen/src-tauri && FADOGEN_CADDY_BINARY=\$HOME/fadogen-bench/shared/caddy cargo test --locked --lib admin_socket_tests -- --ignored --test-threads=1 2>&1 | grep '^test '"
+step 'admin socket of the pinned Caddy' ". ~/bench-env.sh; cd ~/fadogen/src-tauri && { FADOGEN_CADDY_BINARY=\$HOME/fadogen-bench/shared/caddy cargo test --locked --lib admin_socket_tests -- --ignored --test-threads=1 2>&1 || bench_failed admin_socket_tests; } | grep '^test '"
 if [ "${distro%-desktop}" = ubuntu ]; then
   # The journal is persistent on Ubuntu, and the kernel transport read without
   # -k, which implies -b, covers both boots of the bench, by profile.
@@ -134,7 +133,9 @@ fi
 echo "Logs: $logs"
 # The steps print what they measure and go on, so a failed test anywhere fails
 # the driver here, which is the verdict the VM benches workflow reports.
-if grep -q '^test result: FAILED\|panicked at' "$logs/bench.log"; then
+failed=$(vm 'cat ~/fadogen-bench/failed-tests 2>/dev/null || true')
+if [ -n "$failed" ] || grep -q '^test result: FAILED\|panicked at' "$logs/bench.log"; then
+  if [ -n "$failed" ]; then printf '%s\n' "$failed" | sed 's/^/Failed: /' >&2; fi
   echo "A test failed: see $logs/bench.log" >&2
   exit 1
 fi

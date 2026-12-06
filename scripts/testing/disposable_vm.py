@@ -112,14 +112,29 @@ def start(vm):
         if time.monotonic() >= deadline:
             raise RuntimeError('The guest agent of ' + vm + ' did not answer after boot')
         time.sleep(2)
-    wait_booted(vm)
+    settle(vm, time.monotonic() + 900)
 
 
-def wait_booted(vm):
-    # The guest agent answers before the system bus exists. A degraded boot
-    # still counts as over: what failed is for the bench to read.
-    subprocess.run(root_argv(vm, ['systemctl', 'is-system-running', '--wait']), stdin=subprocess.DEVNULL,
-                   capture_output=True, timeout=600)
+def settle(vm, deadline):
+    """Waits for the guest to finish booting and returns its boot identity.
+
+    The guest agent answers before the system bus exists, and a boot can
+    reboot on its own, as the SELinux relabel of Fedora does: the boot is over
+    once systemd says so and the boot identity has not changed meanwhile. A
+    degraded boot still counts as over, what failed being for the bench to read.
+    """
+    while True:
+        try:
+            current = boot_id(vm)
+            subprocess.run(root_argv(vm, ['systemctl', 'is-system-running', '--wait']),
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
+            if boot_id(vm) == current:
+                return current
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            pass
+        if time.monotonic() >= deadline:
+            raise RuntimeError(vm + ' did not finish booting')
+        time.sleep(2)
 
 
 def state(vm):
@@ -159,15 +174,14 @@ def reboot(vm):
     """Reboots the guest from inside and returns its boot identity before and after."""
     before = boot_id(vm)
     leave_behind(vm, ['systemctl', 'reboot'], 10)
-    deadline = time.monotonic() + 600
+    deadline = time.monotonic() + 900
     while True:
         try:
             after = boot_id(vm)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             after = ''
         if after and after != before:
-            wait_booted(vm)
-            return before, after
+            return before, settle(vm, deadline)
         if time.monotonic() >= deadline:
             raise RuntimeError(vm + ' did not come back from its reboot')
         time.sleep(2)
@@ -187,8 +201,17 @@ def power_cycle(vm):
     return before, boot_id(vm)
 
 
+def exists(vm):
+    return subprocess.run(['incus', 'query', '/1.0/instances/' + vm], stdin=subprocess.DEVNULL,
+                          capture_output=True, timeout=60).returncode == 0
+
+
 def delete(vm):
-    subprocess.run(['incus', 'delete', '--force', vm], capture_output=True, timeout=300)
+    """Deletes the VM, and raises if it is still there afterwards. A VM never created is no failure."""
+    result = subprocess.run(['incus', 'delete', '--force', vm], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=300)
+    if result.returncode and exists(vm):
+        raise RuntimeError('Could not delete ' + vm + ': ' + result.stderr.strip())
 
 
 def main():
