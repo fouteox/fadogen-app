@@ -386,6 +386,26 @@ jobs:
           FADOGEN_DISPOSABLE_GENERATION_TESTS: "1"
         run: cargo test --locked --lib real_generation_tests -- --ignored --nocapture
 
+      # The runner image installs MySQL, and with it an AppArmor profile that
+      # attaches to any /usr/sbin/mysqld by path. Rootless Podman runs its
+      # containers unconfined, so that profile confines the mysqld of the
+      # pinned image too: denied /etc/my.cnf and its own error messages, it
+      # opens its compiled-in socket instead of the one its clients read from
+      # the same file. Unloading the profile leaves the image's server as its
+      # image describes it, and the check fails if one is still loaded.
+      - name: Unload the host's mysqld AppArmor profile
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        timeout-minutes: 2
+        run: |
+          grep -l /usr/sbin/mysqld /etc/apparmor.d/* 2>/dev/null | while read -r profile; do
+            echo "Unloading $profile"
+            sudo apparmor_parser --remove "$profile"
+          done
+          if sudo grep mysqld /sys/kernel/security/apparmor/profiles; then
+            echo "::error::A mysqld AppArmor profile is still loaded"
+            exit 1
+          fi
+
       # Real database images run only in CI, under the runner's rootless Podman.
       # No ports are published and the tests remove their containers, volumes
       # and networks. All but the first carry a project's data across both
