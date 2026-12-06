@@ -99,6 +99,28 @@ binaries.fadogen.app. Those packages are produced in public by
 The bundled dependency libraries, such as OpenSSL, ICU or zstd, keep their own licenses, whose
 texts travel in the packages.
 
+### Corresponding source
+
+binaries.fadogen.app mirrors the source of every package under a GPL, LGPL or AGPL license, and
+of every library under such a license inside a Homebrew package, next to the packages themselves,
+so that the source never depends on an upstream site staying online. That mirror is the complete
+corresponding source of every such package except Redis on Windows, whose entry below says what
+is missing:
+
+- For a Homebrew bottle: the upstream source archive, the Homebrew formula file that sets its
+  build, and the patches and resources that formula applies.
+- For the Windows archives of MariaDB and MySQL: the vendor's source release of the same version.
+- For Redis on Windows: the upstream Redis release of the same version. The community port
+  publishes its binaries without the source of its Windows changes, so the mirror cannot include
+  them.
+- For Typesense: the source tree of its release tag.
+
+Each entry of the package catalogues, such as
+[metadata-services-linux-x86_64.json](https://binaries.fadogen.app/metadata-services-linux-x86_64.json)
+or [metadata-garage-linux-x86_64.json](https://binaries.fadogen.app/metadata-garage-linux-x86_64.json),
+lists them under `sources`, each with its name, its URL under `https://binaries.fadogen.app/sources/`
+and its SHA-256. A source stays published for as long as a catalogue lists it.
+
 Node.js and Bun are not distributed by Fadogen: it installs [Vite+](https://viteplus.dev) with its
 official installer, and Vite+ fetches them from their projects.
 
