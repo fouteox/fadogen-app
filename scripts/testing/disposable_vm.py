@@ -112,6 +112,14 @@ def start(vm):
         if time.monotonic() >= deadline:
             raise RuntimeError('The guest agent of ' + vm + ' did not answer after boot')
         time.sleep(2)
+    wait_booted(vm)
+
+
+def wait_booted(vm):
+    # The guest agent answers before the system bus exists. A degraded boot
+    # still counts as over: what failed is for the bench to read.
+    subprocess.run(root_argv(vm, ['systemctl', 'is-system-running', '--wait']), stdin=subprocess.DEVNULL,
+                   capture_output=True, timeout=600)
 
 
 def state(vm):
@@ -158,6 +166,7 @@ def reboot(vm):
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             after = ''
         if after and after != before:
+            wait_booted(vm)
             return before, after
         if time.monotonic() >= deadline:
             raise RuntimeError(vm + ' did not come back from its reboot')

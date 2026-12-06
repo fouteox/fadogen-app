@@ -12,14 +12,12 @@
 set -euo pipefail
 
 user=$1
+# The device keeps its permissions: incusd runs as root, and QEMU opens it
+# before dropping to its unprivileged user.
 if [ ! -e /dev/kvm ]; then
   echo '/dev/kvm is missing: the VMs need hardware virtualization' >&2
   exit 1
 fi
-# The runner images leave /dev/kvm to root alone.
-echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' >/etc/udev/rules.d/99-fadogen-kvm.rules
-udevadm control --reload-rules
-udevadm trigger --name-match=kvm
 
 case $(uname -m) in
   x86_64) firmware='qemu-system-x86 ovmf' ;;
