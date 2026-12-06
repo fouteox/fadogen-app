@@ -71,7 +71,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERBQzJFNTk0RDJGMTk5MUEKUldRYW1mSFNsT1hDMnZ2M0owRXlkSlB2RTUyemZiMVVCMWpNTDRhTmlKOEo4bVJrTDNyN1JjL2kK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFCNzJDQTFENDRBMEJBNEUKUldST3VxQkVIY3B5cSsrWE1aUEJ4SCtPV3Nva0ZHVUREbXRmMFRmUWcxMDBldU1hSFRiYk1YRzcK",
       "endpoints": ["https://github.com/fouteox/fadogen-app/releases/latest/download/latest.json"],
       "requireSignedVersion": true
     }
