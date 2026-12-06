@@ -80,9 +80,9 @@ const POSTGRESQL_IMAGE_TAGS: &[(&str, &str)] = &[
     ("18", "18.7"),
 ];
 pub const REDIS_IMAGE_REPOSITORY: &str = "docker.io/library/redis";
-const REDIS_IMAGE_TAGS: &[(&str, &str)] = &[("8", "8.10.3")];
+const REDIS_IMAGE_TAGS: &[(&str, &str)] = &[("8", "8.12.1")];
 pub const VALKEY_IMAGE_REPOSITORY: &str = "docker.io/valkey/valkey";
-const VALKEY_IMAGE_TAGS: &[(&str, &str)] = &[("9", "9.1.4")];
+const VALKEY_IMAGE_TAGS: &[(&str, &str)] = &[("9", "9.2.1")];
 
 /// Images of the two shared services that become pod members where the
 /// platform has no native build of them (ADR 0025), pinned like the rest.
