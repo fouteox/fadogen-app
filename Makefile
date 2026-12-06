@@ -17,8 +17,8 @@ LINUX_BENCH_LOGS ?= /tmp/fadogen-linux-code-bench
 
 .DEFAULT_GOAL := help
 
-.PHONY: help verify check check-rust check-front test test-rust test-services test-front test-python \
-	fixtures test-generation test-containers test-vm test-linux-bench reset
+.PHONY: help verify check check-rust check-front check-go test test-rust test-services test-front test-python \
+	test-go fixtures test-generation test-containers test-vm test-linux-bench reset
 
 help:
 	@echo "make test              Every test that runs unattended on any machine"
@@ -35,7 +35,7 @@ help:
 	@echo "make reset             Delete the dev application data"
 
 # Nothing here needs a service installed, a container engine or a VM.
-test: test-rust test-services test-front test-python
+test: test-rust test-services test-front test-python test-go
 
 test-rust:
 	cd src-tauri && cargo test --workspace --locked
@@ -64,15 +64,22 @@ test-python:
 	uv run --locked python -m unittest discover -s src-tauri/src/domain/servers/deployment -p 'test_*.py'
 endif
 
-# Pre-fills src-tauri/.fixtures and the Python environment so `make test` runs
-# offline afterwards, and fails if a published archive stops matching the
-# checksum of its metadata.
+# The notices tool of the bundled Go programs. Its tests build a binary from
+# testdata and serve its dependency from a file:// module proxy, so they need
+# Go and no network once the module's own dependencies are downloaded.
+test-go:
+	cd tools/go-notices && go test ./...
+
+# Pre-fills src-tauri/.fixtures, the Python environment and the dependencies of
+# the Go notices tool so `make test` runs offline afterwards, and fails if a
+# published archive stops matching the checksum of its metadata.
 fixtures:
 	cd src-tauri && FADOGEN_SERVICE_FIXTURES=1 \
 		cargo test --locked --lib published_service_builds_land_in_the_fixture_cache -- --ignored --nocapture
 ifneq ($(OS),Windows_NT)
 	uv sync --locked
 endif
+	cd tools/go-notices && go mod download
 
 # Runs the app's own Laravel pipeline against the published PHP and Composer,
 # in a temporary directory. `make test` leaves it out because it needs the
@@ -81,7 +88,7 @@ test-generation:
 	cd src-tauri && FADOGEN_DISPOSABLE_GENERATION_TESTS=1 \
 		cargo test --locked --lib real_generation_tests -- --ignored --nocapture
 
-check: check-rust check-front
+check: check-rust check-front check-go
 
 check-rust:
 	cd src-tauri && cargo fmt --check
@@ -94,6 +101,12 @@ check-front:
 	vp exec tsc -p tsconfig.node.json --noEmit
 	vp run lint
 	vp run format:check
+
+# gofmt from the toolchain go.mod selects, not whichever one is first on PATH.
+check-go:
+	cd tools/go-notices && test -z "$$("$$(go env GOROOT)/bin/gofmt" -l .)" || \
+		{ echo "gofmt would rewrite:"; "$$(go env GOROOT)/bin/gofmt" -l .; exit 1; }
+	cd tools/go-notices && go vet ./...
 
 verify: check test
 
