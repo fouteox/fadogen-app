@@ -76,9 +76,11 @@ texts travel in the packages.
 
 ### Corresponding source
 
-binaries.fadogen.app mirrors the corresponding source of every package under a GPL, LGPL or AGPL
-license, and of every library under such a license inside a Homebrew package, next to the
-packages themselves, so that the source never depends on an upstream site staying online:
+binaries.fadogen.app mirrors the source of every package under a GPL, LGPL or AGPL license, and
+of every library under such a license inside a Homebrew package, next to the packages themselves,
+so that the source never depends on an upstream site staying online. That mirror is the complete
+corresponding source of every such package except Redis on Windows, whose entry below says what
+is missing:
 
 - For a Homebrew bottle: the upstream source archive, the Homebrew formula file that sets its
   build, and the patches and resources that formula applies.
