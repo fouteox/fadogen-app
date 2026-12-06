@@ -5,6 +5,7 @@ use std::future::Future;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use chrono::NaiveDate;
 use log::info;
 use sqlx::SqlitePool;
 use tokio::sync::RwLock;
@@ -23,6 +24,11 @@ use crate::shared::events as typed_events;
 use crate::shared::events::{
     InstallPhase, emit_install_complete, emit_install_phase, emit_update_complete,
 };
+
+/// The user's calendar day, against which an announced end of support is judged.
+fn today() -> NaiveDate {
+    chrono::Local::now().date_naive()
+}
 
 fn emit_status(emitter: &EventEmitter, service_id: &str, status: ServiceStatus) {
     emitter.emit_serialized(
@@ -111,6 +117,7 @@ impl DatastoreService {
     ) -> Result<Vec<ServiceVersionInfo>> {
         let services = repository::get_all_services(&self.pool).await?;
         let running_ids = manager::get_running_service_ids(self.running.clone()).await;
+        let today = today();
 
         let mut result = Vec::with_capacity(services.len());
 
@@ -130,41 +137,22 @@ impl DatastoreService {
                 service,
                 status,
                 version_meta,
+                today,
             ));
         }
 
         Ok(result)
     }
 
-    /// Gets available service versions from metadata, merged with installed status.
+    /// Gets the service versions offered for installation, merged with
+    /// installed status. A major whose support has ended is not offered.
     pub async fn get_available_services(
         &self,
         metadata: &ServicesMetadata,
     ) -> Result<Vec<AvailableServiceVersion>> {
         let installed = repository::get_all_services(&self.pool).await?;
         let installed_ids: HashSet<_> = installed.iter().map(|s| s.id.clone()).collect();
-
-        let mut result = Vec::new();
-
-        for (type_str, versions) in metadata {
-            if let Ok(service_type) = ServiceType::from_str(type_str) {
-                for (major, meta) in versions {
-                    let id = ServiceVersion::make_id(service_type, major);
-                    result.push(AvailableServiceVersion {
-                        service_type,
-                        category: service_type.category(),
-                        display_name: service_type.display_name().to_string(),
-                        major: major.clone(),
-                        latest: meta.latest.clone(),
-                        is_installed: installed_ids.contains(&id),
-                    });
-                }
-            }
-        }
-
-        sort_available_services(&mut result);
-
-        Ok(result)
+        Ok(available_services(metadata, &installed_ids, today()))
     }
 
     /// Installs a service: validate, download, init, register, optionally auto-start.
@@ -246,7 +234,12 @@ impl DatastoreService {
         // auto-start happen here, after it returns.
         emit_install_complete(emitter, &id);
 
-        Ok(ServiceVersionInfo::from_version(service, status, None))
+        Ok(ServiceVersionInfo::from_version(
+            service,
+            status,
+            Some(version_meta),
+            today(),
+        ))
     }
 
     /// Updates a service to the latest published version and archive.
@@ -303,6 +296,7 @@ impl DatastoreService {
                 service,
                 original_status,
                 Some(version_meta),
+                today(),
             ));
         }
 
@@ -342,6 +336,7 @@ impl DatastoreService {
             updated,
             original_status,
             Some(version_meta),
+            today(),
         ))
     }
 
@@ -449,6 +444,39 @@ impl DatastoreService {
     }
 }
 
+/// The versions `metadata` offers for installation on `today`, sorted. A
+/// major whose support has ended stays installable by name, for a project
+/// whose data needs it, but is never offered: neither the add dialog nor
+/// a new project's prerequisites pick it.
+fn available_services(
+    metadata: &ServicesMetadata,
+    installed_ids: &HashSet<String>,
+    today: NaiveDate,
+) -> Vec<AvailableServiceVersion> {
+    let mut result = Vec::new();
+    for (type_str, versions) in metadata {
+        let Ok(service_type) = ServiceType::from_str(type_str) else {
+            continue;
+        };
+        for (major, meta) in versions {
+            if meta.support_ended_on(today).is_some() {
+                continue;
+            }
+            let id = ServiceVersion::make_id(service_type, major);
+            result.push(AvailableServiceVersion {
+                service_type,
+                category: service_type.category(),
+                display_name: service_type.display_name().to_string(),
+                major: major.clone(),
+                latest: meta.latest.clone(),
+                is_installed: installed_ids.contains(&id),
+            });
+        }
+    }
+    sort_available_services(&mut result);
+    result
+}
+
 /// Sorts available services by type name, then by major version numerically.
 fn sort_available_services(services: &mut [AvailableServiceVersion]) {
     services.sort_by(|a, b| {
@@ -496,6 +524,7 @@ mod tests {
                     latest: latest.into(),
                     sha256: sha256.into(),
                     filename: "redis-test.tar.gz".into(),
+                    end_of_life: None,
                 },
             )]),
         )])
@@ -521,6 +550,95 @@ mod tests {
 
         assert!(!listed[0].update_available);
         assert_eq!(listed[0].latest_minor.as_deref(), Some("8.0.3"));
+    }
+
+    #[sqlx::test]
+    async fn listing_marks_an_installed_major_whose_support_ended(pool: SqlitePool) {
+        let (service, installed, _) = installed_service(pool).await;
+        let ended = NaiveDate::from_ymd_opt(2000, 1, 1);
+        let mut metadata = metadata(&installed, &installed.minor, INSTALLED_SHA256);
+        for versions in metadata.values_mut() {
+            for meta in versions.values_mut() {
+                meta.end_of_life = ended;
+            }
+        }
+
+        let listed = service.list_services(Some(&metadata)).await.unwrap();
+
+        assert_eq!(listed[0].support_ended_on, ended);
+        assert!(!listed[0].update_available);
+    }
+
+    #[sqlx::test]
+    async fn listing_keeps_a_supported_major_unmarked_until_its_announced_end(pool: SqlitePool) {
+        let (service, installed, _) = installed_service(pool).await;
+        let mut metadata = metadata(&installed, &installed.minor, INSTALLED_SHA256);
+        for versions in metadata.values_mut() {
+            for meta in versions.values_mut() {
+                meta.end_of_life = NaiveDate::from_ymd_opt(2999, 1, 1);
+            }
+        }
+
+        let listed = service.list_services(Some(&metadata)).await.unwrap();
+
+        assert_eq!(listed[0].support_ended_on, None);
+    }
+
+    fn day(year: i32, month: u32, date: u32) -> Option<NaiveDate> {
+        NaiveDate::from_ymd_opt(year, month, date)
+    }
+
+    fn dated(service: &str, majors: &[(&str, Option<NaiveDate>)]) -> ServicesMetadata {
+        HashMap::from([(
+            service.to_string(),
+            majors
+                .iter()
+                .map(|(major, ends)| {
+                    (
+                        (*major).to_string(),
+                        ServiceVersionMeta {
+                            latest: format!("{major}.1"),
+                            sha256: INSTALLED_SHA256.into(),
+                            filename: format!("{service}-{major}.tar.gz"),
+                            end_of_life: *ends,
+                        },
+                    )
+                })
+                .collect(),
+        )])
+    }
+
+    #[test]
+    fn a_major_whose_support_ended_is_never_offered_for_installation() {
+        let metadata = dated(
+            "postgresql",
+            &[
+                ("14", day(2025, 11, 12)),
+                ("15", day(2027, 11, 11)),
+                ("16", day(2026, 12, 6)),
+                ("18", None),
+            ],
+        );
+        let today = day(2026, 12, 6).unwrap();
+
+        let offered = available_services(&metadata, &HashSet::new(), today);
+
+        let majors: Vec<&str> = offered.iter().map(|s| s.major.as_str()).collect();
+        assert_eq!(majors, vec!["15", "18"]);
+    }
+
+    #[test]
+    fn the_latest_offered_major_skips_one_whose_support_ended() {
+        // A new project's prerequisites install the highest offered major:
+        // a newer major retired before an older one never becomes that pick.
+        let metadata = dated("redis", &[("8", None), ("9", day(2026, 1, 1))]);
+        let today = day(2026, 12, 6).unwrap();
+
+        let installed = HashSet::from([ServiceVersion::make_id(ServiceType::Redis, "8")]);
+        let offered = available_services(&metadata, &installed, today);
+
+        assert_eq!(offered.len(), 1);
+        assert!(offered[0].is_installed);
     }
 
     #[sqlx::test]

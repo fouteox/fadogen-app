@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import i18n from "@/i18n";
 import type { AppError } from "@/bindings";
-import { getErrorMessage } from "./utils";
+import { formatCalendarDay, getErrorMessage } from "./utils";
 
 // What the backend serializes when the dynamic loader refuses PHP-FPM, as
 // measured on Fedora 42.
@@ -188,5 +188,27 @@ describe("getErrorMessage on a copy refused over PostgreSQL extensions", () => {
     expect(message).toContain("adminpack, pg_stat_statements");
     expect(message).not.toContain("{{");
     expect(message).not.toBe(english);
+  });
+});
+
+describe("formatCalendarDay", () => {
+  const zone = process.env.TZ;
+
+  afterEach(() => {
+    process.env.TZ = zone;
+  });
+
+  test.each(["UTC", "America/Los_Angeles", "Pacific/Kiritimati"])(
+    "keeps the published day in %s",
+    (timeZone) => {
+      // Parsed as an ISO string, the day would be UTC midnight, which a zone
+      // behind UTC shows as the day before.
+      process.env.TZ = timeZone;
+      expect(formatCalendarDay("2025-11-12", "en-US")).toBe("Nov 12, 2025");
+    },
+  );
+
+  test("follows the locale it is given", () => {
+    expect(formatCalendarDay("2027-11-11", "fr-FR")).toBe("11 nov. 2027");
   });
 });

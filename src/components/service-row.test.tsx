@@ -61,6 +61,21 @@ describe("datastore package updates", () => {
   });
 });
 
+describe("a listed service whose upstream support ended", () => {
+  test.each([
+    ["en", "End of life"],
+    ["fr", "Fin de vie"],
+  ])("is marked in %s", async (language, label) => {
+    const html = await renderService({ supportEndedOn: "2025-11-12" }, language);
+    expect(html).toContain(label);
+  });
+
+  test("is not marked while supported", async () => {
+    const html = await renderService({ supportEndedOn: null });
+    expect(html).not.toContain("End of life");
+  });
+});
+
 describe("the update of a listed service", () => {
   afterEach(() => {
     resetServiceOperations();

@@ -1853,6 +1853,11 @@ export type ServiceVersionInfo = {
 	latestMinor: string | null,
 	/**  True if an update is available. */
 	updateAvailable: boolean,
+	/**
+	 *  The day upstream support of this major ended, once it has: the
+	 *  version receives no update anymore. `None` while it is supported.
+	 */
+	supportEndedOn: string | null,
 };
 
 /**  Metadata for a service version from the server. */
@@ -1863,6 +1868,13 @@ export type ServiceVersionMeta = {
 	sha256: string,
 	/**  Filename of the archive. */
 	filename: string,
+	/**
+	 *  When upstream support of this major ends, as Homebrew announces it
+	 *  with the formula's deprecation date: `None` when nothing is announced.
+	 *  A major Homebrew stopped maintaining keeps its last archive, published
+	 *  with a date already past.
+	 */
+	endOfLife: string | null,
 };
 
 export type ServicesReady = null;

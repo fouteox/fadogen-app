@@ -62,6 +62,11 @@ export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
         >
           {getServiceStatusLabel(service.status)}
         </Badge>
+        {service.supportEndedOn !== null && (
+          <Badge variant="outline" className="border-warning/40 text-warning">
+            {t("End of life")}
+          </Badge>
+        )}
         {service.updateAvailable && !isInstalling && (
           <span className="text-xs italic text-muted-foreground">
             {getUpdateLabel(t, service.minor, service.latestMinor)}
