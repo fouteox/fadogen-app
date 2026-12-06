@@ -11,6 +11,7 @@ export const MARIADB: ServiceVersionInfo = {
   minor: "11.3.5",
   latestMinor: "11.3.5",
   updateAvailable: true,
+  supportEndedOn: null,
   port: 3306,
   autoStart: true,
   status: "stopped",

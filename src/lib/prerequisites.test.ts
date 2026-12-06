@@ -16,6 +16,7 @@ function makeInstalled(serviceType: string, major: string, id?: string): Service
     installedAt: "",
     latestMinor: null,
     updateAvailable: false,
+    supportEndedOn: null,
   };
 }
 

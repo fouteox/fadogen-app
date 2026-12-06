@@ -1,6 +1,7 @@
 //! Data models for datastore services (databases and caches).
 
 use crate::domain::services::core::ServiceCredentials;
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
@@ -208,16 +209,23 @@ pub struct ServiceVersionInfo {
     pub latest_minor: Option<String>,
     /// True if an update is available.
     pub update_available: bool,
+    /// The day upstream support of this major ended, once it has: the
+    /// version receives no update anymore. `None` while it is supported.
+    #[specta(type = Option<String>)]
+    pub support_ended_on: Option<NaiveDate>,
 }
 
 impl ServiceVersionInfo {
-    /// Creates a new service version info from a service version.
+    /// Creates a new service version info from a service version, judging
+    /// its end of support against `today`.
     pub fn from_version(
         version: ServiceVersion,
         status: ServiceStatus,
         metadata: Option<&ServiceVersionMeta>,
+        today: NaiveDate,
     ) -> Self {
         let update_available = metadata.is_some_and(|metadata| version.has_update(metadata));
+        let support_ended_on = metadata.and_then(|metadata| metadata.support_ended_on(today));
         Self {
             id: version.id,
             display_name: version.service_type.display_name().to_string(),
@@ -231,6 +239,7 @@ impl ServiceVersionInfo {
             installed_at: version.installed_at,
             latest_minor: metadata.map(|metadata| metadata.latest.clone()),
             update_available,
+            support_ended_on,
         }
     }
 }
@@ -279,10 +288,24 @@ pub struct ServiceVersionMeta {
     pub sha256: String,
     /// Filename of the archive.
     pub filename: String,
+    /// When upstream support of this major ends, as Homebrew announces it
+    /// with the formula's deprecation date: `None` when nothing is announced.
+    /// A major Homebrew stopped maintaining keeps its last archive, published
+    /// with a date already past.
+    #[serde(rename = "endOfLife")]
+    #[specta(type = Option<String>)]
+    pub end_of_life: Option<NaiveDate>,
+}
+
+impl ServiceVersionMeta {
+    /// The day support ended, when it is `today` or earlier.
+    pub fn support_ended_on(&self, today: NaiveDate) -> Option<NaiveDate> {
+        self.end_of_life.filter(|ended| *ended <= today)
+    }
 }
 
 /// Metadata for all services from the server.
-/// Structure: { "mariadb": { "10": { latest, sha256, filename }, "11": {...} }, ... }
+/// Structure: { "mariadb": { "10": { latest, sha256, filename, endOfLife }, "11": {...} }, ... }
 pub type ServicesMetadata = HashMap<String, HashMap<String, ServiceVersionMeta>>;
 
 /// Available service version for frontend display.
@@ -335,5 +358,61 @@ impl ServiceType {
         };
 
         ServiceCredentials::from_env_values(env_vars)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn published(end_of_life: &str) -> ServiceVersionMeta {
+        serde_json::from_str(&format!(
+            r#"{{"latest": "14.25", "sha256": "a", "filename": "postgresql-14.25.tar.gz",
+                "deps": "d"{end_of_life}}}"#
+        ))
+        .unwrap()
+    }
+
+    fn day(y: i32, m: u32, d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    #[test]
+    fn the_published_end_of_life_is_read_as_a_date_null_or_absent() {
+        assert_eq!(
+            published(r#", "endOfLife": "2025-11-12""#).end_of_life,
+            Some(day(2025, 11, 12))
+        );
+        assert_eq!(published(r#", "endOfLife": null"#).end_of_life, None);
+        assert_eq!(published("").end_of_life, None);
+    }
+
+    #[test]
+    fn a_malformed_end_of_life_is_refused() {
+        let malformed = serde_json::from_str::<ServiceVersionMeta>(
+            r#"{"latest": "14.25", "sha256": "a", "filename": "f", "endOfLife": "soon"}"#,
+        );
+        assert!(malformed.is_err());
+    }
+
+    #[test]
+    fn support_ends_on_the_announced_day_and_not_before() {
+        let meta = published(r#", "endOfLife": "2027-11-11""#);
+        assert_eq!(meta.support_ended_on(day(2027, 11, 10)), None);
+        assert_eq!(
+            meta.support_ended_on(day(2027, 11, 11)),
+            Some(day(2027, 11, 11))
+        );
+        assert_eq!(
+            meta.support_ended_on(day(2028, 1, 1)),
+            Some(day(2027, 11, 11))
+        );
+        assert_eq!(published("").support_ended_on(day(2999, 1, 1)), None);
+    }
+
+    #[test]
+    fn the_frontend_receives_the_end_of_life_as_an_iso_date() {
+        let json = serde_json::to_value(published(r#", "endOfLife": "2025-11-12""#)).unwrap();
+        assert_eq!(json["endOfLife"], "2025-11-12");
     }
 }

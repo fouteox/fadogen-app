@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { testI18n } from "@/test/render";
 import { SERVICE_STATUS } from "@/types";
-import { getUpdateLabel, isServiceBusy } from "./service-status";
+import { getSupportEndedNotice, getUpdateLabel, isServiceBusy } from "./service-status";
 
 const SETTLED_STATUSES = [SERVICE_STATUS.RUNNING, SERVICE_STATUS.STOPPED, SERVICE_STATUS.ERROR];
 
@@ -61,5 +61,28 @@ describe("what an installed service says of its published update", () => {
   test("a newer release shows the version change", async () => {
     const { t } = await testI18n();
     expect(getUpdateLabel(t, "11.3.5", "11.3.6")).toBe("(11.3.5 → 11.3.6)");
+  });
+});
+
+describe("what an installed service says once its upstream support ended", () => {
+  test.each([
+    [
+      "en",
+      "en-US",
+      "Upstream support ended on Nov 12, 2025. This version no longer receives updates.",
+    ],
+    [
+      "fr",
+      "fr-FR",
+      "Le support en amont a pris fin le 12 nov. 2025. Cette version ne reçoit plus de mises à jour.",
+    ],
+  ])("names the day in %s", async (language, locale, notice) => {
+    const { t } = await testI18n(language);
+    expect(getSupportEndedNotice(t, "2025-11-12", locale)).toBe(notice);
+  });
+
+  test("says nothing while the major is supported", async () => {
+    const { t } = await testI18n();
+    expect(getSupportEndedNotice(t, null)).toBeNull();
   });
 });

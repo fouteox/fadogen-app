@@ -16,6 +16,20 @@ export function formatShortDate(dateStr: string): string {
   });
 }
 
+/**
+ * Formats a `YYYY-MM-DD` calendar day like `formatShortDate`. The day is
+ * built in local time: parsed as an ISO string it would be UTC midnight,
+ * which a time zone behind UTC shows as the day before.
+ */
+export function formatCalendarDay(day: string, locale = navigator.language): string {
+  const [year, month, date] = day.split("-").map(Number);
+  return new Date(year, month - 1, date).toLocaleDateString(locale, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
 /** Coerce a dynamic interpolation value to a string i18next can display. */
 function interp(value: unknown): string {
   return value == null ? "" : String(value);

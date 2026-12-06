@@ -56,6 +56,8 @@ function createInstallingPlaceholder(
     installedAt: new Date().toISOString(),
     latestMinor: null,
     updateAvailable: false,
+    // Only a supported major is offered for installation.
+    supportEndedOn: null,
   };
 }
 

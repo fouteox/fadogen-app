@@ -1,7 +1,7 @@
 import i18n, { type TFunction } from "i18next";
 import type { InstallPhase } from "@/bindings";
 import { SERVICE_STATUS, type ServiceStatus } from "@/types";
-import { cn } from "@/lib/utils";
+import { cn, formatCalendarDay } from "@/lib/utils";
 
 const TRANSIENT_STATUSES = new Set<ServiceStatus>([
   SERVICE_STATUS.REQUESTED,
@@ -44,6 +44,22 @@ export function getUpdateLabel(
   published: string | null,
 ): string {
   return published === installed ? t("Package update available") : `(${installed} → ${published})`;
+}
+
+/**
+ * What an installed service says once upstream support of its major ended,
+ * `null` while it is supported. The version keeps working but receives no
+ * update anymore.
+ */
+export function getSupportEndedNotice(
+  t: TFunction,
+  supportEndedOn: string | null,
+  locale?: string,
+): string | null {
+  if (supportEndedOn === null) return null;
+  return t("Upstream support ended on {{date}}. This version no longer receives updates.", {
+    date: formatCalendarDay(supportEndedOn, locale),
+  });
 }
 
 export function getInstallPhaseLabel(phase: InstallPhase): string {

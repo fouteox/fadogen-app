@@ -10,6 +10,7 @@ import { SingletonServiceSettingsDialog } from "@/components/singleton-service-s
 import { EnvVariablesDialog } from "@/components/env-variables-dialog";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { InstallProgress } from "@/components/install-progress";
+import { SupportEndedNotice } from "@/components/support-ended-notice";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -170,6 +171,8 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
             {t("Port")} {service.port}
           </span>
         </div>
+
+        <SupportEndedNotice supportEndedOn={service.supportEndedOn} />
 
         <ServiceLogs serviceId={id} />
       </div>
