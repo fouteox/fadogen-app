@@ -75,5 +75,6 @@ if iptables -n -L DOCKER-USER >/dev/null 2>&1; then
 fi
 
 usermod -a -G incus-admin "$user"
+df -h / /mnt
 incus version
 incus remote list --format csv | grep '^images,'
