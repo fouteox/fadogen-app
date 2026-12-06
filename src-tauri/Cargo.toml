@@ -100,7 +100,7 @@ parking_lot = "0.12"
 # Utils
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
-dirs = "6"
+dirs = "7"
 
 # Directory watching
 notify = "8"
