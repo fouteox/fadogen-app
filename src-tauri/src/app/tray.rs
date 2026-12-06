@@ -10,6 +10,7 @@ pub fn build_tray_icon(
                 .expect("Default window icon must be set in tauri.conf.json")
                 .clone(),
         )
+        .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_main_window(app),
             "quit" => initiate_quit(app),
