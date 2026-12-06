@@ -7,9 +7,11 @@ changes none of them.
 
 ## Bundled in the installers
 
-Every Fadogen installer carries these programs next to the application. Their versions are pinned
-in [bundled-versions.json](bundled-versions.json), and
+Every Fadogen installer carries these programs next to the application, and
 [scripts/setup-binaries.ts](scripts/setup-binaries.ts) fetches them at build time.
+[bundled-versions.json](bundled-versions.json) pins the release of Caddy, cloudflared and Mailpit,
+and the minor of PHP. Composer is the release binaries.fadogen.app publishes at build time, the same
+one the application installs and updates to.
 
 Every installer also carries a `licenses` directory with this file, Fadogen's own MIT license as
 `licenses/fadogen/LICENSE`, and the license texts listed below each table.

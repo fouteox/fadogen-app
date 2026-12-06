@@ -29,15 +29,18 @@ const RESOURCES_DIR = "src-tauri/resources";
 // globs in tauri.conf.json never match this dotfile, so it is not bundled.
 const VERSIONS_MANIFEST = path.join(RESOURCES_DIR, ".versions.json");
 
-// All bundled binary versions are pinned so a release builds the same
-// artifacts on every platform of the matrix, at any point in time. The pins
-// live in bundled-versions.json, which src-tauri/build.rs also reads so the
-// container images follow the same releases.
+// Caddy, Mailpit and cloudflared are pinned to a full release so a release
+// builds the same artifacts on every platform of the matrix, at any point in
+// time. PHP pins its minor. The pins live in bundled-versions.json, which
+// src-tauri/build.rs also reads so the container images follow the same
+// releases. Composer has no pin: binaries.fadogen.app publishes a single
+// Composer release and removes the previous one, and the app installs and
+// updates to that same release at runtime, so a pin could only lag behind the
+// server and fail the build once it moves on.
 const CADDY_VERSION = BUNDLED_VERSIONS.caddy;
 const MAILPIT_VERSION = BUNDLED_VERSIONS.mailpit;
 const CLOUDFLARED_VERSION = BUNDLED_VERSIONS.cloudflared;
 const PHP_VERSION = BUNDLED_VERSIONS.php;
-const COMPOSER_VERSION = BUNDLED_VERSIONS.composer;
 
 const BINARIES_URL = "https://binaries.fadogen.app";
 const CADDY_URL = "https://github.com/caddyserver/caddy/releases/download";
@@ -367,27 +370,50 @@ async function setupPhp(): Promise<void> {
 // === Composer Setup ===
 
 /**
- * Downloads and extracts Composer to resources/ for Tauri bundling.
+ * Reads the Composer metadata document, refusing one that does not name a
+ * release, a single file of the server and its sha256 digest.
+ */
+function parseComposerMetadata(raw: unknown): ComposerMetadata {
+  if (typeof raw !== "object" || raw === null) {
+    throw new Error("Composer: the metadata is not an object");
+  }
+  const { latest, filename, sha256 } = raw as Record<string, unknown>;
+  if (typeof latest !== "string" || !/^\d+\.\d+\.\d+$/.test(latest)) {
+    throw new Error(`Composer: the metadata names no release (${String(latest)})`);
+  }
+  if (typeof filename !== "string" || !/^[\w.-]+$/.test(filename) || filename.startsWith(".")) {
+    throw new Error(`Composer: the metadata names no archive (${String(filename)})`);
+  }
+  if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) {
+    throw new Error(`Composer: the metadata carries no sha256 digest for ${filename}`);
+  }
+  return { latest, filename, sha256 };
+}
+
+/**
+ * Downloads and extracts Composer to resources/ for Tauri bundling. The
+ * release is the one the metadata server publishes, which is also the one the
+ * app installs at runtime; a resource set up from an earlier release is
+ * replaced.
  */
 async function setupComposer(): Promise<void> {
   const resourcePath = path.join(RESOURCES_DIR, "composer.phar");
+  const metadata = parseComposerMetadata(
+    await fetchJson<unknown>(`${BINARIES_URL}/metadata-composer.json`),
+  );
 
-  if (!shouldSetup(resourcePath, `Composer ${COMPOSER_VERSION}`, COMPOSER_VERSION)) return;
-
-  const metadata = await fetchJson<ComposerMetadata>(`${BINARIES_URL}/metadata-composer.json`);
-  if (metadata.latest !== COMPOSER_VERSION) {
-    throw new Error(
-      `Composer: pinned ${COMPOSER_VERSION} but the server provides ${metadata.latest}, bump COMPOSER_VERSION`,
-    );
-  }
-  const url = `${BINARIES_URL}/${metadata.filename}`;
+  if (!shouldSetup(resourcePath, `Composer ${metadata.latest}`, metadata.latest)) return;
 
   console.log(`  ↓ Composer ${metadata.latest}...`);
-  await downloadAndExtractBinary(url, "composer.tar.gz", "composer", resourcePath, "Composer", {
-    algorithm: "sha256",
-    hex: metadata.sha256,
-  });
-  recordVersion(resourcePath, COMPOSER_VERSION);
+  await downloadAndExtractBinary(
+    `${BINARIES_URL}/${metadata.filename}`,
+    "composer.tar.gz",
+    "composer",
+    resourcePath,
+    "Composer",
+    { algorithm: "sha256", hex: metadata.sha256 },
+  );
+  recordVersion(resourcePath, metadata.latest);
   console.log(`  ✓ Composer ${metadata.latest}`);
 }
 
