@@ -964,6 +964,20 @@ mod image_tests {
 
     impl Drop for DisposableDatabase {
         fn drop(&mut self) {
+            // A failing test leaves the server's own account in its output,
+            // the member being gone once the test ends.
+            if std::thread::panicking()
+                && let Ok(logs) = std::process::Command::new("podman")
+                    .args(["logs", "--tail", "80", &self.name])
+                    .output()
+            {
+                eprintln!(
+                    "{} server log:\n{}{}",
+                    self.name,
+                    String::from_utf8_lossy(&logs.stdout),
+                    String::from_utf8_lossy(&logs.stderr)
+                );
+            }
             let _ = std::process::Command::new("podman")
                 .args(["rm", "--force", "--volumes", &self.name])
                 .output();
@@ -1115,6 +1129,15 @@ mod image_tests {
             String::from_utf8_lossy(&output.stderr)
         );
         container
+    }
+
+    /// What the administrator's client answers to a bare query, its stderr
+    /// included, for the message of a failed reconciliation.
+    async fn admin_answer(container: &DisposableDatabase, db: &ProjectDatabase) -> CommandOutput {
+        let mut script = application_client(db).unwrap();
+        script.append(administrator(db).unwrap());
+        script.line("printf 'SELECT 1;\\n' | admin");
+        run_script(container, &script).await
     }
 
     /// Runs `script` in the member, as the load does.
@@ -1315,9 +1338,10 @@ base migrations --no-create-info --skip-extended-insert --skip-routines --compac
             let dir = tempfile::tempdir().unwrap();
             let mut db = disposable_identity(dir.path(), engine);
             let container = start_member(&db).await;
-            reconcile(&container, "unused", &db)
-                .await
-                .unwrap_or_else(|e| panic!("{engine:?}: {e}"));
+            if let Err(e) = reconcile(&container, "unused", &db).await {
+                let answer = admin_answer(&container, &db).await;
+                panic!("{engine:?}: {e}\nadministrator: {answer:?}");
+            }
             assert!(
                 app_query(
                     &container,
