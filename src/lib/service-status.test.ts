@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { testI18n } from "@/test/render";
 import { SERVICE_STATUS } from "@/types";
-import { getSupportEndedNotice, getUpdateLabel, isServiceBusy } from "./service-status";
+import { getSupportBadge, getSupportNotice, getUpdateLabel, isServiceBusy } from "./service-status";
 
 const SETTLED_STATUSES = [SERVICE_STATUS.RUNNING, SERVICE_STATUS.STOPPED, SERVICE_STATUS.ERROR];
 
@@ -64,25 +64,59 @@ describe("what an installed service says of its published update", () => {
   });
 });
 
-describe("what an installed service says once its upstream support ended", () => {
+describe("what an installed service says while Homebrew retires its major", () => {
+  // PostgreSQL 14 as Homebrew dates it: deprecated on 2025-11-12, a year
+  // before upstream support ends, and disabled on 2026-11-30.
   test.each([
-    [
-      "en",
-      "en-US",
-      "Upstream support ended on Nov 12, 2025. This version no longer receives updates.",
-    ],
-    [
-      "fr",
-      "fr-FR",
-      "Le support en amont a pris fin le 12 nov. 2025. Cette version ne reçoit plus de mises à jour.",
-    ],
-  ])("names the day in %s", async (language, locale, notice) => {
+    ["en", "en-US", "This version is deprecated: it stops receiving updates on Nov 30, 2026."],
+    ["fr", "fr-FR", "Cette version est dépréciée : ses mises à jour s'arrêtent le 30 nov. 2026."],
+  ])(
+    "names in %s the day a deprecated version stops being updated",
+    async (language, locale, notice) => {
+      const { t } = await testI18n(language);
+      expect(getSupportNotice(t, { state: "deprecated", updatesEndOn: "2026-11-30" }, locale)).toBe(
+        notice,
+      );
+    },
+  );
+
+  test.each([
+    ["en", "This version is deprecated and will stop receiving updates."],
+    ["fr", "Cette version est dépréciée et ne recevra bientôt plus de mises à jour."],
+  ])("names no day in %s when Homebrew announced none", async (language, notice) => {
     const { t } = await testI18n(language);
-    expect(getSupportEndedNotice(t, "2025-11-12", locale)).toBe(notice);
+    expect(getSupportNotice(t, { state: "deprecated", updatesEndOn: null })).toBe(notice);
   });
+
+  test.each([
+    ["en", "en-US", "This version has received no updates since Nov 30, 2026."],
+    ["fr", "fr-FR", "Cette version ne reçoit plus de mises à jour depuis le 30 nov. 2026."],
+  ])(
+    "names in %s the day an ended version stopped being updated",
+    async (language, locale, notice) => {
+      const { t } = await testI18n(language);
+      expect(getSupportNotice(t, { state: "ended", since: "2026-11-30" }, locale)).toBe(notice);
+    },
+  );
 
   test("says nothing while the major is supported", async () => {
     const { t } = await testI18n();
-    expect(getSupportEndedNotice(t, null)).toBeNull();
+    expect(getSupportNotice(t, { state: "supported" })).toBeNull();
+  });
+});
+
+describe("the badge of a listed service while Homebrew retires its major", () => {
+  test.each([
+    ["en", "Deprecated", "End of life"],
+    ["fr", "Dépréciée", "Fin de vie"],
+  ])("tells in %s a deprecated major from an ended one", async (language, deprecated, ended) => {
+    const { t } = await testI18n(language);
+    expect(getSupportBadge(t, { state: "deprecated", updatesEndOn: null })).toBe(deprecated);
+    expect(getSupportBadge(t, { state: "ended", since: "2026-11-30" })).toBe(ended);
+  });
+
+  test("wears none while the major is supported", async () => {
+    const { t } = await testI18n();
+    expect(getSupportBadge(t, { state: "supported" })).toBeNull();
   });
 });

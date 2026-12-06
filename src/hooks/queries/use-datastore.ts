@@ -57,7 +57,7 @@ function createInstallingPlaceholder(
     latestMinor: null,
     updateAvailable: false,
     // Only a supported major is offered for installation.
-    supportEndedOn: null,
+    support: { state: "supported" },
   };
 }
 

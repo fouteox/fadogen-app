@@ -209,10 +209,9 @@ pub struct ServiceVersionInfo {
     pub latest_minor: Option<String>,
     /// True if an update is available.
     pub update_available: bool,
-    /// The day upstream support of this major ended, once it has: the
-    /// version receives no update anymore. `None` while it is supported.
-    #[specta(type = Option<String>)]
-    pub support_ended_on: Option<NaiveDate>,
+    /// Where Homebrew's retirement of the formula serving this major
+    /// stands today. `Supported` also when no metadata is at hand.
+    pub support: Support,
 }
 
 impl ServiceVersionInfo {
@@ -225,7 +224,7 @@ impl ServiceVersionInfo {
         today: NaiveDate,
     ) -> Self {
         let update_available = metadata.is_some_and(|metadata| version.has_update(metadata));
-        let support_ended_on = metadata.and_then(|metadata| metadata.support_ended_on(today));
+        let support = metadata.map_or(Support::Supported, |metadata| metadata.support(today));
         Self {
             id: version.id,
             display_name: version.service_type.display_name().to_string(),
@@ -239,7 +238,7 @@ impl ServiceVersionInfo {
             installed_at: version.installed_at,
             latest_minor: metadata.map(|metadata| metadata.latest.clone()),
             update_available,
-            support_ended_on,
+            support,
         }
     }
 }
@@ -288,24 +287,65 @@ pub struct ServiceVersionMeta {
     pub sha256: String,
     /// Filename of the archive.
     pub filename: String,
-    /// When upstream support of this major ends, as Homebrew announces it
-    /// with the formula's deprecation date: `None` when nothing is announced.
-    /// A major Homebrew stopped maintaining keeps its last archive, published
-    /// with a date already past.
-    #[serde(rename = "endOfLife")]
+    /// The day Homebrew deprecates the formula serving this major: from
+    /// then on it advises against it, sometimes a year before upstream
+    /// support ends. `None` when nothing is announced.
+    #[serde(rename = "deprecationDate")]
     #[specta(type = Option<String>)]
-    pub end_of_life: Option<NaiveDate>,
+    pub deprecation_date: Option<NaiveDate>,
+    /// The day Homebrew stops building that formula, so the day this
+    /// archive stops receiving updates. A major Homebrew no longer
+    /// maintains keeps its last archive, published with a day already past.
+    /// `None` when nothing is announced.
+    #[serde(rename = "disableDate")]
+    #[specta(type = Option<String>)]
+    pub disable_date: Option<NaiveDate>,
+}
+
+/// Where Homebrew's retirement of a published major stands on a given day.
+/// Neither date Homebrew publishes is the upstream end of support, so
+/// nothing here claims one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Support {
+    /// Offered for installation and updated.
+    Supported,
+    /// Still updated, but Homebrew advises against it: no longer offered
+    /// for a new installation. Updates stop on the day Homebrew
+    /// announced, when it announced one.
+    Deprecated {
+        #[specta(type = Option<String>)]
+        updates_end_on: Option<NaiveDate>,
+    },
+    /// No update has reached the archive since `since`.
+    Ended {
+        #[specta(type = String)]
+        since: NaiveDate,
+    },
 }
 
 impl ServiceVersionMeta {
-    /// The day support ended, when it is `today` or earlier.
-    pub fn support_ended_on(&self, today: NaiveDate) -> Option<NaiveDate> {
-        self.end_of_life.filter(|ended| *ended <= today)
+    /// Where this major stands on `today`: ended from its disable day,
+    /// deprecated from its deprecation day, supported before.
+    pub fn support(&self, today: NaiveDate) -> Support {
+        if let Some(since) = self.disable_date.filter(|day| *day <= today) {
+            return Support::Ended { since };
+        }
+        if self.deprecation_date.is_some_and(|day| day <= today) {
+            return Support::Deprecated {
+                updates_end_on: self.disable_date,
+            };
+        }
+        Support::Supported
     }
 }
 
 /// Metadata for all services from the server.
-/// Structure: { "mariadb": { "10": { latest, sha256, filename, endOfLife }, "11": {...} }, ... }
+/// Structure: { "mariadb": { "10": { latest, sha256, filename, deprecationDate, disableDate }, "11": {...} }, ... }
 pub type ServicesMetadata = HashMap<String, HashMap<String, ServiceVersionMeta>>;
 
 /// Available service version for frontend display.
@@ -365,10 +405,10 @@ impl ServiceType {
 mod tests {
     use super::*;
 
-    fn published(end_of_life: &str) -> ServiceVersionMeta {
+    fn published(dates: &str) -> ServiceVersionMeta {
         serde_json::from_str(&format!(
             r#"{{"latest": "14.25", "sha256": "a", "filename": "postgresql-14.25.tar.gz",
-                "deps": "d"{end_of_life}}}"#
+                "deps": "d"{dates}}}"#
         ))
         .unwrap()
     }
@@ -377,42 +417,75 @@ mod tests {
         NaiveDate::from_ymd_opt(y, m, d).unwrap()
     }
 
-    #[test]
-    fn the_published_end_of_life_is_read_as_a_date_null_or_absent() {
-        assert_eq!(
-            published(r#", "endOfLife": "2025-11-12""#).end_of_life,
-            Some(day(2025, 11, 12))
-        );
-        assert_eq!(published(r#", "endOfLife": null"#).end_of_life, None);
-        assert_eq!(published("").end_of_life, None);
+    /// PostgreSQL 14 as binaries.fadogen.app publishes it.
+    fn postgresql_14() -> ServiceVersionMeta {
+        published(r#", "deprecationDate": "2025-11-12", "disableDate": "2026-11-30""#)
     }
 
     #[test]
-    fn a_malformed_end_of_life_is_refused() {
+    fn the_published_dates_are_read_as_dates_null_or_absent() {
+        let meta = postgresql_14();
+        assert_eq!(meta.deprecation_date, Some(day(2025, 11, 12)));
+        assert_eq!(meta.disable_date, Some(day(2026, 11, 30)));
+        let undated = published(r#", "deprecationDate": null"#);
+        assert_eq!(
+            (undated.deprecation_date, undated.disable_date),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn a_malformed_date_is_refused() {
         let malformed = serde_json::from_str::<ServiceVersionMeta>(
-            r#"{"latest": "14.25", "sha256": "a", "filename": "f", "endOfLife": "soon"}"#,
+            r#"{"latest": "14.25", "sha256": "a", "filename": "f", "disableDate": "soon"}"#,
         );
         assert!(malformed.is_err());
     }
 
     #[test]
-    fn support_ends_on_the_announced_day_and_not_before() {
-        let meta = published(r#", "endOfLife": "2027-11-11""#);
-        assert_eq!(meta.support_ended_on(day(2027, 11, 10)), None);
+    fn a_major_is_supported_until_homebrew_deprecates_it() {
         assert_eq!(
-            meta.support_ended_on(day(2027, 11, 11)),
-            Some(day(2027, 11, 11))
+            postgresql_14().support(day(2025, 11, 11)),
+            Support::Supported
         );
-        assert_eq!(
-            meta.support_ended_on(day(2028, 1, 1)),
-            Some(day(2027, 11, 11))
-        );
-        assert_eq!(published("").support_ended_on(day(2999, 1, 1)), None);
+        assert_eq!(published("").support(day(2999, 1, 1)), Support::Supported);
     }
 
     #[test]
-    fn the_frontend_receives_the_end_of_life_as_an_iso_date() {
-        let json = serde_json::to_value(published(r#", "endOfLife": "2025-11-12""#)).unwrap();
-        assert_eq!(json["endOfLife"], "2025-11-12");
+    fn a_deprecated_major_announces_when_its_updates_stop() {
+        let deprecated = Support::Deprecated {
+            updates_end_on: Some(day(2026, 11, 30)),
+        };
+        assert_eq!(postgresql_14().support(day(2025, 11, 12)), deprecated);
+        assert_eq!(postgresql_14().support(day(2026, 11, 29)), deprecated);
+        assert_eq!(
+            published(r#", "deprecationDate": "2025-11-12""#).support(day(2026, 1, 1)),
+            Support::Deprecated {
+                updates_end_on: None
+            }
+        );
+    }
+
+    #[test]
+    fn a_disabled_major_has_ended_from_its_disable_day() {
+        let ended = Support::Ended {
+            since: day(2026, 11, 30),
+        };
+        assert_eq!(postgresql_14().support(day(2026, 11, 30)), ended);
+        assert_eq!(postgresql_14().support(day(2026, 12, 6)), ended);
+    }
+
+    #[test]
+    fn the_frontend_receives_the_state_and_its_day() {
+        let json = serde_json::to_value(postgresql_14().support(day(2026, 12, 6))).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"state": "ended", "since": "2026-11-30"})
+        );
+        let json = serde_json::to_value(postgresql_14().support(day(2026, 1, 1))).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"state": "deprecated", "updatesEndOn": "2026-11-30"})
+        );
     }
 }

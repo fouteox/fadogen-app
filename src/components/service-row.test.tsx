@@ -61,17 +61,32 @@ describe("datastore package updates", () => {
   });
 });
 
-describe("a listed service whose upstream support ended", () => {
+describe("a listed service Homebrew retires", () => {
+  test.each([
+    ["en", "Deprecated"],
+    ["fr", "Dépréciée"],
+  ])("is marked deprecated in %s", async (language, label) => {
+    const html = await renderService(
+      { support: { state: "deprecated", updatesEndOn: "2026-11-30" } },
+      language,
+    );
+    expect(html).toContain(label);
+  });
+
   test.each([
     ["en", "End of life"],
     ["fr", "Fin de vie"],
-  ])("is marked in %s", async (language, label) => {
-    const html = await renderService({ supportEndedOn: "2025-11-12" }, language);
+  ])("is marked at its end of life in %s", async (language, label) => {
+    const html = await renderService(
+      { support: { state: "ended", since: "2026-11-30" } },
+      language,
+    );
     expect(html).toContain(label);
   });
 
   test("is not marked while supported", async () => {
-    const html = await renderService({ supportEndedOn: null });
+    const html = await renderService({ support: { state: "supported" } });
+    expect(html).not.toContain("Deprecated");
     expect(html).not.toContain("End of life");
   });
 });

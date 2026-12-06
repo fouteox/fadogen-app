@@ -541,7 +541,8 @@ mod tests {
                                 latest: format!("{major}.0.0"),
                                 sha256: "sha".to_string(),
                                 filename: format!("{service}-{major}.tar.gz"),
-                                end_of_life: None,
+                                deprecation_date: None,
+                                disable_date: None,
                             },
                         )
                     })

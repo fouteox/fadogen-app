@@ -12,7 +12,7 @@ use tokio::sync::RwLock;
 
 use super::model::{
     AvailableServiceVersion, RunningService, ServiceStatus, ServiceType, ServiceVersion,
-    ServiceVersionInfo, ServiceVersionMeta, ServicesMetadata,
+    ServiceVersionInfo, ServiceVersionMeta, ServicesMetadata, Support,
 };
 use super::{download, init, manager, ports, repository};
 use crate::domain::services::core::ServiceCredentials;
@@ -444,10 +444,10 @@ impl DatastoreService {
     }
 }
 
-/// The versions `metadata` offers for installation on `today`, sorted. A
-/// major whose support has ended stays installable by name, for a project
-/// whose data needs it, but is never offered: neither the add dialog nor
-/// a new project's prerequisites pick it.
+/// The versions `metadata` offers for installation on `today`, sorted: only
+/// supported majors. A deprecated or ended major stays installable by name,
+/// for a project whose data needs it, but is never offered: neither the add
+/// dialog nor a new project's prerequisites pick it.
 fn available_services(
     metadata: &ServicesMetadata,
     installed_ids: &HashSet<String>,
@@ -459,7 +459,7 @@ fn available_services(
             continue;
         };
         for (major, meta) in versions {
-            if meta.support_ended_on(today).is_some() {
+            if meta.support(today) != Support::Supported {
                 continue;
             }
             let id = ServiceVersion::make_id(service_type, major);
@@ -524,7 +524,8 @@ mod tests {
                     latest: latest.into(),
                     sha256: sha256.into(),
                     filename: "redis-test.tar.gz".into(),
-                    end_of_life: None,
+                    deprecation_date: None,
+                    disable_date: None,
                 },
             )]),
         )])
@@ -552,55 +553,84 @@ mod tests {
         assert_eq!(listed[0].latest_minor.as_deref(), Some("8.0.3"));
     }
 
-    #[sqlx::test]
-    async fn listing_marks_an_installed_major_whose_support_ended(pool: SqlitePool) {
-        let (service, installed, _) = installed_service(pool).await;
-        let ended = NaiveDate::from_ymd_opt(2000, 1, 1);
-        let mut metadata = metadata(&installed, &installed.minor, INSTALLED_SHA256);
-        for versions in metadata.values_mut() {
-            for meta in versions.values_mut() {
-                meta.end_of_life = ended;
-            }
-        }
-
-        let listed = service.list_services(Some(&metadata)).await.unwrap();
-
-        assert_eq!(listed[0].support_ended_on, ended);
-        assert!(!listed[0].update_available);
-    }
-
-    #[sqlx::test]
-    async fn listing_keeps_a_supported_major_unmarked_until_its_announced_end(pool: SqlitePool) {
-        let (service, installed, _) = installed_service(pool).await;
-        let mut metadata = metadata(&installed, &installed.minor, INSTALLED_SHA256);
-        for versions in metadata.values_mut() {
-            for meta in versions.values_mut() {
-                meta.end_of_life = NaiveDate::from_ymd_opt(2999, 1, 1);
-            }
-        }
-
-        let listed = service.list_services(Some(&metadata)).await.unwrap();
-
-        assert_eq!(listed[0].support_ended_on, None);
-    }
-
     fn day(year: i32, month: u32, date: u32) -> Option<NaiveDate> {
         NaiveDate::from_ymd_opt(year, month, date)
     }
 
-    fn dated(service: &str, majors: &[(&str, Option<NaiveDate>)]) -> ServicesMetadata {
+    fn date_every_major(
+        metadata: &mut ServicesMetadata,
+        deprecated: Option<NaiveDate>,
+        disabled: Option<NaiveDate>,
+    ) {
+        for versions in metadata.values_mut() {
+            for meta in versions.values_mut() {
+                meta.deprecation_date = deprecated;
+                meta.disable_date = disabled;
+            }
+        }
+    }
+
+    #[sqlx::test]
+    async fn listing_marks_an_installed_major_homebrew_disabled(pool: SqlitePool) {
+        let (service, installed, _) = installed_service(pool).await;
+        let mut metadata = metadata(&installed, &installed.minor, INSTALLED_SHA256);
+        date_every_major(&mut metadata, day(1999, 1, 1), day(2000, 1, 1));
+
+        let listed = service.list_services(Some(&metadata)).await.unwrap();
+
+        assert_eq!(
+            listed[0].support,
+            Support::Ended {
+                since: day(2000, 1, 1).unwrap()
+            }
+        );
+        assert!(!listed[0].update_available);
+    }
+
+    #[sqlx::test]
+    async fn listing_marks_an_installed_major_homebrew_deprecated(pool: SqlitePool) {
+        let (service, installed, _) = installed_service(pool).await;
+        let mut metadata = metadata(&installed, &installed.minor, INSTALLED_SHA256);
+        date_every_major(&mut metadata, day(2000, 1, 1), day(2999, 1, 1));
+
+        let listed = service.list_services(Some(&metadata)).await.unwrap();
+
+        assert_eq!(
+            listed[0].support,
+            Support::Deprecated {
+                updates_end_on: day(2999, 1, 1)
+            }
+        );
+    }
+
+    #[sqlx::test]
+    async fn listing_keeps_a_major_supported_until_its_announced_deprecation(pool: SqlitePool) {
+        let (service, installed, _) = installed_service(pool).await;
+        let mut metadata = metadata(&installed, &installed.minor, INSTALLED_SHA256);
+        date_every_major(&mut metadata, day(2998, 1, 1), day(2999, 1, 1));
+
+        let listed = service.list_services(Some(&metadata)).await.unwrap();
+
+        assert_eq!(listed[0].support, Support::Supported);
+    }
+
+    fn dated(
+        service: &str,
+        majors: &[(&str, Option<NaiveDate>, Option<NaiveDate>)],
+    ) -> ServicesMetadata {
         HashMap::from([(
             service.to_string(),
             majors
                 .iter()
-                .map(|(major, ends)| {
+                .map(|(major, deprecated, disabled)| {
                     (
                         (*major).to_string(),
                         ServiceVersionMeta {
                             latest: format!("{major}.1"),
                             sha256: INSTALLED_SHA256.into(),
                             filename: format!("{service}-{major}.tar.gz"),
-                            end_of_life: *ends,
+                            deprecation_date: *deprecated,
+                            disable_date: *disabled,
                         },
                     )
                 })
@@ -609,14 +639,16 @@ mod tests {
     }
 
     #[test]
-    fn a_major_whose_support_ended_is_never_offered_for_installation() {
+    fn only_a_supported_major_is_offered_for_installation() {
+        // PostgreSQL as Homebrew dates it on 2026-12-06: 14 disabled, 15
+        // deprecated in a year, 16 deprecated today, 18 undated.
         let metadata = dated(
             "postgresql",
             &[
-                ("14", day(2025, 11, 12)),
-                ("15", day(2027, 11, 11)),
-                ("16", day(2026, 12, 6)),
-                ("18", None),
+                ("14", day(2025, 11, 12), day(2026, 11, 30)),
+                ("15", day(2027, 11, 11), day(2028, 11, 11)),
+                ("16", day(2026, 12, 6), day(2027, 12, 6)),
+                ("18", None, None),
             ],
         );
         let today = day(2026, 12, 6).unwrap();
@@ -628,10 +660,10 @@ mod tests {
     }
 
     #[test]
-    fn the_latest_offered_major_skips_one_whose_support_ended() {
+    fn the_latest_offered_major_skips_a_deprecated_one() {
         // A new project's prerequisites install the highest offered major:
-        // a newer major retired before an older one never becomes that pick.
-        let metadata = dated("redis", &[("8", None), ("9", day(2026, 1, 1))]);
+        // a newer major deprecated before an older one never becomes that pick.
+        let metadata = dated("redis", &[("8", None, None), ("9", day(2026, 1, 1), None)]);
         let today = day(2026, 12, 6).unwrap();
 
         let installed = HashSet::from([ServiceVersion::make_id(ServiceType::Redis, "8")]);

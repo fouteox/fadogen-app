@@ -1854,10 +1854,10 @@ export type ServiceVersionInfo = {
 	/**  True if an update is available. */
 	updateAvailable: boolean,
 	/**
-	 *  The day upstream support of this major ended, once it has: the
-	 *  version receives no update anymore. `None` while it is supported.
+	 *  Where Homebrew's retirement of the formula serving this major
+	 *  stands today. `Supported` also when no metadata is at hand.
 	 */
-	supportEndedOn: string | null,
+	support: Support,
 };
 
 /**  Metadata for a service version from the server. */
@@ -1869,12 +1869,18 @@ export type ServiceVersionMeta = {
 	/**  Filename of the archive. */
 	filename: string,
 	/**
-	 *  When upstream support of this major ends, as Homebrew announces it
-	 *  with the formula's deprecation date: `None` when nothing is announced.
-	 *  A major Homebrew stopped maintaining keeps its last archive, published
-	 *  with a date already past.
+	 *  The day Homebrew deprecates the formula serving this major: from
+	 *  then on it advises against it, sometimes a year before upstream
+	 *  support ends. `None` when nothing is announced.
 	 */
-	endOfLife: string | null,
+	deprecationDate: string | null,
+	/**
+	 *  The day Homebrew stops building that formula, so the day this
+	 *  archive stops receiving updates. A major Homebrew no longer
+	 *  maintains keeps its last archive, published with a day already past.
+	 *  `None` when nothing is announced.
+	 */
+	disableDate: string | null,
 };
 
 export type ServicesReady = null;
@@ -2054,6 +2060,23 @@ export type StarterKit = "none" | "react" | "vue" | "livewire" | "custom";
  *  is identical to the inner map.
  */
 export type StartupErrorMap = { [key in string]: AppError };
+
+/**
+ *  Where Homebrew's retirement of a published major stands on a given day.
+ *  Neither date Homebrew publishes is the upstream end of support, so
+ *  nothing here claims one.
+ */
+export type Support = 
+/**  Offered for installation and updated. */
+{ state: "supported" } | 
+/**
+ *  Still updated, but Homebrew advises against it: no longer offered
+ *  for a new installation. Updates stop on the day Homebrew
+ *  announced, when it announced one.
+ */
+{ state: "deprecated"; updatesEndOn: string | null } | 
+/**  No update has reached the archive since `since`. */
+{ state: "ended"; since: string };
 
 export type SymfonyProjectType = "webapp" | "api" | "microservice";
 
