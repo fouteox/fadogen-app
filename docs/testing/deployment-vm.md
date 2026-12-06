@@ -1,55 +1,56 @@
-# Local deployment integration qualification
+# Deployment integration qualification
 
 Run the current deployment implementation through real SSH, rootless Podman,
 Quadlet, the repository's custom Caddy image, HTTP-01 and HTTPS in a disposable
-Tart Debian 13 VM. This is an opt-in local test; it dispatches no hosted CI.
+Debian 13 VM run by Incus. It needs no maintainer machine: the VM benches
+workflow runs it on a GitHub-hosted x64 runner.
 
 ## Reproduce
 
-Prerequisites: macOS with Tart, Python 3, OpenSSH, `curl`, and the repository's
-normal Rust test dependencies and resource setup. The runner was qualified with
-Tart 2.37.0. The first run pulls `ghcr.io/cirruslabs/debian:trixie`, about 0.6 GiB
-compressed and 2 GiB in Tart's cache. The VM downloads Debian packages, container
-images, Go modules and the pinned Ansible dependencies. Allow roughly twenty
-minutes and 6 GiB of VM memory.
+On GitHub, dispatch `.github/workflows/vm-benches.yml` on the branch to
+qualify, or open a pull request that touches the deployment code. Its
+`deployment` job prepares the runner with `scripts/testing/setup-incus-host.sh`,
+runs the controller below and uploads its logs as an artifact.
 
-Run it from a terminal with macOS local network access. Terminal.app has it by
-default, while a shell started by an app denied that permission reaches no VM and
-fails with `No route to host`.
-
-From the repository root, choose a new log directory:
+Anywhere else, the host is an x64 or arm64 Linux machine with KVM, Python 3,
+OpenSSH, `curl`, and the repository's normal Rust test dependencies and resource
+setup, prepared once by `sudo scripts/testing/setup-incus-host.sh`. From the
+repository root, choose a new log directory:
 
 ```sh
-python3 scripts/testing/qualify-deployment-tart.py \
+python3 scripts/testing/qualify-deployment-vm.py \
   --output /tmp/fadogen-deployment-qualification
 ```
 
-`CARGO_TARGET_DIR` can point to an existing test cache. The runner clones a new
-randomly named VM from that image, with no host mounts or forwarded SSH agent. It
-never selects an existing VM. Its `finally` block deletes that VM and temporary SSH
+The image is `images:debian/13/cloud` from the Linux Containers image server.
+The VM downloads Debian packages, container images, Go modules and the pinned
+Ansible dependencies. Allow roughly twenty minutes and 6 GiB of VM memory.
+
+`CARGO_TARGET_DIR` can point to an existing test cache. The controller creates a
+new randomly named VM, with no host mounts or forwarded SSH agent. It never
+selects an existing VM. Its `finally` block deletes that VM and temporary SSH
 credentials on success, failure or SIGTERM; logs remain in `--output`. A forced
 kill or host crash can bypass cleanup: the printed VM name identifies exactly which
-disposable resource to remove with `tart delete`. It starts no app development
-server and performs no Tauri or frontend build. The container build is only the
-proxy under test and a deliberately unready fixture application.
+disposable resource to remove with `incus delete --force`. It starts no app
+development server and performs no Tauri or frontend build. The container build
+is only the proxy under test and a deliberately unready fixture application.
 
-The VM uses Tart's default shared network, so it can reach the Mac and the local
-network. Tart's Softnet isolation would need a set-user-ID or password-less sudo
-`softnet` binary, which the runner does not require.
+The VM sits on the NAT bridge of Incus, `incusbr0`: the host reaches it by its
+address, and it reaches the internet through the host.
 
-The bootstrap adapts the Cirrus Labs image to a fresh server. It disables the
-image's well-known `admin` password, stops the unattended-upgrade timers that would
-take the APT lock mid-run, and replaces systemd-resolved with the Mac's own default
-DNS servers, because vmnet's DNS forwarder answers SERVFAIL to A queries for names
-without IPv6 records, such as `ghcr.io`.
+`scripts/testing/disposable_vm.py` brings the image to a fresh server: it waits
+for cloud-init, creates an `admin` account with no password and password-less
+sudo, and starts SSH. The bootstrap then stops the unattended-upgrade timers that
+would take the APT lock mid-run.
 
 The Linux fixture script refuses to run outside the `deploy` account in a VM
 marked by the runner and requires `FADOGEN_DISPOSABLE_DEPLOYMENT_TESTS=1` plus a
 fresh Fadogen configuration. The Rust SSH test is ignored by default and separately
 requires that opt-in and `FADOGEN_DEPLOYMENT_FIXTURE`. Host keys are obtained through
-Tart's guest agent before SSH and pinned in both OpenSSH and the real application
-SSH client; no SSH or HTTPS verification is disabled. The guest agent runs as the
-image's `admin` account, whose password-less sudo reaches `root` and `deploy`.
+the Incus guest agent before SSH and pinned in both OpenSSH and the real
+application SSH client; no SSH or HTTPS verification is disabled. The controller
+runs its guest commands as `admin`, whose password-less sudo reaches `root` and
+`deploy`.
 
 ## Scenarios
 
@@ -104,7 +105,7 @@ image's `admin` account, whose password-less sudo reaches `root` and `deploy`.
 
 ## Limits
 
-This verifies a native-architecture Tart VM with a local ACME authority.
+This verifies a VM of the host architecture with a local ACME authority.
 It does not qualify public Let's Encrypt issuance, external DNS, cloud-provider
 firewalls, NAT traversal, iroh relays, an interactive Tauri UI, another image
 architecture, or interruption at every deployment step. Deterministic Python
@@ -161,8 +162,8 @@ stopped and both proxy Units active. The controller deleted its VM, and Tart
 listed no local VM afterwards.
 
 The first attempt failed at its first `ghcr.io` pull, because vmnet's DNS
-forwarder answered SERVFAIL to the A query. The bootstrap now points the VM at the
-Mac's default resolvers.
+forwarder answered SERVFAIL to the A query. The Tart bootstrap then pointed the VM
+at the Mac's default resolvers.
 
 ## Results on OrbStack, 2026-09-12
 

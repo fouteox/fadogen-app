@@ -10,10 +10,10 @@ to the server.
 The scenario is the ignored Rust test `dns01_issuance_over_real_ssh`, run by
 the deployment qualification before the DNS-01 token scenario, whose
 prerequisites and cleanup are described in
-[deployment-tart.md](deployment-tart.md):
+[deployment-vm.md](deployment-vm.md):
 
 ```sh
-python3 scripts/testing/qualify-deployment-tart.py \
+python3 scripts/testing/qualify-deployment-vm.py \
   --output /tmp/fadogen-deployment-qualification
 ```
 

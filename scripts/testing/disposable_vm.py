@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Disposable Linux VMs for the benches, run by Incus.
+
+Every VM handed out keeps one contract: an `admin` account with passwordless
+sudo, a running SSH server, and commands run as admin through the Incus guest
+agent before any SSH connection exists. A VM is always created under a new
+name, never selected among existing ones, and its caller deletes it on the
+way out.
+
+The host needs Incus with KVM, which scripts/testing/setup-incus-host.sh
+prepares on a GitHub-hosted x64 runner, as the VM benches workflow does.
+
+As a command, for the benches written in shell:
+
+    disposable_vm.py create <distro> <name> --cpu N --memory MIB --disk GIB --log FILE
+    disposable_vm.py exec [--input] <name> -- <command>...
+    disposable_vm.py ip <name>
+    disposable_vm.py reboot <name>
+    disposable_vm.py delete <name>
+"""
+import argparse
+import json
+import os
+import subprocess
+import time
+
+IMAGES = {
+    'debian': 'images:debian/13/cloud',
+    'fedora': 'images:fedora/45/cloud',
+    'ubuntu': 'images:ubuntu/26.04/cloud',
+    'ubuntu-desktop': 'images:ubuntu/26.04/desktop',
+}
+
+# Run as root once the first boot is over: it brings any of the images to the contract.
+CONTRACT = r'''
+set -eu
+if command -v apt-get >/dev/null; then
+    missing=
+    command -v sudo >/dev/null || missing="$missing sudo"
+    [ -x /usr/sbin/sshd ] || missing="$missing openssh-server"
+    if [ -n "$missing" ]; then
+        apt-get update -qq
+        # shellcheck disable=SC2086
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $missing
+    fi
+    ssh_unit=ssh
+else
+    if ! command -v sudo >/dev/null || [ ! -x /usr/sbin/sshd ]; then
+        dnf -y -q install sudo openssh-server
+    fi
+    ssh_unit=sshd
+fi
+id admin >/dev/null 2>&1 || useradd -m -s /bin/bash admin
+printf 'admin ALL=(ALL) NOPASSWD: ALL\n' >/etc/sudoers.d/90-fadogen-admin
+chmod 440 /etc/sudoers.d/90-fadogen-admin
+# Ubuntu listens through ssh.socket, which an enabled ssh.service would fight for port 22.
+if systemctl is-enabled ssh.socket >/dev/null 2>&1; then
+    systemctl start ssh.socket
+else
+    systemctl enable --now "$ssh_unit"
+fi
+'''
+
+
+def run(*args, capture=False, timeout=1800, **kwargs):
+    return subprocess.run(args, check=True, text=True, capture_output=capture,
+                          timeout=timeout, **kwargs).stdout
+
+
+def root_argv(vm, command):
+    return ['incus', 'exec', vm, '-T', '-n', '--', *command]
+
+
+_admin = {}
+
+
+def exec_argv(vm, command, stdin=False):
+    """The command line that runs a command as admin in the VM, through the guest agent."""
+    if vm not in _admin:
+        _admin[vm] = tuple(run(*root_argv(vm, ['id', flag, 'admin']), capture=True, timeout=60).strip()
+                           for flag in ('-u', '-g'))
+    uid, gid = _admin[vm]
+    return ['incus', 'exec', vm, '-T', *([] if stdin else ['-n']), '--user', uid, '--group', gid,
+            '--cwd', '/home/admin', '--env', 'HOME=/home/admin', '--env', 'USER=admin',
+            '--env', 'LOGNAME=admin', '--', *command]
+
+
+def create(distro, vm, cpu, memory, disk, log_path):
+    """Creates and boots a VM of the distribution, then brings it to the contract."""
+    with open(log_path, 'a') as log:
+        def logged(argv, check=True, timeout=1200):
+            log.write('$ ' + ' '.join(argv) + '\n')
+            log.flush()
+            subprocess.run(argv, check=check, stdin=subprocess.DEVNULL, stdout=log,
+                           stderr=subprocess.STDOUT, timeout=timeout)
+
+        logged(['incus', 'init', IMAGES[distro], vm, '--vm',
+                '-c', 'limits.cpu=' + str(cpu), '-c', 'limits.memory=' + str(memory) + 'MiB',
+                '-d', 'root,size=' + str(disk) + 'GiB'], timeout=1800)
+        start(vm)
+        # cloud-init owns the first boot of the cloud images, packages and accounts included.
+        logged(root_argv(vm, ['sh', '-c', 'if command -v cloud-init >/dev/null; then cloud-init status --wait; fi']),
+               check=False)
+        logged(root_argv(vm, ['bash', '-c', CONTRACT]))
+
+
+def start(vm):
+    run('incus', 'start', vm, timeout=300)
+    deadline = time.monotonic() + 300
+    while subprocess.run(root_argv(vm, ['true']), stdin=subprocess.DEVNULL,
+                         capture_output=True, timeout=60).returncode:
+        if time.monotonic() >= deadline:
+            raise RuntimeError('The guest agent of ' + vm + ' did not answer after boot')
+        time.sleep(2)
+
+
+def state(vm):
+    return json.loads(run('incus', 'query', '/1.0/instances/' + vm + '/state', capture=True, timeout=60))
+
+
+def ip(vm):
+    deadline = time.monotonic() + 120
+    while True:
+        # Only the interfaces Incus attached have a host side, which leaves out any bridge the guest made.
+        for interface in (state(vm).get('network') or {}).values():
+            if interface.get('host_name'):
+                for address in interface.get('addresses') or []:
+                    if address.get('family') == 'inet' and address.get('scope') == 'global':
+                        return address['address']
+        if time.monotonic() >= deadline:
+            raise RuntimeError(vm + ' has no IPv4 address')
+        time.sleep(2)
+
+
+def boot_id(vm):
+    return run(*root_argv(vm, ['cat', '/proc/sys/kernel/random/boot_id']), capture=True, timeout=60).strip()
+
+
+def leave_behind(vm, command, seconds):
+    # The guest agent dies with the guest, so the call is left behind rather than waited on.
+    call = subprocess.Popen(root_argv(vm, command), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        call.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        call.kill()
+        call.wait()
+
+
+def reboot(vm):
+    """Reboots the guest from inside and returns its boot identity before and after."""
+    before = boot_id(vm)
+    leave_behind(vm, ['systemctl', 'reboot'], 10)
+    deadline = time.monotonic() + 600
+    while True:
+        try:
+            after = boot_id(vm)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            after = ''
+        if after and after != before:
+            return before, after
+        if time.monotonic() >= deadline:
+            raise RuntimeError(vm + ' did not come back from its reboot')
+        time.sleep(2)
+
+
+def power_cycle(vm):
+    """Powers the guest off from inside, boots it again and returns its boot identity before and after."""
+    before = boot_id(vm)
+    # A poweroff inside the guest runs the whole systemd shutdown before the VM stops.
+    leave_behind(vm, ['systemctl', 'poweroff'], 60)
+    deadline = time.monotonic() + 180
+    while state(vm).get('status') != 'Stopped':
+        if time.monotonic() >= deadline:
+            raise RuntimeError(vm + ' did not stop after its poweroff')
+        time.sleep(2)
+    start(vm)
+    return before, boot_id(vm)
+
+
+def delete(vm):
+    subprocess.run(['incus', 'delete', '--force', vm], capture_output=True, timeout=300)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    verbs = parser.add_subparsers(dest='verb', required=True)
+    creation = verbs.add_parser('create')
+    creation.add_argument('distro', choices=sorted(IMAGES))
+    creation.add_argument('name')
+    creation.add_argument('--cpu', type=int, required=True)
+    creation.add_argument('--memory', type=int, required=True, help='MiB')
+    creation.add_argument('--disk', type=int, required=True, help='GiB')
+    creation.add_argument('--log', required=True, help='File the creation steps write to')
+    execution = verbs.add_parser('exec')
+    execution.add_argument('--input', action='store_true', help='Pass standard input to the command')
+    execution.add_argument('name')
+    execution.add_argument('command', nargs=argparse.REMAINDER)
+    for verb in ('ip', 'reboot', 'delete'):
+        verbs.add_parser(verb).add_argument('name')
+    args = parser.parse_args()
+    if args.verb == 'create':
+        create(args.distro, args.name, args.cpu, args.memory, args.disk, args.log)
+    elif args.verb == 'exec':
+        command = args.command[1:] if args.command[:1] == ['--'] else args.command
+        argv = exec_argv(args.name, command, stdin=args.input)
+        os.execvp(argv[0], argv)
+    elif args.verb == 'ip':
+        print(ip(args.name))
+    elif args.verb == 'reboot':
+        before, after = reboot(args.name)
+        print('boot_id before: ' + before)
+        print('boot_id after:  ' + after)
+    elif args.verb == 'delete':
+        delete(args.name)
+
+
+if __name__ == '__main__':
+    main()

@@ -28,8 +28,8 @@ help:
 	@echo ""
 	@echo "make test-generation   A Laravel project through the real Composer, needs the network"
 	@echo "make test-containers   Pinned database images, creates containers on this host"
-	@echo "make test-vm           Deployment through a disposable Tart VM, ~20 minutes"
-	@echo "make test-linux-bench  The Container mode code on a disposable Linux Tart VM, ~40 minutes"
+	@echo "make test-vm           Deployment through a disposable Incus VM, ~20 minutes"
+	@echo "make test-linux-bench  The Container mode code on a disposable Linux Incus VM, ~40 minutes"
 	@echo "                       LINUX_BENCH_DISTRO=debian, fedora, ubuntu or ubuntu-desktop"
 	@echo ""
 	@echo "make reset             Delete the dev application data"
@@ -116,15 +116,17 @@ test-containers:
 	cd src-tauri && FADOGEN_DISPOSABLE_DATABASE_TESTS=1 \
 		cargo test --locked --lib pinned_images_reconcile_credentials_without_losing_data -- --ignored --nocapture
 
-# Clones a disposable Debian VM and runs the deployment path through it. Needs
-# Tart and macOS local network access. See docs/testing/deployment-tart.md.
-test-vm:
-	python3 scripts/testing/qualify-deployment-tart.py --output $(VM_LOGS)
+# The two VM benches need Incus with KVM, which scripts/testing/setup-incus-host.sh
+# prepares on an x64 Linux host. The VM benches workflow runs both on a
+# GitHub-hosted runner, where nothing else has to be installed.
 
-# Clones a disposable Debian, Fedora or Ubuntu 26.04 VM and drives the
-# Container mode of the crate on it. Needs Tart and macOS local network access.
-# The Ubuntu base images are built locally first by
-# scripts/testing/build-ubuntu-tart-image.sh, server or desktop.
+# Creates a disposable Debian VM and runs the deployment path through it.
+# See docs/testing/deployment-vm.md.
+test-vm:
+	python3 scripts/testing/qualify-deployment-vm.py --output $(VM_LOGS)
+
+# Creates a disposable Debian, Fedora or Ubuntu 26.04 VM and drives the
+# Container mode of the crate on it.
 # See docs/testing/container-mode-linux-code-bench.md.
 test-linux-bench:
 	bash scripts/testing/bench-linux-code.sh $(LINUX_BENCH_DISTRO) $(LINUX_BENCH_LOGS)
