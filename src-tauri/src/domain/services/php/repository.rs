@@ -17,22 +17,38 @@ version_repo_common!(
     "version"
 );
 
+/// Registers an installed PHP minor with the patch and the archive it was
+/// extracted from.
 pub async fn register_php_version(
     pool: &SqlitePool,
     version: &str,
     installed_patch: Option<&str>,
+    archive_sha256: Option<&str>,
 ) -> Result<()> {
     let now = crate::infra::now_rfc3339();
     sqlx::query(
-        "INSERT OR REPLACE INTO installed_php_versions (version, installed_at, installed_patch) \
-         VALUES (?, ?, ?)",
+        "INSERT OR REPLACE INTO installed_php_versions \
+         (version, installed_at, installed_patch, archive_sha256) VALUES (?, ?, ?, ?)",
     )
     .bind(version)
     .bind(now)
     .bind(installed_patch)
+    .bind(archive_sha256)
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// The SHA-256 of the archive an installed PHP minor was extracted from, if
+/// the row records one.
+pub async fn get_installed_php_archive(pool: &SqlitePool, version: &str) -> Result<Option<String>> {
+    let archive: Option<String> =
+        sqlx::query_scalar("SELECT archive_sha256 FROM installed_php_versions WHERE version = ?")
+            .bind(version)
+            .fetch_optional(pool)
+            .await?
+            .flatten();
+    Ok(archive)
 }
 
 /// Returns the persisted installed patch for a PHP version, if known.

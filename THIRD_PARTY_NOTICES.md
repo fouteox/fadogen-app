@@ -102,10 +102,10 @@ texts travel in the packages.
 ### Corresponding source
 
 binaries.fadogen.app mirrors the source of every package under a GPL, LGPL or AGPL license, and
-of every library under such a license inside a Homebrew package, next to the packages themselves,
-so that the source never depends on an upstream site staying online. That mirror is the complete
-corresponding source of every such package except Redis on Windows, whose entry below says what
-is missing:
+of every library under such a license inside a Homebrew package or a PHP build, next to the
+packages themselves, so that the source never depends on an upstream site staying online. That
+mirror is the complete corresponding source of every such package except Redis on Windows, whose
+entry below says what is missing:
 
 - For a Homebrew bottle: the upstream source archive, the Homebrew formula file that sets its
   build, and the patches and resources that formula applies.
@@ -114,12 +114,20 @@ is missing:
   publishes its binaries without the source of its Windows changes, so the mirror cannot include
   them.
 - For Typesense: the source tree of its release tag.
+- For PHP on macOS and Linux: the complete input of its build. PHP links five libraries under the
+  LGPL statically, libiconv, GMP, unixODBC, libheif and libde265, and the LGPL also asks for the
+  means to relink them. The mirror holds every source archive the build compiled, PHP and Xdebug
+  included, each Git tree as an archive of its files, and the source of static-php-cli at the
+  release that drove the build. The `PROVENANCE.json` of each package lists them and names the
+  fouteox/fadogen-binaries commit whose recipe built it.
 
 Each entry of the package catalogues, such as
-[metadata-services-linux-x86_64.json](https://binaries.fadogen.app/metadata-services-linux-x86_64.json)
-or [metadata-garage-linux-x86_64.json](https://binaries.fadogen.app/metadata-garage-linux-x86_64.json),
+[metadata-services-linux-x86_64.json](https://binaries.fadogen.app/metadata-services-linux-x86_64.json),
+[metadata-garage-linux-x86_64.json](https://binaries.fadogen.app/metadata-garage-linux-x86_64.json)
+or [metadata-php-linux-x86_64.json](https://binaries.fadogen.app/metadata-php-linux-x86_64.json),
 lists them under `sources`, each with its name, its URL under `https://binaries.fadogen.app/sources/`
-and its SHA-256. A source stays published for as long as a catalogue lists it.
+and its SHA-256, and for PHP its version when the build locked one. A source stays published for
+as long as a catalogue lists it.
 
 Node.js and Bun are not distributed by Fadogen: it installs [Vite+](https://viteplus.dev) with its
 official installer, and Vite+ fetches them from their projects.
