@@ -219,7 +219,16 @@ mod tests {
 
         assert!(is_listening_as(port, std::process::id()).expect("query sockets"));
         drop(listener);
-        assert!(!is_listening_as(port, std::process::id()).expect("query sockets"));
+        // A child that another test spawns at this moment holds a copy of the
+        // socket until its exec closes it, so the release is awaited.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while is_listening_as(port, std::process::id()).expect("query sockets") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "port {port} is still reported as ours after the listener was dropped"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     /// A port held by our own process is reported as listening, and our PID is

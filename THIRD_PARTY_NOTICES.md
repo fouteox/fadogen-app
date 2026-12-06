@@ -1,0 +1,105 @@
+# Third-party notices
+
+Fadogen is released under the MIT License, see [LICENSE](LICENSE). It ships, downloads or names
+software written by others, and each of those components keeps its own license. This file lists
+them, says where their source lives and where their license text travels. It records licenses and
+changes none of them.
+
+## Bundled in the installers
+
+Every Fadogen installer carries these programs next to the application. Their versions are pinned
+in [bundled-versions.json](bundled-versions.json), and
+[scripts/setup-binaries.ts](scripts/setup-binaries.ts) fetches them at build time.
+
+| Component                                                            | Role                                               | License                                         | Obtained from                                                                   |
+| -------------------------------------------------------------------- | -------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------- |
+| [Caddy](https://github.com/caddyserver/caddy)                        | Local proxy                                        | Apache-2.0                                      | GitHub releases of caddyserver/caddy                                            |
+| [cloudflared](https://github.com/cloudflare/cloudflared)             | Cloudflare tunnels                                 | Apache-2.0                                      | GitHub releases of cloudflare/cloudflared                                       |
+| [Mailpit](https://github.com/axllent/mailpit)                        | Local mail capture                                 | MIT                                             | GitHub releases of axllent/mailpit                                              |
+| [PHP](https://www.php.net)                                           | Default PHP version                                | PHP-3.01, with the licenses of linked libraries | binaries.fadogen.app, see below                                                 |
+| [Composer](https://getcomposer.org)                                  | PHP dependency manager                             | MIT                                             | binaries.fadogen.app, the official PHAR                                         |
+| [Mozilla CA certificate bundle](https://curl.se/docs/caextract.html) | Trust store of PHP                                 | MPL-2.0                                         | curl.se, extracted from Mozilla's certificate store                             |
+| fadogen-shim                                                         | `php` command that picks the project's PHP version | MIT                                             | This repository, [src-tauri/crates/fadogen-shim](src-tauri/crates/fadogen-shim) |
+
+## Downloaded on demand
+
+When a user installs a service or a tool, Fadogen downloads a prebuilt package from
+binaries.fadogen.app. Those packages are produced in public by
+[fadogen/binaries](https://github.com/fadogen/binaries):
+
+- On macOS and Linux, database and cache engines, Garage and sshpass are Homebrew bottles,
+  repackaged together with the bottles of their runtime dependencies. Each bottle keeps the
+  `LICENSE`, `COPYING`, `COPYRIGHT` and `NOTICE` files it ships, and its Homebrew formula names the
+  upstream source archive it was built from.
+- On Windows, database and cache engines are the vendors' own archives, repackaged.
+- PHP is built from source with [static-php-cli](https://github.com/crazywhalecc/static-php-cli)
+  on macOS and Linux, and its packages carry a `license` directory with the notices of PHP and of
+  every library linked into it. On Windows it is the official NTS build from windows.php.net.
+- Typesense is the official archive from typesense.org, Composer the official PHAR from
+  getcomposer.org.
+
+| Component                                            | License                                              | Upstream                                                                                                                                                                                       |
+| ---------------------------------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [MariaDB](https://mariadb.org)                       | GPL-2.0                                              | mariadb.org                                                                                                                                                                                    |
+| [MySQL](https://www.mysql.com)                       | GPL-2.0 with the Universal FOSS Exception            | mysql.com                                                                                                                                                                                      |
+| [PostgreSQL](https://www.postgresql.org)             | PostgreSQL License                                   | postgresql.org, and EnterpriseDB's binaries on Windows                                                                                                                                         |
+| [Redis](https://redis.io)                            | AGPL-3.0, RSALv2 or SSPLv1, at the licensee's choice | redis.io, and the community port [zkteco-home/redis-windows](https://github.com/zkteco-home/redis-windows) on Windows                                                                          |
+| [Valkey](https://valkey.io)                          | BSD-3-Clause                                         | valkey.io                                                                                                                                                                                      |
+| [Garage](https://garagehq.deuxfleurs.fr)             | AGPL-3.0                                             | git.deuxfleurs.fr/Deuxfleurs/garage                                                                                                                                                            |
+| [Typesense](https://typesense.org)                   | GPL-3.0                                              | github.com/typesense/typesense                                                                                                                                                                 |
+| [sshpass](https://sourceforge.net/projects/sshpass/) | GPL-2.0                                              | sourceforge.net/projects/sshpass                                                                                                                                                               |
+| [PHP](https://www.php.net)                           | PHP-3.01, with the licenses of linked libraries      | php.net                                                                                                                                                                                        |
+| [Composer](https://getcomposer.org)                  | MIT                                                  | getcomposer.org                                                                                                                                                                                |
+| Reverb                                               | MIT                                                  | [fadogen/laravel-reverb](https://github.com/fadogen/laravel-reverb), a Laravel application around [laravel/reverb](https://github.com/laravel/reverb), packaged with its Composer dependencies |
+
+The bundled dependency libraries, such as OpenSSL, ICU or zstd, keep their own licenses, whose
+texts travel in the packages.
+
+Node.js and Bun are not distributed by Fadogen: it installs [Vite+](https://viteplus.dev) with its
+official installer, and Vite+ fetches them from their projects.
+
+## Container images
+
+In container mode, Podman on the user's machine pulls these images straight from Docker Hub.
+Fadogen pins their tags and does not redistribute them; each image carries the licenses of its
+contents.
+
+| Image                         | Main license                                                   |
+| ----------------------------- | -------------------------------------------------------------- |
+| docker.io/serversideup/php    | GPL-3.0 for the image, PHP-3.01 and MIT for PHP and FrankenPHP |
+| docker.io/library/mariadb     | GPL-2.0                                                        |
+| docker.io/library/mysql       | GPL-2.0                                                        |
+| docker.io/library/postgres    | PostgreSQL License                                             |
+| docker.io/library/redis       | AGPL-3.0, RSALv2 or SSPLv1                                     |
+| docker.io/valkey/valkey       | BSD-3-Clause                                                   |
+| docker.io/typesense/typesense | GPL-3.0                                                        |
+| docker.io/dxflrs/garage       | AGPL-3.0                                                       |
+
+## Production proxy image
+
+The [Production proxy workflow](.github/workflows/production-proxy.yml) publishes
+`ghcr.io/fouteox/fadogen-caddy`: Caddy built with xcaddy and two DNS modules,
+[caddy-dns/cloudflare](https://github.com/caddy-dns/cloudflare) under Apache-2.0 and
+[caddy-dns/hetzner](https://github.com/caddy-dns/hetzner) under MIT, on top of the official Caddy
+Alpine image.
+
+## Rust crates and JavaScript packages
+
+The application binary links several hundred Rust crates, locked in
+[src-tauri/Cargo.lock](src-tauri/Cargo.lock), and its interface bundles JavaScript packages locked
+in [bun.lock](bun.lock). Nearly all of them are under MIT, Apache-2.0 or both. The others use
+BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, MPL-2.0, CC0-1.0, BSL-1.0, Unlicense,
+CDLA-Permissive-2.0 or bzip2-1.0.6. Each crate's license text is in its source on crates.io, and
+each package's in its npm tarball.
+
+Tauri renders the interface with the system web view: WebKit on macOS, WebView2 on Windows and
+WebKitGTK on Linux. The Linux AppImage carries WebKitGTK, GTK and the shared libraries they load,
+copied unmodified from the Ubuntu build runner, under LGPL-2.1 and other licenses. Their source is
+in the Ubuntu archive.
+
+## Brand icons
+
+The technology and provider icons in [src/components/icons.tsx](src/components/icons.tsx) come
+from [Simple Icons](https://simpleicons.org), released under CC0-1.0. The names and logos remain
+trademarks of their owners. Fadogen shows them to identify the software and services it works
+with, and their use implies no affiliation or endorsement.
