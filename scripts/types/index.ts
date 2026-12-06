@@ -25,8 +25,8 @@ export interface PhpMetadata {
 // === Composer Metadata (external API) ===
 
 export interface ComposerMetadata {
-  latest: string; // e.g., "2.8.12"
-  filename: string; // e.g., "composer-2.8.12.tar.gz"
+  latest: string; // e.g., "2.11.3"
+  filename: string; // e.g., "composer-2.11.3-<sha256>-any-any.tar.gz"
   sha256: string;
 }
 
