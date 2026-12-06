@@ -60,7 +60,8 @@
       "resources/composer.phar": "resources/composer.phar",
       "resources/fadogen-shim*": "resources/",
       "resources/licenses/": "licenses/",
-      "../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md"
+      "../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md",
+      "../LICENSE": "licenses/fadogen/LICENSE"
     },
     "macOS": {
       "minimumSystemVersion": "14.0"

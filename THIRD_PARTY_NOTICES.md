@@ -11,8 +11,8 @@ Every Fadogen installer carries these programs next to the application. Their ve
 in [bundled-versions.json](bundled-versions.json), and
 [scripts/setup-binaries.ts](scripts/setup-binaries.ts) fetches them at build time.
 
-Every installer also carries a `licenses` directory with this file and the license texts listed
-below each table.
+Every installer also carries a `licenses` directory with this file, Fadogen's own MIT license as
+`licenses/fadogen/LICENSE`, and the license texts listed below each table.
 
 | Component                                                            | Role                                               | License                                         | Obtained from                                                                   |
 | -------------------------------------------------------------------- | -------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------- |
@@ -35,6 +35,7 @@ Where each license text travels:
   Windows, the `license.txt` of the official build stays in the installed version as well.
 - Composer: the MIT text inside the PHAR.
 - Mozilla CA certificate bundle: the MPL-2.0 notice at the head of `cacert.pem`.
+- fadogen-shim: Fadogen's own license, `licenses/fadogen/LICENSE`.
 
 ## Downloaded on demand
 
