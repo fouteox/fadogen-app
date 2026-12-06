@@ -41,7 +41,7 @@ Where each license text travels:
 
 When a user installs a service or a tool, Fadogen downloads a prebuilt package from
 binaries.fadogen.app. Those packages are produced in public by
-[fadogen/binaries](https://github.com/fadogen/binaries):
+[fouteox/fadogen-binaries](https://github.com/fouteox/fadogen-binaries):
 
 - On macOS and Linux, database and cache engines, Garage and sshpass are Homebrew bottles,
   repackaged together with the bottles of their runtime dependencies. Each bottle keeps the
@@ -67,7 +67,7 @@ binaries.fadogen.app. Those packages are produced in public by
 | [sshpass](https://sourceforge.net/projects/sshpass/) | GPL-2.0                                              | sourceforge.net/projects/sshpass                                                                                                                                                               |
 | [PHP](https://www.php.net)                           | PHP-3.01, with the licenses of linked libraries      | php.net                                                                                                                                                                                        |
 | [Composer](https://getcomposer.org)                  | MIT                                                  | getcomposer.org                                                                                                                                                                                |
-| Reverb                                               | MIT                                                  | [fadogen/laravel-reverb](https://github.com/fadogen/laravel-reverb), a Laravel application around [laravel/reverb](https://github.com/laravel/reverb), packaged with its Composer dependencies |
+| Reverb                                               | MIT                                                  | [fouteox/fadogen-reverb](https://github.com/fouteox/fadogen-reverb), a Laravel application around [laravel/reverb](https://github.com/laravel/reverb), packaged with its Composer dependencies |
 
 The bundled dependency libraries, such as OpenSSL, ICU or zstd, keep their own licenses, whose
 texts travel in the packages.

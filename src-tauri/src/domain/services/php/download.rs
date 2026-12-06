@@ -374,7 +374,7 @@ mod tests {
     use flate2::Compression;
     use flate2::write::GzEncoder;
 
-    /// Writes a tar.gz laid out as a fadogen/binaries Unix PHP package, with
+    /// Writes a tar.gz laid out as a fadogen-binaries Unix PHP package, with
     /// the given files and symbolic links.
     fn write_unix_package(path: &Path, entries: &[(&str, &[u8])], links: &[(&str, &str)]) {
         let encoder = GzEncoder::new(File::create(path).unwrap(), Compression::fast());
