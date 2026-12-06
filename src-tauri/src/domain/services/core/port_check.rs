@@ -108,14 +108,15 @@ pub fn is_listening_as(port: u16, pid: u32) -> Result<bool> {
 
 /// Gets the process name and executable path from a PID using sysinfo.
 fn get_process_info(pid: u32) -> (String, Option<PathBuf>) {
-    let mut sys = System::new();
-    sys.refresh_processes(ProcessesToUpdate::Some(&[Pid::from_u32(pid)]), true);
-
-    sys.process(Pid::from_u32(pid))
-        .map(|p| {
-            let name = p.name().to_string_lossy().to_string();
-            let exe_path = p.exe().map(|e| e.to_path_buf());
-            (name, exe_path)
+    System::new()
+        .ok()
+        .and_then(|mut sys| {
+            sys.refresh_processes(ProcessesToUpdate::Some(&[Pid::from_u32(pid)]), true);
+            sys.process(Pid::from_u32(pid)).map(|p| {
+                let name = p.name().to_string_lossy().to_string();
+                let exe_path = p.exe().map(|e| e.to_path_buf());
+                (name, exe_path)
+            })
         })
         .unwrap_or_else(|| (format!("PID {}", pid), None))
 }

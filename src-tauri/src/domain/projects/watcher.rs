@@ -12,7 +12,9 @@ use crate::shared::event_emitter::EventEmitter;
 use crate::shared::events as typed_events;
 
 use log::{debug, error, info, warn};
-use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
+use notify::{
+    Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind,
+};
 use sqlx::SqlitePool;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -61,13 +63,10 @@ pub fn start_directory_watcher(
 ) -> Result<WatcherHandle> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<notify::Result<Event>>();
 
-    let mut watcher = RecommendedWatcher::new(
-        move |result| {
-            let _ = tx.send(result);
-        },
-        Config::default(),
-    )
-    .map_err(|e| ProjectError::WatcherError(e.to_string()))?;
+    // Only the kinds `handle_fs_event` acts on are delivered.
+    let kinds = EventKindMask::CREATE | EventKindMask::REMOVE | EventKindMask::MODIFY_NAME;
+    let mut watcher = RecommendedWatcher::new(tx, Config::default().with_event_kinds(kinds))
+        .map_err(|e| ProjectError::WatcherError(e.to_string()))?;
 
     // Watch non-recursively (only first level subdirectories)
     watcher

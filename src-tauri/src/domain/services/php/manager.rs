@@ -100,8 +100,11 @@ pub async fn start_fpm_internal(
 
             // A worker holds the master's listening socket too, and the master
             // respawns a killed worker: kill the master behind the occupant.
+            // Without a process table, the occupant itself is the target.
             let master_pid = tokio::task::spawn_blocking(move || {
-                fpm_master::resolve_master(&fpm_master::snapshot(), occupant_pid)
+                fpm_master::snapshot().map_or(occupant_pid, |table| {
+                    fpm_master::resolve_master(&table, occupant_pid)
+                })
             })
             .await
             .unwrap_or(occupant_pid);

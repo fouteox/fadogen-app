@@ -23,8 +23,8 @@ pub(super) fn is_own_caddy(name: &str, cmd: &[OsString], caddyfile: &Path) -> bo
 
 /// The PIDs of the processes that serve `caddyfile` with Caddy, threads left
 /// out. The process running this code is never one of them.
-pub(super) fn own_caddy_pids(caddyfile: &Path) -> Vec<u32> {
-    let mut sys = System::new();
+pub(super) fn own_caddy_pids(caddyfile: &Path) -> Result<Vec<u32>, sysinfo::Error> {
+    let mut sys = System::new()?;
     sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
@@ -42,7 +42,7 @@ pub(super) fn own_caddy_pids(caddyfile: &Path) -> Vec<u32> {
         .map(|(pid, _)| pid.as_u32())
         .collect();
     pids.sort_unstable();
-    pids
+    Ok(pids)
 }
 
 #[cfg(test)]
@@ -126,7 +126,7 @@ mod tests {
         let mut ours = spawn(&caddyfile);
         let mut foreign = spawn(&dir.path().join("Other"));
 
-        let found = own_caddy_pids(&caddyfile);
+        let found = own_caddy_pids(&caddyfile).expect("the process table is readable");
         let _ = ours.kill();
         let _ = foreign.kill();
         let _ = ours.wait();

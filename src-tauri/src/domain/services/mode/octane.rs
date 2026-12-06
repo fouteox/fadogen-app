@@ -245,13 +245,11 @@ pub fn start_octane_watcher(
 ) -> Result<OctaneWatcherHandle> {
     let entries = Arc::new(parking_lot::RwLock::new(octane_watch_paths(project_path)));
     let watch_entries = entries.clone();
-    // Events come back with symlinks resolved (`/var` is `/private/var` on
-    // macOS): the filter must compare against the canonical root or every
-    // strip_prefix misses.
-    let root = std::fs::canonicalize(project_path).unwrap_or_else(|_| project_path.to_path_buf());
+    // notify reports every event under the path given to `watch`, symlinks
+    // left unresolved, so the filter compares against that same path.
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-    let filter_root = root.clone();
-    let config_path = root.join("config/octane.php");
+    let filter_root = project_path.to_path_buf();
+    let config_path = project_path.join("config/octane.php");
     let mut debouncer = new_debouncer(debounce, None, move |result: DebounceEventResult| {
         let Ok(events) = result else { return };
         let mutation = |event: &&notify_debouncer_full::DebouncedEvent| {
@@ -288,7 +286,7 @@ pub fn start_octane_watcher(
     })
     .map_err(|e| ServiceError::InitFailed(format!("octane watcher of {slug}: {e}")))?;
     debouncer
-        .watch(&root, RecursiveMode::Recursive)
+        .watch(project_path, RecursiveMode::Recursive)
         .map_err(|e| ServiceError::InitFailed(format!("octane watcher of {slug}: {e}")))?;
 
     let task = tokio::spawn(run_reload_loop(reload, slug, rx, debounce));

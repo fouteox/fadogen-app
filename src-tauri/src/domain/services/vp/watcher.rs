@@ -36,8 +36,8 @@ pub fn vp_data_dir(vp_home: Option<OsString>, vp_binary: Option<&Path>) -> Optio
 /// rename carries no folder flag, and vp keeps no file at those levels: its
 /// `js_runtime/node/index_cache.json` sits at the level of a version.
 ///
-/// Only a creation, a modification or a removal counts: notify opens every
-/// directory of a subtree it starts watching.
+/// Only a creation, a modification or a removal counts: an access names no
+/// change, and an `Any` or `Other` event, a rescan for one, names no version.
 pub fn is_env_change(relative: &Path, kind: &EventKind) -> bool {
     if !matches!(
         kind,
@@ -87,10 +87,9 @@ pub fn start_env_watcher(
     data_dir: &Path,
     debounce: Duration,
 ) -> Result<VpWatcherHandle> {
-    // Events come back with symlinks resolved (`/var` is `/private/var` on
-    // macOS): compare against the canonical root or every strip_prefix misses.
-    let root = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
-    let filter_root = root.clone();
+    // notify reports every event under the path given to `watch`, symlinks
+    // left unresolved, so the filter compares against that same path.
+    let filter_root = data_dir.to_path_buf();
     let mut debouncer = new_debouncer(debounce, None, move |result: DebounceEventResult| {
         let events = match result {
             Ok(events) => events,
@@ -112,8 +111,10 @@ pub fn start_env_watcher(
     })
     .map_err(|e| ServiceError::InitFailed(format!("vp watcher: {e}")))?;
     debouncer
-        .watch(&root, RecursiveMode::Recursive)
-        .map_err(|e| ServiceError::InitFailed(format!("vp watcher on {}: {e}", root.display())))?;
+        .watch(data_dir, RecursiveMode::Recursive)
+        .map_err(|e| {
+            ServiceError::InitFailed(format!("vp watcher on {}: {e}", data_dir.display()))
+        })?;
 
     Ok(VpWatcherHandle {
         _debouncer: debouncer,
@@ -217,7 +218,6 @@ mod tests {
         }
     }
 
-    /// notify opens every directory of a subtree it starts watching.
     #[test]
     fn a_path_merely_opened_is_not_an_env_change() {
         for path in ["js_runtime/node/24.21.0", "package_manager/pnpm"] {

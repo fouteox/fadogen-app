@@ -19,7 +19,7 @@ jobs:
     outputs:
       release-id: ${{ steps.create-release.outputs.id }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -82,7 +82,7 @@ jobs:
     env:
       RUSTUP_MAX_RETRIES: 10
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -135,11 +135,16 @@ jobs:
         with:
           bun-version: 1.4.4
 
+      # node_modules/.bin joins PATH for every later step: setup:binaries
+      # finds vp there, and tauri-action, which finds vp, runs `vp run tauri`.
+      # The Git Bash of the Windows runner finds the vp.exe shim that bun
+      # installs there.
       - name: Install frontend dependencies
         timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail
+          echo "$GITHUB_WORKSPACE/node_modules/.bin" >> "$GITHUB_PATH"
           for attempt in 1 2 3; do
             if bun install --frozen-lockfile; then
               exit 0
@@ -174,17 +179,13 @@ jobs:
       # below describe the very files it bundles. Its beforeBuildCommand runs
       # setup:binaries again and finds every resource up to date through the
       # versions manifest. The token raises the rate limit of the GitHub
-      # releases API, which locates Mailpit and cloudflared. vp is looked up
-      # through PATH, where the Git Bash of the Windows runner also finds the
-      # vp.exe shim that bun installs there.
+      # releases API, which locates Mailpit and cloudflared.
       - name: Set up bundled binaries
         timeout-minutes: 15
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          export PATH="$PWD/node_modules/.bin:$PATH"
-          vp run setup:binaries
+        run: vp run setup:binaries
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         timeout-minutes: 5
@@ -236,7 +237,7 @@ jobs:
 
       - name: Build and upload
         timeout-minutes: 45
-        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -251,9 +252,9 @@ jobs:
           APPIMAGETOOL_FORCE_SIGN: ${{ runner.os == 'Linux' && '1' || '' }}
         with:
           releaseId: ${{ needs.prepare.outputs.release-id }}
-          includeUpdaterJson: false
+          uploadUpdaterJson: false
           args: ${{ matrix.args }}
-          assetNamePattern: "fadogen-[platform]-[arch][setup][ext]"
+          releaseAssetNamePattern: "fadogen-[platform]-[arch][setup][ext]"
 
   publish:
     needs: [prepare, build]

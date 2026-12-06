@@ -160,7 +160,13 @@ pub fn kill_process_tree_windows(root_pid: u32) {
     }
 
     let target = Pid::from_u32(root_pid);
-    let mut sys = System::new();
+    let mut sys = match System::new() {
+        Ok(sys) => sys,
+        Err(e) => {
+            log::warn!("[PID] Process tree of {root_pid} not killed, no process table: {e}");
+            return;
+        }
+    };
     sys.refresh_processes(ProcessesToUpdate::All, true);
 
     let mut pids_to_kill = Vec::new();
@@ -186,7 +192,7 @@ pub fn cleanup_orphan_processes(resolve_exe: impl Fn(&str) -> &str) -> Result<Ve
         return Ok(vec![]);
     }
 
-    let mut sys = System::new();
+    let mut sys = System::new().map_err(std::io::Error::other)?;
     let mut cleaned = vec![];
 
     for name in pid_files {
