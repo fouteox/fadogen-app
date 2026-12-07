@@ -166,15 +166,23 @@ jobs:
           EOF
           timeout 60 pkexec true
 
-      # macOS asks for the login password before a certificate gains trust in
-      # the user's domain, which is where the app records it. The right that
-      # guards that domain is opened to the runner user. The admin domain's
-      # right stays closed, the system refusing the write, and the app never
-      # touches that domain.
+      # macOS: the app keeps its credentials and its authority in the default
+      # keychain, which a desktop session unlocks at login. The runner gets a
+      # fresh one, unlocked for the whole job. Then macOS asks for the login
+      # password before a certificate gains trust in the user's domain, where
+      # the app records it: the right that guards that domain is opened to the
+      # runner user. The admin domain's right stays closed, the system refusing
+      # the write, and the app never touches that domain.
       - name: Consent to the trust store on macOS
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
+          keychain="$RUNNER_TEMP/e2e.keychain-db"
+          security create-keychain -p e2e "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p e2e "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security default-keychain -d user -s "$keychain"
           sudo security authorizationdb write com.apple.trust-settings.user allow
           dir=$(mktemp -d)
           cat >"$dir/ca.cnf" <<'EOF'
@@ -190,7 +198,7 @@ jobs:
           EOF
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -config "$dir/ca.cnf" \
             -keyout "$dir/key.pem" -out "$dir/ca.pem" 2>/dev/null
-          security add-trusted-cert -r trustRoot -k "$HOME/Library/Keychains/login.keychain-db" "$dir/ca.pem" &
+          security add-trusted-cert -r trustRoot -k "$keychain" "$dir/ca.pem" &
           trust=$!
           for _ in $(seq 60); do
             kill -0 "$trust" 2>/dev/null || break

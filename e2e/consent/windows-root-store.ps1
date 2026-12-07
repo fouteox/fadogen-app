@@ -12,15 +12,24 @@ $named = {
   New-Object System.Windows.Automation.PropertyCondition($automation::NameProperty, $name)
 }
 $warning = & $named 'Security Warning'
-$yes = & $named 'Yes'
+# The dialog's text also holds a Yes, as a label: only the button answers.
+$yes = New-Object System.Windows.Automation.AndCondition(
+  (& $named 'Yes'),
+  (New-Object System.Windows.Automation.PropertyCondition(
+    $automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button))
+)
 
 while ($true) {
   $dialog = $automation::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, $warning)
   if ($dialog) {
     $button = $dialog.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $yes)
     if ($button) {
-      $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-      Write-Output "$(Get-Date -Format o) answered Yes to a Security Warning"
+      try {
+        $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Write-Output "$(Get-Date -Format o) answered Yes to a Security Warning"
+      } catch {
+        Write-Output "$(Get-Date -Format o) could not press Yes: $($_.Exception.Message)"
+      }
     }
   }
   Start-Sleep -Milliseconds 250
