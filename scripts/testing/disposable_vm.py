@@ -136,7 +136,12 @@ def create(distro, vm, cpu, memory, disk, log_path):
             log.write('Disk relabeled, rebooting enforcing\n')
             log.flush()
             reboot(vm)
-            logged(root_argv(vm, ['getenforce']), check=False)
+        if distro == 'fedora':
+            mode = run(*root_argv(vm, ['getenforce']), capture=True, timeout=60).strip()
+            log.write('getenforce: ' + mode + '\n')
+            log.flush()
+            if mode != 'Enforcing':
+                raise RuntimeError(vm + ' runs SELinux ' + mode + ', where the contract wants it enforcing')
 
 
 def start(vm):
