@@ -73,6 +73,14 @@ pub enum ServiceError {
         "Coming back to the Native mode needs services this machine does not run yet; validate the plan first"
     )]
     NativePlanNotAccepted,
+    #[error(
+        "PHP {version} has no native build on this system: the project stays in the Container mode"
+    )]
+    PhpUnavailableNatively { version: String },
+    #[error(
+        "PHP {version} is past its end of life and has no native build to install: the project stays in the Container mode"
+    )]
+    PhpEndOfLifeNatively { version: String },
     #[error("A container could not write through the shared mount at {path}: {detail}")]
     WriteProbeFailed { path: String, detail: String },
     /// The project tree has no name inside the Machine: under Windows only

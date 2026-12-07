@@ -15,7 +15,7 @@ import { useSettings, useUpdateSettings } from "@/hooks/queries/use-settings";
 import * as api from "@/lib/api";
 import { containerModeNote } from "@/lib/container-mode";
 import { dataCopyPhaseLabel } from "@/lib/data-copy";
-import { isNativePlanEmpty } from "@/lib/native-plan";
+import { EMPTY_NATIVE_PLAN, isNativePlanEmpty } from "@/lib/native-plan";
 import { announcesLinger, containerModeUnavailableReason } from "@/lib/podman";
 import { getErrorMessage } from "@/lib/utils";
 import { useDataCopyStore } from "@/stores/data-copy";
@@ -88,7 +88,7 @@ export function ProjectModeSection({ project }: { project: Project }) {
         return;
       }
       if (plan === null && showsDataNotice) {
-        setPending({ target, plan: { installs: [], envWrites: [], warnings: [] } });
+        setPending({ target, plan: EMPTY_NATIVE_PLAN });
         return;
       }
       switchTo(target);

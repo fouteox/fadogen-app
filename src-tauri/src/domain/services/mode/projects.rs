@@ -381,6 +381,9 @@ pub struct ProjectNativeInputs {
     /// Persistent identity of the project's data volumes.
     pub volume_key: String,
     pub derived: env_services::DerivedServices,
+    /// The project's PHP version, or the default marker when it follows the
+    /// default native version.
+    pub php_version: String,
     pub installed: Vec<ServiceVersion>,
     pub deposited_database: Option<(DatabaseEngine, String)>,
     pub deposited_cache: Option<(CacheEngine, String)>,
@@ -414,6 +417,7 @@ pub async fn native_plan_inputs(
         volume_key,
         slug: slug.clone(),
         derived: derive_services_from_env(Path::new(&project.path), &project.name)?,
+        php_version: project.php_version,
         installed: datastore_repo::get_all_services(pool)
             .await
             .map_err(|e| ServiceError::InvalidInput(e.to_string()))?,

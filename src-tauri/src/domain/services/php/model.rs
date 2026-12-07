@@ -1,6 +1,7 @@
 //! PHP domain models.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 pub const DISPLAY_NAME: &str = "PHP";
 pub const SERVICE_ID: &str = "php";
@@ -56,6 +57,14 @@ pub struct PhpVersionMeta {
     pub sha256: String,
     #[serde(rename = "isEol")]
     pub is_eol: bool,
+}
+
+/// Whether the PHP metadata of the current platform serves `version` for
+/// installation: listed, and not past its end of life. The one reading of
+/// the metadata both the install and the plan of a switch back to native
+/// make, so the plan never offers what the install refuses.
+pub fn serves_install(metadata: &HashMap<String, PhpVersionMeta>, version: &str) -> bool {
+    metadata.get(version).is_some_and(|meta| !meta.is_eol)
 }
 
 /// Result of removing a PHP version, including default migration info.

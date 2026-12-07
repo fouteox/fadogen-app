@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import type { NativeSwitchPlan, Settings } from "@/bindings";
+import { EMPTY_NATIVE_PLAN } from "@/lib/native-plan";
 import { modeKeys, settingsKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { fullProject, modeStatus } from "@/test/units";
@@ -58,7 +59,7 @@ afterEach(() => {
 async function renderSection(
   mode: DevMode,
   language = "en",
-  plan: NativeSwitchPlan = { installs: [], envWrites: [], warnings: [] },
+  plan: NativeSwitchPlan = EMPTY_NATIVE_PLAN,
 ) {
   mockIPC((cmd) => {
     switch (cmd) {
@@ -103,8 +104,7 @@ describe("what a project's page says of the Container mode", () => {
 describe("what entering the Container mode announces", () => {
   test("a native project reads, before it switches, what its way back will lose here", async () => {
     await renderSection(DEV_MODE.NATIVE, "en", {
-      installs: [],
-      envWrites: [],
+      ...EMPTY_NATIVE_PLAN,
       warnings: [{ kind: "sharedServiceUnavailable", service: "typesense" }],
     });
     // The popup positions itself in a promise of its own, settled here.

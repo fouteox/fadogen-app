@@ -1915,6 +1915,7 @@ mod tests {
                 ),
                 crate::domain::services::mode::env_services::Dialect::Laravel,
             ),
+            php_version: "8.4".into(),
             installed,
             deposited_database: Some((engine, major.into())),
             deposited_cache: None,

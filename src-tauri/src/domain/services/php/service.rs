@@ -13,7 +13,7 @@ use super::download::{self, get_installed_patch_version};
 use super::manager;
 use super::model::{
     DISPLAY_NAME, FpmStatus, PhpConfig, PhpRemoveResult, PhpVersion, PhpVersionMeta, RunningFpm,
-    SERVICE_ID,
+    SERVICE_ID, serves_install,
 };
 use super::repository as php_repo;
 use crate::domain::services::caddy;
@@ -267,7 +267,7 @@ impl RuntimeMetadata for PhpService {
     }
 
     fn metadata_contains(&self, metadata: &Self::Metadata, version: &str) -> bool {
-        metadata.get(version).is_some_and(|m| !m.is_eol)
+        serves_install(metadata, version)
     }
 
     fn get_latest_patch(&self, version: &str, metadata: &Self::Metadata) -> Option<String> {
