@@ -112,7 +112,7 @@ step 'MySQL 9 and Valkey 9' 'bash ~/new-project.sh benchmysql mysql 3307 6380 &&
 step 'PostgreSQL 18 and Redis 8' 'bash ~/new-project.sh benchpg pgsql 5432 6379 && bash ~/round-trip.sh benchpg'
 # The newest PHP line makes the whole round trip, its native return on the
 # native 8.6 the held services installed.
-step 'PHP 8.6' 'bash ~/new-project.sh bench86 pgsql 5432 6379 && bash ~/round-trip.sh bench86 8.6'
+step 'PHP 8.6' 'bash ~/new-project.sh bench86 pgsql 5432 6379 && BENCH_DROP_NATIVE_PHP=1 bash ~/round-trip.sh bench86 8.6'
 # Issue #77 and the Octane path of ADR 0018 on the image the catalogue pins:
 # a tree whose path holds a space, served classically, then by Octane.
 step 'a tree with a space, classic and Octane' 'bash ~/spaced.sh benchspaced "bench spaced" && bash ~/spaced.sh benchoctane "bench octane" octane'

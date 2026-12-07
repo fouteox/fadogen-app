@@ -198,7 +198,9 @@ async fn linux_bench_holds_the_native_services() {
     // to this process, as they belong to the running app.
     let state = bench_state().await;
     // 8.4 for most projects, and 8.6, the newest line, for the one that
-    // makes its round trip on it.
+    // makes its round trip on it: its seed runs natively, then the bench
+    // removes this build while the project runs in its pod, and the plan of
+    // its way back installs it again.
     for version in ["8.4", "8.6"] {
         if !crate::domain::services::php::manager::is_version_installed(version) {
             let started = Instant::now();
@@ -263,6 +265,36 @@ async fn linux_bench_enters_the_container_mode() {
     );
     print_mode_status(&state).await;
     outcome.expect("the project enters the Container mode");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable Linux VM of the code bench"]
+async fn linux_bench_removes_the_native_php_of_the_project() {
+    // A developer who removes the native build of the line a container
+    // project runs: the project keeps its line, which its pod still serves,
+    // and its way back has to install the build again (ADR 0025).
+    let state = bench_state().await;
+    let project = bench_project(&state).await;
+    let version = project.php_version.clone();
+    let removed = state
+        .php
+        .service
+        .remove_version(&version, &state.caddy.running)
+        .await;
+    println!(
+        "[bench] native php {version} removed: {}",
+        removed
+            .as_ref()
+            .map_or_else(|e| e.to_string(), |_| "ok".into())
+    );
+    removed.expect("the native PHP of the project is removed");
+    let after = bench_project(&state).await;
+    println!(
+        "[bench] project after the removal: php {}, {:?}",
+        after.php_version, after.mode
+    );
+    assert_eq!(after.php_version, version);
+    assert_eq!(after.mode, DevMode::Container);
 }
 
 #[tokio::test]
