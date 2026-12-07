@@ -243,6 +243,7 @@ mod tests {
     use crate::domain::units::catalog::{
         CacheEngine, CachePrefixes, DatabaseEngine, ProjectCache, ProjectDatabase,
     };
+    use crate::domain::units::model::test_tree;
     use crate::infra::podman::fake::{PodmanCall, ScriptedPodman};
     use crate::infra::podman::{Channel, CommandOutput};
 
@@ -255,8 +256,8 @@ mod tests {
         ProjectPod {
             project_id: "ab123456".into(),
             slug: "app".into(),
-            path: "/tmp/app".into(),
-            webroot: "/tmp/app/public".into(),
+            path: test_tree("/tmp/app"),
+            webroot: test_tree("/tmp/app/public"),
             php_version: "8.4".into(),
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").unwrap(),
