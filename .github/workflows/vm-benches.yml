@@ -87,10 +87,10 @@ jobs:
                 src-tauri/resources/composer.phar \
                 src-tauri/resources/fadogen-shim
 
-      # Three fetch attempts of at most 265 seconds each, then the install
-      # and the Incus setup, which take under a minute.
+      # About a minute on a healthy mirror. The bound leaves room for a slow
+      # one, measured at 80 kB/s for the 117 MB of Incus and QEMU.
       - name: Prepare Incus
-        timeout-minutes: 16
+        timeout-minutes: 30
         run: sudo bash scripts/testing/setup-incus-host.sh "$USER"
 
       # sg applies the incus-admin group the step above gave the runner user.
@@ -119,10 +119,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # Three fetch attempts of at most 265 seconds each, then the install
-      # and the Incus setup, which take under a minute.
+      # About a minute on a healthy mirror. The bound leaves room for a slow
+      # one, measured at 80 kB/s for the 117 MB of Incus and QEMU.
       - name: Prepare Incus
-        timeout-minutes: 16
+        timeout-minutes: 30
         run: sudo bash scripts/testing/setup-incus-host.sh "$USER"
 
       - name: Run the Container mode code on ${{ matrix.distro }}

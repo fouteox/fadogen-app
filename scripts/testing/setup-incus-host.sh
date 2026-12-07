@@ -25,24 +25,26 @@ case $(uname -m) in
   *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
 esac
 export DEBIAN_FRONTEND=noninteractive
-# A mirror that stops answering mid-transfer once held this step silently
-# until the job's timeout. Each request now gives up after 30 seconds and is
-# retried, a lock held by the runner's own apt timers is waited for in the
-# open, and each attempt only fetches, under a bound of its own, so the loop
-# retries a stall and a killed attempt never interrupts dpkg.
+# The runner's mirror is sometimes slow rather than down: on 2026-12-07 it
+# served about 80 kB/s, and the 117 MB this fetches outlasted the step while
+# a quiet apt-get printed nothing. apt prints what it fetches, a request that
+# stops answering gives up after 30 seconds and is retried, a slow one is
+# left to finish, and a lock held by the runner's own apt timers is waited
+# for. The loop retries the fetch alone, which resumes what an attempt left
+# in the cache, and dpkg runs once, from that cache.
 apt_options=(-q -o Acquire::Retries=3 -o Acquire::http::Timeout=30
   -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
 packages="incus $firmware"
 for attempt in 1 2 3; do
-  if timeout 100 apt-get "${apt_options[@]}" update; then
+  if apt-get "${apt_options[@]}" update; then
     # The agent the guest runs is a package of its own where the distribution
     # splits it.
     if apt-cache show incus-agent >/dev/null 2>&1; then packages="incus $firmware incus-agent"; fi
     # shellcheck disable=SC2086
-    if timeout 160 apt-get "${apt_options[@]}" install -y --download-only $packages; then break; fi
+    if apt-get "${apt_options[@]}" install -y --download-only $packages; then break; fi
   fi
   if [ "$attempt" -eq 3 ]; then echo 'apt-get failed after 3 attempts' >&2; exit 1; fi
-  echo "apt-get attempt $attempt failed or stalled, retrying" >&2
+  echo "apt-get attempt $attempt failed, retrying" >&2
   sleep 5
 done
 # shellcheck disable=SC2086
