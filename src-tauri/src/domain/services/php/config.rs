@@ -8,7 +8,68 @@ use crate::infra::paths;
 
 use super::model::PhpConfig;
 
-/// Generates php.ini if it doesn't exist.
+/// The php.ini directive of each PECL DLL a Windows package may carry, by
+/// extension name. A package carries one once its stable release supports
+/// the PHP branch, so a new branch can ship without it and gain it later.
+#[cfg(any(windows, test))]
+const PECL_DIRECTIVES: [(&str, &str); 2] = [
+    ("redis", "extension=redis"),
+    ("xdebug", "zend_extension=xdebug"),
+];
+
+/// The extension a php.ini line loads, active or commented out: the file
+/// stem of its value, without the `php_` prefix of a Windows DLL.
+#[cfg(any(windows, test))]
+fn loaded_extension(line: &str) -> Option<String> {
+    let (key, value) = line.trim().trim_start_matches(';').split_once('=')?;
+    if !matches!(key.trim(), "extension" | "zend_extension") {
+        return None;
+    }
+    let file = ini_effective_value(value)
+        .rsplit(['/', '\\'])
+        .next()?
+        .to_ascii_lowercase();
+    let stem = file.strip_suffix(".dll").unwrap_or(&file);
+    Some(stem.strip_prefix("php_").unwrap_or(stem).to_string())
+}
+
+/// The PECL directives `ini` lacks: one for each DLL the package carries
+/// that no line names yet. A line the user commented out still names its
+/// extension, so their choice stands.
+#[cfg(any(windows, test))]
+fn missing_pecl_directives(ini: &str, carried: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    let named: Vec<String> = ini.lines().filter_map(loaded_extension).collect();
+    PECL_DIRECTIVES
+        .iter()
+        .filter(|(name, _)| carried(name) && !named.iter().any(|named| named == name))
+        .map(|(_, directive)| *directive)
+        .collect()
+}
+
+/// `ini` with `directives` placed after its last extension line, or at its
+/// end when it has none.
+#[cfg(any(windows, test))]
+fn with_directives(ini: &str, directives: &[&str]) -> String {
+    let mut lines: Vec<&str> = ini.lines().collect();
+    let at = lines
+        .iter()
+        .rposition(|line| loaded_extension(line).is_some())
+        .map_or(lines.len(), |last| last + 1);
+    lines.splice(at..at, directives.iter().copied());
+    let mut content = lines.join("\n");
+    content.push('\n');
+    content
+}
+
+/// Whether the Windows package of `version` carries the PECL DLL `name`.
+#[cfg(windows)]
+fn carries_dll(version: &str) -> Result<impl Fn(&str) -> bool> {
+    let extensions_dir = paths::extensions_dir(version)?;
+    Ok(move |name: &str| extensions_dir.join(format!("php_{name}.dll")).is_file())
+}
+
+/// Generates php.ini if it doesn't exist. On Windows, an existing php.ini
+/// also gains the directive of each PECL DLL a newer package carries.
 pub fn ensure_php_ini(version: &str) -> Result<()> {
     let config_dir = paths::php_config_dir(version)?;
     std::fs::create_dir_all(&config_dir)?;
@@ -16,6 +77,16 @@ pub fn ensure_php_ini(version: &str) -> Result<()> {
     let ini_path = config_dir.join("php.ini");
 
     if ini_path.exists() {
+        #[cfg(windows)]
+        {
+            let ini = std::fs::read_to_string(&ini_path)
+                .map_err(|e| ServiceError::ConfigGeneration(format!("php.ini: {}", e)))?;
+            let missing = missing_pecl_directives(&ini, carries_dll(version)?);
+            if !missing.is_empty() {
+                std::fs::write(&ini_path, with_directives(&ini, &missing))
+                    .map_err(|e| ServiceError::ConfigGeneration(format!("php.ini: {}", e)))?;
+            }
+        }
         return Ok(());
     }
 
@@ -34,7 +105,8 @@ pub fn ensure_php_ini(version: &str) -> Result<()> {
     // Unix: extensions are compiled statically, these lines are ignored
     // Excluded: opcache/pdo_firebird (missing in PHP 8.5), snmp (missing MIBs on Windows)
     #[cfg(windows)]
-    let extensions_block = r#"extension=bz2
+    let extensions_block = with_directives(
+        r#"extension=bz2
 extension=curl
 extension=dba
 extension=enchant
@@ -56,7 +128,6 @@ extension=pdo_odbc
 extension=pdo_pgsql
 extension=pdo_sqlite
 extension=pgsql
-extension=redis
 extension=shmop
 extension=soap
 extension=sockets
@@ -66,8 +137,9 @@ extension=sysvshm
 extension=tidy
 extension=xsl
 extension=zip
-zend_extension=xdebug
-"#;
+"#,
+        &missing_pecl_directives("", carries_dll(version)?),
+    );
     #[cfg(not(windows))]
     let extensions_block = "";
 
@@ -168,7 +240,8 @@ pub fn ensure_configs(version: &str) -> Result<()> {
 /// The effective value of a php.ini directive as PHP reads it: the content
 /// of a double- or single-quoted string, or the raw value with any inline
 /// `;` comment cut off. Deliberately minimal, this module only reads size
-/// directives, never strings with embedded semicolons or escapes.
+/// directives and extension names, never strings with embedded semicolons
+/// or escapes.
 fn ini_effective_value(raw: &str) -> &str {
     let trimmed = raw.trim();
     for quote in ['"', '\''] {
@@ -421,6 +494,64 @@ pub fn get_config_dir_path(version: &str) -> Result<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_php_ini_line_names_the_extension_it_loads_even_commented_out() {
+        assert_eq!(
+            loaded_extension("extension=redis").as_deref(),
+            Some("redis")
+        );
+        assert_eq!(
+            loaded_extension(" ;zend_extension = \"C:/php/ext/php_xdebug.dll\"").as_deref(),
+            Some("xdebug")
+        );
+        assert_eq!(
+            loaded_extension("extension=php_Redis.dll").as_deref(),
+            Some("redis")
+        );
+        assert_eq!(
+            loaded_extension("extension=redis ; cache").as_deref(),
+            Some("redis")
+        );
+        assert_eq!(loaded_extension("extension_dir=\"C:/php/ext\""), None);
+        assert_eq!(loaded_extension("; === Extensions ==="), None);
+    }
+
+    #[test]
+    fn a_new_php_ini_loads_only_the_pecl_dlls_the_package_carries() {
+        // PHP 8.6 shipped before Xdebug and the Redis DLL supported it: a
+        // directive without its DLL would warn on every PHP start.
+        assert!(missing_pecl_directives("", |_| false).is_empty());
+        assert_eq!(
+            missing_pecl_directives("", |name| name == "redis"),
+            ["extension=redis"]
+        );
+        assert_eq!(
+            missing_pecl_directives("", |_| true),
+            ["extension=redis", "zend_extension=xdebug"]
+        );
+    }
+
+    #[test]
+    fn an_existing_php_ini_gains_a_newly_carried_dll_but_keeps_a_commented_one_off() {
+        let ini = "extension=zip\n;zend_extension=xdebug\n";
+        assert_eq!(missing_pecl_directives(ini, |_| true), ["extension=redis"]);
+        assert!(missing_pecl_directives("extension=redis\n", |name| name == "redis").is_empty());
+    }
+
+    #[test]
+    fn added_directives_follow_the_last_extension_line() {
+        let ini = "; === Extensions ===\nextension=bz2\nextension=zip\n\n; === Stability ===\npcre.jit=0\n";
+        assert_eq!(
+            with_directives(ini, &["zend_extension=xdebug"]),
+            "; === Extensions ===\nextension=bz2\nextension=zip\nzend_extension=xdebug\n\n; === Stability ===\npcre.jit=0\n"
+        );
+        assert_eq!(
+            with_directives("pcre.jit=0\n", &["extension=redis"]),
+            "pcre.jit=0\nextension=redis\n"
+        );
+        assert_eq!(with_directives("extension=bz2\n", &[]), "extension=bz2\n");
+    }
 
     #[test]
     fn parse_size_rejects_unlimited_and_garbage() {
