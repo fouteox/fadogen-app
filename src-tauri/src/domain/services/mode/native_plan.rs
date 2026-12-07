@@ -24,7 +24,7 @@ use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mode::copy_due::CopyDue;
 use crate::domain::services::mode::env_services::{DerivedServices, PortKey};
 use crate::domain::services::mode::native_link;
-use crate::domain::services::php::model::PhpVersionMeta;
+use crate::domain::services::php::model::{PhpVersionMeta, serves_install};
 use crate::domain::units::catalog::{CacheEngine, CachePrefixes, DatabaseEngine};
 
 /// Everything the plan is computed from, read once by the command layer:
@@ -88,9 +88,10 @@ impl<'a> PhpLine<'a> {
 
     /// The line of a `version` no native build of is installed, from the PHP
     /// metadata of the current platform: its entries say what is served,
-    /// never the platform's name.
+    /// never the platform's name, and an entry past its end of life serves
+    /// no install.
     pub fn missing(version: &'a str, metadata: &HashMap<String, PhpVersionMeta>) -> Self {
-        if metadata.contains_key(version) {
+        if serves_install(metadata, version) {
             Self::Served(version)
         } else {
             Self::Unserved(version)
@@ -1515,21 +1516,27 @@ mod tests {
     /// The PHP lines binaries.fadogen.app served on 2026-12-07, on every
     /// platform: 8.6 was offered in the Container mode before any native
     /// build of it existed.
+    /// 8.1 is still listed, past its end of life.
     fn php_metadata() -> HashMap<String, PhpVersionMeta> {
-        ["8.3", "8.4", "8.5"]
-            .into_iter()
-            .map(|version| {
-                (
-                    version.to_string(),
-                    PhpVersionMeta {
-                        latest: format!("{version}.0"),
-                        filename: format!("php-{version}.tar.gz"),
-                        sha256: "sha".to_string(),
-                        is_eol: false,
-                    },
-                )
-            })
-            .collect()
+        [
+            ("8.1", true),
+            ("8.3", false),
+            ("8.4", false),
+            ("8.5", false),
+        ]
+        .into_iter()
+        .map(|(version, is_eol)| {
+            (
+                version.to_string(),
+                PhpVersionMeta {
+                    latest: format!("{version}.0"),
+                    filename: format!("php-{version}.tar.gz"),
+                    sha256: "sha".to_string(),
+                    is_eol,
+                },
+            )
+        })
+        .collect()
     }
 
     fn plan_with_php(php: PhpLine<'_>) -> NativeSwitchPlan {
@@ -1585,6 +1592,9 @@ mod tests {
         let metadata = php_metadata();
         let php = PhpLine::missing("8.6", &metadata);
         assert_eq!(php, PhpLine::Unserved("8.6"));
+        // A line still listed past its end of life is one the install
+        // refuses, so the plan blocks it the same way.
+        assert_eq!(PhpLine::missing("8.1", &metadata), PhpLine::Unserved("8.1"));
 
         let plan = plan_with_php(php);
         assert_eq!(plan.php_install, None);
