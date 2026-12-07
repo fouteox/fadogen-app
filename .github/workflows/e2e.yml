@@ -192,6 +192,9 @@ jobs:
           echo "::add-mask::$password"
           sudo sysadminctl -addUser "$admin" -password "$password" -admin
           dscl . -authonly "$admin" "$password"
+          # The right asks for the session owner, whose password is unknown:
+          # an administrator's credentials answer it instead.
+          sudo security authorizationdb write com.apple.trust-settings.user authenticate-admin
           consent="$RUNNER_TEMP/e2e/consent"
           mkdir -p "$consent"
           nohup osascript -l JavaScript e2e/consent/macos-security-agent.js "$admin" "$password" \
@@ -222,6 +225,10 @@ jobs:
             kill "$trust"
             screencapture -x "$consent/preflight-timeout.png" || true
             cat "$consent/macos-security-agent.log"
+            # Which right the authorization daemon evaluated, and how the
+            # credentials fared.
+            log show --last 3m --info --debug --style compact --predicate 'process == "authd"' \
+              | grep -iE "right|rule|credential|authenticat|$admin" | grep -v SecKeyVerifySignature | tail -60 || true
             echo "::error::Trusting an authority in the user's domain still waits for its consent"
             exit 1
           fi
