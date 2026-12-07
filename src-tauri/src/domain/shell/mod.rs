@@ -6,7 +6,6 @@
 //! - Node.js shims (node, npm, npx) are managed by vp (`vp env setup`)
 
 mod extract;
-mod files;
 mod integration;
 #[cfg(unix)]
 mod login;

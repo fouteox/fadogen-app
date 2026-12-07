@@ -16,6 +16,7 @@ pub mod db;
 pub mod dns;
 pub mod download;
 pub mod error;
+pub mod files;
 pub mod http;
 pub mod keychain;
 pub mod paths;

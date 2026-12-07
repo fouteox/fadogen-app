@@ -1,19 +1,17 @@
 //! Mailpit extraction module.
 //!
-//! Copies the bundled mailpit binary from resources to bin_dir at first launch.
+//! Keeps the mailpit binary of bin_dir identical to the bundled one.
 
 use crate::domain::services::ServiceId;
 use crate::domain::services::error::Result;
 use crate::infra::{bundled, paths};
 
 /// Ensures mailpit binary is available in bin_dir.
-pub async fn ensure_mailpit_extracted(force: bool) -> Result<()> {
+pub async fn ensure_mailpit_extracted() -> Result<()> {
     let binary_name = format!("mailpit{}", paths::exe_extension());
     let dest_path = paths::mailpit_binary_path()?;
-    Ok(bundled::extract_bundled_binary(
-        ServiceId::Mailpit.display_name(),
-        &binary_name,
-        &dest_path,
-        force,
-    )?)
+    Ok(
+        bundled::extract_bundled_binary(ServiceId::Mailpit.display_name(), binary_name, dest_path)
+            .await?,
+    )
 }

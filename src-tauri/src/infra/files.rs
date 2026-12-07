@@ -1,12 +1,14 @@
-//! Replacement of the files the app owns outside its database: the `php`
-//! shim, the composer wrapper and the shell setup scripts.
+//! Replacement of the files the app owns outside its database: the bundled
+//! binaries, the `php` shim, the composer wrapper and the shell setup
+//! scripts.
 
-use std::io::{self, Write};
+use std::fs::File;
+use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
 
 /// Whether an installed file must be runnable.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Mode {
+pub enum Mode {
     Executable,
     Regular,
 }
@@ -27,19 +29,80 @@ impl Mode {
 /// reports whether it changed anything. The new file is staged next to the
 /// target and renamed over it, so a reader never sees a partial file and a
 /// hard link sharing the old one is left alone.
-pub(super) fn install_file(target: &Path, contents: &[u8], mode: Mode) -> io::Result<bool> {
+pub fn install_file(target: &Path, contents: &[u8], mode: Mode) -> io::Result<bool> {
     if std::fs::read(target).is_ok_and(|current| current == contents) {
         return repair_mode(target, mode);
     }
+    replace(target, mode, |staged| staged.write_all(contents))
+}
+
+/// Puts a copy of the file at `source` at `target` with `mode` unless
+/// `target` already holds the same bytes, and reports whether it changed
+/// anything. The comparison streams both files and stops at the first
+/// difference, so a large binary is never held in memory. The copy is
+/// staged and renamed like [`install_file`].
+pub fn install_copy(source: &Path, target: &Path, mode: Mode) -> io::Result<bool> {
+    if same_contents(source, target)? {
+        return repair_mode(target, mode);
+    }
+    let mut source = File::open(source)?;
+    replace(target, mode, |staged| {
+        io::copy(&mut source, staged).map(drop)
+    })
+}
+
+/// Whether `target` exists and holds the bytes of `source`. Files of
+/// different lengths differ without a read.
+fn same_contents(source: &Path, target: &Path) -> io::Result<bool> {
+    let target = match File::open(target) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let source = File::open(source)?;
+    if source.metadata()?.len() != target.metadata()?.len() {
+        return Ok(false);
+    }
+
+    const CHUNK: usize = 64 * 1024;
+    let mut source = BufReader::with_capacity(CHUNK, source);
+    let mut target = BufReader::with_capacity(CHUNK, target);
+    let (mut left, mut right) = (vec![0; CHUNK], vec![0; CHUNK]);
+    loop {
+        let read = source.read(&mut left)?;
+        if read == 0 {
+            // Equal lengths: the target ends here too, unless it grew since.
+            return Ok(target.read(&mut right[..1])? == 0);
+        }
+        match target.read_exact(&mut right[..read]) {
+            // The target shrank since its length was read.
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+            other => other?,
+        }
+        if left[..read] != right[..read] {
+            return Ok(false);
+        }
+    }
+}
+
+/// Stages the bytes `write` produces next to `target`, with `mode`, then
+/// renames them over `target`.
+fn replace(
+    target: &Path,
+    mode: Mode,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<bool> {
     let dir = target
         .parent()
         .ok_or_else(|| io::Error::other(format!("{} has no parent", target.display())))?;
     std::fs::create_dir_all(dir)?;
 
     let mut staged = tempfile::NamedTempFile::new_in(dir)?;
-    staged.write_all(contents)?;
+    write(staged.as_file_mut())?;
     #[cfg(unix)]
     staged.as_file().set_permissions(mode.permissions())?;
+    #[cfg(not(unix))]
+    let _ = mode;
 
     #[cfg(windows)]
     move_aside(target)?;
@@ -204,5 +267,79 @@ mod tests {
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&executable), 0o755);
         assert_eq!(mode(&regular), 0o644);
+    }
+    /// A rebuilt resource reaches the app data even when the app version
+    /// did not change, which is every launch of a development build.
+    #[test]
+    fn a_copy_replaces_a_stale_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("resource");
+        let target = temp.path().join("bin").join("fadogen-shim");
+        std::fs::write(&source, b"old shim").unwrap();
+        assert!(install_copy(&source, &target, Mode::Executable).unwrap());
+
+        std::fs::write(&source, b"new shim, rebuilt").unwrap();
+
+        assert!(install_copy(&source, &target, Mode::Executable).unwrap());
+        assert_eq!(std::fs::read(&target).unwrap(), b"new shim, rebuilt");
+    }
+
+    /// Lengths alone cannot tell these apart.
+    #[test]
+    fn a_copy_of_equal_length_and_other_bytes_is_replaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("resource");
+        let target = temp.path().join("caddy");
+        let mut bytes = vec![7u8; 200 * 1024];
+        std::fs::write(&target, &bytes).unwrap();
+        *bytes.last_mut().unwrap() = 8;
+        std::fs::write(&source, &bytes).unwrap();
+
+        assert!(install_copy(&source, &target, Mode::Executable).unwrap());
+        assert_eq!(std::fs::read(&target).unwrap(), bytes);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_identical_copy_is_left_untouched() {
+        use std::os::unix::fs::MetadataExt;
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("resource");
+        let target = temp.path().join("mailpit");
+        std::fs::write(&source, vec![3u8; 300 * 1024]).unwrap();
+        install_copy(&source, &target, Mode::Executable).unwrap();
+        let before = std::fs::metadata(&target).unwrap().ino();
+
+        assert!(!install_copy(&source, &target, Mode::Executable).unwrap());
+        assert_eq!(std::fs::metadata(&target).unwrap().ino(), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_is_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("resource");
+        let target = temp.path().join("cloudflared");
+        std::fs::write(&source, b"binary").unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        install_copy(&source, &target, Mode::Executable).unwrap();
+
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+    }
+
+    #[test]
+    fn a_missing_resource_is_an_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("caddy");
+        std::fs::write(&target, b"binary").unwrap();
+
+        let error =
+            install_copy(&temp.path().join("absent"), &target, Mode::Executable).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(std::fs::read(&target).unwrap(), b"binary");
     }
 }

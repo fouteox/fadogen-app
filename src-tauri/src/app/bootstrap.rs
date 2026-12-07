@@ -45,12 +45,16 @@ async fn detect_and_extract_bundled(pool: &SqlitePool) -> crate::error::Result<(
         version: bundled_php,
     };
 
+    // Caddy, cloudflared, the shim and Mailpit are compared with their
+    // resource on every launch. Composer, which the app can update, and
+    // cacert.pem, which it extends with its own authority, are replaced only
+    // when the app version changes.
     let (php_r, caddy_r, cf_r, shim_r, mp_r, comp_r) = tokio::join!(
         ensure_bundled_extracted(&bundled_php, pool),
-        crate::domain::services::caddy::ensure_caddy_extracted(force),
-        cloudflared::ensure_cloudflared_extracted(force),
-        shell::ensure_fadogen_shim_extracted(force),
-        mailpit::ensure_mailpit_extracted(force),
+        crate::domain::services::caddy::ensure_caddy_extracted(),
+        cloudflared::ensure_cloudflared_extracted(),
+        shell::ensure_fadogen_shim_extracted(),
+        mailpit::ensure_mailpit_extracted(),
         composer::ensure_bundled_composer_extracted(pool, force),
     );
     try_all!(php_r, caddy_r, cf_r, shim_r, mp_r, comp_r);

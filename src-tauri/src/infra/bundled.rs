@@ -1,10 +1,11 @@
 //! Bundled binary detection and extraction.
 
 use log::{debug, info};
-use std::path::Path;
+use std::path::PathBuf;
 
 use super::error::{InfraError, Result};
-use super::{archive, paths};
+use super::files::{self, Mode};
+use super::paths;
 
 /// Detects the bundled PHP version from resources directory.
 /// Scans for files matching php-X.Y.tar.gz or php-X.Y.zip.
@@ -56,50 +57,40 @@ fn parse_php_version(filename: &str) -> Option<String> {
     }
 }
 
-/// Copies a bundled binary from resources to its destination path.
+/// Installs the bundled binary `binary_name` of the resources at `dest_path`,
+/// executable, unless `dest_path` already holds the same bytes.
 ///
-/// Skips extraction if the destination already exists and `force` is false.
-/// When `force` is true, re-extracts even if the destination exists (app update scenario).
-/// Sets executable permissions on Unix systems.
-pub fn extract_bundled_binary(
-    label: &str,
-    binary_name: &str,
-    dest_path: &Path,
-    force: bool,
+/// The comparison is by content, not by app version: a development build
+/// keeps its version while `setup:binaries` rebuilds its resources, and a
+/// release that bumps nothing in a binary leaves the installed copy alone.
+/// It reads both files, tens of megabytes for Caddy, so it runs on the
+/// blocking pool.
+pub async fn extract_bundled_binary(
+    label: &'static str,
+    binary_name: String,
+    dest_path: PathBuf,
 ) -> Result<()> {
-    if !force && dest_path.exists() {
-        debug!(
-            "[{} Extract] Binary already available at {}",
-            label,
-            dest_path.display()
-        );
-        return Ok(());
-    }
-
-    if force {
-        info!("[{} Extract] Updating {} binary...", label, label);
-    } else {
-        info!("[{} Extract] Extracting bundled {} binary...", label, label);
-    }
-
     let source_path = paths::resolve_resource(&format!("resources/{}", binary_name))?;
 
-    if let Some(parent) = dest_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    let installed = tokio::task::spawn_blocking(move || {
+        files::install_copy(&source_path, &dest_path, Mode::Executable)
+            .map(|changed| (changed, dest_path))
+    })
+    .await
+    .map_err(|e| InfraError::Path(format!("{label} extraction task panicked: {e}")))?;
 
-    std::fs::copy(&source_path, dest_path)?;
-    archive::set_executable(dest_path)?;
-
-    if !dest_path.exists() {
-        return Err(InfraError::Path(format!(
-            "Copy failed: {} binary not created at {}",
+    match installed? {
+        (true, dest) => info!(
+            "[{} Extract] Installed the bundled binary at {}",
             label,
-            dest_path.display()
-        )));
+            dest.display()
+        ),
+        (false, dest) => debug!(
+            "[{} Extract] Bundled binary already installed at {}",
+            label,
+            dest.display()
+        ),
     }
-
-    info!("[{} Extract] Binary copied successfully", label);
     Ok(())
 }
 
