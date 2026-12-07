@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, Download, FileCog } from "lucide-react";
-import type { NativePlanWarning, NativeSwitchPlan } from "@/bindings";
+import type { NativePlanBlock, NativePlanWarning, NativeSwitchPlan } from "@/bindings";
 import {
   Dialog,
   DialogContent,
@@ -14,7 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
-import { serviceLabel, sharedServiceLabel } from "@/lib/native-plan";
+import { nativePlanActs, serviceLabel, sharedServiceLabel } from "@/lib/native-plan";
 import { DEV_MODE, type DevMode } from "@/types";
 
 /**
@@ -70,6 +70,17 @@ function warningText(warning: NativePlanWarning, t: TFunction): string {
   }
 }
 
+/** Why the project cannot come back native on this system at all. */
+function blockText(block: NativePlanBlock, t: TFunction): string {
+  switch (block.kind) {
+    case "phpUnavailable":
+      return t(
+        "PHP {{version}} has no native build on this system yet: the project stays in the Container mode until one is published.",
+        { version: block.version },
+      );
+  }
+}
+
 interface ModeSwitchDialogProps {
   open: boolean;
   /** The mode this gesture moves the project to. */
@@ -118,7 +129,10 @@ export function ModeSwitchDialog({
   const [silenced, setSilenced] = useState(false);
   if (plan === null) return null;
   const toNative = target === DEV_MODE.NATIVE;
-  const acts = plan.installs.length > 0 || plan.envWrites.length > 0;
+  const acts = nativePlanActs(plan);
+  // A blocked way back refuses the switch whatever is confirmed, so going
+  // Native there is nothing to confirm.
+  const refused = toNative && plan.blocked !== null;
 
   const title = toNative
     ? t("Coming back to the Native mode")
@@ -127,11 +141,13 @@ export function ModeSwitchDialog({
       : t("On the way back");
 
   const description = toNative
-    ? acts
-      ? t(
-          "This project runs its database and its cache in its pod. Here is what this machine needs before it serves them natively; nothing is installed or written until you confirm.",
-        )
-      : t("This project can come back right away. Here is what it leaves behind on this system.")
+    ? plan.blocked !== null
+      ? blockText(plan.blocked, t)
+      : acts
+        ? t(
+            "This project runs its database and its cache in its pod. Here is what this machine needs before it serves them natively; nothing is installed or written until you confirm.",
+          )
+        : t("This project can come back right away. Here is what it leaves behind on this system.")
     : showDataNotice
       ? t(
           "Native and Container modes each keep their own databases and caches. Switching copies your project's database into the mode it moves to, then the two storages go their own way: what you write on one side never reaches the other, and switching back copies it again. The copy needs a native instance of your project's engine on the port its .env names; without one the member starts empty, and you run your migrations there.",
@@ -163,12 +179,25 @@ export function ModeSwitchDialog({
           </p>
         )}
 
-        {plan.installs.length > 0 && (
+        {!toNative && plan.blocked !== null && (
+          <p className="flex gap-2 text-sm text-muted-foreground">
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
+            <span>{blockText(plan.blocked, t)}</span>
+          </p>
+        )}
+
+        {!refused && (plan.phpInstall !== null || plan.installs.length > 0) && (
           <div className="space-y-2">
             <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
               {t("To install")}
             </h3>
             <ul className="space-y-1.5">
+              {plan.phpInstall !== null && (
+                <li className="flex gap-2 text-sm">
+                  <Download className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                  <span>{t("PHP {{version}}", { version: plan.phpInstall })}</span>
+                </li>
+              )}
               {plan.installs.map((install) => (
                 <li key={install.serviceType} className="flex gap-2 text-sm">
                   <Download className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
@@ -185,7 +214,7 @@ export function ModeSwitchDialog({
           </div>
         )}
 
-        {plan.envWrites.length > 0 && (
+        {!refused && plan.envWrites.length > 0 && (
           <div className="space-y-2">
             <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
               {t("To write in the .env")}
@@ -203,7 +232,7 @@ export function ModeSwitchDialog({
           </div>
         )}
 
-        {plan.warnings.length > 0 && (
+        {!refused && plan.warnings.length > 0 && (
           <ul className="space-y-2">
             {plan.warnings.map((warning, index) => (
               <li
@@ -236,9 +265,9 @@ export function ModeSwitchDialog({
           <Button variant="outline" onClick={onCancel} disabled={busy}>
             {t("Cancel")}
           </Button>
-          <Button onClick={() => onConfirm(silenced)} disabled={busy}>
+          <Button onClick={() => onConfirm(silenced)} disabled={busy || refused}>
             {toNative
-              ? acts
+              ? acts && !refused
                 ? t("Install and switch")
                 : t("Switch to Native mode")
               : t("Switch to Container mode")}

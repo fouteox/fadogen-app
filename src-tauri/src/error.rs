@@ -367,6 +367,13 @@ impl ErrorInfo for ServiceError {
                 "Coming back to the Native mode needs services this machine does not run yet; validate the plan first",
                 ErrorArgs::None {},
             ),
+            Self::PhpUnavailableNatively { version } => (
+                "phpUnavailableNatively",
+                "PHP {{version}} has no native build on this system: the project stays in the Container mode",
+                ErrorArgs::Version {
+                    version: version.clone(),
+                },
+            ),
             Self::DataCopyFailed { name, detail } => (
                 "dataCopyFailed",
                 "The data of {{name}} could not be copied: {{detail}}",

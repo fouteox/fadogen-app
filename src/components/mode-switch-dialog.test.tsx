@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { cleanup, screen } from "@testing-library/react";
 import { renderWithProviders } from "@/test/render";
 import { DEV_MODE, type DevMode, type NativeSwitchPlan } from "@/types";
+import { EMPTY_NATIVE_PLAN } from "@/lib/native-plan";
 import { ModeSwitchDialog } from "./mode-switch-dialog";
 
 afterEach(cleanup);
@@ -15,7 +16,7 @@ const LINGER = {
 function renderDialog(
   props: { target: DevMode; showDataNotice: boolean; announcesLinger: boolean },
   language = "en",
-  plan: NativeSwitchPlan = { installs: [], envWrites: [], warnings: [] },
+  plan: NativeSwitchPlan = EMPTY_NATIVE_PLAN,
 ) {
   return renderWithProviders(
     <ModeSwitchDialog
@@ -65,8 +66,7 @@ describe("the return of a member that never received its data", () => {
       { target: DEV_MODE.NATIVE, showDataNotice: false, announcesLinger: false },
       language,
       {
-        installs: [],
-        envWrites: [],
+        ...EMPTY_NATIVE_PLAN,
         warnings: [{ kind: "memberNeverFilled", service: "mariadb" }],
       },
     );
@@ -77,8 +77,8 @@ describe("the return of a member that never received its data", () => {
 describe("what a platform with no native build costs a project", () => {
   /** The plan of a project whose pod runs Valkey, Typesense and Garage on Windows. */
   const plan: NativeSwitchPlan = {
+    ...EMPTY_NATIVE_PLAN,
     installs: [{ serviceType: "redis", major: "8", port: 6379 }],
-    envWrites: [],
     warnings: [
       {
         kind: "cacheNotCopied",
@@ -125,5 +125,69 @@ describe("what a platform with no native build costs a project", () => {
     );
     const confirm = screen.getByRole("button", { name: "Switch to Container mode" });
     expect(confirm.hasAttribute("disabled")).toBe(false);
+  });
+});
+
+describe("the PHP line of a project coming back native", () => {
+  test("a version this system serves is installed first, under the same confirmation", async () => {
+    await renderDialog(
+      { target: DEV_MODE.NATIVE, showDataNotice: false, announcesLinger: false },
+      "en",
+      {
+        ...EMPTY_NATIVE_PLAN,
+        phpInstall: "8.5",
+        installs: [{ serviceType: "mariadb", major: "12", port: 3306 }],
+      },
+    );
+    const items = screen.getAllByRole("listitem").map((item) => item.textContent);
+    expect(items).toEqual(["PHP 8.5", "MariaDB 12, on port 3306"]);
+    expect(screen.getByRole("button", { name: "Install and switch" })).toBeTruthy();
+  });
+
+  /** A way back refused for PHP 8.6, whose plan would otherwise move a port. */
+  const blocked: NativeSwitchPlan = {
+    ...EMPTY_NATIVE_PLAN,
+    envWrites: [{ key: "DB_PORT", value: "3307", port: 3307 }],
+    blocked: { kind: "phpUnavailable", version: "8.6" },
+  };
+
+  test.each([
+    [
+      "en",
+      /PHP 8.6 has no native build on this system yet: the project stays in the Container mode until one is published/,
+      "Switch to Native mode",
+    ],
+    [
+      "fr",
+      /PHP 8.6 n'a pas encore de version native sur ce système : le projet reste en mode conteneur/,
+      "Basculer en mode natif",
+    ],
+  ])(
+    "a version this system serves no build of refuses the switch, in %s",
+    async (language, text, confirm) => {
+      await renderDialog(
+        { target: DEV_MODE.NATIVE, showDataNotice: false, announcesLinger: false },
+        language,
+        blocked,
+      );
+      expect(screen.getByText(text)).toBeTruthy();
+      // Nothing the refused plan would do is offered.
+      expect(screen.queryAllByRole("listitem").length).toBe(0);
+      expect(screen.getByRole("button", { name: confirm }).hasAttribute("disabled")).toBe(true);
+    },
+  );
+
+  test("the way in announces the refusal and still switches", async () => {
+    await renderDialog(
+      { target: DEV_MODE.CONTAINER, showDataNotice: false, announcesLinger: false },
+      "en",
+      blocked,
+    );
+    expect(
+      screen.getByText(/PHP 8.6 has no native build on this system yet/).textContent,
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Switch to Container mode" }).hasAttribute("disabled"),
+    ).toBe(false);
   });
 });

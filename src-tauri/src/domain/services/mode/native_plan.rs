@@ -11,17 +11,20 @@
 //! The answer is a plan the developer validates: nothing installs and
 //! nothing is written to the `.env` without it.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde::Serialize;
 
 use crate::domain::projects::generation::env_editor::update_existing_env_values;
+use crate::domain::projects::model::VERSION_DEFAULT;
 use crate::domain::services::datastore::model::{ServiceType, ServiceVersion, ServicesMetadata};
 use crate::domain::services::datastore::ports::next_free_port;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mode::copy_due::CopyDue;
 use crate::domain::services::mode::env_services::{DerivedServices, PortKey};
 use crate::domain::services::mode::native_link;
+use crate::domain::services::php::model::PhpVersionMeta;
 use crate::domain::units::catalog::{CacheEngine, CachePrefixes, DatabaseEngine};
 
 /// Everything the plan is computed from, read once by the command layer:
@@ -54,6 +57,45 @@ pub struct NativePlanInputs<'a> {
     pub typesense_available: bool,
     /// Whether this platform's metadata offers a Garage binary.
     pub garage_available: bool,
+    /// The project's PHP line against the native builds.
+    pub php: PhpLine<'a>,
+}
+
+/// The project's PHP line, as the plan reads it. The project renders to the
+/// PHP-FPM of its version the moment it comes back, so that version has to
+/// be installed natively first, and a platform whose metadata serves no
+/// build of it cannot take the project back at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhpLine<'a> {
+    /// The project follows the default native version, installed by
+    /// definition, or its own version is installed natively.
+    Installed,
+    /// No native build of the version is installed, and this platform's
+    /// metadata serves one.
+    Served(&'a str),
+    /// No native build of the version is installed, and this platform's
+    /// metadata serves none.
+    Unserved(&'a str),
+}
+
+impl<'a> PhpLine<'a> {
+    /// Whether the project's `version` needs nothing installed: the default
+    /// native version, or one `is_installed` finds. Asked first, so a
+    /// project that needs nothing never waits on the PHP metadata.
+    pub fn is_installed(version: &str, is_installed: impl FnOnce(&str) -> bool) -> bool {
+        version == VERSION_DEFAULT || is_installed(version)
+    }
+
+    /// The line of a `version` no native build of is installed, from the PHP
+    /// metadata of the current platform: its entries say what is served,
+    /// never the platform's name.
+    pub fn missing(version: &'a str, metadata: &HashMap<String, PhpVersionMeta>) -> Self {
+        if metadata.contains_key(version) {
+            Self::Served(version)
+        } else {
+            Self::Unserved(version)
+        }
+    }
 }
 
 /// A service shared by every project, native in both modes where a binary
@@ -199,27 +241,56 @@ impl SharedUse {
     }
 }
 
+/// Why a project cannot come back native on this machine at all. Unlike a
+/// warning, it refuses the switch whatever the developer validated, before
+/// anything moves: the project stays in its pod (ADR 0025).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum NativePlanBlock {
+    /// The project's PHP version has no native build installed, and this
+    /// platform's metadata serves none: no PHP-FPM could serve it.
+    PhpUnavailable { version: String },
+}
+
 /// What the plan asks for before a project comes back native.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeSwitchPlan {
+    /// The project's PHP version, when no native build of it is installed
+    /// and this platform serves one: installed first, before the services.
+    pub php_install: Option<String>,
     pub installs: Vec<NativeInstall>,
     pub env_writes: Vec<EnvWrite>,
     pub warnings: Vec<NativePlanWarning>,
+    pub blocked: Option<NativePlanBlock>,
 }
 
 impl NativeSwitchPlan {
     /// Whether the plan asks for nothing at all: the switch then goes
     /// straight through, with nothing to show.
     pub fn is_empty(&self) -> bool {
-        self.installs.is_empty() && self.env_writes.is_empty() && self.warnings.is_empty()
+        self.php_install.is_none()
+            && self.installs.is_empty()
+            && self.env_writes.is_empty()
+            && self.warnings.is_empty()
+            && self.blocked.is_none()
     }
 
     /// Refuses the switch while the developer has not validated a plan that
     /// has something to say: nothing installs and nothing is written to the
     /// `.env` without that validation, warnings included, they are what
-    /// the developer decides with (ADR 0025).
+    /// the developer decides with (ADR 0025). A blocked plan refuses it
+    /// whatever was validated.
     pub fn require_consent(&self, accepted: bool) -> Result<()> {
+        if let Some(NativePlanBlock::PhpUnavailable { version }) = &self.blocked {
+            return Err(ServiceError::PhpUnavailableNatively {
+                version: version.clone(),
+            });
+        }
         if accepted || self.is_empty() {
             return Ok(());
         }
@@ -406,6 +477,15 @@ pub async fn apply_env_writes(project_path: &Path, writes: &[EnvWrite]) -> Resul
 /// Computes what a project needs before it comes back to the Native mode.
 pub fn build_plan(inputs: &NativePlanInputs<'_>) -> NativeSwitchPlan {
     let mut plan = NativeSwitchPlan::default();
+    match inputs.php {
+        PhpLine::Installed => {}
+        PhpLine::Served(version) => plan.php_install = Some(version.to_string()),
+        PhpLine::Unserved(version) => {
+            plan.blocked = Some(NativePlanBlock::PhpUnavailable {
+                version: version.to_string(),
+            });
+        }
+    }
     if let Some(database) = &inputs.derived.database {
         let service_type = native_link::database_service_type(database.engine);
         if inputs.copy_due.database {
@@ -579,6 +659,7 @@ mod tests {
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
+            php: PhpLine::Installed,
         });
         assert_eq!(
             plan.installs,
@@ -606,6 +687,7 @@ mod tests {
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
+            php: PhpLine::Installed,
         });
         assert_eq!(plan.installs, vec![]);
     }
@@ -625,6 +707,7 @@ mod tests {
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
+            php: PhpLine::Installed,
         });
         assert_eq!(plan.installs, vec![]);
         assert_eq!(
@@ -652,6 +735,7 @@ mod tests {
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
+            php: PhpLine::Installed,
         });
         assert_eq!(
             plan.installs,
@@ -688,6 +772,7 @@ mod tests {
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
+            php: PhpLine::Installed,
         });
         assert_eq!(
             plan.installs,
@@ -724,6 +809,7 @@ mod tests {
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
+            php: PhpLine::Installed,
         });
         assert_eq!(
             plan.warnings,
@@ -757,6 +843,7 @@ mod tests {
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
+            php: PhpLine::Installed,
         });
         assert_eq!(
             plan.installs,
@@ -782,6 +869,7 @@ mod tests {
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
+            php: PhpLine::Installed,
         });
         assert_eq!(plan.installs, vec![]);
         assert_eq!(
@@ -820,6 +908,7 @@ mod tests {
             metadata: &windows_metadata(),
             typesense_available: false,
             garage_available: false,
+            php: PhpLine::Installed,
         });
         assert_eq!(
             plan.installs,
@@ -857,6 +946,7 @@ mod tests {
             metadata: &metadata(&[("mariadb", &["10", "11"])]),
             typesense_available: true,
             garage_available: true,
+            php: PhpLine::Installed,
         });
         assert_eq!(
             plan.installs,
@@ -889,6 +979,7 @@ mod tests {
             metadata: &metadata(&[("mariadb", &["12"])]),
             typesense_available: true,
             garage_available: true,
+            php: PhpLine::Installed,
         });
         assert_eq!(plan.installs, vec![]);
         assert_eq!(
@@ -919,6 +1010,7 @@ mod tests {
             metadata: &windows_metadata(),
             typesense_available: false,
             garage_available: false,
+            php: PhpLine::Installed,
         });
         assert_eq!(plan.installs, vec![]);
         assert_eq!(
@@ -946,6 +1038,7 @@ mod tests {
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
+            php: PhpLine::Installed,
         });
         assert_eq!(plan.warnings, vec![]);
     }
@@ -980,6 +1073,7 @@ mod tests {
                 metadata: &metadata,
                 typesense_available: builds.typesense,
                 garage_available: builds.garage,
+                php: PhpLine::Installed,
             });
             let leaves_the_cache_behind = plan.warnings.iter().any(|warning| {
                 matches!(
@@ -1014,6 +1108,7 @@ mod tests {
                 metadata,
                 typesense_available: shared_available,
                 garage_available: shared_available,
+                php: PhpLine::Installed,
             })
         };
 
@@ -1069,6 +1164,7 @@ mod tests {
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
+            php: PhpLine::Installed,
         });
         assert_eq!(
             plan.installs,
@@ -1103,6 +1199,7 @@ mod tests {
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
+            php: PhpLine::Installed,
         });
         assert!(plan.is_empty());
         assert!(plan.require_consent(false).is_ok());
@@ -1122,6 +1219,7 @@ mod tests {
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
+            php: PhpLine::Installed,
         });
         assert!(!plan.is_empty());
         assert!(matches!(
@@ -1145,6 +1243,7 @@ mod tests {
             metadata: &windows_metadata(),
             typesense_available: false,
             garage_available: false,
+            php: PhpLine::Installed,
         });
         assert_eq!(plan.installs, vec![]);
         assert_eq!(plan.env_writes, vec![]);
@@ -1230,6 +1329,7 @@ mod tests {
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
+            php: PhpLine::Installed,
         });
         assert_eq!(
             plan.installs,
@@ -1263,6 +1363,7 @@ mod tests {
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
+            php: PhpLine::Installed,
         });
         assert!(plan.is_empty());
     }
@@ -1283,6 +1384,7 @@ mod tests {
             metadata: &metadata(&[("mariadb", &["11"])]),
             typesense_available: true,
             garage_available: true,
+            php: PhpLine::Installed,
         });
         assert_eq!(
             plan.installs,
@@ -1321,6 +1423,7 @@ mod tests {
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
+            php: PhpLine::Installed,
         });
         assert_eq!(plan.installs, vec![]);
         assert_eq!(plan.env_writes, vec![]);
@@ -1357,6 +1460,7 @@ mod tests {
                 metadata: &metadata,
                 typesense_available: true,
                 garage_available: true,
+                php: PhpLine::Installed,
             })
         };
         let unknown =
@@ -1397,6 +1501,7 @@ mod tests {
             metadata: &macos_metadata(),
             typesense_available: true,
             garage_available: true,
+            php: PhpLine::Installed,
         });
         assert_eq!(
             plan.warnings,
@@ -1405,5 +1510,94 @@ mod tests {
             }]
         );
         assert!(plan.require_consent(false).is_err());
+    }
+
+    /// The PHP lines binaries.fadogen.app served on 2026-12-07, on every
+    /// platform: 8.6 was offered in the Container mode before any native
+    /// build of it existed.
+    fn php_metadata() -> HashMap<String, PhpVersionMeta> {
+        ["8.3", "8.4", "8.5"]
+            .into_iter()
+            .map(|version| {
+                (
+                    version.to_string(),
+                    PhpVersionMeta {
+                        latest: format!("{version}.0"),
+                        filename: format!("php-{version}.tar.gz"),
+                        sha256: "sha".to_string(),
+                        is_eol: false,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn plan_with_php(php: PhpLine<'_>) -> NativeSwitchPlan {
+        let derived = laravel("DB_CONNECTION=mariadb\nDB_PORT=3306\n");
+        let installed = [service(ServiceType::MariaDB, "12", 3306)];
+        build_plan(&NativePlanInputs {
+            derived: &derived,
+            installed: &installed,
+            deposited_database: Some((DatabaseEngine::MariaDb, "12".to_string())),
+            deposited_cache: None,
+            copy_due: CopyDue::default(),
+            metadata: &macos_metadata(),
+            typesense_available: true,
+            garage_available: true,
+            php,
+        })
+    }
+
+    #[test]
+    fn the_default_php_version_or_an_installed_one_needs_nothing() {
+        // The default marker follows the default native version, which is
+        // installed by definition: nothing is asked of the installed list.
+        assert!(PhpLine::is_installed(VERSION_DEFAULT, |_| unreachable!()));
+        assert!(PhpLine::is_installed("8.4", |version| version == "8.4"));
+        assert!(!PhpLine::is_installed("8.6", |version| version == "8.4"));
+
+        let plan = plan_with_php(PhpLine::Installed);
+        assert!(plan.is_empty());
+        assert!(plan.require_consent(false).is_ok());
+    }
+
+    #[test]
+    fn a_php_version_the_platform_serves_is_installed_with_the_plan() {
+        // A project born in its pod on a version never installed natively:
+        // its PHP-FPM is what it renders to once back, so the plan installs
+        // it, under the same validation as the services.
+        let metadata = php_metadata();
+        let php = PhpLine::missing("8.5", &metadata);
+        assert_eq!(php, PhpLine::Served("8.5"));
+
+        let plan = plan_with_php(php);
+        assert_eq!(plan.php_install.as_deref(), Some("8.5"));
+        assert_eq!(plan.blocked, None);
+        assert!(!plan.is_empty());
+        assert!(plan.require_consent(false).is_err());
+        assert!(plan.require_consent(true).is_ok());
+    }
+
+    #[test]
+    fn a_php_version_the_platform_serves_no_build_of_blocks_the_way_back() {
+        // Nothing could serve the project natively: the switch is refused
+        // whatever the developer validated, before anything moves.
+        let metadata = php_metadata();
+        let php = PhpLine::missing("8.6", &metadata);
+        assert_eq!(php, PhpLine::Unserved("8.6"));
+
+        let plan = plan_with_php(php);
+        assert_eq!(plan.php_install, None);
+        assert_eq!(
+            plan.blocked,
+            Some(NativePlanBlock::PhpUnavailable {
+                version: "8.6".to_string()
+            })
+        );
+        assert!(!plan.is_empty());
+        assert!(matches!(
+            plan.require_consent(true),
+            Err(ServiceError::PhpUnavailableNatively { version }) if version == "8.6"
+        ));
     }
 }

@@ -1223,6 +1223,18 @@ export type NativeInstall = {
 };
 
 /**
+ *  Why a project cannot come back native on this machine at all. Unlike a
+ *  warning, it refuses the switch whatever the developer validated, before
+ *  anything moves: the project stays in its pod (ADR 0025).
+ */
+export type NativePlanBlock = 
+/**
+ *  The project's PHP version has no native build installed, and this
+ *  platform's metadata serves none: no PHP-FPM could serve it.
+ */
+{ kind: "phpUnavailable"; version: string };
+
+/**
  *  What a project loses by coming back native on this platform. Every case
  *  fires where the metadata has no entry, never on the platform's name.
  */
@@ -1279,9 +1291,15 @@ export type NativePlanWarning =
 
 /**  What the plan asks for before a project comes back native. */
 export type NativeSwitchPlan = {
+	/**
+	 *  The project's PHP version, when no native build of it is installed
+	 *  and this platform serves one: installed first, before the services.
+	 */
+	phpInstall: string | null,
 	installs: NativeInstall[],
 	envWrites: EnvWrite[],
 	warnings: NativePlanWarning[],
+	blocked: NativePlanBlock | null,
 };
 
 /**

@@ -6,6 +6,7 @@ use crate::AppState;
 use crate::domain::projects::DevMode;
 use crate::domain::services::caddy;
 use crate::domain::services::core::ServiceId;
+use crate::domain::services::core::versioned_runtime;
 use crate::domain::services::datastore::model::ServicesMetadata;
 use crate::domain::services::error::Result as ServiceResult;
 use crate::domain::services::mode::Platform;
@@ -14,7 +15,9 @@ use crate::domain::services::mode::manager::{
     switch_project,
 };
 use crate::domain::services::mode::model::{ModeStatus, ProjectSwitchSteps, UnitPaths};
-use crate::domain::services::mode::native_plan::{self, NativeBuilds, NativeSwitchPlan, SharedUse};
+use crate::domain::services::mode::native_plan::{
+    self, NativeBuilds, NativeSwitchPlan, PhpLine, SharedUse,
+};
 use crate::domain::services::mode::projects::{ProjectPod, ProjectPodState};
 use crate::domain::services::mode::{data_copy, probe, projects, units};
 use crate::domain::services::php;
@@ -298,6 +301,19 @@ async fn native_switch_plan(
         garage: inputs.derived.shared.s3_endpoint.is_some(),
     };
     let (metadata, builds) = read_native_builds(state, probes).await?;
+    // The PHP metadata is only read for a version nothing serves natively
+    // yet: a project that needs nothing never waits on it.
+    let php_metadata =
+        if PhpLine::is_installed(&inputs.php_version, php::manager::is_version_installed) {
+            None
+        } else {
+            Some(versioned_runtime::require_metadata(&state.php.service).await?)
+        };
+    let php = php_metadata
+        .as_ref()
+        .map_or(PhpLine::Installed, |metadata| {
+            PhpLine::missing(&inputs.php_version, metadata)
+        });
     let plan = native_plan::build_plan(&native_plan::NativePlanInputs {
         derived: &inputs.derived,
         installed: &inputs.installed,
@@ -307,6 +323,7 @@ async fn native_switch_plan(
         metadata: &metadata,
         typesense_available: builds.typesense,
         garage_available: builds.garage,
+        php,
     });
     Ok((inputs, plan))
 }
@@ -322,6 +339,15 @@ async fn native_switch_plan(
 async fn apply_native_plan(state: &AppState, project_id: &str, accepted: bool) -> Result<()> {
     let (inputs, plan) = native_switch_plan(state, project_id).await?;
     plan.require_consent(accepted)?;
+    // First: the project renders to the PHP-FPM of its version the moment
+    // the switch completes, and the services below serve nothing without it.
+    if let Some(version) = &plan.php_install {
+        state
+            .php
+            .service
+            .download_version(&state.emitter, version)
+            .await?;
+    }
     for install in &plan.installs {
         // Auto-start on: the project renders to this instance the moment
         // the switch completes, so it has to be running.
