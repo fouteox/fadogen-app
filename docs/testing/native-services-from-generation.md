@@ -8,7 +8,8 @@ written block to the constants, which proves the two sides agree on paper.
 These three qualifications prove it against what the services actually carry.
 
 All three are opt-in, `#[ignore]` by default, and live in
-`src-tauri/src/domain/projects/generation/steps/native_services_tests.rs`.
+`src-tauri/src/domain/projects/generation/steps/native_services_tests.rs`,
+the Typesense and Garage ones in its `native_binaries.rs` submodule.
 
 ## What they need, and what they touch
 
@@ -17,9 +18,12 @@ endpoint the app uses, checks the published SHA-256 and caches the result under
 `src-tauri/.fixtures`, keyed by version, so only the first run downloads
 anything: about 36 MiB for Typesense, 15 MiB for Garage and 5 MiB for Reverb.
 The Typesense and Garage binaries exist for macOS and Linux, on both
-architectures, which is what lets a hosted runner execute these; Reverb is a
-Laravel application rather than a binary, so it publishes one build for every
-platform and its metadata carries no platform pair.
+architectures, which is what lets a hosted runner execute these. None exists
+for Windows, where a container mode pod carries both services as members, so
+`native_binaries.rs` builds on macOS and Linux only and the Windows job of
+`cross-target.yml` runs the Reverb test alone. Reverb is a Laravel application
+rather than a binary, so it publishes one build for every platform and its
+metadata carries no platform pair.
 
 The Typesense and Garage tests then start their own instance, on ports taken
 free at that moment, under a temporary directory erased when the test ends. The
@@ -67,10 +71,11 @@ Without its environment variable a test fails on its first assertion rather
 than running, which is what keeps a bare `cargo test -- --ignored` from
 downloading builds and starting servers nobody asked for. The Reverb one, which
 starts nothing, is gated on `FADOGEN_SERVICE_FIXTURES` alone. CI sets all three
-in the `rust` job, right after `cargo test`, and points `src-tauri/.fixtures`
-at a directory of its persistent runner named after the digest of the metadata
-files: a newly published version starts from an empty directory rather than
-being served a stale build, and a rerun downloads nothing.
+in the `rust` jobs of `ci.yml` and `cross-target.yml`, right after `cargo test`.
+The Linux one also restores `src-tauri/.fixtures` from a cache keyed on the
+digest of the metadata files: a newly published version starts from an empty
+directory rather than being served a stale build, and a rerun downloads
+nothing.
 
 ## One at a time
 

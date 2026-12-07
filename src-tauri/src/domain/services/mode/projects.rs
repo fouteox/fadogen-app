@@ -2591,7 +2591,7 @@ mod tests {
     use crate::domain::services::datastore::model::ServiceType;
     use crate::domain::services::mode::engine::{php_member_user, project_mount_relabel};
     use crate::domain::units::catalog::{CacheEngine, CachePrefixes, DatabaseEngine};
-    use crate::domain::units::model::VolumeSource;
+    use crate::domain::units::model::{VolumeSource, test_tree};
     use sqlx::sqlite::SqlitePoolOptions;
 
     /// A migrated SQLite database in a temp dir, plus a reference directory.
@@ -2739,7 +2739,10 @@ mod tests {
                 .iter()
                 .find(|env| env.key == "CADDY_SERVER_ROOT")
                 .unwrap();
-            assert_eq!(root.value, format!("\"{}\"", tree.display()));
+            assert_eq!(
+                root.value,
+                format!("\"{}\"", Platform::current().machine_path(&tree).unwrap())
+            );
             mark_applied(&reference_dir, &pods[0]).unwrap();
             assert!(pods_needing_reconciliation(&pods, &reference_dir).is_empty());
         }
@@ -2765,7 +2768,15 @@ mod tests {
             .iter()
             .find(|env| env.key == "CADDY_SERVER_ROOT")
             .unwrap();
-        assert_eq!(root.value, format!("\"{}\"", tree.join("public").display()));
+        assert_eq!(
+            root.value,
+            format!(
+                "\"{}\"",
+                Platform::current()
+                    .machine_path(&tree.join("public"))
+                    .unwrap()
+            )
+        );
         assert_eq!(pods_needing_reconciliation(&[pod], &reference_dir).len(), 1);
     }
 
@@ -4795,8 +4806,8 @@ mod tests {
             project_id: format!("{slug}-id"),
             replayed_off: false,
             slug: slug.into(),
-            path: PathBuf::from(format!("/tmp/{slug}")),
-            webroot: PathBuf::from(format!("/tmp/{slug}/public")),
+            path: test_tree(&format!("/tmp/{slug}")),
+            webroot: test_tree(&format!("/tmp/{slug}/public")),
             php_version: "8.4".into(),
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),
@@ -4881,10 +4892,13 @@ mod tests {
             octane: true,
             ..plain_pod("alpha")
         };
+        // Where the path identity holds, the name is the host path itself.
+        let host = test_tree("/tmp/alpha");
+        let host = host.to_str().expect("the fixture path is UTF-8");
         for (platform, pod, name) in [
             (windows, &windows_pod, "/mnt/c/Users/Zoé/My Projects/alpha"),
-            (linux, &plain_pod("alpha"), "/tmp/alpha"),
-            (Platform::MACOS_ARM64, &plain_pod("alpha"), "/tmp/alpha"),
+            (linux, &plain_pod("alpha"), host),
+            (Platform::MACOS_ARM64, &plain_pod("alpha"), host),
         ] {
             assert_eq!(
                 platform
@@ -5329,8 +5343,8 @@ mod tests {
             project_id: "weird-id".into(),
             replayed_off: false,
             slug: "stale1".into(),
-            path: PathBuf::from("/tmp/stale1"),
-            webroot: PathBuf::from("/tmp/stale1/public"),
+            path: test_tree("/tmp/stale1"),
+            webroot: test_tree("/tmp/stale1/public"),
             php_version: "8.4".into(),
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),

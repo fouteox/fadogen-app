@@ -122,13 +122,14 @@ pub fn plan<'a>(
 mod tests {
     use super::*;
     use crate::domain::services::php::model::PhpConfig;
+    use crate::domain::units::model::test_tree;
 
     fn pod(slug: &str, enabled: bool) -> ProjectPod {
         ProjectPod {
             project_id: "ab123456".into(),
             slug: slug.into(),
-            path: format!("/tmp/{slug}").into(),
-            webroot: format!("/tmp/{slug}/public").into(),
+            path: test_tree(&format!("/tmp/{slug}")),
+            webroot: test_tree(&format!("/tmp/{slug}/public")),
             php_version: "8.4".into(),
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").unwrap(),
