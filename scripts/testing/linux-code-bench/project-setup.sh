@@ -36,6 +36,9 @@ Route::get('/bench/read', fn () => response()->json([
     'cache' => Cache::get('bench-native-key'),
     'pod_cache' => Cache::get('bench-pod-key'),
     'user' => trim(shell_exec('id -u').''),
+    'php' => PHP_VERSION,
+    'remote_addr' => request()->server('REMOTE_ADDR'),
+    'opcache_validate_timestamps' => ini_get('opcache.validate_timestamps'),
 ]));
 
 // What the project writes from where it runs: a row, a cache key with a
@@ -45,6 +48,19 @@ Route::get('/bench/write/{label}', function (string $label) {
     Cache::put('bench-'.$label.'-key', 'written-by-'.$label, 3600);
     $file = storage_path('app/bench-'.$label.'.txt');
     return response()->json(['bytes' => file_put_contents($file, $label), 'file' => $file]);
+});
+
+// What serves the project, without its database: the PHP line, the tree
+// it runs from, a marker the bench edits, and a count an Octane worker
+// keeps across requests where a classic request starts again from one.
+Route::get('/bench/serve', function () {
+    $GLOBALS['bench_hits'] = ($GLOBALS['bench_hits'] ?? 0) + 1;
+    return response()->json([
+        'php' => PHP_VERSION,
+        'base' => base_path(),
+        'hits' => $GLOBALS['bench_hits'],
+        'marker' => 'before',
+    ]);
 });
 
 Route::get('/bench/mail', function () {

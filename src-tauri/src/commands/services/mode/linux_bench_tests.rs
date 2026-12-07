@@ -39,6 +39,10 @@ const DATA_DIR: &str = "FADOGEN_LINUX_BENCH_DATA";
 const PROJECT_PATH: &str = "FADOGEN_LINUX_BENCH_PROJECT";
 /// The name of the project, which gives its slug and its local domain.
 const PROJECT_NAME: &str = "FADOGEN_LINUX_BENCH_NAME";
+/// The PHP version of the project, 8.4 when the runner sets none.
+const PROJECT_PHP: &str = "FADOGEN_LINUX_BENCH_PHP";
+/// `1` when Octane serves the project, as its Octane setting records.
+const PROJECT_OCTANE: &str = "FADOGEN_LINUX_BENCH_OCTANE";
 /// The native services to hold, `type:major:port` separated by commas.
 const NATIVES: &str = "FADOGEN_LINUX_BENCH_NATIVES";
 /// The file whose appearance releases the test that holds the natives.
@@ -123,10 +127,10 @@ async fn bench_project(state: &AppState) -> crate::domain::projects::Project {
                 watched_directory_id: None,
                 mode: DevMode::Native,
                 container_born_on: false,
-                octane: false,
+                octane: std::env::var(PROJECT_OCTANE).is_ok_and(|octane| octane == "1"),
             },
             &format!("https://{name}.dev.localhost"),
-            "8.4",
+            &std::env::var(PROJECT_PHP).unwrap_or_else(|_| "8.4".into()),
         )
         .await
         .expect("create the bench project")
@@ -193,15 +197,19 @@ async fn linux_bench_holds_the_native_services() {
     // services, then held until the runner releases it: the instances belong
     // to this process, as they belong to the running app.
     let state = bench_state().await;
-    if !crate::domain::services::php::manager::is_version_installed("8.4") {
-        let started = Instant::now();
-        state
-            .php
-            .service
-            .download_version(&state.emitter, "8.4")
-            .await
-            .expect("native PHP 8.4");
-        println!("[bench] php 8.4 installed in {:?}", started.elapsed());
+    // 8.4 for most projects, and 8.6, the newest line, for the one that
+    // makes its round trip on it.
+    for version in ["8.4", "8.6"] {
+        if !crate::domain::services::php::manager::is_version_installed(version) {
+            let started = Instant::now();
+            state
+                .php
+                .service
+                .download_version(&state.emitter, version)
+                .await
+                .unwrap_or_else(|e| panic!("native PHP {version}: {e}"));
+            println!("[bench] php {version} installed in {:?}", started.elapsed());
+        }
     }
     for native in required(NATIVES).split(',') {
         let parts: Vec<&str> = native.split(':').collect();
@@ -277,6 +285,30 @@ async fn linux_bench_returns_to_native() {
     println!("[bench] return in {:?}: {outcome:?}", started.elapsed());
     print_mode_status(&state).await;
     outcome.expect("the project returns to native");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable Linux VM of the code bench"]
+async fn linux_bench_reloads_octane() {
+    // The gesture the native watcher drives on a save (ADR 0018), on the
+    // pod the enter test above started.
+    let state = bench_state().await;
+    let project = bench_project(&state).await;
+    let slug = crate::domain::services::mode::projects::slug_from_local_url(&project)
+        .expect("the slug of the bench project");
+    let started = Instant::now();
+    let outcome = crate::domain::services::mode::octane::reload_octane(
+        &state.podman,
+        Platform::current(),
+        &slug,
+        std::path::Path::new(&project.path),
+    )
+    .await;
+    println!(
+        "[bench] octane reload in {:?}: {outcome:?}",
+        started.elapsed()
+    );
+    outcome.expect("octane:reload in the PHP member");
 }
 
 #[tokio::test]

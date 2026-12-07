@@ -348,7 +348,7 @@ mod tests {
                 "fadogen-myapp-a1b2c3d4-garageconfig-data:/etc/garage",
                 "--entrypoint",
                 "sh",
-                "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
+                "docker.io/serversideup/php:8.4.28-frankenphp-v5.2.4",
                 "-c",
                 "cat > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"",
                 "sh",
