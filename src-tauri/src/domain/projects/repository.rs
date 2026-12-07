@@ -231,20 +231,26 @@ impl SqliteProjectRepository {
         Ok(versions)
     }
 
-    /// Gets all projects using a specific PHP version.
-    pub async fn get_projects_by_php_version(&self, version: &str) -> Result<Vec<Project>> {
-        let projects = sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE php_version = ?")
-            .bind(version)
-            .fetch_all(&self.pool)
-            .await?;
+    /// Gets the NATIVE projects using a specific PHP version: a container
+    /// project's version names the PHP line of its pod, which no native
+    /// install or removal touches (ADR 0025).
+    pub async fn get_native_projects_by_php_version(&self, version: &str) -> Result<Vec<Project>> {
+        let projects = sqlx::query_as::<_, Project>(
+            "SELECT * FROM projects WHERE php_version = ? AND mode = 'native'",
+        )
+        .bind(version)
+        .fetch_all(&self.pool)
+        .await?;
         Ok(projects)
     }
 
-    /// Resets all projects using a specific PHP version to "default".
-    pub async fn reset_projects_php_version(&self, version: &str) -> Result<u64> {
+    /// Resets the NATIVE projects using a specific PHP version to "default".
+    /// A container project keeps its version: its pod still serves it, and
+    /// the plan of its way back installs the native build it needs.
+    pub async fn reset_native_projects_php_version(&self, version: &str) -> Result<u64> {
         let now = crate::infra::now_rfc3339();
         let result = sqlx::query(
-            "UPDATE projects SET php_version = ?, updated_at = ? WHERE php_version = ?",
+            "UPDATE projects SET php_version = ?, updated_at = ? WHERE php_version = ? AND mode = 'native'",
         )
         .bind(VERSION_DEFAULT)
         .bind(&now)
@@ -254,22 +260,24 @@ impl SqliteProjectRepository {
         Ok(result.rows_affected())
     }
 
-    /// Gets all projects using a specific tool version (dispatches by tool name).
+    /// Gets the projects a removal of a native tool version affects,
+    /// dispatched by tool name.
     pub async fn get_projects_by_tool_version(
         &self,
         tool: &str,
         version: &str,
     ) -> Result<Vec<Project>> {
         match tool {
-            "php" => self.get_projects_by_php_version(version).await,
+            "php" => self.get_native_projects_by_php_version(version).await,
             _ => Ok(vec![]),
         }
     }
 
-    /// Resets all projects using a specific tool version to "default".
+    /// Resets the projects a removal of a native tool version affects to
+    /// "default".
     pub async fn reset_projects_tool_version(&self, tool: &str, version: &str) -> Result<u64> {
         match tool {
-            "php" => self.reset_projects_php_version(version).await,
+            "php" => self.reset_native_projects_php_version(version).await,
             _ => Ok(0),
         }
     }
@@ -371,6 +379,43 @@ mod tests {
         )
         .await
         .expect("create project")
+    }
+
+    #[sqlx::test]
+    async fn removing_a_native_php_version_leaves_container_projects_on_their_line(
+        pool: SqlitePool,
+    ) {
+        // A container project's version is the PHP line of its pod: the
+        // removal of the native build of that line moves only the native
+        // projects back to the default (ADR 0025).
+        let repo = SqliteProjectRepository::new(pool);
+        let native = create_project(&repo, "native").await;
+        let pod = create_project(&repo, "pod").await;
+        for project in [&native, &pod] {
+            repo.update_php_version(&project.id, "8.4").await.unwrap();
+        }
+        repo.set_mode(&pod.id, DevMode::Container).await.unwrap();
+
+        let affected = repo
+            .get_projects_by_tool_version("php", "8.4")
+            .await
+            .unwrap();
+        assert_eq!(
+            affected.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            [native.id.as_str()]
+        );
+        assert_eq!(
+            repo.reset_projects_tool_version("php", "8.4")
+                .await
+                .unwrap(),
+            1
+        );
+
+        assert_eq!(
+            repo.get_by_id(&native.id).await.unwrap().php_version,
+            VERSION_DEFAULT
+        );
+        assert_eq!(repo.get_by_id(&pod.id).await.unwrap().php_version, "8.4");
     }
 
     #[sqlx::test]

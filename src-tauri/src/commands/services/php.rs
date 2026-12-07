@@ -332,6 +332,9 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
     // must not be tagged as unrepaired debt (review of PR #63).
     let mut mutation_unrepaired = false;
     let (result, container_default) = {
+        // Taken before the mode lock, as a native gesture takes it: no
+        // project is between its plan and its mode write while its line goes.
+        let _line = state.php.native_line_gate.write().await;
         let _mode_guard = state.mode_switch_lock.lock().await;
         let container_default = state
             .projects
@@ -406,7 +409,7 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
                         ));
                     }
                 }
-                match repo.get_projects_by_php_version(&version).await {
+                match repo.get_native_projects_by_php_version(&version).await {
                     Ok(pinned) => {
                         let ids: Vec<String> = pinned.iter().map(|p| p.id.clone()).collect();
                         match repo
@@ -614,6 +617,7 @@ pub async fn open_php_config_dir(version: String) -> Result<()> {
 /// default; what still fails is reconstructed as the same debt the
 /// original mutation recorded (review of PR #63).
 pub(crate) async fn repair_php_default_state(state: &crate::AppState) {
+    use crate::domain::projects::DevMode;
     use crate::domain::projects::model::VERSION_DEFAULT;
     use crate::domain::services::php::repository as php_repo;
 
@@ -708,7 +712,12 @@ pub(crate) async fn repair_php_default_state(state: &crate::AppState) {
         }
     };
     for project in projects {
-        if project.php_version == VERSION_DEFAULT || installed.contains(&project.php_version) {
+        // A container project's version names the PHP line of its pod, not
+        // a native install: nothing native is missing for it (ADR 0025).
+        if project.mode != DevMode::Native
+            || project.php_version == VERSION_DEFAULT
+            || installed.contains(&project.php_version)
+        {
             continue;
         }
         // `.tool-versions` is repaired BEFORE the row commits: committing

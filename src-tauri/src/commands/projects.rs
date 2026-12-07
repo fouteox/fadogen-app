@@ -271,6 +271,55 @@ pub async fn set_project_octane(
     Ok(state.projects.service.get_project(&id).await?)
 }
 
+/// Validates and persists a project's PHP version, and starts its FPM when
+/// the project is native.
+///
+/// Validation AND persistence run under the mode switch lock: a
+/// Native-to-Container transition starting in between could resolve the old
+/// version, then let an unsupported one land unvalidated, reported as success
+/// while every later bulk resolution fails (review of PR #63). In Container
+/// mode a version without a FrankenPHP image cannot run, and a single such
+/// project refuses the WHOLE pod resolution: refused before anything is
+/// persisted.
+///
+/// The native line gate is taken alone first, in the order a PHP removal
+/// takes it: a gesture making the project native installs or checks the line
+/// it read, and a version changed between its plan and its mode write would
+/// be committed native with a line nothing installed.
+pub(crate) async fn persist_php_version(
+    state: &AppState,
+    id: &str,
+    project_name: &str,
+    version: &str,
+) -> Result<Project> {
+    let _line = state.php.native_line_gate.write().await;
+    let _mode_guard = state.mode_switch_lock.lock().await;
+    // The project's own mode decides, re-read under the lock: a gesture
+    // moving it into the Container mode must not let an unsupported version
+    // land unvalidated (review of PR #63).
+    let mode = state.projects.service.get_project(id).await?.mode;
+    if mode == DevMode::Container {
+        let concrete = if version == VERSION_DEFAULT {
+            crate::domain::services::php::repository::get_default_php_version(&state.db).await?
+        } else {
+            version.to_string()
+        };
+        crate::domain::services::mode::images::require_frankenphp_image(project_name, &concrete)?;
+    }
+    let project = state
+        .projects
+        .service
+        .update_project_php_version(id, version)
+        .await?;
+    // A native project renders to the PHP-FPM of its version: the FPM must be
+    // up before the proxy points at it. Nothing stops, no FPM ever stops for
+    // a mode (ADR 0025).
+    if mode == DevMode::Native && version != VERSION_DEFAULT {
+        php::start_fpm_internal(version, state.php.running_fpm.clone()).await?;
+    }
+    Ok(project)
+}
+
 /// Updates a project's PHP version.
 #[tauri::command]
 #[specta::specta]
@@ -283,43 +332,7 @@ pub async fn update_project(
     let previous_php_version = project.php_version.clone();
 
     if let Some(ref version) = php_version {
-        // Validation AND persistence run under the mode switch lock: a
-        // Native-to-Container transition starting in between could resolve
-        // the old version, then let an unsupported one land unvalidated,
-        // reported as success while every later bulk resolution fails
-        // (review of PR #63). In Container mode a version without a
-        // FrankenPHP image cannot run, and a single such project refuses
-        // the WHOLE pod resolution: refused before anything is persisted.
-        {
-            let _mode_guard = state.mode_switch_lock.lock().await;
-            // The project's own mode decides, re-read under the lock: a
-            // gesture moving it into the Container mode must not let an
-            // unsupported version land unvalidated (review of PR #63).
-            let mode = state.projects.service.get_project(&id).await?.mode;
-            if mode == DevMode::Container {
-                let concrete = if version == VERSION_DEFAULT {
-                    crate::domain::services::php::repository::get_default_php_version(&state.db)
-                        .await?
-                } else {
-                    version.clone()
-                };
-                crate::domain::services::mode::images::require_frankenphp_image(
-                    &project.name,
-                    &concrete,
-                )?;
-            }
-            project = state
-                .projects
-                .service
-                .update_project_php_version(&id, version)
-                .await?;
-            // A native project renders to the PHP-FPM of its version: the
-            // FPM must be up before the proxy below points at it. Nothing
-            // stops, no FPM ever stops for a mode (ADR 0025).
-            if mode == DevMode::Native && version != VERSION_DEFAULT {
-                php::start_fpm_internal(version, state.php.running_fpm.clone()).await?;
-            }
-        }
+        project = persist_php_version(&state, &id, &project.name, version).await?;
 
         if let Err(e) =
             reconcile_project_caddyfile(&state.db, &id, state.caddy.running.clone()).await

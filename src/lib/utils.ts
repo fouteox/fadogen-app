@@ -138,6 +138,16 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       return i18n.t(
         "Coming back to the Native mode needs services this machine does not run yet; validate the plan first",
       );
+    case "phpUnavailableNatively":
+      return i18n.t(
+        "PHP {{version}} has no native build on this system: the project stays in the Container mode",
+        { version: interp(args.version) },
+      );
+    case "phpEndOfLifeNatively":
+      return i18n.t(
+        "PHP {{version}} is past its end of life and has no native build to install: the project stays in the Container mode",
+        { version: interp(args.version) },
+      );
     case "noDatastoreImage":
       return i18n.t(
         "No image is pinned for {{service}} {{version}}: project {{name}} cannot run in Container mode",

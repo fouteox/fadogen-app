@@ -381,6 +381,9 @@ pub struct ProjectNativeInputs {
     /// Persistent identity of the project's data volumes.
     pub volume_key: String,
     pub derived: env_services::DerivedServices,
+    /// The project's PHP version, or the default marker when it follows the
+    /// default native version.
+    pub php_version: String,
     pub installed: Vec<ServiceVersion>,
     pub deposited_database: Option<(DatabaseEngine, String)>,
     pub deposited_cache: Option<(CacheEngine, String)>,
@@ -414,6 +417,7 @@ pub async fn native_plan_inputs(
         volume_key,
         slug: slug.clone(),
         derived: derive_services_from_env(Path::new(&project.path), &project.name)?,
+        php_version: project.php_version,
         installed: datastore_repo::get_all_services(pool)
             .await
             .map_err(|e| ServiceError::InvalidInput(e.to_string()))?,
@@ -2681,7 +2685,7 @@ mod tests {
         assert_eq!(pod.path, Path::new(&existing_project_path("myapp")));
         // The `default` sentinel resolved to the concrete default version.
         assert_eq!(pod.php_version, "8.4");
-        assert_eq!(pod.image.tag, "8.4.23-frankenphp-v4.5.1");
+        assert_eq!(pod.image.tag, "8.4.28-frankenphp-v5.2.4");
         // The port was allocated in the high range and persisted (ADR 0014).
         assert!(CONTAINER_PORT_RANGE.contains(&pod.container_port));
         let persisted = SqliteProjectRepository::new(pool.clone())
@@ -5541,6 +5545,6 @@ mod tests {
             .pods;
 
         assert_eq!(pods[0].php_version, "8.3");
-        assert_eq!(pods[0].image.tag, "8.3.32-frankenphp-v4.5.1");
+        assert_eq!(pods[0].image.tag, "8.3.37-frankenphp-v5.2.4");
     }
 }

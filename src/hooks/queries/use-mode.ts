@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
 import { events, type NativeBuilds } from "@/bindings";
 import { modeQueries } from "@/lib/queries/mode";
-import { caddyKeys, modeKeys, projectKeys } from "@/lib/query-keys";
+import { caddyKeys, modeKeys, phpKeys, projectKeys } from "@/lib/query-keys";
 import { cleanupListeners } from "@/lib/tauri-utils";
 import { getErrorMessage } from "@/lib/utils";
 import { isTransientMachineState } from "@/lib/podman";
@@ -118,11 +118,14 @@ export function useProjectMode(projectId: string) {
       api.setProjectMode(projectId, mode, planAccepted),
     // Even a failed gesture can have moved state (the mode committed before
     // a start failed): refetch the project, the desired state and the
-    // observed units either way.
+    // observed units either way. The plan of the way back can install the
+    // project's PHP version before anything else fails, and no event
+    // refetches the PHP versions on its own.
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: modeKeys.all });
       queryClient.invalidateQueries({ queryKey: projectKeys.all });
       queryClient.invalidateQueries({ queryKey: caddyKeys.status() });
+      queryClient.invalidateQueries({ queryKey: phpKeys.all });
     },
   });
 }

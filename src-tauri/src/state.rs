@@ -324,6 +324,14 @@ impl VpState {
 pub struct PhpState {
     pub service: php::PhpService,
     pub running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
+    /// Shared by a gesture that makes a project native, from its plan to its
+    /// mode write, and taken alone by the removal of a PHP version and by a
+    /// change of a project's PHP version. The plan installs or checks the
+    /// project's PHP line while the project is still a container project: a
+    /// removal landing between the two would delete the line the project is
+    /// about to be served by, and a version change would commit it native on
+    /// a line the plan never installed.
+    pub native_line_gate: Arc<RwLock<()>>,
 }
 
 pub struct DatastoreState {
@@ -376,6 +384,7 @@ impl AppState {
             php: PhpState {
                 service: php::PhpService::new(pool.clone(), running_fpm.clone()),
                 running_fpm,
+                native_line_gate: Arc::new(RwLock::new(())),
             },
             vp: VpState {
                 watcher: Arc::new(RwLock::new(None)),
