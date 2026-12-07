@@ -166,20 +166,16 @@ jobs:
           EOF
           timeout 60 pkexec true
 
-      # macOS: the app keeps its credentials and its authority in the default
-      # keychain, which a desktop session unlocks at login. The runner gets a
-      # fresh one, unlocked for the whole job. Then SecurityAgent asks for the
-      # session owner's password before an authority gains trust in the user's
-      # domain, where the app records it: the right is hardcoded to the owner,
-      # so an administrator's credentials do not answer it and the
-      # authorization database cannot relax it. The runner's own password is
-      # unknown, so the job resets it with sysadminctl, which root may do
-      # without the old one, and a background watcher types the owner's name
-      # and that password, as the user would, for the rest of the job. sudo
-      # stays passwordless through its own sudoers rule. The preflight trusts
-      # an authority of its own the same way, so a dialog the watcher cannot
-      # answer fails here, with a capture of the screen.
-      - name: Consent to the trust store on macOS
+      # macOS: the app stores its authority in the default keychain, which a
+      # desktop session unlocks at login. The runner gets a fresh one,
+      # unlocked for the whole job, so the keychain write raises no prompt.
+      # The User-domain trust the app writes next does raise one, and no
+      # runner can answer it: the right is hardcoded to the session owner,
+      # whose SecureToken-protected password is neither published nor
+      # resettable, and the authorization database cannot relax a hardcoded
+      # right. The webdriver build leaves that trust to a real user, so the
+      # first-launch flow proceeds without it.
+      - name: Prepare the default keychain on macOS
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
@@ -189,49 +185,6 @@ jobs:
           security unlock-keychain -p e2e "$keychain"
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           security default-keychain -d user -s "$keychain"
-          password="$(openssl rand -hex 16)"
-          echo "::add-mask::$password"
-          sudo sysadminctl -resetPasswordFor "$USER" -newPassword "$password"
-          dscl . -authonly "$USER" "$password"
-          consent="$RUNNER_TEMP/e2e/consent"
-          mkdir -p "$consent"
-          nohup osascript -l JavaScript e2e/consent/macos-security-agent.js "$USER" "$password" \
-            >"$consent/macos-security-agent.log" 2>&1 &
-          dir=$(mktemp -d)
-          cat >"$dir/ca.cnf" <<'EOF'
-          [req]
-          distinguished_name = subject
-          x509_extensions = authority
-          prompt = no
-          [subject]
-          CN = Fadogen e2e preflight
-          [authority]
-          basicConstraints = critical,CA:TRUE
-          keyUsage = critical,keyCertSign,cRLSign
-          EOF
-          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -config "$dir/ca.cnf" \
-            -keyout "$dir/key.pem" -out "$dir/ca.pem" 2>/dev/null
-          security add-trusted-cert -r trustRoot -k "$keychain" "$dir/ca.pem" &
-          trust=$!
-          for second in $(seq 90); do
-            kill -0 "$trust" 2>/dev/null || break
-            # What the screen shows while the trust store waits.
-            if [ "$second" = 15 ]; then screencapture -x "$consent/preflight-waiting.png" || true; fi
-            sleep 1
-          done
-          if kill -0 "$trust" 2>/dev/null; then
-            kill "$trust"
-            screencapture -x "$consent/preflight-timeout.png" || true
-            cat "$consent/macos-security-agent.log"
-            # Which right the authorization daemon evaluated, and how the
-            # credentials fared.
-            log show --last 3m --info --debug --style compact --predicate 'process == "authd"' \
-              | grep -iE "right|rule|credential|authenticat|$admin" | grep -v SecKeyVerifySignature | tail -60 || true
-            echo "::error::Trusting an authority in the user's domain still waits for its consent"
-            exit 1
-          fi
-          wait "$trust"
-          cat "$consent/macos-security-agent.log"
 
       # Windows asks the user to confirm with a Security Warning before an
       # authority joins the Root store of the current user. A background
@@ -306,9 +259,9 @@ jobs:
             vp run e2e
           fi
 
-      # What the consent watchers saw and pressed while the suite ran.
-      - name: Show the consent watchers' logs
-        if: ${{ !cancelled() && runner.os != 'Linux' }}
+      # What the Windows consent watcher saw and pressed while the suite ran.
+      - name: Show the consent watcher's log
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: cat "$RUNNER_TEMP"/e2e/consent/*.log || true
 
       - name: Upload screenshots and logs
