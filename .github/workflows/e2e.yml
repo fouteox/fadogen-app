@@ -126,6 +126,27 @@ jobs:
           echo "$GITHUB_WORKSPACE/node_modules/.bin" >> "$GITHUB_PATH"
           bun install --frozen-lockfile
 
+      # The JavaScript screen lists the installed JS runtimes through the
+      # global vp CLI, which carries the `env` command the project-local vp
+      # refuses. A developer's machine runs every vp call through this global
+      # CLI, which delegates run and exec to the project's vite-plus, so the
+      # job installs it and puts its bin directory ahead of node_modules on
+      # PATH: the build, the suite and the app all resolve it, as they would
+      # for a real user. VP_NODE_MANAGER=no keeps the install from prompting
+      # about a runtime manager on a runner.
+      - name: Install the global vite-plus CLI
+        timeout-minutes: 5
+        env:
+          VP_NODE_MANAGER: "no"
+        run: |
+          set -euo pipefail
+          curl -fsSL https://viteplus.dev/install.sh | bash
+          if [ "$RUNNER_OS" = Windows ]; then
+            echo "$USERPROFILE\\.vite-plus\\bin" >> "$GITHUB_PATH"
+          else
+            echo "$HOME/.vite-plus/bin" >> "$GITHUB_PATH"
+          fi
+
       # The WebDriver server of tauri-plugin-wdio-webdriver answers anyone on
       # its loopback port, so no build that ships may carry it. The `webdriver`
       # feature is the only path to it, and src/app/mod.rs refuses that feature
