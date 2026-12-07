@@ -895,7 +895,7 @@ mod tests {
             plan.warnings,
             vec![NativePlanWarning::MemberMajorUnavailable {
                 service: ServiceType::PostgreSQL,
-                major: "18".to_string(),
+                major: "19".to_string(),
                 fallback: None,
             }]
         );

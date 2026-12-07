@@ -180,7 +180,7 @@ mod tests {
         let services = [service(ServiceType::MariaDB, "10", 3306)];
         assert_eq!(
             database_major(&[], DatabaseEngine::PostgreSql, 5432, None),
-            "18"
+            "19"
         );
         assert_eq!(
             database_major(&services, DatabaseEngine::MariaDb, 3399, None),
@@ -214,7 +214,7 @@ mod tests {
         // nothing to the other.
         assert_eq!(
             database_major(&[], DatabaseEngine::PostgreSql, 5432, Some(&deposited)),
-            "18"
+            "19"
         );
     }
 
