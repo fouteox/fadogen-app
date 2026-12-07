@@ -1,11 +1,11 @@
 // Answers the authorization dialogs of SecurityAgent in the user's stead,
-// for the whole job of a disposable runner: macOS asks for the account's
-// password before an authority gains trust in the user's domain, where the
-// app records the one it creates. The workflow sets that password and runs
-// this script with osascript, which the runner image lets drive other
-// applications through accessibility.
+// for the whole job of a disposable runner: macOS asks for credentials
+// before an authority gains trust in the user's domain, where the app
+// records the one it creates. The workflow adds an administrator and runs
+// this script with its name and password through osascript, which the
+// runner image lets drive other applications through accessibility.
 //
-// Usage: osascript -l JavaScript macos-security-agent.js <user> <password>
+// Usage: osascript -l JavaScript macos-security-agent.js <admin> <password>
 
 /* global Application, delay */
 
@@ -57,11 +57,7 @@ function role(element) {
 function answer(window, user, password) {
   const elements = window.entireContents();
   for (const field of elements.filter((element) => role(element) === "AXTextField")) {
-    if (field.subrole() === "AXSecureTextField") {
-      field.value = password;
-    } else if (!field.value()) {
-      field.value = user;
-    }
+    field.value = field.subrole() === "AXSecureTextField" ? password : user;
   }
   const button = confirmButton(window, elements);
   if (button === undefined) {

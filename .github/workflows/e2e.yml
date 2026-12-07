@@ -168,13 +168,15 @@ jobs:
 
       # macOS: the app keeps its credentials and its authority in the default
       # keychain, which a desktop session unlocks at login. The runner gets a
-      # fresh one, unlocked for the whole job. Then SecurityAgent asks for the
-      # account's password before an authority gains trust in the user's
-      # domain, where the app records it. The account gets a password only
-      # this job knows, and a background watcher types it in, as the user
-      # would, for the rest of the job. The preflight trusts an authority of
-      # its own the same way, so a dialog the watcher cannot answer fails
-      # here, with a capture of the screen.
+      # fresh one, unlocked for the whole job. Then SecurityAgent asks for
+      # credentials before an authority gains trust in the user's domain,
+      # where the app records it. The runner account's password is unknown,
+      # and dscl refuses to reset it without the old one, so the job adds an
+      # administrator only it knows the password of, and a background watcher
+      # types both in, as the user would, for the rest of the job.
+      # The preflight trusts an authority of its own the same way, so a
+      # dialog the watcher cannot answer fails here, with a capture of the
+      # screen.
       - name: Consent to the trust store on macOS
         if: runner.os == 'macOS'
         run: |
@@ -185,13 +187,14 @@ jobs:
           security unlock-keychain -p e2e "$keychain"
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           security default-keychain -d user -s "$keychain"
+          admin=fadogen-e2e
           password="$(openssl rand -hex 16)"
           echo "::add-mask::$password"
-          sudo dscl . -passwd "/Users/$USER" "$password"
-          dscl . -authonly "$USER" "$password"
+          sudo sysadminctl -addUser "$admin" -password "$password" -admin
+          dscl . -authonly "$admin" "$password"
           consent="$RUNNER_TEMP/e2e/consent"
           mkdir -p "$consent"
-          nohup osascript -l JavaScript e2e/consent/macos-security-agent.js "$USER" "$password" \
+          nohup osascript -l JavaScript e2e/consent/macos-security-agent.js "$admin" "$password" \
             >"$consent/macos-security-agent.log" 2>&1 &
           dir=$(mktemp -d)
           cat >"$dir/ca.cnf" <<'EOF'
@@ -209,8 +212,10 @@ jobs:
             -keyout "$dir/key.pem" -out "$dir/ca.pem" 2>/dev/null
           security add-trusted-cert -r trustRoot -k "$keychain" "$dir/ca.pem" &
           trust=$!
-          for _ in $(seq 90); do
+          for second in $(seq 90); do
             kill -0 "$trust" 2>/dev/null || break
+            # What the screen shows while the trust store waits.
+            if [ "$second" = 15 ]; then screencapture -x "$consent/preflight-waiting.png" || true; fi
             sleep 1
           done
           if kill -0 "$trust" 2>/dev/null; then
