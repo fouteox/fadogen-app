@@ -451,7 +451,8 @@ async fn set_mode(
     match mode {
         DevMode::Native => {
             // Held until the mode write: the line the plan installed or
-            // checked stays installed for the switch that follows.
+            // checked stays installed, and stays the project's, for the
+            // switch that follows.
             let _line = state.php.native_line_gate.read().await;
             // Before the switch, never during: an install or a write that
             // fails leaves a container project untouched, and the developer
@@ -1222,6 +1223,46 @@ mod tests {
             ),
             "{refused:?}"
         );
+    }
+
+    #[sqlx::test]
+    async fn a_php_version_change_waits_for_a_native_gesture_in_progress(pool: SqlitePool) {
+        // A gesture making the project native installs the line its plan
+        // read, then writes the mode: a version changed in between would be
+        // committed native on a line nothing installed, so the change waits
+        // for the gesture that holds the gate.
+        let state = test_state(pool);
+        let tree = tempfile::tempdir().expect("project tree");
+        let project = SqliteProjectRepository::new(state.db.clone())
+            .create(
+                CreateProjectRequest {
+                    name: "changing".into(),
+                    path: tree.path().display().to_string(),
+                    watched_directory_id: None,
+                    mode: DevMode::Container,
+                    container_born_on: false,
+                    octane: false,
+                },
+                "https://changing.dev.localhost",
+                "8.4",
+            )
+            .await
+            .expect("create project");
+
+        let gesture = state.php.native_line_gate.read().await;
+        let waiting = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            crate::commands::projects::persist_php_version(&state, &project.id, "changing", "8.5"),
+        )
+        .await;
+        assert!(waiting.is_err(), "the version changed during the gesture");
+        drop(gesture);
+
+        let changed =
+            crate::commands::projects::persist_php_version(&state, &project.id, "changing", "8.5")
+                .await
+                .expect("the change lands once the gesture is done");
+        assert_eq!(changed.php_version, "8.5");
     }
 
     #[sqlx::test]
