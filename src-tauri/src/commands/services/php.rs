@@ -332,6 +332,9 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
     // must not be tagged as unrepaired debt (review of PR #63).
     let mut mutation_unrepaired = false;
     let (result, container_default) = {
+        // Taken before the mode lock, as a native gesture takes it: no
+        // project is between its plan and its mode write while its line goes.
+        let _line = state.php.native_line_gate.write().await;
         let _mode_guard = state.mode_switch_lock.lock().await;
         let container_default = state
             .projects

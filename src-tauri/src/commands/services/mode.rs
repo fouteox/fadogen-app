@@ -448,17 +448,21 @@ async fn set_mode(
     mode: DevMode,
     plan_accepted: bool,
 ) -> Result<()> {
-    let target = match mode {
+    match mode {
         DevMode::Native => {
+            // Held until the mode write: the line the plan installed or
+            // checked stays installed for the switch that follows.
+            let _line = state.php.native_line_gate.read().await;
             // Before the switch, never during: an install or a write that
             // fails leaves a container project untouched, and the developer
             // retries.
             apply_native_plan(state, project_id, plan_accepted).await?;
-            ProjectTarget::Native
+            apply_project_target(state, project_id, ProjectTarget::Native).await
         }
-        DevMode::Container => ProjectTarget::Container(true),
-    };
-    apply_project_target(state, project_id, target).await
+        DevMode::Container => {
+            apply_project_target(state, project_id, ProjectTarget::Container(true)).await
+        }
+    }
 }
 
 /// Switches one project's pod on or off without leaving the Container mode
@@ -1154,6 +1158,70 @@ mod tests {
         let after = repo.get_by_id(&project.id).await.expect("read project");
         assert_eq!(after.mode, DevMode::Container);
         assert_eq!(after.php_version, "5.6");
+    }
+
+    #[sqlx::test]
+    async fn a_native_gesture_waits_for_a_php_removal_in_progress(pool: SqlitePool) {
+        // The plan checks the project's PHP line while the project is still
+        // a container project, which a removal leaves alone: the gesture
+        // reads nothing before the removal that holds the gate is done, so
+        // it never commits Native on a line deleted after its plan.
+        use crate::domain::services::core::versioned_runtime::RuntimeMetadata;
+        if paths::app_data_dir().is_err() {
+            paths::init_test_app_data_dir(tempfile::tempdir().expect("app data").keep());
+        }
+        let state = test_state(pool);
+        let tree = tempfile::tempdir().expect("project tree");
+        std::fs::write(tree.path().join(".env"), "").expect("write .env");
+        let project = SqliteProjectRepository::new(state.db.clone())
+            .create(
+                CreateProjectRequest {
+                    name: "waiting".into(),
+                    path: tree.path().display().to_string(),
+                    watched_directory_id: None,
+                    mode: DevMode::Container,
+                    container_born_on: false,
+                    octane: false,
+                },
+                "https://waiting.dev.localhost",
+                "5.6",
+            )
+            .await
+            .expect("create project");
+        *state.datastore.service.metadata_cache().write().await = Some(ServicesMetadata::default());
+        // A line listed past its end of life: refused from the cache alone,
+        // with no network read.
+        *state.php.service.metadata_cache().write().await = Some(
+            [(
+                "5.6".to_string(),
+                PhpVersionMeta {
+                    latest: "5.6.40".to_string(),
+                    filename: "php-5.6.tar.gz".to_string(),
+                    sha256: "sha".to_string(),
+                    is_eol: true,
+                },
+            )]
+            .into(),
+        );
+
+        let removal = state.php.native_line_gate.write().await;
+        let waiting = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            set_mode(&state, &project.id, DevMode::Native, true),
+        )
+        .await;
+        assert!(waiting.is_err(), "the gesture ran during the removal");
+        drop(removal);
+
+        let refused = set_mode(&state, &project.id, DevMode::Native, true).await;
+        assert!(
+            matches!(
+                refused,
+                Err(crate::error::AppError::Service(ServiceError::PhpEndOfLifeNatively { ref version }))
+                    if version == "5.6"
+            ),
+            "{refused:?}"
+        );
     }
 
     #[sqlx::test]
