@@ -103,7 +103,15 @@ vm 'mkdir -p ~/fadogen/src-tauri/resources/licenses ~/Sites ~/fadogen-bench && c
 
 php_image=docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1
 tests=commands::services::mode::linux_bench_tests
-step 'Laravel tree' "cd ~/Sites && podman run --rm --user 0:0 --security-opt label=disable -v \$HOME/Sites:\$HOME/Sites -w \$HOME/Sites $php_image composer create-project --no-interaction --quiet laravel/laravel benchmaria 2>&1 | tail -1; bash ~/project-setup.sh benchmaria mariadb 3306 6379"
+echo "== Laravel tree"
+# Every later step reads this tree: without it the bench stops here, on
+# Composer's own error, whose whole output is the log beside the others.
+if ! vm "bash ~/laravel-tree.sh $php_image benchmaria" >"$logs/laravel-tree.log" 2>&1; then
+  tail -n 30 "$logs/laravel-tree.log" | tee -a "$logs/bench.log"
+  echo "Could not create the Laravel tree: see $logs/laravel-tree.log" >&2
+  exit 1
+fi
+vm 'bash ~/project-setup.sh benchmaria mariadb 3306 6379' 2>&1 | tee -a "$logs/bench.log"
 step 'the whole suite of the crate' '. ~/bench-env.sh; cd ~/fadogen/src-tauri && { cargo test --locked --lib >/tmp/suite.log 2>&1 || bench_failed "the whole suite of the crate"; }; grep "^test result\|^    [a-z_]*::\|panicked at" /tmp/suite.log; grep -A12 "^---- " /tmp/suite.log | cut -c1-400'
 step 'the Engine is detected available' ". ~/bench-env.sh; bench_test $tests::linux_bench_detects_an_available_engine | grep 'bench\]\|test result'"
 step 'native services' 'bash ~/hold-natives.sh mariadb:12:3306,redis:8:6379,mysql:9:3307,valkey:9:6380,postgresql:18:5432'
