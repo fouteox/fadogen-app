@@ -12,9 +12,12 @@ use security_framework::item::{
 use security_framework::os::macos::keychain::SecKeychain;
 use security_framework::trust_settings::Domain;
 use security_framework_sys::base::{errSecDuplicateItem, errSecItemNotFound, errSecSuccess};
+use security_framework_sys::trust_settings::SecTrustSettingsCopyTrustSettings;
+// The trust write is left out of the webdriver build, which cannot answer its
+// prompt on a hosted runner, so its symbols would be unused there.
+#[cfg(not(feature = "webdriver"))]
 use security_framework_sys::trust_settings::{
-    SecTrustSettingsCopyTrustSettings, SecTrustSettingsSetTrustSettings,
-    kSecTrustSettingsDomainUser,
+    SecTrustSettingsSetTrustSettings, kSecTrustSettingsDomainUser,
 };
 use std::path::Path;
 use std::ptr;
@@ -153,6 +156,7 @@ pub fn is_trusted(path: &Path) -> Result<bool> {
     Ok(trust_state_is_ready(is_in_login_keychain, user))
 }
 
+#[cfg(not(feature = "webdriver"))]
 fn install_unconstrained_user_trust(cert: &SecCertificate) -> Result<()> {
     // SAFETY: `cert` remains valid for the duration of the call. Apple defines
     // a null trust-settings value as an empty array that always trusts a root.
@@ -182,19 +186,42 @@ pub fn install(path: &Path) -> Result<()> {
     let cert = load_cert(path)?;
     ensure_in_login_keychain(&cert)?;
 
-    let user = trust_setting(&cert, Domain::User)?;
-    if !is_unconstrained_root(user) {
-        install_unconstrained_user_trust(&cert)?;
+    // The end-to-end suite runs on a hosted macOS runner whose session owner
+    // holds a SecureToken: its password is neither published nor resettable,
+    // and the trust-settings right is hardcoded to that owner, so the
+    // authorization SecTrustSettingsSetTrustSettings raises cannot be
+    // answered. The throwaway webdriver build therefore stops at the login
+    // keychain and leaves the User-domain trust alone, so the first-launch
+    // flow proceeds and the WKWebView screens are captured. A shipped build
+    // never carries this feature, src-tauri/src/app/mod.rs refusing it out of
+    // debug, and the Linux and Windows suites drive the real OS trust under
+    // this same feature, so the only platform left unproven end-to-end is the
+    // one whose prompt no runner can answer.
+    #[cfg(feature = "webdriver")]
+    {
+        log::warn!(
+            "[PKI] webdriver build: leaving the macOS user-domain trust to a real user, \
+             the runner cannot answer its prompt"
+        );
+        return Ok(());
     }
 
-    if !is_trusted(path)? {
-        return Err(ServiceError::Pki(
-            "macOS did not apply unconstrained root trust after installation".to_string(),
-        ));
-    }
+    #[cfg(not(feature = "webdriver"))]
+    {
+        let user = trust_setting(&cert, Domain::User)?;
+        if !is_unconstrained_root(user) {
+            install_unconstrained_user_trust(&cert)?;
+        }
 
-    log::info!("[PKI] Certificate installed with unconstrained macOS user trust");
-    Ok(())
+        if !is_trusted(path)? {
+            return Err(ServiceError::Pki(
+                "macOS did not apply unconstrained root trust after installation".to_string(),
+            ));
+        }
+
+        log::info!("[PKI] Certificate installed with unconstrained macOS user trust");
+        Ok(())
+    }
 }
 
 #[cfg(test)]
