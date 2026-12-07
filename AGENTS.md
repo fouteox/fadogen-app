@@ -27,7 +27,7 @@ lance aussi les tests de `tools/go-notices`, l'outil des notices de Caddy, Mailp
 qui demandent Go : la commande `go` télécharge au besoin la chaîne que fixe son `go.mod`. `make check`
 fait les gardes, formatage, lints et types, et `make verify` les deux. `make help` liste le reste, dont les bancs qui demandent Podman ou une VM Incus. Parmi eux, `make test-linux-bench` joue le code du mode conteneur sur une VM Linux jetable : voir `docs/testing/container-mode-linux-code-bench.md`. Le workflow VM benches, `.github/workflows/vm-benches.yml`, lance ces bancs de VM sur un runner GitHub hébergé : un agent le déclenche par l'API et lit ses journaux, sans aucune machine locale.
 
-Le workflow Cross-target check, `.github/workflows/cross-target-check.yml`, joue `cargo check` et `cargo clippy --all-targets` sur macOS et sur Windows, que `ci.yml` ne compile pas. Il ne part qu'à la main, lancé par le mainteneur, chaque minute étant facturée.
+Le workflow Cross-target, `.github/workflows/cross-target.yml`, joue sur macOS et sur Windows, que `ci.yml` ne compile pas, `cargo clippy --all-targets`, `cargo test` et le banc des services natifs. Il part sur chaque pull request, les runners hébergés étant gratuits pour un dépôt public, et se relance à la main par `workflow_dispatch`. Un test qui ne peut pas tourner sur l'un de ces runners dit pourquoi dans sa propre raison d'exclusion, `#[cfg_attr(windows, ignore = "…")]` par exemple, jamais par une exclusion dans le workflow. Seul ce qui ne compile pas sur une cible, ou un banc que `--ignored` lancerait quand même, se retire par `#[cfg]`, avec un commentaire qui dit pourquoi.
 
 Rust, depuis `src-tauri/` : `cargo check`, `cargo test`, `cargo clippy`, `cargo fmt --check`.
 
