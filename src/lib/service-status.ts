@@ -47,6 +47,19 @@ export function getUpdateLabel(
 }
 
 /**
+ * What a version row says of its update, which the row puts in parentheses:
+ * the version change, or a package update when the catalogue republished the
+ * installed version.
+ */
+export function getVersionUpdateInfo(
+  t: TFunction,
+  installed: string | null,
+  published: string | null,
+): string {
+  return published === installed ? t("Package update available") : `${installed} → ${published}`;
+}
+
+/**
  * The badge a listed service wears while Homebrew retires its major, `null`
  * while it is supported.
  */

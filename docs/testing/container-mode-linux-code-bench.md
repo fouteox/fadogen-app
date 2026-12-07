@@ -28,7 +28,7 @@ Distributions qualifiées, par ce banc et par celui de [#147](container-mode-lin
 | Distribution | Podman | Sécurité | Particularité                                      |
 | ------------ | ------ | -------- | -------------------------------------------------- |
 | Debian 13    | 5.4.2  | aucune   | le plancher, `getcap` hors du `PATH`               |
-| Fedora 42    | 5.8.2  | SELinux  | prérequis `libxcrypt-compat` pour le PHP natif     |
+| Fedora 42    | 5.8.2  | SELinux  | no PHP prerequisite since fadogen-binaries#40      |
 | Ubuntu 26.04 | 5.7.0  | AppArmor | serveur et poste de bureau, image bâtie localement |
 
 Non mesuré, et ouvert quand même :
@@ -37,7 +37,7 @@ Non mesuré, et ouvert quand même :
 
 Ubuntu 26.04, serveur et poste de bureau, s'ajoute le 2026-11-16 par le banc de [#194](https://github.com/fouteox/fadogen-app/issues/194), qui mesure aussi AppArmor, `network-online.target` sous NetworkManager et le refus du linger par une règle polkit durcie : voir [sa note](container-mode-ubuntu-2604-bench.md).
 
-Prérequis de Fedora 42 : le paquet `libxcrypt-compat`, par `sudo dnf install libxcrypt-compat`. Le PHP-FPM natif publié pour `linux-arm64` cherche `libcrypt.so.1`, que Fedora ne livre plus par défaut, et ne démarre pas sans lui. Le défaut frappe le PHP natif que le portail soit ouvert ou fermé, et le retour au natif d'un projet conteneur le rencontre. Faute du paquet, l'app nomme désormais la bibliothèque : depuis [#208](https://github.com/fouteox/fadogen-app/issues/208), un service natif que le chargeur dynamique refuse rend l'erreur `missingSharedLibrary`, qui porte le service et `libcrypt.so.1`, au lieu d'un code de sortie 127. L'app ne devine pas le nom du paquet, d'où ce prérequis, qui reste nommé tant que le build de PHP suivi par fouteox/fadogen-binaries#19 n'est pas corrigé, et `libxcrypt-compat` reste dans les paquets Fedora du pilote.
+Fedora 42 needs no extra package for the native PHP since [fouteox/fadogen-binaries#40](https://github.com/fouteox/fadogen-binaries/pull/40): the PHP built by static-php-cli 3 links only the libraries of glibc, which its build checks and a stable Fedora container verifies. Before it, the PHP-FPM published for `linux-arm64` looked for `libcrypt.so.1`, which Fedora no longer ships by default, and the bench installed `libxcrypt-compat`. A native service that the dynamic loader refuses still returns the `missingSharedLibrary` error of [#208](https://github.com/fouteox/fadogen-app/issues/208), which names the service and the library.
 
 L'étape qui prouvait le portail fermé, `linux_bench_main_keeps_the_portal_closed`, est remplacée par sa preuve inverse, `linux_bench_detects_an_available_engine` : sur l'arbre intact, un vrai Moteur au-dessus du plancher répond et plus rien ne bloque. Le geste réel qui suivait le refus n'a plus d'objet, les entrées du banc le jouant sur les trois projets.
 

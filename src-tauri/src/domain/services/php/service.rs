@@ -240,8 +240,14 @@ impl RuntimeRepository for PhpService {
         // The installed patch equals the metadata's latest for that minor: that
         // is exactly the archive we download/extract. Persist it so listings
         // never need to spawn `php -v` to recover it.
-        let installed_patch = metadata.get(version).map(|m| m.latest.as_str());
-        php_repo::register_php_version(&self.pool, version, installed_patch).await
+        let published = metadata.get(version);
+        php_repo::register_php_version(
+            &self.pool,
+            version,
+            published.map(|m| m.latest.as_str()),
+            published.map(|m| m.sha256.as_str()),
+        )
+        .await
     }
 
     async fn unregister_version(&self, version: &str) -> Result<()> {
@@ -351,6 +357,16 @@ impl RuntimeBinaryOps for PhpService {
             log::warn!("[PHP] Failed to persist installed patch for {version}: {e}");
         }
         Some(patch)
+    }
+
+    async fn get_installed_archive(&self, version: &str) -> Option<String> {
+        match php_repo::get_installed_php_archive(&self.pool, version).await {
+            Ok(archive) => archive,
+            Err(e) => {
+                log::warn!("[PHP] Failed to read the installed archive of {version}: {e}");
+                None
+            }
+        }
     }
 }
 
