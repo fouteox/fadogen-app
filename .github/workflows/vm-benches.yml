@@ -19,6 +19,7 @@ on:
       - docs/testing/windows-wsl-bench-runs/**
       - Makefile
       - scripts/testing/**
+      - scripts/prerequisites.sh
       - .github/workflows/vm-benches.yml
   workflow_dispatch:
     inputs:
@@ -53,46 +54,17 @@ jobs:
           persist-credentials: false
 
       # The controller compiles and runs the crate's deployment tests on the
-      # runner, against the VM: the package list of the Rust job of ci.yml.
-      # The same mirror as Prepare Incus: about 83 MB, which took nearly ten
-      # minutes at 144 kB/s, so the bound leaves room for a slower one, and a
-      # request that stops answering gives up after 30 seconds.
-      - name: Install Linux dependencies
-        timeout-minutes: 25
-        run: |
-          set -euo pipefail
-          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30
-            -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
-          for attempt in 1 2 3; do
-            if sudo apt-get "${apt_options[@]}" update && sudo apt-get "${apt_options[@]}" install -y \
-                 libwebkit2gtk-4.1-dev \
-                 libappindicator3-dev \
-                 librsvg2-dev \
-                 patchelf \
-                 libcap2-bin \
-                 xdg-utils; then
-              exit 0
-            fi
-            echo "::warning::apt-get failed (attempt ${attempt}/3)"
-            if [ "$attempt" -lt 3 ]; then sleep 10; fi
-          done
-          echo "::error::apt-get failed after 3 attempts"
-          exit 1
+      # runner, against the VM: the system packages and stub resources of the
+      # Rust job of ci.yml, from the same script. The same mirror as Prepare
+      # Incus: about 83 MB, which took nearly ten minutes at 144 kB/s, so the
+      # bound leaves room for a slower one, and a request that stops
+      # answering gives up after 30 seconds.
+      - name: Prerequisites
+        timeout-minutes: 30
+        run: scripts/prerequisites.sh system
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         timeout-minutes: 10
-
-      # The same empty resources as ci.yml: tauri-build only reads their names.
-      - name: Stub bundled resources
-        run: |
-          mkdir -p src-tauri/resources/licenses
-          touch src-tauri/resources/php-ci.placeholder \
-                src-tauri/resources/caddy \
-                src-tauri/resources/cloudflared \
-                src-tauri/resources/cacert.pem \
-                src-tauri/resources/mailpit \
-                src-tauri/resources/composer.phar \
-                src-tauri/resources/fadogen-shim
 
       # About a minute on a healthy mirror. A slow one has served the 117 MB
       # of Incus and QEMU at 80 kB/s, some 25 minutes, and the bound leaves

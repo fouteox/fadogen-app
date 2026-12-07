@@ -81,19 +81,12 @@ jobs:
         run: echo "AWS_LC_SYS_PREBUILT_NASM=1" >> "$GITHUB_ENV"
 
       # The bundle.resources globs of tauri.conf.json must each match a file,
-      # in `cargo check` too. Same stub as ci.yml, for the same reason: the
-      # globs only look at names, and nothing below reads the contents.
+      # in `cargo check` too. The stand-ins of scripts/prerequisites.sh, as in
+      # ci.yml: the globs only look at names, and nothing below reads the
+      # contents.
       - name: Stub bundled resources
         id: resources
-        run: |
-          mkdir -p src-tauri/resources/licenses
-          touch src-tauri/resources/php-ci.placeholder \
-                src-tauri/resources/caddy \
-                src-tauri/resources/cloudflared \
-                src-tauri/resources/cacert.pem \
-                src-tauri/resources/mailpit \
-                src-tauri/resources/composer.phar \
-                src-tauri/resources/fadogen-shim
+        run: bash scripts/prerequisites.sh resources
 
       # `--workspace`, `--locked` and `-D warnings` for the reasons ci.yml
       # gives next to its own cargo steps. `--all-targets` compiles the tests

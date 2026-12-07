@@ -40,7 +40,7 @@ jobs:
         with:
           bun-version: 1.4.4
 
-      # The CI bootstrap exception of AGENTS.md: vp lives in the dependencies
+      # The dependency bootstrap exception of AGENTS.md: vp lives in the dependencies
       # being installed here, so nothing can run through it yet. Everything
       # after this step goes through vp.
       - name: Install frontend dependencies
