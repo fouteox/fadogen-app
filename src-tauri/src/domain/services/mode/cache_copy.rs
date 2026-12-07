@@ -750,10 +750,7 @@ echo OK
         let server = "#!/bin/sh\nmkdir -p /tmp/fadogen-cache-reserve\n: > \
              /tmp/fadogen-cache-reserve/reserve.rdb\n";
         for (program, body) in [("redis-cli", client.as_str()), ("redis-server", server)] {
-            #[cfg(unix)]
             crate::shared::test_exec::write_executable(&bin.join(program), body, 0o755);
-            #[cfg(not(unix))]
-            std::fs::write(bin.join(program), body).unwrap();
         }
         bin
     }

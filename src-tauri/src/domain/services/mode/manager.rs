@@ -2329,7 +2329,7 @@ mod tests {
                 "podman",
                 "image",
                 "exists",
-                "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
+                "docker.io/serversideup/php:8.4.28-frankenphp-v5.2.4",
             ])
         );
         // The shared network rides in the batch of the pod that joins it,
@@ -5796,7 +5796,7 @@ mod tests {
                 "podman",
                 "image",
                 "exists",
-                "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
+                "docker.io/serversideup/php:8.4.28-frankenphp-v5.2.4",
             ])
         );
         // The fresh spec needs another image: pulled (checked) before any
@@ -5807,14 +5807,14 @@ mod tests {
                 "podman",
                 "image",
                 "exists",
-                "docker.io/serversideup/php:8.3.32-frankenphp-v4.5.1",
+                "docker.io/serversideup/php:8.3.37-frankenphp-v5.2.4",
             ])
         );
         // What landed is the fresh spec, not the stale one.
         let member =
             std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-alpha-php.container"))
                 .unwrap();
-        assert!(member.contains("php:8.3.32-frankenphp-v4.5.1"));
+        assert!(member.contains("php:8.3.37-frankenphp-v5.2.4"));
     }
 
     #[sqlx::test]

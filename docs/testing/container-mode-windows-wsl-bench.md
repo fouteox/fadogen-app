@@ -38,7 +38,7 @@ Tout le reste confirme l'issue : la virtualisation imbriquée du runner porte la
 
 ## Lancer
 
-Le dépôt est privé, donc chaque minute de ce runner est facturée, et GitHub ne garantit pas la virtualisation imbriquée dont la machine WSL a besoin. Le lancement reste un geste du mainteneur.
+GitHub ne garantit pas la virtualisation imbriquée dont la machine WSL a besoin, donc le lancement reste un geste du mainteneur.
 
 ```bash
 gh workflow run windows-wsl-bench.yml --ref main -f podman_version=6.1.2 -f user_mode_networking=true -f idle_seconds=360

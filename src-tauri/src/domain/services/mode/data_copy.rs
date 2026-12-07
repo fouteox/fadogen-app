@@ -2052,20 +2052,24 @@ mod tests {
                 .arg("-c")
                 .arg(script)
                 .current_dir(self.dir.path())
-                .env(
-                    "PATH",
-                    format!(
-                        "{}:{}",
-                        self.dir.path().join("bin").display(),
-                        std::env::var("PATH").unwrap_or_default()
-                    ),
-                )
+                .env("PATH", self.path())
                 .env_remove("PGOPTIONS")
                 .env_remove("PGDATABASE")
                 .env_remove("MYSQL_PWD")
                 .output()
                 .await
                 .unwrap()
+        }
+
+        /// The fakes' directory ahead of the host's `PATH`, joined by the
+        /// host's own separator: the `sh` of Git for Windows reads a
+        /// Windows list.
+        fn path(&self) -> std::ffi::OsString {
+            let host = std::env::var_os("PATH").unwrap_or_default();
+            std::env::join_paths(
+                std::iter::once(self.dir.path().join("bin")).chain(std::env::split_paths(&host)),
+            )
+            .expect("the fakes' directory joins the host PATH")
         }
 
         /// Every call a client received, in order.
