@@ -1,9 +1,10 @@
+import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 
 import type { TauriCapabilities } from "@wdio/tauri-service";
 
-import { APP_BINARY, LOGS, SCREENSHOTS } from "./paths.ts";
+import { APP_BINARY, LOGS, ROOT, SCREENSHOTS } from "./paths.ts";
 
 // A first launch writes the data directory of the debug identifier, the OS
 // credential store, the trust store and the shell startup files of the user
@@ -37,6 +38,25 @@ const app: TauriCapabilities = {
   },
 };
 
+/**
+ * Saves the whole desktop beside the webview's screenshot, where Windows and
+ * macOS raise their consent dialogs, which a WebDriver screenshot never
+ * shows. The Linux suite runs under a virtual X server with no such dialog.
+ */
+function captureDesktop(file: string): void {
+  const capture =
+    process.platform === "win32"
+      ? spawnSync(
+          "pwsh",
+          ["-NoProfile", "-File", path.join(ROOT, "e2e", "capture-desktop.ps1"), "-Path", file],
+          { stdio: "inherit", timeout: 30_000 },
+        )
+      : process.platform === "darwin"
+        ? spawnSync("screencapture", ["-x", file], { stdio: "inherit", timeout: 30_000 })
+        : undefined;
+  if (capture?.error) console.warn(`desktop not captured: ${capture.error.message}`);
+}
+
 export const config: WebdriverIO.Config = {
   runner: "local",
   specs: ["./specs/**/*.e2e.ts"],
@@ -45,7 +65,10 @@ export const config: WebdriverIO.Config = {
   capabilities: [app],
   services: ["@wdio/tauri-service"],
   framework: "mocha",
-  mochaOpts: { ui: "bdd", timeout: 10 * 60_000 },
+  // The tests follow a first launch, each step building on the one before:
+  // past the first failure the rest only repeat it, a minute each, so Mocha
+  // stops there.
+  mochaOpts: { ui: "bdd", timeout: 10 * 60_000, bail: true },
   reporters: ["spec"],
   outputDir: LOGS,
   logLevel: "info",
@@ -61,6 +84,7 @@ export const config: WebdriverIO.Config = {
     if (!result.passed) {
       const name = test.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase();
       await browser.saveScreenshot(path.join(SCREENSHOTS, `failed-${name}.png`));
+      captureDesktop(path.join(SCREENSHOTS, `failed-${name}-desktop.png`));
     }
   },
 };

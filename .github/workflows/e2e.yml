@@ -4,8 +4,12 @@ name: End-to-end
 # macOS, from a first launch on a machine that never ran Fadogen to every
 # screen of the sidebar, every backend command answered for real, and uploads
 # a screenshot of each screen so a reviewer sees the interface of the three
-# platforms without running the app. The specs live in e2e/. Pull request code
-# runs here, which is why no job receives a secret or a write permission.
+# platforms without running the app. The OS consent to trust the local
+# authority is given in the user's stead on Linux and Windows; on macOS no
+# runner can give it, and the suite checks the authority is reported as still
+# to be trusted there. The specs live in e2e/. Pull request code runs here,
+# which is why no job holds a write permission and the only credential is the
+# read-only job token the build uses.
 on:
   pull_request:
     branches: [main]
@@ -115,37 +119,44 @@ jobs:
         with:
           node-version: 24
 
-      # The CI bootstrap exception of AGENTS.md: vp lives in the dependencies
-      # being installed here. node_modules/.bin joins PATH for every later
-      # step, where the Git Bash of the Windows runner finds the vp.exe shim
-      # that bun installs.
+      # The bootstrap exception of AGENTS.md: vp lives in the dependencies
+      # being installed here. node_modules/.bin stays off PATH: the app
+      # resolves vp on the PATH it inherits, and a project's copy refuses the
+      # `env` command its JavaScript screen runs.
       - name: Install frontend dependencies
         timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          echo "$GITHUB_WORKSPACE/node_modules/.bin" >> "$GITHUB_PATH"
-          bun install --frozen-lockfile
+        run: bun install --frozen-lockfile
 
-      # The JavaScript screen lists the installed JS runtimes through the
-      # global vp CLI, which carries the `env` command the project-local vp
-      # refuses. A developer's machine runs every vp call through this global
-      # CLI, which delegates run and exec to the project's vite-plus, so the
-      # job installs it and puts its bin directory ahead of node_modules on
-      # PATH: the build, the suite and the app all resolve it, as they would
-      # for a real user. VP_NODE_MANAGER=no keeps the install from prompting
-      # about a runtime manager on a runner.
+      # The global vp CLI, as a developer's machine has it: it delegates run
+      # and exec to the project's vite-plus, so the build and the suite go
+      # through it, and it carries the `env` command the app runs. VP_HOME
+      # pins the layout the installer writes, so its bin directory is known
+      # rather than guessed per platform, and the version is the one
+      # package.json pins. VP_NODE_MANAGER=no keeps the install from asking
+      # about a runtime manager.
       - name: Install the global vite-plus CLI
         timeout-minutes: 5
         env:
           VP_NODE_MANAGER: "no"
         run: |
           set -euo pipefail
+          VP_VERSION=$(node -p 'require("./package.json").devDependencies["vite-plus"]')
+          VP_HOME="$HOME/.vite-plus"
+          if [ "$RUNNER_OS" = Windows ]; then VP_HOME=$(cygpath -w "$USERPROFILE/.vite-plus"); fi
+          export VP_VERSION VP_HOME
           curl -fsSL https://viteplus.dev/install.sh | bash
-          if [ "$RUNNER_OS" = Windows ]; then
-            echo "$USERPROFILE\\.vite-plus\\bin" >> "$GITHUB_PATH"
-          else
-            echo "$HOME/.vite-plus/bin" >> "$GITHUB_PATH"
-          fi
+          bin="$VP_HOME/bin"
+          if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -w "$(cygpath -u "$VP_HOME")/bin"); fi
+          echo "VP_HOME=$VP_HOME" >> "$GITHUB_ENV"
+          echo "$bin" >> "$GITHUB_PATH"
+          export PATH="$(cygpath -u "$bin" 2>/dev/null || echo "$bin"):$PATH"
+          found=$(command -v vp)
+          echo "vp resolves to $found"
+          vp --version
+          vp --version | grep -Fq "$VP_VERSION" || {
+            echo "::error::the global vp is not vite-plus $VP_VERSION"
+            exit 1
+          }
 
       # The WebDriver server of tauri-plugin-wdio-webdriver answers anyone on
       # its loopback port, so no build that ships may carry it. The `webdriver`
@@ -173,19 +184,23 @@ jobs:
       # in the user's stead and proved on a throwaway authority before the
       # long build, so a runner that cannot give it fails here, in a minute.
       # Linux: a polkit rule authorizes the runner user, as a password typed
-      # into the polkit agent would.
+      # into the polkit agent would, for the one call the app makes: pkexec
+      # running sh, which copies the authority and grants Caddy its ports.
+      # The preflight goes through the same rule.
       - name: Consent to the elevated call on Linux
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
           sudo tee /etc/polkit-1/rules.d/49-fadogen-e2e.rules >/dev/null <<EOF
           polkit.addRule(function (action, subject) {
-            if (subject.user === "$USER") {
+            if (action.id === "org.freedesktop.policykit.exec" &&
+                subject.user === "$USER" &&
+                /^(\/usr)?\/bin\/(sh|dash)$/.test(action.lookup("program"))) {
               return polkit.Result.YES;
             }
           });
           EOF
-          timeout 60 pkexec true
+          timeout 60 pkexec sh -c true
 
       # macOS: the app stores its authority in the default keychain, which a
       # desktop session unlocks at login. The runner gets a fresh one,
@@ -209,18 +224,20 @@ jobs:
 
       # Windows asks the user to confirm with a Security Warning before an
       # authority joins the Root store of the current user. A background
-      # watcher answers Yes, as the user would, for the rest of the job. The
-      # preflight adds its authority through X509Store, from a process of its
-      # own, the Win32 call the app makes through schannel.
+      # watcher answers Yes, as the user would, to a Fadogen authority only.
+      # The preflight adds its own through X509Store, from a pwsh process,
+      # the Win32 call the app makes through schannel, and its watcher stops
+      # with the step: the suite starts its own.
       - name: Consent to the Root store on Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $consent = Join-Path $env:RUNNER_TEMP 'e2e\consent'
           New-Item -ItemType Directory -Force $consent | Out-Null
-          $log = Join-Path $consent 'windows-root-store.log'
-          Start-Process pwsh -RedirectStandardOutput $log `
-            -ArgumentList '-NoProfile', '-File', "$env:GITHUB_WORKSPACE\e2e\consent\windows-root-store.ps1"
+          $log = Join-Path $consent 'preflight.log'
+          $watcher = Start-Process pwsh -PassThru -RedirectStandardOutput $log `
+            -ArgumentList '-NoProfile', '-File', "$env:GITHUB_WORKSPACE\e2e\consent\windows-root-store.ps1", `
+              '-Processes', 'pwsh', '-Captures', $consent
           $cert = New-SelfSignedCertificate -Subject 'CN=Fadogen e2e preflight' -CertStoreLocation Cert:\CurrentUser\My `
             -KeyUsage CertSign -TextExtension @('2.5.29.19={critical}{text}ca=1')
           $file = Join-Path $env:RUNNER_TEMP 'preflight.cer'
@@ -233,14 +250,15 @@ jobs:
           "@
           $errors = Join-Path $env:RUNNER_TEMP 'preflight-errors.log'
           $process = Start-Process pwsh -PassThru -RedirectStandardError $errors -ArgumentList '-NoProfile', '-File', $add
-          if (-not $process.WaitForExit(60000)) {
-            $process.Kill()
-            Get-Content $log -ErrorAction SilentlyContinue
+          $answered = $process.WaitForExit(60000)
+          if (-not $answered) { $process.Kill() }
+          Stop-Process -Id $watcher.Id -ErrorAction SilentlyContinue
+          Get-Content $errors
+          Get-Content $log
+          if (-not $answered) {
             Write-Output '::error::Adding an authority to the Root store still waits for a confirmation'
             exit 1
           }
-          Get-Content $errors
-          Get-Content $log
           if (-not (Test-Path "Cert:\CurrentUser\Root\$($cert.Thumbprint)")) {
             Write-Output '::error::The preflight authority did not reach the Root store'
             exit 1
@@ -250,9 +268,9 @@ jobs:
       # frontend embedded: the beforeBuildCommand of tauri.conf.json sets up
       # the real bundled binaries a first launch extracts and builds the
       # frontend, and no dev server runs beside the app. `--no-bundle` stops
-      # at the binary the suite launches. The token raises the rate limit of
-      # the GitHub releases API, which locates Mailpit and cloudflared, and
-      # can only read this public repository.
+      # at the binary the suite launches. The job token raises the rate limit
+      # of the GitHub releases API, which locates Mailpit and cloudflared; the
+      # workflow grants it contents: read and nothing else.
       - name: Build the app
         timeout-minutes: 60
         env:
@@ -261,7 +279,9 @@ jobs:
 
       # On Linux the suite runs in a session bus of its own with an unlocked
       # Secret Service, as a desktop session provides, and under a virtual X
-      # server. The locale selects the English interface the specs read.
+      # server. On Windows the consent watcher runs beside it, answering the
+      # app alone, and stops with the step. The locale selects the English
+      # interface the specs read.
       - name: Run the suite
         id: suite
         timeout-minutes: 30
@@ -270,20 +290,43 @@ jobs:
           LANG: en_US.UTF-8
         run: |
           set -euo pipefail
-          if [ "$RUNNER_OS" = Linux ]; then
-            dbus-run-session -- bash -c '
-              set -euo pipefail
-              printf e2e | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-              xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" vp run e2e
-            '
-          else
-            vp run e2e
-          fi
+          case "$RUNNER_OS" in
+            Linux)
+              dbus-run-session -- bash -c '
+                set -euo pipefail
+                printf e2e | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+                xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" vp run e2e
+              '
+              ;;
+            Windows)
+              consent="$FADOGEN_E2E_OUTPUT/consent"
+              mkdir -p "$consent"
+              pwsh -NoProfile -File e2e/consent/windows-root-store.ps1 \
+                -Processes fadogen -Captures "$(cygpath -w "$consent")" >"$consent/suite.log" 2>&1 &
+              watcher=$!
+              trap 'kill "$watcher" 2>/dev/null || true' EXIT
+              vp run e2e
+              ;;
+            *)
+              vp run e2e
+              ;;
+          esac
 
-      # What the Windows consent watcher saw and pressed while the suite ran.
+      # What the Windows consent watcher saw and pressed, in the preflight and
+      # while the suite ran.
       - name: Show the consent watcher's log
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: cat "$RUNNER_TEMP"/e2e/consent/*.log || true
+
+      # The feature only this workflow builds, linted where it changes code:
+      # the macOS trust step takes another body under it. ci.yml and
+      # cross-target.yml lint the default build. After the suite, so a lint
+      # finding never hides the screenshots.
+      - name: Clippy with the webdriver feature
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        timeout-minutes: 30
+        working-directory: src-tauri
+        run: cargo clippy --all-targets --locked --features webdriver -- -D warnings
 
       - name: Upload screenshots and logs
         if: ${{ !cancelled() }}

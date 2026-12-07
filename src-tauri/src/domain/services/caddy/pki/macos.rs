@@ -185,43 +185,45 @@ fn install_unconstrained_user_trust(cert: &SecCertificate) -> Result<()> {
 pub fn install(path: &Path) -> Result<()> {
     let cert = load_cert(path)?;
     ensure_in_login_keychain(&cert)?;
+    trust_in_user_domain(&cert, path)
+}
 
-    // The end-to-end suite runs on a hosted macOS runner whose session owner
-    // holds a SecureToken: its password is neither published nor resettable,
-    // and the trust-settings right is hardcoded to that owner, so the
-    // authorization SecTrustSettingsSetTrustSettings raises cannot be
-    // answered. The throwaway webdriver build therefore stops at the login
-    // keychain and leaves the User-domain trust alone, so the first-launch
-    // flow proceeds and the WKWebView screens are captured. A shipped build
-    // never carries this feature, src-tauri/src/app/mod.rs refusing it out of
-    // debug, and the Linux and Windows suites drive the real OS trust under
-    // this same feature, so the only platform left unproven end-to-end is the
-    // one whose prompt no runner can answer.
-    #[cfg(feature = "webdriver")]
-    {
-        log::warn!(
-            "[PKI] webdriver build: leaving the macOS user-domain trust to a real user, \
-             the runner cannot answer its prompt"
-        );
-        return Ok(());
+#[cfg(not(feature = "webdriver"))]
+fn trust_in_user_domain(cert: &SecCertificate, path: &Path) -> Result<()> {
+    let user = trust_setting(cert, Domain::User)?;
+    if !is_unconstrained_root(user) {
+        install_unconstrained_user_trust(cert)?;
     }
 
-    #[cfg(not(feature = "webdriver"))]
-    {
-        let user = trust_setting(&cert, Domain::User)?;
-        if !is_unconstrained_root(user) {
-            install_unconstrained_user_trust(&cert)?;
-        }
-
-        if !is_trusted(path)? {
-            return Err(ServiceError::Pki(
-                "macOS did not apply unconstrained root trust after installation".to_string(),
-            ));
-        }
-
-        log::info!("[PKI] Certificate installed with unconstrained macOS user trust");
-        Ok(())
+    if !is_trusted(path)? {
+        return Err(ServiceError::Pki(
+            "macOS did not apply unconstrained root trust after installation".to_string(),
+        ));
     }
+
+    log::info!("[PKI] Certificate installed with unconstrained macOS user trust");
+    Ok(())
+}
+
+/// The end-to-end suite runs on a hosted macOS runner whose session owner
+/// holds a SecureToken: its password is neither published nor resettable,
+/// and the trust-settings right is hardcoded to that owner, so the
+/// authorization SecTrustSettingsSetTrustSettings raises cannot be answered.
+/// The webdriver build therefore stops at the login keychain and leaves the
+/// User-domain trust alone, so the first-launch flow proceeds and the
+/// WKWebView screens are captured. The root is then not trusted: the suite
+/// asserts that the app reports it as still needing installation, so this
+/// gap stays visible rather than passing as a trusted root. The macOS trust
+/// itself has no end-to-end proof; the Linux and Windows suites drive their
+/// real OS trust under this same feature. A shipped build never carries the
+/// feature, src-tauri/src/app/mod.rs refusing it out of debug.
+#[cfg(feature = "webdriver")]
+fn trust_in_user_domain(_cert: &SecCertificate, _path: &Path) -> Result<()> {
+    log::warn!(
+        "[PKI] webdriver build: leaving the macOS user-domain trust to a real user, \
+         the runner cannot answer its prompt"
+    );
+    Ok(())
 }
 
 #[cfg(test)]

@@ -87,7 +87,14 @@ de partir sans `FADOGEN_DISPOSABLE_E2E=1`, que seul un runner jetable pose. Aucu
 porte ce serveur : `src-tauri/src/app/mod.rs` refuse la feature hors `debug_assertions`, et le
 workflow vérifie que le graphe par défaut ne résout pas la crate. Un nouvel écran de la barre
 latérale entre dans la liste `SCREENS` de `e2e/specs/first-launch.e2e.ts`, avec le titre de sa
-barre d'outils, que la suite attend avant la capture.
+barre d'outils et un texte de son contenu au premier lancement, que la suite attend avant la
+capture. Le consentement de l'OS à la confiance de l'autorité locale est donné à la place de
+l'utilisateur sous Linux, par une règle polkit, et sous Windows, par un observateur qui ne répond
+qu'à une autorité Fadogen. Sous macOS, aucun runner ne peut répondre : le droit de confiance du
+domaine User revient au propriétaire de la session, dont le mot de passe n'est ni publié ni
+réinitialisable. Le build `webdriver` y laisse donc cette confiance à un vrai utilisateur, et la
+suite vérifie que l'app rapporte l'autorité comme encore à installer : la confiance macOS n'a
+aucune preuve de bout en bout.
 
 ## Fichiers générés
 
