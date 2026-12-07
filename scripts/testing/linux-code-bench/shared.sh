@@ -11,7 +11,8 @@ case $(uname -m) in
 esac
 # Caddy and Mailpit at the versions the app bundles, checked against the
 # digests scripts/setup-binaries.ts trusts: the sha512 checksums file of the
-# Caddy release, the sha256 digest GitHub publishes for the Mailpit asset.
+# Caddy release, the sha256 digests GitHub publishes for the Mailpit assets,
+# which bench-linux-code.sh reads on the host into ~/mailpit-checksums.txt.
 versions=~/fadogen/bundled-versions.json
 if ! caddy_ver=$(jq -er .caddy "$versions") || ! mailpit_ver=$(jq -er .mailpit "$versions"); then
   echo "no Caddy or Mailpit version in $versions"; exit 1
@@ -37,9 +38,8 @@ install_binary() {
 }
 mailpit_asset=mailpit-linux-$go_arch.tar.gz
 [ -x mailpit ] || {
-  mailpit_digest=$(fetch "https://api.github.com/repos/axllent/mailpit/releases/tags/$mailpit_ver" \
-    | jq -er --arg asset "$mailpit_asset" '.assets[] | select(.name == $asset) | .digest | ltrimstr("sha256:")') \
-    || { echo "mailpit $mailpit_ver: no published digest for $mailpit_asset"; exit 1; }
+  mailpit_digest=$(awk -v asset="$mailpit_asset" '$2 == asset { print $1 }' ~/mailpit-checksums.txt)
+  [ -n "$mailpit_digest" ] || { echo "mailpit $mailpit_ver: no published digest for $mailpit_asset"; exit 1; }
   install_binary mailpit "https://github.com/axllent/mailpit/releases/download/$mailpit_ver/$mailpit_asset" sha256 "$mailpit_digest"
 }
 # Typesense comes from the metadata the app itself reads to install it, so the
