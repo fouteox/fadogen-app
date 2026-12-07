@@ -1,10 +1,11 @@
 #!/bin/bash
-# Usage: round-trip.sh <name>
+# Usage: round-trip.sh <name> [php version]
 # Seeds the native side through Laravel, enters the Container mode, reads and
-# writes from the pod, returns to native and reads the native side again.
+# writes from the pod, returns to native and reads the native side again. The
+# project takes PHP 8.4 unless a version is given.
 set -u
 name=$1; shift
-export BENCH_NAME=$name
+export BENCH_NAME=$name BENCH_PHP=${1:-8.4}
 . ~/bench-env.sh
 T=commands::services::mode::linux_bench_tests
 say() { printf '\n== %s\n' "$*"; }
@@ -19,7 +20,16 @@ bench_test $T::linux_bench_enters_the_container_mode | grep '\[bench\] \(enter\|
 grep -q 'test result: ok' /tmp/enter.out || { echo 'ENTER FAILED, stopping before any return'; exit 1; }
 port=$(grep -o '127.0.0.1:[0-9]*:8080' ~/.config/containers/systemd/fadogen-$name.pod | cut -d: -f2)
 say "read from the pod, port $port"
-curl -s -m 10 http://127.0.0.1:$port/bench/read | grep '^{' | cut -c1-300 || echo 'no JSON answer'
+read=$(curl -s -m 10 http://127.0.0.1:$port/bench/read | grep '^{')
+echo "${read:-no JSON answer}" | cut -c1-400
+# The member runs the PHP line of the project, and revalidates the files of
+# the bind-mounted tree, which the image stopped doing by default in its v5.
+case $(jq -r .php <<<"$read" 2>/dev/null) in
+  "$BENCH_PHP".*) echo "php $BENCH_PHP in the pod" ;;
+  *) echo "the pod does not run PHP $BENCH_PHP"; bench_failed "PHP $BENCH_PHP in the pod of $name" ;;
+esac
+[ "$(jq -r .opcache_validate_timestamps <<<"$read" 2>/dev/null)" = 1 ] \
+  || bench_failed "opcache.validate_timestamps of the pod of $name"
 echo "label after: $(ls -Zd ~/Sites/$name)"
 say "write from the pod"
 curl -s -m 10 http://127.0.0.1:$port/bench/write/pod | grep '^{' | cut -c1-300 || echo 'no JSON answer'

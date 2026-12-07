@@ -101,7 +101,7 @@ scp -q "${options[@]}" "$vm_scripts"/* "admin@$ip:"
 # tauri-build only looks at the names of the bundled resources, as in the CI.
 vm 'mkdir -p ~/fadogen/src-tauri/resources/licenses ~/Sites ~/fadogen-bench && cd ~/fadogen/src-tauri/resources && touch php-ci.placeholder caddy cloudflared cacert.pem mailpit composer.phar fadogen-shim'
 
-php_image=docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1
+php_image=docker.io/serversideup/php:8.4.28-frankenphp-v5.2.4
 tests=commands::services::mode::linux_bench_tests
 step 'Laravel tree' "cd ~/Sites && podman run --rm --user 0:0 --security-opt label=disable -v \$HOME/Sites:\$HOME/Sites -w \$HOME/Sites $php_image composer create-project --no-interaction --quiet laravel/laravel benchmaria 2>&1 | tail -1; bash ~/project-setup.sh benchmaria mariadb 3306 6379"
 step 'the whole suite of the crate' '. ~/bench-env.sh; cd ~/fadogen/src-tauri && { cargo test --locked --lib >/tmp/suite.log 2>&1 || bench_failed "the whole suite of the crate"; }; grep "^test result\|^    [a-z_]*::\|panicked at" /tmp/suite.log; grep -A12 "^---- " /tmp/suite.log | cut -c1-400'
@@ -110,6 +110,12 @@ step 'native services' 'bash ~/hold-natives.sh mariadb:12:3306,redis:8:6379,mysq
 step 'MariaDB 12 and Redis 8' '~/fadogen-bench/app/bin/mariadb/12/bin/mariadb -h127.0.0.1 -uroot -e "CREATE DATABASE IF NOT EXISTS benchmaria"; bash ~/round-trip.sh benchmaria'
 step 'MySQL 9 and Valkey 9' 'bash ~/new-project.sh benchmysql mysql 3307 6380 && bash ~/round-trip.sh benchmysql'
 step 'PostgreSQL 18 and Redis 8' 'bash ~/new-project.sh benchpg pgsql 5432 6379 && bash ~/round-trip.sh benchpg'
+# The newest PHP line makes the whole round trip, its native return on the
+# native 8.6 the held services installed.
+step 'PHP 8.6' 'bash ~/new-project.sh bench86 pgsql 5432 6379 && bash ~/round-trip.sh bench86 8.6'
+# Issue #77 and the Octane path of ADR 0018 on the image the catalogue pins:
+# a tree whose path holds a space, served classically, then by Octane.
+step 'a tree with a space, classic and Octane' 'bash ~/spaced.sh benchspaced "bench spaced" && bash ~/spaced.sh benchoctane "bench octane" octane'
 step 'pod left on for the reads' ". ~/bench-env.sh; pkill -o php-fpm; bench_test $tests::linux_bench_enters_the_container_mode | grep 'bench\] enter'; bench_test $tests::linux_bench_probes_the_project_write | grep 'bench\] probe'; bash ~/observe.sh benchmaria"
 step 'shared services and proxy' 'bash ~/shared.sh benchmaria && bash ~/proxy.sh benchmaria'
 step 'exec window of issue #204' 'bash ~/exec-gap.sh benchmaria'
