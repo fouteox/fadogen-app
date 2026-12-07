@@ -44,7 +44,12 @@ export const commands = {
 	reconcileProject: (projectId: string) => typedError<null, AppError>(__TAURI_INVOKE("reconcile_project", { projectId })),
 	/**  Reconciles all projects' Caddyfiles and reloads Caddy if needed. */
 	reconcileAllProjects: () => typedError<null, AppError>(__TAURI_INVOKE("reconcile_all_projects")),
-	/**  Gets the current PKI status (for setup dialog). */
+	/**
+	 *  Gets the current PKI status for the setup dialog, once the launch has
+	 *  settled the bundled binaries: under Linux the status reads the bind
+	 *  capability of Caddy, which a Caddy replaced by this launch does not carry
+	 *  yet, and a status read before the replacement would call it ready.
+	 */
 	getPkiStatus: () => __TAURI_INVOKE<PkiStatus>("get_pki_status"),
 	/**
 	 *  Sets up PKI (generates CA and installs to trust stores).

@@ -7,6 +7,7 @@ use crate::domain::services::caddy::manager::{
     reload_if_running, start_caddy_internal, stop_caddy_internal,
 };
 use crate::domain::services::caddy::model::{CaddyStatus, CaddyStatusResponse};
+use crate::domain::services::caddy::pki::PkiStatus;
 use crate::domain::services::error::ServiceError;
 use crate::domain::services::php;
 use crate::domain::services::php::RunningFpm;
@@ -133,11 +134,31 @@ pub fn get_caddy_logs(state: State<'_, AppState>) -> Vec<String> {
     crate::domain::services::singleton::get_logs(&state.caddy.logs)
 }
 
-/// Gets the current PKI status (for setup dialog).
+/// Gets the current PKI status for the setup dialog, once the launch has
+/// settled the bundled binaries: under Linux the status reads the bind
+/// capability of Caddy, which a Caddy replaced by this launch does not carry
+/// yet, and a status read before the replacement would call it ready.
 #[tauri::command]
 #[specta::specta]
-pub fn get_pki_status() -> crate::domain::services::caddy::pki::PkiStatus {
-    crate::domain::services::caddy::pki::check_pki_status()
+pub async fn get_pki_status(app: tauri::AppHandle) -> PkiStatus {
+    use tauri::Manager;
+    pki_status_once_settled(
+        &app.state::<AppState>().bundled_settled,
+        crate::domain::services::caddy::pki::check_pki_status,
+    )
+    .await
+}
+
+/// Runs `check` off the async workers once `settled` reads true.
+async fn pki_status_once_settled(
+    settled: &tokio::sync::watch::Sender<bool>,
+    check: impl FnOnce() -> PkiStatus + Send + 'static,
+) -> PkiStatus {
+    // The sender lives in the managed state as long as the app does.
+    let _ = settled.subscribe().wait_for(|settled| *settled).await;
+    tokio::task::spawn_blocking(check)
+        .await
+        .unwrap_or(PkiStatus::NeedsInstallation)
 }
 
 /// Sets up PKI (generates CA and installs to trust stores).
@@ -177,4 +198,29 @@ pub async fn setup_pki(state: State<'_, AppState>) -> Result<()> {
     });
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_pki_status_waits_for_the_bundled_binaries() {
+        let settled = tokio::sync::watch::Sender::new(false);
+        let early = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            pki_status_once_settled(&settled, || PkiStatus::Ready),
+        )
+        .await;
+        assert!(
+            early.is_err(),
+            "the status was read before the binaries settled"
+        );
+
+        settled.send_replace(true);
+        assert!(matches!(
+            pki_status_once_settled(&settled, || PkiStatus::NeedsInstallation).await,
+            PkiStatus::NeedsInstallation
+        ));
+    }
 }

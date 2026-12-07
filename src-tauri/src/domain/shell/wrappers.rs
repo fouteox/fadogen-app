@@ -7,8 +7,8 @@
 //! Symfony CLI's `isPHPScript()` inspects the file content and rejects
 //! native binaries.
 
-use super::files::{Mode, install_file};
 use crate::domain::services::error::ServiceError;
+use crate::infra::files::{Mode, install_file};
 use std::path::Path;
 
 type Result<T> = crate::domain::services::error::Result<T>;

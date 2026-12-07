@@ -1,10 +1,11 @@
 //! Bundled binary detection and extraction.
 
 use log::{debug, info};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::error::{InfraError, Result};
-use super::{archive, paths};
+use super::files::{self, Mode};
+use super::paths;
 
 /// Detects the bundled PHP version from resources directory.
 /// Scans for files matching php-X.Y.tar.gz or php-X.Y.zip.
@@ -56,56 +57,130 @@ fn parse_php_version(filename: &str) -> Option<String> {
     }
 }
 
-/// Copies a bundled binary from resources to its destination path.
-///
-/// Skips extraction if the destination already exists and `force` is false.
-/// When `force` is true, re-extracts even if the destination exists (app update scenario).
-/// Sets executable permissions on Unix systems.
-pub fn extract_bundled_binary(
-    label: &str,
-    binary_name: &str,
-    dest_path: &Path,
-    force: bool,
+/// When an installed copy of a bundled binary is checked against its
+/// resource.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refresh {
+    /// Compare with the resource and replace a copy that differs.
+    Compare,
+    /// Install a missing copy and leave a present one alone.
+    IfMissing,
+}
+
+impl Refresh {
+    /// The rule of one launch. A release cannot change its resources without
+    /// changing its version, so its copies are compared on the first launch
+    /// of a version only, and other launches read none of their tens of
+    /// megabytes. A development build keeps its version while
+    /// `setup:binaries` rebuilds its resources, so it compares every time.
+    pub fn for_launch(app_version_changed: bool) -> Self {
+        if app_version_changed || cfg!(debug_assertions) {
+            Self::Compare
+        } else {
+            Self::IfMissing
+        }
+    }
+}
+
+/// Installs the bundled binary `binary_name` of the resources at `dest_path`,
+/// executable, as `refresh` decides. It reads both files, tens of megabytes
+/// for Caddy, so it runs on the blocking pool.
+pub async fn extract_bundled_binary(
+    label: &'static str,
+    binary_name: String,
+    dest_path: PathBuf,
+    refresh: Refresh,
 ) -> Result<()> {
-    if !force && dest_path.exists() {
-        debug!(
-            "[{} Extract] Binary already available at {}",
-            label,
-            dest_path.display()
-        );
-        return Ok(());
-    }
-
-    if force {
-        info!("[{} Extract] Updating {} binary...", label, label);
-    } else {
-        info!("[{} Extract] Extracting bundled {} binary...", label, label);
-    }
-
     let source_path = paths::resolve_resource(&format!("resources/{}", binary_name))?;
 
-    if let Some(parent) = dest_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    let installed = tokio::task::spawn_blocking(move || {
+        install_bundled(&source_path, &dest_path, refresh).map(|changed| (changed, dest_path))
+    })
+    .await
+    .map_err(|e| {
+        InfraError::Io(std::io::Error::other(format!(
+            "{label} extraction task panicked: {e}"
+        )))
+    })?;
 
-    std::fs::copy(&source_path, dest_path)?;
-    archive::set_executable(dest_path)?;
-
-    if !dest_path.exists() {
-        return Err(InfraError::Path(format!(
-            "Copy failed: {} binary not created at {}",
+    match installed? {
+        (true, dest) => info!(
+            "[{} Extract] Installed the bundled binary at {}",
             label,
-            dest_path.display()
-        )));
+            dest.display()
+        ),
+        (false, dest) => debug!(
+            "[{} Extract] Bundled binary already installed at {}",
+            label,
+            dest.display()
+        ),
     }
-
-    info!("[{} Extract] Binary copied successfully", label);
     Ok(())
+}
+
+/// Puts the resource at `source` at `dest`, executable, unless `refresh`
+/// leaves a present copy alone or `dest` already holds the same bytes, and
+/// reports whether it changed anything.
+fn install_bundled(source: &Path, dest: &Path, refresh: Refresh) -> Result<bool> {
+    if refresh == Refresh::IfMissing && dest.exists() {
+        return Ok(false);
+    }
+    Ok(files::install_copy(source, dest, Mode::Executable)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn resource_and_copy(resource: &[u8], copy: &[u8]) -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("caddy");
+        let dest = temp.path().join("bin").join("caddy");
+        std::fs::write(&source, resource).unwrap();
+        std::fs::create_dir(temp.path().join("bin")).unwrap();
+        std::fs::write(&dest, copy).unwrap();
+        (temp, source, dest)
+    }
+
+    /// Issue #408: a development build kept the copy it extracted once,
+    /// whatever `setup:binaries` rebuilt since.
+    #[test]
+    fn a_stale_copy_is_replaced_when_compared() {
+        let (_temp, source, dest) = resource_and_copy(b"rebuilt", b"stale");
+
+        assert!(install_bundled(&source, &dest, Refresh::Compare).unwrap());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"rebuilt");
+    }
+
+    #[test]
+    fn a_present_copy_is_left_alone_between_two_versions() {
+        let (_temp, source, dest) = resource_and_copy(b"rebuilt", b"installed");
+
+        assert!(!install_bundled(&source, &dest, Refresh::IfMissing).unwrap());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"installed");
+    }
+
+    #[test]
+    fn a_missing_copy_is_installed_whatever_the_rule() {
+        for refresh in [Refresh::Compare, Refresh::IfMissing] {
+            let (_temp, source, dest) = resource_and_copy(b"bundled", b"");
+            std::fs::remove_file(&dest).unwrap();
+
+            assert!(install_bundled(&source, &dest, refresh).unwrap());
+            assert_eq!(std::fs::read(&dest).unwrap(), b"bundled");
+        }
+    }
+
+    #[test]
+    fn a_development_build_compares_on_every_launch() {
+        assert_eq!(Refresh::for_launch(true), Refresh::Compare);
+        let between_versions = if cfg!(debug_assertions) {
+            Refresh::Compare
+        } else {
+            Refresh::IfMissing
+        };
+        assert_eq!(Refresh::for_launch(false), between_versions);
+    }
 
     #[test]
     fn test_parse_php_version() {

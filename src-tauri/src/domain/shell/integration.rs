@@ -19,12 +19,12 @@ type Result<T> = crate::domain::services::error::Result<T>;
 // ============================================================================
 
 use super::ShellWarning;
-#[cfg(unix)]
-use super::files::{Mode, install_file};
 #[cfg(all(unix, test))]
 use super::outstanding;
 #[cfg(unix)]
 use super::warning::ShellWarningReason;
+#[cfg(unix)]
+use crate::infra::files::{Mode, install_file};
 #[cfg(unix)]
 use std::ffi::{OsStr, OsString};
 #[cfg(unix)]
