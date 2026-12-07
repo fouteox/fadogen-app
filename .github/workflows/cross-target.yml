@@ -112,6 +112,32 @@ jobs:
         working-directory: src-tauri
         run: cargo test --workspace --locked
 
+      # The bench below fetches each service's published build into
+      # src-tauri/.fixtures. As in ci.yml, a cache keyed on the digest of the
+      # metadata files themselves restores them: a rerun downloads nothing,
+      # a newly published version starts from an empty directory, and an
+      # outage of the binaries host only fails a run whose builds changed.
+      - name: Resolve published service versions
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        id: service-fixtures
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = macOS ]; then
+            metadata="metadata-typesense-darwin-arm64.json metadata-garage-darwin-arm64.json metadata-reverb.json"
+          else
+            metadata="metadata-reverb.json"
+          fi
+          if command -v sha256sum >/dev/null; then digest=sha256sum; else digest="shasum -a 256"; fi
+          key=$(for file in $metadata; do curl -fsSL "https://binaries.fadogen.app/$file"; done | $digest | cut -d' ' -f1)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Keep service builds between runs
+        if: ${{ !cancelled() && steps.service-fixtures.outcome == 'success' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: src-tauri/.fixtures
+          key: service-fixtures-${{ runner.os }}-${{ runner.arch }}-${{ steps.service-fixtures.outputs.key }}
+
       # The native services bench of `make test-services`: each test fetches
       # the build binaries.fadogen.app publishes for this platform, starts a
       # throwaway instance on free loopback ports under a temporary directory
