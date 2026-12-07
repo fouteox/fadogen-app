@@ -167,16 +167,15 @@ jobs:
           timeout 60 pkexec true
 
       # macOS asks for the login password before a certificate gains trust in
-      # the user's domain, which is where the app records it. The rights of
-      # both trust domains are opened to the runner user.
+      # the user's domain, which is where the app records it. The right that
+      # guards that domain is opened to the runner user. The admin domain's
+      # right stays closed, the system refusing the write, and the app never
+      # touches that domain.
       - name: Consent to the trust store on macOS
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
-          security authorizationdb read com.apple.trust-settings.user >/dev/null 2>&1 \
-            && sudo security authorizationdb write com.apple.trust-settings.user allow \
-            || echo "No com.apple.trust-settings.user right on this system"
-          sudo security authorizationdb write com.apple.trust-settings.admin allow
+          sudo security authorizationdb write com.apple.trust-settings.user allow
           dir=$(mktemp -d)
           cat >"$dir/ca.cnf" <<'EOF'
           [req]
@@ -206,7 +205,9 @@ jobs:
 
       # Windows asks the user to confirm with a Security Warning before an
       # authority joins the Root store of the current user. A background
-      # watcher answers Yes, as the user would, for the rest of the job.
+      # watcher answers Yes, as the user would, for the rest of the job. The
+      # preflight adds its authority through X509Store, from a process of its
+      # own, the Win32 call the app makes through schannel.
       - name: Consent to the Root store on Windows
         if: runner.os == 'Windows'
         shell: pwsh
@@ -218,18 +219,26 @@ jobs:
             -KeyUsage CertSign -TextExtension @('2.5.29.19={critical}{text}ca=1')
           $file = Join-Path $env:RUNNER_TEMP 'preflight.cer'
           Export-Certificate -Cert $cert -FilePath $file | Out-Null
-          $import = Start-Job { Import-Certificate -FilePath $using:file -CertStoreLocation Cert:\CurrentUser\Root }
-          if (-not (Wait-Job $import -Timeout 60)) {
+          $add = Join-Path $env:RUNNER_TEMP 'preflight-add.ps1'
+          Set-Content $add @"
+          `$store = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'CurrentUser')
+          `$store.Open('ReadWrite')
+          `$store.Add([System.Security.Cryptography.X509Certificates.X509Certificate2]::new('$file'))
+          "@
+          $errors = Join-Path $env:RUNNER_TEMP 'preflight-errors.log'
+          $process = Start-Process pwsh -PassThru -RedirectStandardError $errors -ArgumentList '-NoProfile', '-File', $add
+          if (-not $process.WaitForExit(60000)) {
+            $process.Kill()
             Get-Content $log -ErrorAction SilentlyContinue
             Write-Output '::error::Adding an authority to the Root store still waits for a confirmation'
             exit 1
           }
-          Receive-Job $import | Out-Null
+          Get-Content $errors
+          Get-Content $log
           if (-not (Test-Path "Cert:\CurrentUser\Root\$($cert.Thumbprint)")) {
             Write-Output '::error::The preflight authority did not reach the Root store'
             exit 1
           }
-          Get-Content $log
 
       # A debug build, the only kind the `webdriver` feature compiles, with its
       # frontend embedded: the beforeBuildCommand of tauri.conf.json sets up
