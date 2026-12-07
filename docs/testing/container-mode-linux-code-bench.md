@@ -4,6 +4,21 @@ Banc du 2026-09-18 pour l'issue #192, neuvième ticket du milestone « Mode cont
 
 Chaque affirmation porte sa commande et sa sortie. Ce qui est lu et non mesuré est nommé comme tel, et chaque mesure du ticket est rendue passée, échouée ou non jouée dans le [tableau des mesures](#mesures).
 
+## Running the bench
+
+The bench runs on disposable Incus VMs, x86_64, on GitHub-hosted runners: the
+`linux-code` jobs of `.github/workflows/vm-benches.yml`, one per distribution,
+dispatched on a branch or started by a pull request that touches the crate
+under `src-tauri/`, upload the driver's logs as artifacts. On any Linux host with KVM,
+prepared once by `sudo scripts/testing/setup-incus-host.sh`, the same driver runs
+through `make test-linux-bench LINUX_BENCH_DISTRO=debian`, `fedora`, `ubuntu` or
+`ubuntu-desktop`. The images are `images:debian/13/cloud`,
+`images:fedora/45/cloud`, `images:ubuntu/26.04/cloud` and
+`images:ubuntu/26.04/desktop`. The Fedora image ships no SELinux policy:
+`scripts/testing/disposable_vm.py` installs the targeted one, relabels the disk
+and boots the VM enforcing before the bench starts, as a stock Fedora runs. The
+measures below were taken before that, on the arm64 Tart VMs each section names.
+
 ## Ouverture du portail par #193
 
 Le 2026-09-18, [#193](https://github.com/fouteox/fadogen-app/issues/193) ouvre `supports_container_mode` à Linux dans le code, x86_64 comme aarch64, sans liste de distributions ni garde d'architecture. Le plancher Podman 5.4 et la sonde d'écriture sont les gardes d'un hôte que personne n'a mesuré, et un pod qui ne démarre pas attrape un pasta refusé. Windows et macOS Intel restent refusés. Le banc ne porte plus aucun correctif local à la VM : `open-portal.sh` et son étape sont supprimés, et l'arbre tourne tel que l'hôte l'envoie.

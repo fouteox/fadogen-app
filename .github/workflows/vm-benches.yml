@@ -1,0 +1,133 @@
+name: VM benches
+
+# The benches that need a whole Linux machine of their own, each on a disposable
+# Incus VM inside a GitHub-hosted x64 runner: those are the hosted runners that
+# expose KVM, and standard runners cost nothing on a public repository. Pull
+# request code runs here, which is why no job receives a secret or a write
+# permission. See docs/testing/deployment-vm.md and
+# docs/testing/container-mode-linux-code-bench.md.
+# Both benches run the crate itself, so any change to it, or to a file it
+# compiles in from outside src-tauri/, starts them: a list of the modules they
+# reach would miss the next one they come to depend on.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - src-tauri/**
+      - bundled-versions.json
+      - containers/caddy/**
+      - docs/testing/windows-wsl-bench-runs/**
+      - Makefile
+      - scripts/testing/**
+      - .github/workflows/vm-benches.yml
+  workflow_dispatch:
+    inputs:
+      bench:
+        description: Which bench to run
+        type: choice
+        options: [all, deployment, linux-code]
+        default: all
+
+concurrency:
+  group: vm-benches-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  deployment:
+    if: github.event_name == 'pull_request' || inputs.bench != 'linux-code'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    env:
+      RUSTUP_MAX_RETRIES: 10
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The controller compiles and runs the crate's deployment tests on the
+      # runner, against the VM: the package list of the Rust job of ci.yml.
+      - name: Install Linux dependencies
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y \
+                 libwebkit2gtk-4.1-dev \
+                 libappindicator3-dev \
+                 librsvg2-dev \
+                 patchelf \
+                 libcap2-bin \
+                 xdg-utils; then
+              exit 0
+            fi
+            echo "::warning::apt-get failed (attempt ${attempt}/3)"
+            if [ "$attempt" -lt 3 ]; then sleep 10; fi
+          done
+          echo "::error::apt-get failed after 3 attempts"
+          exit 1
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        timeout-minutes: 10
+
+      # The same empty resources as ci.yml: tauri-build only reads their names.
+      - name: Stub bundled resources
+        run: |
+          mkdir -p src-tauri/resources/licenses
+          touch src-tauri/resources/php-ci.placeholder \
+                src-tauri/resources/caddy \
+                src-tauri/resources/cloudflared \
+                src-tauri/resources/cacert.pem \
+                src-tauri/resources/mailpit \
+                src-tauri/resources/composer.phar \
+                src-tauri/resources/fadogen-shim
+
+      - name: Prepare Incus
+        timeout-minutes: 10
+        run: sudo bash scripts/testing/setup-incus-host.sh "$USER"
+
+      # sg applies the incus-admin group the step above gave the runner user.
+      - name: Qualify the deployment path
+        timeout-minutes: 75
+        run: sg incus-admin -c "make test-vm VM_LOGS=$RUNNER_TEMP/deployment"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: deployment-logs
+          path: ${{ runner.temp }}/deployment
+          if-no-files-found: warn
+
+  linux-code:
+    if: github.event_name == 'pull_request' || inputs.bench != 'deployment'
+    runs-on: ubuntu-26.04
+    # The suite of the crate compiles inside the VM, on its four vCPUs.
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [debian, fedora, ubuntu, ubuntu-desktop]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare Incus
+        timeout-minutes: 10
+        run: sudo bash scripts/testing/setup-incus-host.sh "$USER"
+
+      - name: Run the Container mode code on ${{ matrix.distro }}
+        timeout-minutes: 135
+        run: sg incus-admin -c "make test-linux-bench LINUX_BENCH_DISTRO=${{ matrix.distro }} LINUX_BENCH_LOGS=$RUNNER_TEMP/linux-code"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: linux-code-${{ matrix.distro }}-logs
+          path: ${{ runner.temp }}/linux-code
+          if-no-files-found: warn

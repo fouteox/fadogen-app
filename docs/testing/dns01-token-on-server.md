@@ -9,10 +9,10 @@ makes a changed file take effect without recreating the proxy.
 
 The scenario is the ignored Rust test `dns01_token_over_real_ssh`, run last by
 the deployment qualification, whose prerequisites and cleanup are described in
-[deployment-tart.md](deployment-tart.md):
+[deployment-vm.md](deployment-vm.md):
 
 ```sh
-python3 scripts/testing/qualify-deployment-tart.py \
+python3 scripts/testing/qualify-deployment-vm.py \
   --output /tmp/fadogen-deployment-qualification
 ```
 

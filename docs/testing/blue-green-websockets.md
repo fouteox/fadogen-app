@@ -1,6 +1,6 @@
 # WebSockets across a blue-green switch
 
-The deployment qualification on Tart holds two WebSockets through the production
+The deployment qualification holds two WebSockets through the production
 proxy while one site switches colour: one on the switching site,
 `shared.example.com`, and one on another site of the same server,
 `retained.example.com`. [ADR 0020](../adr/0020-mecanique-de-bascule-blue-green-sous-caddy.md)

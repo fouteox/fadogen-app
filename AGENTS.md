@@ -25,7 +25,7 @@ premier lancement ou par `make fixtures`, en téléchargeant Python au besoin, p
 ligne. Windows natif saute ces tests, le code qu'ils couvrent ne tournant que sous POSIX. `make test`
 lance aussi les tests de `tools/go-notices`, l'outil des notices de Caddy, Mailpit et cloudflared,
 qui demandent Go : la commande `go` télécharge au besoin la chaîne que fixe son `go.mod`. `make check`
-fait les gardes, formatage, lints et types, et `make verify` les deux. `make help` liste le reste, dont les bancs qui demandent Podman ou une VM Tart. Parmi eux, `make test-linux-bench` joue le code du mode conteneur sur une VM Linux jetable : voir `docs/testing/container-mode-linux-code-bench.md`.
+fait les gardes, formatage, lints et types, et `make verify` les deux. `make help` liste le reste, dont les bancs qui demandent Podman ou une VM Incus. Parmi eux, `make test-linux-bench` joue le code du mode conteneur sur une VM Linux jetable : voir `docs/testing/container-mode-linux-code-bench.md`. Le workflow VM benches, `.github/workflows/vm-benches.yml`, lance ces bancs de VM sur un runner GitHub hébergé : un agent le déclenche par l'API et lit ses journaux, sans aucune machine locale.
 
 Le workflow Cross-target check, `.github/workflows/cross-target-check.yml`, joue `cargo check` et `cargo clippy --all-targets` sur macOS et sur Windows, que `ci.yml` ne compile pas. Il ne part qu'à la main, lancé par le mainteneur, chaque minute étant facturée.
 

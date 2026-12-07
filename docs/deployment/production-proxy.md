@@ -83,7 +83,7 @@ and data directories without starting a server. The image workflow checks both D
 architectures. The existing prototype's live TLS/socket-activation evidence is
 recorded in ADR 0021; it is not a live qualification of this implementation.
 
-The [local Tart integration scenario](../testing/deployment-tart.md)
+The [disposable VM integration scenario](../testing/deployment-vm.md)
 exercises the actual preparation service, custom image, SSH executor, HTTP-01
 issuance against a local Pebble CA, DNS-01 issuance for a name that does not
 point to the server, described in [its note](../testing/dns01-issuance.md), HTTPS traffic, client IP preservation and
