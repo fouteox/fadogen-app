@@ -14,8 +14,10 @@ prepared once by `sudo scripts/testing/setup-incus-host.sh`, the same driver run
 through `make test-linux-bench LINUX_BENCH_DISTRO=debian`, `fedora`, `ubuntu` or
 `ubuntu-desktop`. The images are `images:debian/13/cloud`,
 `images:fedora/45/cloud`, `images:ubuntu/26.04/cloud` and
-`images:ubuntu/26.04/desktop`. The measures below were taken before that, on the
-arm64 Tart VMs each section names.
+`images:ubuntu/26.04/desktop`. The Fedora image ships no SELinux policy:
+`scripts/testing/disposable_vm.py` installs the targeted one, relabels the disk
+and boots the VM enforcing before the bench starts, as a stock Fedora runs. The
+measures below were taken before that, on the arm64 Tart VMs each section names.
 
 ## Ouverture du portail par #193
 
