@@ -12,20 +12,39 @@ $named = {
   New-Object System.Windows.Automation.PropertyCondition($automation::NameProperty, $name)
 }
 $warning = & $named 'Security Warning'
-# The dialog's text also holds a Yes, as a label: only the button answers.
-$yes = New-Object System.Windows.Automation.AndCondition(
-  (& $named 'Yes'),
-  (New-Object System.Windows.Automation.PropertyCondition(
-    $automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button))
-)
+$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+$all = [System.Windows.Automation.Condition]::TrueCondition
+$described = $false
+
+# The element of the dialog that answers Yes when invoked: the first one named
+# Yes that supports the Invoke pattern, itself or the control that holds it.
+function Find-Yes($dialog) {
+  foreach ($element in $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $all)) {
+    if ($element.Current.Name -ne 'Yes') { continue }
+    foreach ($candidate in @($element, $walker.GetParent($element))) {
+      $pattern = $null
+      if ($candidate -and $candidate.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+        return $pattern
+      }
+    }
+  }
+  return $null
+}
 
 while ($true) {
   $dialog = $automation::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, $warning)
   if ($dialog) {
-    $button = $dialog.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $yes)
-    if ($button) {
+    if (-not $described) {
+      # The dialog's layout, once, so a change of Windows shows in the log.
+      foreach ($element in $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $all)) {
+        Write-Output "  $($element.Current.ControlType.ProgrammaticName) '$($element.Current.Name)'"
+      }
+      $described = $true
+    }
+    $yes = Find-Yes $dialog
+    if ($yes) {
       try {
-        $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $yes.Invoke()
         Write-Output "$(Get-Date -Format o) answered Yes to a Security Warning"
       } catch {
         Write-Output "$(Get-Date -Format o) could not press Yes: $($_.Exception.Message)"

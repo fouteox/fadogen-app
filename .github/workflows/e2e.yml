@@ -206,6 +206,10 @@ jobs:
           done
           if kill -0 "$trust" 2>/dev/null; then
             kill "$trust"
+            # Which right the authorization daemon evaluated, and the rights
+            # the system knows about trust, for the next attempt.
+            log show --last 2m --style compact --predicate 'process == "authd"' | grep -i "right\|trust" | tail -40 || true
+            sudo sqlite3 /var/db/auth.db "select name from rules where name like '%trust%'" || true
             echo "::error::Trusting an authority in the user's domain still waits for a password"
             exit 1
           fi
