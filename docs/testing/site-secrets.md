@@ -121,7 +121,7 @@ remain separate work. No existing secret is deleted by this implementation.
 
 ## Local verification
 
-The [Tart controller](deployment-tart.md) additionally executes
+The [VM controller](deployment-vm.md) additionally executes
 `site_secrets_over_real_ssh` in its disposable Debian 13 VM. It sends 8 MiB of
 stdin while the SSH server emits 4 MiB before reading, verifying concurrent
 channel drainage and EOF. It then exercises the real publisher and Podman:
@@ -421,7 +421,7 @@ The local checks ran on macOS arm64 with every fix:
 `vp run format:check` reports only `src-tauri/tauri.conf.json`, which this change
 does not touch and which `main` has since reformatted.
 
-The controller now runs in a disposable [Tart VM](deployment-tart.md). On commit
+The controller then ran in a disposable Tart VM, since replaced by the [Incus VM](deployment-vm.md). On commit
 `2dff399`, which carries the seventeenth to nineteenth passes, the SSH/HTTPS
 deployment scenario served **44,780 HTTPS requests with zero failures** in 668.60
 seconds, the secret scenario passed in 25.95 seconds, the real QUIC gossip

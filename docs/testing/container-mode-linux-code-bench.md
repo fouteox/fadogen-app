@@ -4,6 +4,21 @@ Banc du 2026-09-18 pour l'issue #192, neuvième ticket du milestone « Mode cont
 
 Chaque affirmation porte sa commande et sa sortie. Ce qui est lu et non mesuré est nommé comme tel, et chaque mesure du ticket est rendue passée, échouée ou non jouée dans le [tableau des mesures](#mesures).
 
+## Running the bench
+
+The bench runs on disposable Incus VMs, x86_64, on GitHub-hosted runners: the
+`linux-code` jobs of `.github/workflows/vm-benches.yml`, one per distribution,
+dispatched on a branch or started by a pull request that touches the crate
+under `src-tauri/`, upload the driver's logs as artifacts. On any Linux host with KVM,
+prepared once by `sudo scripts/testing/setup-incus-host.sh`, the same driver runs
+through `make test-linux-bench LINUX_BENCH_DISTRO=debian`, `fedora`, `ubuntu` or
+`ubuntu-desktop`. The images are `images:debian/13/cloud`,
+`images:fedora/45/cloud`, `images:ubuntu/26.04/cloud` and
+`images:ubuntu/26.04/desktop`. The Fedora image ships no SELinux policy:
+`scripts/testing/disposable_vm.py` installs the targeted one, relabels the disk
+and boots the VM enforcing before the bench starts, as a stock Fedora runs. The
+measures below were taken before that, on the arm64 Tart VMs each section names.
+
 ## Ouverture du portail par #193
 
 Le 2026-09-18, [#193](https://github.com/fouteox/fadogen-app/issues/193) ouvre `supports_container_mode` à Linux dans le code, x86_64 comme aarch64, sans liste de distributions ni garde d'architecture. Le plancher Podman 5.4 et la sonde d'écriture sont les gardes d'un hôte que personne n'a mesuré, et un pod qui ne démarre pas attrape un pasta refusé. Windows et macOS Intel restent refusés. Le banc ne porte plus aucun correctif local à la VM : `open-portal.sh` et son étape sont supprimés, et l'arbre tourne tel que l'hôte l'envoie.
@@ -13,7 +28,7 @@ Distributions qualifiées, par ce banc et par celui de [#147](container-mode-lin
 | Distribution | Podman | Sécurité | Particularité                                      |
 | ------------ | ------ | -------- | -------------------------------------------------- |
 | Debian 13    | 5.4.2  | aucune   | le plancher, `getcap` hors du `PATH`               |
-| Fedora 42    | 5.8.2  | SELinux  | prérequis `libxcrypt-compat` pour le PHP natif     |
+| Fedora 42    | 5.8.2  | SELinux  | no PHP prerequisite since fadogen-binaries#40      |
 | Ubuntu 26.04 | 5.7.0  | AppArmor | serveur et poste de bureau, image bâtie localement |
 
 Non mesuré, et ouvert quand même :
@@ -22,7 +37,7 @@ Non mesuré, et ouvert quand même :
 
 Ubuntu 26.04, serveur et poste de bureau, s'ajoute le 2026-11-16 par le banc de [#194](https://github.com/fouteox/fadogen-app/issues/194), qui mesure aussi AppArmor, `network-online.target` sous NetworkManager et le refus du linger par une règle polkit durcie : voir [sa note](container-mode-ubuntu-2604-bench.md).
 
-Prérequis de Fedora 42 : le paquet `libxcrypt-compat`, par `sudo dnf install libxcrypt-compat`. Le PHP-FPM natif publié pour `linux-arm64` cherche `libcrypt.so.1`, que Fedora ne livre plus par défaut, et ne démarre pas sans lui. Le défaut frappe le PHP natif que le portail soit ouvert ou fermé, et le retour au natif d'un projet conteneur le rencontre. Faute du paquet, l'app nomme désormais la bibliothèque : depuis [#208](https://github.com/fouteox/fadogen-app/issues/208), un service natif que le chargeur dynamique refuse rend l'erreur `missingSharedLibrary`, qui porte le service et `libcrypt.so.1`, au lieu d'un code de sortie 127. L'app ne devine pas le nom du paquet, d'où ce prérequis, qui reste nommé tant que le build de PHP suivi par fouteox/fadogen-binaries#19 n'est pas corrigé, et `libxcrypt-compat` reste dans les paquets Fedora du pilote.
+Fedora 42 needs no extra package for the native PHP since [fouteox/fadogen-binaries#40](https://github.com/fouteox/fadogen-binaries/pull/40): the PHP built by static-php-cli 3 links only the libraries of glibc, which its build checks and a stable Fedora container verifies. Before it, the PHP-FPM published for `linux-arm64` looked for `libcrypt.so.1`, which Fedora no longer ships by default, and the bench installed `libxcrypt-compat`. A native service that the dynamic loader refuses still returns the `missingSharedLibrary` error of [#208](https://github.com/fouteox/fadogen-app/issues/208), which names the service and the library.
 
 L'étape qui prouvait le portail fermé, `linux_bench_main_keeps_the_portal_closed`, est remplacée par sa preuve inverse, `linux_bench_detects_an_available_engine` : sur l'arbre intact, un vrai Moteur au-dessus du plancher répond et plus rien ne bloque. Le geste réel qui suivait le refus n'a plus d'objet, les entrées du banc le jouant sur les trois projets.
 

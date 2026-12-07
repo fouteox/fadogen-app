@@ -128,7 +128,7 @@ long-lived streams. Retirement uses systemd stop, never a stateful service
 restart. A separate atomic history preserves the successful rollback reference
 when a failed candidate overwrites the passive Unit.
 
-The [local Tart integration scenario](testing/deployment-tart.md) runs
+The [disposable VM integration scenario](testing/deployment-vm.md) runs
 actual SSH, Podman, systemd, the custom proxy image, HTTP-01 against a local CA,
 HTTPS traffic and CA-offline reboot. Public ACME and cloud-provider VPS
 qualification remain required before claiming production readiness. Full

@@ -19,18 +19,36 @@ pub fn merge_versions(installed: &[String], available: &[String]) -> Vec<String>
     set.into_iter().map(|s| s.to_string()).collect()
 }
 
-/// Computes update information for an installed version.
+/// Computes update information for an installed version: a newer patch, or the
+/// same patch published as another archive.
 ///
 /// Returns `(installed_patch, latest_patch, update_available)`.
 pub fn compute_update_info(
     installed_patch: Option<String>,
     latest_patch: Option<String>,
+    archives: Archives,
 ) -> (Option<String>, Option<String>, bool) {
     let update_available = match (&installed_patch, &latest_patch) {
-        (Some(i), Some(l)) => cache::is_update_available(i, l),
+        (Some(i), Some(l)) => cache::is_update_available(i, l) || (i == l && archives.differ()),
         _ => false,
     };
     (installed_patch, latest_patch, update_available)
+}
+
+/// The archive an installed version was extracted from, next to the one its
+/// catalogue publishes for the same version. Both are SHA-256 digests.
+pub struct Archives {
+    pub installed: Option<String>,
+    pub published: Option<String>,
+}
+
+impl Archives {
+    /// A rebuild republishes the same patch as another archive. An install
+    /// that recorded no archive is offered the published one, and nothing is
+    /// offered while the catalogue is unknown.
+    fn differ(&self) -> bool {
+        self.published.is_some() && self.installed != self.published
+    }
 }
 
 /// Runs a binary in a blocking task and extracts its patch version from stdout.
@@ -72,4 +90,41 @@ pub struct VersionRemovalResult {
     /// default: the rows are committed, so only these entries remember the
     /// stale files (review of PR #63).
     pub tool_version_file_failures: Vec<(String, String)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn archives(installed: Option<&str>, published: Option<&str>) -> Archives {
+        Archives {
+            installed: installed.map(str::to_owned),
+            published: published.map(str::to_owned),
+        }
+    }
+
+    fn update(installed: &str, latest: &str, archives: Archives) -> bool {
+        compute_update_info(Some(installed.into()), Some(latest.into()), archives).2
+    }
+
+    #[test]
+    fn a_newer_patch_is_an_update_whatever_the_archives() {
+        assert!(update("8.4.17", "8.4.19", archives(Some("a"), Some("a"))));
+        assert!(!update("8.4.19", "8.4.17", archives(Some("a"), Some("b"))));
+    }
+
+    #[test]
+    fn the_same_patch_is_an_update_only_when_republished_as_another_archive() {
+        assert!(update("8.4.19", "8.4.19", archives(Some("a"), Some("b"))));
+        assert!(!update("8.4.19", "8.4.19", archives(Some("a"), Some("a"))));
+        assert!(update("8.4.19", "8.4.19", archives(None, Some("b"))));
+        assert!(!update("8.4.19", "8.4.19", archives(Some("a"), None)));
+    }
+
+    #[test]
+    fn nothing_is_offered_without_both_patches() {
+        let (_, _, available) =
+            compute_update_info(None, Some("8.4.19".into()), archives(None, Some("b")));
+        assert!(!available);
+    }
 }

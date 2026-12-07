@@ -1,41 +1,31 @@
 #!/bin/bash
 # The strings passed to vm and step run in the VM shell: expanding them there is the point.
 # shellcheck disable=SC2016,SC2029,SC2088
-# Runs Fadogen's own Container mode code on a disposable Tart VM (issue #192).
+# Runs Fadogen's own Container mode code on a disposable Incus VM (issue #192),
+# which scripts/testing/disposable_vm.py creates.
 #
 # Usage: bench-linux-code.sh <debian|fedora|ubuntu|ubuntu-desktop> <new log directory>
 #
-# Clones a VM that did not exist, never selects one that does, and deletes it
+# Creates a VM that did not exist, never selects one that does, and deletes it
 # on the way out. Builds no Tauri app: the crate's ignored bench tests run
 # under `cargo test --lib`, as the Linux job of the CI compiles them. See
-# docs/testing/container-mode-linux-code-bench.md.
-#
-# Cirrus Labs publishes no Ubuntu 26.04 image: ubuntu and ubuntu-desktop clone
-# the local base VMs that scripts/testing/build-ubuntu-tart-image.sh builds
-# from the official ISOs, and follow the APT path of Debian.
+# docs/testing/container-mode-linux-code-bench.md. ubuntu and ubuntu-desktop
+# follow the APT path of Debian.
 set -euo pipefail
 
 distro=$1
 logs=$2
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 vm_scripts=$repo/scripts/testing/linux-code-bench
+vms() { python3 "$repo/scripts/testing/disposable_vm.py" "$@"; }
 case $distro in
-  debian) image=ghcr.io/cirruslabs/debian:trixie ;;
-  fedora) image=ghcr.io/cirruslabs/fedora:42 ;;
-  ubuntu) variant=server ;;
-  ubuntu-desktop) variant=desktop ;;
+  debian | fedora | ubuntu | ubuntu-desktop) ;;
   *) echo "unknown distribution: $distro" >&2; exit 2 ;;
 esac
-if [ -n "${variant:-}" ]; then
-  image=fadogen-ubuntu2604-$variant-base
-  tart list --quiet | grep -qx "$image" || {
-    echo "base VM $image missing: scripts/testing/build-ubuntu-tart-image.sh $variant $image" >&2
-    exit 2
-  }
-fi
 mkdir "$logs"
-name=fadogen-bench192-$distro-$(uuidgen | tr '[:upper:]' '[:lower:]' | cut -c1-6)
+name=fadogen-bench192-$distro-$(od -An -N3 -tx1 /dev/urandom | tr -d " \n")
 keys=$(mktemp -d)
+created=false
 cleanup() {
   # A bench that fails is measured by hand before its VM goes: the VM is held
   # for as long as the file FADOGEN_LINUX_BENCH_HOLD names exists.
@@ -43,26 +33,30 @@ cleanup() {
     echo "Holding $name: ssh ${options[*]:-} admin@${ip:-}"
     while [ -e "$FADOGEN_LINUX_BENCH_HOLD" ]; do sleep 5; done
   fi
-  tart stop "$name" >/dev/null 2>&1 || true
-  tart delete "$name" >/dev/null 2>&1 || true
   rm -rf "$keys"
+  # A name that was already taken belongs to another VM, never deleted here.
+  if [ "$created" = false ]; then return; fi
+  if ! vms delete "$name"; then
+    echo "Could not delete the disposable VM: $name" >&2
+    exit 1
+  fi
   echo "Deleted disposable VM: $name"
 }
 trap cleanup EXIT
 
-echo "Cloning disposable VM: $name"
-tart clone "$image" "$name"
+if vms exists "$name"; then
+  echo "A VM named $name already exists" >&2
+  exit 1
+fi
+created=true
+echo "Creating disposable VM: $name"
 # rustc is killed at 6 GiB when the whole suite of the crate compiles.
-tart set "$name" --cpu 4 --memory 12288 --disk-size 40
-tart run --no-graphics "$name" >"$logs/tart-run.log" 2>&1 &
-until tart exec "$name" true 2>/dev/null; do sleep 2; done
-ip=$(tart ip --wait 120 "$name")
-# The shell of an app denied the macOS local network permission reaches no VM.
-ping -c 2 -t 3 "$ip" >/dev/null && nc -z -G 3 "$ip" 22
+vms create "$distro" "$name" --cpu 4 --memory 12288 --disk 40 --log "$logs/vm-create.log"
+ip=$(vms ip "$name")
 
 ssh-keygen -q -t ed25519 -N '' -f "$keys/key"
 # The guest agent supplies the host identity before any SSH connection.
-tart exec -i "$name" sudo bash -s -- "$(cat "$keys/key.pub")" >"$keys/hostkey" <<'BOOTSTRAP'
+vms exec --input "$name" -- sudo bash -s -- "$(cat "$keys/key.pub")" >"$keys/hostkey" <<'BOOTSTRAP'
 set -eu
 if command -v apt-get >/dev/null; then
   # The image schedules unattended upgrades, which would hold the APT lock mid-run.
@@ -73,12 +67,6 @@ if command -v apt-get >/dev/null; then
     systemctl disable --now unattended-upgrades.service
   fi
 fi
-# vmnet's DNS forwarder answers SERVFAIL to names without IPv6 records.
-mkdir -p /etc/systemd/resolved.conf.d
-printf '[Resolve]\nDNS=1.1.1.1\nDomains=~.\n' >/etc/systemd/resolved.conf.d/bench.conf
-systemctl restart systemd-resolved
-# The image gives admin a well-known password.
-usermod -p '*' admin
 install -d -m 700 -o admin -g admin /home/admin/.ssh
 printf '%s\n' "$1" >/home/admin/.ssh/authorized_keys
 chown admin:admin /home/admin/.ssh/authorized_keys
@@ -89,17 +77,17 @@ touch /etc/fadogen-bench-vm
 mkdir -p /srv/fadogen-bench-foreign
 cat /etc/ssh/ssh_host_ed25519_key.pub
 BOOTSTRAP
-echo "$ip $(tail -1 "$keys/hostkey")" >"$keys/known_hosts"
+hostkey=$(tail -1 "$keys/hostkey")
+echo "$ip $hostkey" >"$keys/known_hosts"
 options=(-F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$keys/known_hosts" -i "$keys/key")
 vm() { ssh "${options[@]}" "admin@$ip" "$@" </dev/null; }
 step() { echo "== $1"; shift; vm "$@" 2>&1 | tee -a "$logs/bench.log"; }
 
 # zsh is what the shell integration tests run, as the Linux job of the CI installs it.
 if [ "$distro" != fedora ]; then
-  vm 'export DEBIAN_FRONTEND=noninteractive; sudo apt-get update -qq && sudo apt-get install -y -qq build-essential pkg-config libssl-dev curl git rsync jq libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libcap2-bin xdg-utils podman uidmap passt dbus-user-session zsh' >"$logs/packages.log" 2>&1
+  vm 'export DEBIAN_FRONTEND=noninteractive; sudo apt-get update -qq && sudo apt-get install -y -qq build-essential pkg-config libssl-dev curl git rsync jq libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libcap2-bin xdg-utils podman uidmap passt dbus-user-session zsh procps' >"$logs/packages.log" 2>&1
 else
-  # libxcrypt-compat is what the published native PHP needs on Fedora (issue #208).
-  vm 'sudo dnf -y -q upgrade podman netavark aardvark-dns passt crun conmon container-selinux && sudo dnf -y -q install gcc gcc-c++ make pkgconf-pkg-config openssl-devel webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel patchelf rsync jq git audit libcap sqlite libxcrypt-compat zsh' >"$logs/packages.log" 2>&1
+  vm 'sudo dnf -y -q install podman netavark aardvark-dns passt crun conmon container-selinux gcc gcc-c++ make pkgconf-pkg-config openssl-devel webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel patchelf rsync jq git audit libcap sqlite zsh tar procps-ng && sudo dnf -y -q upgrade podman netavark aardvark-dns passt crun conmon container-selinux' >"$logs/packages.log" 2>&1
 fi
 vm 'curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal' >>"$logs/packages.log" 2>&1
 # The user manager started with the first SSH session, before dbus-user-session
@@ -116,7 +104,7 @@ vm 'mkdir -p ~/fadogen/src-tauri/resources/licenses ~/Sites ~/fadogen-bench && c
 php_image=docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1
 tests=commands::services::mode::linux_bench_tests
 step 'Laravel tree' "cd ~/Sites && podman run --rm --user 0:0 --security-opt label=disable -v \$HOME/Sites:\$HOME/Sites -w \$HOME/Sites $php_image composer create-project --no-interaction --quiet laravel/laravel benchmaria 2>&1 | tail -1; bash ~/project-setup.sh benchmaria mariadb 3306 6379"
-step 'the whole suite of the crate' '. ~/bench-env.sh; cd ~/fadogen/src-tauri && cargo test --locked --lib >/tmp/suite.log 2>&1; grep "^test result\|^    [a-z_]*::\|panicked at" /tmp/suite.log; grep -A12 "^---- " /tmp/suite.log | cut -c1-400'
+step 'the whole suite of the crate' '. ~/bench-env.sh; cd ~/fadogen/src-tauri && { cargo test --locked --lib >/tmp/suite.log 2>&1 || bench_failed "the whole suite of the crate"; }; grep "^test result\|^    [a-z_]*::\|panicked at" /tmp/suite.log; grep -A12 "^---- " /tmp/suite.log | cut -c1-400'
 step 'the Engine is detected available' ". ~/bench-env.sh; bench_test $tests::linux_bench_detects_an_available_engine | grep 'bench\]\|test result'"
 step 'native services' 'bash ~/hold-natives.sh mariadb:12:3306,redis:8:6379,mysql:9:3307,valkey:9:6380,postgresql:18:5432'
 step 'MariaDB 12 and Redis 8' '~/fadogen-bench/app/bin/mariadb/12/bin/mariadb -h127.0.0.1 -uroot -e "CREATE DATABASE IF NOT EXISTS benchmaria"; bash ~/round-trip.sh benchmaria'
@@ -126,28 +114,20 @@ step 'pod left on for the reads' ". ~/bench-env.sh; pkill -o php-fpm; bench_test
 step 'shared services and proxy' 'bash ~/shared.sh benchmaria && bash ~/proxy.sh benchmaria'
 step 'exec window of issue #204' 'bash ~/exec-gap.sh benchmaria'
 
-before=$(tart exec "$name" cat /proc/sys/kernel/random/boot_id)
-# The guest agent dies with the guest, so the call is left behind rather than waited on.
-tart exec "$name" sudo systemctl reboot >/dev/null 2>&1 &
-reboot=$!
-sleep 10
-kill "$reboot" 2>/dev/null || true
-until after=$(tart exec "$name" cat /proc/sys/kernel/random/boot_id 2>/dev/null) && [ -n "$after" ] && [ "$after" != "$before" ]; do sleep 2; done
-sleep 15
 {
-  echo "boot_id before: $before"
-  echo "boot_id after:  $after"
+  vms reboot "$name"
+  sleep 15
   # Read through the guest agent, which is no logind session.
-  tart exec "$name" bash -c 'loginctl show-user admin -p State -p Linger; sudo -u admin XDG_RUNTIME_DIR=/run/user/1000 systemctl --user show "fadogen-*-pod.service" -p Id -p ActiveState -p ActiveEnterTimestamp'
+  vms exec "$name" -- bash -c 'loginctl show-user admin -p State -p Linger; sudo -u admin XDG_RUNTIME_DIR=/run/user/$(id -u admin) systemctl --user show "fadogen-*-pod.service" -p Id -p ActiveState -p ActiveEnterTimestamp'
 } | tee -a "$logs/bench.log"
-ip=$(tart ip --wait 120 "$name")
-sed -i '' "s/^[0-9.]* /$ip /" "$keys/known_hosts"
+ip=$(vms ip "$name")
+echo "$ip $hostkey" >"$keys/known_hosts"
 step 'launch pass after the reboot' ". ~/bench-env.sh; cp ~/fadogen-bench/shared/caddy ~/fadogen-bench/app/bin/caddy; sudo setcap cap_net_bind_service=+ep ~/fadogen-bench/app/bin/caddy; bench_test $tests::linux_bench_replays_the_launch_pass | grep 'bench\] \(launch\|log\|linger\|network\)\|test result'; systemctl --user show fadogen-benchmaria-pod.service -p ActiveEnterTimestamp"
 # Issue #367: the Caddy of the pass above outlived its test process, as it
 # outlives an app killed without its shutdown, and the next pass stops it.
 step 'launch pass again, without a reboot' ". ~/bench-env.sh; bench_test $tests::linux_bench_replays_the_launch_pass | grep 'bench\] \(launch\|log\)\|test result'; echo \"caddy processes: \$(pgrep -c -x caddy)\""
 step 'admin API of the Proxy local out of reach of the pod' ". ~/bench-env.sh; bench_test $tests::linux_bench_keeps_the_admin_api_from_the_pod | grep 'bench\] \(admin\|reload\|log\)\|test result'"
-step 'admin socket of the pinned Caddy' ". ~/bench-env.sh; cd ~/fadogen/src-tauri && FADOGEN_CADDY_BINARY=\$HOME/fadogen-bench/shared/caddy cargo test --locked --lib admin_socket_tests -- --ignored --test-threads=1 2>&1 | grep '^test '"
+step 'admin socket of the pinned Caddy' ". ~/bench-env.sh; cd ~/fadogen/src-tauri && { FADOGEN_CADDY_BINARY=\$HOME/fadogen-bench/shared/caddy cargo test --locked --lib admin_socket_tests -- --ignored --test-threads=1 2>&1 || bench_failed admin_socket_tests; } | grep '^test '"
 if [ "${distro%-desktop}" = ubuntu ]; then
   # The journal is persistent on Ubuntu, and the kernel transport read without
   # -k, which implies -b, covers both boots of the bench, by profile.
@@ -158,3 +138,11 @@ if [ "$distro" = fedora ]; then
   step 'AVC denials' 'echo "AVC today: $(sudo ausearch -m avc -ts today </dev/null 2>/dev/null | grep -c "^type=AVC")"'
 fi
 echo "Logs: $logs"
+# The steps print what they measure and go on, so a failed test anywhere fails
+# the driver here, which is the verdict the VM benches workflow reports.
+failed=$(vm 'cat ~/fadogen-bench/failed-tests 2>/dev/null || true')
+if [ -n "$failed" ] || grep -q '^test result: FAILED\|panicked at' "$logs/bench.log"; then
+  if [ -n "$failed" ]; then printf '%s\n' "$failed" | sed 's/^/Failed: /' >&2; fi
+  echo "A test failed: see $logs/bench.log" >&2
+  exit 1
+fi
