@@ -1230,9 +1230,16 @@ export type NativeInstall = {
 export type NativePlanBlock = 
 /**
  *  The project's PHP version has no native build installed, and this
- *  platform's metadata serves none: no PHP-FPM could serve it.
+ *  platform's metadata does not list it: no PHP-FPM could serve it until
+ *  a build is published.
  */
-{ kind: "phpUnavailable"; version: string };
+{ kind: "phpUnavailable"; version: string } | 
+/**
+ *  The project's PHP version has no native build installed, and this
+ *  platform's metadata lists it past its end of life: no build will be
+ *  installed, the project has to move to a supported version.
+ */
+{ kind: "phpEndOfLife"; version: string };
 
 /**
  *  What a project loses by coming back native on this platform. Every case

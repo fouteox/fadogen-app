@@ -374,6 +374,13 @@ impl ErrorInfo for ServiceError {
                     version: version.clone(),
                 },
             ),
+            Self::PhpEndOfLifeNatively { version } => (
+                "phpEndOfLifeNatively",
+                "PHP {{version}} is past its end of life and has no native build to install: the project stays in the Container mode",
+                ErrorArgs::Version {
+                    version: version.clone(),
+                },
+            ),
             Self::DataCopyFailed { name, detail } => (
                 "dataCopyFailed",
                 "The data of {{name}} could not be copied: {{detail}}",

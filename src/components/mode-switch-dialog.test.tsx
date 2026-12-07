@@ -144,31 +144,67 @@ describe("the PHP line of a project coming back native", () => {
     expect(screen.getByRole("button", { name: "Install and switch" })).toBeTruthy();
   });
 
-  /** A way back refused for PHP 8.6, whose plan would otherwise move a port. */
+  test("a PHP version alone is announced without naming a database or a cache", async () => {
+    await renderDialog(
+      { target: DEV_MODE.NATIVE, showDataNotice: false, announcesLinger: false },
+      "en",
+      { ...EMPTY_NATIVE_PLAN, phpInstall: "8.6" },
+    );
+    expect(
+      screen.getByText(
+        "Here is what this machine needs before it serves this project natively; nothing is installed or written until you confirm.",
+      ),
+    ).toBeTruthy();
+    const items = screen.getAllByRole("listitem").map((item) => item.textContent);
+    expect(items).toEqual(["PHP 8.6"]);
+  });
+
+  /** A way back refused for PHP 9.0, whose plan would otherwise move a port. */
   const blocked: NativeSwitchPlan = {
     ...EMPTY_NATIVE_PLAN,
     envWrites: [{ key: "DB_PORT", value: "3307", port: 3307 }],
-    blocked: { kind: "phpUnavailable", version: "8.6" },
+    blocked: { kind: "phpUnavailable", version: "9.0" },
+  };
+
+  /** A way back refused for PHP 8.1, listed past its end of life. */
+  const endOfLife: NativeSwitchPlan = {
+    ...EMPTY_NATIVE_PLAN,
+    envWrites: [{ key: "DB_PORT", value: "3307", port: 3307 }],
+    blocked: { kind: "phpEndOfLife", version: "8.1" },
   };
 
   test.each([
     [
       "en",
-      /PHP 8.6 has no native build on this system yet: the project stays in the Container mode until one is published/,
+      blocked,
+      /PHP 9.0 has no native build on this system yet: the project stays in the Container mode until one is published/,
       "Switch to Native mode",
     ],
     [
       "fr",
-      /PHP 8.6 n'a pas encore de version native sur ce système : le projet reste en mode conteneur/,
+      blocked,
+      /PHP 9.0 n'a pas encore de version native sur ce système : le projet reste en mode conteneur/,
+      "Basculer en mode natif",
+    ],
+    [
+      "en",
+      endOfLife,
+      /PHP 8.1 is past its end of life and has no native build to install: move the project to a supported PHP version/,
+      "Switch to Native mode",
+    ],
+    [
+      "fr",
+      endOfLife,
+      /PHP 8.1 est en fin de vie et n'a plus de version native à installer : passez le projet sur une version de PHP maintenue/,
       "Basculer en mode natif",
     ],
   ])(
-    "a version this system serves no build of refuses the switch, in %s",
-    async (language, text, confirm) => {
+    "a version this system installs no build of refuses the switch, in %s",
+    async (language, refusedPlan, text, confirm) => {
       await renderDialog(
         { target: DEV_MODE.NATIVE, showDataNotice: false, announcesLinger: false },
         language,
-        blocked,
+        refusedPlan,
       );
       expect(screen.getByText(text)).toBeTruthy();
       // Nothing the refused plan would do is offered.
@@ -184,7 +220,7 @@ describe("the PHP line of a project coming back native", () => {
       blocked,
     );
     expect(
-      screen.getByText(/PHP 8.6 has no native build on this system yet/).textContent,
+      screen.getByText(/PHP 9.0 has no native build on this system yet/).textContent,
     ).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Switch to Container mode" }).hasAttribute("disabled"),

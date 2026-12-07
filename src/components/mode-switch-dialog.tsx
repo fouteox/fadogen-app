@@ -78,6 +78,11 @@ function blockText(block: NativePlanBlock, t: TFunction): string {
         "PHP {{version}} has no native build on this system yet: the project stays in the Container mode until one is published.",
         { version: block.version },
       );
+    case "phpEndOfLife":
+      return t(
+        "PHP {{version}} is past its end of life and has no native build to install: move the project to a supported PHP version to bring it back native.",
+        { version: block.version },
+      );
   }
 }
 
@@ -145,7 +150,7 @@ export function ModeSwitchDialog({
       ? blockText(plan.blocked, t)
       : acts
         ? t(
-            "This project runs its database and its cache in its pod. Here is what this machine needs before it serves them natively; nothing is installed or written until you confirm.",
+            "Here is what this machine needs before it serves this project natively; nothing is installed or written until you confirm.",
           )
         : t("This project can come back right away. Here is what it leaves behind on this system.")
     : showDataNotice

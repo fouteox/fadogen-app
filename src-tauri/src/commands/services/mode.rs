@@ -1,14 +1,17 @@
 //! Tauri commands for mode management.
 
+use std::collections::HashMap;
+
 use tauri::State;
 
 use crate::AppState;
 use crate::domain::projects::DevMode;
+use crate::domain::projects::model::VERSION_DEFAULT;
 use crate::domain::services::caddy;
 use crate::domain::services::core::ServiceId;
 use crate::domain::services::core::versioned_runtime;
 use crate::domain::services::datastore::model::ServicesMetadata;
-use crate::domain::services::error::Result as ServiceResult;
+use crate::domain::services::error::{Result as ServiceResult, ServiceError};
 use crate::domain::services::mode::Platform;
 use crate::domain::services::mode::manager::{
     ModeHandles, ProjectSwitch, ProjectTarget, get_mode_status as get_status, observable_units,
@@ -21,6 +24,7 @@ use crate::domain::services::mode::native_plan::{
 use crate::domain::services::mode::projects::{ProjectPod, ProjectPodState};
 use crate::domain::services::mode::{data_copy, probe, projects, units};
 use crate::domain::services::php;
+use crate::domain::services::php::model::PhpVersionMeta;
 use crate::error::Result;
 use crate::infra::paths;
 use crate::infra::podman::PodmanPort;
@@ -301,14 +305,7 @@ async fn native_switch_plan(
         garage: inputs.derived.shared.s3_endpoint.is_some(),
     };
     let (metadata, builds) = read_native_builds(state, probes).await?;
-    // The PHP metadata is only read for a version nothing serves natively
-    // yet: a project that needs nothing never waits on it.
-    let php_metadata =
-        if PhpLine::is_installed(&inputs.php_version, php::manager::is_version_installed) {
-            None
-        } else {
-            Some(versioned_runtime::require_metadata(&state.php.service).await?)
-        };
+    let php_metadata = php_metadata_for(state, &inputs.php_version).await?;
     let php = php_metadata
         .as_ref()
         .map_or(PhpLine::Installed, |metadata| {
@@ -328,6 +325,32 @@ async fn native_switch_plan(
     Ok((inputs, plan))
 }
 
+/// The PHP metadata the plan reads for a version no native build of is
+/// installed, `None` for one that is: a project that needs nothing never
+/// waits on it. The cache lives as long as the app, so a version it does not
+/// list, perhaps published since, earns one fresh read before the plan
+/// refuses the way back; an unreachable network keeps the cached answer. A
+/// version listed past its end of life stays there, no read changes it.
+async fn php_metadata_for(
+    state: &AppState,
+    version: &str,
+) -> Result<Option<HashMap<String, PhpVersionMeta>>> {
+    if PhpLine::is_installed(version, php::manager::is_version_installed) {
+        return Ok(None);
+    }
+    let cached = versioned_runtime::require_metadata(&state.php.service).await?;
+    if !matches!(PhpLine::missing(version, &cached), PhpLine::Unserved(_)) {
+        return Ok(Some(cached));
+    }
+    match versioned_runtime::refresh_metadata(&state.php.service).await {
+        Ok(fresh) => Ok(Some(fresh)),
+        Err(e) => {
+            log::warn!("[Mode] PHP metadata not refreshed, the cached one stands: {e}");
+            Ok(Some(cached))
+        }
+    }
+}
+
 /// Everything the plan asks for, run before the switch itself: a refusal
 /// here leaves the project exactly where it was, in its pod, with nothing
 /// installed and nothing written (ADR 0025).
@@ -341,12 +364,25 @@ async fn apply_native_plan(state: &AppState, project_id: &str, accepted: bool) -
     plan.require_consent(accepted)?;
     // First: the project renders to the PHP-FPM of its version the moment
     // the switch completes, and the services below serve nothing without it.
+    // A version another gesture installed since the plan was read is the
+    // install done, not a failure.
     if let Some(version) = &plan.php_install {
-        state
+        match state
             .php
             .service
             .download_version(&state.emitter, version)
-            .await?;
+            .await
+        {
+            Ok(()) | Err(ServiceError::AlreadyInstalled(_)) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    // The FPM starts here, while the project still runs in its pod: one
+    // that cannot start refuses the switch instead of leaving a Native
+    // project nothing serves. The `default` sentinel follows the default
+    // version, whose FPM runs for every launch.
+    if inputs.php_version != VERSION_DEFAULT {
+        php::start_fpm_internal(&inputs.php_version, state.php.running_fpm.clone()).await?;
     }
     for install in &plan.installs {
         // Auto-start on: the project renders to this instance the moment
@@ -403,17 +439,26 @@ pub async fn set_project_mode(
     mode: DevMode,
     plan_accepted: bool,
 ) -> Result<()> {
+    set_mode(&state, &project_id, mode, plan_accepted).await
+}
+
+async fn set_mode(
+    state: &AppState,
+    project_id: &str,
+    mode: DevMode,
+    plan_accepted: bool,
+) -> Result<()> {
     let target = match mode {
         DevMode::Native => {
             // Before the switch, never during: an install or a write that
             // fails leaves a container project untouched, and the developer
             // retries.
-            apply_native_plan(&state, &project_id, plan_accepted).await?;
+            apply_native_plan(state, project_id, plan_accepted).await?;
             ProjectTarget::Native
         }
         DevMode::Container => ProjectTarget::Container(true),
     };
-    apply_project_target(&state, &project_id, target).await
+    apply_project_target(state, project_id, target).await
 }
 
 /// Switches one project's pod on or off without leaving the Container mode
@@ -438,7 +483,6 @@ async fn apply_project_target(
     project_id: &str,
     target: ProjectTarget,
 ) -> Result<()> {
-    use crate::domain::services::error::ServiceError;
     match switch_project_target(state, project_id, target).await {
         // NotDeposited and NotInContainerMode only exist for the internal
         // reconciliation; an explicit target always decides the mode.
@@ -1049,6 +1093,67 @@ mod tests {
     fn test_state(pool: SqlitePool) -> AppState {
         let emitter: EventEmitter = Arc::new(|_: &str, _: serde_json::Value| {});
         AppState::new(pool, emitter)
+    }
+
+    #[sqlx::test]
+    async fn a_php_line_with_no_native_build_keeps_the_project_in_its_pod(pool: SqlitePool) {
+        // The whole command path, not the plan alone: a Native gesture the
+        // developer validated is still refused before anything moves when
+        // no PHP-FPM could serve the project, and the project stays in the
+        // Container mode it was in (ADR 0025).
+        use crate::domain::services::core::versioned_runtime::RuntimeMetadata;
+        // The plan reads the reference copies under the app data directory,
+        // set once per process: any empty one holds no pod of this project.
+        if paths::app_data_dir().is_err() {
+            paths::init_test_app_data_dir(tempfile::tempdir().expect("app data").keep());
+        }
+        let state = test_state(pool);
+        let tree = tempfile::tempdir().expect("project tree");
+        std::fs::write(tree.path().join(".env"), "").expect("write .env");
+        let repo = SqliteProjectRepository::new(state.db.clone());
+        let project = repo
+            .create(
+                CreateProjectRequest {
+                    name: "legacy".into(),
+                    path: tree.path().display().to_string(),
+                    watched_directory_id: None,
+                    mode: DevMode::Container,
+                    container_born_on: false,
+                    octane: false,
+                },
+                "https://legacy.dev.localhost",
+                "5.6",
+            )
+            .await
+            .expect("create project");
+        // Both metadata caches seeded: no network read. 5.6 is listed past
+        // its end of life, which no fresh read would change.
+        *state.datastore.service.metadata_cache().write().await = Some(ServicesMetadata::default());
+        *state.php.service.metadata_cache().write().await = Some(
+            [(
+                "5.6".to_string(),
+                PhpVersionMeta {
+                    latest: "5.6.40".to_string(),
+                    filename: "php-5.6.tar.gz".to_string(),
+                    sha256: "sha".to_string(),
+                    is_eol: true,
+                },
+            )]
+            .into(),
+        );
+
+        let refused = set_mode(&state, &project.id, DevMode::Native, true).await;
+        assert!(
+            matches!(
+                refused,
+                Err(crate::error::AppError::Service(ServiceError::PhpEndOfLifeNatively { ref version }))
+                    if version == "5.6"
+            ),
+            "{refused:?}"
+        );
+        let after = repo.get_by_id(&project.id).await.expect("read project");
+        assert_eq!(after.mode, DevMode::Container);
+        assert_eq!(after.php_version, "5.6");
     }
 
     #[sqlx::test]

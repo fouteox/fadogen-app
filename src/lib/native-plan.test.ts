@@ -31,7 +31,10 @@ describe("isNativePlanEmpty", () => {
   });
 
   test("a blocked way back has to be seen", () => {
-    expect(isNativePlanEmpty(plan({ blocked: { kind: "phpUnavailable", version: "8.6" } }))).toBe(
+    expect(isNativePlanEmpty(plan({ blocked: { kind: "phpUnavailable", version: "9.0" } }))).toBe(
+      false,
+    );
+    expect(isNativePlanEmpty(plan({ blocked: { kind: "phpEndOfLife", version: "8.1" } }))).toBe(
       false,
     );
   });
@@ -63,9 +66,10 @@ describe("nativePlanActs", () => {
     expect(
       nativePlanActs(plan({ warnings: [{ kind: "sharedServiceUnavailable", service: "garage" }] })),
     ).toBe(false);
-    expect(nativePlanActs(plan({ blocked: { kind: "phpUnavailable", version: "8.6" } }))).toBe(
+    expect(nativePlanActs(plan({ blocked: { kind: "phpUnavailable", version: "9.0" } }))).toBe(
       false,
     );
+    expect(nativePlanActs(plan({ blocked: { kind: "phpEndOfLife", version: "8.1" } }))).toBe(false);
   });
 });
 

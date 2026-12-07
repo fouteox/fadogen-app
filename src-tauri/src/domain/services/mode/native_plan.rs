@@ -1,12 +1,12 @@
 //! What a project needs before it comes back to the Native mode (ADR 0025).
 //!
-//! A project that runs in a pod carries its database and its cache there.
-//! Coming back native needs the same engine at the same major, listening
-//! where the project's `.env` says, the rule of same version that lets the
-//! logical copy cross. This module answers what is missing, from the
-//! metadata the current platform serves, and never from its name: a case
-//! fires where the metadata has no entry, which today happens on Windows
-//! only.
+//! A project that runs in a pod carries its PHP line, its database and its
+//! cache there. Coming back native needs a native PHP-FPM of that line, and
+//! the same engine at the same major, listening where the project's `.env`
+//! says, the rule of same version that lets the logical copy cross. This
+//! module answers what is missing, from the metadata the current platform
+//! serves, and never from its name: a case fires where the metadata has no
+//! entry.
 //!
 //! The answer is a plan the developer validates: nothing installs and
 //! nothing is written to the `.env` without it.
@@ -74,8 +74,11 @@ pub enum PhpLine<'a> {
     /// metadata serves one.
     Served(&'a str),
     /// No native build of the version is installed, and this platform's
-    /// metadata serves none.
+    /// metadata does not list it.
     Unserved(&'a str),
+    /// No native build of the version is installed, and this platform's
+    /// metadata lists it past its end of life, which no install takes.
+    EndOfLife(&'a str),
 }
 
 impl<'a> PhpLine<'a> {
@@ -93,6 +96,8 @@ impl<'a> PhpLine<'a> {
     pub fn missing(version: &'a str, metadata: &HashMap<String, PhpVersionMeta>) -> Self {
         if serves_install(metadata, version) {
             Self::Served(version)
+        } else if metadata.contains_key(version) {
+            Self::EndOfLife(version)
         } else {
             Self::Unserved(version)
         }
@@ -253,8 +258,13 @@ impl SharedUse {
 )]
 pub enum NativePlanBlock {
     /// The project's PHP version has no native build installed, and this
-    /// platform's metadata serves none: no PHP-FPM could serve it.
+    /// platform's metadata does not list it: no PHP-FPM could serve it until
+    /// a build is published.
     PhpUnavailable { version: String },
+    /// The project's PHP version has no native build installed, and this
+    /// platform's metadata lists it past its end of life: no build will be
+    /// installed, the project has to move to a supported version.
+    PhpEndOfLife { version: String },
 }
 
 /// What the plan asks for before a project comes back native.
@@ -287,10 +297,18 @@ impl NativeSwitchPlan {
     /// the developer decides with (ADR 0025). A blocked plan refuses it
     /// whatever was validated.
     pub fn require_consent(&self, accepted: bool) -> Result<()> {
-        if let Some(NativePlanBlock::PhpUnavailable { version }) = &self.blocked {
-            return Err(ServiceError::PhpUnavailableNatively {
-                version: version.clone(),
-            });
+        match &self.blocked {
+            Some(NativePlanBlock::PhpUnavailable { version }) => {
+                return Err(ServiceError::PhpUnavailableNatively {
+                    version: version.clone(),
+                });
+            }
+            Some(NativePlanBlock::PhpEndOfLife { version }) => {
+                return Err(ServiceError::PhpEndOfLifeNatively {
+                    version: version.clone(),
+                });
+            }
+            None => {}
         }
         if accepted || self.is_empty() {
             return Ok(());
@@ -483,6 +501,11 @@ pub fn build_plan(inputs: &NativePlanInputs<'_>) -> NativeSwitchPlan {
         PhpLine::Served(version) => plan.php_install = Some(version.to_string()),
         PhpLine::Unserved(version) => {
             plan.blocked = Some(NativePlanBlock::PhpUnavailable {
+                version: version.to_string(),
+            });
+        }
+        PhpLine::EndOfLife(version) => {
+            plan.blocked = Some(NativePlanBlock::PhpEndOfLife {
                 version: version.to_string(),
             });
         }
@@ -1513,10 +1536,9 @@ mod tests {
         assert!(plan.require_consent(false).is_err());
     }
 
-    /// The PHP lines binaries.fadogen.app served on 2026-12-07, on every
-    /// platform: 8.6 was offered in the Container mode before any native
-    /// build of it existed.
-    /// 8.1 is still listed, past its end of life.
+    /// PHP lines as binaries.fadogen.app lists them: 8.1 still listed past
+    /// its end of life, and no 9.0, a line the images could serve before
+    /// any native build of it is published.
     fn php_metadata() -> HashMap<String, PhpVersionMeta> {
         [
             ("8.1", true),
@@ -1590,24 +1612,44 @@ mod tests {
         // Nothing could serve the project natively: the switch is refused
         // whatever the developer validated, before anything moves.
         let metadata = php_metadata();
-        let php = PhpLine::missing("8.6", &metadata);
-        assert_eq!(php, PhpLine::Unserved("8.6"));
-        // A line still listed past its end of life is one the install
-        // refuses, so the plan blocks it the same way.
-        assert_eq!(PhpLine::missing("8.1", &metadata), PhpLine::Unserved("8.1"));
+        let php = PhpLine::missing("9.0", &metadata);
+        assert_eq!(php, PhpLine::Unserved("9.0"));
 
         let plan = plan_with_php(php);
         assert_eq!(plan.php_install, None);
         assert_eq!(
             plan.blocked,
             Some(NativePlanBlock::PhpUnavailable {
-                version: "8.6".to_string()
+                version: "9.0".to_string()
             })
         );
         assert!(!plan.is_empty());
         assert!(matches!(
             plan.require_consent(true),
-            Err(ServiceError::PhpUnavailableNatively { version }) if version == "8.6"
+            Err(ServiceError::PhpUnavailableNatively { version }) if version == "9.0"
+        ));
+    }
+
+    #[test]
+    fn a_php_version_past_its_end_of_life_blocks_the_way_back_for_good() {
+        // A line still listed past its end of life is one the install
+        // refuses, and no build will come: the refusal says so, rather than
+        // telling the developer to wait for one.
+        let metadata = php_metadata();
+        let php = PhpLine::missing("8.1", &metadata);
+        assert_eq!(php, PhpLine::EndOfLife("8.1"));
+
+        let plan = plan_with_php(php);
+        assert_eq!(plan.php_install, None);
+        assert_eq!(
+            plan.blocked,
+            Some(NativePlanBlock::PhpEndOfLife {
+                version: "8.1".to_string()
+            })
+        );
+        assert!(matches!(
+            plan.require_consent(true),
+            Err(ServiceError::PhpEndOfLifeNatively { version }) if version == "8.1"
         ));
     }
 }
