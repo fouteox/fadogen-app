@@ -121,6 +121,18 @@ step 'exec window of issue #204' 'bash ~/exec-gap.sh benchmaria'
   vms exec "$name" -- bash -c 'loginctl show-user admin -p State -p Linger; sudo -u admin XDG_RUNTIME_DIR=/run/user/$(id -u admin) systemctl --user show "fadogen-*-pod.service" -p Id -p ActiveState -p ActiveEnterTimestamp'
 } | tee -a "$logs/bench.log"
 ip=$(vms ip "$name")
+# The guest agent supplies the host identity again: the ubuntu-desktop guest
+# now and then presents new host keys after the reboot, issue #458. The
+# times of the key files and the boot journal say which part of the image
+# made them.
+rebooted=$(vms exec "$name" -- cat /etc/ssh/ssh_host_ed25519_key.pub)
+if [ "$rebooted" != "$hostkey" ]; then
+  {
+    echo "== SSH host key changed across the reboot"
+    vms exec "$name" -- sudo bash -c 'ls -l --time-style=full-iso /etc/ssh/ssh_host_*; journalctl -b --no-pager | grep -i "ssh-keygen\|host key\|sshd-keygen\|cloud-init" | tail -20' || true
+  } 2>&1 | tee -a "$logs/bench.log"
+  hostkey=$rebooted
+fi
 echo "$ip $hostkey" >"$keys/known_hosts"
 step 'launch pass after the reboot' ". ~/bench-env.sh; cp ~/fadogen-bench/shared/caddy ~/fadogen-bench/app/bin/caddy; sudo setcap cap_net_bind_service=+ep ~/fadogen-bench/app/bin/caddy; bench_test $tests::linux_bench_replays_the_launch_pass | grep 'bench\] \(launch\|log\|linger\|network\)\|test result'; systemctl --user show fadogen-benchmaria-pod.service -p ActiveEnterTimestamp"
 # Issue #367: the Caddy of the pass above outlived its test process, as it
