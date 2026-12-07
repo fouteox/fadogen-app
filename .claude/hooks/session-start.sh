@@ -8,12 +8,16 @@ if [ "${CLAUDE_CODE_REMOTE:-}" != "true" ]; then
 fi
 
 project="${CLAUDE_PROJECT_DIR:-$(pwd)}"
-"$project/scripts/prerequisites.sh" all
 
 # The Makefile calls vp by name, as on a machine where vite-plus is installed
 # for the user. A session takes the one the frontend dependencies carry,
-# through the environment file Claude Code reads before each command.
+# through the environment file Claude Code reads before each command. Written
+# before the prerequisites run, so a run cut at the hook's time limit still
+# leaves vp on the PATH of the next command, the frontend dependencies being
+# among the first the script installs and apt the last.
 if [ -n "${CLAUDE_ENV_FILE:-}" ]; then
   line="export PATH=\"$project/node_modules/.bin:\$PATH\""
   grep -qxF "$line" "$CLAUDE_ENV_FILE" 2>/dev/null || echo "$line" >>"$CLAUDE_ENV_FILE"
 fi
+
+"$project/scripts/prerequisites.sh" all
