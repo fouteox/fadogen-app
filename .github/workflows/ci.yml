@@ -151,8 +151,8 @@ jobs:
     # package list reused below.
     # What this trades away: the macOS-only dependencies (security-framework,
     # apple-native-keyring-store) and their call sites are not compiled here.
-    # cross-target-check.yml covers macOS and Windows on demand, and
-    # release.yml still builds all four targets.
+    # cross-target.yml builds, lints and tests macOS and Windows on every
+    # pull request, and release.yml still builds all four targets.
     # The runner is ARM64. Every service build this job qualifies is
     # published for linux-arm64 as well as linux-x86_64. Ubuntu 26.04 rather
     # than 24.04 because its Podman clears the 5.4 floor of engine.rs, which
@@ -221,7 +221,7 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      # Same settings as cross-target-check.yml, plus one: only main saves.
+      # Same settings as cross-target.yml, where only main saves too.
       # A cache saved by a pull request is visible to that pull request alone,
       # so saving there would upload the whole target directory for a single
       # reader, and every pull request opened after main has saved one starts

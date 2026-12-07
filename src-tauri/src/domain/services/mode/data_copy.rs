@@ -1356,6 +1356,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn mysql_member() -> DatabaseMember<'static> {
         DatabaseMember {
             engine: DatabaseEngine::MySql,
@@ -1366,6 +1367,7 @@ mod tests {
 
     /// The member of one engine, on the port and the major its own family
     /// takes.
+    #[cfg(unix)]
     fn member_of(engine: DatabaseEngine) -> DatabaseMember<'static> {
         match engine {
             DatabaseEngine::MariaDb => member(),
@@ -1374,6 +1376,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_mysql_dump_leaves_the_source_servers_own_transaction_history_behind() {
         // MySQL runs with GTIDs on out of the box, and its dump replays the
@@ -1408,6 +1411,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn each_engine_of_the_mysql_family_is_addressed_by_its_own_binaries() {
         // MariaDB renamed all three of its clients and MySQL kept the
@@ -1560,6 +1564,7 @@ mod tests {
         assert!(podman.calls().is_empty());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_copy_into_the_container_saves_the_member_before_loading_the_native_data() {
         // The target is dumped under the app's data directory first, then
@@ -1624,6 +1629,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_postgresql_copy_runs_every_client_in_the_member() {
         // The same frame as MariaDB, with the clients PostgreSQL ships: the
@@ -1765,6 +1771,7 @@ mod tests {
         Arc::new(|_: &str, _: serde_json::Value| {})
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_copy_back_runs_a_stopped_member_and_leaves_it_as_it_found_it() {
         // A project whose pod is switched off still carries its data out of
@@ -1850,6 +1857,7 @@ mod tests {
         assert_eq!(podman.calls().len(), 3);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_copy_back_starts_a_member_still_activating_and_so_waits_for_it() {
         // The way back carries no window of its own: whatever is not
@@ -2000,6 +2008,7 @@ mod tests {
 
     /// An empty gzip stream, base64-encoded: the smallest thing a restore
     /// can be handed that its own pipe reads to the end.
+    #[cfg(unix)]
     const EMPTY_BACKUP: &str = "H4sIAAAAAAAAAwMAAAAAAAAAAAA=";
 
     /// The clients of both engines, as fakes on a PATH of their own: each
@@ -2007,10 +2016,17 @@ mod tests {
     /// client reads from its environment first, then the ones that are
     /// handed SQL give it back on standard output, so what the shell gives a
     /// server comes back there, and the others only answer.
+    ///
+    /// The fakes are `/bin/sh` scripts found on `PATH`, as the clients are
+    /// in the images, so they and every test that runs a script against
+    /// them build on Unix only. The scripts themselves are the same on every
+    /// host, so Linux and macOS cover them for Windows too.
+    #[cfg(unix)]
     struct FakeClients {
         dir: tempfile::TempDir,
     }
 
+    #[cfg(unix)]
     impl FakeClients {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
@@ -2081,6 +2097,7 @@ mod tests {
     /// channels kept apart, with every call a client received. A phase that
     /// does not run at all is a failure of its own: these scripts are
     /// written for the `/bin/sh` of the images.
+    #[cfg(unix)]
     async fn run_phase_with_calls(
         copy: &DataCopy<'_>,
         phase: Phase,
@@ -2103,18 +2120,21 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     async fn run_phase(copy: &DataCopy<'_>, phase: Phase) -> (String, String) {
         let (stdout, stderr, _) = run_phase_with_calls(copy, phase).await;
         (stdout, stderr)
     }
 
     /// The calls of one phase to `program`.
+    #[cfg(unix)]
     async fn calls_to(copy: &DataCopy<'_>, phase: Phase, program: &str) -> Vec<String> {
         let (_, _, calls) = run_phase_with_calls(copy, phase).await;
         named(calls, program)
     }
 
     /// The calls among `calls` to `program`.
+    #[cfg(unix)]
     fn named(calls: Vec<String>, program: &str) -> Vec<String> {
         calls
             .into_iter()
@@ -2128,6 +2148,7 @@ mod tests {
 
     /// A script the port recorded, run against [`FakeClients`]: what it
     /// handed the clients on standard output and error, and every call.
+    #[cfg(unix)]
     async fn replayed(script: &str) -> (String, Vec<String>) {
         let clients = FakeClients::new();
         let output = clients.run(script).await;
@@ -2145,11 +2166,13 @@ mod tests {
     /// What the target's clients were handed by one phase, on whichever
     /// channel that phase leaves them speaking on: the backup's own phase
     /// keeps standard output for the encoder alone.
+    #[cfg(unix)]
     async fn handed_to_the_target(copy: &DataCopy<'_>, phase: Phase) -> String {
         let (stdout, stderr) = run_phase(copy, phase).await;
         format!("{stdout}{stderr}")
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_postgresql_copy_hands_each_side_the_rows_under_its_own_role() {
         // The two sides share no role: in the pod the objects belong to the
@@ -2202,6 +2225,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_backup_phase_yields_nothing_but_the_backup() {
         // Standard output is the channel the backup travels on, and the
@@ -2242,6 +2266,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_database_name_cannot_break_out_of_the_copy_scripts() {
         // The name comes from the project's `.env`, which the developer
@@ -2566,6 +2591,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_extension_probe_asks_the_native_catalog_what_only_a_superuser_creates() {
         // The load runs under the owner role, which cannot create an
@@ -2628,6 +2654,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_database_name_cannot_break_out_of_the_extension_probe() {
         let dir = tempfile::tempdir().unwrap();

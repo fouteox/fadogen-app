@@ -116,7 +116,9 @@ jobs:
       # the build binaries.fadogen.app publishes for this platform, starts a
       # throwaway instance on free loopback ports under a temporary directory
       # and reaches it with the values the generation writes. One at a time,
-      # as on Linux: each test starts a server and takes ports.
+      # as on Linux: each test starts a server and takes ports. Windows runs
+      # the Reverb test alone: binaries.fadogen.app publishes no Typesense and
+      # no Garage for it, so their tests build on macOS and Linux only.
       - name: Qualify the generated .env against the native services
         if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
         timeout-minutes: 15
