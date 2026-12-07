@@ -168,15 +168,17 @@ jobs:
 
       # macOS: the app keeps its credentials and its authority in the default
       # keychain, which a desktop session unlocks at login. The runner gets a
-      # fresh one, unlocked for the whole job. Then SecurityAgent asks for
-      # credentials before an authority gains trust in the user's domain,
-      # where the app records it. The runner account's password is unknown,
-      # and dscl refuses to reset it without the old one, so the job adds an
-      # administrator only it knows the password of, and a background watcher
-      # types both in, as the user would, for the rest of the job.
-      # The preflight trusts an authority of its own the same way, so a
-      # dialog the watcher cannot answer fails here, with a capture of the
-      # screen.
+      # fresh one, unlocked for the whole job. Then SecurityAgent asks for the
+      # session owner's password before an authority gains trust in the user's
+      # domain, where the app records it: the right is hardcoded to the owner,
+      # so an administrator's credentials do not answer it and the
+      # authorization database cannot relax it. The runner's own password is
+      # unknown, so the job resets it with sysadminctl, which root may do
+      # without the old one, and a background watcher types the owner's name
+      # and that password, as the user would, for the rest of the job. sudo
+      # stays passwordless through its own sudoers rule. The preflight trusts
+      # an authority of its own the same way, so a dialog the watcher cannot
+      # answer fails here, with a capture of the screen.
       - name: Consent to the trust store on macOS
         if: runner.os == 'macOS'
         run: |
@@ -187,17 +189,13 @@ jobs:
           security unlock-keychain -p e2e "$keychain"
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           security default-keychain -d user -s "$keychain"
-          admin=fadogen-e2e
           password="$(openssl rand -hex 16)"
           echo "::add-mask::$password"
-          sudo sysadminctl -addUser "$admin" -password "$password" -admin
-          dscl . -authonly "$admin" "$password"
-          # The right asks for the session owner, whose password is unknown:
-          # an administrator's credentials answer it instead.
-          sudo security authorizationdb write com.apple.trust-settings.user authenticate-admin
+          sudo sysadminctl -resetPasswordFor "$USER" -newPassword "$password"
+          dscl . -authonly "$USER" "$password"
           consent="$RUNNER_TEMP/e2e/consent"
           mkdir -p "$consent"
-          nohup osascript -l JavaScript e2e/consent/macos-security-agent.js "$admin" "$password" \
+          nohup osascript -l JavaScript e2e/consent/macos-security-agent.js "$USER" "$password" \
             >"$consent/macos-security-agent.log" 2>&1 &
           dir=$(mktemp -d)
           cat >"$dir/ca.cnf" <<'EOF'
