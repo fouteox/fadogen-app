@@ -200,9 +200,10 @@ jobs:
       # suite passes against empty files, and downloading ~180 MB of pinned
       # binaries on every pull request would make the guard slow and hostage
       # to four third-party services. The real binaries stay in release.yml.
+      # Three fetch attempts of at most 490 seconds each, then the install.
       - name: Prerequisites
         id: prerequisites
-        timeout-minutes: 15
+        timeout-minutes: 30
         run: scripts/prerequisites.sh system
 
       # Same reasoning as the frontend job: independent defects should surface

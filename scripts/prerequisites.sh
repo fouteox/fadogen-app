@@ -59,23 +59,34 @@ install_system_packages() {
   fi
 
   echo "prerequisites: installing ${missing[*]}"
-  # The cloud session image writes its own /etc/zsh/zshrc, and dpkg stops on
-  # a changed configuration file to ask, which nobody can answer here: the
-  # options keep the file already there. Mirrors fail often enough that a
-  # single attempt would turn a run red on infrastructure rather than on the
-  # code.
-  local attempt
+  # Mirrors fail often enough that a single attempt would turn a run red on
+  # infrastructure rather than on the code, and they also stall: a request
+  # that stops answering held a silent apt-get until the job timed out, so
+  # the loop never retried (issue #450). Each request now gives up after 30
+  # seconds and is retried, a lock held by the runner's own apt timers is
+  # waited for, and each attempt only fetches, under a bound of its own, so a
+  # killed attempt never interrupts dpkg.
+  local apt=(apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30
+    -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
+  local attempt fetched=
   for attempt in 1 2 3; do
-    if quietly as_root apt-get update &&
-      quietly as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y \
-        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "${missing[@]}"; then
-      return
+    if quietly as_root timeout 120 "${apt[@]}" update &&
+      quietly as_root timeout 360 "${apt[@]}" install -y --download-only "${missing[@]}"; then
+      fetched=1
+      break
     fi
-    echo "prerequisites: apt-get failed, attempt ${attempt} of 3" >&2
+    echo "prerequisites: apt-get failed or stalled, attempt ${attempt} of 3" >&2
     if [ "$attempt" -lt 3 ]; then sleep 10; fi
   done
-  echo "prerequisites: apt-get failed after 3 attempts" >&2
-  return 1
+  if [ -z "$fetched" ]; then
+    echo "prerequisites: apt-get failed after 3 attempts" >&2
+    return 1
+  fi
+  # From the cache the loop filled. The cloud session image writes its own
+  # /etc/zsh/zshrc, and dpkg stops on a changed configuration file to ask,
+  # which nobody can answer here: the options keep the file already there.
+  quietly as_root env DEBIAN_FRONTEND=noninteractive "${apt[@]}" install -y \
+    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "${missing[@]}"
 }
 
 # tauri.conf.json bundles globs of src-tauri/resources/, which is gitignored
