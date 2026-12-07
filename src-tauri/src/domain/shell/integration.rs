@@ -767,6 +767,20 @@ mod tests {
         const BLOCK: &str = "# Added by Fadogen: puts its bin directory first on PATH\n\
              if [ -r '/app/shell/env' ]; then . '/app/shell/env'; fi\n";
 
+        /// Whether read-only permissions refuse this process a write. Root
+        /// writes through them, as in a Claude Code cloud session, where the
+        /// tests that need a refusal skip that part and say so.
+        fn permissions_refuse_writes() -> bool {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = TempDir::new().unwrap();
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+            let refused = std::fs::write(dir.path().join("probe"), b"").is_err();
+            if !refused {
+                eprintln!("skipped: this process writes through read-only permissions");
+            }
+            refused
+        }
+
         fn dirs(home: &Path) -> ShellDirs {
             ShellDirs {
                 home: home.to_path_buf(),
@@ -1277,6 +1291,9 @@ mod tests {
         #[test]
         fn an_unwritable_generated_file_comes_back_as_a_warning() {
             use std::os::unix::fs::PermissionsExt;
+            if !permissions_refuse_writes() {
+                return;
+            }
             let shims = shims();
             let home = TempDir::new().unwrap();
             let conf_d = home.path().join(".config/fish/conf.d");
@@ -1590,6 +1607,17 @@ mod tests {
                 Duration::from_secs(5),
             )
             .unwrap();
+            assert_eq!(warnings, vec![]);
+            let conf_d = home.path().join(".config/fish/conf.d");
+            assert_eq!(std::fs::read_dir(&conf_d).unwrap().count(), 1);
+            assert_eq!(
+                std::fs::read_to_string(conf_d.join("fadogen.fish")).unwrap(),
+                format!("{GENERATED_HEADER}\n{}\n", fish_line(&shims))
+            );
+
+            if !permissions_refuse_writes() {
+                return;
+            }
             let unwritable = integrate(
                 &fish,
                 &path,
@@ -1598,14 +1626,6 @@ mod tests {
                 Duration::from_secs(5),
             )
             .unwrap();
-
-            assert_eq!(warnings, vec![]);
-            let conf_d = home.path().join(".config/fish/conf.d");
-            assert_eq!(std::fs::read_dir(&conf_d).unwrap().count(), 1);
-            assert_eq!(
-                std::fs::read_to_string(conf_d.join("fadogen.fish")).unwrap(),
-                format!("{GENERATED_HEADER}\n{}\n", fish_line(&shims))
-            );
             assert_eq!(unwritable.len(), 1, "{unwritable:?}");
             assert!(matches!(
                 unwritable[0].reason,
@@ -1773,6 +1793,9 @@ mod tests {
         #[test]
         fn a_read_only_startup_file_is_skipped_untouched() {
             use std::os::unix::fs::PermissionsExt;
+            if !permissions_refuse_writes() {
+                return;
+            }
             app_data();
             let temp = TempDir::new().unwrap();
             let rc = temp.path().join(".zprofile");

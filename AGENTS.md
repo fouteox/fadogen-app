@@ -27,6 +27,10 @@ lance aussi les tests de `tools/go-notices`, l'outil des notices de Caddy, Mailp
 qui demandent Go : la commande `go` télécharge au besoin la chaîne que fixe son `go.mod`. `make check`
 fait les gardes, formatage, lints et types, et `make verify` les deux. `make help` liste le reste, dont les bancs qui demandent Podman ou une VM Incus. Parmi eux, `make test-linux-bench` joue le code du mode conteneur sur une VM Linux jetable : voir `docs/testing/container-mode-linux-code-bench.md`. Le workflow VM benches, `.github/workflows/vm-benches.yml`, lance ces bancs de VM sur un runner GitHub hébergé : un agent le déclenche par l'API et lit ses journaux, sans aucune machine locale.
 
+Une session cloud de Claude Code prépare sa machine par le hook SessionStart de `.claude/settings.json`, qui lance `scripts/prerequisites.sh all` : paquets système, ressources factices de `src-tauri/resources/`, composants clippy et rustfmt, dépendances du front, et le relevé de cargo, uv, Go et Bun. Le job Rust de `ci.yml` et le banc de déploiement de `vm-benches.yml` lancent le même script en mode `system`, si bien qu'un paquet ajouté pour la CI atteint aussi les sessions. `make verify` y tourne ensuite sans autre geste.
+
+Une session lance un banc hébergé par `gh api -X POST repos/fouteox/fadogen-app/actions/workflows/<fichier>/dispatches -f ref=<branche>`, le workflow devant exister sur la branche visée. VM benches prend en plus `-f inputs[bench]=…`, qui vaut `all`, `deployment` ou `linux-code`. Le run se retrouve par `gh api "repos/fouteox/fadogen-app/actions/workflows/<fichier>/runs?branch=<branche>"`, ses jobs par `gh api repos/fouteox/fadogen-app/actions/runs/<run>/jobs`, et le journal d'un job se lit par `gh api repos/fouteox/fadogen-app/actions/jobs/<job>/logs`.
+
 Le workflow Cross-target check, `.github/workflows/cross-target-check.yml`, joue `cargo check` et `cargo clippy --all-targets` sur macOS et sur Windows, que `ci.yml` ne compile pas. Il ne part qu'à la main, lancé par le mainteneur, chaque minute étant facturée.
 
 Rust, depuis `src-tauri/` : `cargo check`, `cargo test`, `cargo clippy`, `cargo fmt --check`.

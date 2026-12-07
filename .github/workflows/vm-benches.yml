@@ -51,41 +51,14 @@ jobs:
           persist-credentials: false
 
       # The controller compiles and runs the crate's deployment tests on the
-      # runner, against the VM: the package list of the Rust job of ci.yml.
-      - name: Install Linux dependencies
-        timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          for attempt in 1 2 3; do
-            if sudo apt-get update && sudo apt-get install -y \
-                 libwebkit2gtk-4.1-dev \
-                 libappindicator3-dev \
-                 librsvg2-dev \
-                 patchelf \
-                 libcap2-bin \
-                 xdg-utils; then
-              exit 0
-            fi
-            echo "::warning::apt-get failed (attempt ${attempt}/3)"
-            if [ "$attempt" -lt 3 ]; then sleep 10; fi
-          done
-          echo "::error::apt-get failed after 3 attempts"
-          exit 1
+      # runner, against the VM: the system packages and stub resources of the
+      # Rust job of ci.yml, from the same script.
+      - name: Prerequisites
+        timeout-minutes: 15
+        run: scripts/prerequisites.sh system
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         timeout-minutes: 10
-
-      # The same empty resources as ci.yml: tauri-build only reads their names.
-      - name: Stub bundled resources
-        run: |
-          mkdir -p src-tauri/resources/licenses
-          touch src-tauri/resources/php-ci.placeholder \
-                src-tauri/resources/caddy \
-                src-tauri/resources/cloudflared \
-                src-tauri/resources/cacert.pem \
-                src-tauri/resources/mailpit \
-                src-tauri/resources/composer.phar \
-                src-tauri/resources/fadogen-shim
 
       - name: Prepare Incus
         timeout-minutes: 10

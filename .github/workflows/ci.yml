@@ -147,8 +147,7 @@ jobs:
     # Linux rather than macOS: development happens on macOS, so its per-OS
     # branches get compiled locally many times a day, while src/ names
     # target_os = "linux" more often than any other target and nothing else
-    # compiles that set before a release tag. release.yml carries the apt
-    # package list reused below.
+    # compiles that set before a release tag.
     # What this trades away: the macOS-only dependencies (security-framework,
     # apple-native-keyring-store) and their call sites are not compiled here.
     # cross-target-check.yml covers macOS and Windows on demand, and
@@ -170,44 +169,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      # Same package list as release.yml, which builds the Linux targets: apt
-      # against the mirrors fails often enough that a bare install would turn
-      # this guard red on infrastructure rather than on the code under review.
-      # The loop is restructured rather than copied. release.yml's version
-      # ended each iteration on `[ "$i" -lt 3 ] && ... && sleep 10`, and bash
-      # applies `set -e` to the last command of an AND-OR list only, so a false
-      # `[ "$i" -lt 3 ]` on the third attempt did not abort the script: it
-      # became the loop's exit status instead. That loop was the last command
-      # of its `run:` block, so the status was the script's too and the step
-      # did go red after three failures. What reported the failure was line
-      # order, not `set -e`. Measured with `bash -e <script>`, the shell of a
-      # Linux `run:` step, under bash 3.2.57 and 5.3.15: three failed attempts
-      # exit 1 as that loop stood, and 0 with any line appended after it. The
-      # first line added there would have turned the step green with none of
-      # the dependencies installed. #99 has since given release.yml this shape.
-      - name: Install Linux dependencies
-        id: system-deps
-        timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          for attempt in 1 2 3; do
-            if sudo apt-get update && sudo apt-get install -y \
-                 libwebkit2gtk-4.1-dev \
-                 libappindicator3-dev \
-                 librsvg2-dev \
-                 patchelf \
-                 libcap2-bin \
-                 podman \
-                 xdg-utils \
-                 zsh; then
-              exit 0
-            fi
-            echo "::warning::apt-get failed (attempt ${attempt}/3)"
-            if [ "$attempt" -lt 3 ]; then sleep 10; fi
-          done
-          echo "::error::apt-get failed after 3 attempts"
-          exit 1
 
       # This SHA is the action's `stable` branch, so it still installs whatever
       # stable is on the day it runs: the pin freezes the action's code, not
@@ -232,29 +193,17 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # tauri.conf.json declares `bundle.resources` globs into
-      # src-tauri/resources/, which is gitignored and filled by
-      # `vp run setup:binaries`. tauri-build fails the build script when a glob
-      # matches nothing, in `cargo check` too and long before any bundling, so
-      # without this step every cargo command below dies on a missing PHP
-      # tarball. Downloading ~180 MB of pinned binaries from four third-party
-      # services on every pull request would make the guard slow and hostage to
-      # their availability. The globs only ever look at names, and nothing this
-      # job runs reads the contents: the whole suite passes against empty
-      # files. The real binaries stay where they matter, in release.yml. The
-      # licenses directory is mapped as a directory, which must exist and may
-      # be empty.
-      - name: Stub bundled resources
-        id: resources
-        run: |
-          mkdir -p src-tauri/resources/licenses
-          touch src-tauri/resources/php-ci.placeholder \
-                src-tauri/resources/caddy \
-                src-tauri/resources/cloudflared \
-                src-tauri/resources/cacert.pem \
-                src-tauri/resources/mailpit \
-                src-tauri/resources/composer.phar \
-                src-tauri/resources/fadogen-shim
+      # The system packages and the stub resources of src-tauri/resources/,
+      # from the script a Claude Code cloud session runs at its start, so the
+      # two cannot drift. tauri-build fails every cargo command when a bundled
+      # resource glob matches nothing, and only reads the names: the whole
+      # suite passes against empty files, and downloading ~180 MB of pinned
+      # binaries on every pull request would make the guard slow and hostage
+      # to four third-party services. The real binaries stay in release.yml.
+      - name: Prerequisites
+        id: prerequisites
+        timeout-minutes: 15
+        run: scripts/prerequisites.sh system
 
       # Same reasoning as the frontend job: independent defects should surface
       # together, so each check below runs even after a failed sibling. The
@@ -266,7 +215,7 @@ jobs:
       # is the one cargo command here that needs neither --workspace nor
       # --locked, and it rejects the latter outright.
       - name: Rustfmt
-        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' }}
         timeout-minutes: 5
         working-directory: src-tauri
         run: cargo fmt --check
@@ -290,7 +239,7 @@ jobs:
       # the clippy step: on a warning it exits 0, and only a compilation error
       # makes it fail.
       - name: Cargo check
-        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' }}
         timeout-minutes: 20
         working-directory: src-tauri
         run: cargo check --workspace --locked
@@ -305,13 +254,13 @@ jobs:
       # which packages those are, hence --workspace next to it rather than
       # instead of it.
       - name: Clippy
-        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' }}
         timeout-minutes: 20
         working-directory: src-tauri
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Cargo test
-        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' }}
         timeout-minutes: 20
         working-directory: src-tauri
         run: cargo test --workspace --locked
@@ -325,7 +274,7 @@ jobs:
       # would compile it on every run.
       - name: Install cargo-about
         id: cargo-about
-        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' }}
         timeout-minutes: 5
         uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
         with:
@@ -348,7 +297,7 @@ jobs:
       # Composer serve the generation bench further down, which also keeps
       # Composer's download cache in there.
       - name: Resolve published service versions
-        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' }}
         id: service-fixtures
         run: |
           case "$(uname -m)" in
@@ -382,7 +331,7 @@ jobs:
       # nothing installed and keeps nothing behind. The Reverb one starts
       # nothing: it reads the credentials out of the published archive.
       - name: Qualify the generated .env against the native services
-        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' }}
         timeout-minutes: 10
         working-directory: src-tauri
         env:
@@ -402,7 +351,7 @@ jobs:
       # JavaScript install is answered without starting vp, which this job
       # never installs.
       - name: Qualify the generation against the real Composer and Laravel
-        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' }}
         timeout-minutes: 10
         working-directory: src-tauri
         env:
@@ -417,7 +366,7 @@ jobs:
       # the same file. Unloading the profile leaves the image's server as its
       # image describes it, and the check fails if one is still loaded.
       - name: Unload the host's mysqld AppArmor profile
-        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' }}
         timeout-minutes: 2
         run: |
           grep -l /usr/sbin/mysqld /etc/apparmor.d/* 2>/dev/null | while read -r profile; do
@@ -434,7 +383,7 @@ jobs:
       # and networks. All but the first carry a project's data across both
       # switches between two real servers, one playing the native instance.
       - name: Qualify pinned database images
-        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' }}
         timeout-minutes: 20
         working-directory: src-tauri
         env:
