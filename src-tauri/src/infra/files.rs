@@ -102,6 +102,17 @@ fn replace(
     #[cfg(not(unix))]
     let _ = mode;
 
+    // One rename replaces a copy nothing holds, so the path never goes
+    // missing. Only a copy a running process maps is refused, and only that
+    // one is set aside first.
+    #[cfg(windows)]
+    let staged = match staged.persist(target) {
+        Ok(_) => {
+            remove_set_aside(target);
+            return Ok(true);
+        }
+        Err(refused) => refused.file,
+    };
     #[cfg(windows)]
     let set_aside = move_aside(target)?;
     staged.persist(target).map_err(|e| e.error)?;
@@ -147,16 +158,7 @@ fn move_aside(target: &Path) -> io::Result<Option<std::path::PathBuf>> {
         return Ok(None);
     };
     let prefix = format!("{name}.");
-    for entry in std::fs::read_dir(dir)?.flatten() {
-        let set_aside = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".old"));
-        if set_aside {
-            // Fails while a process still runs it, retried at the next replacement.
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
+    remove_set_aside(target);
     if !target.exists() {
         return Ok(None);
     }
@@ -167,6 +169,30 @@ fn move_aside(target: &Path) -> io::Result<Option<std::path::PathBuf>> {
         .keep()
         .map_err(|e| e.error)?;
     Ok(Some(set_aside))
+}
+
+/// Removes the copies of `target` set aside by earlier replacements that
+/// nothing runs any more. One a process still runs stays, and goes at a
+/// later replacement.
+#[cfg(any(windows, test))]
+fn remove_set_aside(target: &Path) {
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name().and_then(|n| n.to_str()))
+    else {
+        return;
+    };
+    let prefix = format!("{name}.");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let set_aside = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".old"));
+        if set_aside {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 #[cfg(test)]
