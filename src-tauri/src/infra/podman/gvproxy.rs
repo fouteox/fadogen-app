@@ -69,7 +69,13 @@ pub fn stop_orphan() -> Option<u32> {
     let runtime_dir = runtime_dir();
     let pid_file = runtime_dir.join("gvproxy.pid");
     let pid = read_pid(&pid_file)?;
-    let mut system = System::new();
+    let mut system = match System::new() {
+        Ok(system) => system,
+        Err(e) => {
+            log::warn!("[Machine] gvproxy {pid} not inspected, no process table: {e}");
+            return None;
+        }
+    };
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&[Pid::from_u32(pid)]),
         true,

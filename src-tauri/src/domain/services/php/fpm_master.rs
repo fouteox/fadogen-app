@@ -22,10 +22,11 @@ pub(super) struct ProcessEntry {
 pub(super) type ProcessTable = HashMap<u32, ProcessEntry>;
 
 /// Reads the live process table.
-pub(super) fn snapshot() -> ProcessTable {
-    let mut sys = System::new();
+pub(super) fn snapshot() -> Result<ProcessTable, sysinfo::Error> {
+    let mut sys = System::new()?;
     sys.refresh_processes(ProcessesToUpdate::All, true);
-    sys.processes()
+    Ok(sys
+        .processes()
         .iter()
         .map(|(pid, process)| {
             (
@@ -36,7 +37,7 @@ pub(super) fn snapshot() -> ProcessTable {
                 },
             )
         })
-        .collect()
+        .collect())
 }
 
 /// Walks up from `pid` while the parent is itself a `php-fpm`, and returns
@@ -76,7 +77,7 @@ mod tests {
 
     #[test]
     fn the_snapshot_lists_this_process_under_its_parent() {
-        let table = snapshot();
+        let table = snapshot().expect("the process table is readable");
 
         let me = table
             .get(&std::process::id())

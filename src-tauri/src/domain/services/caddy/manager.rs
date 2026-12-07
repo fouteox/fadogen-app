@@ -139,7 +139,8 @@ async fn stop_orphan_caddy(occupant: PortUser) -> Result<()> {
     let caddyfile = paths::caddyfile_path()?;
     let orphans = tokio::task::spawn_blocking(move || orphan::own_caddy_pids(&caddyfile))
         .await
-        .unwrap_or_default();
+        .unwrap_or_else(|_| Ok(Vec::new()))
+        .map_err(|e| ServiceError::Infra(std::io::Error::other(e).into()))?;
     let ours = if occupant.pid == 0 {
         !orphans.is_empty()
     } else {

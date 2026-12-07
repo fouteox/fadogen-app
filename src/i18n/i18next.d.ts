@@ -5,8 +5,6 @@ declare module 'i18next' {
   interface CustomTypeOptions {
     enableSelector: false;
     defaultNS: 'translation';
-    // Keys are flat sentences containing "." and ":"; mirror the runtime init
-    // so the typed `t` treats them as literal keys instead of splitting them.
     keySeparator: false;
     nsSeparator: false;
     resources: Resources;

@@ -96,18 +96,18 @@ bytes = "1"
 loro = "1.13"
 
 # Synchronization (non-poisoning RwLock for log buffers shared between sync threads and async)
-parking_lot = "0.12"
+parking_lot = "0.13"
 
 # Utils
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
-dirs = "6"
+dirs = "7"
 
-# Directory watching
-notify = "8"
+# Directory watching. `tokio`: an unbounded Tokio sender is an event handler.
+notify = { version = "9", features = ["tokio"] }
 
-# Process inspection (cross-platform)
-sysinfo = "0.39"
+# Process inspection (cross-platform): only the process table is read.
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 # Port detection (cross-platform)
 netstat2 = "0.11"
@@ -135,7 +135,7 @@ fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs", rev = "c
 russh = "0.65"
 russh-sftp = "3"
 include_dir = "0.7.4"
-notify-debouncer-full = "0.7"
+notify-debouncer-full = "0.8"
 which = "8"
 
 # Auto-updater (desktop only)
