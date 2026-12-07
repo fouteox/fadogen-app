@@ -170,7 +170,7 @@ mod tests {
     const TOKEN: &str = "fadogen-write-probe-42";
 
     fn image() -> PinnedImage {
-        PinnedImage::new("docker.io/serversideup/php", "8.4.23-frankenphp-v4.5.1")
+        PinnedImage::new("docker.io/serversideup/php", "8.4.28-frankenphp-v5.2.4")
     }
 
     fn ok_output() -> CommandOutput {
@@ -220,7 +220,7 @@ mod tests {
                 &format!("{path}:{path}"),
                 "--entrypoint",
                 "tee",
-                "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
+                "docker.io/serversideup/php:8.4.28-frankenphp-v5.2.4",
                 &format!("{path}/{PROBE_FILE_PREFIX}{TOKEN}"),
             ]
         );

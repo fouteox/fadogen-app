@@ -19,6 +19,12 @@ through `make test-linux-bench LINUX_BENCH_DISTRO=debian`, `fedora`, `ubuntu` or
 and boots the VM enforcing before the bench starts, as a stock Fedora runs. The
 measures below were taken before that, on the arm64 Tart VMs each section names.
 
+Since issue #445 the PostgreSQL project of the bench runs on PHP 8.6, the
+others on 8.4, and the driver fails when a read from a pod does not come from
+the PHP line of its project or reports `opcache.validate_timestamps` other
+than 1. The read through the Proxy local sends a forged `CF-Connecting-IP` and
+`X-Forwarded-For`, and fails unless `REMOTE_ADDR` is still `127.0.0.1`.
+
 ## Ouverture du portail par #193
 
 Le 2026-09-18, [#193](https://github.com/fouteox/fadogen-app/issues/193) ouvre `supports_container_mode` à Linux dans le code, x86_64 comme aarch64, sans liste de distributions ni garde d'architecture. Le plancher Podman 5.4 et la sonde d'écriture sont les gardes d'un hôte que personne n'a mesuré, et un pod qui ne démarre pas attrape un pasta refusé. Windows et macOS Intel restent refusés. Le banc ne porte plus aucun correctif local à la VM : `open-portal.sh` et son étape sont supprimés, et l'arbre tourne tel que l'hôte l'envoie.

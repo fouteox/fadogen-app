@@ -160,7 +160,7 @@ mod tests {
     }
 
     fn php_image() -> PinnedImage {
-        PinnedImage::new("docker.io/serversideup/php", "8.4.23-frankenphp-v4.5.1")
+        PinnedImage::new("docker.io/serversideup/php", "8.4.28-frankenphp-v5.2.4")
     }
 
     fn ok_ssh() -> CommandOutput {
@@ -229,12 +229,12 @@ mod tests {
                     "podman",
                     "image",
                     "exists",
-                    "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
+                    "docker.io/serversideup/php:8.4.28-frankenphp-v5.2.4",
                 ]),
                 PodmanCall::ssh(&[
                     "podman",
                     "pull",
-                    "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1"
+                    "docker.io/serversideup/php:8.4.28-frankenphp-v5.2.4"
                 ]),
             ]
         );
@@ -245,7 +245,7 @@ mod tests {
         assert!(batch >= 1, "0 is the re-publication sentinel");
         assert_eq!(
             events[0].1["reference"],
-            "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1"
+            "docker.io/serversideup/php:8.4.28-frankenphp-v5.2.4"
         );
         assert_eq!(events[0].1["index"], 1);
         assert_eq!(events[0].1["total"], 1);
@@ -293,7 +293,7 @@ mod tests {
         assert!(matches!(
             err,
             ServiceError::ImagePullFailed { reference, detail }
-                if reference == "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1"
+                if reference == "docker.io/serversideup/php:8.4.28-frankenphp-v5.2.4"
                     && detail.contains("connection refused")
         ));
         let events = events.lock().unwrap();
@@ -337,7 +337,7 @@ mod tests {
         assert_eq!(events[0].1["total"], 2);
         assert_eq!(
             events[1].1["reference"],
-            "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1"
+            "docker.io/serversideup/php:8.4.28-frankenphp-v5.2.4"
         );
         assert_eq!(events[1].1["index"], 2);
         assert_eq!(events[1].1["total"], 2);

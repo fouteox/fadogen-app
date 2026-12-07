@@ -27,11 +27,12 @@ pub const FRANKENPHP_IMAGE_REPOSITORY: &str = "docker.io/serversideup/php";
 /// suffix, written once by the release event, pins the image. The PHP patch
 /// is therefore the one current at that serversideup release, not the newest
 /// one. serversideup publishes the FrankenPHP variant for these PHP lines
-/// only; no 8.2 image exists.
+/// only; no 8.2 image exists, and 8.6 only from the v5 line on.
 const FRANKENPHP_IMAGE_TAGS: &[(&str, &str)] = &[
-    ("8.3", "8.3.32-frankenphp-v4.5.1"),
-    ("8.4", "8.4.23-frankenphp-v4.5.1"),
-    ("8.5", "8.5.8-frankenphp-v4.5.1"),
+    ("8.3", "8.3.37-frankenphp-v5.2.4"),
+    ("8.4", "8.4.28-frankenphp-v5.2.4"),
+    ("8.5", "8.5.13-frankenphp-v5.2.4"),
+    ("8.6", "8.6.0-frankenphp-v5.2.4"),
 ];
 
 /// The FrankenPHP image pinned for `php_version` (a minor version such as
@@ -757,6 +758,19 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         // image). The literal double quotes travel into the Caddyfile and
         // keep the path one token.
         EnvVar::new("CADDY_SERVER_ROOT", format!("\"{webroot}\"")),
+        // The image caches compiled code until the container restarts
+        // (`PHP_OPCACHE_VALIDATE_TIMESTAMPS=0` since its v5), while the tree
+        // is a bind mount the user edits: an edit must show on the next
+        // request, as it does natively, whenever OPcache is on.
+        EnvVar::new("PHP_OPCACHE_VALIDATE_TIMESTAMPS", "1"),
+        // The image takes REMOTE_ADDR from the client address Caddy resolves
+        // through its trusted proxies. Its default list reads
+        // `CF-Connecting-IP` first, which any client can send through the
+        // Proxy local; `local` trusts the private and loopback peers the
+        // Proxy local reaches the pod from, and reads only the
+        // `X-Forwarded-For` it writes. REMOTE_ADDR is then the address the
+        // Proxy local saw, the one PHP-FPM gets natively.
+        EnvVar::new("TRUSTED_PROXY", "local"),
     ];
     // Mailpit is native only (ADR 0025): from a pod member, 127.0.0.1 is
     // the pod itself, so the shared SMTP is reached on the host gateway,
@@ -892,7 +906,11 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
     // a bind mount, the native watcher drives octane:reload instead
     // (ADR 0018). artisan is addressed absolutely: the image workdir is not
     // the mounted tree, and the path (spaces possible) is quoted for
-    // systemd's Exec= splitter.
+    // systemd's Exec= splitter. Octane serves its own Caddyfile, not the
+    // image's `--caddyfile=/etc/frankenphp/Caddyfile`: that one names the
+    // worker `"{$CADDY_SERVER_ROOT}/frankenphp-worker.php"`, and the quotes
+    // CADDY_SERVER_ROOT carries above split that token for a tree with
+    // spaces, where Octane's own quotes the path it sets itself.
     if spec.octane {
         let artisan = super::quadlet::quote_word(&format!("{path}/artisan"));
         unit.exec = Some(format!(
@@ -1502,7 +1520,7 @@ mod tests {
     fn frankenphp_image_is_pinned_per_php_version() {
         let image = frankenphp_image("8.4").expect("PHP 8.4 has a FrankenPHP image");
         assert_eq!(image.repository, "docker.io/serversideup/php");
-        assert_eq!(image.tag, "8.4.23-frankenphp-v4.5.1");
+        assert_eq!(image.tag, "8.4.28-frankenphp-v5.2.4");
         assert_eq!(frankenphp_image("7.4"), None);
     }
 
@@ -2178,6 +2196,40 @@ TimeoutStartSec=90
             "missing octane:start Exec in:\n{rendered}"
         );
         assert!(!rendered.contains("--watch"), "octane must never --watch");
+        assert!(
+            !rendered.contains("--caddyfile"),
+            "the image's Caddyfile breaks the worker path of a tree with spaces"
+        );
+    }
+
+    #[test]
+    fn php_member_revalidates_edits_and_trusts_only_the_proxy_local() {
+        // Both modes, classic and Octane: the bind-mounted tree must show an
+        // edit without a restart, and REMOTE_ADDR must come from the
+        // X-Forwarded-For the Proxy local writes, never from a client's
+        // CF-Connecting-IP.
+        for octane in [false, true] {
+            let spec = ProjectPodSpec { octane, ..spec() };
+            let rendered = project_php(&spec)
+                .expect("PHP 8.4 has a FrankenPHP image")
+                .render();
+            for line in [
+                "Environment=PHP_OPCACHE_VALIDATE_TIMESTAMPS=1\n",
+                "Environment=TRUSTED_PROXY=local\n",
+            ] {
+                assert!(rendered.contains(line), "missing {line:?} in:\n{rendered}");
+            }
+        }
+    }
+
+    #[test]
+    fn php_8_6_runs_in_the_container_mode() {
+        let spec = ProjectPodSpec {
+            php_version: "8.6",
+            ..spec()
+        };
+        let unit = project_php(&spec).expect("PHP 8.6 has a FrankenPHP image");
+        assert_eq!(unit.image.tag, "8.6.0-frankenphp-v5.2.4");
     }
 
     #[test]
@@ -2923,11 +2975,13 @@ WantedBy=default.target
 Description=Fadogen project myapp PHP
 
 [Container]
-Image=docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1
+Image=docker.io/serversideup/php:8.4.28-frankenphp-v5.2.4
 ContainerName=fadogen-myapp-php
 Pod=fadogen-myapp.pod
 Environment="APP_BASE_DIR=/Users/dev/My Projects/myapp"
 Environment="CADDY_SERVER_ROOT=\"/Users/dev/My Projects/myapp/public\""
+Environment=PHP_OPCACHE_VALIDATE_TIMESTAMPS=1
+Environment=TRUSTED_PROXY=local
 Environment=MAIL_HOST=host.containers.internal
 Environment=MAILER_DSN=smtp://host.containers.internal:1025
 Environment=TYPESENSE_HOST=host.containers.internal
@@ -3039,11 +3093,13 @@ TimeoutStartSec=90
 Description=Fadogen project myapp PHP
 
 [Container]
-Image=docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1
+Image=docker.io/serversideup/php:8.4.28-frankenphp-v5.2.4
 ContainerName=fadogen-myapp-php
 Pod=fadogen-myapp.pod
 Environment=\"APP_BASE_DIR=/Users/dev/My Projects/myapp\"
 Environment=\"CADDY_SERVER_ROOT=\\\"/Users/dev/My Projects/myapp/public\\\"\"
+Environment=PHP_OPCACHE_VALIDATE_TIMESTAMPS=1
+Environment=TRUSTED_PROXY=local
 Environment=MAIL_HOST=host.containers.internal
 Environment=MAILER_DSN=smtp://host.containers.internal:1025
 Environment=PHP_DISPLAY_ERRORS=On

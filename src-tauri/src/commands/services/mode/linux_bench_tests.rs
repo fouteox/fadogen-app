@@ -39,6 +39,8 @@ const DATA_DIR: &str = "FADOGEN_LINUX_BENCH_DATA";
 const PROJECT_PATH: &str = "FADOGEN_LINUX_BENCH_PROJECT";
 /// The name of the project, which gives its slug and its local domain.
 const PROJECT_NAME: &str = "FADOGEN_LINUX_BENCH_NAME";
+/// The PHP version of the project, 8.4 when the runner sets none.
+const PROJECT_PHP: &str = "FADOGEN_LINUX_BENCH_PHP";
 /// The native services to hold, `type:major:port` separated by commas.
 const NATIVES: &str = "FADOGEN_LINUX_BENCH_NATIVES";
 /// The file whose appearance releases the test that holds the natives.
@@ -126,7 +128,7 @@ async fn bench_project(state: &AppState) -> crate::domain::projects::Project {
                 octane: false,
             },
             &format!("https://{name}.dev.localhost"),
-            "8.4",
+            &std::env::var(PROJECT_PHP).unwrap_or_else(|_| "8.4".into()),
         )
         .await
         .expect("create the bench project")

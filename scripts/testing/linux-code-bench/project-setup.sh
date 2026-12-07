@@ -36,6 +36,9 @@ Route::get('/bench/read', fn () => response()->json([
     'cache' => Cache::get('bench-native-key'),
     'pod_cache' => Cache::get('bench-pod-key'),
     'user' => trim(shell_exec('id -u').''),
+    'php' => PHP_VERSION,
+    'remote_addr' => request()->server('REMOTE_ADDR'),
+    'opcache_validate_timestamps' => ini_get('opcache.validate_timestamps'),
 ]));
 
 // What the project writes from where it runs: a row, a cache key with a

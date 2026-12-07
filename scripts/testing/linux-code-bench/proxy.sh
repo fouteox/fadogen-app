@@ -5,5 +5,15 @@ name=$1; d=~/fadogen-bench/shared; cd $d
 printf '{\n  http_port 8081\n  https_port 8443\n  admin off\n  skip_install_trust\n}\nimport %s/fadogen-bench/app/config/caddy/projects/*\n' $HOME > Caddyfile.bench
 nohup ./caddy run --config Caddyfile.bench --adapter caddyfile >caddy.log 2>&1 </dev/null &
 sleep 4
-curl -sk -m 10 --resolve $name.dev.localhost:8443:127.0.0.1 https://$name.dev.localhost:8443/bench/read | grep '^{' || { echo 'no JSON answer'; tail -5 caddy.log; }
+# A client that claims another address in either header the image reads
+# still reaches PHP as the address the Proxy local saw, as PHP-FPM gets it
+# natively: the member trusts only the X-Forwarded-For of the Proxy local.
+read=$(curl -sk -m 10 --resolve $name.dev.localhost:8443:127.0.0.1 \
+  -H 'CF-Connecting-IP: 203.0.113.7' -H 'X-Forwarded-For: 203.0.113.8' \
+  https://$name.dev.localhost:8443/bench/read | grep '^{')
+echo "${read:-no JSON answer}"
+[ -n "$read" ] || tail -5 caddy.log
+remote=$(jq -r .remote_addr <<<"$read" 2>/dev/null)
+echo "REMOTE_ADDR through the proxy: $remote"
+[ "$remote" = 127.0.0.1 ] || echo "REMOTE_ADDR through the proxy of $name" >>~/fadogen-bench/failed-tests
 pkill -x caddy
