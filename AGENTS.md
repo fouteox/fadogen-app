@@ -37,7 +37,7 @@ Rust, depuis `src-tauri/` : `cargo check`, `cargo test`, `cargo clippy`, `cargo 
 
 Frontend : `vp exec tsc --noEmit`, `vp run lint` et `vp run lint:fix`, `vp run format` et `vp run format:check`.
 
-`vp exec tsc --noEmit` ne couvre que le projet racine, qui exclut les fichiers de test. Les autres projets TypeScript ont chacun leur commande : `vp run typecheck:tests` pour `src/**/*.test.ts(x)`, `vp run typecheck:scripts` pour `scripts/`, `vp exec tsc -p tsconfig.node.json --noEmit` pour `vite.config.ts`. La CI lance les quatre.
+`vp exec tsc --noEmit` ne couvre que le projet racine, qui exclut les fichiers de test. Les autres projets TypeScript ont chacun leur commande : `vp run typecheck:tests` pour `src/**/*.test.ts(x)`, `vp run typecheck:scripts` pour `scripts/`, `vp exec tsc -p tsconfig.node.json --noEmit` pour `vite.config.ts`, `vp run typecheck:e2e` pour `e2e/`. La CI lance les cinq.
 
 Bun n'est jamais appelé directement : passer par `vp exec bun …` (par exemple `vp exec bun scripts/setup-binaries.ts`, `vp exec bun test`), ou `bunx` pour exécuter le binaire d'un package. Le runtime Bun reste nécessaire aux scripts qui utilisent les APIs `Bun.*` et aux tests `bun:test`.
 
@@ -79,7 +79,26 @@ formatant tout le nœud happy-dom dans son message : dans un `waitFor`, dont le 
 par construction, il mange le timeout de 5 s d'un test. Attendre une disparition par
 `waitForElementToBeRemoved`, et ne passer à `expect` dans un `waitFor` qu'un booléen ou un nombre.
 
-Le bout en bout est exclu sous macOS, Apple ne publiant aucun WebDriver pour WKWebView.
+Le bout en bout vit dans `e2e/`. Une suite WebdriverIO y pilote un build de debug de l'app, d'un
+premier lancement sur une machine qui n'a jamais vu Fadogen jusqu'à chaque écran de la barre
+latérale, chaque commande du backend répondue pour de vrai. Le build porte la feature `webdriver`, qui
+embarque le serveur WebDriver de `tauri-plugin-wdio-webdriver` : le même sur les trois plateformes,
+WKWebView n'en ayant pas d'autre. Le workflow End-to-end, `.github/workflows/e2e.yml`, joue la suite
+sur chaque pull request sous Linux, Windows et macOS et dépose en artefact une capture de chaque
+écran : c'est là qu'on relit l'interface d'une plateforme. La suite écrit les données, le trousseau,
+le magasin de confiance et les fichiers de shell de l'utilisateur, aussi `e2e/wdio.conf.ts` refuse
+de partir sans `FADOGEN_DISPOSABLE_E2E=1`, que seul un runner jetable pose. Aucun build livré ne
+porte ce serveur : `src-tauri/src/app/mod.rs` refuse la feature hors `debug_assertions`, et le
+workflow vérifie que le graphe par défaut ne résout pas la crate. Un nouvel écran de la barre
+latérale entre dans la liste `SCREENS` de `e2e/specs/first-launch.e2e.ts`, avec le titre de sa
+barre d'outils et un texte de son contenu au premier lancement, que la suite attend avant la
+capture. Le consentement de l'OS à la confiance de l'autorité locale est donné à la place de
+l'utilisateur sous Linux, par une règle polkit, et sous Windows, par un observateur qui ne répond
+qu'à une autorité Fadogen. Sous macOS, aucun runner ne peut répondre : le droit de confiance du
+domaine User revient au propriétaire de la session, dont le mot de passe n'est ni publié ni
+réinitialisable. Le build `webdriver` y laisse donc cette confiance à un vrai utilisateur, et la
+suite vérifie que l'app rapporte l'autorité comme encore à installer : la confiance macOS n'a
+aucune preuve de bout en bout.
 
 ## Fichiers générés
 

@@ -1,0 +1,17 @@
+{
+  // The end-to-end suite runs under Node in the WebdriverIO runner, never in
+  // the webview, so it gets Node's types and the runner's globals instead of
+  // the DOM. Nothing in it is part of the app bundle.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "lib": ["ES2022"],
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["node", "@wdio/globals/types", "@wdio/mocha-framework", "@wdio/tauri-service"]
+  },
+  "include": ["e2e/**/*.ts"]
+}

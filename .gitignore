@@ -41,3 +41,6 @@ __pycache__/
 
 # The uv environment of the provisioning tests
 .venv/
+
+# Screenshots and logs of a local end-to-end run
+e2e/output/

@@ -107,6 +107,14 @@ jobs:
         timeout-minutes: 5
         run: ./node_modules/.bin/vp exec tsc -p tsconfig.node.json --noEmit
 
+      # The end-to-end specs run under Node in the WebdriverIO runner, which
+      # strips their types, and only in e2e.yml: tsconfig.e2e.json is the one
+      # project that types them, with Node's and WebdriverIO's declarations.
+      - name: Typecheck end-to-end specs
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 5
+        run: ./node_modules/.bin/vp run typecheck:e2e
+
       # The script form (`vp run lint`), never `vp lint <path>`: passing a path
       # narrows oxlint to that path and silently leaves the rest of the tree
       # unchecked. The script runs the whole project, and its config lives in

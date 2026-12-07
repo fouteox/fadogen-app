@@ -1,0 +1,337 @@
+name: End-to-end
+
+# Drives a debug build of the app through WebDriver on Linux, Windows and
+# macOS, from a first launch on a machine that never ran Fadogen to every
+# screen of the sidebar, every backend command answered for real, and uploads
+# a screenshot of each screen so a reviewer sees the interface of the three
+# platforms without running the app. The OS consent to trust the local
+# authority is given in the user's stead on Linux and Windows; on macOS no
+# runner can give it, and the suite checks the authority is reported as still
+# to be trusted there. The specs live in e2e/. Pull request code runs here,
+# which is why no job holds a write permission and the only credential is the
+# read-only job token the build uses.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# Bash everywhere so the steps read the same on the three runners. On Windows
+# this is the Git Bash the image ships.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            runner: ubuntu-26.04
+          - platform: windows
+            runner: windows-2025
+          - platform: macos
+            runner: macos-26
+    name: e2e (${{ matrix.platform }})
+    # Pinned images rather than -latest, so a new image is a reviewed change.
+    # Linux x64, Windows x64 and macOS arm64, three of the targets release.yml
+    # ships.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      RUSTUP_MAX_RETRIES: 10
+      # As in ci.yml: nothing here runs a debugger, and the target directory
+      # stays small.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+      # The suite does what a first launch does to the user's data, credential
+      # store and trust store, which only a runner thrown away after the job
+      # may undergo. e2e/wdio.conf.ts refuses to start without it.
+      FADOGEN_DISPOSABLE_E2E: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The packages release.yml builds the app with, then what a first launch
+      # needs on a desktop: an X server for a runner that has no display, a
+      # Secret Service for the credential store, certutil for the trust of
+      # Firefox and Chromium, and polkit for the one elevated call that trusts
+      # the local authority and lets Caddy bind ports 80 and 443. The mirror
+      # of the hosted runners is slow at times: each attempt fetches what it
+      # can and the next one resumes, then the install reads the cache.
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          apt=(sudo apt-get -q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
+          packages=(libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libcap2-bin xdg-utils
+            xvfb xauth dbus-daemon gnome-keyring libnss3-tools pkexec polkitd)
+          for attempt in 1 2 3; do
+            if "${apt[@]}" update && "${apt[@]}" install -y --download-only "${packages[@]}"; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            echo "::warning::apt-get could not fetch every package, attempt $attempt of 3"
+            sleep 10
+          done
+          sudo env DEBIAN_FRONTEND=noninteractive "${apt[@]}" install -y "${packages[@]}"
+
+      # Same pin and reasoning as ci.yml: the compiler is whatever stable is on
+      # the day, as for the shipped binaries.
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        timeout-minutes: 10
+
+      # Same settings as ci.yml: only main saves, since a cache saved by a pull
+      # request serves that pull request alone.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          key: e2e
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # aws-lc-sys assembles its x86_64 Windows sources with NASM and panics
+      # when it finds none: the prebuilt objects it publishes stand in, as in
+      # cross-target.yml.
+      - name: Use the prebuilt NASM objects of aws-lc-sys
+        if: runner.os == 'Windows'
+        run: echo "AWS_LC_SYS_PREBUILT_NASM=1" >> "$GITHUB_ENV"
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+
+      # WebdriverIO and its runner run on Node, at least 22.23.4 for
+      # WebdriverIO 10. The runner images are not relied on to ship one.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      # The bootstrap exception of AGENTS.md: vp lives in the dependencies
+      # being installed here. node_modules/.bin stays off PATH: the app
+      # resolves vp on the PATH it inherits, and a project's copy refuses the
+      # `env` command its JavaScript screen runs.
+      - name: Install frontend dependencies
+        timeout-minutes: 5
+        run: bun install --frozen-lockfile
+
+      # The global vp CLI, as a developer's machine has it: it delegates run
+      # and exec to the project's vite-plus, so the build and the suite go
+      # through it, and it carries the `env` command the app runs. VP_HOME
+      # pins the layout the installer writes, so its bin directory is known
+      # rather than guessed per platform, and the version is the one
+      # package.json pins. VP_NODE_MANAGER=no keeps the install from asking
+      # about a runtime manager.
+      - name: Install the global vite-plus CLI
+        timeout-minutes: 5
+        env:
+          VP_NODE_MANAGER: "no"
+        run: |
+          set -euo pipefail
+          VP_VERSION=$(node -p 'require("./package.json").devDependencies["vite-plus"]')
+          VP_HOME="$HOME/.vite-plus"
+          if [ "$RUNNER_OS" = Windows ]; then VP_HOME=$(cygpath -w "$USERPROFILE/.vite-plus"); fi
+          export VP_VERSION VP_HOME
+          curl -fsSL https://viteplus.dev/install.sh | bash
+          bin="$VP_HOME/bin"
+          if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -w "$(cygpath -u "$VP_HOME")/bin"); fi
+          echo "VP_HOME=$VP_HOME" >> "$GITHUB_ENV"
+          echo "$bin" >> "$GITHUB_PATH"
+          export PATH="$(cygpath -u "$bin" 2>/dev/null || echo "$bin"):$PATH"
+          found=$(command -v vp)
+          echo "vp resolves to $found"
+          vp --version
+          vp --version | grep -Fq "$VP_VERSION" || {
+            echo "::error::the global vp is not vite-plus $VP_VERSION"
+            exit 1
+          }
+
+      # The WebDriver server of tauri-plugin-wdio-webdriver answers anyone on
+      # its loopback port, so no build that ships may carry it. The `webdriver`
+      # feature is the only path to it, and src/app/mod.rs refuses that feature
+      # outside a debug build; this step proves the default build, the one
+      # release.yml makes, resolves no such crate, and that no capability names
+      # the plugin. Once is enough: the dependency graph is the same on every
+      # platform.
+      - name: The release build carries no WebDriver server
+        if: runner.os == 'Linux'
+        working-directory: src-tauri
+        run: |
+          set -euo pipefail
+          tree=$(cargo tree --locked --target all -e normal,build --prefix none --format '{p}')
+          if grep -q '^tauri-plugin-wdio-webdriver ' <<<"$tree"; then
+            echo "::error::The default build resolves tauri-plugin-wdio-webdriver"
+            exit 1
+          fi
+          if grep -rqi 'wdio' capabilities/; then
+            echo "::error::A capability names the WebDriver plugin"
+            exit 1
+          fi
+
+      # The consent a user gives when Fadogen trusts its local authority, given
+      # in the user's stead and proved on a throwaway authority before the
+      # long build, so a runner that cannot give it fails here, in a minute.
+      # Linux: a polkit rule authorizes the runner user, as a password typed
+      # into the polkit agent would, for the one call the app makes: pkexec
+      # running sh, which copies the authority and grants Caddy its ports.
+      # The preflight goes through the same rule.
+      - name: Consent to the elevated call on Linux
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo tee /etc/polkit-1/rules.d/49-fadogen-e2e.rules >/dev/null <<EOF
+          polkit.addRule(function (action, subject) {
+            if (action.id === "org.freedesktop.policykit.exec" &&
+                subject.user === "$USER" &&
+                /^(\/usr)?\/bin\/(sh|dash)$/.test(action.lookup("program"))) {
+              return polkit.Result.YES;
+            }
+          });
+          EOF
+          timeout 60 pkexec sh -c true
+
+      # macOS: the app stores its authority in the default keychain, which a
+      # desktop session unlocks at login. The runner gets a fresh one,
+      # unlocked for the whole job, so the keychain write raises no prompt.
+      # The User-domain trust the app writes next does raise one, and no
+      # runner can answer it: the right is hardcoded to the session owner,
+      # whose SecureToken-protected password is neither published nor
+      # resettable, and the authorization database cannot relax a hardcoded
+      # right. The webdriver build leaves that trust to a real user, so the
+      # first-launch flow proceeds without it.
+      - name: Prepare the default keychain on macOS
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/e2e.keychain-db"
+          security create-keychain -p e2e "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p e2e "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security default-keychain -d user -s "$keychain"
+
+      # Windows asks the user to confirm with a Security Warning before an
+      # authority joins the Root store of the current user. A background
+      # watcher answers Yes, as the user would, to a Fadogen authority only.
+      # The preflight adds its own through X509Store, from a pwsh process,
+      # the Win32 call the app makes through schannel, and its watcher stops
+      # with the step: the suite starts its own.
+      - name: Consent to the Root store on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $consent = Join-Path $env:RUNNER_TEMP 'e2e\consent'
+          New-Item -ItemType Directory -Force $consent | Out-Null
+          $log = Join-Path $consent 'preflight.log'
+          $watcher = Start-Process pwsh -PassThru -RedirectStandardOutput $log `
+            -ArgumentList '-NoProfile', '-File', "$env:GITHUB_WORKSPACE\e2e\consent\windows-root-store.ps1", `
+              '-Processes', 'pwsh', '-Captures', $consent
+          $cert = New-SelfSignedCertificate -Subject 'CN=Fadogen e2e preflight' -CertStoreLocation Cert:\CurrentUser\My `
+            -KeyUsage CertSign -TextExtension @('2.5.29.19={critical}{text}ca=1')
+          $file = Join-Path $env:RUNNER_TEMP 'preflight.cer'
+          Export-Certificate -Cert $cert -FilePath $file | Out-Null
+          $add = Join-Path $env:RUNNER_TEMP 'preflight-add.ps1'
+          Set-Content $add @"
+          `$store = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'CurrentUser')
+          `$store.Open('ReadWrite')
+          `$store.Add([System.Security.Cryptography.X509Certificates.X509Certificate2]::new('$file'))
+          "@
+          $errors = Join-Path $env:RUNNER_TEMP 'preflight-errors.log'
+          $process = Start-Process pwsh -PassThru -RedirectStandardError $errors -ArgumentList '-NoProfile', '-File', $add
+          $answered = $process.WaitForExit(60000)
+          if (-not $answered) { $process.Kill() }
+          Stop-Process -Id $watcher.Id -ErrorAction SilentlyContinue
+          Get-Content $errors
+          Get-Content $log
+          if (-not $answered) {
+            Write-Output '::error::Adding an authority to the Root store still waits for a confirmation'
+            exit 1
+          }
+          if (-not (Test-Path "Cert:\CurrentUser\Root\$($cert.Thumbprint)")) {
+            Write-Output '::error::The preflight authority did not reach the Root store'
+            exit 1
+          }
+
+      # A debug build, the only kind the `webdriver` feature compiles, with its
+      # frontend embedded: the beforeBuildCommand of tauri.conf.json sets up
+      # the real bundled binaries a first launch extracts and builds the
+      # frontend, and no dev server runs beside the app. `--no-bundle` stops
+      # at the binary the suite launches. The job token raises the rate limit
+      # of the GitHub releases API, which locates Mailpit and cloudflared; the
+      # workflow grants it contents: read and nothing else.
+      - name: Build the app
+        timeout-minutes: 60
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: vp run tauri build --debug --no-bundle --features webdriver
+
+      # On Linux the suite runs in a session bus of its own with an unlocked
+      # Secret Service, as a desktop session provides, and under a virtual X
+      # server. On Windows the consent watcher runs beside it, answering the
+      # app alone, and stops with the step. The locale selects the English
+      # interface the specs read.
+      - name: Run the suite
+        id: suite
+        timeout-minutes: 30
+        env:
+          FADOGEN_E2E_OUTPUT: ${{ runner.temp }}/e2e
+          LANG: en_US.UTF-8
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            Linux)
+              dbus-run-session -- bash -c '
+                set -euo pipefail
+                printf e2e | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+                xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" vp run e2e
+              '
+              ;;
+            Windows)
+              consent="$FADOGEN_E2E_OUTPUT/consent"
+              mkdir -p "$consent"
+              pwsh -NoProfile -File e2e/consent/windows-root-store.ps1 \
+                -Processes fadogen -Captures "$(cygpath -w "$consent")" >"$consent/suite.log" 2>&1 &
+              watcher=$!
+              trap 'kill "$watcher" 2>/dev/null || true' EXIT
+              vp run e2e
+              ;;
+            *)
+              vp run e2e
+              ;;
+          esac
+
+      # What the Windows consent watcher saw and pressed, in the preflight and
+      # while the suite ran.
+      - name: Show the consent watcher's log
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: cat "$RUNNER_TEMP"/e2e/consent/*.log || true
+
+      # The feature only this workflow builds, linted where it changes code:
+      # the macOS trust step takes another body under it. ci.yml and
+      # cross-target.yml lint the default build. After the suite, so a lint
+      # finding never hides the screenshots.
+      - name: Clippy with the webdriver feature
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        timeout-minutes: 30
+        working-directory: src-tauri
+        run: cargo clippy --all-targets --locked --features webdriver -- -D warnings
+
+      - name: Upload screenshots and logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-${{ matrix.platform }}
+          path: ${{ runner.temp }}/e2e
+          if-no-files-found: warn
