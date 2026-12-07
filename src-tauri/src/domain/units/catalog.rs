@@ -78,6 +78,7 @@ const POSTGRESQL_IMAGE_TAGS: &[(&str, &str)] = &[
     ("16", "16.16"),
     ("17", "17.12"),
     ("18", "18.7"),
+    ("19", "19.0"),
 ];
 pub const REDIS_IMAGE_REPOSITORY: &str = "docker.io/library/redis";
 const REDIS_IMAGE_TAGS: &[(&str, &str)] = &[("8", "8.12.1")];
@@ -1684,7 +1685,7 @@ mod tests {
                 POSTGRESQL_IMAGE_REPOSITORY,
                 POSTGRESQL_IMAGE_TAGS,
                 1,
-                &["14", "15", "16", "17", "18"],
+                &["14", "15", "16", "17", "18", "19"],
             ),
             (REDIS_IMAGE_REPOSITORY, REDIS_IMAGE_TAGS, 2, &["8"]),
             (VALKEY_IMAGE_REPOSITORY, VALKEY_IMAGE_TAGS, 2, &["9"]),
@@ -2404,6 +2405,7 @@ TimeoutStartSec=90
                 "fadogen-myapp-a1b2c3d4-postgresql16-data.volume",
                 "fadogen-myapp-a1b2c3d4-postgresql17-data.volume",
                 "fadogen-myapp-a1b2c3d4-postgresql18-data.volume",
+                "fadogen-myapp-a1b2c3d4-postgresql19-data.volume",
                 "fadogen-myapp-a1b2c3d4-redis8-data.volume",
                 "fadogen-myapp-a1b2c3d4-valkey9-data.volume",
                 // The volumes of the two shared members, which a pod only
@@ -2437,6 +2439,7 @@ TimeoutStartSec=90
                 "fadogen-myapp-a1b2c3d4-postgresql16-data.volume",
                 "fadogen-myapp-a1b2c3d4-postgresql17-data.volume",
                 "fadogen-myapp-a1b2c3d4-postgresql18-data.volume",
+                "fadogen-myapp-a1b2c3d4-postgresql19-data.volume",
                 "fadogen-myapp-a1b2c3d4-redis8-data.volume",
                 "fadogen-myapp-a1b2c3d4-valkey9-data.volume",
                 "fadogen-myapp-a1b2c3d4-typesense-data.volume",
