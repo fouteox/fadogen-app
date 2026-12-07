@@ -114,18 +114,19 @@ function writeVersionsManifest(manifest: VersionsManifest): void {
  * Decides whether a resource must be (re)downloaded. A present file is not
  * enough: on a checkout populated by an earlier run, a pin bump must replace
  * the stale file, so the version recorded at setup time is compared with the
- * pinned one. Resources without a pin (`version` null) only check presence.
- * A binary bundled with its license text is set up again when that text is
- * missing, since both come from the same release.
+ * pinned one. A file this script did not record, such as the empty stand-ins
+ * scripts/prerequisites.sh leaves for cargo, is always replaced. A binary
+ * bundled with its license text is set up again when that text is missing,
+ * since both come from the same release.
  */
 function shouldSetup(
   resourcePath: string,
   label: string,
-  version: string | null,
+  version: string,
   licensePath?: string,
 ): boolean {
   if (!fs.existsSync(resourcePath)) return true;
-  if (version !== null && readVersionsManifest()[path.basename(resourcePath)] !== version) {
+  if (readVersionsManifest()[path.basename(resourcePath)] !== version) {
     console.log(`  ↻ ${label} (replacing outdated resource)`);
     return true;
   }
@@ -463,16 +464,18 @@ async function setupFadogenShim(): Promise<void> {
 async function setupCacert(): Promise<void> {
   const resourcePath = path.join(RESOURCES_DIR, "cacert.pem");
 
-  if (!shouldSetup(resourcePath, "cacert.pem", null)) return;
-
+  // curl.se publishes no version of the bundle: its digest stands for one.
   const sha256File = await (await fetchWithRetry(`${CACERT_URL}.sha256`)).text();
   const hex = sha256File.trim().split(/\s+/)[0];
   if (!hex || !/^[0-9a-f]{64}$/.test(hex)) {
     throw new Error("cacert.pem: invalid sha256 file from curl.se");
   }
 
+  if (!shouldSetup(resourcePath, "cacert.pem", hex)) return;
+
   console.log("  ↓ cacert.pem (Mozilla CA)...");
   await downloadFile(CACERT_URL, resourcePath, { algorithm: "sha256", hex }, "cacert.pem");
+  recordVersion(resourcePath, hex);
   console.log("  ✓ cacert.pem");
 }
 

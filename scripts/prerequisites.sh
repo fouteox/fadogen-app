@@ -92,21 +92,35 @@ install_system_packages() {
 # tauri.conf.json bundles globs of src-tauri/resources/, which is gitignored
 # and filled by `vp run setup:binaries`. tauri-build fails every cargo
 # command when a glob matches nothing, and only reads the names, so empty
-# files stand in for the binaries. A file already there, a real binary from
-# setup:binaries included, is left as it is: touching it would make
-# tauri-build run again.
+# files stand in for the binaries. setup:binaries replaces every one of them,
+# none being in the version manifest it keeps. A file already there, a real
+# binary from setup:binaries included, is left as it is: touching it would
+# make tauri-build run again. A symbolic link is refused rather than
+# followed, so the stubs land inside the checkout and nowhere else.
 stub_bundled_resources() {
   local resources=src-tauri/resources name
+  if [ -L src-tauri ] || [ -L "$resources" ] || [ -L "$resources/licenses" ]; then
+    echo "prerequisites: a directory on the way to $resources/licenses is a symbolic link, refusing to write through it" >&2
+    exit 1
+  fi
   mkdir -p "$resources/licenses"
   if ! compgen -G "$resources/php-*.*" >/dev/null; then
-    : >"$resources/php-ci.placeholder"
+    stub "$resources/php-ci.placeholder"
   fi
   for name in caddy cloudflared cacert.pem mailpit composer.phar fadogen-shim; do
-    if [ ! -e "$resources/$name" ]; then
-      : >"$resources/$name"
-    fi
+    stub "$resources/$name"
   done
   echo "prerequisites: bundled resources present"
+}
+
+stub() {
+  if [ -L "$1" ]; then
+    echo "prerequisites: $1 is a symbolic link, refusing to write through it" >&2
+    exit 1
+  fi
+  if [ ! -e "$1" ]; then
+    : >"$1"
+  fi
 }
 
 # `make check` runs clippy and rustfmt, which a minimal rustup profile leaves
@@ -125,7 +139,7 @@ add_rust_components() {
 # of the workflows provide them. A missing one is named with where it comes
 # from, and the run fails after every other step.
 check_toolchains() {
-  local absent=0 pinned found
+  local absent=0
   if ! command -v cargo >/dev/null; then
     echo "prerequisites: cargo is missing, see https://rustup.rs" >&2
     absent=1
@@ -138,16 +152,26 @@ check_toolchains() {
     echo "prerequisites: go is missing, see https://go.dev/doc/install" >&2
     absent=1
   fi
-  # package.json pins Bun through packageManager, and the workflows install
-  # that exact version. Another one still runs, so it is only reported.
-  pinned="$(sed -n 's/.*"packageManager": *"bun@\([^"]*\)".*/\1/p' package.json)"
   if ! command -v bun >/dev/null; then
-    echo "prerequisites: bun $pinned is missing, see https://bun.sh/docs/installation" >&2
+    echo "prerequisites: bun $(pinned_bun) is missing, see https://bun.sh/docs/installation" >&2
     absent=1
-  elif found="$(bun --version)" && [ "$found" != "$pinned" ]; then
-    echo "prerequisites: bun $found runs here, package.json pins $pinned" >&2
   fi
   return "$absent"
+}
+
+pinned_bun() {
+  sed -n 's/.*"packageManager": *"bun@\([^"]*\)".*/\1/p' package.json
+}
+
+# package.json pins Bun through packageManager, and the workflows install
+# that exact version. Another one still runs, so it is only reported. The
+# probe goes through vp, as every call to Bun past the install does.
+report_bun_version() {
+  local pinned found
+  pinned="$(pinned_bun)"
+  if found="$(node_modules/.bin/vp exec bun --version)" && [ "$found" != "$pinned" ]; then
+    echo "prerequisites: bun $found runs here, package.json pins $pinned" >&2
+  fi
 }
 
 # vp lives in these dependencies, so nothing can go through it yet: the
@@ -180,7 +204,10 @@ case "${1:-all}" in
     toolchains=0
     check_toolchains || toolchains=$?
     if command -v cargo >/dev/null; then add_rust_components; fi
-    if command -v bun >/dev/null; then install_frontend_dependencies; fi
+    if command -v bun >/dev/null; then
+      install_frontend_dependencies
+      report_bun_version
+    fi
     exit "$toolchains"
     ;;
   *)
