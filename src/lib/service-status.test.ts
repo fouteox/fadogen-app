@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { testI18n } from "@/test/render";
 import { SERVICE_STATUS } from "@/types";
-import { getSupportBadge, getSupportNotice, getUpdateLabel, isServiceBusy } from "./service-status";
+import {
+  getSupportBadge,
+  getSupportNotice,
+  getUpdateLabel,
+  getVersionUpdateInfo,
+  isServiceBusy,
+} from "./service-status";
 
 const SETTLED_STATUSES = [SERVICE_STATUS.RUNNING, SERVICE_STATUS.STOPPED, SERVICE_STATUS.ERROR];
 
@@ -61,6 +67,24 @@ describe("what an installed service says of its published update", () => {
   test("a newer release shows the version change", async () => {
     const { t } = await testI18n();
     expect(getUpdateLabel(t, "11.3.5", "11.3.6")).toBe("(11.3.5 → 11.3.6)");
+  });
+});
+
+describe("what a PHP version row says of its update", () => {
+  test.each([
+    ["en", "Package update available"],
+    ["fr", "Mise à jour du paquet disponible"],
+  ])(
+    "a rebuild of the installed patch reads in %s as a package update",
+    async (language, label) => {
+      const { t } = await testI18n(language);
+      expect(getVersionUpdateInfo(t, "8.4.19", "8.4.19")).toBe(label);
+    },
+  );
+
+  test("a newer patch shows the version change, which the row puts in parentheses", async () => {
+    const { t } = await testI18n();
+    expect(getVersionUpdateInfo(t, "8.4.17", "8.4.19")).toBe("8.4.17 → 8.4.19");
   });
 });
 

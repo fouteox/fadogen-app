@@ -98,8 +98,7 @@ step() { echo "== $1"; shift; vm "$@" 2>&1 | tee -a "$logs/bench.log"; }
 if [ "$distro" != fedora ]; then
   vm 'export DEBIAN_FRONTEND=noninteractive; sudo apt-get update -qq && sudo apt-get install -y -qq build-essential pkg-config libssl-dev curl git rsync jq libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libcap2-bin xdg-utils podman uidmap passt dbus-user-session zsh' >"$logs/packages.log" 2>&1
 else
-  # libxcrypt-compat is what the published native PHP needs on Fedora (issue #208).
-  vm 'sudo dnf -y -q upgrade podman netavark aardvark-dns passt crun conmon container-selinux && sudo dnf -y -q install gcc gcc-c++ make pkgconf-pkg-config openssl-devel webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel patchelf rsync jq git audit libcap sqlite libxcrypt-compat zsh' >"$logs/packages.log" 2>&1
+  vm 'sudo dnf -y -q upgrade podman netavark aardvark-dns passt crun conmon container-selinux && sudo dnf -y -q install gcc gcc-c++ make pkgconf-pkg-config openssl-devel webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel patchelf rsync jq git audit libcap sqlite zsh' >"$logs/packages.log" 2>&1
 fi
 vm 'curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal' >>"$logs/packages.log" 2>&1
 # The user manager started with the first SSH session, before dbus-user-session

@@ -80,6 +80,8 @@ pub trait RuntimeBinaryOps: RuntimeIdentity {
     async fn remove_binaries(&self, version: &str) -> Result<()>;
     /// Installed patch version (e.g., "8.4.17" or "22.21.0").
     async fn get_installed_patch(&self, version: &str) -> Option<String>;
+    /// SHA-256 of the archive the installed version was extracted from.
+    async fn get_installed_archive(&self, version: &str) -> Option<String>;
 }
 
 /// Version listing with runtime-specific context.
@@ -287,7 +289,11 @@ pub async fn list_versions<S: VersionedRuntimeOps>(
         let (installed_patch, latest_patch, update_available) = if is_installed {
             let ip = RuntimeBinaryOps::get_installed_patch(s, v).await;
             let lp = s.get_latest_patch(v, &metadata);
-            version::compute_update_info(ip, lp)
+            let archives = version::Archives {
+                installed: RuntimeBinaryOps::get_installed_archive(s, v).await,
+                published: Installable::sha256(s, v, &metadata),
+            };
+            version::compute_update_info(ip, lp, archives)
         } else {
             (None, None, false)
         };

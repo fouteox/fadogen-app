@@ -12,6 +12,7 @@ import { ShellWarningsCard } from "@/components/shell-warnings-card";
 import { ToolVersionRow } from "@/components/tool-version-row";
 import { phpQueries, composerQueries } from "@/lib/queries/php";
 import { usePhpRuntime } from "@/hooks/queries/use-php";
+import { getVersionUpdateInfo } from "@/lib/service-status";
 import { cn } from "@/lib/utils";
 import type { PhpConfig } from "@/types";
 
@@ -111,7 +112,7 @@ function PhpPage() {
                 updateAvailable={version.update_available}
                 updateInfo={
                   version.update_available
-                    ? `${version.installed_patch} → ${version.latest_patch}`
+                    ? getVersionUpdateInfo(t, version.installed_patch, version.latest_patch)
                     : undefined
                 }
                 downloadProgress={

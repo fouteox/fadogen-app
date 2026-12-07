@@ -355,7 +355,9 @@ async function setupPhp(): Promise<void> {
 
   removeStaleResources(/^php-\d+\.\d+\.(tar\.gz|zip)$/, archiveName);
 
-  if (!shouldSetup(resourcePath, `PHP ${versionMeta.latest}`, versionMeta.latest)) return;
+  // The archive digest identifies the resource: a rebuild of the same patch
+  // replaces it.
+  if (!shouldSetup(resourcePath, `PHP ${versionMeta.latest}`, versionMeta.sha256)) return;
 
   console.log(`  ↓ PHP ${versionMeta.latest}...`);
   await downloadFile(
@@ -364,7 +366,7 @@ async function setupPhp(): Promise<void> {
     { algorithm: "sha256", hex: versionMeta.sha256 },
     "PHP",
   );
-  recordVersion(resourcePath, versionMeta.latest);
+  recordVersion(resourcePath, versionMeta.sha256);
   console.log(`  ✓ PHP ${versionMeta.latest}`);
 }
 
