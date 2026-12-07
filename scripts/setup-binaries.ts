@@ -356,12 +356,17 @@ async function setupPhp(): Promise<void> {
   const resourcePath = path.join(RESOURCES_DIR, archiveName);
 
   // php-ci.placeholder is the stand-in scripts/prerequisites.sh leaves for the
-  // bundle glob until an archive is there, and goes with the stale archives.
-  removeStaleResources(/^php-(\d+\.\d+\.(tar\.gz|zip)|ci\.placeholder)$/, archiveName);
+  // bundle glob until an archive is there, and goes with the stale archives,
+  // once the current one is in place: a failed download keeps the glob
+  // matched.
+  const stale = /^php-(\d+\.\d+\.(tar\.gz|zip)|ci\.placeholder)$/;
 
   // The archive digest identifies the resource: a rebuild of the same patch
   // replaces it.
-  if (!shouldSetup(resourcePath, `PHP ${versionMeta.latest}`, versionMeta.sha256)) return;
+  if (!shouldSetup(resourcePath, `PHP ${versionMeta.latest}`, versionMeta.sha256)) {
+    removeStaleResources(stale, archiveName);
+    return;
+  }
 
   console.log(`  ↓ PHP ${versionMeta.latest}...`);
   await downloadFile(
@@ -371,6 +376,7 @@ async function setupPhp(): Promise<void> {
     "PHP",
   );
   recordVersion(resourcePath, versionMeta.sha256);
+  removeStaleResources(stale, archiveName);
   console.log(`  ✓ PHP ${versionMeta.latest}`);
 }
 

@@ -94,6 +94,13 @@ install_system_packages() {
   local apt=(apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30
     -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
   local attempt fetched=
+  # A run killed at its time limit in the middle of dpkg leaves packages
+  # unconfigured, and apt refuses every install, a download alone included,
+  # until dpkg finishes them: that comes first, and finds nothing to do on a
+  # clean system.
+  wait_for_apt
+  quietly as_root env DEBIAN_FRONTEND=noninteractive dpkg --configure -a \
+    --force-confdef --force-confold
   for attempt in 1 2 3; do
     if wait_for_apt && quietly as_root "${apt[@]}" update &&
       quietly as_root "${apt[@]}" install -y --download-only "${missing[@]}"; then
@@ -110,10 +117,6 @@ install_system_packages() {
   # From the cache the loop filled. The cloud session image writes its own
   # /etc/zsh/zshrc, and dpkg stops on a changed configuration file to ask,
   # which nobody can answer here: the options keep the file already there.
-  # A run killed at its time limit in the middle of dpkg leaves packages
-  # unconfigured, which apt refuses to build on until dpkg finishes them.
-  quietly as_root env DEBIAN_FRONTEND=noninteractive dpkg --configure -a \
-    --force-confdef --force-confold
   quietly as_root env DEBIAN_FRONTEND=noninteractive "${apt[@]}" install -y \
     -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "${missing[@]}"
 }
@@ -216,7 +219,7 @@ install_frontend_dependencies() {
   rm -f "$digest"
   echo "prerequisites: installing the frontend dependencies"
   quietly bun install --frozen-lockfile
-  sha256sum package.json bun.lock scripts/prerequisites.sh >"$digest"
+  sha256sum package.json bun.lock bunfig.toml scripts/prerequisites.sh >"$digest"
 }
 
 case "${1:-all}" in
