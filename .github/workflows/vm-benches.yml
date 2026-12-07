@@ -6,14 +6,17 @@ name: VM benches
 # request code runs here, which is why no job receives a secret or a write
 # permission. See docs/testing/deployment-vm.md and
 # docs/testing/container-mode-linux-code-bench.md.
-# Both benches run the crate itself, so any change to it starts them: a list
-# of the modules they reach would miss the next one they come to depend on.
+# Both benches run the crate itself, so any change to it, or to a file it
+# compiles in from outside src-tauri/, starts them: a list of the modules they
+# reach would miss the next one they come to depend on.
 on:
   pull_request:
     branches: [main]
     paths:
       - src-tauri/**
+      - bundled-versions.json
       - containers/caddy/**
+      - docs/testing/windows-wsl-bench-runs/**
       - Makefile
       - scripts/testing/**
       - .github/workflows/vm-benches.yml
