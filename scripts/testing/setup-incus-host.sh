@@ -25,14 +25,41 @@ case $(uname -m) in
   *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
 esac
 export DEBIAN_FRONTEND=noninteractive
+# apt prints what it fetches. A request that stops answering gives up after
+# 30 seconds and is retried, while a slow one is left to finish under the
+# step's bound. apt-get update and the download take their locks without
+# waiting, so each attempt first waits for any other apt run to end, and
+# DPkg::Lock::Timeout waits for dpkg's own lock. The loop retries the fetch
+# alone, which resumes what an attempt left in the cache, and dpkg runs once,
+# from that cache.
+apt_options=(-q -o Acquire::Retries=3 -o Acquire::http::Timeout=30
+  -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
+wait_for_apt() {
+  local waited=0
+  while fuser /var/lib/apt/lists/lock /var/cache/apt/archives/lock /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do
+    if [ "$waited" -ge 300 ]; then
+      echo 'another apt run held its locks for 5 minutes' >&2
+      return 1
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+}
+packages="incus $firmware"
 for attempt in 1 2 3; do
-  # shellcheck disable=SC2086
-  if apt-get update -qq && apt-get install -y -qq incus $firmware; then break; fi
+  if wait_for_apt && apt-get "${apt_options[@]}" update; then
+    # The agent the guest runs is a package of its own where the distribution
+    # splits it.
+    if apt-cache show incus-agent >/dev/null 2>&1; then packages="incus $firmware incus-agent"; fi
+    # shellcheck disable=SC2086
+    if apt-get "${apt_options[@]}" install -y --download-only $packages; then break; fi
+  fi
   if [ "$attempt" -eq 3 ]; then echo 'apt-get failed after 3 attempts' >&2; exit 1; fi
-  sleep 10
+  echo "apt-get attempt $attempt failed, retrying" >&2
+  sleep 5
 done
-# The agent the guest runs is a package of its own where the distribution splits it.
-if apt-cache show incus-agent >/dev/null 2>&1; then apt-get install -y -qq incus-agent; fi
+# shellcheck disable=SC2086
+apt-get "${apt_options[@]}" install -y $packages
 
 # The runners mount a larger scratch disk on /mnt, which the VM disks go to.
 pool_config='{}'
