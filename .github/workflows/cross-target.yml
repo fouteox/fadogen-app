@@ -1,0 +1,128 @@
+name: Cross-target
+
+# Builds, lints and tests the backend on macOS and on Windows, the two targets
+# ci.yml, which runs on Linux, never compiles. Runs on GitHub-hosted runners,
+# free for a public repository, on every pull request: Fadogen is developed
+# and validated without the maintainer's Mac, so a cfg(target_os = "macos")
+# or cfg(windows) path that only compiled locally would go untested until a
+# release. Pull request code runs here, which is why no job receives a secret
+# or a write permission.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: cross-target-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# Bash on both runners so the stub step and the cargo lines read the same
+# everywhere. On Windows this is the Git Bash the image ships, and it passes
+# the `--` of the cargo lines through untouched.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [macos, windows]
+    name: rust (${{ matrix.target }})
+    # Pinned images rather than -latest, so a new image is a reviewed change.
+    # Both compile for their own host, aarch64-apple-darwin and
+    # x86_64-pc-windows-msvc, the targets release.yml ships. macOS arm64
+    # runners have no nested virtualization, so nothing that starts a VM runs
+    # there.
+    runs-on: ${{ matrix.target == 'macos' && 'macos-26' || 'windows-2025' }}
+    timeout-minutes: 90
+    env:
+      RUSTUP_MAX_RETRIES: 10
+      # As in ci.yml, which drops debug info to keep the target directory and
+      # its cache small. Nothing here runs a debugger.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Same pin and reasoning as ci.yml: the SHA freezes the action on its
+      # `stable` branch, and the compiler is whatever stable is on the day,
+      # as for the shipped binaries. rustfmt is left out: formatting does not
+      # depend on the target, and ci.yml checks it.
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        timeout-minutes: 10
+        with:
+          components: clippy
+
+      # Same settings as ci.yml: only main saves, since a cache saved by a pull
+      # request serves that pull request alone. Both targets run under the one
+      # job id, but the action also keys the cache on the rustc host triple,
+      # so they never share one.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # aws-lc-sys assembles its x86_64 Windows sources with NASM and panics
+      # when it finds none. The runner image is not relied on to ship NASM, so
+      # the prebuilt objects the crate publishes are used instead.
+      - name: Use the prebuilt NASM objects of aws-lc-sys
+        if: runner.os == 'Windows'
+        run: echo "AWS_LC_SYS_PREBUILT_NASM=1" >> "$GITHUB_ENV"
+
+      # The bundle.resources globs of tauri.conf.json must each match a file,
+      # in `cargo check` too. Same stub as ci.yml, for the same reason: the
+      # globs only look at names, and nothing below reads the contents.
+      - name: Stub bundled resources
+        id: resources
+        run: |
+          mkdir -p src-tauri/resources/licenses
+          touch src-tauri/resources/php-ci.placeholder \
+                src-tauri/resources/caddy \
+                src-tauri/resources/cloudflared \
+                src-tauri/resources/cacert.pem \
+                src-tauri/resources/mailpit \
+                src-tauri/resources/composer.phar \
+                src-tauri/resources/fadogen-shim
+
+      # `--workspace`, `--locked` and `-D warnings` for the reasons ci.yml
+      # gives next to its own cargo steps. `--all-targets` compiles the tests
+      # as well, so a cfg branch reached only from a test is covered. Each
+      # step runs even when the previous one failed, so one run reports every
+      # kind of defect.
+      - name: Clippy
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        timeout-minutes: 40
+        working-directory: src-tauri
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Cargo test
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        timeout-minutes: 40
+        working-directory: src-tauri
+        run: cargo test --workspace --locked
+
+      # The native services bench of `make test-services`: each test fetches
+      # the build binaries.fadogen.app publishes for this platform, starts a
+      # throwaway instance on free loopback ports under a temporary directory
+      # and reaches it with the values the generation writes. One at a time,
+      # as on Linux: each test starts a server and takes ports.
+      - name: Qualify the generated .env against the native services
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        timeout-minutes: 15
+        working-directory: src-tauri
+        env:
+          FADOGEN_SERVICE_FIXTURES: "1"
+          FADOGEN_DISPOSABLE_TYPESENSE_TESTS: "1"
+          FADOGEN_DISPOSABLE_GARAGE_TESTS: "1"
+        run: cargo test --locked --lib native_services_tests -- --ignored --nocapture --test-threads=1
