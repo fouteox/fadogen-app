@@ -7,9 +7,11 @@
 #   scripts/prerequisites.sh resources  the stub resources alone, for a
 #                                       machine without apt
 #   scripts/prerequisites.sh system     system packages and stub resources
-#   scripts/prerequisites.sh all        system, then the Rust components, a
-#                                       check of the toolchains and the
-#                                       frontend dependencies
+#   scripts/prerequisites.sh all        the stub resources, the Rust
+#                                       components, a check of the
+#                                       toolchains, the frontend
+#                                       dependencies, then the system
+#                                       packages
 #
 # Idempotent: each step looks before it acts, and a run on a ready machine
 # takes about a second. Apart from system packages and Rust components it
@@ -199,7 +201,9 @@ case "${1:-all}" in
     stub_bundled_resources
     ;;
   all)
-    install_system_packages
+    # The quick steps come first and the system packages last: a run cut
+    # short on a slow mirror, the session hook at its time limit, leaves the
+    # rest done, and the next run fetches the packages alone.
     stub_bundled_resources
     toolchains=0
     check_toolchains || toolchains=$?
@@ -208,6 +212,7 @@ case "${1:-all}" in
       install_frontend_dependencies
       report_bun_version
     fi
+    install_system_packages
     exit "$toolchains"
     ;;
   *)
