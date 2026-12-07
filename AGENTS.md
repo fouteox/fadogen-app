@@ -86,7 +86,8 @@ le magasin de confiance et les fichiers de shell de l'utilisateur, aussi `e2e/wd
 de partir sans `FADOGEN_DISPOSABLE_E2E=1`, que seul un runner jetable pose. Aucun build livré ne
 porte ce serveur : `src-tauri/src/app/mod.rs` refuse la feature hors `debug_assertions`, et le
 workflow vérifie que le graphe par défaut ne résout pas la crate. Un nouvel écran de la barre
-latérale entre dans la liste `SCREENS` de `e2e/specs/first-launch.e2e.ts`.
+latérale entre dans la liste `SCREENS` de `e2e/specs/first-launch.e2e.ts`, avec le titre de sa
+barre d'outils, que la suite attend avant la capture.
 
 ## Fichiers générés
 

@@ -42,32 +42,41 @@ async function waitForDialogToClose(title: string, timeout: number): Promise<voi
 }
 
 /**
- * Lets a screen finish loading: its toolbar title shows, then the spinners
- * of its queries stop. A spinner that keeps turning, a status being polled,
- * does not fail the screen.
+ * Lets the screen titled `title` finish loading: its toolbar shows that
+ * title, which the error fallback of a failed route never does, then the
+ * spinners of its queries stop. A spinner that keeps turning, a status
+ * being polled, does not fail the screen.
  */
-async function settle(): Promise<void> {
-  await $("main h1").waitForDisplayed();
+async function settle(title: string): Promise<void> {
+  const heading = $("main h1");
+  await heading.waitForDisplayed();
+  const shown = async () => (await heading.getText()).trim();
+  await browser
+    .waitUntil(async () => (await shown()) === title)
+    .catch(async () => {
+      throw new Error(`expected the ${title} screen, found "${await shown()}"`);
+    });
   await browser
     .waitUntil(async () => !(await $("main .animate-spin").isExisting()), { timeout: 15_000 })
     .catch(() => undefined);
 }
 
-// Every entry of the sidebar, in its order, by the route it links to.
-const SCREENS: ReadonlyArray<readonly [route: string, name: string]> = [
-  ["/", "dashboard"],
-  ["/projects", "projects"],
-  ["/integrations", "integrations"],
-  ["/servers", "servers"],
-  ["/php", "php"],
-  ["/js", "javascript"],
-  ["/databases", "databases"],
-  ["/caches", "caches"],
-  ["/reverb", "reverb"],
-  ["/typesense", "typesense"],
-  ["/garage", "garage"],
-  ["/mail", "mail"],
-  ["/settings", "settings"],
+// Every entry of the sidebar, in its order, by the route it links to and the
+// title its toolbar shows.
+const SCREENS: ReadonlyArray<readonly [route: string, title: string]> = [
+  ["/", "Dashboard"],
+  ["/projects", "Projects"],
+  ["/integrations", "Integrations"],
+  ["/servers", "Servers"],
+  ["/php", "PHP"],
+  ["/js", "JavaScript"],
+  ["/databases", "Databases"],
+  ["/caches", "Caches"],
+  ["/reverb", "Reverb"],
+  ["/typesense", "Typesense"],
+  ["/garage", "Garage"],
+  ["/mail", "Mail"],
+  ["/settings", "Settings"],
 ];
 
 describe("first launch", () => {
@@ -96,15 +105,15 @@ describe("first launch", () => {
     await waitForDialogToClose("Your recovery phrase", 60_000);
   });
 
-  for (const [route, name] of SCREENS) {
-    it(`shows the ${name} screen`, async () => {
+  for (const [route, title] of SCREENS) {
+    it(`shows the ${title} screen`, async () => {
       await $(`[data-sidebar="menu-button"][href="${route}"]`).click();
       await browser.waitUntil(async () => new URL(await browser.getUrl()).pathname === route, {
         timeoutMsg: `the ${route} route never opened`,
       });
-      await settle();
+      await settle(title);
       await expect($('[role="dialog"]')).not.toBeExisting();
-      await screenshot(name);
+      await screenshot(title.toLowerCase());
     });
   }
 });

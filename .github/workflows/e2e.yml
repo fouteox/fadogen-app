@@ -168,11 +168,13 @@ jobs:
 
       # macOS: the app keeps its credentials and its authority in the default
       # keychain, which a desktop session unlocks at login. The runner gets a
-      # fresh one, unlocked for the whole job. Then macOS asks for the login
-      # password before a certificate gains trust in the user's domain, where
-      # the app records it: the right that guards that domain is opened to the
-      # runner user. The admin domain's right stays closed, the system refusing
-      # the write, and the app never touches that domain.
+      # fresh one, unlocked for the whole job. Then SecurityAgent asks for the
+      # account's password before an authority gains trust in the user's
+      # domain, where the app records it. The account gets a password only
+      # this job knows, and a background watcher types it in, as the user
+      # would, for the rest of the job. The preflight trusts an authority of
+      # its own the same way, so a dialog the watcher cannot answer fails
+      # here, with a capture of the screen.
       - name: Consent to the trust store on macOS
         if: runner.os == 'macOS'
         run: |
@@ -183,7 +185,14 @@ jobs:
           security unlock-keychain -p e2e "$keychain"
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           security default-keychain -d user -s "$keychain"
-          sudo security authorizationdb write com.apple.trust-settings.user allow
+          password="$(openssl rand -hex 16)"
+          echo "::add-mask::$password"
+          sudo dscl . -passwd "/Users/$USER" "$password"
+          dscl . -authonly "$USER" "$password"
+          consent="$RUNNER_TEMP/e2e/consent"
+          mkdir -p "$consent"
+          nohup osascript -l JavaScript e2e/consent/macos-security-agent.js "$USER" "$password" \
+            >"$consent/macos-security-agent.log" 2>&1 &
           dir=$(mktemp -d)
           cat >"$dir/ca.cnf" <<'EOF'
           [req]
@@ -200,21 +209,19 @@ jobs:
             -keyout "$dir/key.pem" -out "$dir/ca.pem" 2>/dev/null
           security add-trusted-cert -r trustRoot -k "$keychain" "$dir/ca.pem" &
           trust=$!
-          for _ in $(seq 60); do
+          for _ in $(seq 90); do
             kill -0 "$trust" 2>/dev/null || break
             sleep 1
           done
           if kill -0 "$trust" 2>/dev/null; then
             kill "$trust"
-            # Which right the authorization daemon evaluated, and the rights
-            # the system knows about trust, for the next attempt.
-            log show --last 2m --style compact --predicate 'process == "authd" || process == "SecurityAgent"' \
-              | grep -v "SecTrust" | tail -60 || true
-            security authorizationdb read com.apple.trust-settings.user || true
-            echo "::error::Trusting an authority in the user's domain still waits for a password"
+            screencapture -x "$consent/preflight-timeout.png" || true
+            cat "$consent/macos-security-agent.log"
+            echo "::error::Trusting an authority in the user's domain still waits for its consent"
             exit 1
           fi
           wait "$trust"
+          cat "$consent/macos-security-agent.log"
 
       # Windows asks the user to confirm with a Security Warning before an
       # authority joins the Root store of the current user. A background
@@ -225,7 +232,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $log = Join-Path $env:RUNNER_TEMP 'windows-root-store.log'
+          $consent = Join-Path $env:RUNNER_TEMP 'e2e\consent'
+          New-Item -ItemType Directory -Force $consent | Out-Null
+          $log = Join-Path $consent 'windows-root-store.log'
           Start-Process pwsh -RedirectStandardOutput $log `
             -ArgumentList '-NoProfile', '-File', "$env:GITHUB_WORKSPACE\e2e\consent\windows-root-store.ps1"
           $cert = New-SelfSignedCertificate -Subject 'CN=Fadogen e2e preflight' -CertStoreLocation Cert:\CurrentUser\My `
@@ -286,6 +295,11 @@ jobs:
           else
             vp run e2e
           fi
+
+      # What the consent watchers saw and pressed while the suite ran.
+      - name: Show the consent watchers' logs
+        if: ${{ !cancelled() && runner.os != 'Linux' }}
+        run: cat "$RUNNER_TEMP"/e2e/consent/*.log || true
 
       - name: Upload screenshots and logs
         if: ${{ !cancelled() }}
