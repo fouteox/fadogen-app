@@ -1,6 +1,6 @@
 //! Replacement of the files the app owns outside its database: the bundled
-//! binaries, the `php` shim, the composer wrapper and the shell setup
-//! scripts.
+//! binaries and Composer phar, the `php` shim, the composer wrapper and the
+//! shell setup scripts.
 
 use std::fs::File;
 use std::io::{self, Read, Write};

@@ -9,6 +9,7 @@ use sqlx::SqlitePool;
 
 use super::repository as composer_repo;
 use crate::domain::services::error::Result;
+use crate::infra::files::{self, Mode};
 use crate::infra::paths;
 
 /// Installs the bundled composer.phar unless the installed one is at least as
@@ -21,18 +22,12 @@ pub async fn ensure_bundled_composer_extracted(pool: &SqlitePool) -> Result<()> 
     let phar_path = paths::composer_phar_path()?;
     let source_path = paths::resolve_resource("resources/composer.phar")?;
 
-    let installed = phar_version(&phar_path);
-    let mut current = installed.clone();
-    if needs_bundled(installed.as_deref(), phar_version(&source_path).as_deref()) {
-        info!("[Composer] Installing the bundled Composer...");
-        tokio::fs::create_dir_all(paths::bin_dir()?).await?;
-        tokio::fs::copy(&source_path, &phar_path).await?;
-        current = phar_version(&phar_path);
-        info!(
-            "[Composer] Composer {} installed",
-            current.as_deref().unwrap_or("unknown")
-        );
-    }
+    let current =
+        tokio::task::spawn_blocking(move || install_bundled_phar(&source_path, &phar_path))
+            .await
+            .map_err(|e| {
+                std::io::Error::other(format!("Composer extraction task panicked: {e}"))
+            })??;
 
     let current = current.unwrap_or_else(|| "unknown".to_string());
     if composer_repo::get_installed_composer_version(pool)
@@ -43,6 +38,25 @@ pub async fn ensure_bundled_composer_extracted(pool: &SqlitePool) -> Result<()> 
         composer_repo::set_composer_version(pool, &current).await?;
     }
     Ok(())
+}
+
+/// Installs the phar at `source` at `target` unless the one there is at least
+/// as recent, and returns the version `target` declares afterwards. The phar
+/// is staged and renamed over the installed one, so a `composer` started from
+/// a shell meanwhile keeps reading the phar it opened.
+fn install_bundled_phar(source: &Path, target: &Path) -> std::io::Result<Option<String>> {
+    let installed = phar_version(target);
+    if !needs_bundled(installed.as_deref(), phar_version(source).as_deref()) {
+        return Ok(installed);
+    }
+    info!("[Composer] Installing the bundled Composer...");
+    files::install_copy(source, target, Mode::Regular)?;
+    let current = phar_version(target);
+    info!(
+        "[Composer] Composer {} installed",
+        current.as_deref().unwrap_or("unknown")
+    );
+    Ok(current)
 }
 
 /// Whether the bundled phar replaces the installed one: when nothing is
@@ -196,6 +210,49 @@ mod tests {
         for unordered in ["2.9", "2.9.0.1", "2.9.0-dev", "2.9.0-RCx", "v2.9.0", ""] {
             assert_eq!(ComposerVersion::parse(unordered), None, "{unordered}");
         }
+    }
+
+    #[test]
+    fn a_running_composer_keeps_reading_the_phar_it_opened() {
+        use std::io::Read;
+        let temp = tempfile::tempdir().unwrap();
+        let bundled = temp.path().join("bundled.phar");
+        let installed = temp.path().join("bin").join("composer.phar");
+        std::fs::create_dir(temp.path().join("bin")).unwrap();
+        let old = b"<?php\x00class Composer { const VERSION = '2.8.12'; }";
+        std::fs::write(&installed, old).unwrap();
+        std::fs::write(
+            &bundled,
+            b"<?php\x00class Composer { const VERSION = '2.9.0'; } // newer",
+        )
+        .unwrap();
+        let mut running = std::fs::File::open(&installed).unwrap();
+
+        let current = install_bundled_phar(&bundled, &installed).unwrap();
+
+        assert_eq!(current.as_deref(), Some("2.9.0"));
+        let mut read = Vec::new();
+        running.read_to_end(&mut read).unwrap();
+        assert_eq!(read, old, "the open phar was rewritten in place");
+    }
+
+    #[test]
+    fn a_recent_enough_install_is_left_untouched() {
+        let temp = tempfile::tempdir().unwrap();
+        let bundled = temp.path().join("bundled.phar");
+        let installed = temp.path().join("composer.phar");
+        std::fs::write(
+            &bundled,
+            b"<?php\x00class Composer { const VERSION = '2.9.0'; }",
+        )
+        .unwrap();
+        let kept = b"<?php\x00class Composer { const VERSION = '2.10.0-RC1'; }";
+        std::fs::write(&installed, kept).unwrap();
+
+        let current = install_bundled_phar(&bundled, &installed).unwrap();
+
+        assert_eq!(current.as_deref(), Some("2.10.0-RC1"));
+        assert_eq!(std::fs::read(&installed).unwrap(), kept);
     }
 
     #[test]
