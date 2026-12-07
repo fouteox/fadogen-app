@@ -104,12 +104,18 @@ vm 'mkdir -p ~/fadogen/src-tauri/resources/licenses ~/Sites ~/fadogen-bench && c
 php_image=docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1
 tests=commands::services::mode::linux_bench_tests
 echo "== Laravel tree"
-# Every later step reads this tree: without it the bench stops here, on
-# Composer's own error, whose whole output is the log beside the others.
+# Later steps read this tree: without it the bench stops here, on Composer's
+# own error. laravel-tree.log keeps every attempt. A retry that passed still
+# shows in the job log, as a warning followed by the end of each failed attempt.
 if ! vm "bash ~/laravel-tree.sh $php_image benchmaria" >"$logs/laravel-tree.log" 2>&1; then
   tail -n 30 "$logs/laravel-tree.log" | tee -a "$logs/bench.log"
   echo "Could not create the Laravel tree: see $logs/laravel-tree.log" >&2
   exit 1
+fi
+failed='^== composer create-project, attempt [0-9] failed'
+if grep -q "$failed" "$logs/laravel-tree.log"; then
+  echo "::warning::composer create-project passed only after a retry, failed attempts: $(grep -c "$failed" "$logs/laravel-tree.log"), see laravel-tree.log"
+  grep -B 15 "$failed" "$logs/laravel-tree.log" | tee -a "$logs/bench.log"
 fi
 vm 'bash ~/project-setup.sh benchmaria mariadb 3306 6379' 2>&1 | tee -a "$logs/bench.log"
 step 'the whole suite of the crate' '. ~/bench-env.sh; cd ~/fadogen/src-tauri && { cargo test --locked --lib >/tmp/suite.log 2>&1 || bench_failed "the whole suite of the crate"; }; grep "^test result\|^    [a-z_]*::\|panicked at" /tmp/suite.log; grep -A12 "^---- " /tmp/suite.log | cut -c1-400'
