@@ -53,7 +53,8 @@ jobs:
       # The controller compiles and runs the crate's deployment tests on the
       # runner, against the VM: the system packages and stub resources of the
       # Rust job of ci.yml, from the same script.
-      # Three fetch attempts of at most 490 seconds each, then the install.
+      # A minute or two on a healthy mirror. The bound leaves room for a slow
+      # one, measured at 80 kB/s on 2026-12-07.
       - name: Prerequisites
         timeout-minutes: 30
         run: scripts/prerequisites.sh system

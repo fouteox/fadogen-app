@@ -200,7 +200,8 @@ jobs:
       # suite passes against empty files, and downloading ~180 MB of pinned
       # binaries on every pull request would make the guard slow and hostage
       # to four third-party services. The real binaries stay in release.yml.
-      # Three fetch attempts of at most 490 seconds each, then the install.
+      # A minute or two on a healthy mirror. The bound leaves room for a slow
+      # one, measured at 80 kB/s on 2026-12-07.
       - name: Prerequisites
         id: prerequisites
         timeout-minutes: 30

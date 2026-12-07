@@ -60,22 +60,22 @@ install_system_packages() {
 
   echo "prerequisites: installing ${missing[*]}"
   # Mirrors fail often enough that a single attempt would turn a run red on
-  # infrastructure rather than on the code, and they also stall: a request
-  # that stops answering held a silent apt-get until the job timed out, so
-  # the loop never retried (issue #450). Each request now gives up after 30
-  # seconds and is retried, a lock held by the runner's own apt timers is
-  # waited for, and each attempt only fetches, under a bound of its own, so a
-  # killed attempt never interrupts dpkg.
+  # infrastructure rather than on the code, and they are sometimes slow
+  # rather than down: about 80 kB/s on 2026-12-07, issue #450. A request that
+  # stops answering gives up after 30 seconds and is retried, a slow one is
+  # left to finish, and a lock held by the runner's own apt timers is waited
+  # for. The loop retries the fetch alone, which resumes what an attempt left
+  # in the cache, and dpkg runs once, from that cache.
   local apt=(apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30
     -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
   local attempt fetched=
   for attempt in 1 2 3; do
-    if quietly as_root timeout 120 "${apt[@]}" update &&
-      quietly as_root timeout 360 "${apt[@]}" install -y --download-only "${missing[@]}"; then
+    if quietly as_root "${apt[@]}" update &&
+      quietly as_root "${apt[@]}" install -y --download-only "${missing[@]}"; then
       fetched=1
       break
     fi
-    echo "prerequisites: apt-get failed or stalled, attempt ${attempt} of 3" >&2
+    echo "prerequisites: apt-get failed, attempt ${attempt} of 3" >&2
     if [ "$attempt" -lt 3 ]; then sleep 10; fi
   done
   if [ -z "$fetched" ]; then
