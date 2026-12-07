@@ -44,6 +44,22 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The sha256 digests GitHub publishes for the Mailpit assets, read here and
+# handed to the VM as a checksums file, before any VM exists. The API answers
+# an anonymous runner with 403 once the hourly limit its shared address draws
+# on is spent, and the token the workflow passes draws on a limit of its own,
+# as in scripts/setup-binaries.ts. No token enters the VM.
+mailpit_ver=$(jq -er .mailpit "$repo/bundled-versions.json")
+auth=()
+if [ -n "${GITHUB_TOKEN:-}" ]; then auth=(-H "Authorization: Bearer $GITHUB_TOKEN"); fi
+if ! curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 "${auth[@]}" \
+  "https://api.github.com/repos/axllent/mailpit/releases/tags/$mailpit_ver" \
+  | jq -er '.assets[] | select(.digest) | "\(.digest | ltrimstr("sha256:"))  \(.name)"' \
+    >"$keys/mailpit-checksums.txt"; then
+  echo "Could not read the published digests of Mailpit $mailpit_ver" >&2
+  exit 1
+fi
+
 if vms exists "$name"; then
   echo "A VM named $name already exists" >&2
   exit 1
@@ -97,7 +113,7 @@ vm 'systemctl --user daemon-reload && systemctl --user start dbus.socket && test
 
 rsync -a -e "ssh ${options[*]}" --exclude .git --exclude node_modules --exclude src-tauri/target \
   --exclude src-tauri/resources --exclude src-tauri/.fixtures --exclude dist "$repo/" "admin@$ip:fadogen/"
-scp -q "${options[@]}" "$vm_scripts"/* "admin@$ip:"
+scp -q "${options[@]}" "$vm_scripts"/* "$keys/mailpit-checksums.txt" "admin@$ip:"
 # tauri-build only looks at the names of the bundled resources, so the
 # stand-ins of scripts/prerequisites.sh do, as in the CI.
 vm 'mkdir -p ~/Sites ~/fadogen-bench && bash ~/fadogen/scripts/prerequisites.sh resources'

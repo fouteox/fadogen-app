@@ -108,8 +108,12 @@ jobs:
         timeout-minutes: 45
         run: sudo bash scripts/testing/setup-incus-host.sh "$USER"
 
+      # The token reads the digests of the Mailpit release on the host, under a
+      # rate limit of its own rather than the one the runner's address shares.
       - name: Run the Container mode code on ${{ matrix.distro }}
         timeout-minutes: 135
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: sg incus-admin -c "make test-linux-bench LINUX_BENCH_DISTRO=${{ matrix.distro }} LINUX_BENCH_LOGS=$RUNNER_TEMP/linux-code"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
