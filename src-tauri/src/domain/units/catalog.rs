@@ -768,8 +768,11 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         // `CF-Connecting-IP` first, which any client can send through the
         // Proxy local; `local` trusts the private and loopback peers the
         // Proxy local reaches the pod from, and reads only the
-        // `X-Forwarded-For` it writes. REMOTE_ADDR is then the address the
-        // Proxy local saw, the one PHP-FPM gets natively.
+        // `X-Forwarded-For` the Proxy local rewrites, never one a client
+        // wrote. A local client being itself a trusted address, the strict
+        // walk passes over it: REMOTE_ADDR is the host as the pod's network
+        // presents it, the address a request straight to the published port
+        // gets, measured at the bench.
         EnvVar::new("TRUSTED_PROXY", "local"),
     ];
     // Mailpit is native only (ADR 0025): from a pod member, 127.0.0.1 is

@@ -25,7 +25,9 @@ line of its project or reports `opcache.validate_timestamps` other than 1.
 `bench86` stays in its pod after the write: binaries.fadogen.app serves no
 native PHP 8.6 yet, and a project whose PHP line has no native install cannot
 come back native until issue #452. The read through the Proxy local sends a forged `CF-Connecting-IP` and
-`X-Forwarded-For`, and fails unless `REMOTE_ADDR` is still `127.0.0.1`.
+`X-Forwarded-For`, and fails unless `REMOTE_ADDR` is the address a request
+straight to the pod's published port gets, the host as the pod's network
+presents it.
 
 ## Ouverture du portail par #193
 
