@@ -379,9 +379,9 @@ impl GeneratedS3 {
         }
     }
 
-    /// The same client with a secret the cluster never imported, to prove the
-    /// requests below are actually authenticated.
-    fn with_wrong_secret(&self) -> Self {
+    /// The same client signing with a key the cluster never imported, to prove
+    /// the requests below are actually authenticated.
+    fn with_forged_signature(&self) -> Self {
         Self {
             client: self.client.clone(),
             endpoint: self.endpoint.clone(),
@@ -516,7 +516,7 @@ async fn s3_env_writes_and_reads_a_file_in_the_native_garage() {
     // A secret the cluster never imported is refused, so the two calls above
     // cannot pass against a cluster that accepts anything.
     let refused = s3
-        .with_wrong_secret()
+        .with_forged_signature()
         .request(reqwest::Method::GET, "qualification.txt", b"")
         .send()
         .await
