@@ -122,15 +122,21 @@ step 'exec window of issue #204' 'bash ~/exec-gap.sh benchmaria'
 } | tee -a "$logs/bench.log"
 ip=$(vms ip "$name")
 # The guest agent supplies the host identity again: the ubuntu-desktop guest
-# now and then presents new host keys after the reboot, issue #458. The
-# times of the key files and the boot journal say which part of the image
-# made them.
-rebooted=$(vms exec "$name" -- cat /etc/ssh/ssh_host_ed25519_key.pub)
+# now and then presents new host keys after the reboot, issue #458. The run
+# then carries a warning, and hostkey-change.log keeps the times of the key
+# files, what cloud-init made of the instance and the journals of both boots.
+rebooted=$(vms exec "$name" -- cat /etc/ssh/ssh_host_ed25519_key.pub) || rebooted=unreadable
 if [ "$rebooted" != "$hostkey" ]; then
+  echo "::warning::SSH host key of $name changed across the reboot, issue #458: see hostkey-change.log"
+  vms exec "$name" -- sudo bash -c 'ls -l --time-style=full-iso /etc/ssh/ssh_host_*; cloud-init status --long; head -n 1 /var/lib/cloud/data/instance-id /var/lib/cloud/data/previous-instance-id; grep -i "instance\|datasource\|ssh" /var/log/cloud-init.log; echo "== previous boot"; journalctl -b -1 -o short-iso --no-pager; echo "== this boot"; journalctl -b -o short-iso --no-pager' >"$logs/hostkey-change.log" 2>&1 || true
   {
     echo "== SSH host key changed across the reboot"
-    vms exec "$name" -- sudo bash -c 'ls -l --time-style=full-iso /etc/ssh/ssh_host_*; journalctl -b --no-pager | grep -i "ssh-keygen\|host key\|sshd-keygen\|cloud-init" | tail -20' || true
-  } 2>&1 | tee -a "$logs/bench.log"
+    grep -m 12 "ssh_host_\|instance-id\|previous-instance-id\|^status:" "$logs/hostkey-change.log" || true
+  } | tee -a "$logs/bench.log"
+  if [ "$rebooted" = unreadable ]; then
+    echo "Could not read the host key of $name after the reboot" >&2
+    exit 1
+  fi
   hostkey=$rebooted
 fi
 echo "$ip $hostkey" >"$keys/known_hosts"
