@@ -50,6 +50,13 @@ export const config: WebdriverIO.Config = {
   outputDir: LOGS,
   logLevel: "info",
   waitforTimeout: 60_000,
+  // The app has one window. Switching to it explicitly stops the service from
+  // looking for the focused window before each command, a lookup that goes
+  // through the global Tauri API the app does not expose and costs ten
+  // seconds a command before it gives up.
+  before: async () => {
+    await browser.switchToWindow(await browser.getWindowHandle());
+  },
   afterTest: async (test, _context, result) => {
     if (!result.passed) {
       const name = test.title.replace(/[^a-z0-9]+/gi, "-").toLowerCase();
