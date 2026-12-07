@@ -50,6 +50,19 @@ Route::get('/bench/write/{label}', function (string $label) {
     return response()->json(['bytes' => file_put_contents($file, $label), 'file' => $file]);
 });
 
+// What serves the project, without its database: the PHP line, the tree
+// it runs from, a marker the bench edits, and a count an Octane worker
+// keeps across requests where a classic request starts again from one.
+Route::get('/bench/serve', function () {
+    $GLOBALS['bench_hits'] = ($GLOBALS['bench_hits'] ?? 0) + 1;
+    return response()->json([
+        'php' => PHP_VERSION,
+        'base' => base_path(),
+        'hits' => $GLOBALS['bench_hits'],
+        'marker' => 'before',
+    ]);
+});
+
 Route::get('/bench/mail', function () {
     Mail::raw('bench', fn ($message) => $message->to('bench@example.com')->subject('Fadogen bench'));
     return response()->json(['sent' => true, 'host' => config('mail.mailers.smtp.host')]);

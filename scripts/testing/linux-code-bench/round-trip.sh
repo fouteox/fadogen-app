@@ -1,14 +1,11 @@
 #!/bin/bash
-# Usage: round-trip.sh <name> [php version] [stay]
+# Usage: round-trip.sh <name> [php version]
 # Seeds the native side through Laravel, enters the Container mode, reads and
 # writes from the pod, returns to native and reads the native side again. The
-# project takes PHP 8.4 unless a version is given. With `stay`, the project is
-# left in its pod after the write: a PHP line with no native install cannot
-# come back yet, issue #452.
+# project takes PHP 8.4 unless a version is given.
 set -u
 name=$1; shift
 export BENCH_NAME=$name BENCH_PHP=${1:-8.4}
-stay=${2:-}
 . ~/bench-env.sh
 T=commands::services::mode::linux_bench_tests
 say() { printf '\n== %s\n' "$*"; }
@@ -37,7 +34,6 @@ echo "label after: $(ls -Zd ~/Sites/$name)"
 say "write from the pod"
 curl -s -m 10 http://127.0.0.1:$port/bench/write/pod | grep '^{' | cut -c1-300 || echo 'no JSON answer'
 ls -ln ~/Sites/$name/storage/app/bench-pod.txt
-if [ "$stay" = stay ]; then exit 0; fi
 say "return"
 bench_test $T::linux_bench_returns_to_native | grep '\[bench\] \(plan\|return\|log\)\|test result' | cut -c1-300
 say "read natively"

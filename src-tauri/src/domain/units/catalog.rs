@@ -758,21 +758,23 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         // image). The literal double quotes travel into the Caddyfile and
         // keep the path one token.
         EnvVar::new("CADDY_SERVER_ROOT", format!("\"{webroot}\"")),
-        // The image caches compiled code until the container restarts
-        // (`PHP_OPCACHE_VALIDATE_TIMESTAMPS=0` since its v5), while the tree
-        // is a bind mount the user edits: an edit must show on the next
+        // The image caches compiled code until the container restarts, its
+        // v5 defaulting `PHP_OPCACHE_VALIDATE_TIMESTAMPS` to 0, while the
+        // tree is a bind mount the user edits: an edit must show on the next
         // request, as it does natively, whenever OPcache is on.
         EnvVar::new("PHP_OPCACHE_VALIDATE_TIMESTAMPS", "1"),
-        // The image takes REMOTE_ADDR from the client address Caddy resolves
-        // through its trusted proxies. Its default list reads
-        // `CF-Connecting-IP` first, which any client can send through the
-        // Proxy local; `local` trusts the private and loopback peers the
-        // Proxy local reaches the pod from, and reads only the
-        // `X-Forwarded-For` the Proxy local rewrites, never one a client
+        // In the classic mode, the image's Caddyfile takes REMOTE_ADDR from
+        // the client address Caddy resolves through its trusted proxies. Its
+        // default list reads `CF-Connecting-IP` first, which any client can
+        // send through the Proxy local; `local` trusts the private and
+        // loopback peers the Proxy local reaches the pod from, and reads only
+        // the `X-Forwarded-For` the Proxy local rewrites, never one a client
         // wrote. A local client being itself a trusted address, the strict
         // walk passes over it: REMOTE_ADDR is the host as the pod's network
         // presents it, the address a request straight to the published port
-        // gets, measured at the bench.
+        // gets, measured at the bench. Octane serves its own Caddyfile, which
+        // reads none of this, so REMOTE_ADDR is the TCP peer there, as under
+        // the v4 image.
         EnvVar::new("TRUSTED_PROXY", "local"),
     ];
     // Mailpit is native only (ADR 0025): from a pod member, 127.0.0.1 is
@@ -2207,10 +2209,11 @@ TimeoutStartSec=90
 
     #[test]
     fn php_member_revalidates_edits_and_trusts_only_the_proxy_local() {
-        // Both modes, classic and Octane: the bind-mounted tree must show an
-        // edit without a restart, and REMOTE_ADDR must come from the
-        // X-Forwarded-For the Proxy local writes, never from a client's
-        // CF-Connecting-IP.
+        // The bind-mounted tree must show an edit without a restart in both
+        // modes. The classic mode's Caddyfile trusts the Proxy local alone,
+        // so REMOTE_ADDR is never an address a client wrote. Octane serves
+        // its own Caddyfile, which reads no TRUSTED_PROXY, and the variable
+        // rides along unused there.
         for octane in [false, true] {
             let spec = ProjectPodSpec { octane, ..spec() };
             let rendered = project_php(&spec)

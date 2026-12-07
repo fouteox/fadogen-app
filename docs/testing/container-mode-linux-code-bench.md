@@ -19,15 +19,25 @@ through `make test-linux-bench LINUX_BENCH_DISTRO=debian`, `fedora`, `ubuntu` or
 and boots the VM enforcing before the bench starts, as a stock Fedora runs. The
 measures below were taken before that, on the arm64 Tart VMs each section names.
 
-Since issue #445 a fourth project, `bench86`, runs on PHP 8.6, the others on
-8.4, and the driver fails when a read from a pod does not come from the PHP
-line of its project or reports `opcache.validate_timestamps` other than 1.
-`bench86` stays in its pod after the write: binaries.fadogen.app serves no
-native PHP 8.6 yet, and a project whose PHP line has no native install cannot
-come back native until issue #452. The read through the Proxy local sends a forged `CF-Connecting-IP` and
+Since issue #445 a fourth project, `bench86`, makes the whole round trip on
+PHP 8.6, the others on 8.4: the held native services install both lines. The
+driver fails when a read from a pod does not come from the PHP line of its
+project or reports `opcache.validate_timestamps` other than 1. The read
+through the Proxy local sends a forged `CF-Connecting-IP` and
 `X-Forwarded-For`, and fails unless `REMOTE_ADDR` is the address a request
 straight to the pod's published port gets, the host as the pod's network
 presents it.
+
+Two more projects live under a path that holds a space, `~/Sites/bench spaced`
+and `~/Sites/bench octane`, with neither a database nor a cache of their own,
+so each pod is the PHP member alone: issue #77 and the Octane path of ADR 0018
+on the image the catalogue pins. `scripts/testing/linux-code-bench/spaced.sh`
+enters each into the Container mode, then fails unless the route reports the
+tree with its space and PHP 8.4. Under Octane it fails unless one worker served
+two of sixteen requests, which a classic request, starting again from one,
+never counts. After an edit of the route, the classic member must serve it at
+once and Octane after the `octane:reload` the app drives. Each then returns to
+native.
 
 ## Ouverture du portail par #193
 

@@ -110,9 +110,12 @@ step 'native services' 'bash ~/hold-natives.sh mariadb:12:3306,redis:8:6379,mysq
 step 'MariaDB 12 and Redis 8' '~/fadogen-bench/app/bin/mariadb/12/bin/mariadb -h127.0.0.1 -uroot -e "CREATE DATABASE IF NOT EXISTS benchmaria"; bash ~/round-trip.sh benchmaria'
 step 'MySQL 9 and Valkey 9' 'bash ~/new-project.sh benchmysql mysql 3307 6380 && bash ~/round-trip.sh benchmysql'
 step 'PostgreSQL 18 and Redis 8' 'bash ~/new-project.sh benchpg pgsql 5432 6379 && bash ~/round-trip.sh benchpg'
-# A PHP line binaries.fadogen.app serves no native build of yet runs in the
-# Container mode alone, so this project stays in its pod: issue #452.
-step 'PHP 8.6 in the pod' 'bash ~/new-project.sh bench86 pgsql 5432 6379 && bash ~/round-trip.sh bench86 8.6 stay'
+# The newest PHP line makes the whole round trip, its native return on the
+# native 8.6 the held services installed.
+step 'PHP 8.6' 'bash ~/new-project.sh bench86 pgsql 5432 6379 && bash ~/round-trip.sh bench86 8.6'
+# Issue #77 and the Octane path of ADR 0018 on the image the catalogue pins:
+# a tree whose path holds a space, served classically, then by Octane.
+step 'a tree with a space, classic and Octane' 'bash ~/spaced.sh benchspaced "bench spaced" && bash ~/spaced.sh benchoctane "bench octane" octane'
 step 'pod left on for the reads' ". ~/bench-env.sh; pkill -o php-fpm; bench_test $tests::linux_bench_enters_the_container_mode | grep 'bench\] enter'; bench_test $tests::linux_bench_probes_the_project_write | grep 'bench\] probe'; bash ~/observe.sh benchmaria"
 step 'shared services and proxy' 'bash ~/shared.sh benchmaria && bash ~/proxy.sh benchmaria'
 step 'exec window of issue #204' 'bash ~/exec-gap.sh benchmaria'
