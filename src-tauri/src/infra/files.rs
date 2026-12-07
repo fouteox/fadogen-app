@@ -3,7 +3,7 @@
 //! scripts.
 
 use std::fs::File;
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 
 /// Whether an installed file must be runnable.
@@ -54,19 +54,17 @@ pub fn install_copy(source: &Path, target: &Path, mode: Mode) -> io::Result<bool
 /// Whether `target` exists and holds the bytes of `source`. Files of
 /// different lengths differ without a read.
 fn same_contents(source: &Path, target: &Path) -> io::Result<bool> {
-    let target = match File::open(target) {
+    let mut target = match File::open(target) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
     };
-    let source = File::open(source)?;
+    let mut source = File::open(source)?;
     if source.metadata()?.len() != target.metadata()?.len() {
         return Ok(false);
     }
 
     const CHUNK: usize = 64 * 1024;
-    let mut source = BufReader::with_capacity(CHUNK, source);
-    let mut target = BufReader::with_capacity(CHUNK, target);
     let (mut left, mut right) = (vec![0; CHUNK], vec![0; CHUNK]);
     loop {
         let read = source.read(&mut left)?;
@@ -105,8 +103,14 @@ fn replace(
     let _ = mode;
 
     #[cfg(windows)]
-    move_aside(target)?;
+    let set_aside = move_aside(target)?;
     staged.persist(target).map_err(|e| e.error)?;
+    // Gone at once when nothing runs it, removed at a later replacement
+    // otherwise, so a binary replaced months apart leaves no copy behind.
+    #[cfg(windows)]
+    if let Some(old) = set_aside {
+        let _ = std::fs::remove_file(old);
+    }
     Ok(true)
 }
 
@@ -134,12 +138,13 @@ fn repair_mode(_target: &Path, _mode: Mode) -> io::Result<bool> {
 /// `php.exe` while a PHP started through it runs, but lets it be renamed.
 /// The current copy moves to a name of its own, `<name>.<random>.old`, so a
 /// PHP that outlives several replacements never blocks the next one; the
-/// copies set aside earlier are removed once nothing runs them.
+/// copies set aside earlier are removed once nothing runs them. Returns the
+/// name the current copy moved to, if there was one.
 #[cfg(any(windows, test))]
-fn move_aside(target: &Path) -> io::Result<()> {
+fn move_aside(target: &Path) -> io::Result<Option<std::path::PathBuf>> {
     let (Some(dir), Some(name)) = (target.parent(), target.file_name().and_then(|n| n.to_str()))
     else {
-        return Ok(());
+        return Ok(None);
     };
     let prefix = format!("{name}.");
     for entry in std::fs::read_dir(dir)?.flatten() {
@@ -153,15 +158,15 @@ fn move_aside(target: &Path) -> io::Result<()> {
         }
     }
     if !target.exists() {
-        return Ok(());
+        return Ok(None);
     }
-    tempfile::Builder::new()
+    let (_, set_aside) = tempfile::Builder::new()
         .prefix(&prefix)
         .suffix(".old")
         .make_in(dir, |path| std::fs::rename(target, path))?
         .keep()
         .map_err(|e| e.error)?;
-    Ok(())
+    Ok(Some(set_aside))
 }
 
 #[cfg(test)]
@@ -223,7 +228,7 @@ mod tests {
         std::fs::write(&target, b"first").unwrap();
         move_aside(&target).unwrap();
         std::fs::write(&target, b"second").unwrap();
-        move_aside(&target).unwrap();
+        let second = move_aside(&target).unwrap().expect("a copy to set aside");
 
         assert!(!target.exists());
         let set_aside: Vec<_> = std::fs::read_dir(temp.path())
@@ -232,6 +237,7 @@ mod tests {
             .collect();
         assert_eq!(set_aside.len(), 1, "the first copy is removed once free");
         assert!(set_aside[0].starts_with("php.exe.") && set_aside[0].ends_with(".old"));
+        assert_eq!(second, temp.path().join(&set_aside[0]));
         assert_eq!(
             std::fs::read(temp.path().join(&set_aside[0])).unwrap(),
             b"second"

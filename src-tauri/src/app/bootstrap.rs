@@ -25,13 +25,10 @@ async fn detect_and_extract_bundled(pool: &SqlitePool) -> crate::error::Result<(
 
     if force {
         if last_extracted_version.is_empty() {
-            info!(
-                "[App] First launch, extracting binaries (v{})",
-                current_version
-            );
+            info!("[App] First launch of v{}", current_version);
         } else {
             info!(
-                "[App] App updated ({} -> {}), re-extracting binaries",
+                "[App] App updated ({} -> {}), comparing the bundled binaries and replacing cacert.pem",
                 last_extracted_version, current_version
             );
         }
@@ -46,16 +43,18 @@ async fn detect_and_extract_bundled(pool: &SqlitePool) -> crate::error::Result<(
     };
 
     // Caddy, cloudflared, the shim and Mailpit are compared with their
-    // resource on every launch. Composer, which the app can update, and
-    // cacert.pem, which it extends with its own authority, are replaced only
-    // when the app version changes.
+    // resource as `Refresh::for_launch` decides. Composer, which the app can
+    // update, is installed when the bundled phar is newer than the installed
+    // one. cacert.pem, which the app extends with its own authority, is
+    // replaced only when the app version changes.
+    let refresh = bundled::Refresh::for_launch(force);
     let (php_r, caddy_r, cf_r, shim_r, mp_r, comp_r) = tokio::join!(
         ensure_bundled_extracted(&bundled_php, pool),
-        crate::domain::services::caddy::ensure_caddy_extracted(),
-        cloudflared::ensure_cloudflared_extracted(),
-        shell::ensure_fadogen_shim_extracted(),
-        mailpit::ensure_mailpit_extracted(),
-        composer::ensure_bundled_composer_extracted(pool, force),
+        crate::domain::services::caddy::ensure_caddy_extracted(refresh),
+        cloudflared::ensure_cloudflared_extracted(refresh),
+        shell::ensure_fadogen_shim_extracted(refresh),
+        mailpit::ensure_mailpit_extracted(refresh),
+        composer::ensure_bundled_composer_extracted(pool),
     );
     try_all!(php_r, caddy_r, cf_r, shim_r, mp_r, comp_r);
 
