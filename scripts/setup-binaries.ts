@@ -114,8 +114,9 @@ function writeVersionsManifest(manifest: VersionsManifest): void {
  * Decides whether a resource must be (re)downloaded. A present file is not
  * enough: on a checkout populated by an earlier run, a pin bump must replace
  * the stale file, so the version recorded at setup time is compared with the
- * pinned one. A file this script did not record, such as the empty stand-ins
- * scripts/prerequisites.sh leaves for cargo, is always replaced. A binary
+ * pinned one. A file this script did not record, and an empty file whatever
+ * the manifest says, such as the stand-ins scripts/prerequisites.sh leaves for
+ * cargo, is always replaced. A binary
  * bundled with its license text is set up again when that text is missing,
  * since both come from the same release.
  */
@@ -125,7 +126,7 @@ function shouldSetup(
   version: string,
   licensePath?: string,
 ): boolean {
-  if (!fs.existsSync(resourcePath)) return true;
+  if (!fs.existsSync(resourcePath) || fs.statSync(resourcePath).size === 0) return true;
   if (readVersionsManifest()[path.basename(resourcePath)] !== version) {
     console.log(`  ↻ ${label} (replacing outdated resource)`);
     return true;
@@ -354,7 +355,9 @@ async function setupPhp(): Promise<void> {
   const archiveName = `php-${phpVersion}.${archiveExt}`;
   const resourcePath = path.join(RESOURCES_DIR, archiveName);
 
-  removeStaleResources(/^php-\d+\.\d+\.(tar\.gz|zip)$/, archiveName);
+  // php-ci.placeholder is the stand-in scripts/prerequisites.sh leaves for the
+  // bundle glob until an archive is there, and goes with the stale archives.
+  removeStaleResources(/^php-(\d+\.\d+\.(tar\.gz|zip)|ci\.placeholder)$/, archiveName);
 
   // The archive digest identifies the resource: a rebuild of the same patch
   // replaces it.

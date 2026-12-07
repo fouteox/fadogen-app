@@ -19,6 +19,7 @@ on:
       - docs/testing/windows-wsl-bench-runs/**
       - Makefile
       - scripts/testing/**
+      - scripts/prerequisites.sh
       - .github/workflows/vm-benches.yml
   workflow_dispatch:
     inputs:

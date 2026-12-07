@@ -35,9 +35,14 @@ PACKAGES=(
   zsh
 )
 
-# Runs a command and shows its output only if it fails.
+# Runs a command and shows its output only if it fails. A CI job shows it
+# all, so a step cut at its time limit still says what it was doing.
 quietly() {
   local output
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    "$@"
+    return
+  fi
   if ! output="$("$@" 2>&1)"; then
     printf '%s\n' "$output" >&2
     return 1
@@ -48,8 +53,27 @@ as_root() {
   if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi
 }
 
+# apt-get update and the download take their locks without waiting, unlike
+# dpkg's frontend lock, which DPkg::Lock::Timeout covers: each attempt first
+# waits for any other apt run to end.
+wait_for_apt() {
+  local waited=0
+  while fuser /var/lib/apt/lists/lock /var/cache/apt/archives/lock /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do
+    if [ "$waited" -ge 300 ]; then
+      echo "prerequisites: another apt run held its locks for 5 minutes" >&2
+      return 1
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+}
+
 install_system_packages() {
   local missing=() package
+  if ! command -v apt-get >/dev/null; then
+    echo "prerequisites: no apt-get here, install the system packages by hand: ${PACKAGES[*]}" >&2
+    return 1
+  fi
   for package in "${PACKAGES[@]}"; do
     if ! dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q '^install ok installed$'; then
       missing+=("$package")
@@ -63,16 +87,15 @@ install_system_packages() {
   echo "prerequisites: installing ${missing[*]}"
   # Mirrors fail often enough that a single attempt would turn a run red on
   # infrastructure rather than on the code, and they are sometimes slow
-  # rather than down: about 80 kB/s on 2026-12-07, issue #450. A request that
-  # stops answering gives up after 30 seconds and is retried, a slow one is
-  # left to finish, and a lock held by the runner's own apt timers is waited
-  # for. The loop retries the fetch alone, which resumes what an attempt left
-  # in the cache, and dpkg runs once, from that cache.
+  # rather than down. A request that stops answering gives up after 30
+  # seconds and is retried, while a slow one is left to finish under the
+  # caller's time limit. The loop retries the fetch alone, which resumes what
+  # an attempt left in the cache, and dpkg runs once, from that cache.
   local apt=(apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30
     -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
   local attempt fetched=
   for attempt in 1 2 3; do
-    if quietly as_root "${apt[@]}" update &&
+    if wait_for_apt && quietly as_root "${apt[@]}" update &&
       quietly as_root "${apt[@]}" install -y --download-only "${missing[@]}"; then
       fetched=1
       break
@@ -87,6 +110,10 @@ install_system_packages() {
   # From the cache the loop filled. The cloud session image writes its own
   # /etc/zsh/zshrc, and dpkg stops on a changed configuration file to ask,
   # which nobody can answer here: the options keep the file already there.
+  # A run killed at its time limit in the middle of dpkg leaves packages
+  # unconfigured, which apt refuses to build on until dpkg finishes them.
+  quietly as_root env DEBIAN_FRONTEND=noninteractive dpkg --configure -a \
+    --force-confdef --force-confold
   quietly as_root env DEBIAN_FRONTEND=noninteractive "${apt[@]}" install -y \
     -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "${missing[@]}"
 }

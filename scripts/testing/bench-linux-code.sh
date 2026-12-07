@@ -98,8 +98,9 @@ vm 'systemctl --user daemon-reload && systemctl --user start dbus.socket && test
 rsync -a -e "ssh ${options[*]}" --exclude .git --exclude node_modules --exclude src-tauri/target \
   --exclude src-tauri/resources --exclude src-tauri/.fixtures --exclude dist "$repo/" "admin@$ip:fadogen/"
 scp -q "${options[@]}" "$vm_scripts"/* "admin@$ip:"
-# tauri-build only looks at the names of the bundled resources, as in the CI.
-vm 'mkdir -p ~/fadogen/src-tauri/resources/licenses ~/Sites ~/fadogen-bench && cd ~/fadogen/src-tauri/resources && touch php-ci.placeholder caddy cloudflared cacert.pem mailpit composer.phar fadogen-shim'
+# tauri-build only looks at the names of the bundled resources, so the
+# stand-ins of scripts/prerequisites.sh do, as in the CI.
+vm 'mkdir -p ~/Sites ~/fadogen-bench && bash ~/fadogen/scripts/prerequisites.sh resources'
 
 php_image=docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1
 tests=commands::services::mode::linux_bench_tests

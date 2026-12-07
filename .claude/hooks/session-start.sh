@@ -20,4 +20,16 @@ if [ -n "${CLAUDE_ENV_FILE:-}" ]; then
   grep -qxF "$line" "$CLAUDE_ENV_FILE" 2>/dev/null || echo "$line" >>"$CLAUDE_ENV_FILE"
 fi
 
+# Claude Code runs the hook again on /clear and on compaction, in the middle
+# of a session whose machine is already prepared or still being fetched by
+# the run of its start. Only a start or a resume runs the prerequisites, so
+# a slow mirror never holds a cleared or compacted session.
+source=
+if [ ! -t 0 ]; then
+  source=$(sed -n 's/.*"source" *: *"\([a-z]*\)".*/\1/p')
+fi
+case "$source" in
+  clear | compact) exit 0 ;;
+esac
+
 "$project/scripts/prerequisites.sh" all
