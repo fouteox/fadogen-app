@@ -40,7 +40,9 @@ jobs:
   deployment:
     if: github.event_name == 'pull_request' || inputs.bench != 'linux-code'
     runs-on: ubuntu-26.04
-    timeout-minutes: 90
+    # Each step carries its own bound, so a stalled one is named. The job
+    # leaves room for all of them at once, 155 minutes, and the checkout.
+    timeout-minutes: 165
     env:
       RUSTUP_MAX_RETRIES: 10
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -53,9 +55,10 @@ jobs:
 
       # The controller compiles and runs the crate's deployment tests on the
       # runner, against the VM: the system packages and stub resources of the
-      # Rust job of ci.yml, from the same script.
-      # A minute or two on a healthy mirror. The bound leaves room for a slow
-      # one, measured at 80 kB/s on 2026-12-07.
+      # Rust job of ci.yml, from the same script. The same mirror as Prepare
+      # Incus: about 83 MB, which took nearly ten minutes at 144 kB/s, so the
+      # bound leaves room for a slower one, and a request that stops
+      # answering gives up after 30 seconds.
       - name: Prerequisites
         timeout-minutes: 30
         run: scripts/prerequisites.sh system
@@ -63,8 +66,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         timeout-minutes: 10
 
+      # About a minute on a healthy mirror. A slow one has served the 117 MB
+      # of Incus and QEMU at 80 kB/s, some 25 minutes, and the bound leaves
+      # room below that: past it, apt's own output shows the rate.
       - name: Prepare Incus
-        timeout-minutes: 10
+        timeout-minutes: 45
         run: sudo bash scripts/testing/setup-incus-host.sh "$USER"
 
       # sg applies the incus-admin group the step above gave the runner user.
@@ -82,8 +88,10 @@ jobs:
   linux-code:
     if: github.event_name == 'pull_request' || inputs.bench != 'deployment'
     runs-on: ubuntu-26.04
-    # The suite of the crate compiles inside the VM, on its four vCPUs.
-    timeout-minutes: 150
+    # The suite of the crate compiles inside the VM, on its four vCPUs. Each
+    # step carries its own bound, so a stalled one is named. The job leaves
+    # room for both at once, 180 minutes, and the checkout.
+    timeout-minutes: 190
     strategy:
       fail-fast: false
       matrix:
@@ -93,8 +101,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # About a minute on a healthy mirror. A slow one has served the 117 MB
+      # of Incus and QEMU at 80 kB/s, some 25 minutes, and the bound leaves
+      # room below that: past it, apt's own output shows the rate.
       - name: Prepare Incus
-        timeout-minutes: 10
+        timeout-minutes: 45
         run: sudo bash scripts/testing/setup-incus-host.sh "$USER"
 
       - name: Run the Container mode code on ${{ matrix.distro }}

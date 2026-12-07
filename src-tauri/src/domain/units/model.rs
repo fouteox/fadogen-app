@@ -127,6 +127,18 @@ impl PathNaming {
     }
 }
 
+/// A project tree, written as a Unix path, that the platform the tests run
+/// on names where its Engine runs: as written off Windows, below the `C:`
+/// drive on Windows, whose Engine only reaches the drives WSL mounts.
+#[cfg(test)]
+pub(crate) fn test_tree(path: &str) -> std::path::PathBuf {
+    if cfg!(windows) {
+        format!("C:{path}").into()
+    } else {
+        path.into()
+    }
+}
+
 /// Works on the text of the path: `std::path` knows neither a drive letter
 /// nor a backslash off Windows, where the tests run. Both separators are
 /// taken, Windows accepting them mixed.

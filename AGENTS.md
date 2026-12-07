@@ -31,7 +31,7 @@ Une session cloud de Claude Code prépare sa machine par le hook SessionStart de
 
 Une session lance un banc hébergé par `gh api -X POST repos/fouteox/fadogen-app/actions/workflows/<fichier>/dispatches -f ref=<branche>`, le workflow devant exister sur la branche visée. VM benches prend en plus `-f 'inputs[bench]=…'`, qui vaut `all`, `deployment` ou `linux-code`. Le run se retrouve par `gh api "repos/fouteox/fadogen-app/actions/workflows/<fichier>/runs?branch=<branche>"`, ses jobs par `gh api repos/fouteox/fadogen-app/actions/runs/<run>/jobs`, et le journal d'un job se lit par `gh api repos/fouteox/fadogen-app/actions/jobs/<job>/logs`.
 
-Le workflow Cross-target check, `.github/workflows/cross-target-check.yml`, joue `cargo check` et `cargo clippy --all-targets` sur macOS et sur Windows, que `ci.yml` ne compile pas. Il ne part qu'à la main, lancé par le mainteneur, chaque minute étant facturée.
+Le workflow Cross-target, `.github/workflows/cross-target.yml`, joue sur macOS et sur Windows, que `ci.yml` ne compile pas, `cargo clippy --all-targets`, `cargo test` et le banc des services natifs. Il part sur chaque pull request, les runners hébergés étant gratuits pour un dépôt public, et se relance à la main par `workflow_dispatch`. Un test qui ne peut pas tourner sur l'un de ces runners dit pourquoi dans sa propre raison d'exclusion, `#[cfg_attr(windows, ignore = "…")]` par exemple, jamais par une exclusion dans le workflow. Seul ce qui ne compile pas sur une cible, ou un banc que `--ignored` lancerait quand même, se retire par `#[cfg]`, avec un commentaire qui dit pourquoi.
 
 Rust, depuis `src-tauri/` : `cargo check`, `cargo test`, `cargo clippy`, `cargo fmt --check`.
 

@@ -1,8 +1,8 @@
 name: Windows WSL bench
 
 # The Container mode bench of issue #148, on the WSL machine of Podman. Opt-in:
-# a Windows runner is billed, and GitHub does not guarantee the nested
-# virtualization the machine needs. See docs/testing/container-mode-windows-wsl-bench.md.
+# GitHub does not guarantee the nested virtualization the machine needs. See
+# docs/testing/container-mode-windows-wsl-bench.md.
 on:
   workflow_dispatch:
     inputs:

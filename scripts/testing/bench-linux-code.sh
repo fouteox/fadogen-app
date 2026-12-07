@@ -122,6 +122,24 @@ step 'exec window of issue #204' 'bash ~/exec-gap.sh benchmaria'
   vms exec "$name" -- bash -c 'loginctl show-user admin -p State -p Linger; sudo -u admin XDG_RUNTIME_DIR=/run/user/$(id -u admin) systemctl --user show "fadogen-*-pod.service" -p Id -p ActiveState -p ActiveEnterTimestamp'
 } | tee -a "$logs/bench.log"
 ip=$(vms ip "$name")
+# The guest agent supplies the host identity again: the ubuntu-desktop guest
+# now and then presents new host keys after the reboot, issue #458. The run
+# then carries a warning, and hostkey-change.log keeps the times of the key
+# files, what cloud-init made of the instance and the journals of both boots.
+rebooted=$(vms exec "$name" -- cat /etc/ssh/ssh_host_ed25519_key.pub) || rebooted=unreadable
+if [ "$rebooted" != "$hostkey" ]; then
+  echo "::warning::SSH host key of $name changed across the reboot, issue #458: see hostkey-change.log"
+  vms exec "$name" -- sudo bash -c 'ls -l --time-style=full-iso /etc/ssh/ssh_host_*; cloud-init status --long; head -n 1 /var/lib/cloud/data/instance-id /var/lib/cloud/data/previous-instance-id; grep -i "instance\|datasource\|ssh" /var/log/cloud-init.log; echo "== previous boot"; journalctl -b -1 -o short-iso --no-pager; echo "== this boot"; journalctl -b -o short-iso --no-pager' >"$logs/hostkey-change.log" 2>&1 || true
+  {
+    echo "== SSH host key changed across the reboot"
+    grep -m 12 "ssh_host_\|instance-id\|previous-instance-id\|^status:" "$logs/hostkey-change.log" || true
+  } | tee -a "$logs/bench.log"
+  if [ "$rebooted" = unreadable ]; then
+    echo "Could not read the host key of $name after the reboot" >&2
+    exit 1
+  fi
+  hostkey=$rebooted
+fi
 echo "$ip $hostkey" >"$keys/known_hosts"
 step 'launch pass after the reboot' ". ~/bench-env.sh; cp ~/fadogen-bench/shared/caddy ~/fadogen-bench/app/bin/caddy; sudo setcap cap_net_bind_service=+ep ~/fadogen-bench/app/bin/caddy; bench_test $tests::linux_bench_replays_the_launch_pass | grep 'bench\] \(launch\|log\|linger\|network\)\|test result'; systemctl --user show fadogen-benchmaria-pod.service -p ActiveEnterTimestamp"
 # Issue #367: the Caddy of the pass above outlived its test process, as it
