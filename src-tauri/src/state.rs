@@ -291,6 +291,10 @@ pub struct AppState {
     /// until the startup setup has run, which the commands that read them
     /// wait for.
     pub shell_warnings: tokio::sync::watch::Sender<Option<Vec<crate::domain::shell::ShellWarning>>>,
+    /// Whether the launch has settled the bundled binaries, which the PKI
+    /// status waits for: under Linux it reads the bind capability of the
+    /// Caddy binary, and a Caddy the launch replaces comes without it.
+    pub bundled_settled: tokio::sync::watch::Sender<bool>,
 }
 
 pub struct ProjectsState {
@@ -410,6 +414,7 @@ impl AppState {
             user_mode_networking_warning: Arc::new(RwLock::new(None)),
             image_pull_live,
             shell_warnings: tokio::sync::watch::Sender::new(None),
+            bundled_settled: tokio::sync::watch::Sender::new(false),
         }
     }
 }

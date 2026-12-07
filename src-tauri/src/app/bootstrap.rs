@@ -87,6 +87,12 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
                 }),
                 detect_and_extract_bundled(&pool),
             );
+            // Settled either way: a failed extraction leaves the binaries as
+            // they are, and the PKI status reads those.
+            app_handle
+                .state::<AppState>()
+                .bundled_settled
+                .send_replace(true);
 
             if let Err(e) = bundled_result {
                 log::error!("[App] Fatal: failed to extract bundled binaries: {}", e);

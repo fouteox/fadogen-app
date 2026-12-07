@@ -45,34 +45,88 @@ pub async fn ensure_bundled_composer_extracted(pool: &SqlitePool) -> Result<()> 
     Ok(())
 }
 
-/// Whether the bundled phar replaces the installed one: when nothing usable
-/// is installed, or when the bundled one is newer. An unreadable resource
-/// never replaces a working Composer.
+/// Whether the bundled phar replaces the installed one: when nothing is
+/// installed, or when the bundled one is newer. A version that cannot be
+/// ordered, a snapshot build's commit hash for one, is a Composer the user
+/// chose and is kept, and an unreadable resource never replaces anything.
 fn needs_bundled(installed: Option<&str>, bundled: Option<&str>) -> bool {
+    let Some(installed) = installed else {
+        return true;
+    };
     match (
-        installed.and_then(version_parts),
-        bundled.and_then(version_parts),
+        ComposerVersion::parse(installed),
+        bundled.and_then(ComposerVersion::parse),
     ) {
-        (None, _) => true,
-        (Some(_), None) => false,
         (Some(installed), Some(bundled)) => installed < bundled,
+        _ => false,
     }
 }
 
-/// `X.Y.Z` as three numbers, compared in that order.
-fn version_parts(version: &str) -> Option<[u64; 3]> {
-    let mut parts = version.split('.').map(|part| part.parse::<u64>().ok());
-    let parsed = [parts.next()??, parts.next()??, parts.next()??];
-    parts.next().is_none().then_some(parsed)
+/// A Composer release, `X.Y.Z` or a preview of it such as `X.Y.Z-RC1`,
+/// ordered as Composer orders them: alpha, then beta, then RC, then the
+/// release itself.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ComposerVersion {
+    release: [u64; 3],
+    stage: Stage,
+    preview: u64,
 }
 
-/// The version a phar declares, `None` when the file is missing or carries
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Stage {
+    Alpha,
+    Beta,
+    Rc,
+    Stable,
+}
+
+impl ComposerVersion {
+    fn parse(version: &str) -> Option<Self> {
+        let (release, suffix) = match version.split_once('-') {
+            Some((release, suffix)) => (release, Some(suffix)),
+            None => (version, None),
+        };
+        let mut parts = release.split('.').map(number);
+        let release = [parts.next()??, parts.next()??, parts.next()??];
+        if parts.next().is_some() {
+            return None;
+        }
+        let (stage, preview) = match suffix {
+            None => (Stage::Stable, 0),
+            Some(suffix) => {
+                let lower = suffix.to_ascii_lowercase();
+                let (stage, rest) = [
+                    ("alpha", Stage::Alpha),
+                    ("beta", Stage::Beta),
+                    ("rc", Stage::Rc),
+                ]
+                .into_iter()
+                .find_map(|(name, stage)| lower.strip_prefix(name).map(|rest| (stage, rest)))?;
+                let preview = if rest.is_empty() { 0 } else { number(rest)? };
+                (stage, preview)
+            }
+        };
+        Some(Self {
+            release,
+            stage,
+            preview,
+        })
+    }
+}
+
+fn number(part: &str) -> Option<u64> {
+    (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| part.parse().ok())
+        .flatten()
+}
+
+/// The version a phar declares, `None` when the file is missing or declares
 /// none.
 ///
 /// Composer's phar stores its entries uncompressed, so the source of
-/// `src/Composer/Composer.php`, which holds `const VERSION = 'X.Y.Z'`, is
-/// present as plain text in the file. Since the marker and version are pure
-/// ASCII, the raw bytes are searched without UTF-8 conversion.
+/// `src/Composer/Composer.php`, which holds `const VERSION = '...'`, is
+/// present as plain text in the file. Since the marker is pure ASCII, the
+/// raw bytes are searched without UTF-8 conversion.
 fn phar_version(phar_path: &Path) -> Option<String> {
     let bytes = std::fs::read(phar_path).ok()?;
 
@@ -81,14 +135,7 @@ fn phar_version(phar_path: &Path) -> Option<String> {
     let start = pos + marker.len();
     let end = start + bytes[start..].iter().position(|&b| b == b'\'')?;
     let version = std::str::from_utf8(&bytes[start..end]).ok()?;
-
-    fn is_numeric_part(s: &str) -> bool {
-        !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
-    }
-
-    let parts: Vec<&str> = version.split('.').collect();
-    let is_valid = parts.len() == 3 && parts.iter().all(|p| is_numeric_part(p));
-    is_valid.then(|| version.to_string())
+    (!version.is_empty()).then(|| version.to_string())
 }
 
 #[cfg(test)]
@@ -99,6 +146,7 @@ mod tests {
     fn a_newer_bundled_composer_replaces_the_installed_one() {
         assert!(needs_bundled(Some("2.8.12"), Some("2.9.0")));
         assert!(needs_bundled(Some("2.9.9"), Some("2.10.0")));
+        assert!(needs_bundled(Some("2.9.0-RC2"), Some("2.9.0")));
     }
 
     #[test]
@@ -108,15 +156,46 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_or_unreadable_install_takes_the_bundled_one() {
+    fn a_preview_composer_the_user_installed_is_kept() {
+        // `composer self-update --preview` installs such a release.
+        assert!(!needs_bundled(Some("2.10.0-RC1"), Some("2.9.0")));
+        assert!(!needs_bundled(Some("2.10.0-alpha1"), Some("2.9.8")));
+        // A snapshot build declares its commit, which orders against nothing.
+        assert!(!needs_bundled(
+            Some("6b7f1ad6d6c8f8e1d0e0f2bd77b0d1a9c4c6e5f3"),
+            Some("2.9.0")
+        ));
+    }
+
+    #[test]
+    fn a_missing_install_takes_the_bundled_one() {
         assert!(needs_bundled(None, Some("2.9.0")));
-        assert!(needs_bundled(Some("2.9"), None));
+        assert!(needs_bundled(None, None));
     }
 
     #[test]
     fn an_unreadable_resource_never_replaces_a_working_composer() {
         assert!(!needs_bundled(Some("2.9.0"), None));
-        assert!(!needs_bundled(Some("2.9.0"), Some("2.10.0-RC1")));
+        assert!(!needs_bundled(Some("2.9.0"), Some("@package_version@")));
+    }
+
+    #[test]
+    fn previews_order_before_their_release() {
+        let order = [
+            "2.9.0-alpha1",
+            "2.9.0-alpha2",
+            "2.9.0-beta1",
+            "2.9.0-RC1",
+            "2.9.0-RC2",
+            "2.9.0",
+            "2.9.1",
+            "2.10.0-RC1",
+        ]
+        .map(|version| ComposerVersion::parse(version).expect(version));
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]));
+        for unordered in ["2.9", "2.9.0.1", "2.9.0-dev", "2.9.0-RCx", "v2.9.0", ""] {
+            assert_eq!(ComposerVersion::parse(unordered), None, "{unordered}");
+        }
     }
 
     #[test]
@@ -131,5 +210,12 @@ mod tests {
 
         assert_eq!(phar_version(&phar).as_deref(), Some("2.9.3"));
         assert_eq!(phar_version(&temp.path().join("missing.phar")), None);
+
+        std::fs::write(
+            &phar,
+            b"<?php\x00class Composer { const VERSION = '2.10.0-RC1'; }",
+        )
+        .unwrap();
+        assert_eq!(phar_version(&phar).as_deref(), Some("2.10.0-RC1"));
     }
 }
