@@ -255,10 +255,18 @@ mod tests {
         );
     }
 
+    /// The client `name` as installed on this platform, its executable
+    /// suffix included.
+    fn client(name: &str) -> PathBuf {
+        bin_dir()
+            .join("bin")
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+    }
+
     #[test]
     fn test_mariadb_create_command() {
         let (exe, args) = mysql_family_create_command("mariadb", &bin_dir(), 3307, "my_app_2");
-        assert_eq!(exe, bin_dir().join("bin").join("mariadb"));
+        assert_eq!(exe, client("mariadb"));
         assert_eq!(
             args,
             vec![
@@ -274,7 +282,7 @@ mod tests {
     #[test]
     fn test_mysql_create_command_uses_mysql_client() {
         let (exe, args) = mysql_family_create_command("mysql", &bin_dir(), 3306, "myapp");
-        assert_eq!(exe, bin_dir().join("bin").join("mysql"));
+        assert_eq!(exe, client("mysql"));
         assert!(
             args.contains(&"--execute=CREATE DATABASE IF NOT EXISTS `myapp`".to_string()),
             "creation must be idempotent, got {args:?}"
@@ -284,7 +292,7 @@ mod tests {
     #[test]
     fn test_postgres_exists_command() {
         let (exe, args) = postgres_exists_command(&bin_dir(), 5433, "my_app");
-        assert_eq!(exe, bin_dir().join("bin").join("psql"));
+        assert_eq!(exe, client("psql"));
         assert_eq!(
             args,
             vec![
@@ -303,7 +311,7 @@ mod tests {
     #[test]
     fn test_postgres_create_command() {
         let (exe, args) = postgres_create_command(&bin_dir(), 5432, "my_app");
-        assert_eq!(exe, bin_dir().join("bin").join("psql"));
+        assert_eq!(exe, client("psql"));
         assert_eq!(
             args,
             vec![

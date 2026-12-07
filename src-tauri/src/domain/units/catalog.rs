@@ -2531,8 +2531,10 @@ TimeoutStartSec=90
     #[test]
     fn project_php_renders_the_resolved_webroot_with_literal_quotes() {
         for path in ["/Users/dev/myapp", "/Users/dev/My Projects/myapp"] {
-            let public = Path::new(path).join("public");
-            for webroot in [Path::new(path), public.as_path()] {
+            // Joined as text: a host path never reaches the Engine with a
+            // backslash, which `Path::join` would put here on Windows.
+            let public = format!("{path}/public");
+            for webroot in [Path::new(path), Path::new(&public)] {
                 let spec = ProjectPodSpec {
                     path: Path::new(path),
                     webroot,

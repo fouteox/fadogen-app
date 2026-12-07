@@ -1,1 +1,4 @@
-* text=auto
+# LF in every working tree, Windows included. The app embeds scripts,
+# playbooks and workflow templates with include_str! and sends them to Linux
+# servers, so a CRLF checkout would ship them broken from a Windows build.
+* text=auto eol=lf
