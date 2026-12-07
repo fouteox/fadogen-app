@@ -98,6 +98,7 @@ check-front:
 	vp exec tsc --noEmit
 	vp run typecheck:tests
 	vp run typecheck:scripts
+	vp run typecheck:e2e
 	vp exec tsc -p tsconfig.node.json --noEmit
 	vp run lint
 	vp run format:check

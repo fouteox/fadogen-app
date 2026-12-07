@@ -11,6 +11,11 @@ use std::sync::atomic::Ordering;
 #[cfg(not(target_os = "linux"))]
 use tauri::Manager;
 
+// The embedded WebDriver server answers anyone who reaches its loopback port,
+// so the feature that compiles it stops a release build here.
+#[cfg(all(feature = "webdriver", not(debug_assertions)))]
+compile_error!("the `webdriver` feature serves the end-to-end suite and builds in debug only");
+
 /// Builds the `tauri_specta::Builder` populated with every command and event
 /// exported to the frontend.
 ///
@@ -311,7 +316,7 @@ pub fn run() {
         )
         .expect("Failed to export typescript bindings");
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(
             tauri_plugin_log::Builder::new()
                 .targets([tauri_plugin_log::Target::new(
@@ -346,7 +351,14 @@ pub fn run() {
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_autostart::Builder::new().build())
-        .plugin(tauri_plugin_http::init())
+        .plugin(tauri_plugin_http::init());
+
+    // The WebDriver server the end-to-end suite drives the webview through.
+    // It serves no command, so no capability grants it anything.
+    #[cfg(feature = "webdriver")]
+    let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
+
+    builder
         .invoke_handler(specta_builder.invoke_handler())
         .setup(move |app| {
             specta_builder.mount_events(app);
