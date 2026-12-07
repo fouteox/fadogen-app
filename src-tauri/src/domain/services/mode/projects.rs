@@ -4892,10 +4892,13 @@ mod tests {
             octane: true,
             ..plain_pod("alpha")
         };
+        // Where the path identity holds, the name is the host path itself.
+        let host = test_tree("/tmp/alpha");
+        let host = host.to_str().expect("the fixture path is UTF-8");
         for (platform, pod, name) in [
             (windows, &windows_pod, "/mnt/c/Users/Zoé/My Projects/alpha"),
-            (linux, &plain_pod("alpha"), "/tmp/alpha"),
-            (Platform::MACOS_ARM64, &plain_pod("alpha"), "/tmp/alpha"),
+            (linux, &plain_pod("alpha"), host),
+            (Platform::MACOS_ARM64, &plain_pod("alpha"), host),
         ] {
             assert_eq!(
                 platform
