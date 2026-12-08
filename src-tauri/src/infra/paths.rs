@@ -500,6 +500,14 @@ pub fn shims_dir() -> Result<PathBuf> {
     Ok(shims_dir_in(app_data_dir()?))
 }
 
+/// The index of the projects in Container mode, which the shim reads beside
+/// `shims_dir()`.
+pub fn container_projects_index() -> Result<PathBuf> {
+    Ok(app_data_dir()?
+        .join("shell")
+        .join(fadogen_shim::pods::INDEX_FILE))
+}
+
 /// The POSIX script the shell startup files source to put `shims_dir()` on
 /// PATH. Outside `shims_dir()`, where a file named `env` would shadow
 /// `/usr/bin/env`.

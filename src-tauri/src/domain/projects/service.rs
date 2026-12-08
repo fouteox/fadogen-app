@@ -135,7 +135,25 @@ impl ProjectService {
                 project.name, e
             );
         }
+        // A terminal in the tree runs its PHP on the host again, never in a
+        // pod the orphan sweep removes.
+        self.rewrite_container_projects_index().await;
         Ok(())
+    }
+
+    /// Rewrites the index of the projects in Container mode that the `php`
+    /// shim reads, from every row. A failure is logged: terminals keep the
+    /// index they had until the next launch, mode gesture or deletion
+    /// rewrites it.
+    pub async fn rewrite_container_projects_index(&self) {
+        let written = match self.project_repo.get_all().await {
+            Ok(projects) => crate::domain::shell::container_projects::write(&projects)
+                .map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        if let Err(e) = written {
+            warn!("[Projects] The index of the projects in Container mode was not rewritten: {e}");
+        }
     }
 
     /// Lists the projects registered under one watched directory.
