@@ -201,6 +201,28 @@ async fn windows_bench_detects_an_available_engine() {
 
 #[tokio::test]
 #[ignore = "requires the disposable Windows runner of the code bench"]
+async fn windows_bench_starts_the_proxy_local_on_a_held_port() {
+    // What a start of the Proxy local tells the user while another program
+    // holds port 80, as its text and as the error reaches the interface.
+    // The runner only plays it while IIS serves port 80, issue #491.
+    let state = bench_state().await;
+    let refused = crate::domain::services::caddy::start_caddy_internal(
+        state.emitter.clone(),
+        &state.db,
+        &state.caddy,
+    )
+    .await
+    .expect_err("port 80 is held: the Proxy local must not start");
+    println!("[bench] says {refused}");
+    let error = crate::error::AppError::from(refused);
+    println!(
+        "[bench] error {}",
+        serde_json::to_string(&error).expect("serialized error")
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable Windows runner of the code bench"]
 async fn windows_bench_holds_the_native_services() {
     // The native side of the bench, installed and started by the app's own
     // services, then held until the runner releases it: the instances belong

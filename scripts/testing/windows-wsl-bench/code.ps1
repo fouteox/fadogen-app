@@ -285,6 +285,24 @@ Invoke-Step 'the binary of the Proxy local' {
     & (Join-Path $bin 'caddy.exe') version
 }
 
+# What the app tells the user while IIS serves port 80 through HTTP.sys,
+# before the next step stops it, issue #491: System holds the port, and IIS
+# runs here.
+Invoke-Step 'the error of a port IIS holds' {
+    $w3svc = Get-Service -Name W3SVC -ErrorAction SilentlyContinue
+    if (-not $w3svc -or $w3svc.Status -ne 'Running') {
+        Add-Failure 'W3SVC runs on the runner, so the error of a port IIS holds is recorded'
+        return
+    }
+    Invoke-BenchTest windows_bench_starts_the_proxy_local_on_a_held_port 10
+    $json = Read-BenchValue windows_bench_starts_the_proxy_local_on_a_held_port 'error'
+    $refusal = if ($json) { $json | ConvertFrom-Json -ErrorAction Stop }
+    if (-not $refusal -or $refusal.kind -ne 'portHeldBySystemWithHttpSysClients' -or
+        $refusal.args.port -ne 80 -or $refusal.args.programs -notmatch '\bIIS\b') {
+        Add-Failure 'the error of port 80 says System holds it while IIS runs'
+    }
+}
+
 # The Proxy local binds 80 and 443 on the host, as on a desktop.
 Invoke-Step 'ports 80 and 443 for the Proxy local' {
     function Show-Listeners {
