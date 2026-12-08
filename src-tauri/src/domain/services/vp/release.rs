@@ -280,6 +280,8 @@ mod tests {
         archive
     }
 
+    // A shell script stands for the binary, which only a unix host can run as one.
+    #[cfg(unix)]
     const FAKE_VP: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 if [ "$VP_SELF_SETUP_SUPPORT_CHECK" = 1 ]; then echo vite-plus-self-setup-v1; exit 0; fi
