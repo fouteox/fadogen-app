@@ -65,24 +65,43 @@ function Invoke-Step([string] $stepName, [scriptblock] $stepBody) {
     }
 }
 
-# Runs one ignored test of the bench, keeps its whole output in a file of its
-# own, and returns the lines it printed for the bench.
-function Invoke-BenchTest([string] $test) {
-    $out = Join-Path $LogDir "$test.log"
-    Push-Location $crate
-    try {
-        cargo test --locked --lib "${tests}::$test" -- --ignored --nocapture --exact *> $out
-        $code = $LASTEXITCODE
-    } finally {
-        Pop-Location
+# The log of one test, suffixed with the transport of the round it runs in.
+function Get-BenchLog([string] $test, [string] $stream = 'log') {
+    $round = if ($env:FADOGEN_WINDOWS_BENCH_TRANSPORT) { "-$env:FADOGEN_WINDOWS_BENCH_TRANSPORT" } else { '' }
+    Join-Path $LogDir "$test$round.$stream"
+}
+
+# Runs one ignored test of the bench, keeps its whole output in files of its
+# own, and returns the lines it printed for the bench. The test writes to the
+# files directly: a process it leaves running, the native PHP or the Proxy
+# local as the app leaves them, inherits its handles under Windows, and would
+# hold a pipe of this script open forever. The wait is on the test process
+# alone, bounded, and a test that outlives it is killed with its tree.
+function Invoke-BenchTest([string] $test, [int] $minutes = 20) {
+    $out = Get-BenchLog $test
+    $err = Get-BenchLog $test 'err'
+    $process = Start-Process -FilePath cargo -WorkingDirectory $crate -NoNewWindow -PassThru `
+        -RedirectStandardOutput $out -RedirectStandardError $err `
+        -ArgumentList @('test', '--locked', '--lib', "${tests}::$test", '--', '--ignored', '--nocapture', '--exact')
+    # The exit code of a process started this way is only kept once its
+    # handle has been read.
+    $null = $process.Handle
+    $finished = $process.WaitForExit($minutes * 60 * 1000)
+    if (-not $finished) {
+        taskkill.exe /T /F /PID $process.Id | Out-Null
     }
-    Get-Content $out | Where-Object { $_ -match '^\[bench\]|^test result|panicked|^thread ''' }
-    if ($code -ne 0) { Add-Failure $test }
+    Get-Content $out, $err -ErrorAction SilentlyContinue |
+        Where-Object { $_ -match '^\[bench\]|^test result|panicked|^thread ''' }
+    if (-not $finished) {
+        Add-Failure "$test still running after $minutes min"
+    } elseif ($process.ExitCode -ne 0) {
+        Add-Failure $test
+    }
 }
 
 # The value a test printed after `[bench] <key> `, from its log.
 function Read-BenchValue([string] $test, [string] $key) {
-    $line = Select-String -Path (Join-Path $LogDir "$test.log") -Pattern "^\[bench\] $key (.*)$" | Select-Object -Last 1
+    $line = Select-String -Path (Get-BenchLog $test) -Pattern "^\[bench\] $key (.*)$" | Select-Object -Last 1
     if ($line) { $line.Matches[0].Groups[1].Value.Trim() }
 }
 
@@ -173,7 +192,8 @@ function Invoke-RoundTrip([string] $transport) {
     Invoke-Step "read natively after $transport" {
         $native = Invoke-NativePhp @('bench-read.php', "pod$transport") | Out-String
         $native
-        $json = $native.Trim() | ConvertFrom-Json -ErrorAction Stop
+        $answer = $native -split "`r?`n" | Where-Object { $_.StartsWith('{') } | Select-Object -Last 1
+        $json = $answer | ConvertFrom-Json -ErrorAction Stop
         if (@($json.rows) -notcontains "pod$transport") { Add-Failure "the row the pod wrote over $transport comes back" }
         if ($json.native -ne 'seeded-natively') { Add-Failure "the native cache key stays after $transport" }
         if ($json.pod -ne "written-by-pod$transport") { Add-Failure "the cache key the pod wrote over $transport comes back" }
@@ -222,6 +242,41 @@ $configLine = Select-String -Path (Join-Path $LogDir 'holder.log') -Pattern '^\[
 $script:phpBinary = if ($phpLine) { $phpLine.Matches[0].Groups[1].Value.Trim() }
 $script:phpConfig = if ($configLine) { $configLine.Matches[0].Groups[1].Value.Trim() }
 Write-Log "native php $script:phpBinary, configuration $script:phpConfig"
+
+# What the native PHP loads with the environment the app gives it: its main
+# php.ini and the files of the scan directory, each once.
+Invoke-Step 'the configuration of the native PHP' {
+    "PHPRC $env:PHPRC"
+    $ini = Invoke-NativePhp @('--ini') 2>&1 | Out-String
+    $ini
+    if ($ini.Contains('already loaded')) { Add-Failure 'the native PHP loads each extension once' }
+}
+
+# The Proxy local binds 80 and 443 on the host, as on a desktop.
+Invoke-Step 'ports 80 and 443 for the Proxy local' {
+    function Show-Listeners {
+        Get-NetTCPConnection -State Listen -LocalPort 80, 443 -ErrorAction SilentlyContinue |
+            ForEach-Object { "listening $($_.LocalAddress):$($_.LocalPort) pid $($_.OwningProcess) $((Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName)" }
+    }
+    Show-Listeners
+    # A port that System, PID 4, holds belongs to HTTP.sys: its request
+    # queues name the process that registered each URL.
+    netsh http show servicestate view=requestq verbose=no |
+        Select-String -Pattern 'Request queue name|Process IDs|^\s+\d+\s*$|Registered URLs|HTTP://|HTTPS://' |
+        ForEach-Object { $_.Line }
+    Get-Service -Name W3SVC, WAS, IISADMIN, MsDepSvc, ReportServer, SSDPSRV, WinRM -ErrorAction SilentlyContinue |
+        ForEach-Object { "service $($_.Name) $($_.Status)" }
+    foreach ($service in 'W3SVC', 'WAS') {
+        if (Get-Service -Name $service -ErrorAction SilentlyContinue) { Stop-Service -Name $service -Force }
+    }
+    if (Get-NetTCPConnection -State Listen -LocalPort 80, 443 -ErrorAction SilentlyContinue) {
+        net stop http /y
+    }
+    Show-Listeners
+    if (Get-NetTCPConnection -State Listen -LocalPort 80, 443 -ErrorAction SilentlyContinue) {
+        Add-Failure 'ports 80 and 443 free for the Proxy local'
+    }
+}
 
 Invoke-Step 'a Laravel project on C:' {
     New-Item -ItemType Directory -Force -Path (Split-Path $project) | Out-Null
