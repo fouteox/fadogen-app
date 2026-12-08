@@ -13,15 +13,9 @@ on:
         type: string
         required: true
         default: 6.1.2
-  push:
-    branches:
-      - claude/issue-225
-    paths:
-      - .github/workflows/windows-placement-bench.yml
-      - scripts/testing/windows-wsl-bench/**
 
 concurrency:
-  group: windows-placement-bench-${{ github.ref }}-${{ inputs.podman_version || '6.1.2' }}
+  group: windows-placement-bench-${{ github.ref }}-${{ inputs.podman_version }}
   cancel-in-progress: true
 
 permissions:
@@ -41,7 +35,7 @@ jobs:
       - name: Measure
         shell: pwsh
         env:
-          PODMAN_VERSION: ${{ inputs.podman_version || '6.1.2' }}
+          PODMAN_VERSION: ${{ inputs.podman_version }}
         run: ./scripts/testing/windows-wsl-bench/placement.ps1 -LogDir "$env:RUNNER_TEMP\bench-logs"
 
       - name: Summarize
@@ -54,6 +48,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: windows-placement-bench-${{ inputs.podman_version || '6.1.2' }}
+          name: windows-placement-bench-${{ inputs.podman_version }}
           path: ${{ runner.temp }}\bench-logs
           if-no-files-found: warn
