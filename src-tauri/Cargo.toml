@@ -76,6 +76,11 @@ sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "migrate"] }
 # Error handling
 thiserror = "2"
 
+# The first commit of a generated project, written in process so that
+# generation never needs a git binary (issue #434). The walk brings the
+# excludes, the attributes and the filters `git add` applies.
+gix = { version = "0.91", default-features = false, features = ["dirwalk", "sha1"] }
+
 # Encryption (age format) + Ed25519 signatures
 age = { version = "0.11", features = ["armor"] }
 ed25519-dalek = "3"
