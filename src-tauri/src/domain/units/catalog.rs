@@ -802,11 +802,15 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         // image). The literal double quotes travel into the Caddyfile and
         // keep the path one token.
         EnvVar::new("CADDY_SERVER_ROOT", format!("\"{webroot}\"")),
-        // The image caches compiled code until the container restarts, its
-        // v5 defaulting `PHP_OPCACHE_VALIDATE_TIMESTAMPS` to 0, while the
-        // tree is a bind mount the user edits: an edit must show on the next
-        // request, as it does natively, whenever OPcache is on.
+        // OPcache on, as native PHP-FPM serves the project, the image
+        // defaulting it to off (#481). The tree is a bind mount the user
+        // edits, so the cache checks every script it holds on every
+        // request: the image's v5 defaults to never checking, and PHP's
+        // own two seconds would serve an edit stale to a page reloaded the
+        // moment it is saved. The native php.ini revalidates as often.
+        EnvVar::new("PHP_OPCACHE_ENABLE", "1"),
         EnvVar::new("PHP_OPCACHE_VALIDATE_TIMESTAMPS", "1"),
+        EnvVar::new("PHP_OPCACHE_REVALIDATE_FREQ", "0"),
         // In the classic mode, the image's Caddyfile takes REMOTE_ADDR from
         // the client address Caddy resolves through its trusted proxies, the
         // file `trusted-proxy/<TRUSTED_PROXY>.caddyfile` it imports. The
@@ -2257,9 +2261,10 @@ TimeoutStartSec=90
     }
 
     #[test]
-    fn php_member_revalidates_edits_and_reads_its_own_trusted_proxies() {
-        // The bind-mounted tree must show an edit without a restart in both
-        // modes. The classic mode's Caddyfile imports the trusted proxies
+    fn php_member_caches_revalidates_edits_and_reads_its_own_trusted_proxies() {
+        // OPcache is on as natively, and the bind-mounted tree shows an
+        // edit on the next request in both modes, the cache checking every
+        // script each time. The classic mode's Caddyfile imports the trusted proxies
         // the member mounts, under the name `TRUSTED_PROXY` gives it. Octane
         // serves its own Caddyfile, which reads no TRUSTED_PROXY, and both
         // ride along unused there.
@@ -2269,7 +2274,9 @@ TimeoutStartSec=90
             let unit = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
             let rendered = unit.render();
             for line in [
+                "Environment=PHP_OPCACHE_ENABLE=1\n",
                 "Environment=PHP_OPCACHE_VALIDATE_TIMESTAMPS=1\n",
+                "Environment=PHP_OPCACHE_REVALIDATE_FREQ=0\n",
                 "Environment=TRUSTED_PROXY=fadogen\n",
             ] {
                 assert!(rendered.contains(line), "missing {line:?} in:\n{rendered}");
@@ -3104,7 +3111,9 @@ ContainerName=fadogen-myapp-php
 Pod=fadogen-myapp.pod
 Environment="APP_BASE_DIR=/Users/dev/My Projects/myapp"
 Environment="CADDY_SERVER_ROOT=\"/Users/dev/My Projects/myapp/public\""
+Environment=PHP_OPCACHE_ENABLE=1
 Environment=PHP_OPCACHE_VALIDATE_TIMESTAMPS=1
+Environment=PHP_OPCACHE_REVALIDATE_FREQ=0
 Environment=TRUSTED_PROXY=fadogen
 Environment=MAIL_HOST=host.containers.internal
 Environment=MAILER_DSN=smtp://host.containers.internal:1025
@@ -3223,7 +3232,9 @@ ContainerName=fadogen-myapp-php
 Pod=fadogen-myapp.pod
 Environment=\"APP_BASE_DIR=/Users/dev/My Projects/myapp\"
 Environment=\"CADDY_SERVER_ROOT=\\\"/Users/dev/My Projects/myapp/public\\\"\"
+Environment=PHP_OPCACHE_ENABLE=1
 Environment=PHP_OPCACHE_VALIDATE_TIMESTAMPS=1
+Environment=PHP_OPCACHE_REVALIDATE_FREQ=0
 Environment=TRUSTED_PROXY=fadogen
 Environment=MAIL_HOST=host.containers.internal
 Environment=MAILER_DSN=smtp://host.containers.internal:1025
