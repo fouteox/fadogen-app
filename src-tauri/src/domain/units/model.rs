@@ -225,6 +225,47 @@ impl EnvVar {
     }
 }
 
+/// A Podman secret: content the Engine stores under a name, which a
+/// container reads as a file. Podman has no other object for a file of
+/// configuration that no image carries, and Quadlet no Unit that creates
+/// one: the deposit creates every secret its Units mount before it writes
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PodmanSecret {
+    /// `<prefix>-<first 16 hexadecimal digits of the content's SHA-256>`.
+    pub name: String,
+    pub content: String,
+}
+
+impl PodmanSecret {
+    /// The secret holding `content`, named after it. A name never stands
+    /// for two contents, so the deposit only ever creates a missing secret,
+    /// and a changed content renames the secret in every Unit that mounts
+    /// it: their rendering changes, which the reconciliation of ADR 0015
+    /// restarts.
+    pub fn content_addressed(prefix: &str, content: impl Into<String>) -> Self {
+        use sha2::{Digest, Sha256};
+        let content = content.into();
+        let digest = hex::encode(Sha256::digest(content.as_bytes()));
+        Self {
+            name: format!("{prefix}-{}", &digest[..16]),
+            content,
+        }
+    }
+}
+
+/// A secret mounted into a container as a file, Podman's defaults applied:
+/// owned by root, mode 0444, so whatever user the container runs as reads
+/// it and none writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretMount {
+    pub secret: PodmanSecret,
+    /// Absolute path of the file inside the container, with neither a
+    /// space nor a comma: Quadlet splits `Secret=` into words and Podman
+    /// its options at commas.
+    pub target: String,
+}
+
 /// The user a container's processes run as, by numeric ids so no image has
 /// to know a name. Displays as Podman's `uid:gid` form, the one `User=` and
 /// `podman run --user` both read.
@@ -288,6 +329,9 @@ pub struct ContainerUnit {
     pub networks: Vec<String>,
     pub ports: Vec<PublishedPort>,
     pub volumes: Vec<VolumeMount>,
+    /// Secrets mounted as files. Each must exist in the Engine before the
+    /// container is created, which the deposit of the Unit sees to.
+    pub secrets: Vec<SecretMount>,
     pub restart: Option<RestartPolicy>,
     /// Seconds systemd waits for the service to start before failing it,
     /// `TimeoutStartSec=`. `None` leaves the default of the distribution.
@@ -313,6 +357,7 @@ impl ContainerUnit {
             networks: Vec::new(),
             ports: Vec::new(),
             volumes: Vec::new(),
+            secrets: Vec::new(),
             restart: None,
             start_timeout_seconds: None,
             stop_timeout_seconds: None,
@@ -440,6 +485,15 @@ impl Unit {
         match self {
             Self::Container(unit) => unit.pod.is_none(),
             Self::Network(_) | Self::Volume(_) | Self::Pod(_) => false,
+        }
+    }
+
+    /// The secrets this Unit mounts, which the Engine must hold before its
+    /// service starts.
+    pub fn secrets(&self) -> &[SecretMount] {
+        match self {
+            Self::Container(unit) => &unit.secrets,
+            Self::Network(_) | Self::Volume(_) | Self::Pod(_) => &[],
         }
     }
 }

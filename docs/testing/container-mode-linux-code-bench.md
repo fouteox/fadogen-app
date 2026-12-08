@@ -26,9 +26,10 @@ checks the project keeps its line, and fails unless the plan of its way back
 installs 8.6 again. The driver fails when a read from a pod does not come from the PHP line of its
 project or reports `opcache.validate_timestamps` other than 1. The read
 through the Proxy local sends a forged `CF-Connecting-IP` and
-`X-Forwarded-For`, and fails unless `REMOTE_ADDR` is the address a request
-straight to the pod's published port gets, the host as the pod's network
-presents it.
+`X-Forwarded-For`, and fails unless `REMOTE_ADDR` is `127.0.0.1`, the address
+of the Proxy local's own client, as PHP-FPM gets it natively (issue #457). A
+request straight to the pod's published port is logged beside it, with the
+host as the pod's network presents it.
 
 Two more projects live under a path that holds a space, `~/Sites/bench spaced`
 and `~/Sites/bench octane`, with neither a database nor a cache of their own,
