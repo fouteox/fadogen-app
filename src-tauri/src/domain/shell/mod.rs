@@ -9,6 +9,7 @@ mod extract;
 mod integration;
 #[cfg(unix)]
 mod login;
+pub mod project_index;
 mod warning;
 mod wrappers;
 

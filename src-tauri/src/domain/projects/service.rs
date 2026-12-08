@@ -17,7 +17,15 @@ use sqlx::SqlitePool;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
+
+/// Held by each rewrite of the shim's index across the read of the rows
+/// and the write of the file. Every change to the rows asks for a rewrite
+/// once it has committed, so the rewrite that writes last read the rows
+/// after every change that asked for one, and an older read never replaces
+/// a newer index. A static, so every [`ProjectService`] of the process
+/// shares it.
+static PROJECT_INDEX_REWRITE: Mutex<()> = Mutex::const_new(());
 
 /// Service for project business logic.
 ///
@@ -98,9 +106,14 @@ impl ProjectService {
 
         let local_url = self.unique_local_url(&request.name).await?;
 
-        self.project_repo
+        let project = self
+            .project_repo
             .create(request, &local_url, VERSION_DEFAULT)
-            .await
+            .await?;
+        // A Native project in the tree of a Container one keeps its
+        // terminal on the host from its first run.
+        self.rewrite_project_index().await;
+        Ok(project)
     }
 
     /// Updates a project's PHP version.
@@ -135,7 +148,27 @@ impl ProjectService {
                 project.name, e
             );
         }
+        // A terminal in the tree runs its PHP on the host again, never in a
+        // pod the orphan sweep removes.
+        self.rewrite_project_index().await;
         Ok(())
+    }
+
+    /// Rewrites the index of the projects and their mode that the `php`
+    /// shim reads, from every row, one rewrite at a time. A failure is
+    /// logged: terminals keep the index they had until the next launch,
+    /// creation, mode gesture or deletion rewrites it.
+    pub async fn rewrite_project_index(&self) {
+        let _rewrite = PROJECT_INDEX_REWRITE.lock().await;
+        let written = match self.project_repo.get_all().await {
+            Ok(projects) => {
+                crate::domain::shell::project_index::write(&projects).map_err(|e| e.to_string())
+            }
+            Err(e) => Err(e.to_string()),
+        };
+        if let Err(e) = written {
+            warn!("[Projects] The index of the projects was not rewritten: {e}");
+        }
     }
 
     /// Lists the projects registered under one watched directory.
@@ -188,6 +221,9 @@ impl ProjectService {
                 );
             }
         }
+        // Like the single deletion: terminals in these trees run their PHP
+        // on the host again before the orphan sweep removes their pods.
+        self.rewrite_project_index().await;
         Ok(projects)
     }
 

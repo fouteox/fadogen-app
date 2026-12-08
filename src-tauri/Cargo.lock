@@ -2323,6 +2323,7 @@ dependencies = [
  "dbus-secret-service-keyring-store",
  "dirs 7.0.0",
  "ed25519-dalek",
+ "fadogen-shim",
  "fastrand",
  "fix-path-env",
  "flate2",

@@ -23,7 +23,9 @@ Since issue #445 a fourth project, `bench86`, makes the whole round trip on
 PHP 8.6, the others on 8.4: the held native services install both lines. Since
 issue #452, once `bench86` runs in its pod the bench removes the native 8.6,
 checks the project keeps its line, and fails unless the plan of its way back
-installs 8.6 again. The driver fails when a read from a pod does not come from the PHP line of its
+installs 8.6 again. Since issue #463, in between, it runs `php` through the shim
+from `app/` in `bench86`, the host holding no 8.6 at that point, and fails
+unless the PHP member of the pod answers, on 8.6 and in that same directory. The driver fails when a read from a pod does not come from the PHP line of its
 project or reports `opcache.validate_timestamps` other than 1. The read
 through the Proxy local sends a forged `CF-Connecting-IP` and
 `X-Forwarded-For`, and fails unless `REMOTE_ADDR` is `127.0.0.1`, the address

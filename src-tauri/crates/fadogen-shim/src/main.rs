@@ -1,20 +1,31 @@
 //! Fadogen Shim - Version-aware PHP router.
 //!
 //! This binary is installed as `php` in `<app_data>/shell/bin`, the directory
-//! put on PATH, and runs the PHP CLI of the version the current directory
-//! asks for from the app's storage, `<app_data>/bin`.
+//! put on PATH, and runs the PHP the current directory asks for: the PHP
+//! member of its pod for a project in Container mode, else the PHP CLI of
+//! the version it pins, from the app's storage, `<app_data>/bin`.
 //!
 //! Flow:
-//! 1. Search for a `.tool-versions` file from the CWD upward and read its
-//!    `php <version>` line, else read `php.default` in the storage
-//! 2. Point `PHP_INI_SCAN_DIR` at that version's config directory
-//! 3. Hand over to `<bin>/php<short>/php-cli` with all arguments forwarded:
-//!    `exec` on Unix, so signals and the exit status belong to PHP itself;
-//!    spawn and wait on Windows, which has no `exec`
+//! 1. Unless `FADOGEN_PHP=host` asks for the host's PHP, look the CWD up in
+//!    the index of the projects, `<app_data>/shell/projects`: inside one in
+//!    Container mode, run `php`, or `composer` when the run is the
+//!    composer wrapper beside the shim, in its PHP member through
+//!    `podman exec`, once the member is seen running
+//! 2. Otherwise search for a `.tool-versions` file from the CWD upward and
+//!    read its `php <version>` line, else read `php.default` in the storage
+//! 3. Point `PHP_INI_SCAN_DIR` at that version's config directory
+//! 4. Hand over to `<bin>/php<short>/php-cli`, or to `podman`, with all
+//!    arguments forwarded: `exec` on Unix, so signals and the exit status
+//!    belong to the program itself; spawn and wait on Windows, which has no
+//!    `exec`
 
 use std::env;
+use std::ffi::OsString;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::process::{Command, exit};
+use std::process::{Command, Stdio, exit};
+
+use fadogen_shim::projects::{self, Index, PodRun};
 
 #[cfg(windows)]
 const EXE_EXT: &str = ".exe";
@@ -36,6 +47,22 @@ macro_rules! debug {
 fn main() {
     let bin_dir = detect_bin_dir();
     debug!("bin_dir={}", bin_dir.display());
+    let args: Vec<OsString> = env::args_os().skip(1).collect();
+
+    if env::var_os(projects::HOST_OVERRIDE.0)
+        .is_some_and(|value| value == projects::HOST_OVERRIDE.1)
+    {
+        debug!(
+            "{}={}: the host's PHP",
+            projects::HOST_OVERRIDE.0,
+            projects::HOST_OVERRIDE.1
+        );
+    } else if let Some(index) = read_index()
+        && let Ok(cwd) = env::current_dir()
+        && let Some(run) = index.route(&cwd, pins_php)
+    {
+        run_in_pod(&index, &run, &bin_dir, &args);
+    }
 
     let Some(version) = find_tool_version("php").or_else(|| find_default_version(&bin_dir)) else {
         eprintln!("fadogen-shim: no PHP version specified. Use .tool-versions or set a default.");
@@ -47,7 +74,7 @@ fn main() {
     debug!("executing {}", real_binary.display());
 
     let mut cmd = Command::new(&real_binary);
-    cmd.args(env::args_os().skip(1));
+    cmd.args(&args);
 
     let config_dir = resolve_php_config_dir(&bin_dir, &version);
     if config_dir.exists() {
@@ -62,6 +89,96 @@ fn main() {
         error
     );
     exit(1);
+}
+
+/// The index of the projects, beside the directory the shim runs from.
+/// `None` when there is none, or none this shim can read: every run then
+/// stays on the host, as before the app first wrote it.
+fn read_index() -> Option<Index> {
+    let shell_dir = env::current_exe().ok()?.parent()?.parent()?.to_path_buf();
+    let path = shell_dir.join(projects::INDEX_FILE);
+    let bytes = std::fs::read(&path).ok()?;
+    let index = Index::parse(&bytes);
+    if index.is_none() {
+        debug!("{} is not an index this shim reads", path.display());
+    }
+    index
+}
+
+/// Whether `dir` holds a `.tool-versions` that pins PHP.
+fn pins_php(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join(".tool-versions"))
+        .is_ok_and(|content| parse_tool_versions(&content, "php").is_some())
+}
+
+/// Runs the arguments in the PHP member of `run`, never returning: `php`
+/// with them, or `composer` with the rest when the first names the
+/// composer wrapper, which only the host can read. The member is checked
+/// first, so a stopped pod gets a message that says what to do rather
+/// than the Engine's own refusal.
+fn run_in_pod(index: &Index, run: &PodRun<'_>, bin_dir: &Path, args: &[OsString]) -> ! {
+    let connection = index.connection.as_deref();
+    let container = run.container;
+    let root = run.root.display();
+    debug!(
+        "{root} runs in Container mode: {container}, in {}",
+        run.workdir
+    );
+
+    let probe = Command::new("podman")
+        .args(projects::running_args(connection, container))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match probe {
+        Ok(output) if output.status.success() && output.stdout.trim_ascii() == b"true" => {}
+        Ok(_) => {
+            eprintln!(
+                "fadogen-shim: {root} runs in Container mode, and its PHP member {container} \
+                 is not running. Switch the project on in Fadogen, or set {}={} to run the \
+                 PHP of this computer instead.",
+                projects::HOST_OVERRIDE.0,
+                projects::HOST_OVERRIDE.1
+            );
+            exit(1);
+        }
+        Err(error) => {
+            eprintln!(
+                "fadogen-shim: {root} runs in Container mode, and podman could not be run: \
+                 {error}"
+            );
+            exit(1);
+        }
+    }
+
+    let (program, rest) = match args.split_first() {
+        Some((first, rest)) if is_composer_wrapper(first, bin_dir) => ("composer", rest),
+        _ => ("php", args),
+    };
+    let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let mut cmd = Command::new("podman");
+    cmd.args(projects::exec_args(connection, run, tty, program, rest));
+    let error = hand_over(cmd);
+    eprintln!("fadogen-shim: failed to execute podman: {error}");
+    exit(1);
+}
+
+/// Whether `script` is Composer as the app installs it: the wrapper beside
+/// the shim, which a Unix shell runs through its `#!` line, or the phar of
+/// the storage, which the Windows wrapper hands the shim. Both live on the
+/// host alone, so a pod runs the Composer of its image instead.
+fn is_composer_wrapper(script: &std::ffi::OsStr, bin_dir: &Path) -> bool {
+    let Ok(script) = std::fs::canonicalize(script) else {
+        return false;
+    };
+    let wrapper = env::current_exe()
+        .ok()
+        .and_then(|shim| Some(shim.parent()?.join("composer")));
+    [wrapper, Some(bin_dir.join("composer.phar"))]
+        .into_iter()
+        .flatten()
+        .filter_map(|candidate| std::fs::canonicalize(candidate).ok())
+        .any(|candidate| candidate == script)
 }
 
 /// Replaces this process with `cmd`, returning only when that fails.

@@ -774,7 +774,7 @@ pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
 pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
     assert_shell_safe_slug(spec.slug);
     let pod_name = project_pod_unit_name(spec.slug);
-    let name = format!("{pod_name}-php");
+    let name = project_php_container_name(spec.slug);
     let mut unit = ContainerUnit::new(&name, frankenphp_image(spec.php_version)?);
     unit.description = Some(format!("Fadogen project {} PHP", spec.slug));
     unit.container_name = Some(name);
@@ -1311,6 +1311,12 @@ pub fn project_typesense_container_name(slug: &str) -> String {
 /// File name of the reference copy of a project's Garage member.
 pub fn project_garage_file_name(slug: &str) -> String {
     format!("{}.container", project_garage_container_name(slug))
+}
+
+/// Name of a project's PHP member container, the one a terminal in the
+/// project runs its PHP in.
+pub fn project_php_container_name(slug: &str) -> String {
+    format!("{}-php", project_pod_unit_name(slug))
 }
 
 /// Name of a project's Garage member container.

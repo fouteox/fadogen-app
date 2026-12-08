@@ -155,6 +155,9 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
                     cleaned_projects
                 );
             }
+            // The shim's index converges on the rows, whatever a previous
+            // run left behind it.
+            project_service.rewrite_project_index().await;
 
             // Phase 3: Auto-start services (only if onboarding is complete)
             if onboarding_completed {

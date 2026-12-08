@@ -34,6 +34,8 @@ tauri-build = { version = "2", features = [] }
 serde_json = "1"
 
 [dependencies]
+# The index of the projects in Container mode, shared with the shim that reads it.
+fadogen-shim = { path = "crates/fadogen-shim" }
 tempfile = "3"
 # Tauri core + plugins
 tauri = { version = "2", features = ["macos-private-api", "tray-icon", "specta"] }
