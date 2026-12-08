@@ -394,9 +394,7 @@ impl<R: CommandRunner> LaravelPipeline<R> {
             }
             Step::ConfiguringProxies => proxies::configure_trusted_proxies(project_path).await,
             Step::SyncingEnv => env_sync::sync_env_example(project_path).await,
-            Step::InitializingGit => {
-                git_init::git_init(&self.runner, project_path, &self.emitter).await
-            }
+            Step::InitializingGit => git_init::git_init(project_path).await,
         }
     }
 
@@ -589,9 +587,7 @@ impl<R: CommandRunner> SymfonyPipeline<R> {
                 // generation break, same reason as the Laravel step.
                 proxies::configure_symfony_trusted_proxies(project_path).await
             }
-            SymfonyStep::InitializingGit => {
-                git_init::git_init(&self.runner, project_path, &self.emitter).await
-            }
+            SymfonyStep::InitializingGit => git_init::git_init(project_path).await,
         }
     }
 
@@ -694,6 +690,43 @@ mod tests {
         .unwrap();
     }
 
+    /// The paths the commit at HEAD records.
+    fn committed_tree(project: &Path) -> Vec<String> {
+        let repo = gix::open(project).unwrap();
+        let tree = repo.head_tree_id().unwrap();
+        let index = repo.index_from_tree(&tree).unwrap();
+        let mut paths: Vec<String> = index
+            .entries()
+            .iter()
+            .map(|entry| entry.path(&index).to_string())
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    /// Every file of the tree but the repository itself.
+    fn worktree_files(project: &Path) -> Vec<String> {
+        fn walk(dir: &Path, prefix: &str, paths: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let name = entry.file_name().into_string().unwrap();
+                let path = format!("{prefix}{name}");
+                if entry.file_type().unwrap().is_dir() {
+                    if path != ".git" {
+                        walk(&entry.path(), &format!("{path}/"), paths);
+                    }
+                } else {
+                    paths.push(path);
+                }
+            }
+        }
+        let mut paths = Vec::new();
+        walk(project, "", &mut paths);
+        paths.sort();
+        assert!(!paths.is_empty());
+        paths
+    }
+
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(ToString::to_string).collect()
     }
@@ -703,7 +736,7 @@ mod tests {
         let parent = tempfile::tempdir().unwrap();
         let project = parent.path().join("test");
         seed_scaffolded_tree(&project);
-        let pipeline = native_pipeline(ScriptedCommands::new().oks(11));
+        let pipeline = native_pipeline(ScriptedCommands::new().oks(8));
 
         let generated = pipeline.run(parent.path()).await.unwrap();
 
@@ -783,22 +816,6 @@ mod tests {
                 strings(&[pest, "--init"]),
                 &project,
             ),
-            ("git:init", "git", strings(&["init"]), &project),
-            ("git:add", "git", strings(&["add", "."]), &project),
-            (
-                "git:commit",
-                "git",
-                strings(&[
-                    "-c",
-                    "user.name=Fadogen",
-                    "-c",
-                    "user.email=fadogen@localhost",
-                    "commit",
-                    "-m",
-                    "Initial commit",
-                ]),
-                &project,
-            ),
         ];
         let calls = pipeline.runner.calls();
         let recorded: Vec<(&str, &str, Vec<String>, &Path)> = calls
@@ -815,6 +832,8 @@ mod tests {
             })
             .collect();
         assert_eq!(recorded, expected);
+        // The last step commits the tree in process, without a command.
+        assert_eq!(worktree_files(&project), committed_tree(&project));
 
         // Every PHP command loads the php.ini of the project's version.
         for call in calls.iter().filter(|call| call.program == php) {
@@ -1048,7 +1067,7 @@ mod tests {
         std::fs::create_dir_all(project.join("config").join("packages")).unwrap();
         std::fs::write(project.join(".env"), "APP_ENV=dev\n").unwrap();
         let pipeline = SymfonyPipeline {
-            runner: ScriptedCommands::new().oks(5),
+            runner: ScriptedCommands::new().oks(2),
             tooling: test_tooling(),
             request: base_symfony_request(),
             emitter: silent_emitter(),
@@ -1068,16 +1087,8 @@ mod tests {
         pipeline.run(parent.path()).await.unwrap();
 
         let calls = pipeline.runner.calls();
-        assert_eq!(
-            pipeline.runner.steps(),
-            [
-                "scaffold",
-                "scaffold:webapp",
-                "git:init",
-                "git:add",
-                "git:commit"
-            ]
-        );
+        assert_eq!(pipeline.runner.steps(), ["scaffold", "scaffold:webapp"]);
+        assert_eq!(worktree_files(&project), committed_tree(&project));
         assert_eq!(
             calls[0].args,
             strings(&[

@@ -223,11 +223,3 @@ impl GenerationTooling {
         cmd
     }
 }
-
-/// Creates a git command in the given directory.
-pub fn git_command(cwd: &Path, args: &[&str]) -> Command {
-    let mut cmd = silent_cmd("git");
-    cmd.args(args);
-    cmd.current_dir(cwd);
-    cmd
-}
