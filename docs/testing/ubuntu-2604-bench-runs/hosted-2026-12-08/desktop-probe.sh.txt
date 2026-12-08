@@ -1,0 +1,96 @@
+#!/bin/bash
+# The probe of issue 194 as it ran on 2026-12-08, from a throwaway branch, in
+# https://github.com/fouteox/fadogen-app/actions/runs/48042013297: on a desktop
+# install of a distribution, who pulls network-online.target after an ordinary
+# boot, and what polkit answers for set-self-linger. It ran on a GitHub-hosted
+# runner prepared by setup-incus-host.sh, through sg incus-admin.
+set -euo pipefail
+
+distro=$1
+vmpy=scripts/testing/disposable_vm.py
+vm="probe194-$distro-$RANDOM"
+log="$RUNNER_TEMP/probe194"
+mkdir -p "$log"
+trap 'python3 "$vmpy" delete "$vm" || true' EXIT
+
+root() { incus exec "$vm" -T -n -- "$@"; }
+
+python3 "$vmpy" create "$distro" "$vm" --cpu 4 --memory 8192 --disk 40 --log "$log/create.log" \
+  || { cat "$log/create.log"; exit 1; }
+
+echo "== image as created"
+root sh -c 'grep PRETTY_NAME /etc/os-release; uname -m; systemctl get-default'
+
+case $distro in
+  debian)
+    root sh -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq tasksel >/dev/null && tasksel install standard desktop gnome-desktop' \
+      >"$log/install.log" 2>&1 || { tail -50 "$log/install.log"; exit 1; }
+    ;;
+  fedora)
+    root sh -c 'dnf -y install @workstation-product-environment' \
+      >"$log/install.log" 2>&1 || { tail -50 "$log/install.log"; exit 1; }
+    ;;
+  ubuntu-desktop) : ;;
+esac
+tail -3 "$log/install.log" 2>/dev/null || true
+
+# An installed desktop boots without cloud-init: the installers of Ubuntu turn it
+# off by this same file, and the Debian and Fedora ISOs do not install it.
+root sh -c 'mkdir -p /etc/cloud && touch /etc/cloud/cloud-init.disabled && systemctl set-default graphical.target'
+
+python3 "$vmpy" reboot "$vm" >/dev/null
+
+measure='
+echo "== system"
+grep PRETTY_NAME /etc/os-release
+uname -m
+systemctl --version | head -1
+echo "default target: $(systemctl get-default)"
+echo "system state: $(systemctl is-system-running)"
+echo "display-manager: $(systemctl is-active display-manager.service) ($(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null || echo none))"
+echo "== cloud-init"
+for unit in cloud-init.target cloud-init-local.service cloud-init-network.service cloud-init.service cloud-config.service cloud-final.service; do
+  echo "$unit: $(systemctl is-active $unit 2>/dev/null)"
+done
+echo "== network stack"
+for unit in NetworkManager.service NetworkManager-wait-online.service systemd-networkd.service systemd-networkd-wait-online.service networking.service ifupdown-wait-online.service; do
+  echo "$unit: $(systemctl is-active $unit 2>/dev/null) $(systemctl is-enabled $unit 2>/dev/null)"
+done
+command -v nmcli >/dev/null && nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device
+echo "== network-online.target"
+systemctl show -p ActiveState -p ActiveEnterTimestamp network-online.target
+echo "== units that want or require it, with their state this boot"
+for prop in WantedBy RequiredBy RequisiteOf BoundBy; do
+  for unit in $(systemctl show -p "$prop" --value network-online.target); do
+    printf "%s %s %s enabled=%s condition=%s checked=%s entered=%s\n" "$prop" "$unit" \
+      "$(systemctl show -p ActiveState --value "$unit")/$(systemctl show -p SubState --value "$unit")" \
+      "$(systemctl is-enabled "$unit" 2>/dev/null)" \
+      "$(systemctl show -p ConditionResult --value "$unit")" \
+      "$(systemctl show -p ConditionTimestamp --value "$unit")" \
+      "$(systemctl show -p ActiveEnterTimestamp --value "$unit")"
+  done
+done
+echo "== polkit set-self-linger"
+pkaction --verbose --action-id org.freedesktop.login1.set-self-linger | grep -E "implicit|vendor:" || true
+grep -rl set-self-linger /etc/polkit-1/rules.d /usr/share/polkit-1/rules.d 2>/dev/null || echo "no rule names set-self-linger"
+'
+root bash -c "$measure" | tee "$log/measure.txt"
+
+# A unit whose start job ran this boot has queued its Wants=, even when its
+# condition then failed and it never started: those are the pullers. All are
+# masked at once, to show the target goes inactive without them.
+echo "== with every active puller masked"
+pullers=$(root bash -c 'for unit in $(systemctl show -p WantedBy --value network-online.target) $(systemctl show -p RequiredBy --value network-online.target); do
+  state=$(systemctl show -p ActiveState --value "$unit"); checked=$(systemctl show -p ConditionTimestampMonotonic --value "$unit")
+  case $state in active|activating|reloading) echo "$unit";; *) [ "${checked:-0}" != 0 ] && echo "$unit";; esac
+done' | grep -v '^network-online' || true)
+echo "pullers: ${pullers:-none}"
+if [ -n "$pullers" ]; then
+  # shellcheck disable=SC2086
+  root systemctl mask $pullers
+  python3 "$vmpy" reboot "$vm" >/dev/null
+  root bash -c 'systemctl show -p ActiveState network-online.target; systemctl list-units --all --plain --no-legend "*wait-online*"'
+  root systemctl unmask $pullers
+fi
+echo "== journal of the measured boot, network-online and wait-online"
+root journalctl -b -1 --no-pager -o short-monotonic | grep -E "network-online|wait-online|Network is Online" | head -20 || true

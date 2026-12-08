@@ -365,10 +365,10 @@ Deux corrections mesurées :
 ## Non mesuré
 
 - Ubuntu 26.04 LTS et Fedora 43, faute d'image Tart. Rien ici ne dit qu'AppArmor sous Ubuntu laisse passer le montage et pasta.
-- Un poste de bureau : qui tire `network-online.target`, et une règle polkit durcie pour le linger.
+- Un poste de bureau : qui tire `network-online.target`, et une règle polkit durcie pour le linger. Played since by [the Ubuntu 26.04 bench](container-mode-ubuntu-2604-bench.md), then on Debian and Fedora desktops in [its section 5](container-mode-ubuntu-2604-bench.md#5-x86_64-and-the-debian-and-fedora-desktops).
 - De vrais Mailpit, Reverb, Typesense et Garage, et un envoi SMTP de bout en bout.
 - La Copie des données, le Proxy local et l'app elle-même sous Linux : le banc n'a lancé aucun code de Fadogen.
-- x86_64 : les deux VM sont arm64.
+- x86_64 : les deux VM sont arm64. Played since on hosted runners: see [the Ubuntu 26.04 note](container-mode-ubuntu-2604-bench.md#5-x86_64-and-the-debian-and-fedora-desktops).
 
 ## Pièges du banc
 

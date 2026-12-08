@@ -29,8 +29,10 @@ Banc de [#194](https://github.com/fouteox/fadogen-app/issues/194), le 2026-11-16
 | 4. Règle durcie : `loginctl enable-linger` et `linger_warning` | passée                                        | passée                                        |
 | Suite entière du crate                                         | `1656 passed; 0 failed; 37 ignored`           | `1656 passed; 0 failed; 37 ignored`           |
 | Pilote `make test-linux-bench` complet                         | vert                                          | vert                                          |
-| 5. x86_64                                                      | non jouée, hors de ce banc                    | non jouée                                     |
+| 5. x86_64                                                      | passed on 2026-12-08, hosted runner           | passed on 2026-12-08, hosted runner           |
 | Interface, événements rendus, tray                             | non jouée, aucun build Tauri                  | non jouée                                     |
+
+x86_64, and the network-online measure on Debian 13 and Fedora 45 desktops, were added on 2026-12-08 on GitHub-hosted runners: see [section 5](#5-x86_64-and-the-debian-and-fedora-desktops).
 
 Un défaut du code est apparu hors des mesures demandées, décrit à part : [le Caddy orphelin](#défaut-un-caddy-orphelin-rend-la-passe-de-lancement-en-échec).
 
@@ -418,6 +420,109 @@ Linger=yes
 
 Le refus ne refuse rien d'autre, la passe rend `None`, et l'avertissement porte la commande à coller et le stderr exact de logind.
 
+## 5. x86_64, and the Debian and Fedora desktops
+
+Added on 2026-12-08, on GitHub-hosted x64 runners, where the VM benches workflow runs the bench on disposable Incus VMs. The logs of both runs are in [`ubuntu-2604-bench-runs/hosted-2026-12-08/`](ubuntu-2604-bench-runs/hosted-2026-12-08/).
+
+### x86_64, passed
+
+Run [48041429485](https://github.com/fouteox/fadogen-app/actions/runs/48041429485), the `linux-code` jobs on `main` at `64f5357`, dispatched by:
+
+```sh
+gh api -X POST repos/fouteox/fadogen-app/actions/workflows/vm-benches.yml/dispatches -f ref=main -f 'inputs[bench]=linux-code'
+```
+
+Each job runs `make test-linux-bench LINUX_BENCH_DISTRO=<distro>` on an x86_64 VM of the `images:` remote, the driver of the Tart runs above, and each exits 0. `x86_64-bench-<distro>.txt` holds what the driver wrote.
+
+| Measure                                    | Debian 13                           | Fedora 45      | Ubuntu 26.04 server | Ubuntu 26.04 desktop |
+| ------------------------------------------ | ----------------------------------- | -------------- | ------------------- | -------------------- |
+| Podman                                     | 5.4.2                               | 6.2.1          | 5.7.0               | 5.7.0                |
+| Suite of the crate                         | `1720 passed; 0 failed; 32 ignored` | same           | same                | same                 |
+| First entry, MariaDB 12 and Redis 8        | 27.2 s                              | 35.0 s         | 29.3 s              | 29.5 s               |
+| `network-online.target` during the reads   | active                              | active         | active              | active               |
+| Denials of the security module, every boot | not read                            | `AVC today: 0` | 4                   | 29                   |
+
+The pod of each project starts on the images the catalogue pins, PHP `8.4.28-frankenphp-v5.2.4` for the 8.4 projects, mounts the tree at the same path and reaches the host through pasta, Ubuntu server here:
+
+```
+== php member
+--user 0:0 -v /home/admin/Sites/benchmaria:/home/admin/Sites/benchmaria:z -- --pod fadogen-benchmaria
+uid=0(root) gid=0(root) groups=0(root)
+== pasta
+35824 /usr/bin/pasta --config-net --map-host-loopback 169.254.1.3 -t 127.0.0.1/20000-20000:8080-8080 --dns-forward 169.254.1.1 -u none -T none -U none --no-map-gw --quiet --netns /run/user/1001/netns/…
+== write from the pod
+{"bytes":3,"file":"\/home\/admin\/Sites\/benchmaria\/storage\/app\/bench-pod.txt"}
+-rw-r--r-- 1 1001 1002 3 Dec  8 10:46 /home/admin/Sites/benchmaria/storage/app/bench-pod.txt
+{"rows":["native-1","native-2"],"cache":"seeded-natively","pod_cache":null,"user":"0","php":"8.4.28","remote_addr":"10.164.11.87","opcache_validate_timestamps":"1"}
+```
+
+The AppArmor step counted denials by profile only: 4 under `unconfined` on the server, and on the desktop 21 under `fusermount3`, 6 under `unprivileged_userns` and 2 under `/usr/sbin/cupsd`, the programs the Tart desktop showed. None is under the profile of a runtime program, but `unconfined` names no program. Since this run, `scripts/testing/linux-code-bench/apparmor-denials.sh` lists each denial by profile, operation and command, and fails the bench when one names `podman`, `crun`, `conmon`, `passt` or `pasta` by its profile or its command. Its first run, the VM benches of [#476](https://github.com/fouteox/fadogen-app/pull/476), run [48045604130](https://github.com/fouteox/fadogen-app/actions/runs/48045604130), names them:
+
+```
+# server
+      4 profile="unconfined" operation="change_onexec" comm="(python3)"
+AppArmor DENIED, every boot: 4
+AppArmor DENIED, container runtime: 0
+# desktop
+     20 profile="fusermount3" operation="capable" comm="fusermount3"
+      1 profile="fusermount3" operation="mount" comm="fusermount3"
+      4 profile="unprivileged_userns" operation="capable" comm="(ubuntu-insigh)"
+      2 profile="unprivileged_userns" operation="getattr" comm="systemd-detect-"
+      1 profile="/usr/sbin/cupsd" operation="capable" comm="cupsd"
+      1 profile="/usr/sbin/cupsd" operation="open" comm="cupsd"
+AppArmor DENIED, every boot: 29
+AppArmor DENIED, container runtime: 0
+```
+
+On the server, the four are a profile change refused at the exec of a Python service: `(python3)` is the name systemd gives the process it forks, until the exec. The desktop shows the programs of the Tart desktop, `cupsd` aside. No denial touches the runtime on either.
+
+### Debian and Fedora desktops, `network-online.target` active
+
+Linux Containers publishes a desktop image for Ubuntu alone: its index, `https://images.linuxcontainers.org/streams/v1/images.json`, read on 2026-12-08, lists `desktop` variants under `ubuntu:` only. The Debian and Fedora desktops are therefore their own package sets installed on the cloud image:
+
+- Debian 13: `tasksel install standard desktop gnome-desktop`, the three tasks a default install from the ISO selects with GNOME.
+- Fedora 45: `dnf -y install @workstation-product-environment`, the environment the Workstation ISO installs.
+
+On each, cloud-init is turned off by `/etc/cloud/cloud-init.disabled`, as the Ubuntu installer does, and `graphical.target` is the default. After a reboot and `systemctl is-system-running --wait`, the probe reads through the guest agent, no session open, the GDM greeter running. A start job that ran in this boot, even one whose condition then failed, has queued its `Wants=`: a unit that wants the target and was active or had its condition checked is a puller. Every puller is then masked and the VM rebooted. The Incus image of the Ubuntu desktop runs the same probe, as a check of the method against the install from the ISO measured above.
+
+Run [48042013297](https://github.com/fouteox/fadogen-app/actions/runs/48042013297), the probe in `desktop-probe.sh.txt`, its output in `desktop-probe-<distro>.txt`:
+
+| Measure                                  | Debian 13, GNOME                        | Fedora 45, Workstation | Ubuntu 26.04 desktop, Incus image          |
+| ---------------------------------------- | --------------------------------------- | ---------------------- | ------------------------------------------ |
+| `network-online.target` after a boot     | active                                  | active                 | active                                     |
+| Pulled at boot by                        | `cups-browsed.service`, `exim4.service` | `dnf-makecache.timer`  | `cups-browsed.service`, `whoopsie.service` |
+| Every puller masked                      | inactive                                | inactive               | inactive                                   |
+| `org.freedesktop.login1.set-self-linger` | `implicit any: yes`, no rule names it   | same                   | same                                       |
+
+The Ubuntu image finds `cups-browsed`, the puller of the install from the ISO: the method agrees with it.
+
+Debian:
+
+```
+WantedBy packagekit.service active/running enabled=static condition=yes checked=Tue 2026-12-08 10:46:05 UTC entered=Tue 2026-12-08 10:46:06 UTC
+WantedBy exim4.service active/running enabled=enabled condition=yes checked=Tue 2026-12-08 10:46:01 UTC entered=Tue 2026-12-08 10:46:02 UTC
+WantedBy cups-browsed.service active/running enabled=enabled condition=yes checked=Tue 2026-12-08 10:46:01 UTC entered=Tue 2026-12-08 10:46:01 UTC
+== with every active puller masked
+ActiveState=inactive
+```
+
+`exim4` comes with the standard task and `cups-browsed` with the desktop task. `packagekit.service` is static, started on demand over D-Bus once the target was already reached, so it pulls it only later in the boot.
+
+Fedora:
+
+```
+WantedBy dnf-makecache.timer active/waiting enabled=enabled condition=yes checked=Tue 2026-12-08 10:49:16 UTC entered=Tue 2026-12-08 10:49:16 UTC
+WantedBy iscsi.service inactive/dead enabled=indirect condition=no checked= entered=
+== with every active puller masked
+ActiveState=inactive
+```
+
+`dnf-makecache.timer` is enabled by the `90-default.preset` of [`redhat-systemd-presets`](https://src.fedoraproject.org/rpms/redhat-systemd-presets/blob/rawhide/f/90-default.preset), common to every Fedora variant, and no desktop preset of that package disables it: a Workstation installed from its ISO enables it too.
+
+The images differ from an install from the ISO in their network: `systemd-networkd` stays enabled from the image beside NetworkManager on both, where a stock install leaves it disabled, the same preset file disabling it on Fedora. NetworkManager manages the interface on both, `Wired connection 1`. No network service is among the pullers, so the answer holds.
+
+On the three desktops, as on the Ubuntu server and desktop installed from their ISOs, the target is active after an ordinary boot, pulled by a printing, mail or package service, never by cloud-init. A desktop without any of them gets the warning of the launch pass, whose command section 3 proves under NetworkManager.
+
 ## Défaut : un Caddy orphelin rend la passe de lancement en échec
 
 Non corrigé, ouvert en [#367](https://github.com/fouteox/fadogen-app/issues/367).
@@ -483,8 +588,8 @@ Fichiers versés avec cette note : `scripts/testing/build-ubuntu-tart-image.sh`,
 
 ## Non joué
 
-- x86_64, et donc le démarrage d'un pod avec les images épinglées sous x86_64 : hors de ce banc, tout est arm64.
+- x86_64, et donc le démarrage d'un pod avec les images épinglées sous x86_64 : hors de ce banc, tout est arm64. Played since, on 2026-12-08: see [section 5](#5-x86_64-and-the-debian-and-fedora-desktops).
 - L'interface, les événements rendus, le tray : aucun build Tauri.
 - Une session graphique ouverte sur le poste : les mesures lisent un boot ordinaire, greeter GDM affiché, personne connecté.
-- Fedora 43, et un poste Debian ou Fedora installé depuis son ISO, que l'issue cite aussi.
+- Fedora 43, et un poste Debian ou Fedora installé depuis son ISO, que l'issue cite aussi. Since 2026-12-08 the hosted bench runs Fedora 45, and a Debian and a Fedora desktop installed from their package sets answer the network-online question: see [section 5](#5-x86_64-and-the-debian-and-fedora-desktops). An install from their ISOs stays unplayed.
 - Le défaut du Caddy orphelin sous Debian et Fedora, suivi par [#367](https://github.com/fouteox/fadogen-app/issues/367).
