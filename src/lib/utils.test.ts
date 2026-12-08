@@ -34,6 +34,39 @@ describe("getErrorMessage on a missing shared library", () => {
   });
 });
 
+// What the backend serializes when a Linux host has no pkexec to trust the
+// local authority: the command does the same gestures through sudo.
+const pkexecNotFound: AppError = {
+  kind: "pkexecNotFound",
+  message:
+    "pkexec was not found, so Fadogen cannot ask for the rights to trust its local certificate authority; install polkit, or run `{{command}}` yourself in a terminal",
+  args: {
+    command:
+      "sudo cp '/home/dev/root.crt' '/usr/local/share/ca-certificates/fadogen-local.crt' && sudo update-ca-certificates",
+  },
+};
+
+describe("getErrorMessage on a Linux host without pkexec", () => {
+  afterEach(async () => {
+    await i18n.changeLanguage("en");
+  });
+
+  test("gives the sudo command in full", () => {
+    expect(getErrorMessage(pkexecNotFound, "fallback")).toBe(
+      "pkexec was not found, so Fadogen cannot ask for the rights to trust its local certificate authority; install polkit, or run `sudo cp '/home/dev/root.crt' '/usr/local/share/ca-certificates/fadogen-local.crt' && sudo update-ca-certificates` yourself in a terminal",
+    );
+  });
+
+  test("keeps the command untranslated in French", async () => {
+    await i18n.changeLanguage("fr");
+    const message = getErrorMessage(pkexecNotFound, "fallback");
+    expect(message).toContain("polkit");
+    expect(message).toContain("&& sudo update-ca-certificates");
+    expect(message).not.toContain("{{");
+    expect(message).not.toContain("was not found");
+  });
+});
+
 // What the backend serializes when a switch is refused over WSL, under
 // Windows: the command is the one `wsl.exe` prints itself.
 const wslUnavailable: AppError = {

@@ -472,6 +472,13 @@ impl ErrorInfo for ServiceError {
                 "PKI error: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
+            Self::PkexecNotFound { command } => (
+                "pkexecNotFound",
+                "pkexec was not found, so Fadogen cannot ask for the rights to trust its local certificate authority; install polkit, or run `{{command}}` yourself in a terminal",
+                ErrorArgs::Command {
+                    command: command.clone(),
+                },
+            ),
             Self::CapabilityToolNotFound => (
                 "capabilityToolNotFound",
                 "getcap was not found, the port-binding capability of Caddy could not be read",
@@ -1015,6 +1022,25 @@ mod tests {
         for (error, expected) in cases {
             assert_eq!(serialized(error), expected);
         }
+    }
+
+    /// A Linux host without polkit gets a kind of its own, carrying the
+    /// gestures to run through sudo instead (issue #434).
+    #[test]
+    fn a_missing_pkexec_names_the_command_that_does_the_same() {
+        let error = super::AppError::from(
+            crate::domain::services::error::ServiceError::PkexecNotFound {
+                command: "sudo cp 'a.crt' 'b.crt' && sudo update-ca-certificates".into(),
+            },
+        );
+        assert_eq!(
+            serde_json::to_value(error).unwrap(),
+            serde_json::json!({
+                "kind": "pkexecNotFound",
+                "message": "pkexec was not found, so Fadogen cannot ask for the rights to trust its local certificate authority; install polkit, or run `{{command}}` yourself in a terminal",
+                "args": {"command": "sudo cp 'a.crt' 'b.crt' && sudo update-ca-certificates"}
+            })
+        );
     }
 
     /// The refusal of a copy over PostgreSQL extensions is a kind of its

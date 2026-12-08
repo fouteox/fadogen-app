@@ -729,6 +729,7 @@ export default interface Resources {
     "migrate:fresh, or db:wipe then migrate, cannot reload the schema dump from the PHP container. Run db:wipe, switch the pod off and on again so Fadogen loads it into the empty database, then run migrate. Or delete database/schema/.": "migrate:fresh, or db:wipe then migrate, cannot reload the schema dump from the PHP container. Run db:wipe, switch the pod off and on again so Fadogen loads it into the empty database, then run migrate. Or delete database/schema/.",
     "network-online.target is {{state}} on this host: every pod waits for it and starts 90 seconds late, because nothing pulls it in at boot. Pull it in as root:": "network-online.target is {{state}} on this host: every pod waits for it and starts 90 seconds late, because nothing pulls it in at boot. Pull it in as root:",
     "nu did not name its autoload directory, so Fadogen wrote no file for nushell. Add this line to your config.nu yourself:": "nu did not name its autoload directory, so Fadogen wrote no file for nushell. Add this line to your config.nu yourself:",
+    "pkexec was not found, so Fadogen cannot ask for the rights to trust its local certificate authority; install polkit, or run `{{command}}` yourself in a terminal": "pkexec was not found, so Fadogen cannot ask for the rights to trust its local certificate authority; install polkit, or run `{{command}}` yourself in a terminal",
     "you": "you",
     "{{count}} member_one": "{{count}} member",
     "{{count}} member_other": "{{count}} members",

@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
-use crate::shared::shell::{NulInValue, Script};
+use crate::shared::shell::{NulInValue, Script, shell_quote};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Distro {
@@ -57,6 +57,29 @@ pub(super) fn pkexec_args(
     ])
 }
 
+/// The same gestures as [`pkexec_args`], as one line the user can run
+/// through `sudo` in a terminal where no `pkexec` exists: each path is quoted
+/// for the shell, and each gesture runs only when the previous succeeded.
+pub(super) fn sudo_command(
+    distro: Distro,
+    certificate: &Path,
+    destination: &Path,
+    caddy_binary: Option<&Path>,
+) -> String {
+    let quote = |path: &Path| shell_quote(&path.to_string_lossy());
+    let mut gestures = vec![
+        format!("sudo cp {} {}", quote(certificate), quote(destination)),
+        format!("sudo {}", distro.update()),
+    ];
+    if let Some(caddy) = caddy_binary {
+        gestures.push(format!(
+            "sudo setcap cap_net_bind_service=+ep {}",
+            quote(caddy)
+        ));
+    }
+    gestures.join(" && ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,11 +111,19 @@ mod tests {
                     0o755,
                 );
             }
+            // A `sudo` that runs its command as the user, the way the user's
+            // own would once authorized.
+            crate::shared::test_exec::write_executable(
+                &dir.path().join("sudo"),
+                "#!/bin/sh\nexec \"$@\"\n",
+                0o755,
+            );
             Self { dir }
         }
 
         /// Runs the composed command with a real `sh` in place of `pkexec`,
-        /// the fake tools first on the `PATH`, from `cwd`.
+        /// the fake tools first on the `PATH`, from `cwd`. The `sudo` line
+        /// runs as `sh -c` would run it from a terminal.
         fn run(&self, args: &[OsString], cwd: &Path) {
             let path = std::env::join_paths(
                 std::iter::once(self.dir.path().to_path_buf())
@@ -122,39 +153,58 @@ mod tests {
         base.join("o'brien $HOME $(touch witness)")
     }
 
+    /// The two renderings of the elevated gestures, as the commands that
+    /// run them.
+    fn renderings(
+        distro: Distro,
+        certificate: &Path,
+        caddy: Option<&Path>,
+    ) -> [(&'static str, Vec<OsString>); 2] {
+        [
+            (
+                "pkexec",
+                pkexec_args(distro, certificate, Path::new(DESTINATION), caddy).unwrap(),
+            ),
+            (
+                "sudo",
+                vec![
+                    "sh".into(),
+                    "-c".into(),
+                    sudo_command(distro, certificate, Path::new(DESTINATION), caddy).into(),
+                ],
+            ),
+        ]
+    }
+
     #[test]
     fn hostile_paths_reach_cp_and_setcap_intact_and_run_nothing() {
-        let tools = FakeTools::new();
-        let cwd = tempfile::tempdir().unwrap();
-        let certificate = hostile_dir(cwd.path()).join("root.crt");
-        let caddy = hostile_dir(cwd.path()).join("caddy");
+        let probe = tempfile::tempdir().unwrap();
+        let certificate = hostile_dir(probe.path()).join("root.crt");
+        let caddy = hostile_dir(probe.path()).join("caddy");
+        for (rendering, command) in renderings(Distro::Debian, &certificate, Some(&caddy)) {
+            let tools = FakeTools::new();
+            let cwd = tempfile::tempdir().unwrap();
 
-        tools.run(
-            &pkexec_args(
-                Distro::Debian,
-                &certificate,
-                Path::new(DESTINATION),
-                Some(&caddy),
-            )
-            .unwrap(),
-            cwd.path(),
-        );
+            tools.run(&command, cwd.path());
 
-        assert_eq!(
-            tools.calls("cp"),
-            Some(vec![
-                certificate.to_str().unwrap().to_string(),
-                DESTINATION.to_string()
-            ])
-        );
-        assert_eq!(
-            tools.calls("setcap"),
-            Some(vec![
-                "cap_net_bind_service=+ep".to_string(),
-                caddy.to_str().unwrap().to_string()
-            ])
-        );
-        assert!(!cwd.path().join("witness").exists());
+            assert_eq!(
+                tools.calls("cp"),
+                Some(vec![
+                    certificate.to_str().unwrap().to_string(),
+                    DESTINATION.to_string()
+                ]),
+                "{rendering}"
+            );
+            assert_eq!(
+                tools.calls("setcap"),
+                Some(vec![
+                    "cap_net_bind_service=+ep".to_string(),
+                    caddy.to_str().unwrap().to_string()
+                ]),
+                "{rendering}"
+            );
+            assert!(!cwd.path().join("witness").exists(), "{rendering}");
+        }
     }
 
     #[test]
@@ -169,26 +219,49 @@ mod tests {
             ),
             (Distro::Arch, "trust", vec!["extract-compat".to_string()]),
         ] {
-            let tools = FakeTools::new();
-            let cwd = tempfile::tempdir().unwrap();
-            let certificate = hostile_dir(cwd.path()).join("root.crt");
+            let probe = tempfile::tempdir().unwrap();
+            let certificate = hostile_dir(probe.path()).join("root.crt");
+            for (rendering, command) in renderings(distro, &certificate, None) {
+                let tools = FakeTools::new();
+                let cwd = tempfile::tempdir().unwrap();
 
-            tools.run(
-                &pkexec_args(distro, &certificate, Path::new(DESTINATION), None).unwrap(),
-                cwd.path(),
-            );
+                tools.run(&command, cwd.path());
 
-            assert_eq!(
-                tools.calls("cp"),
-                Some(vec![
-                    certificate.to_str().unwrap().to_string(),
-                    DESTINATION.to_string()
-                ]),
-                "{distro:?}"
-            );
-            assert_eq!(tools.calls(update_tool), Some(update_args), "{distro:?}");
-            assert_eq!(tools.calls("setcap"), None, "{distro:?}");
-            assert!(!cwd.path().join("witness").exists(), "{distro:?}");
+                assert_eq!(
+                    tools.calls("cp"),
+                    Some(vec![
+                        certificate.to_str().unwrap().to_string(),
+                        DESTINATION.to_string()
+                    ]),
+                    "{distro:?} {rendering}"
+                );
+                assert_eq!(
+                    tools.calls(update_tool),
+                    Some(update_args.clone()),
+                    "{distro:?} {rendering}"
+                );
+                assert_eq!(tools.calls("setcap"), None, "{distro:?} {rendering}");
+                assert!(
+                    !cwd.path().join("witness").exists(),
+                    "{distro:?} {rendering}"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn the_sudo_line_reads_as_the_gestures_it_runs() {
+        assert_eq!(
+            sudo_command(
+                Distro::Fedora,
+                Path::new("/home/dev/.local/share/fadogen/caddy/root.crt"),
+                Path::new("/etc/pki/ca-trust/source/anchors/fadogen-local.crt"),
+                Some(Path::new("/home/dev/.local/share/fadogen/bin/caddy")),
+            ),
+            "sudo cp '/home/dev/.local/share/fadogen/caddy/root.crt' \
+             '/etc/pki/ca-trust/source/anchors/fadogen-local.crt' \
+             && sudo update-ca-trust extract \
+             && sudo setcap cap_net_bind_service=+ep '/home/dev/.local/share/fadogen/bin/caddy'"
+        );
     }
 }
