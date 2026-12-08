@@ -121,6 +121,7 @@ impl SiteRequest {
                 networks: vec![],
                 ports: vec![PublishedPort::loopback_to(port, self.container_port)],
                 volumes: vec![],
+                secrets: vec![],
                 restart: Some(RestartPolicy::Always),
                 start_timeout_seconds: Some(300),
                 stop_timeout_seconds: Some(90),

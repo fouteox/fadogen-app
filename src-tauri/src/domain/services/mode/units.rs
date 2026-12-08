@@ -17,7 +17,7 @@ use super::engine::{Platform, pod_network};
 use super::machine;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::units::catalog;
-use crate::domain::units::model::{NetworkUnit, Unit};
+use crate::domain::units::model::{NetworkUnit, PodmanSecret, Unit};
 use crate::domain::units::quadlet::Quadlet;
 use crate::infra::podman::{self, Channel, CommandOutput, PodmanPort};
 use crate::shared::shell::Script;
@@ -288,6 +288,13 @@ pub async fn deposit_and_start(
             unit_index: index,
         });
     }
+    // A secret lives in the Engine's storage, outside the Quadlet directory
+    // the listing reads: a reset of that storage loses it while every file
+    // stays in place. The secrets of every Unit handed here are created,
+    // whether its file is written or skipped, so no file names a secret
+    // the Engine lacks.
+    let secrets = mounted_secrets(units);
+    let mut secrets_unconfirmed = false;
     let deposit_attempted = !batch.is_empty();
     if deposit_attempted {
         let files: Vec<(&str, &str)> = batch
@@ -295,7 +302,7 @@ pub async fn deposit_and_start(
             .map(|pending| (pending.file_name.as_str(), pending.content.as_str()))
             .collect();
         let mut batch_succeeded = false;
-        match deposit_files(podman, &files, reference_dir).await {
+        match deposit_files(podman, &secrets, &files, reference_dir).await {
             Ok(()) => {
                 batch_succeeded = true;
                 for pending in batch {
@@ -318,12 +325,32 @@ pub async fn deposit_and_start(
                     .failed_files
                     .extend(batch.into_iter().map(|pending| pending.file_name));
                 outcome.first_failure.get_or_insert(failure);
+                secrets_unconfirmed = true;
             }
             Err(boundary) => return Err(boundary),
         }
         daemon_reload(podman).await?;
         if batch_succeeded {
             consume_deposit_token(reference_dir);
+        }
+    } else if !secrets.is_empty() {
+        match create_secrets(podman, &secrets).await {
+            Ok(()) => {}
+            Err(failure @ ServiceError::UnitFailed { .. }) => {
+                outcome.first_failure.get_or_insert(failure);
+                secrets_unconfirmed = true;
+            }
+            Err(boundary) => return Err(boundary),
+        }
+    }
+    if secrets_unconfirmed {
+        // A container created without its secret fails to start: a Unit
+        // mounting one is not confirmed, skipped file included, and its
+        // container is not started.
+        for unit in units.iter().filter(|unit| !unit.secrets().is_empty()) {
+            outcome.failed_files.insert(unit.file_name());
+            let service = unit.service_name();
+            to_start.retain(|started| *started != service);
         }
     }
 
@@ -1066,6 +1093,65 @@ pub(super) fn deposit_script(channel: Channel, files: &[(&str, &str)]) -> Result
     Ok(script)
 }
 
+/// Every secret `units` mount, each once, in the order of its first mount.
+fn mounted_secrets(units: &[Unit]) -> Vec<&PodmanSecret> {
+    let mut secrets: Vec<&PodmanSecret> = Vec::new();
+    for mount in units.iter().flat_map(Unit::secrets) {
+        if !secrets.iter().any(|known| known.name == mount.secret.name) {
+            secrets.push(&mount.secret);
+        }
+    }
+    secrets
+}
+
+/// The `sh` script creating every secret of `secrets` the Engine does not
+/// hold yet, `set -e` so a failing creation aborts the rest. Each secret
+/// travels as two positional parameters, its name then its content, and
+/// `SECRETS` counts them, so a script that goes on to read parameters of
+/// its own finds them shifted into place. A name stands for one content
+/// ([`PodmanSecret::content_addressed`]), so a secret present is never
+/// rewritten, and `--replace` only settles a race with another deposit
+/// creating the same one. The content reaches `podman secret create` on a
+/// pipe: the shell reads the script itself on its standard input, which a
+/// bare `-` would consume.
+fn secrets_script(secrets: &[&PodmanSecret]) -> Result<Script> {
+    let mut script = Script::new();
+    script.var("SECRETS", secrets.len().to_string())?;
+    for secret in secrets {
+        script.arg(&secret.name)?.arg(&secret.content)?;
+    }
+    script
+        .line("set -e")
+        .line("i=0")
+        .line("while [ \"$i\" -lt \"$SECRETS\" ]; do")
+        .line(
+            "  podman secret exists \"$1\" || printf '%s' \"$2\" \
+             | podman secret create --replace \"$1\" - >/dev/null",
+        )
+        .line("  shift 2")
+        .line("  i=$((i + 1))")
+        .line("done");
+    Ok(script)
+}
+
+/// Creates the secrets `units` mount, outside a batch: one call of the port
+/// when the deposit writes no file.
+async fn create_secrets(podman: &impl PodmanPort, secrets: &[&PodmanSecret]) -> Result<()> {
+    let script = secrets_script(secrets)?;
+    match podman.run_script(&script).await {
+        Ok(output) if output.success() => Ok(()),
+        Ok(output) => Err(ServiceError::UnitFailed {
+            name: secrets
+                .iter()
+                .map(|secret| secret.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            detail: output.stderr.trim().to_string(),
+        }),
+        Err(e) => Err(machine::unavailable(e)),
+    }
+}
+
 /// Writes every file of the batch in ONE call of the port (issue #58):
 /// the script travels on standard input, no re-splitting touches the
 /// contents, and `sh` runs it, in the Machine or on the host. A non-zero
@@ -1082,12 +1168,22 @@ pub(super) fn deposit_script(channel: Channel, files: &[(&str, &str)]) -> Result
 /// leave freshly written files the generator never read behind an
 /// unchanged copy, and `Unit not found` at every later launch (Codex
 /// review of PR #66). See [`consume_deposit_token`].
+///
+/// The same call first creates the `secrets` the batch's Units mount,
+/// which a file then never lands without.
 async fn deposit_files(
     podman: &impl PodmanPort,
+    secrets: &[&PodmanSecret],
     files: &[(&str, &str)],
     reference_dir: &Path,
 ) -> Result<()> {
-    let script = deposit_script(podman.channel(), files)?;
+    let script = if secrets.is_empty() {
+        deposit_script(podman.channel(), files)?
+    } else {
+        let mut script = secrets_script(secrets)?;
+        script.append(deposit_script(podman.channel(), files)?);
+        script
+    };
     let token = reference_dir.join(DEPOSIT_PENDING_TOKEN);
     std::fs::write(&token, b"").map_err(|e| {
         ServiceError::InitFailed(format!("the deposit token could not be written: {e}"))
@@ -1152,7 +1248,7 @@ pub async fn redeposit_raw_file(
     content: &str,
     reference_dir: &Path,
 ) -> Result<()> {
-    deposit_files(podman, &[(file_name, content)], reference_dir).await?;
+    deposit_files(podman, &[], &[(file_name, content)], reference_dir).await?;
     daemon_reload(podman).await?;
     write_atomically(&reference_dir.join(file_name), content)?;
     Ok(())
@@ -1185,7 +1281,9 @@ fn require_success(command: &str, result: podman::Result<CommandOutput>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::units::model::{ContainerUnit, NetworkUnit, PinnedImage, PodUnit};
+    use crate::domain::units::model::{
+        ContainerUnit, NetworkUnit, PinnedImage, PodUnit, SecretMount,
+    };
     use crate::infra::podman::CommandOutput;
     use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
 
@@ -1205,6 +1303,9 @@ mod tests {
         cli: crate::infra::podman::PodmanCli,
         home: std::path::PathBuf,
         xdg_config_home: Option<std::path::PathBuf>,
+        /// A directory searched before the `PATH` of the process, where a
+        /// test puts the fake `podman` it records calls with.
+        tools: Option<std::path::PathBuf>,
     }
 
     impl ScratchHome {
@@ -1213,7 +1314,13 @@ mod tests {
                 cli: crate::infra::podman::PodmanCli::for_os("linux"),
                 home: home.to_path_buf(),
                 xdg_config_home: xdg_config_home.map(Path::to_path_buf),
+                tools: None,
             }
+        }
+
+        fn with_tools(mut self, tools: &Path) -> Self {
+            self.tools = Some(tools.to_path_buf());
+            self
         }
     }
 
@@ -1253,7 +1360,11 @@ mod tests {
                 Some(dir) => format!("export XDG_CONFIG_HOME={}", quote(&dir.to_string_lossy())),
                 None => "unset XDG_CONFIG_HOME".to_string(),
             };
-            let mut confined = vec!["export", &home, ";", &xdg, ";"];
+            let tools = match &self.tools {
+                Some(dir) => format!("export PATH={}:\"$PATH\"", quote(&dir.to_string_lossy())),
+                None => ":".to_string(),
+            };
+            let mut confined = vec!["export", &home, ";", &xdg, ";", &tools, ";"];
             confined.extend_from_slice(command);
             self.cli.ssh(&confined, stdin).await
         }
@@ -1283,6 +1394,7 @@ mod tests {
 
         deposit_files(
             &podman,
+            &[],
             &[
                 ("web.pod", "[Pod]\nPodName=web\n"),
                 ("web-php.container", "[Container]\nPod=web.pod\n"),
@@ -1314,7 +1426,7 @@ mod tests {
         let reference = tempfile::tempdir().unwrap();
         let podman = ScratchHome::new(&home, Some(&xdg));
 
-        deposit_files(&podman, &[("web.pod", "[Pod]\n")], reference.path())
+        deposit_files(&podman, &[], &[("web.pod", "[Pod]\n")], reference.path())
             .await
             .unwrap();
 
@@ -1323,6 +1435,218 @@ mod tests {
             "[Pod]\n"
         );
         assert!(!home.join(".config").exists());
+    }
+
+    /// A fake `podman` answering `secret exists` and `secret create` from a
+    /// directory beside it, as the Engine's store would: `create` keeps its
+    /// standard input under the secret's name, and notes how many files the
+    /// Quadlet directory held when it ran. Every call is logged.
+    fn fake_secret_store(tools: &Path) {
+        crate::shared::test_exec::write_executable(
+            &tools.join("podman"),
+            r#"#!/bin/sh
+store="$(dirname "$0")/secrets"
+mkdir -p "$store"
+echo "$*" >> "$store/calls"
+case "$1 $2" in
+  "secret exists") [ -f "$store/$3" ] ;;
+  "secret create")
+    [ "$3" = --replace ] && [ "$5" = - ] || exit 2
+    ls "$HOME/.config/containers/systemd" 2>/dev/null | wc -l | tr -d ' ' > "$store/$4.files-before"
+    cat > "$store/$4" ;;
+  *) exit 2 ;;
+esac
+"#,
+            0o755,
+        );
+    }
+
+    #[tokio::test]
+    async fn a_batch_creates_a_missing_secret_byte_for_byte_before_any_file() {
+        let scratch = tempfile::tempdir().unwrap();
+        let tools = tempfile::tempdir().unwrap();
+        let reference = tempfile::tempdir().unwrap();
+        fake_secret_store(tools.path());
+        let podman = ScratchHome::new(scratch.path(), None).with_tools(tools.path());
+        // A content a shell would mangle if it ever read it as code or
+        // through `echo`.
+        let secret = PodmanSecret::content_addressed(
+            "conf",
+            "servers {\n\ttrusted '$HOME' \"`id`\" \\n %s\n}\n",
+        );
+
+        deposit_files(
+            &podman,
+            &[&secret],
+            &[("web-php.container", "[Container]\nPod=web.pod\n")],
+            reference.path(),
+        )
+        .await
+        .unwrap();
+
+        let store = tools.path().join("secrets");
+        assert_eq!(
+            std::fs::read_to_string(store.join(&secret.name)).unwrap(),
+            secret.content
+        );
+        assert_eq!(
+            std::fs::read_to_string(store.join(format!("{}.files-before", secret.name)))
+                .unwrap()
+                .trim(),
+            "0"
+        );
+        assert_eq!(
+            std::fs::read_to_string(
+                scratch
+                    .path()
+                    .join(".config/containers/systemd/web-php.container")
+            )
+            .unwrap(),
+            "[Container]\nPod=web.pod\n"
+        );
+
+        // Present, it is never written again.
+        create_secrets(&podman, &[&secret]).await.unwrap();
+        let calls = std::fs::read_to_string(store.join("calls")).unwrap();
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            vec![
+                format!("secret exists {}", secret.name),
+                format!("secret create --replace {} -", secret.name),
+                format!("secret exists {}", secret.name),
+            ]
+        );
+    }
+
+    /// A pod member mounting `secret`, which the deposit never starts.
+    fn member_mounting(name: &str, secret: &PodmanSecret) -> Unit {
+        let mut unit = ContainerUnit::new(name, PinnedImage::new("docker.io/library/test", "1.0"));
+        unit.pod = Some("web".into());
+        unit.secrets = vec![SecretMount {
+            secret: secret.clone(),
+            target: "/etc/app/conf".into(),
+        }];
+        unit.into()
+    }
+
+    #[tokio::test]
+    async fn a_batch_creates_each_mounted_secret_once_in_its_own_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = PodmanSecret::content_addressed("conf", "a = 1\n");
+        let units = vec![
+            NetworkUnit::new("fadogen").into(),
+            member_mounting("web-php", &secret),
+            member_mounting("web-worker", &secret),
+        ];
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output("")) // batched deposit
+            .ssh_output(ok_output("")); // daemon-reload
+
+        let outcome = deposit_and_start(&podman, &units, dir.path(), None)
+            .await
+            .expect("the rollout succeeds");
+
+        assert!(outcome.first_failure.is_none());
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 2);
+        let mut expected = secrets_script(&[&secret]).unwrap();
+        expected.append(
+            deposit_script(
+                Channel::Machine,
+                &units
+                    .iter()
+                    .map(|unit| (unit.file_name(), unit.render()))
+                    .collect::<Vec<_>>()
+                    .iter()
+                    .map(|(name, content)| (name.as_str(), content.as_str()))
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            calls[0],
+            PodmanCall::Ssh {
+                command: vec!["sh".to_string()],
+                stdin: Some(expected.render()),
+            }
+        );
+        assert_eq!(calls[0].script_var("SECRETS").as_deref(), Some("1"));
+    }
+
+    #[tokio::test]
+    async fn a_skipped_file_still_gets_its_secret_created() {
+        // A reset of the Engine's storage loses the secret while the
+        // Quadlet directory keeps every file: the short-circuit skips the
+        // write, never the secret.
+        let dir = tempfile::tempdir().unwrap();
+        let secret = PodmanSecret::content_addressed("conf", "a = 1\n");
+        let units = vec![member_mounting("web-php", &secret)];
+        std::fs::write(dir.path().join(units[0].file_name()), units[0].render()).unwrap();
+        let inventory: std::collections::HashSet<String> =
+            units.iter().map(Quadlet::file_name).collect();
+        let podman = ScriptedPodman::new().ssh_output(ok_output("")); // the secrets alone
+
+        let outcome = deposit_and_start(&podman, &units, dir.path(), Some(&inventory))
+            .await
+            .expect("the rollout succeeds");
+
+        assert!(outcome.first_failure.is_none());
+        assert!(outcome.failed_files.is_empty());
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::Ssh {
+                command: vec!["sh".to_string()],
+                stdin: Some(secrets_script(&[&secret]).unwrap().render()),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_secret_that_cannot_be_created_leaves_every_unit_mounting_it_unconfirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = PodmanSecret::content_addressed("conf", "a = 1\n");
+        let mut standalone = ContainerUnit::new(
+            "mounting",
+            PinnedImage::new("docker.io/library/test", "1.0"),
+        );
+        standalone.secrets = vec![SecretMount {
+            secret: secret.clone(),
+            target: "/etc/app/conf".into(),
+        }];
+        let units = vec![
+            member_mounting("web-php", &secret),
+            standalone.into(),
+            container("standalone"),
+        ];
+        for unit in &units {
+            std::fs::write(dir.path().join(unit.file_name()), unit.render()).unwrap();
+        }
+        let inventory: std::collections::HashSet<String> =
+            units.iter().map(Quadlet::file_name).collect();
+        let podman = ScriptedPodman::new()
+            .ssh_output(failed_output("no space left on device")) // the secrets
+            .ssh_output(ok_output("")); // start standalone.service
+
+        let outcome = deposit_and_start(&podman, &units, dir.path(), Some(&inventory))
+            .await
+            .expect("only a broken boundary aborts the rollout");
+
+        assert!(matches!(
+            outcome.first_failure,
+            Some(ServiceError::UnitFailed { ref detail, .. }) if detail == "no space left on device"
+        ));
+        assert_eq!(
+            outcome.failed_files,
+            ["web-php.container", "mounting.container"]
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        );
+        // The container mounting the secret is not started, the other is.
+        assert_eq!(
+            podman.calls()[1],
+            PodmanCall::ssh(&["systemctl", "--user", "start", "standalone.service"])
+        );
     }
 
     #[tokio::test]
@@ -1334,6 +1658,7 @@ mod tests {
 
         deposit_files(
             &podman,
+            &[],
             &[
                 ("web.pod", "[Pod]\n"),
                 ("old name.container", "[Container]\n"),
@@ -1359,7 +1684,7 @@ mod tests {
             quadlet_dir_listing(&podman).await.unwrap(),
             std::iter::once("old name.container".to_string()).collect()
         );
-        deposit_files(&podman, &[("web.pod", "[Pod]\n")], reference.path())
+        deposit_files(&podman, &[], &[("web.pod", "[Pod]\n")], reference.path())
             .await
             .unwrap();
 

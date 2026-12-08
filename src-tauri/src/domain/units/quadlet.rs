@@ -10,7 +10,7 @@ use std::net::IpAddr;
 
 use super::model::{
     ContainerUnit, EnvVar, InstallTarget, NetworkUnit, PodNetwork, PodUnit, PublishedPort,
-    RestartPolicy, Unit, VolumeMount, VolumeSource, VolumeUnit,
+    RestartPolicy, SecretMount, Unit, VolumeMount, VolumeSource, VolumeUnit,
 };
 
 /// A Unit that Quadlet can read from a file.
@@ -218,6 +218,19 @@ fn volume(mount: &VolumeMount) -> String {
     }
 }
 
+/// The `Secret=` value of a secret mounted as a file. Quadlet hands each
+/// word to `podman run --secret`, which reads the options at commas.
+fn secret(mount: &SecretMount) -> String {
+    debug_assert!(
+        !mount
+            .target
+            .contains(|c: char| c == ',' || c.is_whitespace()),
+        "secret target {} must hold neither a comma nor whitespace",
+        mount.target
+    );
+    format!("{},type=mount,target={}", mount.secret.name, mount.target)
+}
+
 fn restart(policy: RestartPolicy) -> &'static str {
     match policy {
         RestartPolicy::Always => "always",
@@ -271,6 +284,9 @@ impl Quadlet for ContainerUnit {
         }
         for mount in &self.volumes {
             container.push("Volume", &volume(mount));
+        }
+        for mount in &self.secrets {
+            container.push("Secret", &secret(mount));
         }
 
         let mut service = Section::default();
@@ -428,7 +444,7 @@ mod tests {
     use super::*;
 
     use crate::domain::units::model::{
-        ContainerUser, EnvVar, MountRelabel, PinnedImage, PublishedPort, VolumeMount,
+        ContainerUser, EnvVar, MountRelabel, PinnedImage, PodmanSecret, PublishedPort, VolumeMount,
     };
     use std::net::{IpAddr, Ipv4Addr};
 
@@ -642,6 +658,32 @@ WantedBy=default.target
         mount.relabel = Some(MountRelabel::Shared);
         unit.volumes = vec![mount];
         assert!(unit.render().contains("Volume=/srv/conf:/etc/redis:ro,z\n"));
+    }
+
+    #[test]
+    fn a_secret_mounts_as_a_file_at_its_target() {
+        let mut unit = ContainerUnit::new("app", image());
+        unit.secrets = vec![SecretMount {
+            secret: PodmanSecret::content_addressed("conf", "a = 1\n"),
+            target: "/etc/app/conf.toml".into(),
+        }];
+        let name = &unit.secrets[0].secret.name;
+        assert!(unit.render().contains(&format!(
+            "Secret={name},type=mount,target=/etc/app/conf.toml\n"
+        )));
+    }
+
+    #[test]
+    fn a_secret_is_named_after_its_content() {
+        let first = PodmanSecret::content_addressed("conf", "a = 1\n");
+        assert_eq!(first, PodmanSecret::content_addressed("conf", "a = 1\n"));
+        assert_ne!(
+            first.name,
+            PodmanSecret::content_addressed("conf", "a = 2\n").name
+        );
+        // sha256("a = 1\n"), first 16 hexadecimal digits.
+        assert_eq!(first.name, "conf-cb78bd8a17f7b751");
+        assert_eq!(first.content, "a = 1\n");
     }
 
     #[test]
