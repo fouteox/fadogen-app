@@ -66,7 +66,6 @@ pub(super) fn sudo_command(
     destination: &Path,
     caddy_binary: Option<&Path>,
 ) -> String {
-    let quote = |path: &Path| shell_quote(&path.to_string_lossy());
     let mut gestures = vec![
         format!("sudo cp {} {}", quote(certificate), quote(destination)),
         format!("sudo {}", distro.update()),
@@ -78,6 +77,26 @@ pub(super) fn sudo_command(
         ));
     }
     gestures.join(" && ")
+}
+
+/// One shell word that names `path` byte for byte, written as text: the
+/// valid UTF-8 runs are single-quoted, and each byte that is not UTF-8 is
+/// written by `printf` from its octal code, which a POSIX shell, bash, zsh
+/// and fish all read as that byte.
+fn quote(path: &Path) -> String {
+    let mut word = String::new();
+    for chunk in path.as_os_str().as_bytes().utf8_chunks() {
+        if !chunk.valid().is_empty() {
+            word.push_str(&shell_quote(chunk.valid()));
+        }
+        for byte in chunk.invalid() {
+            word.push_str(&format!("\"$(printf '\\{byte:03o}')\""));
+        }
+    }
+    if word.is_empty() {
+        word.push_str("''");
+    }
+    word
 }
 
 #[cfg(test)]
@@ -144,6 +163,18 @@ mod tests {
         fn calls(&self, tool: &str) -> Option<Vec<String>> {
             let log = std::fs::read_to_string(self.dir.path().join(format!("{tool}.log"))).ok()?;
             Some(log.split_terminator('\0').map(str::to_string).collect())
+        }
+
+        /// The arguments of each call to `tool` as the bytes it received.
+        fn raw_calls(&self, tool: &str) -> Option<Vec<Vec<u8>>> {
+            let log = std::fs::read(self.dir.path().join(format!("{tool}.log"))).ok()?;
+            let arguments = log.iter().filter(|&&byte| byte == 0).count();
+            Some(
+                log.split(|&byte| byte == 0)
+                    .take(arguments)
+                    .map(<[u8]>::to_vec)
+                    .collect(),
+            )
         }
     }
 
@@ -246,6 +277,41 @@ mod tests {
                     "{distro:?} {rendering}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn paths_that_are_not_utf8_reach_cp_and_setcap_byte_for_byte() {
+        let probe = tempfile::tempdir().unwrap();
+        let hostile = hostile_dir(probe.path());
+        let mut name = hostile.into_os_string().into_vec();
+        name.extend_from_slice(b"/caf\xe9 \xff\xfe'x");
+        let base = PathBuf::from(OsString::from_vec(name));
+        let certificate = base.join("root.crt");
+        let caddy = base.join("caddy");
+        for (rendering, command) in renderings(Distro::Debian, &certificate, Some(&caddy)) {
+            let tools = FakeTools::new();
+            let cwd = tempfile::tempdir().unwrap();
+
+            tools.run(&command, cwd.path());
+
+            assert_eq!(
+                tools.raw_calls("cp"),
+                Some(vec![
+                    certificate.as_os_str().as_bytes().to_vec(),
+                    DESTINATION.as_bytes().to_vec()
+                ]),
+                "{rendering}"
+            );
+            assert_eq!(
+                tools.raw_calls("setcap"),
+                Some(vec![
+                    b"cap_net_bind_service=+ep".to_vec(),
+                    caddy.as_os_str().as_bytes().to_vec()
+                ]),
+                "{rendering}"
+            );
+            assert!(!cwd.path().join("witness").exists(), "{rendering}");
         }
     }
 
