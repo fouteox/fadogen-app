@@ -202,15 +202,30 @@ extension=zip
         block
     };
     #[cfg(not(windows))]
-    let extensions_block = "";
+    let extensions_block = String::new();
 
     // SSL certificates section (if cacert.pem exists)
     let cacert_section = super::cacert::ssl_ini_section()
         .map(|s| format!("{}\n", s))
         .unwrap_or_default();
 
+    let content = php_ini_content(&cacert_section, &extension_dir_line, &extensions_block);
+    std::fs::write(&ini_path, content)
+        .map_err(|e| ServiceError::ConfigGeneration(format!("php.ini: {}", e)))?;
+
+    Ok(())
+}
+
+/// The php.ini Fadogen writes for a version, around the sections that
+/// depend on the host: the CA bundle, the extension directory and, on
+/// Windows, the extension directives.
+fn php_ini_content(
+    cacert_section: &str,
+    extension_dir_line: &str,
+    extensions_block: &str,
+) -> String {
     let defaults = PhpConfig::default();
-    let content = format!(
+    format!(
         r#"; Fadogen PHP configuration
 ; Auto-generated - edit freely
 
@@ -225,6 +240,10 @@ output_buffering=4096
 ; === Development ===
 display_errors=On
 error_reporting=E_ALL
+; OPcache checks every script it holds on each request, so an edit shows
+; on the next one, as in the PHP member of a pod
+opcache.validate_timestamps=1
+opcache.revalidate_freq=0
 
 ; === Timezone ===
 date.timezone=UTC
@@ -236,12 +255,7 @@ memory_limit={memory}M
 "#,
         upload = defaults.upload_max_filesize,
         memory = defaults.memory_limit,
-    );
-
-    std::fs::write(&ini_path, content)
-        .map_err(|e| ServiceError::ConfigGeneration(format!("php.ini: {}", e)))?;
-
-    Ok(())
+    )
 }
 
 /// Generates php-fpm.conf if it doesn't exist.
@@ -573,6 +587,20 @@ mod tests {
         );
         assert_eq!(loaded_extension("extension_dir=\"C:/php/ext\""), None);
         assert_eq!(loaded_extension("; === Extensions ==="), None);
+    }
+
+    #[test]
+    fn a_new_php_ini_revalidates_every_script_on_each_request() {
+        // The PHP member of a pod does the same (#481): an edit shows on the
+        // next request in both modes, where PHP's default of two seconds
+        // would serve a page reloaded the moment it is saved stale.
+        let content = php_ini_content("", "", "");
+        let lines: Vec<&str> = content.lines().collect();
+        assert!(
+            lines.contains(&"opcache.validate_timestamps=1"),
+            "{content}"
+        );
+        assert!(lines.contains(&"opcache.revalidate_freq=0"), "{content}");
     }
 
     #[test]

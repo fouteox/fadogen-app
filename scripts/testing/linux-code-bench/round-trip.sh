@@ -24,14 +24,19 @@ port=$(grep -o '127.0.0.1:[0-9]*:8080' ~/.config/containers/systemd/fadogen-$nam
 say "read from the pod, port $port"
 read=$(curl -s -m 10 http://127.0.0.1:$port/bench/read | grep '^{')
 echo "${read:-no JSON answer}" | cut -c1-400
-# The member runs the PHP line of the project, and revalidates the files of
-# the bind-mounted tree, which the image stopped doing by default in its v5.
+# The member runs the PHP line of the project, with OPcache on as natively,
+# and revalidates every file of the bind-mounted tree on each request, which
+# the image stopped doing by default in its v5: issue #481.
 case $(jq -r .php <<<"$read" 2>/dev/null) in
   "$BENCH_PHP".*) echo "php $BENCH_PHP in the pod" ;;
   *) echo "the pod does not run PHP $BENCH_PHP"; bench_failed "PHP $BENCH_PHP in the pod of $name" ;;
 esac
 [ "$(jq -r .opcache_validate_timestamps <<<"$read" 2>/dev/null)" = 1 ] \
   || bench_failed "opcache.validate_timestamps of the pod of $name"
+[ "$(jq -r .opcache_revalidate_freq <<<"$read" 2>/dev/null)" = 0 ] \
+  || bench_failed "opcache.revalidate_freq of the pod of $name"
+[ "$(jq -r .opcache_enabled <<<"$read" 2>/dev/null)" = true ] \
+  || bench_failed "OPcache in the pod of $name"
 echo "label after: $(ls -Zd ~/Sites/$name)"
 say "write from the pod"
 curl -s -m 10 http://127.0.0.1:$port/bench/write/pod | grep '^{' | cut -c1-300 || echo 'no JSON answer'

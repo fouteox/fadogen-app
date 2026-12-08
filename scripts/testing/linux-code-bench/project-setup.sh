@@ -39,6 +39,9 @@ Route::get('/bench/read', fn () => response()->json([
     'php' => PHP_VERSION,
     'remote_addr' => request()->server('REMOTE_ADDR'),
     'opcache_validate_timestamps' => ini_get('opcache.validate_timestamps'),
+    'opcache_revalidate_freq' => ini_get('opcache.revalidate_freq'),
+    'opcache_enabled' => function_exists('opcache_get_status')
+        && is_array($status = opcache_get_status(false)) && $status['opcache_enabled'],
 ]));
 
 // What the project writes from where it runs: a row, a cache key with a
