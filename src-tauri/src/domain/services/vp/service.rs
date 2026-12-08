@@ -346,11 +346,22 @@ pub async fn env_pin(version: String, project_path: PathBuf) -> Result<()> {
 
 /// Upgrades vp to the release binaries.fadogen.app publishes: its binary,
 /// set up over the installed one, deploys itself and becomes the current
-/// version.
+/// version. The installed version is read again first, so an update offered
+/// before the user upgraded vp past the catalogue never downgrades it.
 pub async fn upgrade(emitter: &EventEmitter) -> Result<()> {
+    let VpStatus::Ready { version } = get_status().await else {
+        return Err(ServiceError::NotInstalled("vp".into()));
+    };
     let release = super::release::fetch_release().await?;
+    if !super::release::update_over(&version, &release).update_available {
+        info!(
+            "[vp] {} is installed, the published {} is no newer: nothing to upgrade",
+            version, release.latest
+        );
+        return Ok(());
+    }
     super::release::install(emitter, &release).await?;
-    info!("[vp] Upgraded to {}", release.latest);
+    info!("[vp] Upgraded from {} to {}", version, release.latest);
     Ok(())
 }
 

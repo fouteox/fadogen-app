@@ -63,7 +63,11 @@ pub async fn fetch_release() -> Result<VpRelease> {
 /// Downloads `release`, checks its SHA-256, and hands over to its binary,
 /// which installs vp, or upgrades the vp already installed.
 pub async fn install(emitter: &EventEmitter, release: &VpRelease) -> Result<()> {
-    let work = private_directory(&std::env::temp_dir())?;
+    // Under the directory the app runs its own binaries from: a temporary
+    // directory can sit on a mount that forbids execution.
+    let base = paths::bin_dir()?;
+    std::fs::create_dir_all(&base)?;
+    let work = private_directory(&base)?;
     let archive = work.path().join(format!(
         "{SERVICE_ID}.{}",
         archive_extension_from_filename(&release.filename)
@@ -170,11 +174,16 @@ pub fn update_over(installed: &str, release: &VpRelease) -> VpUpdate {
     }
 }
 
-/// `X.Y.Z` as numbers, a pre-release suffix dropped.
-fn release_key(version: &str) -> Option<(u64, u64, u64)> {
-    let core = version.split(['-', '+']).next()?;
+/// `X.Y.Z` as numbers, then whether it is a release: a pre-release orders
+/// before the release of the same numbers, and build metadata is ignored.
+fn release_key(version: &str) -> Option<(u64, u64, u64, bool)> {
+    let version = version.split('+').next()?;
+    let (core, pre_release) = match version.split_once('-') {
+        Some((core, _)) => (core, true),
+        None => (version, false),
+    };
     let mut parts = core.split('.').map(|part| part.parse::<u64>().ok());
-    let key = (parts.next()??, parts.next()??, parts.next()??);
+    let key = (parts.next()??, parts.next()??, parts.next()??, !pre_release);
     parts.next().is_none().then_some(key)
 }
 
@@ -219,6 +228,10 @@ mod tests {
         // 1.10 orders after 1.9, not as text.
         assert!(update_over("1.9.0", &release("1.10.0")).update_available);
         assert!(update_over("1.9.0-alpha.1", &release("1.10.0")).update_available);
+        // A pre-release orders before its release, and build metadata counts for nothing.
+        assert!(update_over("1.9.0-rc.1", &release("1.9.0")).update_available);
+        assert!(!update_over("1.9.0+build.7", &release("1.9.0")).update_available);
+        assert!(!update_over("1.10.0-rc.1", &release("1.9.0")).update_available);
         assert!(!update_over("unknown", &release("1.10.0")).update_available);
         assert!(!update_over("1.9.0", &release("1.10")).update_available);
     }
