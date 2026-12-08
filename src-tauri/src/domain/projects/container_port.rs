@@ -89,17 +89,20 @@ mod tests {
         .expect("create project")
     }
 
-    /// Finds `count` consecutive loopback-bindable ports starting the scan at
-    /// `from`, so each test drives the allocator over ports it knows are free.
-    /// Tests run in parallel, so each one scans from its own base to keep them
+    /// Binds `count` consecutive loopback ports, the first free run from
+    /// `from`, and keeps them bound: a test releases the ones the allocator
+    /// must find free and keeps the ones it must find busy, so no other
+    /// process can take a port between the probe and the occupation. Tests
+    /// run in parallel, so each one scans from its own base to keep them
     /// from racing for the same ports.
-    fn find_free_ports(from: u16, count: u16) -> u16 {
+    fn bind_free_ports(from: u16, count: u16) -> (u16, Vec<TcpListener>) {
         let mut start = from;
         loop {
-            let all_free = (start..start + count)
-                .all(|p| TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, p)).is_ok());
-            if all_free {
-                return start;
+            let held: Vec<TcpListener> = (start..start + count)
+                .map_while(|p| TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, p)).ok())
+                .collect();
+            if held.len() == usize::from(count) {
+                return (start, held);
             }
             start += 1;
         }
@@ -109,7 +112,8 @@ mod tests {
     async fn allocates_persists_and_returns_same_port_on_next_call(pool: SqlitePool) {
         let repo = SqliteProjectRepository::new(pool);
         let project = create_project(&repo, "myapp").await;
-        let start = find_free_ports(21000, 1);
+        let (start, held) = bind_free_ports(21000, 1);
+        drop(held);
         let range = start..=start;
 
         let port = ensure_container_port_in(&repo, &project.id, range.clone())
@@ -132,11 +136,12 @@ mod tests {
     async fn skips_port_occupied_on_loopback(pool: SqlitePool) {
         let repo = SqliteProjectRepository::new(pool);
         let project = create_project(&repo, "myapp").await;
-        let start = find_free_ports(21100, 2);
+        let (start, mut held) = bind_free_ports(21100, 2);
 
-        // Occupy the first candidate on the loopback, as gvproxy would.
-        let _listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, start))
-            .expect("occupy first candidate");
+        // The first candidate stays occupied on the loopback, as gvproxy
+        // would hold it, and the second is released.
+        let _occupied = held.remove(0);
+        drop(held);
 
         let port = ensure_container_port_in(&repo, &project.id, start..=start + 1)
             .await
@@ -149,7 +154,8 @@ mod tests {
         let repo = SqliteProjectRepository::new(pool);
         let owner = create_project(&repo, "owner").await;
         let newcomer = create_project(&repo, "newcomer").await;
-        let start = find_free_ports(21200, 2);
+        let (start, held) = bind_free_ports(21200, 2);
+        drop(held);
 
         // The first candidate belongs to another project. Nothing listens on
         // it (its pod is stopped), so only the database can reveal the claim.
@@ -169,10 +175,8 @@ mod tests {
     async fn errors_when_range_is_exhausted(pool: SqlitePool) {
         let repo = SqliteProjectRepository::new(pool);
         let project = create_project(&repo, "myapp").await;
-        let start = find_free_ports(21300, 1);
-
-        let _listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, start))
-            .expect("occupy the only candidate");
+        // The only candidate stays occupied.
+        let (start, _occupied) = bind_free_ports(21300, 1);
 
         let err = ensure_container_port_in(&repo, &project.id, start..=start)
             .await
@@ -194,17 +198,16 @@ mod tests {
     async fn allocated_port_is_reused_for_life_even_when_occupied(pool: SqlitePool) {
         let repo = SqliteProjectRepository::new(pool);
         let project = create_project(&repo, "myapp").await;
-        let port = find_free_ports(21400, 1);
+        // The port stays busy, as the project's own pod publishes it.
+        let (port, _occupied) = bind_free_ports(21400, 1);
         assert!(
             repo.try_claim_container_port(&project.id, port)
                 .await
                 .expect("persist port")
         );
 
-        // The port is busy (the project's own pod publishes it). ADR 0014:
-        // the persisted port is returned as-is, never reallocated.
-        let _listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
-            .expect("occupy the allocated port");
+        // ADR 0014: the persisted port is returned as-is, never
+        // reallocated.
 
         let reused = ensure_container_port(&repo, &project.id)
             .await
