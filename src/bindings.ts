@@ -210,11 +210,12 @@ export const commands = {
 	/**  Updates Composer to the latest version. */
 	updateComposer: () => typedError<null, AppError>(__TAURI_INVOKE("update_composer")),
 	/**
-	 *  Installs vp (Vite+) by downloading from npm and bootstrapping Node.js,
-	 *  then starts following its data directory.
+	 *  Installs vp (Vite+) from the release binaries.fadogen.app publishes,
+	 *  which sets itself up and bootstraps Node.js, then starts following its
+	 *  data directory.
 	 */
 	installVp: () => typedError<null, AppError>(__TAURI_INVOKE("install_vp")),
-	/**  Upgrades vp to the latest version. */
+	/**  Upgrades vp to the release binaries.fadogen.app publishes. */
 	upgradeVp: () => typedError<null, AppError>(__TAURI_INVOKE("upgrade_vp")),
 	/**
 	 *  Removes vp and all related data; the data directory goes with it, so the
@@ -223,7 +224,7 @@ export const commands = {
 	removeVp: () => typedError<null, AppError>(__TAURI_INVOKE("remove_vp")),
 	/**  Gets the vp installation status (local-only, fast). */
 	getVpStatus: () => typedError<VpStatus, AppError>(__TAURI_INVOKE("get_vp_status")),
-	/**  Checks whether a newer vp release is available (network-bound). */
+	/**  Checks whether binaries.fadogen.app publishes a newer vp (network-bound). */
 	checkVpUpdate: () => typedError<VpUpdate, AppError>(__TAURI_INVOKE("check_vp_update")),
 	/**  Lists locally installed Node.js and package-manager versions via vp. */
 	vpEnvList: () => typedError<VpEnvList, AppError>(__TAURI_INVOKE("vp_env_list")),

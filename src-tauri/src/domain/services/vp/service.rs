@@ -9,6 +9,7 @@ use log::{debug, info, warn};
 use super::model::{VpComponent, VpEnvList, VpEnvListRemote, VpStatus, VpUpdate};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::command::{silent_cmd, strip_ansi};
+use crate::shared::event_emitter::EventEmitter;
 
 /// Locates the `vp` entrypoint through vite-plus's public contract (its bin
 /// directory is on the user's `PATH`): this process's `PATH`, imported from the
@@ -133,56 +134,26 @@ pub async fn get_status() -> VpStatus {
     }
 }
 
-/// Checks whether a newer vp release is available via `vp upgrade --check`.
+/// Checks whether binaries.fadogen.app publishes a newer vp than the one
+/// installed.
 ///
 /// This hits the network, so it is exposed as its own command consumed by a
 /// background query rather than being folded into [`get_status`].
 pub async fn check_update() -> VpUpdate {
-    let (latest_version, update_available) =
-        match run_vp_blocking(vec!["upgrade".into(), "--check".into()]).await {
-            Ok(output) => parse_upgrade_check(&output),
-            Err(ServiceError::NotInstalled(_)) => (None, false),
-            Err(e) => {
-                warn!("[vp] upgrade --check failed: {}", e);
-                (None, false)
-            }
-        };
-
-    VpUpdate {
-        latest_version,
-        update_available,
-    }
-}
-
-/// Parses `vp upgrade --check` output for update info.
-///
-/// vite-plus prints `found vite-plus@<found> (current: <current>)` on every
-/// check, so the found version only counts as an update when it differs from
-/// the current one. Older releases print `Update available: <a> → <b>`.
-fn parse_upgrade_check(output: &str) -> (Option<String>, bool) {
-    for line in output.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.split("found vite-plus@").nth(1) {
-            let found = rest.split_whitespace().next().unwrap_or_default();
-            let current = rest
-                .split_once("(current: ")
-                .and_then(|(_, tail)| tail.strip_suffix(')'))
-                .map(str::trim);
-            return match current {
-                Some(current) if current == found => (None, false),
-                _ => (Some(found.to_string()), true),
-            };
-        }
-        // "Update available: 0.1.10 → 0.1.11" (unicode or ASCII arrow).
-        if trimmed.starts_with("Update available:") {
-            for arrow in ["→", "->"] {
-                if let Some((_, latest)) = trimmed.rsplit_once(arrow) {
-                    return (Some(latest.trim().to_string()), true);
-                }
-            }
+    let none = VpUpdate {
+        latest_version: None,
+        update_available: false,
+    };
+    let VpStatus::Ready { version } = get_status().await else {
+        return none;
+    };
+    match super::release::fetch_release().await {
+        Ok(release) => super::release::update_over(&version, &release),
+        Err(e) => {
+            warn!("[vp] The published release could not be read: {}", e);
+            none
         }
     }
-    (None, false)
 }
 
 /// Runs a vp command on a blocking thread and returns its stdout.
@@ -373,10 +344,24 @@ pub async fn env_pin(version: String, project_path: PathBuf) -> Result<()> {
     Ok(())
 }
 
-/// Upgrades vp to the latest version via `vp upgrade`.
-pub async fn upgrade() -> Result<()> {
-    run_vp_blocking(vec!["upgrade".into()]).await?;
-    info!("[vp] Upgraded to latest version");
+/// Upgrades vp to the release binaries.fadogen.app publishes: its binary,
+/// set up over the installed one, deploys itself and becomes the current
+/// version. The installed version is read again first, so an update offered
+/// before the user upgraded vp past the catalogue never downgrades it.
+pub async fn upgrade(emitter: &EventEmitter) -> Result<()> {
+    let VpStatus::Ready { version } = get_status().await else {
+        return Err(ServiceError::NotInstalled("vp".into()));
+    };
+    let release = super::release::fetch_release().await?;
+    if !super::release::update_over(&version, &release).update_available {
+        info!(
+            "[vp] {} is installed, the published {} is no newer: nothing to upgrade",
+            version, release.latest
+        );
+        return Ok(());
+    }
+    super::release::install(emitter, &release).await?;
+    info!("[vp] Upgraded from {} to {}", version, release.latest);
     Ok(())
 }
 
@@ -394,199 +379,29 @@ pub async fn ensure_shims() -> Result<()> {
     Ok(())
 }
 
-/// Installs vp using the official installer script from viteplus.dev.
-///
-/// Downloads the script into a private temporary directory and executes it with CI=1
-/// to auto-enable Node.js version management without interactive prompts.
-pub async fn install() -> Result<()> {
+/// Installs vp from the release binaries.fadogen.app publishes, checked
+/// against its SHA-256, which then sets itself up as its official
+/// installers have it do.
+pub async fn install(emitter: &EventEmitter) -> Result<()> {
     if let Some(binary) = vp_executable() {
         info!("[vp] Already installed at {}", binary.display());
         return Ok(());
     }
 
-    info!("[vp] Installing via official installer...");
-
-    tokio::task::spawn_blocking(|| {
-        #[cfg(not(windows))]
-        {
-            install_unix()
-        }
-        #[cfg(windows)]
-        {
-            install_windows()
-        }
-    })
-    .await
-    .map_err(|e| ServiceError::Shell(format!("Task join error: {}", e)))??;
+    let release = super::release::fetch_release().await?;
+    info!("[vp] Installing vite-plus {}", release.latest);
+    super::release::install(emitter, &release).await?;
 
     match vp_executable() {
         Some(binary) => info!("[vp] Installation complete: {}", binary.display()),
-        None => warn!("[vp] Installer finished but vp is not on the user's PATH"),
+        None => warn!("[vp] Setup finished but vp is not on the user's PATH"),
     }
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn install_unix() -> Result<()> {
-    let installer_url = "https://viteplus.dev/install.sh";
-
-    // Download the installer script
-    let output = silent_cmd("curl")
-        .args(["-fsSL", installer_url])
-        .output()
-        .map_err(|e| ServiceError::Shell(format!("Failed to download installer: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(ServiceError::Shell(format!(
-            "Failed to download vp installer: {}",
-            stderr.trim()
-        )));
-    }
-
-    let installer = prepare_installer(&std::env::temp_dir(), &output.stdout)
-        .map_err(|e| ServiceError::Shell(format!("Failed to write installer: {}", e)))?;
-
-    // Execute with CI=1 to skip interactive prompts and auto-enable Node.js management
-    let result = silent_cmd("bash")
-        .arg(installer.script())
-        .env("CI", "1")
-        .output()
-        .map_err(|e| ServiceError::Shell(format!("Failed to run installer: {}", e)))?;
-
-    if !result.status.success() {
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        let stdout = String::from_utf8_lossy(&result.stdout);
-        return Err(ServiceError::Shell(format!(
-            "vp installer failed:\n{}{}",
-            stdout.trim(),
-            stderr.trim()
-        )));
-    }
-
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    for line in stdout.lines() {
-        info!("[vp] {}", line);
-    }
-
-    Ok(())
-}
-
-/// The vp installer script, alone in a directory only the user can reach.
-///
-/// The script sources an `install-legacy.sh` found next to it, so it must
-/// never sit in a shared directory. The directory goes away with this value.
-#[cfg(not(windows))]
-struct PreparedInstaller {
-    dir: tempfile::TempDir,
-}
-
-#[cfg(not(windows))]
-impl PreparedInstaller {
-    const SCRIPT: &str = "install.sh";
-
-    fn script(&self) -> PathBuf {
-        self.dir.path().join(Self::SCRIPT)
-    }
-}
-
-/// Writes the installer script into a new private directory under `base`.
-#[cfg(not(windows))]
-fn prepare_installer(base: &Path, contents: &[u8]) -> std::io::Result<PreparedInstaller> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let installer = PreparedInstaller {
-        dir: tempfile::Builder::new()
-            .prefix("vp-install-")
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir_in(base)?,
-    };
-    std::fs::write(installer.script(), contents)?;
-    Ok(installer)
-}
-
-#[cfg(windows)]
-fn install_windows() -> Result<()> {
-    let result = silent_cmd("powershell")
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            "irm https://vite.plus/ps1 | iex",
-        ])
-        .env("CI", "1")
-        .output()
-        .map_err(|e| ServiceError::Shell(format!("Failed to run installer: {}", e)))?;
-
-    if !result.status.success() {
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        return Err(ServiceError::Shell(format!(
-            "vp installer failed: {}",
-            stderr.trim()
-        )));
-    }
-
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(unix)]
-    #[test]
-    fn installer_is_prepared_in_a_fresh_directory_that_ignores_planted_files() {
-        let base = tempfile::tempdir().unwrap();
-        let witness = base.path().join("witness");
-        std::fs::write(&witness, "untouched").unwrap();
-        std::os::unix::fs::symlink(&witness, base.path().join("vp-install.sh")).unwrap();
-        std::fs::write(base.path().join("install-legacy.sh"), "planted").unwrap();
-
-        let installer = prepare_installer(base.path(), b"echo installer").unwrap();
-
-        assert_eq!(std::fs::read_to_string(&witness).unwrap(), "untouched");
-        let script = installer.script();
-        let dir = script.parent().unwrap();
-        assert_eq!(dir.parent(), Some(base.path()));
-        let entries: Vec<PathBuf> = std::fs::read_dir(dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect();
-        assert_eq!(std::fs::read(&script).unwrap(), b"echo installer");
-        assert_eq!(entries, vec![script]);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn installer_directory_is_private_to_the_user() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let base = tempfile::tempdir().unwrap();
-        let installer = prepare_installer(base.path(), b"").unwrap();
-
-        let script = installer.script();
-        let dir = script.parent().unwrap();
-        let mode = std::fs::metadata(dir).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn each_installer_preparation_gets_its_own_directory_removed_on_release() {
-        let base = tempfile::tempdir().unwrap();
-        let first = prepare_installer(base.path(), b"").unwrap();
-        let second = prepare_installer(base.path(), b"").unwrap();
-        let first_dir = first.script().parent().unwrap().to_path_buf();
-        let second_dir = second.script().parent().unwrap().to_path_buf();
-        assert_ne!(first_dir, second_dir);
-
-        drop(first);
-        assert!(!first_dir.exists());
-        assert!(second_dir.exists());
-        drop(second);
-        assert!(!second_dir.exists());
-    }
 
     #[test]
     fn vp_commands_ask_for_uncolored_output() {
@@ -730,52 +545,6 @@ mod tests {
                 vec!["env", "install", "24.21.0"],
                 vec!["env", "uninstall", "24.20.0"],
             ]
-        );
-    }
-
-    #[test]
-    fn parse_upgrade_check_handles_both_arrow_styles() {
-        assert_eq!(
-            parse_upgrade_check("Update available: 0.1.10 → 0.1.11"),
-            (Some("0.1.11".to_string()), true)
-        );
-        // ASCII arrow must parse too (regression: it used to return the whole line).
-        assert_eq!(
-            parse_upgrade_check("Update available: 0.1.10 -> 0.1.11"),
-            (Some("0.1.11".to_string()), true)
-        );
-    }
-
-    #[test]
-    fn parse_upgrade_check_reports_up_to_date() {
-        assert_eq!(
-            parse_upgrade_check("vite-plus is up to date"),
-            (None, false)
-        );
-    }
-
-    /// vite-plus 0.3.1 prints the found version even when it is the current
-    /// one; that must not read as an available update.
-    #[test]
-    fn parse_upgrade_check_ignores_a_found_version_equal_to_the_current_one() {
-        let output = "info: checking for updates...\ninfo: found vite-plus@0.3.1 (current: 0.3.1)\n\n✓ Already up to date (0.3.1)\n";
-        assert_eq!(parse_upgrade_check(output), (None, false));
-    }
-
-    #[test]
-    fn parse_upgrade_check_reports_a_found_version_newer_than_the_current_one() {
-        let output = "info: found vite-plus@0.3.2 (current: 0.3.1)\n";
-        assert_eq!(
-            parse_upgrade_check(output),
-            (Some("0.3.2".to_string()), true)
-        );
-    }
-
-    #[test]
-    fn parse_upgrade_check_found_prefix() {
-        assert_eq!(
-            parse_upgrade_check("found vite-plus@0.2.0 available"),
-            (Some("0.2.0".to_string()), true)
         );
     }
 }

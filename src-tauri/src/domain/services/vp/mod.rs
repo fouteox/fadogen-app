@@ -5,5 +5,6 @@
 
 pub mod locate;
 pub mod model;
+pub mod release;
 pub mod service;
 pub mod watcher;
