@@ -156,7 +156,9 @@ pub async fn start_fpm_internal(
 
     let mut cmd = silent_cmd(&binary_path);
     let config_dir = paths::php_config_dir(version)?;
-    cmd.env("PHP_INI_SCAN_DIR", format!("{}/", config_dir.display()));
+    for (key, value) in paths::php_ini_env(&config_dir) {
+        cmd.env(key, value);
+    }
 
     #[cfg(windows)]
     {

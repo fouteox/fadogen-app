@@ -104,10 +104,10 @@ fn carries_dll(version: &str) -> Result<impl Fn(&str) -> bool> {
     Ok(move |name: &str| extensions_dir.join(format!("php_{name}.dll")).is_file())
 }
 
-/// The content of every ini file PHP scans in `config_dir`.
+/// The content of every ini file the native PHP of `config_dir` loads.
 #[cfg(windows)]
-fn scanned_inis(config_dir: &std::path::Path) -> Result<Vec<Vec<u8>>> {
-    scanned_ini_files(config_dir)?
+fn loaded_inis(config_dir: &std::path::Path) -> Result<Vec<Vec<u8>>> {
+    loaded_ini_files(config_dir)?
         .iter()
         .map(|path| {
             std::fs::read(path).map_err(|e| {
@@ -121,14 +121,14 @@ fn scanned_inis(config_dir: &std::path::Path) -> Result<Vec<Vec<u8>>> {
 /// also gains the directive of each PECL DLL a newer package carries.
 pub fn ensure_php_ini(version: &str) -> Result<()> {
     let config_dir = paths::php_config_dir(version)?;
-    std::fs::create_dir_all(&config_dir)?;
+    std::fs::create_dir_all(paths::php_scan_dir_of(&config_dir))?;
 
     let ini_path = config_dir.join("php.ini");
 
     if ini_path.exists() {
         #[cfg(windows)]
         {
-            let inis = scanned_inis(&config_dir)?;
+            let inis = loaded_inis(&config_dir)?;
             let missing =
                 missing_pecl_directives(inis.iter().map(Vec::as_slice), carries_dll(version)?);
             if !missing.is_empty() {
@@ -159,7 +159,7 @@ pub fn ensure_php_ini(version: &str) -> Result<()> {
     // scanned ini file already names the extension.
     #[cfg(windows)]
     let extensions_block = {
-        let inis = scanned_inis(&config_dir)?;
+        let inis = loaded_inis(&config_dir)?;
         let pecl = missing_pecl_directives(inis.iter().map(Vec::as_slice), carries_dll(version)?);
         let mut block = String::from(
             r#"extension=bz2
@@ -376,14 +376,36 @@ fn parse_size_to_mb(value: &str) -> Option<u32> {
     Some(mb)
 }
 
-/// Every `.ini` file PHP scans in `config_dir`, in its alphabetical scan
+/// Every ini file the native PHP of a version loads, in the order it
+/// applies them, later files overriding earlier ones. Under Windows that is
+/// its main php.ini, then the `.ini` files of its scan directory; under
+/// macOS and Linux the `.ini` files of its config directory, php.ini among
+/// them, see [`paths::php_scan_dir_of`]. A missing file or directory adds
+/// nothing, and one that cannot be read is an error.
+fn loaded_ini_files(config_dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>> {
+    let scanned = scanned_ini_files(&paths::php_scan_dir_of(config_dir))?;
+    #[cfg(windows)]
+    {
+        let main = config_dir.join("php.ini");
+        let exists = main.try_exists().map_err(|e| {
+            ServiceError::ConfigGeneration(format!("Failed to read {}: {}", main.display(), e))
+        })?;
+        Ok(exists.then_some(main).into_iter().chain(scanned).collect())
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(scanned)
+    }
+}
+
+/// Every `.ini` file PHP scans in `scan_dir`, in its alphabetical scan
 /// order: none when the directory does not exist, and an error when it
 /// cannot be listed.
-fn scanned_ini_files(config_dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>> {
+fn scanned_ini_files(scan_dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>> {
     let list_error = |e: std::io::Error| {
         ServiceError::ConfigGeneration(format!("Failed to list the PHP config directory: {}", e))
     };
-    let entries = match std::fs::read_dir(config_dir) {
+    let entries = match std::fs::read_dir(scan_dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(list_error(e)),
@@ -410,15 +432,14 @@ pub fn parse_php_config(version: &str) -> Result<PhpConfig> {
 /// root: the Container resolution injects the root so it never depends on
 /// the process-global app paths (tests use a temp dir).
 ///
-/// Native PHP is launched with `PHP_INI_SCAN_DIR` pointing at the version's
-/// config directory, so its effective configuration is EVERY `.ini` file
-/// there in alphabetical order, later files overriding earlier ones,
-/// php.ini is just one of them. The parse reads the same set. A missing
-/// directory resolves to the defaults; an unreadable directory or file is
-/// an error, `Path::exists()`-style probing would swallow a permission
-/// error and pass the defaults off as the user's settings.
+/// The effective configuration is every ini file the native PHP of the
+/// version loads, in the order it applies them, see [`loaded_ini_files`]:
+/// the parse reads the same set. A missing directory resolves to the
+/// defaults; an unreadable directory or file is an error,
+/// `Path::exists()`-style probing would swallow a permission error and pass
+/// the defaults off as the user's settings.
 pub fn parse_php_config_in(root: &std::path::Path, version: &str) -> Result<PhpConfig> {
-    let ini_files = scanned_ini_files(&paths::php_config_dir_in(root, version))?;
+    let ini_files = loaded_ini_files(&paths::php_config_dir_in(root, version))?;
 
     let mut upload_max_filesize: Option<u32> = None;
     let mut post_max_size: Option<u32> = None;
@@ -775,22 +796,21 @@ mod tests {
     #[test]
     fn the_effective_config_is_every_ini_file_in_scan_order() {
         // Native PHP is launched with PHP_INI_SCAN_DIR pointing at the
-        // version's config directory (`paths::php_command`, the FPM
-        // manager): it loads EVERY .ini file there in alphabetical order,
-        // later files overriding earlier ones, php.ini is just one of
-        // them. The parse must read the same effective configuration, or
-        // a native zz-overrides.ini limit would silently revert to the
-        // base value at the switch.
+        // version's scan directory (`paths::php_ini_env`): it loads EVERY
+        // .ini file there in alphabetical order, later files overriding
+        // earlier ones. The parse must read the same effective
+        // configuration, or a native zz-overrides.ini limit would silently
+        // revert to the base value at the switch.
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let version_dir = paths::php_config_dir_in(root, "8.4");
-        std::fs::create_dir_all(&version_dir).unwrap();
+        let scan_dir = paths::php_scan_dir_of(&version_dir);
+        std::fs::create_dir_all(&scan_dir).unwrap();
         std::fs::write(version_dir.join("php.ini"), "memory_limit=256M\n").unwrap();
-        std::fs::write(version_dir.join("zz-overrides.ini"), "memory_limit=512M\n").unwrap();
-        // Sorts before php.ini: overridden by it, and not by extension
-        // lookalikes PHP ignores.
-        std::fs::write(version_dir.join("aa-base.ini"), "upload_max_filesize=32M\n").unwrap();
-        std::fs::write(version_dir.join("notes.txt"), "memory_limit=9999M\n").unwrap();
+        std::fs::write(scan_dir.join("zz-overrides.ini"), "memory_limit=512M\n").unwrap();
+        // Applies, and extension lookalikes PHP ignores do not.
+        std::fs::write(scan_dir.join("aa-base.ini"), "upload_max_filesize=32M\n").unwrap();
+        std::fs::write(scan_dir.join("notes.txt"), "memory_limit=9999M\n").unwrap();
 
         let config = parse_php_config_in(root, "8.4").unwrap();
         assert_eq!(
@@ -800,6 +820,29 @@ mod tests {
         assert_eq!(
             config.upload_max_filesize, 32,
             "aa-base.ini applies, notes.txt does not"
+        );
+    }
+
+    #[test]
+    fn php_ini_applies_where_the_native_php_loads_it() {
+        // Under Windows php.ini is the main file of PHP, read before every
+        // file of the scan directory; elsewhere it is one scanned file,
+        // read in alphabetical order among the others.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let version_dir = paths::php_config_dir_in(root, "8.4");
+        let scan_dir = paths::php_scan_dir_of(&version_dir);
+        std::fs::create_dir_all(&scan_dir).unwrap();
+        std::fs::write(version_dir.join("php.ini"), "memory_limit=256M\n").unwrap();
+        std::fs::write(scan_dir.join("aa-early.ini"), "memory_limit=1024M\n").unwrap();
+
+        let memory = parse_php_config_in(root, "8.4").unwrap().memory_limit;
+        #[cfg(windows)]
+        assert_eq!(memory, 1024, "a file of conf.d overrides the main php.ini");
+        #[cfg(not(windows))]
+        assert_eq!(
+            memory, 256,
+            "php.ini sorts after aa-early.ini and overrides it"
         );
     }
 

@@ -165,7 +165,7 @@ pub struct GenerationTooling {
     /// The PHP CLI binary of the requested version.
     pub php_cli: PathBuf,
     /// The config directory that version loads its php.ini from.
-    pub php_ini_scan_dir: PathBuf,
+    pub php_config_dir: PathBuf,
     pub composer_phar: PathBuf,
     /// The located `vp`, `None` when it is not installed.
     pub vp: Option<PathBuf>,
@@ -177,7 +177,7 @@ pub struct GenerationTooling {
 impl GenerationTooling {
     /// Creates a PHP command: php <args...>
     pub fn php_command(&self, cwd: &Path, args: &[&OsStr]) -> Command {
-        let mut cmd = paths::php_command_at(&self.php_cli, &self.php_ini_scan_dir);
+        let mut cmd = paths::php_command_at(&self.php_cli, &self.php_config_dir);
         cmd.args(args);
         cmd.current_dir(cwd);
         cmd
