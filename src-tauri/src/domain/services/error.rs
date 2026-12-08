@@ -7,6 +7,20 @@ pub enum ServiceError {
 
     #[error("Port {port} is already in use by {process_info}")]
     PortInUse { port: u16, process_info: String },
+    /// Under Windows, the System process holds the port, most often for
+    /// HTTP.sys, while programs known to serve through HTTP.sys run. Nothing
+    /// tells which of them registered this port, so they are named as what
+    /// runs, never as its holder.
+    #[error(
+        "Port {port} is held by Windows itself, the System process. Most often that is HTTP.sys, the HTTP server of Windows, listening for another program; of the programs known to serve through it, this computer runs {programs}. `netsh http show servicestate view=requestq` lists the address each program registered with it"
+    )]
+    PortHeldBySystemWithHttpSysClients { port: u16, programs: String },
+    /// Under Windows, the System process holds the port, most often for
+    /// HTTP.sys, and no program known to serve through it runs.
+    #[error(
+        "Port {port} is held by Windows itself, the System process. Most often that is HTTP.sys, the HTTP server of Windows, listening for another program. `netsh http show servicestate view=requestq` lists the address each program registered with it"
+    )]
+    PortHeldBySystem { port: u16 },
     #[error("Service not found: {0}")]
     NotFound(String),
     #[error("Service {0} is already running")]

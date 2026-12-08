@@ -87,10 +87,7 @@ pub async fn start_service(
             let _ = pid::remove_pid_file(&pid_name);
 
             if let Some(still_using) = port_check::check_port(port)? {
-                return Err(ServiceError::PortInUse {
-                    port,
-                    process_info: format!("{} (PID {})", still_using.process_name, still_using.pid),
-                });
+                return Err(port_check::port_in_use(&still_using));
             }
 
             info!(
@@ -100,10 +97,7 @@ pub async fn start_service(
                 port
             );
         } else {
-            return Err(ServiceError::PortInUse {
-                port,
-                process_info: format!("{} (PID {})", port_user.process_name, port_user.pid),
-            });
+            return Err(port_check::port_in_use(&port_user));
         }
     }
 

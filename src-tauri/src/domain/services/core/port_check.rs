@@ -124,17 +124,91 @@ fn get_process_info(pid: u32) -> (String, Option<PathBuf>) {
 /// Checks if a port is available, returning an error if occupied.
 pub fn require_available(port: u16, service_name: &str) -> Result<()> {
     if let Some(user) = check_port(port)? {
-        let process_info = format!("{} (PID {})", user.process_name, user.pid);
         warn!(
-            "[{}] Port {} in use by {}",
-            service_name, port, process_info
+            "[{}] Port {} in use by {} (PID {})",
+            service_name, port, user.process_name, user.pid
         );
-        return Err(ServiceError::PortInUse {
-            port: user.port,
-            process_info,
-        });
+        return Err(port_in_use(&user));
     }
     Ok(())
+}
+
+/// The error for a port another program holds. Under Windows, System, PID 4,
+/// owns the sockets of the servers of the kernel: most often HTTP.sys, the
+/// HTTP server that listens for every program that registered an address
+/// with it, but also SMB on 445. Windows documents no way to tell which of
+/// them holds a port, nor which program registered it with HTTP.sys, and the
+/// user can neither stop nor identify System. So the error says what is
+/// known: System holds the port, the programs known to serve through HTTP.sys
+/// that run, and the command that lists each registration, issue #491.
+pub fn port_in_use(user: &PortUser) -> ServiceError {
+    if cfg!(windows) && user.pid == SYSTEM_PID {
+        return held_by_system(user.port, &running_services());
+    }
+    ServiceError::PortInUse {
+        port: user.port,
+        process_info: format!("{} (PID {})", user.process_name, user.pid),
+    }
+}
+
+/// The process Windows names for a socket of a server of the kernel.
+const SYSTEM_PID: u32 = 4;
+
+/// The names of the Windows services running now, none when they cannot be
+/// listed: the error then gives the command that lists the programs.
+#[cfg(windows)]
+fn running_services() -> Vec<String> {
+    crate::infra::windows_services::running_service_names().unwrap_or_else(|e| {
+        warn!("[PortCheck] The running services of Windows could not be listed: {e}");
+        Vec::new()
+    })
+}
+
+#[cfg(not(windows))]
+fn running_services() -> Vec<String> {
+    Vec::new()
+}
+
+/// The programs known to register their addresses with HTTP.sys, by the name
+/// the Service Control Manager keys their service with, which no locale
+/// translates, and the name the user knows them by. The services of SQL
+/// Server Reporting Services before 2017 carry their instance after
+/// `ReportServer$`.
+const HTTP_SYS_PROGRAMS: &[(&str, &str)] = &[
+    ("W3SVC", "IIS"),
+    ("WAS", "IIS"),
+    ("MsDepSvc", "Web Deploy"),
+    (
+        "SQLServerReportingServices",
+        "SQL Server Reporting Services",
+    ),
+    ("ReportServer", "SQL Server Reporting Services"),
+    ("PowerBIReportServer", "Power BI Report Server"),
+];
+
+/// The error for `port`, held by System while the services `running` run.
+fn held_by_system(port: u16, running: &[String]) -> ServiceError {
+    let mut programs: Vec<&str> = Vec::new();
+    for (service, program) in HTTP_SYS_PROGRAMS {
+        let runs = running.iter().any(|name| {
+            name.eq_ignore_ascii_case(service)
+                || (*service == "ReportServer"
+                    && name
+                        .get(..service.len() + 1)
+                        .is_some_and(|head| head.eq_ignore_ascii_case("ReportServer$")))
+        });
+        if runs && !programs.contains(program) {
+            programs.push(program);
+        }
+    }
+    if programs.is_empty() {
+        ServiceError::PortHeldBySystem { port }
+    } else {
+        ServiceError::PortHeldBySystemWithHttpSysClients {
+            port,
+            programs: programs.join(", "),
+        }
+    }
 }
 
 /// Checks if a port is available by attempting to bind to it.
@@ -197,6 +271,55 @@ pub async fn wait_until_unheld(port: u16, timeout: std::time::Duration) -> Resul
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+
+    fn running(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn a_port_system_holds_names_the_http_sys_programs_that_run() {
+        // What the windows-2025 runner reports while IIS serves port 80:
+        // W3SVC and WAS both stand for IIS, named once, as what runs and
+        // never as the holder, with the command that shows the holder.
+        let error = held_by_system(80, &running(&["Dnscache", "w3svc", "WAS", "WinRM"]));
+        assert!(
+            matches!(&error, ServiceError::PortHeldBySystemWithHttpSysClients { port: 80, programs } if programs == "IIS"),
+            "{error:?}"
+        );
+        let message = error.to_string();
+        assert!(message.contains("the System process"), "{message}");
+        assert!(message.contains("this computer runs IIS."), "{message}");
+        assert!(
+            message.contains("netsh http show servicestate view=requestq"),
+            "{message}"
+        );
+
+        // A Reporting Services instance of before 2017 carries its name
+        // after `ReportServer$`; the programs keep the order of the table.
+        let error = held_by_system(80, &running(&["ReportServer$SQL2016", "MsDepSvc"]));
+        assert!(
+            matches!(&error, ServiceError::PortHeldBySystemWithHttpSysClients { programs, .. }
+                if programs == "Web Deploy, SQL Server Reporting Services"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_port_system_holds_while_no_http_sys_program_runs_gives_the_command() {
+        // WinRM registers its own addresses with HTTP.sys, never port 80, and
+        // a service whose name only starts like one of the table is not it.
+        let error = held_by_system(80, &running(&["WinRM", "ReportServerX", "W3SVCX"]));
+        assert!(
+            matches!(error, ServiceError::PortHeldBySystem { port: 80 }),
+            "{error:?}"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("netsh http show servicestate view=requestq"),
+            "{error}"
+        );
+    }
 
     #[tokio::test]
     async fn wait_until_unheld_follows_the_listener() {

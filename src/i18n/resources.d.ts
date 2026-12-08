@@ -440,6 +440,8 @@ export default interface Resources {
     "Port is in use by {{name}} (PID {{pid}}). The service may fail to start.": "Port is in use by {{name}} (PID {{pid}}). The service may fail to start.",
     "Port is in use by {{service}}.": "Port is in use by {{service}}.",
     "Port {{port}} is already in use by {{processInfo}}": "Port {{port}} is already in use by {{processInfo}}",
+    "Port {{port}} is held by Windows itself, the System process. Most often that is HTTP.sys, the HTTP server of Windows, listening for another program. `netsh http show servicestate view=requestq` lists the address each program registered with it": "Port {{port}} is held by Windows itself, the System process. Most often that is HTTP.sys, the HTTP server of Windows, listening for another program. `netsh http show servicestate view=requestq` lists the address each program registered with it",
+    "Port {{port}} is held by Windows itself, the System process. Most often that is HTTP.sys, the HTTP server of Windows, listening for another program; of the programs known to serve through it, this computer runs {{programs}}. `netsh http show servicestate view=requestq` lists the address each program registered with it": "Port {{port}} is held by Windows itself, the System process. Most often that is HTTP.sys, the HTTP server of Windows, listening for another program; of the programs known to serve through it, this computer runs {{programs}}. `netsh http show servicestate view=requestq` lists the address each program registered with it",
     "Post-install configuration...": "Post-install configuration...",
     "Prepare proxy": "Prepare proxy",
     "Prepare the production proxy": "Prepare the production proxy",
