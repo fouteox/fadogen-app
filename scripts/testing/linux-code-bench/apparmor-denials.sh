@@ -6,7 +6,16 @@
 # project's mount at the same path and pasta are measured to pass with none.
 set -euo pipefail
 
-denials=$(sudo journalctl _TRANSPORT=kernel --no-pager | grep 'apparmor="DENIED"' || true)
+# Read apart from the filter, so a journal that cannot be read fails the
+# bench rather than passing for one without denials.
+journal=$(sudo journalctl _TRANSPORT=kernel --no-pager)
+case $journal in
+  '' | '-- No entries --')
+    echo "the kernel journal holds no entry" >&2
+    exit 1
+    ;;
+esac
+denials=$(printf '%s\n' "$journal" | grep 'apparmor="DENIED"' || true)
 fields() {
   awk '{
     line = ""
