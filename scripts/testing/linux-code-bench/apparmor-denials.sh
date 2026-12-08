@@ -32,6 +32,7 @@ if [ -n "$denials" ]; then
   printf '%s\n' "$denials" | fields | sort | uniq -c
 fi
 echo "AppArmor DENIED, every boot: $(printf '%s' "$denials" | grep -c . || true)"
-runtime=$(printf '%s\n' "$denials" | fields | grep -cE '(profile|comm)="(podman|crun|conmon|passt|pasta)[^"]*"' || true)
+# systemd names a process it forks "(name)" until the exec, as in comm="(python3)".
+runtime=$(printf '%s\n' "$denials" | fields | grep -cE '(profile|comm)="\(?(podman|crun|conmon|passt|pasta)[^"]*"' || true)
 echo "AppArmor DENIED, container runtime: $runtime"
 [ "$runtime" = 0 ]
