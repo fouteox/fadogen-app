@@ -72,6 +72,13 @@ pub(crate) enum ErrorArgs {
         #[serde(rename = "processInfo")]
         process_info: String,
     },
+    PortPrograms {
+        port: u16,
+        programs: String,
+    },
+    Port {
+        port: u16,
+    },
     Id {
         id: String,
     },
@@ -229,6 +236,19 @@ impl ErrorInfo for ServiceError {
                     port: *port,
                     process_info: process_info.clone(),
                 },
+            ),
+            Self::PortHeldByHttpSysFor { port, programs } => (
+                "portHeldByHttpSysFor",
+                "Port {{port}} is held by HTTP.sys, the HTTP server of Windows, for {{programs}}; stop that program or bind it to another port, then try again",
+                ErrorArgs::PortPrograms {
+                    port: *port,
+                    programs: programs.clone(),
+                },
+            ),
+            Self::PortHeldByHttpSys { port } => (
+                "portHeldByHttpSys",
+                "Port {{port}} is held by HTTP.sys, the HTTP server of Windows, for another program; `netsh http show servicestate view=requestq` lists the address each program registered with it",
+                ErrorArgs::Port { port: *port },
             ),
             Self::NotFound(id) => (
                 "serviceNotFound",

@@ -25,6 +25,8 @@ pub mod pid;
 pub mod pkexec;
 pub mod podman;
 pub mod ssh;
+#[cfg(windows)]
+pub mod windows_services;
 
 pub use archive::{
     archive_extension_from_filename, extract_archive, extract_single_file_tar_gz, set_executable,

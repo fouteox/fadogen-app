@@ -76,10 +76,7 @@ pub async fn start_fpm_internal(
                 user.process_name,
                 user.pid
             );
-            return Err(ServiceError::PortInUse {
-                port: user.port,
-                process_info: format!("{} (PID {})", user.process_name, user.pid),
-            });
+            return Err(port_check::port_in_use(&user));
         }
 
         // Kill orphan PHP processes (master + potential surviving workers)
@@ -126,10 +123,7 @@ pub async fn start_fpm_internal(
         }
 
         if killed_any && let Some(still) = port_check::check_port_async(port).await? {
-            return Err(ServiceError::PortInUse {
-                port: still.port,
-                process_info: format!("{} (PID {})", still.process_name, still.pid),
-            });
+            return Err(port_check::port_in_use(&still));
         }
     }
 

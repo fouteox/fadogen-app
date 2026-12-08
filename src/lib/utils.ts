@@ -66,6 +66,16 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
         port: interp(args.port),
         processInfo: interp(args.processInfo),
       });
+    case "portHeldByHttpSysFor":
+      return i18n.t(
+        "Port {{port}} is held by HTTP.sys, the HTTP server of Windows, for {{programs}}; stop that program or bind it to another port, then try again",
+        { port: interp(args.port), programs: interp(args.programs) },
+      );
+    case "portHeldByHttpSys":
+      return i18n.t(
+        "Port {{port}} is held by HTTP.sys, the HTTP server of Windows, for another program; `netsh http show servicestate view=requestq` lists the address each program registered with it",
+        { port: interp(args.port) },
+      );
     case "serviceNotFound":
       return i18n.t("Service not found: {{id}}", { id: interp(args.id) });
     case "serviceAlreadyRunning":

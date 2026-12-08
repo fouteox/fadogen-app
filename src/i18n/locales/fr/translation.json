@@ -468,6 +468,8 @@
   "Podman is not installed": "Podman n'est pas installé",
   "Port": "Port",
   "Port {{port}} is already in use by {{processInfo}}": "Le port {{port}} est déjà utilisé par {{processInfo}}",
+  "Port {{port}} is held by HTTP.sys, the HTTP server of Windows, for {{programs}}; stop that program or bind it to another port, then try again": "Le port {{port}} est tenu par HTTP.sys, le serveur HTTP de Windows, pour {{programs}} ; arrêtez ce programme ou liez-le à un autre port, puis réessayez",
+  "Port {{port}} is held by HTTP.sys, the HTTP server of Windows, for another program; `netsh http show servicestate view=requestq` lists the address each program registered with it": "Le port {{port}} est tenu par HTTP.sys, le serveur HTTP de Windows, pour un autre programme ; `netsh http show servicestate view=requestq` liste l'adresse que chaque programme y a enregistrée",
   "Port is in use by {{name}} (PID {{pid}}). The service may fail to start.": "Le port est utilisé par {{name}} (PID {{pid}}). Le service pourrait échouer au démarrage.",
   "Port is in use by {{service}}.": "Le port est utilisé par {{service}}.",
   "Post-install configuration...": "Configuration post-install...",

@@ -224,6 +224,57 @@ describe("getErrorMessage on a copy refused over PostgreSQL extensions", () => {
   });
 });
 
+// What the backend serializes under Windows when HTTP.sys, which Windows
+// reports as System, PID 4, holds a port for a program whose service runs,
+// as IIS holds port 80 on the windows-2025 runner, and for one no running
+// service names.
+const heldForIis: AppError = {
+  kind: "portHeldByHttpSysFor",
+  message:
+    "Port {{port}} is held by HTTP.sys, the HTTP server of Windows, for {{programs}}; stop that program or bind it to another port, then try again",
+  args: { port: 80, programs: "IIS" },
+};
+
+const heldForAnother: AppError = {
+  kind: "portHeldByHttpSys",
+  message:
+    "Port {{port}} is held by HTTP.sys, the HTTP server of Windows, for another program; `netsh http show servicestate view=requestq` lists the address each program registered with it",
+  args: { port: 80 },
+};
+
+describe("getErrorMessage on a port HTTP.sys holds under Windows", () => {
+  afterEach(async () => {
+    await i18n.changeLanguage("en");
+  });
+
+  test("names the program behind HTTP.sys, never System", () => {
+    const message = getErrorMessage(heldForIis, "fallback");
+    expect(message).toBe(
+      "Port 80 is held by HTTP.sys, the HTTP server of Windows, for IIS; stop that program or bind it to another port, then try again",
+    );
+    expect(message).not.toContain("PID 4");
+  });
+
+  test("gives the command that lists the programs when no service names one", () => {
+    expect(getErrorMessage(heldForAnother, "fallback")).toContain(
+      "`netsh http show servicestate view=requestq`",
+    );
+  });
+
+  test("says both in French too, the command untranslated", async () => {
+    await i18n.changeLanguage("fr");
+    const iis = getErrorMessage(heldForIis, "fallback");
+    expect(iis).toContain("80");
+    expect(iis).toContain("IIS");
+    expect(iis).not.toContain("is held by");
+    expect(iis).not.toContain("{{");
+    const another = getErrorMessage(heldForAnother, "fallback");
+    expect(another).toContain("`netsh http show servicestate view=requestq`");
+    expect(another).not.toContain("is held by");
+    expect(another).not.toContain("{{");
+  });
+});
+
 describe("formatCalendarDay", () => {
   const zone = process.env.TZ;
 
