@@ -185,9 +185,18 @@ function Invoke-RoundTrip([string] $transport) {
         Invoke-BenchTest windows_bench_replays_the_launch_pass
     }
     Invoke-Step "through the Proxy local over $transport" {
-        $served = Invoke-Request @('-k', '--resolve', "${projectName}.dev.localhost:443:127.0.0.1", "https://${projectName}.dev.localhost/bench/serve") 10
+        # A client that claims another address in either header the image
+        # reads reaches PHP with the address of the Proxy local's own client,
+        # as natively: issue #457.
+        $served = Invoke-Request @('-k', '--resolve', "${projectName}.dev.localhost:443:127.0.0.1",
+            '-H', 'CF-Connecting-IP: 203.0.113.7', '-H', 'X-Forwarded-For: 203.0.113.8',
+            "https://${projectName}.dev.localhost/bench/read") 10
         $served
-        if (-not "$served".Contains('"php":"8.4.')) { Add-Failure "the Proxy local serves the pod over $transport" }
+        if (-not $served) { Add-Failure "the Proxy local serves the pod over $transport"; return }
+        $json = $served | ConvertFrom-Json -ErrorAction Stop
+        "REMOTE_ADDR through the Proxy local: $($json.remote_addr)"
+        if (-not "$($json.php)".StartsWith('8.4.')) { Add-Failure "PHP 8.4 through the Proxy local over $transport" }
+        if ($json.remote_addr -ne '127.0.0.1') { Add-Failure "REMOTE_ADDR through the Proxy local over $transport" }
     }
     Invoke-Step "return over $transport" {
         Invoke-BenchTest windows_bench_returns_to_native
@@ -248,13 +257,29 @@ $script:phpBinary = if ($phpLine) { $phpLine.Matches[0].Groups[1].Value.Trim() }
 $script:phpConfig = if ($configLine) { $configLine.Matches[0].Groups[1].Value.Trim() }
 Write-Log "native php $script:phpBinary, configuration $script:phpConfig"
 
-# What the native PHP loads with the environment the app gives it: its main
-# php.ini and the files of the scan directory, each once.
-Invoke-Step 'the configuration of the native PHP' {
-    "PHPRC $env:PHPRC"
-    $ini = Invoke-NativePhp @('--ini') 2>&1 | Out-String
-    $ini
-    if ($ini.Contains('already loaded')) { Add-Failure 'the native PHP loads each extension once' }
+# The Proxy local the app bundles, at the version of bundled-versions.json,
+# checked against the sha512 checksums of its release, where the first launch
+# of the app puts it.
+Invoke-Step 'the binary of the Proxy local' {
+    $version = (Get-Content (Join-Path $PSScriptRoot '..\..\..\bundled-versions.json') -Raw | ConvertFrom-Json).caddy
+    $asset = "caddy_${version}_windows_amd64.zip"
+    $base = "https://github.com/caddyserver/caddy/releases/download/v$version"
+    $archive = Join-Path $work $asset
+    $sums = Join-Path $work "caddy_${version}_checksums.txt"
+    Invoke-WebRequest "$base/$asset" -OutFile $archive
+    Invoke-WebRequest "$base/caddy_${version}_checksums.txt" -OutFile $sums
+    $line = Select-String -Path $sums -Pattern "\s$([regex]::Escape($asset))$" | Select-Object -First 1
+    $expected = if ($line) { $line.Line.Split(' ')[0] }
+    $actual = (Get-FileHash $archive -Algorithm SHA512).Hash.ToLower()
+    "sha512 expected $expected"
+    "sha512 actual   $actual"
+    if (-not $expected -or $expected -ne $actual) { throw "caddy $version does not match the checksum of its release" }
+    $unpacked = Join-Path $work 'caddy'
+    Expand-Archive $archive -DestinationPath $unpacked -Force
+    $bin = Join-Path $data 'bin'
+    New-Item -ItemType Directory -Force -Path $bin | Out-Null
+    Copy-Item (Join-Path $unpacked 'caddy.exe') (Join-Path $bin 'caddy.exe') -Force
+    & (Join-Path $bin 'caddy.exe') version
 }
 
 # The Proxy local binds 80 and 443 on the host, as on a desktop.
@@ -320,6 +345,15 @@ Invoke-Step 'a Laravel project on C:' {
     Copy-Item (Join-Path $PSScriptRoot 'code-read.php') (Join-Path $project 'bench-read.php')
     "files on the host: $((Get-ChildItem $project -Recurse -File -Force).Count)"
     Get-Content (Join-Path $project '.env') | Where-Object { $_ -match '^(DB_|REDIS_|CACHE_STORE)' }
+}
+
+# What the native PHP loads with the environment the app gives it: its main
+# php.ini and the files of the scan directory, each once.
+Invoke-Step 'the configuration of the native PHP' {
+    "PHPRC $env:PHPRC"
+    $ini = Invoke-NativePhp @('--ini') 2>&1 | Out-String
+    $ini
+    if ($ini.Contains('already loaded')) { Add-Failure 'the native PHP loads each extension once' }
 }
 
 Invoke-Step 'seed natively' {
