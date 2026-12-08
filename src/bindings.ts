@@ -972,6 +972,27 @@ state: string } |
  *  The commands that turn the mode on, one per line, ready to paste
  *  in a terminal. The first one stops every container of the Machine.
  */
+command: string } | 
+/**
+ *  The Windows drives reach the WSL Machine over 9p, the default of
+ *  WSL: every page and every PHP command of a pod reads its project
+ *  several times slower than over virtiofs. The app never writes the
+ *  setting that changes it nor shuts WSL down to apply it (ADR 0014,
+ *  amendment of 2026-12-08).
+ */
+{ kind: "drivesOver9p"; 
+/**  The file of the user the setting goes in, as Windows names it. */
+file: string; 
+/**
+ *  The lines that serve the drives over virtiofs, under their
+ *  section.
+ */
+setting: string; 
+/**
+ *  The commands that apply the setting, one per line, ready to
+ *  paste in a terminal. The first one stops every WSL distribution
+ *  of the user.
+ */
 command: string };
 
 export type Ide = "vscode" | "cursor" | "phpstorm";

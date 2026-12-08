@@ -137,6 +137,12 @@ export function shownMachineState(
 /** What the dashboard shows of one host warning. */
 export interface HostWarningNotice {
   message: string;
+  /**
+   * The lines the developer puts in a file of theirs to lift the warning,
+   * shown before the command that applies them, null when the warning asks
+   * for none.
+   */
+  setting: string | null;
   /** The command the developer runs to lift the warning, null when none does. */
   command: string | null;
   /** What the host itself said, null when it said nothing. */
@@ -151,6 +157,7 @@ export function hostWarningNotice(t: TFunction, warning: HostWarning): HostWarni
         message: t(
           "Fadogen could not make sure lingering is on for your user: without it, your pods stop when you log out and only come back when you log in again. Turn it on yourself:",
         ),
+        setting: null,
         command: warning.command,
         detail: warning.stderr === "" ? null : warning.stderr,
       };
@@ -160,6 +167,7 @@ export function hostWarningNotice(t: TFunction, warning: HostWarning): HostWarni
           "network-online.target is {{state}} on this host: every pod waits for it and starts 90 seconds late, because nothing pulls it in at boot. Pull it in as root:",
           { state: warning.state },
         ),
+        setting: null,
         command: warning.command,
         detail: null,
       };
@@ -168,6 +176,17 @@ export function hostWarningNotice(t: TFunction, warning: HostWarning): HostWarni
         message: t(
           "The default Podman Machine runs without user-mode networking: no pod can reach the services Fadogen runs on this computer. Fadogen never changes a Machine that holds your own containers. Turn the mode on yourself, knowing that the first command stops every container of the Machine:",
         ),
+        setting: null,
+        command: warning.command,
+        detail: null,
+      };
+    case "drivesOver9p":
+      return {
+        message: t(
+          "Your Windows drives reach the Podman Machine over 9p, the default of WSL: every page and every PHP command of a project in a pod runs several times slower than over virtiofs. Fadogen never changes this setting of WSL, which Microsoft calls experimental and which holds for all your distributions. To serve the drives over virtiofs, put these lines in {{file}}, under its [wsl2] section if it already has one, then run the commands below, knowing that the first one stops every WSL distribution of yours:",
+          { file: warning.file },
+        ),
+        setting: warning.setting,
         command: warning.command,
         detail: null,
       };

@@ -85,6 +85,39 @@ impl AppState {
             crate::domain::services::mode::user_mode_networking::check(&self.podman).await;
     }
 
+    /// Reads the transport of the Windows drives in a running WSL Machine
+    /// and keeps the outcome for the mode status, each read replacing the
+    /// one before. Nothing is read on a platform whose Machine is not WSL.
+    pub async fn refresh_drive_transport_warning(&self) {
+        *self.drive_transport_warning.write().await =
+            crate::domain::services::mode::drive_transport::check(
+                &self.podman,
+                crate::domain::services::mode::Platform::current(),
+            )
+            .await;
+    }
+
+    /// Records whether the polled mode status sees the default Machine
+    /// running, and reads the drive transport again each time it sees the
+    /// Machine come up. The gesture the 9p warning leaves to the user,
+    /// `wsl --shutdown` then `podman machine start`, restarts the Machine
+    /// while the app runs, and the warning follows it rather than the read
+    /// of the last launch or switch.
+    pub async fn observe_machine_running(&self, running: bool) {
+        if self.machine_came_up(running) {
+            self.refresh_drive_transport_warning().await;
+        }
+    }
+
+    /// Whether `running` is the first poll to see the Machine running since
+    /// a poll saw it otherwise, or since the app started.
+    pub(crate) fn machine_came_up(&self, running: bool) -> bool {
+        let was_running = self
+            .machine_seen_running
+            .swap(running, std::sync::atomic::Ordering::Relaxed);
+        running && !was_running
+    }
+
     /// Persists a failure in the startup reconciliation slot,
     /// Startup-owned: the recovery path of every failure with no caller,
     /// or no direct same-state retry, to surface it, read by the
@@ -278,6 +311,14 @@ pub struct AppState {
     /// [`Self::linger_warning`] is, in a slot of its own.
     pub user_mode_networking_warning:
         Arc<RwLock<Option<crate::domain::services::mode::model::HostWarning>>>,
+    /// The Windows drives found served over 9p, as the last read left it,
+    /// read where [`Self::linger_warning`] is and written once the Machine
+    /// runs, in a slot of its own.
+    pub drive_transport_warning:
+        Arc<RwLock<Option<crate::domain::services::mode::model::HostWarning>>>,
+    /// Whether the last polled mode status saw the default Machine running,
+    /// for [`Self::observe_machine_running`].
+    pub machine_seen_running: Arc<std::sync::atomic::AtomicBool>,
     /// Latest `mode:image-pull-progress` payload of every batch still
     /// running, keyed by batch identity and mirrored by the decorated
     /// emitter below: a pull can start before the frontend mounts its
@@ -421,6 +462,8 @@ impl AppState {
             linger_warning: Arc::new(RwLock::new(None)),
             network_online_warning: Arc::new(RwLock::new(None)),
             user_mode_networking_warning: Arc::new(RwLock::new(None)),
+            drive_transport_warning: Arc::new(RwLock::new(None)),
+            machine_seen_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             image_pull_live,
             shell_warnings: tokio::sync::watch::Sender::new(None),
             bundled_settled: tokio::sync::watch::Sender::new(false),

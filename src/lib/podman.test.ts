@@ -28,6 +28,13 @@ const USER_MODE_NETWORKING: HostWarning = {
   command: "podman machine stop\npodman machine set --user-mode-networking\npodman machine start",
 };
 
+const DRIVES_OVER_9P: HostWarning = {
+  kind: "drivesOver9p",
+  file: "%USERPROFILE%\\.wslconfig",
+  setting: "[wsl2]\nvirtiofs=true",
+  command: "wsl --shutdown\npodman machine start",
+};
+
 describe("the Machine state the dashboard shows", () => {
   test("is the polled state on a host that has a Machine", () => {
     expect(shownMachineState({ hasMachine: true, machine: "stopped" }, null)).toBe("stopped");
@@ -115,7 +122,39 @@ describe("what a host warning says", () => {
   test("a Machine without user-mode networking carries the commands and no detail", async () => {
     const i18n = await testI18n("en");
     const notice = hostWarningNotice(i18n.t.bind(i18n), USER_MODE_NETWORKING);
+    expect(notice.setting).toBeNull();
     expect(notice.command).toBe(USER_MODE_NETWORKING.command);
+    expect(notice.detail).toBeNull();
+  });
+
+  test.each([
+    ["en", "over 9p, the default of WSL", "calls experimental"],
+    ["fr", "par 9p, le transport par défaut de WSL", "qualifie d'expérimental"],
+  ])(
+    "drives over 9p name the transport and what Microsoft says of the setting in %s",
+    async (language, transport, experimental) => {
+      const i18n = await testI18n(language);
+      const notice = hostWarningNotice(i18n.t.bind(i18n), DRIVES_OVER_9P);
+      expect(notice.message).toContain(transport);
+      expect(notice.message).toContain(experimental);
+    },
+  );
+
+  test.each([
+    ["en", "stops every WSL distribution of yours"],
+    ["fr", "arrête toutes vos distributions WSL"],
+  ])("drives over 9p say in %s what the shutdown costs", async (language, fragment) => {
+    const i18n = await testI18n(language);
+    const notice = hostWarningNotice(i18n.t.bind(i18n), DRIVES_OVER_9P);
+    expect(notice.message).toContain(fragment);
+  });
+
+  test("drives over 9p name the file, carry the setting, then the commands that apply it", async () => {
+    const i18n = await testI18n("en");
+    const notice = hostWarningNotice(i18n.t.bind(i18n), DRIVES_OVER_9P);
+    expect(notice.message).toContain("put these lines in %USERPROFILE%\\.wslconfig");
+    expect(notice.setting).toBe(DRIVES_OVER_9P.setting);
+    expect(notice.command).toBe(DRIVES_OVER_9P.command);
     expect(notice.detail).toBeNull();
   });
 });
