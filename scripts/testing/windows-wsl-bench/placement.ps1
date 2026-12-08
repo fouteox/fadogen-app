@@ -9,7 +9,9 @@
 # project over HTTP from the image of the PHP member, OPcache off as the app
 # renders it today and on. The Windows side of each tree is measured too: the
 # native PHP of the Native mode, an editor reading the tree, git, and the
-# native file watchers of ADR 0018.
+# native file watchers of ADR 0018. Placement A is played again with the
+# real-time protection of a desktop, and over the virtiofs transport WSL
+# offers for the drives.
 #
 # Usage: placement.ps1 -LogDir <directory>
 # Reads PODMAN_VERSION from the environment.
@@ -329,23 +331,73 @@ Measure-Step 'native watchers' {
     }
 }
 
-Measure-Step 'placement A with real-time protection on' {
-    $before = (Get-MpComputerStatus).RealTimeProtectionEnabled
-    "real-time protection before: $before"
-    if (-not $before) {
+# The runner excludes C:\ and D:\ from Microsoft Defender and turns its
+# real-time protection off, which a desktop does not. Both are undone for
+# placement A, which a desktop scans at every file the member opens.
+function Set-RealTimeProtection([bool] $on) {
+    if ($on) {
+        Remove-MpPreference -ExclusionPath 'C:\'
         Set-MpPreference -DisableRealtimeMonitoring $false
-        Start-Sleep -Seconds 10
+    } else {
+        Set-MpPreference -DisableRealtimeMonitoring $true
+        Add-MpPreference -ExclusionPath 'C:\'
     }
-    $after = (Get-MpComputerStatus).RealTimeProtectionEnabled
-    "real-time protection now: $after"
-    if ($after) {
-        Invoke-InMachine "podman run --rm $($placements[0].Mounts) -v '${benchDir}:/bench:ro' $cliImage sh /bench/placement-cli.sh A-defender '$mountedProject'"
-        Measure-Http $placements[0] 1 'A-defender-opcache-on' 18240
-        foreach ($round in 1..3) {
-            Measure-Round A-defender native-artisan-version { php (Join-Path $project 'artisan') --version }
-        }
+    Start-Sleep -Seconds 10
+    Get-MpComputerStatus | Format-List RealTimeProtectionEnabled, OnAccessProtectionEnabled
+    Get-MpPreference | Format-List DisableRealtimeMonitoring, ExclusionPath
+}
+
+# Placement A again, the label saying what differs from the first round.
+function Measure-PlacementA([string] $label, [int] $port) {
+    Invoke-InMachine "findmnt --noheadings --output FSTYPE,OPTIONS /mnt/c"
+    Invoke-InMachine "podman run --rm $($placements[0].Mounts) -v '${benchDir}:/bench:ro' $cliImage sh /bench/placement-cli.sh $label '$mountedProject'"
+    Measure-Http $placements[0] 0 "$label-opcache-off" $port
+    Measure-Http $placements[0] 1 "$label-opcache-on" ($port + 1)
+    foreach ($round in 1..3) {
+        Measure-Round $label native-artisan-version { php (Join-Path $project 'artisan') --version }
+    }
+}
+
+$protected = $false
+Measure-Step 'placement A with real-time protection on' {
+    Set-RealTimeProtection $true
+    $script:protected = (Get-MpComputerStatus).RealTimeProtectionEnabled
+    if ($protected) {
+        Measure-PlacementA 'A-defender' 18240
     } else {
         'real-time protection stays off: nothing measured'
+    }
+}
+
+# WSL can serve the drives over virtiofs rather than 9p, a setting of
+# .wslconfig that the documentation calls experimental and that holds for
+# every distribution of the user. It takes effect at the next start of WSL.
+$wslConfig = Join-Path $env:USERPROFILE '.wslconfig'
+Measure-Step 'virtiofs for the drives' {
+    if (Test-Path $wslConfig) { "existing .wslconfig:"; Get-Content $wslConfig }
+    Add-Content -Path $wslConfig -Value "`n[wsl2]`nvirtiofs=true"
+    Get-Content $wslConfig
+    podman machine stop
+    Invoke-Wsl --shutdown
+    podman machine start
+    Invoke-InMachine 'findmnt --noheadings --output TARGET,SOURCE,FSTYPE,OPTIONS /mnt/c'
+}
+
+$transport = "$(Invoke-InMachine 'findmnt --noheadings --output FSTYPE /mnt/c' | Select-Object -Last 1)".Trim()
+Write-Log "the drives are served over $transport"
+if ($transport -and $transport -ne '9p') {
+    if ($protected) {
+        Measure-Step "placement A over $transport, real-time protection on" {
+            Measure-PlacementA "A-$transport-defender" 18250
+        }
+        Measure-Step 'real-time protection back off' {
+            Set-RealTimeProtection $false
+        }
+    }
+    Measure-Step "placement A over $transport" {
+        Measure-PlacementA "A-$transport" 18260
+        Test-Watcher "A-$transport" from-windows $project { Add-Content -Path (Join-Path $project 'routes\web.php') -Value '// bench225' }
+        Test-Watcher "A-$transport" from-machine $project { Invoke-InMachine "echo '// bench225' >> '$mountedProject/routes/web.php'" }
     }
 }
 
