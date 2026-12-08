@@ -156,7 +156,10 @@ function Invoke-RoundTrip([string] $transport) {
         "peer seen by the native MariaDB: $($json.native_db_peer)"
         "remote address seen by the pod: $($json.remote_addr)"
         if (-not "$($json.php)".StartsWith('8.4.')) { Add-Failure "PHP 8.4 in the pod over $transport" }
-        if (@($json.rows) -notcontains 'native-1') { Add-Failure "native rows copied into the pod over $transport" }
+        foreach ($row in 'native-1', 'native-2') {
+            if (@($json.rows) -notcontains $row) { Add-Failure "the native row $row copied into the pod over $transport" }
+        }
+        if ($json.cache -ne 'seeded-natively') { Add-Failure "the native cache key copied into the pod over $transport" }
         foreach ($round in 1..3) {
             $clock.Restart()
             $status = curl.exe -s -m 60 -o NUL -w '%{http_code}' "http://127.0.0.1:$port/bench/serve"
@@ -194,7 +197,9 @@ function Invoke-RoundTrip([string] $transport) {
         $native
         $answer = $native -split "`r?`n" | Where-Object { $_.StartsWith('{') } | Select-Object -Last 1
         $json = $answer | ConvertFrom-Json -ErrorAction Stop
-        if (@($json.rows) -notcontains "pod$transport") { Add-Failure "the row the pod wrote over $transport comes back" }
+        foreach ($row in 'native-1', 'native-2', "pod$transport") {
+            if (@($json.rows) -notcontains $row) { Add-Failure "the row $row comes back after $transport" }
+        }
         if ($json.native -ne 'seeded-natively') { Add-Failure "the native cache key stays after $transport" }
         if ($json.pod -ne "written-by-pod$transport") { Add-Failure "the cache key the pod wrote over $transport comes back" }
     }
