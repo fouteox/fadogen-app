@@ -94,15 +94,13 @@ impl Index {
         let connection = std::str::from_utf8(fields.next()?).ok()?;
         let connection = (!connection.is_empty()).then(|| connection.to_string());
         let rest: Vec<&[u8]> = fields.collect();
-        if !rest.len().is_multiple_of(3) {
+        let (records, partial) = rest.as_chunks::<3>();
+        if !partial.is_empty() {
             return None;
         }
-        let projects = rest
-            .chunks_exact(3)
-            .map(|record| {
-                let [root, engine_root, container] = record else {
-                    unreachable!("chunks of three")
-                };
+        let projects = records
+            .iter()
+            .map(|[root, engine_root, container]| {
                 Some(Project {
                     root: path_from_bytes(root)?,
                     engine_root: non_empty(engine_root)?,
