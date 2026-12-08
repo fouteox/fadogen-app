@@ -456,7 +456,25 @@ uid=0(root) gid=0(root) groups=0(root)
 {"rows":["native-1","native-2"],"cache":"seeded-natively","pod_cache":null,"user":"0","php":"8.4.28","remote_addr":"10.164.11.87","opcache_validate_timestamps":"1"}
 ```
 
-The AppArmor step counted denials by profile only: 4 under `unconfined` on the server, and on the desktop 21 under `fusermount3`, 6 under `unprivileged_userns` and 2 under `/usr/sbin/cupsd`, the programs the Tart desktop showed. None is under the profile of a runtime program, but `unconfined` names no program. Since this run, `scripts/testing/linux-code-bench/apparmor-denials.sh` lists each denial by profile, operation and command, and fails the bench when one names `podman`, `crun`, `conmon`, `passt` or `pasta` by its profile or its command.
+The AppArmor step counted denials by profile only: 4 under `unconfined` on the server, and on the desktop 21 under `fusermount3`, 6 under `unprivileged_userns` and 2 under `/usr/sbin/cupsd`, the programs the Tart desktop showed. None is under the profile of a runtime program, but `unconfined` names no program. Since this run, `scripts/testing/linux-code-bench/apparmor-denials.sh` lists each denial by profile, operation and command, and fails the bench when one names `podman`, `crun`, `conmon`, `passt` or `pasta` by its profile or its command. Its first run, the VM benches of [#476](https://github.com/fouteox/fadogen-app/pull/476), run [48045604130](https://github.com/fouteox/fadogen-app/actions/runs/48045604130), names them:
+
+```
+# server
+      4 profile="unconfined" operation="change_onexec" comm="(python3)"
+AppArmor DENIED, every boot: 4
+AppArmor DENIED, container runtime: 0
+# desktop
+     20 profile="fusermount3" operation="capable" comm="fusermount3"
+      1 profile="fusermount3" operation="mount" comm="fusermount3"
+      4 profile="unprivileged_userns" operation="capable" comm="(ubuntu-insigh)"
+      2 profile="unprivileged_userns" operation="getattr" comm="systemd-detect-"
+      1 profile="/usr/sbin/cupsd" operation="capable" comm="cupsd"
+      1 profile="/usr/sbin/cupsd" operation="open" comm="cupsd"
+AppArmor DENIED, every boot: 29
+AppArmor DENIED, container runtime: 0
+```
+
+On the server, the four are a profile change refused at the exec of a Python service: `(python3)` is the name systemd gives the process it forks, until the exec. The desktop shows the programs of the Tart desktop, `cupsd` aside. No denial touches the runtime on either.
 
 ### Debian and Fedora desktops, `network-online.target` active
 
