@@ -212,16 +212,16 @@ async fn disposable_tooling(root: &Path) -> GenerationTooling {
     let composer = published_composer().await;
 
     let bin = root.join("bin");
-    let php_ini_scan_dir =
+    let php_config_dir =
         crate::infra::paths::php_config_dir_in(&root.join("config").join("php"), PHP_VERSION);
     std::fs::create_dir_all(&bin).expect("the bin directory");
-    std::fs::create_dir_all(&php_ini_scan_dir).expect("the PHP config directory");
+    std::fs::create_dir_all(&php_config_dir).expect("the PHP config directory");
     let composer_phar = bin.join("composer.phar");
     std::fs::copy(&composer, &composer_phar).expect("composer.phar");
 
     GenerationTooling {
         php_cli,
-        php_ini_scan_dir,
+        php_config_dir,
         composer_phar,
         vp: None,
         server_cert: root.join("certs").join("server.pem"),

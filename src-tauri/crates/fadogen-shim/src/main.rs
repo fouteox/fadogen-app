@@ -13,7 +13,8 @@
 //!    `podman exec`, once the member is seen running
 //! 2. Otherwise search for a `.tool-versions` file from the CWD upward and
 //!    read its `php <version>` line, else read `php.default` in the storage
-//! 3. Point `PHP_INI_SCAN_DIR` at that version's config directory
+//! 3. Give PHP the configuration environment of that version, the one the
+//!    app gives it: `PHP_INI_SCAN_DIR`, and `PHPRC` under Windows
 //! 4. Hand over to `<bin>/php<short>/php-cli`, or to `podman`, with all
 //!    arguments forwarded: `exec` on Unix, so signals and the exit status
 //!    belong to the program itself; spawn and wait on Windows, which has no
@@ -25,6 +26,7 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio, exit};
 
+use fadogen_shim::php_ini;
 use fadogen_shim::projects::{self, Index, PodRun};
 
 #[cfg(windows)]
@@ -78,8 +80,9 @@ fn main() {
 
     let config_dir = resolve_php_config_dir(&bin_dir, &version);
     if config_dir.exists() {
-        // Trailing slash required for PHP_INI_SCAN_DIR
-        cmd.env("PHP_INI_SCAN_DIR", format!("{}/", config_dir.display()));
+        for (key, value) in php_ini::env(&config_dir) {
+            cmd.env(key, value);
+        }
     }
 
     let error = hand_over(cmd);
@@ -224,16 +227,25 @@ fn detect_bin_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Resolves the PHP config directory for a version.
-/// Config is at <app_data>/config/php/<short>/ (bin_dir is <app_data>/bin/).
+/// Resolves the PHP config directory of a version as the app lays it out,
+/// `bin_dir` being `<app_data>/bin`: `<app_data>/config/php/<short>` under
+/// macOS and Linux, and under Windows the directory of the binaries,
+/// `<app_data>/bin/php<short>`, where php.ini is the main file of PHP.
 fn resolve_php_config_dir(bin_dir: &Path, version: &str) -> PathBuf {
     let short = version.replace('.', "");
-    bin_dir
-        .parent()
-        .unwrap_or(bin_dir)
-        .join("config")
-        .join("php")
-        .join(short)
+    #[cfg(windows)]
+    {
+        bin_dir.join(format!("php{short}"))
+    }
+    #[cfg(not(windows))]
+    {
+        bin_dir
+            .parent()
+            .unwrap_or(bin_dir)
+            .join("config")
+            .join("php")
+            .join(short)
+    }
 }
 
 /// Searches for .tool-versions file from current directory upward and extracts tool version.
@@ -336,6 +348,17 @@ nodejs 22
     fn test_parse_tool_versions_empty_lines() {
         let content = "\n\nphp 8.4\n\n";
         assert_eq!(parse_tool_versions(content, "php"), Some("8.4".to_string()));
+    }
+
+    #[test]
+    fn the_config_directory_is_where_the_app_writes_php_ini() {
+        // The app's `paths::php_config_dir`: beside the binaries under
+        // Windows, under config/php elsewhere.
+        let dir = resolve_php_config_dir(Path::new("/app/bin"), "8.4");
+        #[cfg(windows)]
+        assert_eq!(dir, Path::new("/app/bin/php84"));
+        #[cfg(not(windows))]
+        assert_eq!(dir, Path::new("/app/config/php/84"));
     }
 
     #[test]

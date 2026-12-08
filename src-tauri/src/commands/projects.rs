@@ -1069,7 +1069,7 @@ fn resolve_generation_tooling(
 
     Ok(GenerationTooling {
         php_cli: paths::php_binary_path(php_version, "cli")?,
-        php_ini_scan_dir: paths::php_config_dir(php_version)?,
+        php_config_dir: paths::php_config_dir(php_version)?,
         composer_phar: paths::composer_phar_path()?,
         vp,
         server_cert: paths::server_cert_path()?,
