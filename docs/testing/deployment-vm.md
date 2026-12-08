@@ -40,8 +40,12 @@ address, and it reaches the internet through the host.
 
 `scripts/testing/disposable_vm.py` brings the image to a fresh server: it waits
 for cloud-init, creates an `admin` account with no password and password-less
-sudo, and starts SSH. The bootstrap then stops the unattended-upgrade timers that
-would take the APT lock mid-run.
+sudo, and starts SSH. Since issue #477 it also has Podman retry a failed image
+download ten times, ten seconds apart, through a drop-in under
+`/etc/containers/containers.conf.d/`: Docker Hub's CDN resets a download from
+the runners now and then for longer than Podman's own three retries last. The
+bootstrap then stops the unattended-upgrade timers that would take the APT lock
+mid-run.
 
 The Linux fixture script refuses to run outside the `deploy` account in a VM
 marked by the runner and requires `FADOGEN_DISPOSABLE_DEPLOYMENT_TESTS=1` plus a
