@@ -133,14 +133,17 @@ pub fn require_available(port: u16, service_name: &str) -> Result<()> {
     Ok(())
 }
 
-/// The error for a port another program holds. Under Windows a port System,
-/// PID 4, holds belongs to HTTP.sys, the HTTP server of the kernel, which
-/// listens for every program that registered an address with it: the user
-/// can neither stop nor identify System, so the error names the programs
-/// the running services show, issue #491.
+/// The error for a port another program holds. Under Windows, System, PID 4,
+/// owns the sockets of the servers of the kernel: most often HTTP.sys, the
+/// HTTP server that listens for every program that registered an address
+/// with it, but also SMB on 445. Windows documents no way to tell which of
+/// them holds a port, nor which program registered it with HTTP.sys, and the
+/// user can neither stop nor identify System. So the error says what is
+/// known: System holds the port, the programs known to serve through HTTP.sys
+/// that run, and the command that lists each registration, issue #491.
 pub fn port_in_use(user: &PortUser) -> ServiceError {
-    if cfg!(windows) && user.pid == HTTP_SYS_PID {
-        return held_by_http_sys(user.port, &running_services());
+    if cfg!(windows) && user.pid == SYSTEM_PID {
+        return held_by_system(user.port, &running_services());
     }
     ServiceError::PortInUse {
         port: user.port,
@@ -148,8 +151,8 @@ pub fn port_in_use(user: &PortUser) -> ServiceError {
     }
 }
 
-/// The process Windows names for a socket of HTTP.sys.
-const HTTP_SYS_PID: u32 = 4;
+/// The process Windows names for a socket of a server of the kernel.
+const SYSTEM_PID: u32 = 4;
 
 /// The names of the Windows services running now, none when they cannot be
 /// listed: the error then gives the command that lists the programs.
@@ -183,8 +186,8 @@ const HTTP_SYS_PROGRAMS: &[(&str, &str)] = &[
     ("PowerBIReportServer", "Power BI Report Server"),
 ];
 
-/// The error for `port`, held by HTTP.sys while the services `running` run.
-fn held_by_http_sys(port: u16, running: &[String]) -> ServiceError {
+/// The error for `port`, held by System while the services `running` run.
+fn held_by_system(port: u16, running: &[String]) -> ServiceError {
     let mut programs: Vec<&str> = Vec::new();
     for (service, program) in HTTP_SYS_PROGRAMS {
         let runs = running.iter().any(|name| {
@@ -199,9 +202,9 @@ fn held_by_http_sys(port: u16, running: &[String]) -> ServiceError {
         }
     }
     if programs.is_empty() {
-        ServiceError::PortHeldByHttpSys { port }
+        ServiceError::PortHeldBySystem { port }
     } else {
-        ServiceError::PortHeldByHttpSysFor {
+        ServiceError::PortHeldBySystemWithHttpSysClients {
             port,
             programs: programs.join(", "),
         }
@@ -274,34 +277,40 @@ mod tests {
     }
 
     #[test]
-    fn a_port_http_sys_holds_names_the_programs_whose_services_run() {
+    fn a_port_system_holds_names_the_http_sys_programs_that_run() {
         // What the windows-2025 runner reports while IIS serves port 80:
-        // W3SVC and WAS both stand for IIS, named once.
-        let error = held_by_http_sys(80, &running(&["Dnscache", "w3svc", "WAS", "WinRM"]));
+        // W3SVC and WAS both stand for IIS, named once, as what runs and
+        // never as the holder, with the command that shows the holder.
+        let error = held_by_system(80, &running(&["Dnscache", "w3svc", "WAS", "WinRM"]));
         assert!(
-            matches!(&error, ServiceError::PortHeldByHttpSysFor { port: 80, programs } if programs == "IIS"),
+            matches!(&error, ServiceError::PortHeldBySystemWithHttpSysClients { port: 80, programs } if programs == "IIS"),
             "{error:?}"
         );
-        assert!(error.to_string().contains("HTTP.sys"), "{error}");
-        assert!(error.to_string().contains("for IIS;"), "{error}");
+        let message = error.to_string();
+        assert!(message.contains("the System process"), "{message}");
+        assert!(message.contains("this computer runs IIS."), "{message}");
+        assert!(
+            message.contains("netsh http show servicestate view=requestq"),
+            "{message}"
+        );
 
         // A Reporting Services instance of before 2017 carries its name
         // after `ReportServer$`; the programs keep the order of the table.
-        let error = held_by_http_sys(80, &running(&["ReportServer$SQL2016", "MsDepSvc"]));
+        let error = held_by_system(80, &running(&["ReportServer$SQL2016", "MsDepSvc"]));
         assert!(
-            matches!(&error, ServiceError::PortHeldByHttpSysFor { programs, .. }
+            matches!(&error, ServiceError::PortHeldBySystemWithHttpSysClients { programs, .. }
                 if programs == "Web Deploy, SQL Server Reporting Services"),
             "{error:?}"
         );
     }
 
     #[test]
-    fn a_port_http_sys_holds_for_no_known_service_gives_the_command_that_lists_them() {
+    fn a_port_system_holds_while_no_http_sys_program_runs_gives_the_command() {
         // WinRM registers its own addresses with HTTP.sys, never port 80, and
         // a service whose name only starts like one of the table is not it.
-        let error = held_by_http_sys(80, &running(&["WinRM", "ReportServerX", "W3SVCX"]));
+        let error = held_by_system(80, &running(&["WinRM", "ReportServerX", "W3SVCX"]));
         assert!(
-            matches!(error, ServiceError::PortHeldByHttpSys { port: 80 }),
+            matches!(error, ServiceError::PortHeldBySystem { port: 80 }),
             "{error:?}"
         );
         assert!(
