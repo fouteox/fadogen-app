@@ -432,7 +432,7 @@ Run [48041429485](https://github.com/fouteox/fadogen-app/actions/runs/4804142948
 gh api -X POST repos/fouteox/fadogen-app/actions/workflows/vm-benches.yml/dispatches -f ref=main -f 'inputs[bench]=linux-code'
 ```
 
-Each job runs `make test-linux-bench LINUX_BENCH_DISTRO=<distro>` on an x86_64 VM of the `images:` remote, the driver of the Tart runs above, and each exits 0. `x86_64-bench-<distro>.log` holds what the driver wrote.
+Each job runs `make test-linux-bench LINUX_BENCH_DISTRO=<distro>` on an x86_64 VM of the `images:` remote, the driver of the Tart runs above, and each exits 0. `x86_64-bench-<distro>.txt` holds what the driver wrote.
 
 | Measure                                    | Debian 13                           | Fedora 45      | Ubuntu 26.04 server | Ubuntu 26.04 desktop |
 | ------------------------------------------ | ----------------------------------- | -------------- | ------------------- | -------------------- |

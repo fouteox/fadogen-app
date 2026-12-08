@@ -1,0 +1,298 @@
+1:APP_NAME=benchmaria
+23:DB_CONNECTION=mariadb
+24:DB_HOST=127.0.0.1
+25:DB_PORT=3306
+26:DB_DATABASE=benchmaria
+27:DB_USERNAME=root
+28:DB_PASSWORD=
+40:CACHE_STORE=redis
+45:REDIS_CLIENT=phpredis
+46:REDIS_HOST=127.0.0.1
+47:REDIS_PASSWORD=null
+48:REDIS_PORT=6379
+52:MAIL_HOST=127.0.0.1
+53:MAIL_PORT=1025
+test result: ok. 1720 passed; 0 failed; 32 ignored; 0 measured; 0 filtered out; finished in 74.25s
+[bench] detect PodmanStatus { installed: true, version: Some("5.7.0"), minimum_version: "5.4", platform_supported: true, probe_error: None, wsl_command: None, unavailable_reason: None }
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1751 filtered out; finished in 0.17s
+[bench] php 8.4 installed in 7.276690481s
+[bench] php 8.6 installed in 7.325316319s
+[bench] native mariadb:12:3306 up in 14.685191356s
+[bench] native redis:8:6379 up in 2.463877522s
+[bench] native mysql:9:3307 up in 21.258400106s
+[bench] native valkey:9:6380 up in 1.236570439s
+[bench] native postgresql:18:5432 up in 10.142288834s
+[bench] natives held
+
+== seed native
+4
+rows=2
+label before: ? /home/admin/Sites/benchmaria
+
+== enter
+[bench] enter benchmaria in 29.473621256s: Ok(())
+[bench] linger_warning=None
+[bench] network_online_warning=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1751 filtered out; finished in 29.53s
+
+== read from the pod, port 20000
+{"rows":["native-1","native-2"],"cache":"seeded-natively","pod_cache":null,"user":"0","php":"8.4.28","remote_addr":"10.209.44.147","opcache_validate_timestamps":"1"}
+php 8.4 in the pod
+label after: ? /home/admin/Sites/benchmaria
+
+== write from the pod
+{"bytes":3,"file":"\/home\/admin\/Sites\/benchmaria\/storage\/app\/bench-pod.txt"}
+-rw-r--r-- 1 1001 1001 3 Dec  8 10:50 /home/admin/Sites/benchmaria/storage/app/bench-pod.txt
+
+== return
+[bench] plan NativeSwitchPlan { php_install: None, installs: [], env_writes: [], warnings: [], blocked: None }
+[bench] plan applied in 6.532235349s: Ok(())
+[bench] return in 7.409350128s: Ok(())
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1751 filtered out; finished in 7.64s
+
+== read natively
+{"rows":["native-1","native-2","pod"],"native":"seeded-natively","pod":"written-by-pod"}
+user	host
+root	localhost
+
+== seed native
+4
+rows=2
+label before: ? /home/admin/Sites/benchmysql
+
+== enter
+[bench] enter benchmysql in 41.338677332s: Ok(())
+[bench] linger_warning=None
+[bench] network_online_warning=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1751 filtered out; finished in 41.42s
+
+== read from the pod, port 20001
+{"rows":["native-1","native-2"],"cache":"seeded-natively","pod_cache":null,"user":"0","php":"8.4.28","remote_addr":"10.209.44.147","opcache_validate_timestamps":"1"}
+php 8.4 in the pod
+label after: ? /home/admin/Sites/benchmysql
+
+== write from the pod
+{"bytes":3,"file":"\/home\/admin\/Sites\/benchmysql\/storage\/app\/bench-pod.txt"}
+-rw-r--r-- 1 1001 1001 3 Dec  8 10:51 /home/admin/Sites/benchmysql/storage/app/bench-pod.txt
+
+== return
+[bench] plan NativeSwitchPlan { php_install: None, installs: [], env_writes: [], warnings: [], blocked: None }
+[bench] log WARN [PHP-FPM 8.4] Port 9084 occupied by orphan PHP process (PID 32976), killing its master (PID 32974) (attempt 1)...
+[bench] plan applied in 6.749325585s: Ok(())
+[bench] return in 9.008132812s: Ok(())
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1751 filtered out; finished in 9.24s
+
+== read natively
+{"rows":["native-1","native-2","pod"],"native":"seeded-natively","pod":"written-by-pod"}
+CREATE DATABASE
+
+== seed native
+4
+rows=2
+label before: ? /home/admin/Sites/benchpg
+
+== enter
+[bench] enter benchpg in 24.549982744s: Ok(())
+[bench] linger_warning=None
+[bench] network_online_warning=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1751 filtered out; finished in 24.66s
+
+== read from the pod, port 20002
+{"rows":["native-1","native-2"],"cache":"seeded-natively","pod_cache":null,"user":"0","php":"8.4.28","remote_addr":"10.209.44.147","opcache_validate_timestamps":"1"}
+php 8.4 in the pod
+label after: ? /home/admin/Sites/benchpg
+
+== write from the pod
+{"bytes":3,"file":"\/home\/admin\/Sites\/benchpg\/storage\/app\/bench-pod.txt"}
+-rw-r--r-- 1 1001 1001 3 Dec  8 10:52 /home/admin/Sites/benchpg/storage/app/bench-pod.txt
+
+== return
+[bench] plan NativeSwitchPlan { php_install: None, installs: [], env_writes: [], warnings: [], blocked: None }
+[bench] log WARN [PHP-FPM 8.4] Port 9084 occupied by orphan PHP process (PID 34846), killing its master (PID 34846) (attempt 1)...
+[bench] plan applied in 6.699480311s: Ok(())
+[bench] return in 7.769020904s: Ok(())
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1751 filtered out; finished in 7.99s
+
+== read natively
+{"rows":["native-1","native-2","pod"],"native":"seeded-natively","pod":"written-by-pod"}
+CREATE DATABASE
+
+== seed native
+4
+rows=2
+label before: ? /home/admin/Sites/bench86
+
+== enter
+[bench] enter bench86 in 25.895933545s: Ok(())
+[bench] linger_warning=None
+[bench] network_online_warning=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1751 filtered out; finished in 26.03s
+
+== read from the pod, port 20003
+{"rows":["native-1","native-2"],"cache":"seeded-natively","pod_cache":null,"user":"0","php":"8.6.0","remote_addr":"10.209.44.147","opcache_validate_timestamps":"1"}
+php 8.6 in the pod
+label after: ? /home/admin/Sites/bench86
+
+== write from the pod
+{"bytes":3,"file":"\/home\/admin\/Sites\/bench86\/storage\/app\/bench-pod.txt"}
+-rw-r--r-- 1 1001 1001 3 Dec  8 10:53 /home/admin/Sites/bench86/storage/app/bench-pod.txt
+
+== remove the native PHP 8.6
+[bench] native php 8.6 removed: ok
+[bench] project after the removal: php 8.6, Container
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1751 filtered out; finished in 0.06s
+
+== return
+[bench] plan NativeSwitchPlan { php_install: Some("8.6"), installs: [], env_writes: [], warnings: [], blocked: None }
+[bench] plan applied in 13.634371219s: Ok(())
+[bench] return in 14.664112333s: Ok(())
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1751 filtered out; finished in 15.10s
+
+== read natively
+{"rows":["native-1","native-2","pod"],"native":"seeded-natively","pod":"written-by-pod"}
+
+== tree /home/admin/Sites/bench spaced
+
+== enter
+[bench] enter benchspaced in 1.230764045s: Ok(())
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1751 filtered out; finished in 1.43s
+
+== read from the pod, port 20004
+{"php":"8.4.28","base":"\/home\/admin\/Sites\/bench spaced","hits":1,"marker":"before"}
+
+== edit
+marker after the edit: after
+
+== return
+[bench] log WARN [PHP-FPM 8.4] Port 9084 occupied by orphan PHP process (PID 36528), killing its master (PID 36526) (attempt 1)...
+[bench] return in 914.067749ms: Ok(())
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1751 filtered out; finished in 1.19s
+
+== tree /home/admin/Sites/bench octane
+
+No security vulnerability advisories found.
+Using version ^2.26 for laravel/octane
+   INFO  Octane installed successfully.  
+
+
+
+== enter
+[bench] enter benchoctane in 1.392265139s: Ok(())
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1751 filtered out; finished in 1.61s
+
+== read from the pod, port 20005
+{"php":"8.4.28","base":"\/home\/admin\/Sites\/bench octane","hits":1,"marker":"before"}
+most requests one Octane worker served: 17
+
+== edit
+marker before the reload: before
+[bench] octane reload in 829.867772ms: Ok(())
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1751 filtered out; finished in 0.84s
+marker after the edit: after
+
+== return
+[bench] log WARN [PHP-FPM 8.4] Port 9084 occupied by orphan PHP process (PID 39107), killing its master (PID 39105) (attempt 1)...
+[bench] return in 969.353464ms: Ok(())
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1751 filtered out; finished in 1.18s
+[bench] enter benchmaria in 16.081759887s: Ok(())
+[bench] probe in 219.378181ms: Ok(())
+[bench] probe of a tree the user does not own: Err(WriteProbeFailed { path: "/srv/fadogen-bench-foreign", detail: "tee: /srv/fadogen-bench-foreign/.fadogen-write-probe-fadogen-write-probe-1796727237874950548-1: Permission denied" })
+== generator
+fadogen-benchmaria-87962992-mariadb12-data-volume.service
+fadogen-benchmaria-87962992-redis8-data-volume.service
+fadogen-benchmaria-cache.service
+fadogen-benchmaria-db.service
+fadogen-benchmaria-php.service
+fadogen-benchmaria-pod.service
+== pod service
+[Unit]
+[X-Pod]
+[Service]
+TimeoutStartSec=90
+ExecStartPre=/usr/bin/podman pod create --infra-conmon-pidfile=%t/%N.pid --replace --exit-policy stop --publish 127.0.0.1:20000:8080 --network pasta:--map-host-loopback,169.254.1.3 --infra-name fadogen-benchmaria-infra --name fadogen-benchmaria
+Type=forking
+Restart=on-failure
+[Install]
+WantedBy=default.target
+== TimeoutStartUSec
+pod TimeoutStartUSec=1min 30s
+php TimeoutStartUSec=1min 30s
+db TimeoutStartUSec=1min 30s
+cache TimeoutStartUSec=1min 30s
+== php member
+--user 0:0 -v /home/admin/Sites/benchmaria:/home/admin/Sites/benchmaria:z -- --pod fadogen-benchmaria 
+uid=0(root) gid=0(root) groups=0(root)
+== pasta
+40109 /usr/bin/pasta --config-net --map-host-loopback 169.254.1.3 -t 127.0.0.1/20000-20000:8080-8080 --dns-forward 169.254.1.1 -u none -T none -U none --no-map-gw --quiet --netns /run/user/1001/netns/netns-be104842-45a6-e10a-374c-4cd1fe3448a1 --map-guest-addr 
+== published port
+LISTEN 0      128        127.0.0.1:20000 0.0.0.0:*
+== linger
+Linger=yes
+total 0
+-rw-r--r-- 1 root root 0 Dec  8 10:50 admin
+== network-online
+active
+== caddy project file
+# Project: benchmaria
+# Auto-generated by Fadogen
+https://benchmaria.dev.localhost {
+    tls {
+        issuer internal {
+            ca local
+        }
+    }
+    reverse_proxy 127.0.0.1:20000
+}
+caddy
+mailpit
+typesense-30.2
+./mailpit v1.31.1 compiled with go1.27.1 on linux/amd64
+v2.11.8 h1:E2pv1BoZ5bJaWqFkU6QvLa21iGAX8bDzlEQG4dDQ/Vc=
+typesense 30.2
+LISTEN 0      4096       127.0.0.1:8025  0.0.0.0:*
+LISTEN 0      4096       127.0.0.1:8108  0.0.0.0:*
+LISTEN 0      4096       127.0.0.1:1025  0.0.0.0:*
+== env of the member
+{"MAIL_HOST":"169.254.1.3","TYPESENSE_HOST":false,"AWS_ENDPOINT":false,"REVERB_HOST":false,"DB_HOST":"127.0.0.1","REDIS_HOST":"127.0.0.1"}
+== typesense from the member
+{"ok":true}
+== mailpit ui from the member
+200
+== mail through Laravel
+{"sent":true,"host":"169.254.1.3"}
+{"total":1,"first":{"Subject":"Fadogen bench","To":"bench@example.com"}}
+{"rows":["native-1","native-2","pod"],"cache":"seeded-natively","pod_cache":"written-by-pod","user":"0","php":"8.4.28","remote_addr":"10.209.44.147","opcache_validate_timestamps":"1"}
+REMOTE_ADDR through the proxy: 10.209.44.147, straight to the pod: 10.209.44.147
+301 ms unit=activating exec rc=125 Error: no container with name or ID "fadogen-benchmaria-db" found: no such container 
+742 ms unit=activating exec rc=0 
+boot_id before: d4dcb166-6b8e-4e1c-9cbd-1ee830a4fbf4
+boot_id after:  4f08cd17-8404-4a49-b6c2-ae2d246f3d5b
+State=lingering
+Linger=yes
+Id=fadogen-benchmaria-pod.service
+ActiveState=active
+ActiveEnterTimestamp=Tue 2026-12-08 10:56:19 UTC
+[bench] launch pass in 1.115890006s: None
+[bench] linger_warning=None
+[bench] network_online_warning=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1751 filtered out; finished in 1.48s
+ActiveEnterTimestamp=Tue 2026-12-08 10:56:19 UTC
+[bench] log WARN [Caddy] Port 80 held by the Caddy of an earlier run (PID 3388), stopping it...
+[bench] launch pass in 1.128937233s: None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1751 filtered out; finished in 1.30s
+caddy processes: 1
+[bench] admin socket /home/admin/fadogen-bench/app/caddy/admin.sock mode 600
+[bench] admin witness, HTTP port from the pod: (Some(0), "301")
+[bench] admin read from the pod: (Some(7), "000")
+[bench] admin read from the pod, Host forged: (Some(7), "000")
+[bench] admin load from the pod, Host forged: (Some(7), "000")
+[bench] reload through the socket: Ok(())
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1751 filtered out; finished in 0.48s
+test domain::services::caddy::admin_socket_tests::a_killed_proxy_local_restarts_over_its_stale_socket ... ok
+test domain::services::caddy::admin_socket_tests::a_socket_path_too_long_stops_caddy_instead_of_leaving_it_without_api ... ok
+test domain::services::caddy::admin_socket_tests::the_proxy_local_serves_its_admin_api_on_the_private_socket_only ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1749 filtered out; finished in 0.60s
+     21 profile="fusermount3"
+      6 profile="unprivileged_userns"
+      2 profile="/usr/sbin/cupsd"
+AppArmor DENIED, every boot: 29
