@@ -85,6 +85,18 @@ impl AppState {
             crate::domain::services::mode::user_mode_networking::check(&self.podman).await;
     }
 
+    /// Reads the transport of the Windows drives in a running WSL Machine
+    /// and keeps the outcome for the mode status, each read replacing the
+    /// one before. Nothing is read on a platform whose Machine is not WSL.
+    pub async fn refresh_drive_transport_warning(&self) {
+        *self.drive_transport_warning.write().await =
+            crate::domain::services::mode::drive_transport::check(
+                &self.podman,
+                crate::domain::services::mode::Platform::current(),
+            )
+            .await;
+    }
+
     /// Persists a failure in the startup reconciliation slot,
     /// Startup-owned: the recovery path of every failure with no caller,
     /// or no direct same-state retry, to surface it, read by the
@@ -278,6 +290,11 @@ pub struct AppState {
     /// [`Self::linger_warning`] is, in a slot of its own.
     pub user_mode_networking_warning:
         Arc<RwLock<Option<crate::domain::services::mode::model::HostWarning>>>,
+    /// The Windows drives found served over 9p, as the last read left it,
+    /// read where [`Self::linger_warning`] is and written once the Machine
+    /// runs, in a slot of its own.
+    pub drive_transport_warning:
+        Arc<RwLock<Option<crate::domain::services::mode::model::HostWarning>>>,
     /// Latest `mode:image-pull-progress` payload of every batch still
     /// running, keyed by batch identity and mirrored by the decorated
     /// emitter below: a pull can start before the frontend mounts its
@@ -421,6 +438,7 @@ impl AppState {
             linger_warning: Arc::new(RwLock::new(None)),
             network_online_warning: Arc::new(RwLock::new(None)),
             user_mode_networking_warning: Arc::new(RwLock::new(None)),
+            drive_transport_warning: Arc::new(RwLock::new(None)),
             image_pull_live,
             shell_warnings: tokio::sync::watch::Sender::new(None),
             bundled_settled: tokio::sync::watch::Sender::new(false),

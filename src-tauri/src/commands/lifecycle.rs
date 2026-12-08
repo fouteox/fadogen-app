@@ -311,6 +311,10 @@ pub(crate) async fn reconcile_container_workloads(
             return Some(e);
         }
     };
+    // The transport of the Windows drives is read once the Machine runs,
+    // which `findmnt` needs: the user can change it behind the app between
+    // two launches.
+    state.refresh_drive_transport_warning().await;
     {
         // Best-effort early exit, deliberately without the lock: the last
         // container project went Native while the Machine was booting, and

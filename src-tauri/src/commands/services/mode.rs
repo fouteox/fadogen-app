@@ -88,6 +88,9 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
         status
             .host_warnings
             .extend(state.user_mode_networking_warning.read().await.clone());
+        status
+            .host_warnings
+            .extend(state.drive_transport_warning.read().await.clone());
     }
     // The newest live pull batch, whichever path emits it: a frontend that
     // mounted after the first progress event catches up through the polled
@@ -995,6 +998,10 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
         // And the networking mode of a WSL Machine that was there before the
         // app, only read too: the gesture that changes it stops the Machine.
         state.refresh_user_mode_networking_warning().await;
+        // And the transport of the Windows drives, read in the Machine the
+        // reconciliation above left running: the gesture that changes it
+        // stops every WSL distribution.
+        state.refresh_drive_transport_warning().await;
         Ok(())
     }
 

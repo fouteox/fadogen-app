@@ -157,6 +157,20 @@ describe("the host warnings of the Engine card", () => {
     expect(container.querySelector("code")?.textContent).toBe(warning.command);
   });
 
+  test("shows the setting of drives over 9p, then the commands that apply it", async () => {
+    const warning: HostWarning = {
+      kind: "drivesOver9p",
+      file: "%USERPROFILE%\\.wslconfig",
+      setting: "[wsl2]\nvirtiofs=true",
+      command: "wsl --shutdown\npodman machine start",
+    };
+    const { container } = await renderCard({ ...modeStatus([]), hostWarnings: [warning] });
+    expect(screen.getByText(/over 9p, the default of WSL/)).toBeTruthy();
+    const blocks = [...container.querySelectorAll("code")];
+    expect(blocks.map((code) => code.textContent)).toEqual([warning.setting, warning.command]);
+    expect(blocks.every((code) => code.classList.contains("whitespace-pre-wrap"))).toBe(true);
+  });
+
   test("lets a poll clear one warning and leave the other", async () => {
     const { container, observe } = await renderCard({
       ...localHostStatus(),

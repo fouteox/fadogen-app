@@ -12,6 +12,7 @@ pub mod copy_due;
 pub mod copy_witness;
 pub mod data_copy;
 pub mod database;
+pub mod drive_transport;
 pub mod engine;
 pub mod env_services;
 pub mod garage_member;

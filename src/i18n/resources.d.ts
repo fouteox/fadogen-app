@@ -715,6 +715,7 @@ export default interface Resources {
     "You must be an admin to remove members.": "You must be an admin to remove members.",
     "You need to be part of a team to continue. Create a new team or join an existing one.": "You need to be part of a team to continue. Create a new team or join an existing one.",
     "You're up to date!": "You're up to date!",
+    "Your Windows drives reach the Podman Machine over 9p, the default of WSL: every page and every PHP command of a project in a pod runs several times slower than over virtiofs. Fadogen never changes this setting of WSL, which Microsoft calls experimental and which holds for all your distributions. To serve the drives over virtiofs, put these lines in {{file}}, under its [wsl2] section if it already has one, then run the commands below, knowing that the first one stops every WSL distribution of yours:": "Your Windows drives reach the Podman Machine over 9p, the default of WSL: every page and every PHP command of a project in a pod runs several times slower than over virtiofs. Fadogen never changes this setting of WSL, which Microsoft calls experimental and which holds for all your distributions. To serve the drives over virtiofs, put these lines in {{file}}, under its [wsl2] section if it already has one, then run the commands below, knowing that the first one stops every WSL distribution of yours:",
     "Your data": "Your data",
     "Your files will not be deleted, only removed from Fadogen.": "Your files will not be deleted, only removed from Fadogen.",
     "Your name": "Your name",
