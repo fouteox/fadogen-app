@@ -121,13 +121,6 @@ pub async fn start_caddy_internal(
 /// How long a stopped orphan Caddy is given to let go of port 80.
 const ORPHAN_RELEASE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-fn port_in_use(user: &PortUser) -> ServiceError {
-    ServiceError::PortInUse {
-        port: user.port,
-        process_info: format!("{} (PID {})", user.process_name, user.pid),
-    }
-}
-
 /// Frees port 80 from a Caddy an earlier run of the app left behind, as the
 /// start of PHP-FPM stops its own orphan. No Caddy of this run is recorded
 /// when this is reached, so every process serving the app's Caddyfile is an
@@ -151,7 +144,7 @@ async fn stop_orphan_caddy(occupant: PortUser) -> Result<()> {
             "[Caddy] Port {} is already in use by {} (PID {})",
             HTTP_PORT, occupant.process_name, occupant.pid
         );
-        return Err(port_in_use(&occupant));
+        return Err(port_check::port_in_use(&occupant));
     }
 
     for orphan_pid in orphans {
@@ -169,7 +162,7 @@ async fn stop_orphan_caddy(occupant: PortUser) -> Result<()> {
             "[Caddy] Port {} still in use by {} (PID {}) after the orphan stopped",
             HTTP_PORT, still.process_name, still.pid
         );
-        return Err(port_in_use(&still));
+        return Err(port_check::port_in_use(&still));
     }
     info!("[Caddy] Orphan stopped, port {} free", HTTP_PORT);
     Ok(())
