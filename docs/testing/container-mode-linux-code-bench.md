@@ -16,8 +16,12 @@ through `make test-linux-bench LINUX_BENCH_DISTRO=debian`, `fedora`, `ubuntu` or
 `images:fedora/45/cloud`, `images:ubuntu/26.04/cloud` and
 `images:ubuntu/26.04/desktop`. The Fedora image ships no SELinux policy:
 `scripts/testing/disposable_vm.py` installs the targeted one, relabels the disk
-and boots the VM enforcing before the bench starts, as a stock Fedora runs. The
-measures below were taken before that, on the arm64 Tart VMs each section names.
+and boots the VM enforcing before the bench starts, as a stock Fedora runs.
+Since issue #477 it also has Podman retry a failed image download ten times, ten
+seconds apart, on every distribution: Docker Hub's CDN resets a download from
+the runners now and then, and the drop-in under `/etc/containers/containers.conf.d/`
+reaches the bench's own pulls and the app's alike. The measures below were taken
+before that, on the arm64 Tart VMs each section names.
 
 Since issue #445 a fourth project, `bench86`, makes the whole round trip on
 PHP 8.6, the others on 8.4: the held native services install both lines. Since
