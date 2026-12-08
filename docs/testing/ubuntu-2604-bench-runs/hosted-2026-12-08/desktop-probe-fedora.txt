@@ -1,0 +1,69 @@
+== image as created
+PRETTY_NAME="Fedora Linux 45"
+x86_64
+graphical.target
+Complete!
+Created symlink '/etc/systemd/system/default.target' → '/usr/lib/systemd/system/graphical.target'.
+== system
+PRETTY_NAME="Fedora Linux 45"
+x86_64
+systemd 262 (262.2-1.fc45)
+default target: graphical.target
+system state: degraded
+display-manager: active (/usr/lib/systemd/system/gdm.service)
+== cloud-init
+cloud-init.target: inactive
+cloud-init-local.service: inactive
+cloud-init-network.service: inactive
+cloud-init.service: inactive
+cloud-config.service: inactive
+cloud-final.service: inactive
+== network stack
+NetworkManager.service: active enabled
+NetworkManager-wait-online.service: active enabled
+systemd-networkd.service: active enabled
+systemd-networkd-wait-online.service: active enabled
+networking.service: inactive not-found
+ifupdown-wait-online.service: inactive not-found
+enp5s0:ethernet:connected:Wired connection 1
+lo:loopback:connected (externally):lo
+== network-online.target
+ActiveState=active
+ActiveEnterTimestamp=Tue 2026-12-08 10:49:19 UTC
+== units that want or require it, with their state this boot
+WantedBy rpc-statd.service inactive/dead enabled=static condition=no checked= entered=
+WantedBy cloud-config.service inactive/dead enabled=enabled condition=no checked= entered=
+WantedBy dnf-makecache.timer active/waiting enabled=enabled condition=yes checked=Tue 2026-12-08 10:49:16 UTC entered=Tue 2026-12-08 10:49:16 UTC
+WantedBy cloud-final.service inactive/dead enabled=enabled condition=no checked= entered=
+WantedBy nfs-idmapd.service inactive/dead enabled=static condition=no checked= entered=
+WantedBy nfs-mountd.service inactive/dead enabled=static condition=no checked= entered=
+WantedBy nfs-server.service inactive/dead enabled=disabled condition=no checked= entered=
+WantedBy iscsi.service inactive/dead enabled=indirect condition=no checked= entered=
+== polkit set-self-linger
+  vendor:            The systemd Project
+  implicit any:      yes
+  implicit inactive: yes
+  implicit active:   yes
+no rule names set-self-linger
+== with every active puller masked
+pullers: dnf-makecache.timer
+Created symlink '/etc/systemd/system/dnf-makecache.timer' → '/dev/null'.
+ActiveState=inactive
+NetworkManager-wait-online.service   loaded inactive dead Network Manager Wait Online
+systemd-networkd-wait-online.service loaded inactive dead Wait for Network to be Online
+Removed '/etc/systemd/system/dnf-makecache.timer'.
+== journal of the measured boot, network-online and wait-online
+[   12.241588] probe194-fedora-27968 systemd[1]: Starting NetworkManager-wait-online.service - Network Manager Wait Online...
+[   12.439598] probe194-fedora-27968 systemd[1]: Finished NetworkManager-wait-online.service - Network Manager Wait Online.
+[   12.438489] probe194-fedora-27968 audit[1]: SERVICE_START pid=1 uid=0 auid=4294967295 ses=4294967295 subj=system_u:system_r:init_t:s0 msg='unit=NetworkManager-wait-online comm="systemd" exe="/usr/lib/systemd/systemd" hostname=? addr=? terminal=? res=success'
+[   12.482828] probe194-fedora-27968 systemd[1]: Starting systemd-networkd-wait-online.service - Wait for Network to be Online...
+[   13.487933] probe194-fedora-27968 systemd[1]: Finished systemd-networkd-wait-online.service - Wait for Network to be Online.
+[   13.487489] probe194-fedora-27968 audit[1]: SERVICE_START pid=1 uid=0 auid=4294967295 ses=4294967295 subj=system_u:system_r:init_t:s0 msg='unit=systemd-networkd-wait-online comm="systemd" exe="/usr/lib/systemd/systemd" hostname=? addr=? terminal=? res=success'
+[   13.489044] probe194-fedora-27968 systemd[1]: Reached target network-online.target - Network is Online.
+[   21.032419] probe194-fedora-27968 systemd[1]: Stopped target network-online.target - Network is Online.
+[   21.038682] probe194-fedora-27968 systemd[1]: NetworkManager-wait-online.service: Deactivated successfully.
+[   21.038796] probe194-fedora-27968 systemd[1]: Stopped NetworkManager-wait-online.service - Network Manager Wait Online.
+[   21.038804] probe194-fedora-27968 audit[1]: SERVICE_STOP pid=1 uid=0 auid=4294967295 ses=4294967295 subj=system_u:system_r:init_t:s0 msg='unit=NetworkManager-wait-online comm="systemd" exe="/usr/lib/systemd/systemd" hostname=? addr=? terminal=? res=success'
+[   21.093804] probe194-fedora-27968 audit[1]: SERVICE_STOP pid=1 uid=0 auid=4294967295 ses=4294967295 subj=system_u:system_r:init_t:s0 msg='unit=systemd-networkd-wait-online comm="systemd" exe="/usr/lib/systemd/systemd" hostname=? addr=? terminal=? res=success'
+[   21.093923] probe194-fedora-27968 systemd[1]: systemd-networkd-wait-online.service: Deactivated successfully.
+[   21.094197] probe194-fedora-27968 systemd[1]: Stopped systemd-networkd-wait-online.service - Wait for Network to be Online.

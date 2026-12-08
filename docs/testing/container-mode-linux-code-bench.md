@@ -52,10 +52,13 @@ Distributions qualifiées, par ce banc et par celui de [#147](container-mode-lin
 | Debian 13    | 5.4.2  | aucune   | le plancher, `getcap` hors du `PATH`               |
 | Fedora 42    | 5.8.2  | SELinux  | no PHP prerequisite since fadogen-binaries#40      |
 | Ubuntu 26.04 | 5.7.0  | AppArmor | serveur et poste de bureau, image bâtie localement |
+| Fedora 45    | 6.2.1  | SELinux  | x86_64 on hosted runners only                      |
 
 Non mesuré, et ouvert quand même :
 
 - x86_64, toutes les VM étant arm64.
+
+Since 2026-12-07 the hosted runs of the VM benches workflow play the bench on x86_64 for Debian 13, Fedora 45 and Ubuntu 26.04 server and desktop, at every pull request that touches the crate. The run of `main` of 2026-12-08 is quoted in [the Ubuntu 26.04 note](container-mode-ubuntu-2604-bench.md#5-x86_64-and-the-debian-and-fedora-desktops), with the Podman each distribution ships then.
 
 Ubuntu 26.04, serveur et poste de bureau, s'ajoute le 2026-11-16 par le banc de [#194](https://github.com/fouteox/fadogen-app/issues/194), qui mesure aussi AppArmor, `network-online.target` sous NetworkManager et le refus du linger par une règle polkit durcie : voir [sa note](container-mode-ubuntu-2604-bench.md).
 
@@ -723,7 +726,7 @@ Zéro refus AVC sur toute la journée du banc, trois bascules, trois retours, la
 - L'interface : la carte du Moteur, les événements rendus, le tray, et l'assemblage du statut par la commande Tauri. La voie des tests ne monte pas l'app, et aucun build Tauri n'a été lancé.
 - De vrais Reverb et Garage. Garage demande un cluster initialisé et Reverb une application PHP, que le banc n'a pas montés. La passerelle qu'ils emprunteraient est celle que Mailpit et Typesense prouvent.
 - Le Caddy lancé par l'app sur 443 servant une requête, et la chaîne PKI de l'onboarding, qui demande `pkexec`.
-- Le refus du linger par une règle polkit durcie, et un poste de bureau sous NetworkManager : joués depuis par [le banc d'Ubuntu 26.04](container-mode-ubuntu-2604-bench.md). x86_64 reste non joué.
+- Le refus du linger par une règle polkit durcie, et un poste de bureau sous NetworkManager : joués depuis par [le banc d'Ubuntu 26.04](container-mode-ubuntu-2604-bench.md). x86_64 is played since on hosted runners: see [its section 5](container-mode-ubuntu-2604-bench.md#5-x86_64-and-the-debian-and-fedora-desktops).
 - Un démarrage à froid qui approcherait les 90 s.
 - L'interrupteur d'un projet sans quitter le mode, le balayage des orphelins à la suppression d'un projet, et Octane : hors de la liste du ticket.
 

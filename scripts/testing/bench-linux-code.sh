@@ -184,9 +184,7 @@ step 'launch pass again, without a reboot' ". ~/bench-env.sh; bench_test $tests:
 step 'admin API of the Proxy local out of reach of the pod' ". ~/bench-env.sh; bench_test $tests::linux_bench_keeps_the_admin_api_from_the_pod | grep 'bench\] \(admin\|reload\|log\)\|test result'"
 step 'admin socket of the pinned Caddy' ". ~/bench-env.sh; cd ~/fadogen/src-tauri && { FADOGEN_CADDY_BINARY=\$HOME/fadogen-bench/shared/caddy cargo test --locked --lib admin_socket_tests -- --ignored --test-threads=1 2>&1 || bench_failed admin_socket_tests; } | grep '^test '"
 if [ "${distro%-desktop}" = ubuntu ]; then
-  # The journal is persistent on Ubuntu, and the kernel transport read without
-  # -k, which implies -b, covers both boots of the bench, by profile.
-  step 'AppArmor denials' 'sudo journalctl _TRANSPORT=kernel --no-pager | grep "apparmor=\"DENIED\"" | grep -o "profile=\"[^\"]*\"" | sort | uniq -c; echo "AppArmor DENIED, every boot: $(sudo journalctl _TRANSPORT=kernel --no-pager | grep -c "apparmor=\"DENIED\"")"'
+  step 'AppArmor denials' 'bash ~/apparmor-denials.sh'
 fi
 if [ "$distro" = fedora ]; then
   # ausearch reads standard input when it is no terminal.

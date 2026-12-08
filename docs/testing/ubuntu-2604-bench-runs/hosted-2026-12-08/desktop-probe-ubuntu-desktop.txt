@@ -1,0 +1,67 @@
+== image as created
+PRETTY_NAME="Ubuntu 26.04.1 LTS"
+x86_64
+graphical.target
+Created symlink '/etc/systemd/system/default.target' → '/usr/lib/systemd/system/graphical.target'.
+== system
+PRETTY_NAME="Ubuntu 26.04.1 LTS"
+x86_64
+systemd 259 (259.9-0ubuntu0.1)
+default target: graphical.target
+system state: degraded
+display-manager: active (/usr/lib/systemd/system/gdm.service)
+== cloud-init
+cloud-init.target: inactive
+cloud-init-local.service: inactive
+cloud-init-network.service: inactive
+cloud-init.service: inactive
+cloud-config.service: inactive
+cloud-final.service: inactive
+== network stack
+NetworkManager.service: active enabled
+NetworkManager-wait-online.service: active enabled
+systemd-networkd.service: active enabled
+systemd-networkd-wait-online.service: failed enabled
+networking.service: inactive not-found
+ifupdown-wait-online.service: inactive not-found
+enp5s0:ethernet:connected:netplan-enp5s0
+lo:loopback:connected (externally):lo
+== network-online.target
+ActiveState=active
+ActiveEnterTimestamp=Tue 2026-12-08 10:46:50 UTC
+== units that want or require it, with their state this boot
+WantedBy fwupd-refresh.service inactive/dead enabled=static condition=no checked= entered=
+WantedBy cups-browsed.service active/running enabled=enabled condition=yes checked=Tue 2026-12-08 10:46:50 UTC entered=Tue 2026-12-08 10:46:50 UTC
+WantedBy whoopsie.service inactive/dead enabled=static condition=yes checked=Tue 2026-12-08 10:46:50 UTC entered=Tue 2026-12-08 10:46:50 UTC
+WantedBy cloud-config.service inactive/dead enabled=enabled condition=no checked= entered=
+WantedBy cloud-final.service inactive/dead enabled=enabled condition=no checked= entered=
+== polkit set-self-linger
+  vendor:            The systemd Project
+  implicit any:      yes
+  implicit inactive: yes
+  implicit active:   yes
+no rule names set-self-linger
+== with every active puller masked
+pullers: cups-browsed.service
+whoopsie.service
+Created symlink '/etc/systemd/system/cups-browsed.service' → '/dev/null'.
+Created symlink '/etc/systemd/system/whoopsie.service' → '/dev/null'.
+Masking 'whoopsie.service', but its triggering units are still active:
+whoopsie.path
+ActiveState=inactive
+NetworkManager-wait-online.service   loaded inactive dead Network Manager Wait Online
+systemd-networkd-wait-online.service loaded inactive dead Wait for Network to be Online
+Removed '/etc/systemd/system/cups-browsed.service'.
+Removed '/etc/systemd/system/whoopsie.service'.
+== journal of the measured boot, network-online and wait-online
+[    8.091329] probe194-ubuntu-desktop-7918 systemd[1]: Starting systemd-networkd-wait-online.service - Wait for Network to be Online...
+[   10.462312] probe194-ubuntu-desktop-7918 systemd[1]: Starting NetworkManager-wait-online.service - Network Manager Wait Online...
+[   10.682187] probe194-ubuntu-desktop-7918 systemd[1]: Finished NetworkManager-wait-online.service - Network Manager Wait Online.
+[  128.360275] probe194-ubuntu-desktop-7918 systemd-networkd-wait-online[745]: Timeout occurred while waiting for network connectivity.
+[  128.362357] probe194-ubuntu-desktop-7918 systemd[1]: systemd-networkd-wait-online.service: Main process exited, code=exited, status=1/FAILURE
+[  128.362546] probe194-ubuntu-desktop-7918 systemd[1]: systemd-networkd-wait-online.service: Failed with result 'exit-code'.
+[  128.362996] probe194-ubuntu-desktop-7918 systemd[1]: Failed to start systemd-networkd-wait-online.service - Wait for Network to be Online.
+[  128.364226] probe194-ubuntu-desktop-7918 systemd[1]: Reached target network-online.target - Network is Online.
+[  130.373734] probe194-ubuntu-desktop-7918 systemd[1]: Stopped target network-online.target - Network is Online.
+[  130.374080] probe194-ubuntu-desktop-7918 systemd[1]: NetworkManager-wait-online.service: Deactivated successfully.
+[  130.374158] probe194-ubuntu-desktop-7918 systemd[1]: Stopped NetworkManager-wait-online.service - Network Manager Wait Online.
