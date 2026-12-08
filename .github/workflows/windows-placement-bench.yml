@@ -1,0 +1,53 @@
+name: Windows placement bench
+
+# Where a Container-mode project lives under Windows, issue #225: its tree on
+# C: through the 9p mount, vendor alone in a volume, or the whole tree in the
+# WSL machine of Podman. Opt-in like the Windows WSL bench: GitHub does not
+# guarantee the nested virtualization the machine needs. See
+# docs/testing/container-mode-windows-placement-bench.md.
+on:
+  workflow_dispatch:
+    inputs:
+      podman_version:
+        description: Podman release whose Windows client creates the machine, 6.1.2 being the client of the latency runs of #148
+        type: string
+        required: true
+        default: 6.1.2
+
+concurrency:
+  group: windows-placement-bench-${{ github.ref }}-${{ inputs.podman_version }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Every measure logs its own outcome and the script goes on: one refusal
+      # must not hide what the others would show.
+      - name: Measure
+        shell: pwsh
+        env:
+          PODMAN_VERSION: ${{ inputs.podman_version }}
+        run: ./scripts/testing/windows-wsl-bench/placement.ps1 -LogDir "$env:RUNNER_TEMP\bench-logs"
+
+      - name: Summarize
+        if: always()
+        shell: pwsh
+        run: |
+          $summary = "$env:RUNNER_TEMP\bench-logs\summary.md"
+          if (Test-Path $summary) { Get-Content $summary | Add-Content $env:GITHUB_STEP_SUMMARY }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-placement-bench-${{ inputs.podman_version }}
+          path: ${{ runner.temp }}\bench-logs
+          if-no-files-found: warn
