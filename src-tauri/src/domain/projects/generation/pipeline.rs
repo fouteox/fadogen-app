@@ -638,7 +638,7 @@ mod tests {
     fn test_tooling() -> GenerationTooling {
         GenerationTooling {
             php_cli: "/tools/php84/php-cli".into(),
-            php_ini_scan_dir: "/conf/php/8.4".into(),
+            php_config_dir: "/conf/php/8.4".into(),
             composer_phar: "/tools/composer.phar".into(),
             vp: Some("/tools/vp/bin/vp".into()),
             server_cert: "/pki/server.crt".into(),
@@ -836,13 +836,11 @@ mod tests {
         assert_eq!(worktree_files(&project), committed_tree(&project));
 
         // Every PHP command loads the php.ini of the project's version.
+        let ini_env = crate::infra::paths::php_ini_env(Path::new("/conf/php/8.4"));
         for call in calls.iter().filter(|call| call.program == php) {
-            assert_eq!(
-                call.env("PHP_INI_SCAN_DIR"),
-                Some("/conf/php/8.4/"),
-                "{}",
-                call.step
-            );
+            for (key, value) in &ini_env {
+                assert_eq!(call.env(key), value.to_str(), "{} {key}", call.step);
+            }
         }
 
         // The Bun version resolved ahead of the pipeline pins the manager,

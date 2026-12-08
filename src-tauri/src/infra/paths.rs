@@ -269,7 +269,8 @@ pub fn php_binary_path(version: &str, binary_type: &str) -> Result<PathBuf> {
     Ok(php_version_dir(version)?.join(format!("php-{}{}", binary_type, exe_extension())))
 }
 
-/// Creates a PHP CLI Command with PHP_INI_SCAN_DIR configured for correct php.ini loading.
+/// Creates a PHP CLI Command with the configuration environment of its version,
+/// see [`php_ini_env`].
 pub fn php_command(version: &str) -> Result<std::process::Command> {
     Ok(php_command_at(
         &php_binary_path(version, "cli")?,
@@ -285,8 +286,22 @@ pub fn php_command_at(
     config_dir: &std::path::Path,
 ) -> std::process::Command {
     let mut cmd = super::command::silent_cmd(binary);
-    cmd.env("PHP_INI_SCAN_DIR", format!("{}/", config_dir.display()));
+    for (key, value) in php_ini_env(config_dir) {
+        cmd.env(key, value);
+    }
     cmd
+}
+
+/// The directory PHP scans for the additional ini files of a version whose
+/// config directory is `config_dir`, see [`fadogen_shim::php_ini::scan_dir_of`].
+pub fn php_scan_dir_of(config_dir: &std::path::Path) -> PathBuf {
+    fadogen_shim::php_ini::scan_dir_of(config_dir)
+}
+
+/// The environment every native PHP of a version runs with, the one the
+/// shim gives it too, see [`fadogen_shim::php_ini::env`].
+pub fn php_ini_env(config_dir: &std::path::Path) -> Vec<(&'static str, std::ffi::OsString)> {
+    fadogen_shim::php_ini::env(config_dir)
 }
 
 /// Returns the extensions directory for a PHP version.
