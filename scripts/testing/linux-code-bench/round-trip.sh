@@ -47,7 +47,7 @@ if [ "${BENCH_DROP_NATIVE_PHP:-}" = 1 ]; then
   target=$(cd ~/fadogen/src-tauri && cargo metadata --format-version 1 --no-deps | jq -r .target_directory)
   shim=$FADOGEN_LINUX_BENCH_DATA/shell/bin/php
   install -D "$target/debug/fadogen-shim" "$shim"
-  echo "index: $(tr '\0' ' ' <"$FADOGEN_LINUX_BENCH_DATA/shell/container-projects")"
+  echo "index: $(tr '\0' ' ' <"$FADOGEN_LINUX_BENCH_DATA/shell/projects")"
   terminal=$(cd ~/Sites/$name/app && "$shim" -r 'echo PHP_VERSION, " ", getcwd();' </dev/null 2>&1)
   echo "terminal: $terminal"
   case $terminal in

@@ -7,10 +7,10 @@
 //!
 //! Flow:
 //! 1. Unless `FADOGEN_PHP=host` asks for the host's PHP, look the CWD up in
-//!    the index of the projects in Container mode, `<app_data>/shell/
-//!    container-projects`: inside one, run `php`, or `composer` when the
-//!    run is the composer wrapper beside the shim, in its PHP member
-//!    through `podman exec`, once the member is seen running
+//!    the index of the projects, `<app_data>/shell/projects`: inside one in
+//!    Container mode, run `php`, or `composer` when the run is the
+//!    composer wrapper beside the shim, in its PHP member through
+//!    `podman exec`, once the member is seen running
 //! 2. Otherwise search for a `.tool-versions` file from the CWD upward and
 //!    read its `php <version>` line, else read `php.default` in the storage
 //! 3. Point `PHP_INI_SCAN_DIR` at that version's config directory
@@ -25,7 +25,7 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio, exit};
 
-use fadogen_shim::pods::{self, Index, PodRun};
+use fadogen_shim::projects::{self, Index, PodRun};
 
 #[cfg(windows)]
 const EXE_EXT: &str = ".exe";
@@ -49,11 +49,13 @@ fn main() {
     debug!("bin_dir={}", bin_dir.display());
     let args: Vec<OsString> = env::args_os().skip(1).collect();
 
-    if env::var_os(pods::HOST_OVERRIDE.0).is_some_and(|value| value == pods::HOST_OVERRIDE.1) {
+    if env::var_os(projects::HOST_OVERRIDE.0)
+        .is_some_and(|value| value == projects::HOST_OVERRIDE.1)
+    {
         debug!(
             "{}={}: the host's PHP",
-            pods::HOST_OVERRIDE.0,
-            pods::HOST_OVERRIDE.1
+            projects::HOST_OVERRIDE.0,
+            projects::HOST_OVERRIDE.1
         );
     } else if let Some(index) = read_index()
         && let Ok(cwd) = env::current_dir()
@@ -89,13 +91,12 @@ fn main() {
     exit(1);
 }
 
-/// The index of the projects in Container mode, beside the directory the
-/// shim runs from. `None` when there is none, or none this shim can read:
-/// every run then stays on the host, as before the first project went
-/// into its pod.
+/// The index of the projects, beside the directory the shim runs from.
+/// `None` when there is none, or none this shim can read: every run then
+/// stays on the host, as before the app first wrote it.
 fn read_index() -> Option<Index> {
     let shell_dir = env::current_exe().ok()?.parent()?.parent()?.to_path_buf();
-    let path = shell_dir.join(pods::INDEX_FILE);
+    let path = shell_dir.join(projects::INDEX_FILE);
     let bytes = std::fs::read(&path).ok()?;
     let index = Index::parse(&bytes);
     if index.is_none() {
@@ -117,15 +118,15 @@ fn pins_php(dir: &Path) -> bool {
 /// than the Engine's own refusal.
 fn run_in_pod(index: &Index, run: &PodRun<'_>, bin_dir: &Path, args: &[OsString]) -> ! {
     let connection = index.connection.as_deref();
-    let container = &run.project.container;
-    let root = run.project.root.display();
+    let container = run.container;
+    let root = run.root.display();
     debug!(
         "{root} runs in Container mode: {container}, in {}",
         run.workdir
     );
 
     let probe = Command::new("podman")
-        .args(pods::running_args(connection, container))
+        .args(projects::running_args(connection, container))
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
@@ -136,8 +137,8 @@ fn run_in_pod(index: &Index, run: &PodRun<'_>, bin_dir: &Path, args: &[OsString]
                 "fadogen-shim: {root} runs in Container mode, and its PHP member {container} \
                  is not running. Switch the project on in Fadogen, or set {}={} to run the \
                  PHP of this computer instead.",
-                pods::HOST_OVERRIDE.0,
-                pods::HOST_OVERRIDE.1
+                projects::HOST_OVERRIDE.0,
+                projects::HOST_OVERRIDE.1
             );
             exit(1);
         }
@@ -156,7 +157,7 @@ fn run_in_pod(index: &Index, run: &PodRun<'_>, bin_dir: &Path, args: &[OsString]
     };
     let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let mut cmd = Command::new("podman");
-    cmd.args(pods::exec_args(connection, run, tty, program, rest));
+    cmd.args(projects::exec_args(connection, run, tty, program, rest));
     let error = hand_over(cmd);
     eprintln!("fadogen-shim: failed to execute podman: {error}");
     exit(1);

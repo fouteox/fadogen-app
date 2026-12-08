@@ -500,12 +500,12 @@ pub fn shims_dir() -> Result<PathBuf> {
     Ok(shims_dir_in(app_data_dir()?))
 }
 
-/// The index of the projects in Container mode, which the shim reads beside
+/// The index of the projects and their mode, which the shim reads beside
 /// `shims_dir()`.
-pub fn container_projects_index() -> Result<PathBuf> {
+pub fn project_index() -> Result<PathBuf> {
     Ok(app_data_dir()?
         .join("shell")
-        .join(fadogen_shim::pods::INDEX_FILE))
+        .join(fadogen_shim::projects::INDEX_FILE))
 }
 
 /// The POSIX script the shell startup files source to put `shims_dir()` on

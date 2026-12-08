@@ -163,16 +163,22 @@ exit 9
 /// answers whether the member runs with `running`.
 fn container_project(install: &Install, running: &str) -> PathBuf {
     let root = fs::canonicalize(&install.out).unwrap();
-    let index = fadogen_shim::pods::Index {
+    let index = fadogen_shim::projects::Index {
         connection: None,
-        projects: vec![fadogen_shim::pods::Project {
+        projects: vec![fadogen_shim::projects::Project {
             root: root.clone(),
-            engine_root: "/srv/shop".into(),
-            container: "fadogen-shop-php".into(),
+            php: fadogen_shim::projects::Php::Pod {
+                engine_root: "/srv/shop".into(),
+                container: "fadogen-shop-php".into(),
+            },
         }],
     };
     let shell = install.php.parent().unwrap().parent().unwrap();
-    fs::write(shell.join(fadogen_shim::pods::INDEX_FILE), index.render()).unwrap();
+    fs::write(
+        shell.join(fadogen_shim::projects::INDEX_FILE),
+        index.render(),
+    )
+    .unwrap();
     fs::write(root.join(".tool-versions"), "php 8.4\n").unwrap();
     fs::write(install.out.join("running"), running).unwrap();
     let tools = install.out.join("tools");

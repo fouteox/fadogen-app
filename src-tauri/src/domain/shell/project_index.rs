@@ -1,14 +1,15 @@
-//! The index of the projects in Container mode, which the `php` shim reads
-//! to run a terminal's PHP in the pod of such a project
-//! ([`fadogen_shim::pods`]).
+//! The index of the projects and their mode, which the `php` shim reads to
+//! run a terminal's PHP in the pod of a project in Container mode, and on
+//! the host in a project in Native mode, nested in the tree of a Container
+//! one or not ([`fadogen_shim::projects`]).
 //!
 //! It is rewritten whole from the projects' rows, never edited: at launch,
-//! after every per-project mode gesture and after every deletion, so an
-//! index a crash left behind converges at the next of them.
+//! after every creation, per-project mode gesture and deletion, so an index
+//! a crash left behind converges at the next of them.
 
 use std::path::{Path, PathBuf};
 
-use fadogen_shim::pods::{self, Index};
+use fadogen_shim::projects::{self as shim, Index, Php};
 
 use crate::domain::projects::{DevMode, Project};
 use crate::domain::services::error::{Result, ServiceError};
@@ -19,10 +20,11 @@ use crate::infra::files::{Mode, install_file};
 use crate::infra::paths;
 use crate::infra::podman::{Channel, DEFAULT_MACHINE_NAME};
 
-/// The index of `projects` on `platform`: every project in Container mode,
-/// whatever the state of its pod, the shim saying so when the member does
-/// not run. A project whose tree the platform cannot name in the Engine,
-/// or whose slug cannot be read, has no member and is left out.
+/// The index of `projects` on `platform`: every project, a Native one on
+/// the host, a Container one in its PHP member whatever the state of its
+/// pod, the shim saying so when the member does not run. A Container
+/// project whose tree the platform cannot name in the Engine, or whose
+/// slug cannot be read, has no member and is left out.
 pub fn index_of(projects: &[Project], platform: Platform) -> Index {
     let connection = match platform.podman_channel() {
         Channel::Machine => Some(DEFAULT_MACHINE_NAME.to_string()),
@@ -30,14 +32,20 @@ pub fn index_of(projects: &[Project], platform: Platform) -> Index {
     };
     let projects = projects
         .iter()
-        .filter(|project| project.mode == DevMode::Container)
         .filter_map(|project| {
-            let slug = slug_from_local_url(project).ok()?;
             let root = Path::new(&project.path);
-            Some(pods::Project {
-                engine_root: platform.machine_path(root).ok()?,
+            let php = match project.mode {
+                DevMode::Native => Php::Host,
+                DevMode::Container => Php::Pod {
+                    engine_root: platform.machine_path(root).ok()?,
+                    container: catalog::project_php_container_name(
+                        &slug_from_local_url(project).ok()?,
+                    ),
+                },
+            };
+            Some(shim::Project {
                 root: as_a_terminal_names_it(root),
-                container: catalog::project_php_container_name(&slug),
+                php,
             })
         })
         .collect();
@@ -62,7 +70,7 @@ fn as_a_terminal_names_it(root: &Path) -> PathBuf {
 
 /// Rewrites the index from `projects`, every row of the database.
 pub fn write(projects: &[Project]) -> Result<()> {
-    let path = paths::container_projects_index()?;
+    let path = paths::project_index()?;
     write_to(&path, projects, Platform::current())
 }
 
@@ -72,7 +80,7 @@ fn write_to(path: &Path, projects: &[Project], platform: Platform) -> Result<()>
     }
     install_file(path, &index_of(projects, platform).render(), Mode::Regular).map_err(|e| {
         ServiceError::InitFailed(format!(
-            "the index of the projects in Container mode was not written to {}: {e}",
+            "the index of the projects was not written to {}: {e}",
             path.display()
         ))
     })?;
@@ -104,23 +112,34 @@ mod tests {
     }
 
     #[test]
-    fn the_index_lists_the_container_projects_and_their_php_member() {
+    fn the_index_lists_each_project_where_it_runs_php() {
         // Trees that do not exist keep their path, as they would on a host
         // where no link leads to them.
         let shop = crate::domain::units::model::test_tree("/Users/dev/My Projects/shop");
+        let admin = shop.join("packages").join("admin");
+        let mut on_default = project("admin", &admin.display().to_string(), DevMode::Native);
+        on_default.php_version = crate::domain::projects::model::VERSION_DEFAULT.into();
         let projects = [
             project("shop", &shop.display().to_string(), DevMode::Container),
-            project("blog", "/Users/dev/blog", DevMode::Native),
+            on_default,
         ];
         let index = index_of(&projects, Platform::MACOS_ARM64);
         assert_eq!(index.connection.as_deref(), Some("podman-machine-default"));
         assert_eq!(
             index.projects,
-            vec![pods::Project {
-                root: shop.clone(),
-                engine_root: shop.display().to_string(),
-                container: "fadogen-shop-php".into(),
-            }]
+            vec![
+                shim::Project {
+                    root: shop.clone(),
+                    php: Php::Pod {
+                        engine_root: shop.display().to_string(),
+                        container: "fadogen-shop-php".into(),
+                    },
+                },
+                shim::Project {
+                    root: admin,
+                    php: Php::Host,
+                },
+            ]
         );
     }
 
@@ -144,7 +163,13 @@ mod tests {
         // named on any host the tests run on.
         let projects = [project("shop", r"C:\Users\dev\shop", DevMode::Container)];
         let index = index_of(&projects, windows);
-        assert_eq!(index.projects[0].engine_root, "/mnt/c/Users/dev/shop");
+        assert_eq!(
+            index.projects[0].php,
+            Php::Pod {
+                engine_root: "/mnt/c/Users/dev/shop".into(),
+                container: "fadogen-shop-php".into(),
+            }
+        );
         assert_eq!(index.projects[0].root, Path::new(r"C:\Users\dev\shop"));
     }
 
@@ -166,31 +191,38 @@ mod tests {
             index.projects[0].root,
             std::fs::canonicalize(&real).unwrap()
         );
-        assert_eq!(index.projects[0].engine_root, link.display().to_string());
+        assert_eq!(
+            index.projects[0].php,
+            Php::Pod {
+                engine_root: link.display().to_string(),
+                container: "fadogen-shop-php".into(),
+            }
+        );
     }
 
     #[test]
     fn the_written_index_is_the_one_the_shim_reads() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("shell").join(pods::INDEX_FILE);
+        let path = dir.path().join("shell").join(shim::INDEX_FILE);
         let projects = [project("shop", "/Users/dev/shop", DevMode::Container)];
         write_to(&path, &projects, Platform::MACOS_ARM64).unwrap();
         assert_eq!(
             Index::parse(&std::fs::read(&path).unwrap()),
             Some(index_of(&projects, Platform::MACOS_ARM64))
         );
-        // A project leaving the Container mode leaves the index.
+        // A project leaving the Container mode runs on the host again.
         write_to(
             &path,
             &[project("shop", "/Users/dev/shop", DevMode::Native)],
             Platform::MACOS_ARM64,
         )
         .unwrap();
-        assert!(
+        assert_eq!(
             Index::parse(&std::fs::read(&path).unwrap())
                 .unwrap()
-                .projects
-                .is_empty()
+                .projects[0]
+                .php,
+            Php::Host
         );
     }
 }

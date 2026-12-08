@@ -5,11 +5,11 @@
 //! - Puts the shims directory, which holds nothing else, first on PATH
 //! - Node.js shims (node, npm, npx) are managed by vp (`vp env setup`)
 
-pub mod container_projects;
 mod extract;
 mod integration;
 #[cfg(unix)]
 mod login;
+pub mod project_index;
 mod warning;
 mod wrappers;
 
