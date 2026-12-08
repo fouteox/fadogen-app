@@ -52,13 +52,26 @@ function Add-Failure([string] $what) {
     "FAILED $what"
 }
 
+# Measure-Step of common.ps1, where a step that throws also fails the bench:
+# its checks after the throw never ran. The parameters do not reuse the names
+# of Measure-Step's, which the body would otherwise see through dynamic scope.
+function Invoke-Step([string] $stepName, [scriptblock] $stepBody) {
+    Measure-Step $stepName {
+        try {
+            & $stepBody
+        } catch {
+            Add-Failure "$stepName threw: $_"
+        }
+    }
+}
+
 # Runs one ignored test of the bench, keeps its whole output in a file of its
 # own, and returns the lines it printed for the bench.
 function Invoke-BenchTest([string] $test) {
     $out = Join-Path $LogDir "$test.log"
     Push-Location $crate
     try {
-        cargo test --locked --lib "$tests::$test" -- --ignored --nocapture --exact *> $out
+        cargo test --locked --lib "${tests}::$test" -- --ignored --nocapture --exact *> $out
         $code = $LASTEXITCODE
     } finally {
         Pop-Location
@@ -100,24 +113,24 @@ function Invoke-NativePhp([string[]] $phpArgs) {
 # Proxy local, and returns with the data, over the current transport.
 function Invoke-RoundTrip([string] $transport) {
     $env:FADOGEN_WINDOWS_BENCH_TRANSPORT = $transport
-    Measure-Step "enter over $transport" {
+    Invoke-Step "enter over $transport" {
         Invoke-BenchTest windows_bench_enters_the_container_mode
     }
-    Measure-Step "the drive transport read over $transport" {
+    Invoke-Step "the drive transport read over $transport" {
         Invoke-BenchTest windows_bench_reads_the_drive_transport
     }
-    Measure-Step "write probe over $transport" {
+    Invoke-Step "write probe over $transport" {
         Invoke-BenchTest windows_bench_probes_the_project_write
     }
     $port = (Read-BenchValue windows_bench_enters_the_container_mode 'port') -replace '\D', ''
     Write-Log "published port $port"
-    Measure-Step "read from the pod over $transport" {
+    Invoke-Step "read from the pod over $transport" {
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
         $read = Invoke-Request @("http://127.0.0.1:$port/bench/read")
         "first answer after $($clock.Elapsed.TotalSeconds) s"
         if (-not $read) { Add-Failure "read from the pod over $transport"; return }
         $read
-        $json = $read | ConvertFrom-Json
+        $json = $read | ConvertFrom-Json -ErrorAction Stop
         # The peer the database of the pod sees, and the one the native
         # MariaDB sees when the pod reaches it through the host gateway.
         "db peer seen by the database of the pod: $($json.db_peer)"
@@ -127,11 +140,15 @@ function Invoke-RoundTrip([string] $transport) {
         if (@($json.rows) -notcontains 'native-1') { Add-Failure "native rows copied into the pod over $transport" }
         foreach ($round in 1..3) {
             $clock.Restart()
-            curl.exe -s -m 60 -o NUL "http://127.0.0.1:$port/bench/serve"
-            "warm request $round in $($clock.Elapsed.TotalSeconds) s"
+            $status = curl.exe -s -m 60 -o NUL -w '%{http_code}' "http://127.0.0.1:$port/bench/serve"
+            if ($LASTEXITCODE -ne 0 -or $status -ne '200') {
+                Add-Failure "warm request $round over $transport, curl exit $LASTEXITCODE, status $status"
+            } else {
+                "warm request $round in $($clock.Elapsed.TotalSeconds) s"
+            }
         }
     }
-    Measure-Step "write from the pod over $transport" {
+    Invoke-Step "write from the pod over $transport" {
         $label = "pod$transport"
         $written = Invoke-Request @("http://127.0.0.1:$port/bench/write/$label") 3
         $written
@@ -142,28 +159,28 @@ function Invoke-RoundTrip([string] $transport) {
             Add-Failure "a file written by the pod over $transport reaches C:"
         }
     }
-    Measure-Step "launch pass over $transport" {
+    Invoke-Step "launch pass over $transport" {
         Invoke-BenchTest windows_bench_replays_the_launch_pass
     }
-    Measure-Step "through the Proxy local over $transport" {
+    Invoke-Step "through the Proxy local over $transport" {
         $served = Invoke-Request @('-k', '--resolve', "${projectName}.dev.localhost:443:127.0.0.1", "https://${projectName}.dev.localhost/bench/serve") 10
         $served
         if (-not "$served".Contains('"php":"8.4.')) { Add-Failure "the Proxy local serves the pod over $transport" }
     }
-    Measure-Step "return over $transport" {
+    Invoke-Step "return over $transport" {
         Invoke-BenchTest windows_bench_returns_to_native
     }
-    Measure-Step "read natively after $transport" {
+    Invoke-Step "read natively after $transport" {
         $native = Invoke-NativePhp @('bench-read.php', "pod$transport") | Out-String
         $native
-        $json = $native.Trim() | ConvertFrom-Json
+        $json = $native.Trim() | ConvertFrom-Json -ErrorAction Stop
         if (@($json.rows) -notcontains "pod$transport") { Add-Failure "the row the pod wrote over $transport comes back" }
         if ($json.native -ne 'seeded-natively') { Add-Failure "the native cache key stays after $transport" }
         if ($json.pod -ne "written-by-pod$transport") { Add-Failure "the cache key the pod wrote over $transport comes back" }
     }
 }
 
-Measure-Step 'host' {
+Invoke-Step 'host' {
     Get-ComputerInfo -Property OsName, OsVersion, OsBuildNumber, CsNumberOfLogicalProcessors, CsTotalPhysicalMemory | Format-List
     "USERPROFILE $env:USERPROFILE"
     Invoke-Wsl --version
@@ -172,27 +189,27 @@ Measure-Step 'host' {
     composer --version
 }
 
-Measure-Step "podman $env:PODMAN_VERSION from the release archive" {
+Invoke-Step "podman $env:PODMAN_VERSION from the release archive" {
     Install-Podman $env:PODMAN_VERSION $work
 }
 
-Measure-Step 'compile the bench' {
+Invoke-Step 'compile the bench' {
     Push-Location $crate
     try { cargo test --locked --lib --no-run 2>&1 | Select-Object -Last 3 } finally { Pop-Location }
     if ($LASTEXITCODE -ne 0) { Add-Failure 'compile the bench' }
 }
 
-Measure-Step 'the Engine is detected available' {
+Invoke-Step 'the Engine is detected available' {
     Invoke-BenchTest windows_bench_detects_an_available_engine
 }
 
 # The natives belong to the test that started them, as they belong to the
 # running app: it holds them until the release file appears.
-Measure-Step 'native services' {
+Invoke-Step 'native services' {
     $holderLog = Join-Path $LogDir 'holder.log'
     $script:holder = Start-Process -FilePath cargo -WorkingDirectory $crate -NoNewWindow -PassThru `
         -RedirectStandardOutput $holderLog -RedirectStandardError (Join-Path $LogDir 'holder.err') `
-        -ArgumentList @('test', '--locked', '--lib', "$tests::windows_bench_holds_the_native_services", '--', '--ignored', '--nocapture', '--exact')
+        -ArgumentList @('test', '--locked', '--lib', "${tests}::windows_bench_holds_the_native_services", '--', '--ignored', '--nocapture', '--exact')
     foreach ($i in 1..240) {
         if (Select-String -Path $holderLog -Pattern 'natives held|panicked|FAILED' -Quiet -ErrorAction SilentlyContinue) { break }
         Start-Sleep -Seconds 5
@@ -206,7 +223,7 @@ $script:phpBinary = if ($phpLine) { $phpLine.Matches[0].Groups[1].Value.Trim() }
 $script:phpConfig = if ($configLine) { $configLine.Matches[0].Groups[1].Value.Trim() }
 Write-Log "native php $script:phpBinary, configuration $script:phpConfig"
 
-Measure-Step 'a Laravel project on C:' {
+Invoke-Step 'a Laravel project on C:' {
     New-Item -ItemType Directory -Force -Path (Split-Path $project) | Out-Null
     # The PHP of the runner lacks fileinfo, and only fetches the tree: the
     # native PHP of the app and the member of the pod read it.
@@ -245,7 +262,7 @@ Measure-Step 'a Laravel project on C:' {
     Get-Content (Join-Path $project '.env') | Where-Object { $_ -match '^(DB_|REDIS_|CACHE_STORE)' }
 }
 
-Measure-Step 'seed natively' {
+Invoke-Step 'seed natively' {
     $seed = Invoke-NativePhp @('bench-seed.php') | Out-String
     $seed
     if (-not $seed.Contains('rows=2')) { Add-Failure 'seed natively' }
@@ -254,7 +271,7 @@ Measure-Step 'seed natively' {
 Invoke-RoundTrip '9p'
 
 # The setting #229 names, applied the way its warning tells the user.
-Measure-Step 'virtiofs for the drives' {
+Invoke-Step 'virtiofs for the drives' {
     $wslConfig = Join-Path $env:USERPROFILE '.wslconfig'
     if (Test-Path $wslConfig) { Get-Content $wslConfig }
     Add-Content -Path $wslConfig -Value "`n[wsl2]`nvirtiofs=true"
@@ -267,7 +284,7 @@ Measure-Step 'virtiofs for the drives' {
 
 Invoke-RoundTrip 'virtiofs'
 
-Measure-Step 'release the natives' {
+Invoke-Step 'release the natives' {
     New-Item -ItemType File -Force -Path $release | Out-Null
     if ($script:holder) { $script:holder | Wait-Process -Timeout 120 -ErrorAction SilentlyContinue }
     Get-Content (Join-Path $LogDir 'holder.log') | Where-Object { $_ -match 'natives released|test result' }
