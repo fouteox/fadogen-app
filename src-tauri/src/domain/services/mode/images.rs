@@ -127,13 +127,16 @@ pub async fn ensure_images_present(
                 total,
             },
         );
-        match podman.ssh(&["podman", "pull", reference], None).await {
+        match podman
+            .ssh(&["podman", "pull", "--quiet", reference], None)
+            .await
+        {
             Ok(output) if output.success() => {}
             Ok(output) => {
                 close_batch();
                 return Err(ServiceError::ImagePullFailed {
                     reference: reference.clone(),
-                    detail: output.stderr.trim().to_string(),
+                    detail: pull_failure(&output.stderr),
                 });
             }
             Err(e) => {
@@ -144,6 +147,20 @@ pub async fn ensure_images_present(
     }
     close_batch();
     Ok(())
+}
+
+/// Why a pull failed, as Podman puts it: from its `Error:` line to the end.
+/// `--quiet` leaves out the progress of every layer, but each retry still
+/// logs a warning before the error. The whole output when no line opens with
+/// `Error:`.
+fn pull_failure(stderr: &str) -> String {
+    let stderr = stderr.trim();
+    let start = if stderr.starts_with("Error: ") {
+        0
+    } else {
+        stderr.find("\nError: ").map_or(0, |index| index + 1)
+    };
+    stderr[start..].to_string()
 }
 
 #[cfg(test)]
@@ -234,6 +251,7 @@ mod tests {
                 PodmanCall::ssh(&[
                     "podman",
                     "pull",
+                    "--quiet",
                     "docker.io/serversideup/php:8.4.28-frankenphp-v5.2.4"
                 ]),
             ]
@@ -274,14 +292,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_pull_surfaces_and_closes_the_progress() {
-        // The registry refused (offline, rate-limited): the failure names
-        // the image, and the complete event still closes the batch so the
+        // The registry's CDN kept resetting the download: the failure names
+        // the image and carries Podman's error without the retries logged
+        // before it, and the complete event still closes the batch so the
         // UI never keeps a stale progress display.
         let podman = ScriptedPodman::new()
             .ssh_output(absent_ssh()) // image exists php: missing
             .ssh_output(CommandOutput {
                 code: Some(125),
-                stderr: "pinging container registry: connection refused".into(),
+                stderr: "time=\"2026-12-08T12:08:20Z\" level=warning msg=\"Failed, retrying in 1s ... (1/3). Error: copying system image from manifest list: reading blob sha256:aa34: read: connection reset by peer\"\n\
+                         Error: copying system image from manifest list: reading blob sha256:aa34: read: connection reset by peer\n"
+                    .into(),
                 ..Default::default()
             });
         let (emitter, events) = recording_emitter();
@@ -294,7 +315,7 @@ mod tests {
             err,
             ServiceError::ImagePullFailed { reference, detail }
                 if reference == "docker.io/serversideup/php:8.4.28-frankenphp-v5.2.4"
-                    && detail.contains("connection refused")
+                    && detail == "Error: copying system image from manifest list: reading blob sha256:aa34: read: connection reset by peer"
         ));
         let events = events.lock().unwrap();
         assert_eq!(events.len(), 2);
@@ -344,5 +365,28 @@ mod tests {
         assert_eq!(events[1].1["batch"].as_u64(), Some(batch));
         assert_eq!(events[2].0, events::MODE_IMAGE_PULL_COMPLETE);
         assert_eq!(events[2].1["batch"].as_u64(), Some(batch));
+    }
+
+    #[test]
+    fn a_pull_failure_keeps_podmans_error_to_the_end() {
+        // An error spread over lines stays whole.
+        assert_eq!(
+            pull_failure(
+                "Error: initializing source docker://php:9: reading manifest 9\nin docker.io/library/php: manifest unknown\n"
+            ),
+            "Error: initializing source docker://php:9: reading manifest 9\nin docker.io/library/php: manifest unknown"
+        );
+        // A warning naming an error inside its message opens no error line.
+        assert_eq!(
+            pull_failure(
+                "time=\"t\" level=warning msg=\"Failed, retrying. Error: toomanyrequests\"\nError: toomanyrequests: rate limit"
+            ),
+            "Error: toomanyrequests: rate limit"
+        );
+        // Without an error line, the whole output is all there is to show.
+        assert_eq!(
+            pull_failure("  pinging container registry: connection refused\n"),
+            "pinging container registry: connection refused"
+        );
     }
 }

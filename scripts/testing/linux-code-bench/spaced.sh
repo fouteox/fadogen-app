@@ -31,7 +31,7 @@ if [ -n "$octane" ]; then
 fi
 
 say "enter"
-bench_test $T::linux_bench_enters_the_container_mode | grep '\[bench\] \(enter\|log\)\|test result' | cut -c1-900 | tee /tmp/enter.out
+bench_test $T::linux_bench_enters_the_container_mode | grep '\[bench\] \(enter\|log\)\|test result' | bench_cut 900 | tee /tmp/enter.out
 grep -q 'test result: ok' /tmp/enter.out || { echo "ENTER FAILED for $name"; exit 1; }
 port=$(grep -o '127.0.0.1:[0-9]*:8080' ~/.config/containers/systemd/fadogen-"$name".pod | cut -d: -f2)
 
@@ -73,4 +73,4 @@ echo "marker after the edit: $marker"
 [ "$marker" = after ] || bench_failed "an edit of $name shows"
 
 say "return"
-bench_test $T::linux_bench_returns_to_native | grep '\[bench\] \(return\|log\)\|test result' | cut -c1-300
+bench_test $T::linux_bench_returns_to_native | grep '\[bench\] \(return\|log\)\|test result' | bench_cut 300

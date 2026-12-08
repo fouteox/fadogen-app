@@ -12,3 +12,14 @@ export FADOGEN_LINUX_BENCH_RELEASE=$HOME/fadogen-bench/release
 # driver reads the record once the steps are over.
 bench_failed() { echo "$1" >>~/fadogen-bench/failed-tests; }
 bench_test() { cd ~/fadogen/src-tauri && { cargo test --locked --lib "$1" -- --ignored --nocapture --exact 2>&1 || bench_failed "$1"; } | grep -v '^warning\|^note\|Compiling\|Finished\|Running'; }
+# Cuts the lines a step keeps of a test to a width once the test passed. A
+# failed test keeps them whole, its error coming at the end of the line.
+bench_cut() {
+  bench_lines=$(cat)
+  [ -n "$bench_lines" ] || return 0
+  if printf '%s\n' "$bench_lines" | grep -q '^test result: ok'; then
+    printf '%s\n' "$bench_lines" | cut -c1-"$1"
+  else
+    printf '%s\n' "$bench_lines"
+  fi
+}
