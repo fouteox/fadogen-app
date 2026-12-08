@@ -18,7 +18,7 @@ bash ~/artisan-native.sh $name tinker --execute 'Illuminate\Support\Facades\Sche
 if command -v restorecon >/dev/null; then restorecon -RF ~/Sites/$name; fi
 echo "label before: $(ls -Zd ~/Sites/$name)"
 say "enter"
-bench_test $T::linux_bench_enters_the_container_mode | grep '\[bench\] \(enter\|linger\|network\|log\)\|test result' | cut -c1-900 | tee /tmp/enter.out
+bench_test $T::linux_bench_enters_the_container_mode | grep '\[bench\] \(enter\|linger\|network\|log\)\|test result' | bench_cut 900 | tee /tmp/enter.out
 grep -q 'test result: ok' /tmp/enter.out || { echo 'ENTER FAILED, stopping before any return'; exit 1; }
 port=$(grep -o '127.0.0.1:[0-9]*:8080' ~/.config/containers/systemd/fadogen-$name.pod | cut -d: -f2)
 say "read from the pod, port $port"
@@ -38,7 +38,7 @@ curl -s -m 10 http://127.0.0.1:$port/bench/write/pod | grep '^{' | cut -c1-300 |
 ls -ln ~/Sites/$name/storage/app/bench-pod.txt
 if [ "${BENCH_DROP_NATIVE_PHP:-}" = 1 ]; then
   say "remove the native PHP $BENCH_PHP"
-  bench_test $T::linux_bench_removes_the_native_php_of_the_project | grep '\[bench\]\|test result' | cut -c1-300
+  bench_test $T::linux_bench_removes_the_native_php_of_the_project | grep '\[bench\]\|test result' | bench_cut 300
   # The host holds no PHP of the line any more: a terminal in the project
   # reaches its line through the shim, which runs it in the PHP member of
   # the pod, from the directory the terminal is in (ADR 0026).
@@ -56,7 +56,7 @@ if [ "${BENCH_DROP_NATIVE_PHP:-}" = 1 ]; then
   esac
 fi
 say "return"
-bench_test $T::linux_bench_returns_to_native | grep '\[bench\] \(plan\|return\|log\)\|test result' | cut -c1-300 | tee /tmp/return.out
+bench_test $T::linux_bench_returns_to_native | grep '\[bench\] \(plan\|return\|log\)\|test result' | bench_cut 300 | tee /tmp/return.out
 if [ "${BENCH_DROP_NATIVE_PHP:-}" = 1 ] && ! grep -Fq "php_install: Some(\"$BENCH_PHP\")" /tmp/return.out; then
   echo "the plan of the way back installs no PHP $BENCH_PHP"
   bench_failed "the plan of $name installs PHP $BENCH_PHP"
