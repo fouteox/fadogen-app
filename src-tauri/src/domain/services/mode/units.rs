@@ -1462,6 +1462,10 @@ esac
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        windows,
+        ignore = "the fake podman is found through a PATH of the shell, which splits a Windows path at its drive colon"
+    )]
     async fn a_batch_creates_a_missing_secret_byte_for_byte_before_any_file() {
         let scratch = tempfile::tempdir().unwrap();
         let tools = tempfile::tempdir().unwrap();

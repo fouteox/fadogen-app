@@ -225,8 +225,7 @@ fn secret(mount: &SecretMount) -> String {
         !mount
             .target
             .contains(|c: char| c == ',' || c.is_whitespace()),
-        "secret target {} must hold neither a comma nor whitespace",
-        mount.target
+        "a secret target holds neither a comma nor whitespace"
     );
     format!("{},type=mount,target={}", mount.secret.name, mount.target)
 }
