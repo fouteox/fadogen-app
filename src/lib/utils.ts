@@ -225,6 +225,11 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       return i18n.t("Config generation failed: {{detail}}", { detail: interp(args.detail) });
     case "pki":
       return i18n.t("PKI error: {{detail}}", { detail: interp(args.detail) });
+    case "pkexecNotFound":
+      return i18n.t(
+        "pkexec was not found, so Fadogen cannot ask for the rights to trust its local certificate authority; install polkit, or run `{{command}}` yourself in a terminal",
+        { command: interp(args.command) },
+      );
     case "capabilityToolNotFound":
       return i18n.t("getcap was not found, the port-binding capability of Caddy could not be read");
     case "capabilityUnreadable":

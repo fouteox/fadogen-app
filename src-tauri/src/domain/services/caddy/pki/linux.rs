@@ -2,7 +2,7 @@
 //!
 //! Installs CA certificates using system commands (pkexec for elevation).
 
-use super::linux_command::{Distro, pkexec_args};
+use super::linux_command::{Distro, pkexec_args, sudo_command};
 use crate::domain::services::caddy::capabilities;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::pkexec;
@@ -72,17 +72,22 @@ pub fn install(path: &Path, caddy_binary: &Path) -> Result<()> {
     }
     let capability_target = capabilities::capability_needs_setting(&read).then_some(caddy_binary);
 
-    let args = pkexec_args(
-        detect_distro(),
-        path,
-        &system_cert_path(),
-        capability_target,
-    )
-    .map_err(|e| ServiceError::Pki(e.to_string()))?;
-    let status = Command::new("pkexec")
-        .args(args)
-        .status()
-        .map_err(|e| ServiceError::Pki(format!("Failed to run pkexec: {}", e)))?;
+    let distro = detect_distro();
+    let destination = system_cert_path();
+    let args = pkexec_args(distro, path, &destination, capability_target)
+        .map_err(|e| ServiceError::Pki(e.to_string()))?;
+    let status = match Command::new("pkexec").args(args).status() {
+        Ok(status) => status,
+        // polkit ships with every desktop distribution, but a minimal or
+        // server install can lack it: the user gets the same gestures to
+        // run through sudo rather than a spawn error.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ServiceError::PkexecNotFound {
+                command: sudo_command(distro, path, &destination, capability_target),
+            });
+        }
+        Err(e) => return Err(ServiceError::Pki(format!("Failed to run pkexec: {e}"))),
+    };
     pkexec::check_status(status, "Failed to install certificate and configure system")
         .map_err(ServiceError::Pki)?;
 
