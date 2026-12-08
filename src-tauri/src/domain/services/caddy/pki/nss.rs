@@ -1,6 +1,6 @@
-//! NSS (Network Security Services) certificate integration for Firefox and Chrome.
-//!
-//! Shared across macOS and Linux, certutil commands are identical on both platforms.
+//! NSS certificate integration for Firefox and Chrome on Linux, which read
+//! their own NSS databases rather than the trust store of the system.
+//! `ensure_pki_ready` checks for certutil before it reaches here.
 
 use super::CA_NAME;
 use std::path::{Path, PathBuf};
@@ -40,10 +40,6 @@ fn firefox_profile_paths() -> Vec<PathBuf> {
         return vec![];
     };
 
-    #[cfg(target_os = "macos")]
-    let base_dirs = vec![home.join("Library/Application Support/Firefox/Profiles")];
-
-    #[cfg(target_os = "linux")]
     let base_dirs = vec![
         home.join(".mozilla/firefox"),
         home.join("snap/firefox/common/.mozilla/firefox"),
@@ -63,7 +59,6 @@ fn firefox_profile_paths() -> Vec<PathBuf> {
     profiles
 }
 
-#[cfg(target_os = "linux")]
 fn chrome_nss_db_paths() -> Vec<PathBuf> {
     let Some(home) = home_dir() else {
         return vec![];
@@ -74,12 +69,9 @@ fn chrome_nss_db_paths() -> Vec<PathBuf> {
     ]
 }
 
-/// Installs the certificate into all NSS databases.
-///
-/// On macOS, only Firefox profiles are handled (Chrome uses the system keychain).
-/// On Linux, Chrome/Chromium NSS databases are also included.
+/// Installs the certificate into the NSS databases of Chrome and Chromium and
+/// into every Firefox profile.
 pub fn install_to_nss(cert_path: &Path) {
-    #[cfg(target_os = "linux")]
     for db_path in chrome_nss_db_paths() {
         if db_path.exists() {
             if install_cert_to_nss_db(cert_path, &db_path) {

@@ -4,7 +4,10 @@
 //! Supports macOS, Windows, and Linux.
 
 mod generator;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+// Firefox on macOS and Windows imports the roots the system trusts, so only
+// Linux, where Firefox and Chrome read NSS databases alone, needs certutil
+// (ADR 0027).
+#[cfg(target_os = "linux")]
 mod nss;
 
 pub use crate::shared::constants::pki::CA_NAME;
@@ -140,25 +143,10 @@ pub fn ensure_pki_ready(caddy_binary: &Path) -> Result<()> {
         install_to_trust_store(&cert_path, caddy_binary)?;
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    install_to_nss_databases(&cert_path);
+    #[cfg(target_os = "linux")]
+    nss::install_to_nss(&cert_path);
 
     Ok(())
-}
-
-/// Installs the CA cert into NSS databases (Firefox profiles, Chrome on Linux).
-///
-/// On macOS, certutil is optional, logs a warning if missing and continues.
-/// On Linux, this is only called after the certutil check in `ensure_pki_ready`.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn install_to_nss_databases(cert_path: &Path) {
-    if !nss::is_certutil_available() {
-        log::warn!(
-            "[PKI] certutil not found, skipping NSS installation (Firefox may need manual trust)"
-        );
-        return;
-    }
-    nss::install_to_nss(cert_path);
 }
 
 #[cfg(target_os = "macos")]
