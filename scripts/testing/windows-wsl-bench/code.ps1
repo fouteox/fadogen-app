@@ -115,16 +115,19 @@ function Invoke-Request([string[]] $curlArgs, [int] $attempts = 30) {
     }
 }
 
-# The native PHP the app installed, with the configuration directory its
-# shim gives it, read from what the holder test printed.
+# The native PHP the app installed, with the environment its shim gives it:
+# the main php.ini through PHPRC, the extra files of conf.d through the scan
+# directory. The configuration directory is read from what the holder test
+# printed.
 function Invoke-NativePhp([string[]] $phpArgs) {
-    $env:PHP_INI_SCAN_DIR = "$script:phpConfig\"
+    $env:PHPRC = $script:phpConfig
+    $env:PHP_INI_SCAN_DIR = "$script:phpConfig\conf.d\"
     try {
         Push-Location $project
         & $script:phpBinary @phpArgs
     } finally {
         Pop-Location
-        Remove-Item Env:PHP_INI_SCAN_DIR
+        Remove-Item Env:PHPRC, Env:PHP_INI_SCAN_DIR
     }
 }
 
@@ -350,7 +353,6 @@ Invoke-Step 'a Laravel project on C:' {
 # What the native PHP loads with the environment the app gives it: its main
 # php.ini and the files of the scan directory, each once.
 Invoke-Step 'the configuration of the native PHP' {
-    "PHPRC $env:PHPRC"
     $ini = Invoke-NativePhp @('--ini') 2>&1 | Out-String
     $ini
     if ($ini.Contains('already loaded')) { Add-Failure 'the native PHP loads each extension once' }
