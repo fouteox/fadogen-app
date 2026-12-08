@@ -1069,6 +1069,10 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
 #[cfg(test)]
 mod linux_bench_tests;
 
+// Windows alone: the bench drives the WSL Machine of the runner.
+#[cfg(all(test, windows))]
+mod windows_bench_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

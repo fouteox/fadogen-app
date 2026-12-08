@@ -21,6 +21,13 @@ use crate::infra::podman::{Channel, PodmanPort, WslStatus};
 /// Oldest Podman the Container mode accepts on the developer machine.
 pub const MINIMUM_PODMAN_VERSION: (u64, u64) = (5, 4);
 
+/// Set by the Windows code bench alone (#233), after the opt-in of its
+/// ignored tests: it opens the Container mode to Windows in the process of
+/// the bench, and exists in no build the app ships.
+#[cfg(test)]
+pub(crate) static WINDOWS_BENCH_PORTAL: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// The host platform, as seen by the detection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Platform {
@@ -47,7 +54,21 @@ impl Platform {
     /// version floor and the write probe guard a host no bench measured
     /// (ADR 0025).
     pub fn supports_container_mode(self) -> bool {
-        self == Self::MACOS_ARM64 || self.os == "linux"
+        self == Self::MACOS_ARM64 || self.os == "linux" || self.opened_by_the_bench()
+    }
+
+    /// Whether the Windows code bench opened the Container mode to Windows
+    /// for its own process (#233), after the opt-in its ignored tests check.
+    #[cfg(test)]
+    fn opened_by_the_bench(self) -> bool {
+        self.os == "windows" && WINDOWS_BENCH_PORTAL.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// No build the app ships opens the Container mode to Windows: #234
+    /// does, once the bench of #233 has played it.
+    #[cfg(not(test))]
+    fn opened_by_the_bench(self) -> bool {
+        false
     }
 
     /// Whether the Machine of this platform is a WSL distribution, which
