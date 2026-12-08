@@ -142,3 +142,209 @@ fn prefers_the_project_version_over_the_default() {
     let expected = bin.join("php83").join("php-cli");
     assert_eq!(recorded(&install, "cli"), expected.as_os_str().as_bytes());
 }
+
+/// Records every call, one argument per line and a `--` line after the
+/// last. `container inspect` prints the content of `$OUT/running`; any other
+/// call keeps its standard input in `$OUT/stdin`, its pid in `$OUT/pid`,
+/// and exits 9.
+const FAKE_PODMAN: &str = r#"#!/bin/sh
+printf '%s\n' "$@" -- >> "$OUT/podman"
+if [ "$1 $2" = "container inspect" ]; then
+  cat "$OUT/running"
+  exit 0
+fi
+printf '%s' "$$" > "$OUT/pid"
+cat > "$OUT/stdin"
+exit 9
+"#;
+
+/// A project in Container mode at `out`, its member `fadogen-shop-php`
+/// mounting it at `/srv/shop`, and a fake `podman` first on the PATH that
+/// answers whether the member runs with `running`.
+fn container_project(install: &Install, running: &str) -> PathBuf {
+    let root = fs::canonicalize(&install.out).unwrap();
+    let index = fadogen_shim::projects::Index {
+        connection: None,
+        projects: vec![fadogen_shim::projects::Project {
+            root: root.clone(),
+            php: fadogen_shim::projects::Php::Pod {
+                engine_root: "/srv/shop".into(),
+                container: "fadogen-shop-php".into(),
+            },
+        }],
+    };
+    let shell = install.php.parent().unwrap().parent().unwrap();
+    fs::write(
+        shell.join(fadogen_shim::projects::INDEX_FILE),
+        index.render(),
+    )
+    .unwrap();
+    fs::write(root.join(".tool-versions"), "php 8.4\n").unwrap();
+    fs::write(install.out.join("running"), running).unwrap();
+    let tools = install.out.join("tools");
+    fs::create_dir_all(&tools).unwrap();
+    let podman = tools.join("podman");
+    fs::write(&podman, FAKE_PODMAN).unwrap();
+    fs::set_permissions(&podman, fs::Permissions::from_mode(0o755)).unwrap();
+    tools
+}
+
+/// Runs the shim in `dir` with the fake tools first on the PATH, `stdin` on
+/// its standard input, and returns its pid, status and standard error.
+fn run_in(
+    install: &Install,
+    tools: &std::path::Path,
+    dir: &std::path::Path,
+    args: &[&OsStr],
+    env: &[(&str, &str)],
+    stdin: &[u8],
+) -> (u32, std::process::ExitStatus, String) {
+    use std::io::Write;
+    use std::process::Stdio;
+    let path = format!("{}:/usr/bin:/bin", tools.display());
+    let mut command = Command::new(&install.php);
+    command
+        .args(args)
+        .env("OUT", &install.out)
+        .env("PATH", path)
+        .env_remove("FADOGEN_PHP")
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let mut child = spawn(&mut command);
+    let pid = child.id();
+    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    let output = child.wait_with_output().unwrap();
+    (
+        pid,
+        output.status,
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+fn podman_calls(install: &Install) -> Vec<Vec<String>> {
+    String::from_utf8(recorded(install, "podman"))
+        .unwrap()
+        .split("--\n")
+        .filter(|call| !call.is_empty())
+        .map(|call| call.lines().map(str::to_string).collect())
+        .collect()
+}
+
+#[test]
+fn a_container_project_runs_php_in_its_member_from_where_the_terminal_is() {
+    let install = install();
+    let tools = container_project(&install, "true\n");
+    let models = install.out.join("app").join("Models");
+    fs::create_dir_all(&models).unwrap();
+
+    let (pid, status, _) = run_in(
+        &install,
+        &tools,
+        &models,
+        &[OsStr::new("artisan"), OsStr::new("tinker")],
+        &[],
+        b"echo 1;",
+    );
+
+    assert_eq!(status.code(), Some(9));
+    assert_eq!(recorded(&install, "pid"), pid.to_string().into_bytes());
+    assert_eq!(recorded(&install, "stdin"), b"echo 1;");
+    assert_eq!(
+        podman_calls(&install),
+        vec![
+            vec![
+                "container",
+                "inspect",
+                "--format",
+                "{{.State.Running}}",
+                "fadogen-shop-php"
+            ],
+            vec![
+                "exec",
+                "--interactive",
+                "--workdir",
+                "/srv/shop/app/Models",
+                "fadogen-shop-php",
+                "php",
+                "artisan",
+                "tinker"
+            ],
+        ]
+    );
+    assert!(!install.out.join("cli").exists(), "the host PHP never ran");
+}
+
+#[test]
+fn composer_runs_as_the_composer_of_the_image() {
+    let install = install();
+    let tools = container_project(&install, "true\n");
+    let wrapper = install.php.parent().unwrap().join("composer");
+    fs::write(&wrapper, "#!/usr/bin/env php\n").unwrap();
+
+    run_in(
+        &install,
+        &tools,
+        &install.out,
+        &[wrapper.as_os_str(), OsStr::new("install")],
+        &[],
+        b"",
+    );
+
+    assert_eq!(
+        podman_calls(&install)[1],
+        vec![
+            "exec",
+            "--interactive",
+            "--workdir",
+            "/srv/shop",
+            "fadogen-shop-php",
+            "composer",
+            "install"
+        ]
+    );
+}
+
+#[test]
+fn a_stopped_member_says_what_to_do_and_runs_nothing() {
+    let install = install();
+    let tools = container_project(&install, "false\n");
+
+    let (_, status, stderr) = run_in(
+        &install,
+        &tools,
+        &install.out,
+        &[OsStr::new("-v")],
+        &[],
+        b"",
+    );
+
+    assert_eq!(status.code(), Some(1));
+    assert!(
+        stderr.contains("fadogen-shop-php is not running") && stderr.contains("FADOGEN_PHP=host"),
+        "{stderr}"
+    );
+    assert_eq!(podman_calls(&install).len(), 1);
+    assert!(!install.out.join("cli").exists());
+}
+
+#[test]
+fn the_host_override_runs_the_php_of_the_host() {
+    let install = install();
+    let tools = container_project(&install, "true\n");
+
+    let (_, status, _) = run_in(
+        &install,
+        &tools,
+        &install.out,
+        &[OsStr::new("-v")],
+        &[("FADOGEN_PHP", "host")],
+        b"",
+    );
+
+    assert_eq!(status.code(), Some(7));
+    assert!(!install.out.join("podman").exists(), "podman never ran");
+}

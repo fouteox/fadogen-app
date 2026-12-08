@@ -39,6 +39,21 @@ ls -ln ~/Sites/$name/storage/app/bench-pod.txt
 if [ "${BENCH_DROP_NATIVE_PHP:-}" = 1 ]; then
   say "remove the native PHP $BENCH_PHP"
   bench_test $T::linux_bench_removes_the_native_php_of_the_project | grep '\[bench\]\|test result' | bench_cut 300
+  # The host holds no PHP of the line any more: a terminal in the project
+  # reaches its line through the shim, which runs it in the PHP member of
+  # the pod, from the directory the terminal is in (ADR 0026).
+  say "php from a terminal of the project"
+  (cd ~/fadogen/src-tauri && cargo build --locked -q -p fadogen-shim)
+  target=$(cd ~/fadogen/src-tauri && cargo metadata --format-version 1 --no-deps | jq -r .target_directory)
+  shim=$FADOGEN_LINUX_BENCH_DATA/shell/bin/php
+  install -D "$target/debug/fadogen-shim" "$shim"
+  echo "index: $(tr '\0' ' ' <"$FADOGEN_LINUX_BENCH_DATA/shell/projects")"
+  terminal=$(cd ~/Sites/$name/app && "$shim" -r 'echo PHP_VERSION, " ", getcwd();' </dev/null 2>&1)
+  echo "terminal: $terminal"
+  case $terminal in
+    "$BENCH_PHP".*" $HOME/Sites/$name/app") echo "php $BENCH_PHP of the pod in the terminal" ;;
+    *) bench_failed "the terminal of $name runs PHP $BENCH_PHP in its pod" ;;
+  esac
 fi
 say "return"
 bench_test $T::linux_bench_returns_to_native | grep '\[bench\] \(plan\|return\|log\)\|test result' | bench_cut 300 | tee /tmp/return.out

@@ -6,7 +6,8 @@
 
 use super::model::{
     ContainerUnit, ContainerUser, EnvVar, InstallTarget, MountRelabel, NetworkUnit, PathNaming,
-    PinnedImage, PodNetwork, PodUnit, PublishedPort, RestartPolicy, Unit, VolumeMount, VolumeUnit,
+    PinnedImage, PodNetwork, PodUnit, PodmanSecret, PublishedPort, RestartPolicy, SecretMount,
+    Unit, VolumeMount, VolumeUnit,
 };
 use super::quadlet::Quadlet;
 use crate::domain::services::mailpit::MAILPIT_SMTP_PORT;
@@ -454,6 +455,49 @@ pub const GARAGE_MEMBER_PORTS: [u16; 3] = [
 /// its API port.
 pub const TYPESENSE_MEMBER_PEERING_PORT: u16 = 8107;
 
+/// Where the image's Caddyfile imports its trusted proxies from, the file
+/// named after `TRUSTED_PROXY` (`etc/frankenphp/Caddyfile` of
+/// serversideup/php v5.2.4).
+const PHP_MEMBER_TRUSTED_PROXY_DIR: &str = "/etc/frankenphp/trusted-proxy";
+
+/// The `TRUSTED_PROXY` of the PHP member, the name of the file it mounts in
+/// [`PHP_MEMBER_TRUSTED_PROXY_DIR`]: no file of the image bears it, so a
+/// member created without the mount fails to start instead of serving on
+/// another list.
+const PHP_MEMBER_TRUSTED_PROXY: &str = "fadogen";
+
+/// The trusted proxies of the PHP member's Caddy, global options of its
+/// Caddyfile.
+///
+/// The pod publishes its port on the host loopback alone, so every peer
+/// of the member is a local process: the Proxy local, or a request
+/// straight to the published port. Each reaches the member from whatever
+/// address the platform's network translation gives the host: under the
+/// pasta of a Linux host, the host's primary address, measured at the bench
+/// as the guest's own and a public one on some desktops. The list trusts
+/// every unicast address but loopback, written as the IPv4 blocks around
+/// 127.0.0.0/8 and the IPv6 global, unique local and link-local ranges.
+/// The Proxy local rewrites `X-Forwarded-For` with the address of its own
+/// client, a loopback address, so the strict walk stops on it and
+/// REMOTE_ADDR is that address, as natively, where PHP-FPM gets the
+/// client of the same Caddy. No other header is read: the image's default
+/// list reads `CF-Connecting-IP` first, which any client can send through
+/// the Proxy local, and its `local` list trusts loopback too, so the walk
+/// passes over the forwarded address and reports the peer.
+const PHP_MEMBER_TRUSTED_PROXIES: &str = "\
+servers {
+\ttrusted_proxies static 0.0.0.0/2 64.0.0.0/3 96.0.0.0/4 112.0.0.0/5 120.0.0.0/6 124.0.0.0/7 126.0.0.0/8 128.0.0.0/1 2000::/3 fc00::/7 fe80::/10
+\ttrusted_proxies_strict
+\tclient_ip_headers X-Forwarded-For
+}
+";
+
+/// The secret holding [`PHP_MEMBER_TRUSTED_PROXIES`], which every PHP
+/// member mounts.
+pub fn php_member_trusted_proxies() -> PodmanSecret {
+    PodmanSecret::content_addressed("fadogen-trusted-proxies", PHP_MEMBER_TRUSTED_PROXIES)
+}
+
 /// Where the Garage member reads its configuration, in its first volume.
 pub const GARAGE_MEMBER_CONFIG_DIR: &str = "/etc/garage";
 pub const GARAGE_MEMBER_CONFIG_PATH: &str = "/etc/garage/garage.toml";
@@ -730,7 +774,7 @@ pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
 pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
     assert_shell_safe_slug(spec.slug);
     let pod_name = project_pod_unit_name(spec.slug);
-    let name = format!("{pod_name}-php");
+    let name = project_php_container_name(spec.slug);
     let mut unit = ContainerUnit::new(&name, frankenphp_image(spec.php_version)?);
     unit.description = Some(format!("Fadogen project {} PHP", spec.slug));
     unit.container_name = Some(name);
@@ -764,19 +808,18 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         // request, as it does natively, whenever OPcache is on.
         EnvVar::new("PHP_OPCACHE_VALIDATE_TIMESTAMPS", "1"),
         // In the classic mode, the image's Caddyfile takes REMOTE_ADDR from
-        // the client address Caddy resolves through its trusted proxies. Its
-        // default list reads `CF-Connecting-IP` first, which any client can
-        // send through the Proxy local; `local` trusts the private and
-        // loopback peers the Proxy local reaches the pod from, and reads only
-        // the `X-Forwarded-For` the Proxy local rewrites, never one a client
-        // wrote. A local client being itself a trusted address, the strict
-        // walk passes over it: REMOTE_ADDR is the host as the pod's network
-        // presents it, the address a request straight to the published port
-        // gets, measured at the bench. Octane serves its own Caddyfile, which
-        // reads none of this, so REMOTE_ADDR is the TCP peer there, as under
-        // the v4 image.
-        EnvVar::new("TRUSTED_PROXY", "local"),
+        // the client address Caddy resolves through its trusted proxies, the
+        // file `trusted-proxy/<TRUSTED_PROXY>.caddyfile` it imports. The
+        // member reads the one [`php_member_trusted_proxies`] mounts below,
+        // so REMOTE_ADDR is the loopback address of the Proxy local's own
+        // client, as natively. Octane serves its own Caddyfile, which reads
+        // none of this, so REMOTE_ADDR is the TCP peer there.
+        EnvVar::new("TRUSTED_PROXY", PHP_MEMBER_TRUSTED_PROXY),
     ];
+    unit.secrets = vec![SecretMount {
+        secret: php_member_trusted_proxies(),
+        target: format!("{PHP_MEMBER_TRUSTED_PROXY_DIR}/{PHP_MEMBER_TRUSTED_PROXY}.caddyfile"),
+    }];
     // Mailpit is native only (ADR 0025): from a pod member, 127.0.0.1 is
     // the pod itself, so the shared SMTP is reached on the host gateway,
     // where the native binary sees the connection come from the host
@@ -1268,6 +1311,12 @@ pub fn project_typesense_container_name(slug: &str) -> String {
 /// File name of the reference copy of a project's Garage member.
 pub fn project_garage_file_name(slug: &str) -> String {
     format!("{}.container", project_garage_container_name(slug))
+}
+
+/// Name of a project's PHP member container, the one a terminal in the
+/// project runs its PHP in.
+pub fn project_php_container_name(slug: &str) -> String {
+    format!("{}-php", project_pod_unit_name(slug))
 }
 
 /// Name of a project's Garage member container.
@@ -2208,24 +2257,91 @@ TimeoutStartSec=90
     }
 
     #[test]
-    fn php_member_revalidates_edits_and_trusts_only_the_proxy_local() {
+    fn php_member_revalidates_edits_and_reads_its_own_trusted_proxies() {
         // The bind-mounted tree must show an edit without a restart in both
-        // modes. The classic mode's Caddyfile trusts the Proxy local alone,
-        // so REMOTE_ADDR is never an address a client wrote. Octane serves
-        // its own Caddyfile, which reads no TRUSTED_PROXY, and the variable
-        // rides along unused there.
+        // modes. The classic mode's Caddyfile imports the trusted proxies
+        // the member mounts, under the name `TRUSTED_PROXY` gives it. Octane
+        // serves its own Caddyfile, which reads no TRUSTED_PROXY, and both
+        // ride along unused there.
+        let secret = php_member_trusted_proxies();
         for octane in [false, true] {
             let spec = ProjectPodSpec { octane, ..spec() };
-            let rendered = project_php(&spec)
-                .expect("PHP 8.4 has a FrankenPHP image")
-                .render();
+            let unit = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
+            let rendered = unit.render();
             for line in [
                 "Environment=PHP_OPCACHE_VALIDATE_TIMESTAMPS=1\n",
-                "Environment=TRUSTED_PROXY=local\n",
+                "Environment=TRUSTED_PROXY=fadogen\n",
             ] {
                 assert!(rendered.contains(line), "missing {line:?} in:\n{rendered}");
             }
+            assert_eq!(
+                unit.secrets,
+                vec![SecretMount {
+                    secret: secret.clone(),
+                    target: "/etc/frankenphp/trusted-proxy/fadogen.caddyfile".into(),
+                }]
+            );
         }
+    }
+
+    /// Whether `address` lies in the `trusted_proxies static` list of the
+    /// PHP member, read from the file it mounts as Caddy reads it: a
+    /// prefix holds an address of its own family only.
+    fn trusted_by_the_php_member(address: &str) -> bool {
+        let content = php_member_trusted_proxies().content;
+        let list = content
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("trusted_proxies static "))
+            .expect("the file holds a static list");
+        let address: std::net::IpAddr = address.parse().unwrap();
+        list.split_whitespace().any(|prefix| {
+            let (network, bits) = prefix.split_once('/').expect("a CIDR prefix");
+            let bits: u32 = bits.parse().unwrap();
+            match (network.parse::<std::net::IpAddr>().unwrap(), address) {
+                (std::net::IpAddr::V4(network), std::net::IpAddr::V4(address)) => {
+                    let mask = u32::MAX.checked_shl(32 - bits).unwrap_or(0);
+                    u32::from(network) & mask == u32::from(address) & mask
+                }
+                (std::net::IpAddr::V6(network), std::net::IpAddr::V6(address)) => {
+                    let mask = u128::MAX.checked_shl(128 - bits).unwrap_or(0);
+                    u128::from(network) & mask == u128::from(address) & mask
+                }
+                _ => false,
+            }
+        })
+    }
+
+    #[test]
+    fn php_member_trusts_every_peer_but_loopback_and_reads_only_x_forwarded_for() {
+        // Every address a peer of the pod comes from: the guest's own on the
+        // Linux bench, gvproxy's gateway in a Machine, a pod of the shared
+        // network, and a host whose primary address is public, carrier
+        // grade or IPv6.
+        for peer in [
+            "10.251.113.29",
+            "192.168.127.1",
+            "172.16.0.1",
+            "203.0.113.9",
+            "100.64.0.1",
+            "0.0.0.1",
+            "126.255.255.255",
+            "128.0.0.1",
+            "255.255.255.254",
+            "2001:db8::1",
+            "fd00::1",
+            "fe80::1",
+        ] {
+            assert!(trusted_by_the_php_member(peer), "{peer} is not trusted");
+        }
+        // The address the Proxy local forwards, its own client's: the walk
+        // must stop on it.
+        for client in ["127.0.0.1", "127.255.255.254", "::1", "::ffff:127.0.0.1"] {
+            assert!(!trusted_by_the_php_member(client), "{client} is trusted");
+        }
+        let content = php_member_trusted_proxies().content;
+        assert!(content.contains("\n\ttrusted_proxies_strict\n"));
+        assert!(content.contains("\n\tclient_ip_headers X-Forwarded-For\n"));
+        assert!(!content.contains("CF-Connecting-IP"));
     }
 
     #[test]
@@ -2989,7 +3105,7 @@ Pod=fadogen-myapp.pod
 Environment="APP_BASE_DIR=/Users/dev/My Projects/myapp"
 Environment="CADDY_SERVER_ROOT=\"/Users/dev/My Projects/myapp/public\""
 Environment=PHP_OPCACHE_VALIDATE_TIMESTAMPS=1
-Environment=TRUSTED_PROXY=local
+Environment=TRUSTED_PROXY=fadogen
 Environment=MAIL_HOST=host.containers.internal
 Environment=MAILER_DSN=smtp://host.containers.internal:1025
 Environment=TYPESENSE_HOST=host.containers.internal
@@ -3000,6 +3116,7 @@ Environment=PHP_UPLOAD_MAX_FILE_SIZE=64M
 Environment=PHP_POST_MAX_SIZE=64M
 Environment=PHP_MEMORY_LIMIT=256M
 Volume=/Users/dev/My Projects/myapp:/Users/dev/My Projects/myapp
+Secret=fadogen-trusted-proxies-61ef496f46f31eee,type=mount,target=/etc/frankenphp/trusted-proxy/fadogen.caddyfile
 
 [Service]
 Restart=always
@@ -3107,7 +3224,7 @@ Pod=fadogen-myapp.pod
 Environment=\"APP_BASE_DIR=/Users/dev/My Projects/myapp\"
 Environment=\"CADDY_SERVER_ROOT=\\\"/Users/dev/My Projects/myapp/public\\\"\"
 Environment=PHP_OPCACHE_VALIDATE_TIMESTAMPS=1
-Environment=TRUSTED_PROXY=local
+Environment=TRUSTED_PROXY=fadogen
 Environment=MAIL_HOST=host.containers.internal
 Environment=MAILER_DSN=smtp://host.containers.internal:1025
 Environment=PHP_DISPLAY_ERRORS=On
@@ -3116,6 +3233,7 @@ Environment=PHP_UPLOAD_MAX_FILE_SIZE=64M
 Environment=PHP_POST_MAX_SIZE=64M
 Environment=PHP_MEMORY_LIMIT=256M
 Volume=/Users/dev/My Projects/myapp:/Users/dev/My Projects/myapp
+Secret=fadogen-trusted-proxies-61ef496f46f31eee,type=mount,target=/etc/frankenphp/trusted-proxy/fadogen.caddyfile
 
 [Service]
 Restart=always

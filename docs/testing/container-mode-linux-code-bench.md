@@ -16,19 +16,26 @@ through `make test-linux-bench LINUX_BENCH_DISTRO=debian`, `fedora`, `ubuntu` or
 `images:fedora/45/cloud`, `images:ubuntu/26.04/cloud` and
 `images:ubuntu/26.04/desktop`. The Fedora image ships no SELinux policy:
 `scripts/testing/disposable_vm.py` installs the targeted one, relabels the disk
-and boots the VM enforcing before the bench starts, as a stock Fedora runs. The
-measures below were taken before that, on the arm64 Tart VMs each section names.
+and boots the VM enforcing before the bench starts, as a stock Fedora runs.
+Since issue #477 it also has Podman retry a failed image download ten times, ten
+seconds apart, on every distribution: Docker Hub's CDN resets a download from
+the runners now and then, and the drop-in under `/etc/containers/containers.conf.d/`
+reaches the bench's own pulls and the app's alike. The measures below were taken
+before that, on the arm64 Tart VMs each section names.
 
 Since issue #445 a fourth project, `bench86`, makes the whole round trip on
 PHP 8.6, the others on 8.4: the held native services install both lines. Since
 issue #452, once `bench86` runs in its pod the bench removes the native 8.6,
 checks the project keeps its line, and fails unless the plan of its way back
-installs 8.6 again. The driver fails when a read from a pod does not come from the PHP line of its
+installs 8.6 again. Since issue #463, in between, it runs `php` through the shim
+from `app/` in `bench86`, the host holding no 8.6 at that point, and fails
+unless the PHP member of the pod answers, on 8.6 and in that same directory. The driver fails when a read from a pod does not come from the PHP line of its
 project or reports `opcache.validate_timestamps` other than 1. The read
 through the Proxy local sends a forged `CF-Connecting-IP` and
-`X-Forwarded-For`, and fails unless `REMOTE_ADDR` is the address a request
-straight to the pod's published port gets, the host as the pod's network
-presents it.
+`X-Forwarded-For`, and fails unless `REMOTE_ADDR` is `127.0.0.1`, the address
+of the Proxy local's own client, as PHP-FPM gets it natively (issue #457). A
+request straight to the pod's published port is logged beside it, with the
+host as the pod's network presents it.
 
 Two more projects live under a path that holds a space, `~/Sites/bench spaced`
 and `~/Sites/bench octane`, with neither a database nor a cache of their own,
@@ -52,10 +59,13 @@ Distributions qualifiées, par ce banc et par celui de [#147](container-mode-lin
 | Debian 13    | 5.4.2  | aucune   | le plancher, `getcap` hors du `PATH`               |
 | Fedora 42    | 5.8.2  | SELinux  | no PHP prerequisite since fadogen-binaries#40      |
 | Ubuntu 26.04 | 5.7.0  | AppArmor | serveur et poste de bureau, image bâtie localement |
+| Fedora 45    | 6.2.1  | SELinux  | x86_64 on hosted runners only                      |
 
 Non mesuré, et ouvert quand même :
 
 - x86_64, toutes les VM étant arm64.
+
+Since 2026-12-07 the hosted runs of the VM benches workflow play the bench on x86_64 for Debian 13, Fedora 45 and Ubuntu 26.04 server and desktop, at every pull request that touches the crate. The run of `main` of 2026-12-08 is quoted in [the Ubuntu 26.04 note](container-mode-ubuntu-2604-bench.md#5-x86_64-and-the-debian-and-fedora-desktops), with the Podman each distribution ships then.
 
 Ubuntu 26.04, serveur et poste de bureau, s'ajoute le 2026-11-16 par le banc de [#194](https://github.com/fouteox/fadogen-app/issues/194), qui mesure aussi AppArmor, `network-online.target` sous NetworkManager et le refus du linger par une règle polkit durcie : voir [sa note](container-mode-ubuntu-2604-bench.md).
 
@@ -723,7 +733,7 @@ Zéro refus AVC sur toute la journée du banc, trois bascules, trois retours, la
 - L'interface : la carte du Moteur, les événements rendus, le tray, et l'assemblage du statut par la commande Tauri. La voie des tests ne monte pas l'app, et aucun build Tauri n'a été lancé.
 - De vrais Reverb et Garage. Garage demande un cluster initialisé et Reverb une application PHP, que le banc n'a pas montés. La passerelle qu'ils emprunteraient est celle que Mailpit et Typesense prouvent.
 - Le Caddy lancé par l'app sur 443 servant une requête, et la chaîne PKI de l'onboarding, qui demande `pkexec`.
-- Le refus du linger par une règle polkit durcie, et un poste de bureau sous NetworkManager : joués depuis par [le banc d'Ubuntu 26.04](container-mode-ubuntu-2604-bench.md). x86_64 reste non joué.
+- Le refus du linger par une règle polkit durcie, et un poste de bureau sous NetworkManager : joués depuis par [le banc d'Ubuntu 26.04](container-mode-ubuntu-2604-bench.md). x86_64 is played since on hosted runners: see [its section 5](container-mode-ubuntu-2604-bench.md#5-x86_64-and-the-debian-and-fedora-desktops).
 - Un démarrage à froid qui approcherait les 90 s.
 - L'interrupteur d'un projet sans quitter le mode, le balayage des orphelins à la suppression d'un projet, et Octane : hors de la liste du ticket.
 

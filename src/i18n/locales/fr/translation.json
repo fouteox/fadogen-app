@@ -458,6 +458,7 @@
   "PHP {{version}} is past its end of life and has no native build to install: the project stays in the Container mode": "PHP {{version}} est en fin de vie et n'a plus de version native à installer : le projet reste en mode conteneur",
   "PHP Version": "Version PHP",
   "PHP version updated": "Version de PHP mise à jour",
+  "pkexec was not found, so Fadogen cannot ask for the rights to trust its local certificate authority; install polkit, or run `{{command}}` yourself in a terminal": "pkexec est introuvable, Fadogen ne peut donc pas demander les droits de faire confiance à son autorité de certification locale ; installez polkit, ou lancez vous-même `{{command}}` dans un terminal",
   "PKI error: {{detail}}": "Erreur PKI : {{detail}}",
   "Please enter a valid email address.": "Veuillez entrer une adresse email valide.",
   "Please enter exactly 12 words separated by spaces.": "Veuillez entrer exactement 12 mots séparés par des espaces.",

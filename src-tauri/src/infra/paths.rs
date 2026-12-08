@@ -500,6 +500,14 @@ pub fn shims_dir() -> Result<PathBuf> {
     Ok(shims_dir_in(app_data_dir()?))
 }
 
+/// The index of the projects and their mode, which the shim reads beside
+/// `shims_dir()`.
+pub fn project_index() -> Result<PathBuf> {
+    Ok(app_data_dir()?
+        .join("shell")
+        .join(fadogen_shim::projects::INDEX_FILE))
+}
+
 /// The POSIX script the shell startup files source to put `shims_dir()` on
 /// PATH. Outside `shims_dir()`, where a file named `env` would shadow
 /// `/usr/bin/env`.

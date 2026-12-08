@@ -140,6 +140,13 @@ pub enum ServiceError {
     ConfigGeneration(String),
     #[error("PKI error: {0}")]
     Pki(String),
+    /// No `pkexec` to ask for the rights the trust of the local authority
+    /// needs: `command` does the same through `sudo`.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[error(
+        "pkexec was not found, so Fadogen cannot ask for the rights to trust its local certificate authority; install polkit, or run `{command}` yourself in a terminal"
+    )]
+    PkexecNotFound { command: String },
     // The two capability variants are never constructed on non-Linux platforms.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     #[error("getcap was not found, the port-binding capability of Caddy could not be read")]

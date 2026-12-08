@@ -599,6 +599,9 @@ pub(crate) async fn switch_project_target(
     // a partial failure that flipped the recorded state before breaking:
     // reconciled from the actual recorded state either way (ADR 0018).
     let watcher = reconcile_octane_watcher(state, project_id).await;
+    // So does the terminal of the project: the shim runs its PHP in the pod
+    // exactly while the recorded mode is Container.
+    state.projects.service.rewrite_project_index().await;
     let switched = switched?;
     // The gesture itself settled, but a watcher that should run could not
     // start: surfaced like any post-deposit failure, so the caller records

@@ -1,0 +1,68 @@
+== image as created
+PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
+x86_64
+graphical.target
+Created symlink '/etc/systemd/system/default.target' → '/usr/lib/systemd/system/graphical.target'.
+== system
+PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
+x86_64
+systemd 257 (257.13-1~deb13u1)
+default target: graphical.target
+system state: running
+display-manager: active (/usr/lib/systemd/system/gdm.service)
+== cloud-init
+cloud-init.target: inactive
+cloud-init-local.service: inactive
+cloud-init-network.service: inactive
+cloud-init.service: inactive
+cloud-config.service: inactive
+cloud-final.service: inactive
+== network stack
+NetworkManager.service: active enabled
+NetworkManager-wait-online.service: active enabled
+systemd-networkd.service: active enabled
+systemd-networkd-wait-online.service: active enabled
+networking.service: active enabled
+ifupdown-wait-online.service: inactive disabled
+enp5s0:ethernet:connected:Wired connection 1
+lo:loopback:connected (externally):lo
+== network-online.target
+ActiveState=active
+ActiveEnterTimestamp=Tue 2026-12-08 10:46:01 UTC
+== units that want or require it, with their state this boot
+WantedBy cloud-config.service inactive/dead enabled=enabled condition=no checked= entered=
+WantedBy cloud-final.service inactive/dead enabled=enabled condition=no checked= entered=
+WantedBy packagekit.service active/running enabled=static condition=yes checked=Tue 2026-12-08 10:46:05 UTC entered=Tue 2026-12-08 10:46:06 UTC
+WantedBy exim4.service active/running enabled=enabled condition=yes checked=Tue 2026-12-08 10:46:01 UTC entered=Tue 2026-12-08 10:46:02 UTC
+WantedBy cups-browsed.service active/running enabled=enabled condition=yes checked=Tue 2026-12-08 10:46:01 UTC entered=Tue 2026-12-08 10:46:01 UTC
+WantedBy fwupd-refresh.service inactive/dead enabled=static condition=no checked= entered=
+== polkit set-self-linger
+  vendor:            The systemd Project
+  implicit any:      yes
+  implicit inactive: yes
+  implicit active:   yes
+no rule names set-self-linger
+== with every active puller masked
+pullers: packagekit.service
+exim4.service
+cups-browsed.service
+Created symlink '/etc/systemd/system/packagekit.service' → '/dev/null'.
+Created symlink '/etc/systemd/system/exim4.service' → '/dev/null'.
+Created symlink '/etc/systemd/system/cups-browsed.service' → '/dev/null'.
+ActiveState=inactive
+NetworkManager-wait-online.service   loaded inactive dead Network Manager Wait Online
+systemd-networkd-wait-online.service loaded inactive dead Wait for Network to be Configured
+Removed '/etc/systemd/system/packagekit.service'.
+Removed '/etc/systemd/system/exim4.service'.
+Removed '/etc/systemd/system/cups-browsed.service'.
+== journal of the measured boot, network-online and wait-online
+[    6.097963] probe194-debian-26226 systemd[1]: Starting systemd-networkd-wait-online.service - Wait for Network to be Configured...
+[    7.279105] probe194-debian-26226 systemd[1]: Finished systemd-networkd-wait-online.service - Wait for Network to be Configured.
+[    7.772576] probe194-debian-26226 systemd[1]: Starting NetworkManager-wait-online.service - Network Manager Wait Online...
+[    8.006349] probe194-debian-26226 systemd[1]: Finished NetworkManager-wait-online.service - Network Manager Wait Online.
+[    8.011502] probe194-debian-26226 systemd[1]: Reached target network-online.target - Network is Online.
+[   16.644471] probe194-debian-26226 systemd[1]: Stopped target network-online.target - Network is Online.
+[   16.647328] probe194-debian-26226 systemd[1]: NetworkManager-wait-online.service: Deactivated successfully.
+[   16.647494] probe194-debian-26226 systemd[1]: Stopped NetworkManager-wait-online.service - Network Manager Wait Online.
+[   16.678503] probe194-debian-26226 systemd[1]: systemd-networkd-wait-online.service: Deactivated successfully.
+[   16.678701] probe194-debian-26226 systemd[1]: Stopped systemd-networkd-wait-online.service - Wait for Network to be Configured.

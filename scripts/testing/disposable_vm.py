@@ -3,8 +3,9 @@
 
 Every VM handed out keeps one contract: an `admin` account with passwordless
 sudo, a running SSH server, commands run as admin through the Incus guest
-agent before any SSH connection exists, and on Fedora SELinux enforcing, as a
-stock install runs it. A VM is always created under a new
+agent before any SSH connection exists, on Fedora SELinux enforcing, as a
+stock install runs it, and Podman retrying a failed image download for longer
+than it does by default. A VM is always created under a new
 name, never selected among existing ones, and its caller deletes it on the
 way out.
 
@@ -55,6 +56,12 @@ fi
 id admin >/dev/null 2>&1 || useradd -m -s /bin/bash admin
 printf 'admin ALL=(ALL) NOPASSWD: ALL\n' >/etc/sudoers.d/90-fadogen-admin
 chmod 440 /etc/sudoers.d/90-fadogen-admin
+# Docker Hub's CDN resets a download from the runners now and then, for longer
+# than Podman's own three retries two seconds apart. Podman reads these for
+# pull, run, create and build alike, so every pull made in the VM, the bench's
+# and the app's, retries for more than a minute and a half.
+mkdir -p /etc/containers/containers.conf.d
+printf '[engine]\nretry = 10\nretry_delay = "10s"\n' >/etc/containers/containers.conf.d/50-fadogen-bench-retry.conf
 # Ubuntu listens through ssh.socket, which an enabled ssh.service would fight for port 22.
 if systemctl is-enabled ssh.socket >/dev/null 2>&1; then
     systemctl start ssh.socket
