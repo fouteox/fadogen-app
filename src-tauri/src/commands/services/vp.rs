@@ -9,21 +9,22 @@ use crate::state::AppState;
 use std::path::PathBuf;
 use tauri::State;
 
-/// Installs vp (Vite+) by downloading from npm and bootstrapping Node.js,
-/// then starts following its data directory.
+/// Installs vp (Vite+) from the release binaries.fadogen.app publishes,
+/// which sets itself up and bootstraps Node.js, then starts following its
+/// data directory.
 #[tauri::command]
 #[specta::specta]
 pub async fn install_vp(state: State<'_, AppState>) -> Result<()> {
-    vp::install().await?;
+    vp::install(&state.emitter).await?;
     state.vp.ensure_watcher(state.emitter.clone()).await;
     Ok(())
 }
 
-/// Upgrades vp to the latest version.
+/// Upgrades vp to the release binaries.fadogen.app publishes.
 #[tauri::command]
 #[specta::specta]
-pub async fn upgrade_vp() -> Result<()> {
-    Ok(vp::upgrade().await?)
+pub async fn upgrade_vp(state: State<'_, AppState>) -> Result<()> {
+    Ok(vp::upgrade(&state.emitter).await?)
 }
 
 /// Removes vp and all related data; the data directory goes with it, so the
@@ -42,7 +43,7 @@ pub async fn get_vp_status() -> Result<VpStatus> {
     Ok(vp::get_status().await)
 }
 
-/// Checks whether a newer vp release is available (network-bound).
+/// Checks whether binaries.fadogen.app publishes a newer vp (network-bound).
 #[tauri::command]
 #[specta::specta]
 pub async fn check_vp_update() -> Result<VpUpdate> {
