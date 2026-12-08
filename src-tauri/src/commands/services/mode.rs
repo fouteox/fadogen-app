@@ -13,6 +13,7 @@ use crate::domain::services::core::versioned_runtime;
 use crate::domain::services::datastore::model::ServicesMetadata;
 use crate::domain::services::error::{Result as ServiceResult, ServiceError};
 use crate::domain::services::mode::Platform;
+use crate::domain::services::mode::machine::MachineState;
 use crate::domain::services::mode::manager::{
     ModeHandles, ProjectSwitch, ProjectTarget, get_mode_status as get_status, observable_units,
     switch_project,
@@ -46,6 +47,11 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
         &state.db,
     )
     .await?;
+    // The drive transport is read again when the Machine is seen coming up,
+    // which the repair its warning names does while the app runs.
+    state
+        .observe_machine_running(status.machine == Some(MachineState::Running))
+        .await;
     // Application-layer state the domain observer knows nothing about: the
     // deferred startup records its pre-pull failure here, and the polled
     // status carries it to the dashboard. The "Reconcile the containers"
@@ -1108,6 +1114,20 @@ mod tests {
     fn test_state(pool: SqlitePool) -> AppState {
         let emitter: EventEmitter = Arc::new(|_: &str, _: serde_json::Value| {});
         AppState::new(pool, emitter)
+    }
+
+    #[sqlx::test]
+    async fn the_drive_transport_is_read_again_each_time_the_machine_comes_up(pool: SqlitePool) {
+        // The repair of the 9p warning restarts the Machine while the app
+        // runs: the first poll that sees it running again reads the
+        // transport, and the polls after it read nothing more.
+        let state = test_state(pool);
+        assert!(state.machine_came_up(true));
+        assert!(!state.machine_came_up(true));
+        assert!(!state.machine_came_up(false));
+        assert!(!state.machine_came_up(false));
+        assert!(state.machine_came_up(true));
+        assert!(!state.machine_came_up(true));
     }
 
     #[sqlx::test]
