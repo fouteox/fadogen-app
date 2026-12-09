@@ -34,8 +34,16 @@ const FRANKENPHP_BLOCK: &str = "frankenphp {";
 
 /// Without `--https`, Octane names the site `http://:<port>`, every
 /// interface: this global option keeps each listener of the server on the
-/// loopback, IPv4 and IPv6.
-pub const DEFAULT_BIND: &str = "default_bind 127.0.0.1 [::1]";
+/// loopback, IPv4 and IPv6. A host without an IPv6 loopback refuses the
+/// bind of `[::1]`, and Caddy starts no listener whose addresses do not all
+/// bind: there the option names IPv4 alone.
+fn default_bind(ipv6_loopback: bool) -> &'static str {
+    if ipv6_loopback {
+        "default_bind 127.0.0.1 [::1]"
+    } else {
+        "default_bind 127.0.0.1"
+    }
+}
 
 /// How many lines of its output a server keeps for its project page.
 #[cfg_attr(windows, allow(dead_code))]
@@ -71,7 +79,12 @@ pub enum NativeOctaneState {
 /// whose extensions are not thread safe, and an extension it loads, Xdebug
 /// for one, must come from FrankenPHP's own. A stub without either line is
 /// refused with the file it was read from.
-pub fn render_caddyfile(stub: &str, stub_path: &Path, extension_dir: &Path) -> Result<String> {
+pub fn render_caddyfile(
+    stub: &str,
+    stub_path: &Path,
+    extension_dir: &Path,
+    ipv6_loopback: bool,
+) -> Result<String> {
     let unusable = || ServiceError::OctaneCaddyfileUnusable {
         path: stub_path.display().to_string(),
     };
@@ -93,7 +106,7 @@ pub fn render_caddyfile(stub: &str, stub_path: &Path, extension_dir: &Path) -> R
             if !line.ends_with('\n') {
                 rendered.push('\n');
             }
-            rendered.push_str(&format!("{indent}{DEFAULT_BIND}\n"));
+            rendered.push_str(&format!("{indent}{}\n", default_bind(ipv6_loopback)));
             bound = true;
         } else if bound && !extensions && content == FRANKENPHP_BLOCK {
             if !line.ends_with('\n') {
@@ -220,14 +233,20 @@ impl OctaneLaunch {
 }
 
 /// Reads the Octane stub of a project and writes the Caddyfile its server
-/// runs on, see [`render_caddyfile`].
+/// runs on, see [`render_caddyfile`], bound to the IPv6 loopback where the
+/// host has one.
 pub fn write_caddyfile(project_path: &Path, extension_dir: &Path, target: &Path) -> Result<()> {
     let stub_path = project_path.join(OCTANE_STUB);
     let stub =
         std::fs::read_to_string(&stub_path).map_err(|_| ServiceError::OctaneCaddyfileUnusable {
             path: stub_path.display().to_string(),
         })?;
-    let rendered = render_caddyfile(&stub, &stub_path, extension_dir)?;
+    let rendered = render_caddyfile(
+        &stub,
+        &stub_path,
+        extension_dir,
+        crate::domain::services::core::port_check::is_ipv6_loopback_bindable(),
+    )?;
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(crate::infra::error::InfraError::Io)?;
     }

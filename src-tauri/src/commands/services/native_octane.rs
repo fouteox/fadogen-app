@@ -219,17 +219,69 @@ pub(crate) async fn prepare_native_octane(
 
 /// Starts a project's server: the FrankenPHP of its version installed on
 /// demand, the Caddyfile rendered from the stub of its Octane, then the
-/// server, once it listens on both its ports.
+/// server, once it listens on both its ports. When another program took a
+/// port of the pair since its allocation, the project trades the pair for a
+/// free one and the Proxy local and a running tunnel follow it: a route
+/// left on that port would reach the other program (ADR 0028).
 async fn start_native_octane(state: &AppState, project: &Project) -> ServiceResult<()> {
     let version = project_php_version(state, project).await?;
     crate::domain::services::php::frankenphp::ensure(&state.emitter, &version).await?;
     let launch = native_octane_launch(state, project).await?;
+    let pair = (launch.port, launch.admin_port);
+    match start_on_its_ports(state, project, launch).await {
+        Err(ServiceError::PortInUse { port, process_info }) => {
+            log::warn!(
+                "[Octane] Port {port} of {} is held by {process_info}: the server takes another pair",
+                project.name
+            );
+            SqliteProjectRepository::new(state.db.clone())
+                .release_octane_ports(&project.id, pair.0, pair.1)
+                .await
+                .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+            let started = match native_octane_launch(state, project).await {
+                Ok(launch) => start_on_its_ports(state, project, launch).await,
+                Err(failure) => Err(failure),
+            };
+            follow_octane_ports(state, &project.id).await;
+            started
+        }
+        other => other,
+    }
+}
+
+/// Writes the Caddyfile of a launch and starts its server.
+async fn start_on_its_ports(
+    state: &AppState,
+    project: &Project,
+    launch: OctaneLaunch,
+) -> ServiceResult<()> {
     native_octane::write_caddyfile(
         Path::new(&project.path),
         &launch.frankenphp_dir.join("extensions"),
         &launch.caddyfile,
     )?;
     state.projects.native_octane.start(launch).await
+}
+
+/// Renders a project again from the pair its row holds now, on the Proxy
+/// local and on a running tunnel. A failure is logged: the next rendering
+/// of the project reads the same row.
+async fn follow_octane_ports(state: &AppState, project_id: &str) {
+    if let Err(e) =
+        caddy::reconcile_and_reload_project(&state.db, project_id, state.caddy.running.clone())
+            .await
+    {
+        log::warn!("[Octane] The Proxy local did not follow the ports of {project_id}: {e}");
+    }
+    let tunneled = match state.projects.service.get_project(project_id).await {
+        Ok(project) => {
+            crate::commands::services::cloudflared::refresh_project_tunnel(state, &project).await
+        }
+        Err(e) => Err(e.into()),
+    };
+    if let Err(e) = tunneled {
+        log::warn!("[Octane] A running tunnel did not follow the ports of {project_id}: {e}");
+    }
 }
 
 /// Brings a project's server in line with its row: started when it should

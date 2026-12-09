@@ -67,7 +67,7 @@ async fn ensure_container_port_in(
 
 /// The loopback ports of the project's native Octane server, the server's
 /// and its admin API's, allocated together at its first native Octane start
-/// and kept for life (ADR 0028). They come from the range of the published
+/// and kept until another program takes one of them (ADR 0028). They come from the range of the published
 /// ports, and the claim refuses a port any project holds, for its pod or
 /// for its own native Octane. An allocated pair is returned as-is.
 pub async fn ensure_octane_ports(
@@ -369,6 +369,39 @@ mod tests {
             .await
             .expect("allocate");
         assert_eq!(ports, (start, start + 2));
+    }
+
+    #[sqlx::test]
+    async fn a_pair_another_program_took_is_traded_for_a_free_one(pool: SqlitePool) {
+        let repo = SqliteProjectRepository::new(pool);
+        let project = create_project(&repo, "myapp").await;
+        let (start, held) = bind_free_ports(22000, 4);
+        drop(held);
+        let first = ensure_octane_ports_in(&repo, &project.id, start..=start + 3)
+            .await
+            .expect("allocate");
+        assert_eq!(first, (start, start + 1));
+        // Another program listens on the server port while the app is away.
+        let _foreign = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, start))
+            .expect("the port is free");
+
+        // A release names the pair it gives up: a stale one changes nothing.
+        repo.release_octane_ports(&project.id, start + 2, start + 3)
+            .await
+            .expect("release");
+        assert_eq!(
+            ensure_octane_ports_in(&repo, &project.id, start..=start + 3)
+                .await
+                .expect("kept"),
+            first
+        );
+        repo.release_octane_ports(&project.id, first.0, first.1)
+            .await
+            .expect("release");
+        let traded = ensure_octane_ports_in(&repo, &project.id, start..=start + 3)
+            .await
+            .expect("allocate again");
+        assert_eq!(traded, (start + 1, start + 2));
     }
 
     #[sqlx::test]

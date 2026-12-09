@@ -10,8 +10,8 @@ export const NATIVE_OCTANE_STARTING_INTERVAL = 1_000;
  */
 export const NATIVE_OCTANE_WATCH_INTERVAL = 5_000;
 
-/** Whether the project page reads the native Octane server of a project in `mode`. */
-export function readsNativeOctane(mode: DevMode): boolean {
+/** Whether the project page shows the native Octane server of a project in `mode`. */
+export function showsNativeOctane(mode: DevMode): boolean {
   return mode === DEV_MODE.NATIVE;
 }
 
@@ -67,7 +67,7 @@ export function nativeOctaneRow(
   octane: boolean,
   state: NativeOctaneState | undefined,
 ): NativeOctaneRow | null {
-  if (!octane || !readsNativeOctane(mode)) return null;
+  if (!octane || !showsNativeOctane(mode)) return null;
   switch (state?.state) {
     case "running":
       return { tone: "active", action: "restart", status: "running", port: state.port };

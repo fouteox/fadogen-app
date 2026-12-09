@@ -5,7 +5,7 @@ import {
   nativeOctanePollInterval,
   nativeOctaneRow,
   octaneDescription,
-  readsNativeOctane,
+  showsNativeOctane,
 } from "./native-octane";
 import { DEV_MODE, type NativeOctaneState } from "@/types";
 
@@ -20,9 +20,9 @@ const EXITED: NativeOctaneState = {
 };
 
 describe("the native Octane server a project page reads", () => {
-  test("is read in the Native mode only", () => {
-    expect(readsNativeOctane(DEV_MODE.NATIVE)).toBe(true);
-    expect(readsNativeOctane(DEV_MODE.CONTAINER)).toBe(false);
+  test("is shown in the Native mode only", () => {
+    expect(showsNativeOctane(DEV_MODE.NATIVE)).toBe(true);
+    expect(showsNativeOctane(DEV_MODE.CONTAINER)).toBe(false);
   });
 
   test("is polled fast while it starts and slowly while there is one to watch", () => {

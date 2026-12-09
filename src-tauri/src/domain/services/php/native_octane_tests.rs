@@ -49,6 +49,7 @@ fn the_caddyfile_binds_the_loopback_and_loads_frankenphp_extensions() {
         OCTANE_2_STUB,
         &stub_path(),
         Path::new("/data/bin/php85/frankenphp/extensions"),
+        true,
     )
     .expect("the stub of Octane 2 renders");
     let lines: Vec<&str> = rendered.lines().collect();
@@ -57,6 +58,18 @@ fn the_caddyfile_binds_the_loopback_and_loads_frankenphp_extensions() {
         .position(|line| line.trim() == "{$CADDY_GLOBAL_OPTIONS}")
         .expect("the global options stay");
     assert_eq!(lines[options + 1], "\tdefault_bind 127.0.0.1 [::1]");
+    // A host without an IPv6 loopback, where Caddy could not bind `[::1]`.
+    let ipv4 = render_caddyfile(
+        OCTANE_2_STUB,
+        &stub_path(),
+        Path::new("/data/bin/php85/frankenphp/extensions"),
+        false,
+    )
+    .expect("the stub of Octane 2 renders");
+    assert_eq!(
+        ipv4.lines().nth(options + 1),
+        Some("\tdefault_bind 127.0.0.1")
+    );
     let block = lines
         .iter()
         .position(|line| *line == "\tfrankenphp {")
@@ -78,7 +91,7 @@ fn a_stub_without_either_line_is_refused_with_its_path() {
     let without_options = OCTANE_2_STUB.replace("\t{$CADDY_GLOBAL_OPTIONS}\n", "");
     let without_block = OCTANE_2_STUB.replace("\tfrankenphp {\n", "\tphp {\n");
     for stub in [without_options, without_block, String::new()] {
-        let error = render_caddyfile(&stub, &stub_path(), Path::new("/ext"))
+        let error = render_caddyfile(&stub, &stub_path(), Path::new("/ext"), true)
             .expect_err("a stub Fadogen cannot render around is refused");
         assert!(
             matches!(
@@ -94,7 +107,7 @@ fn a_stub_without_either_line_is_refused_with_its_path() {
 fn an_extension_directory_caddy_cannot_read_literally_is_refused() {
     for directory in ["/data/odd`dir", "/data/odd\ndir"] {
         assert!(matches!(
-            render_caddyfile(OCTANE_2_STUB, &stub_path(), Path::new(directory)),
+            render_caddyfile(OCTANE_2_STUB, &stub_path(), Path::new(directory), true),
             Err(ServiceError::InvalidInput(_))
         ));
     }
@@ -120,11 +133,13 @@ fn a_missing_stub_is_refused_with_its_path() {
     std::fs::create_dir_all(stub.parent().unwrap()).unwrap();
     std::fs::write(&stub, OCTANE_2_STUB).unwrap();
     write_caddyfile(project.path(), Path::new("/ext"), &target).expect("written");
-    assert!(
-        std::fs::read_to_string(&target)
-            .unwrap()
-            .contains("default_bind 127.0.0.1 [::1]")
-    );
+    // The IPv6 loopback is bound where this host has one.
+    let bind = if crate::domain::services::core::port_check::is_ipv6_loopback_bindable() {
+        "\tdefault_bind 127.0.0.1 [::1]\n"
+    } else {
+        "\tdefault_bind 127.0.0.1\n"
+    };
+    assert!(std::fs::read_to_string(&target).unwrap().contains(bind));
 }
 
 fn launch(root: &Path) -> OctaneLaunch {

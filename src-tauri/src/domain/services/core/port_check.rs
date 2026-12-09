@@ -235,6 +235,12 @@ pub fn is_loopback_port_bindable(port: u16) -> bool {
         }
 }
 
+/// Whether the host has an IPv6 loopback to listen on: a kernel booted
+/// with IPv6 disabled, or a container without it, refuses `[::1]`.
+pub fn is_ipv6_loopback_bindable() -> bool {
+    std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)).is_ok()
+}
+
 /// Waits for a port to be released by attempting to bind to it.
 pub async fn wait_for_port_release(port: u16, timeout: std::time::Duration) {
     use tokio::time::{Instant, sleep};

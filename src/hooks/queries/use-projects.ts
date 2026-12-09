@@ -2,13 +2,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
 import { modeKeys, projectKeys } from "@/lib/query-keys";
 import { projectQueries } from "@/lib/queries/projects";
-import { nativeOctanePollInterval, readsNativeOctane } from "@/lib/native-octane";
-import type {
-  CreateLaravelProjectRequest,
-  CreateSymfonyProjectRequest,
-  DevMode,
-  Project,
-} from "@/types";
+import { nativeOctanePollInterval } from "@/lib/native-octane";
+import type { CreateLaravelProjectRequest, CreateSymfonyProjectRequest, Project } from "@/types";
 
 export function useProjects() {
   return useQuery(projectQueries.list());
@@ -71,13 +66,14 @@ export function useSetProjectOctane() {
 }
 
 /**
- * The native Octane server of a project in the Native mode, polled while
- * there is one to watch: no event fires when it exits.
+ * The native Octane server of a project, polled while there is one to
+ * watch: no event fires when it exits. It is read in every mode, so that a
+ * gesture made while the project is in its pod refreshes it: the backend
+ * answers `off` there, which is not polled.
  */
-export function useNativeOctaneState(id: string, mode: DevMode) {
+export function useNativeOctaneState(id: string) {
   return useQuery({
     ...projectQueries.nativeOctane(id),
-    enabled: readsNativeOctane(mode),
     refetchInterval: (query) => nativeOctanePollInterval(query.state.data),
   });
 }
