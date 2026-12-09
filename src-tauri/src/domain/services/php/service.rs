@@ -163,7 +163,7 @@ impl PhpService {
     pub async fn update_version(&self, emitter: &EventEmitter, version: &str) -> Result<()> {
         versioned_runtime::update_version(self, emitter, version).await?;
         if super::frankenphp::is_installed(version) {
-            super::frankenphp::ensure(emitter, version).await?;
+            super::frankenphp::refresh(emitter, version).await?;
         }
         Ok(())
     }

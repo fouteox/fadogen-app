@@ -55,11 +55,12 @@ pub fn is_installed(version: &str) -> bool {
 }
 
 /// Makes the FrankenPHP of an installed PHP version present and returns its
-/// path: read from the catalogue of the platform, downloaded, checked
-/// against the SHA-256 of the catalogue before anything runs it, and
-/// extracted beside the version. An install that matches the catalogue is
-/// left as is. Windows has no native FrankenPHP: the answer comes without
-/// any request.
+/// path. An installed one is returned as it is, without any request, so a
+/// native Octane server starts offline once its FrankenPHP is there.
+/// Otherwise it is read from the catalogue of the platform, downloaded,
+/// checked against the SHA-256 of the catalogue before anything runs it, and
+/// extracted beside the version. Windows has no native FrankenPHP: the
+/// answer comes without any request.
 pub async fn ensure(emitter: &EventEmitter, version: &str) -> Result<PathBuf> {
     #[cfg(windows)]
     {
@@ -68,12 +69,35 @@ pub async fn ensure(emitter: &EventEmitter, version: &str) -> Result<PathBuf> {
     }
     #[cfg(not(windows))]
     {
-        let source = Source {
-            base_url: crate::infra::BINARIES_BASE_URL,
-            platform: paths::platform_name(),
-            arch: paths::arch_name(),
-        };
-        ensure_in(&source, emitter, version, &paths::php_version_dir(version)?).await
+        ensure_in(
+            &Source::published(),
+            emitter,
+            version,
+            &paths::php_version_dir(version)?,
+        )
+        .await
+    }
+}
+
+/// Puts the FrankenPHP the catalogue pairs with an installed PHP version in
+/// place of the installed one, when they differ: the update of the version.
+/// An install that matches the catalogue is left as is, and a failed refresh
+/// keeps the installed one.
+pub async fn refresh(emitter: &EventEmitter, version: &str) -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        let _ = (emitter, version);
+        Err(ServiceError::FrankenphpUnavailable)
+    }
+    #[cfg(not(windows))]
+    {
+        refresh_in(
+            &Source::published(),
+            emitter,
+            version,
+            &paths::php_version_dir(version)?,
+        )
+        .await
     }
 }
 
@@ -107,6 +131,18 @@ impl Source<'_> {
 }
 
 #[cfg(not(windows))]
+impl Source<'static> {
+    /// binaries.fadogen.app, for the platform the app runs on.
+    fn published() -> Self {
+        Source {
+            base_url: crate::infra::BINARIES_BASE_URL,
+            platform: paths::platform_name(),
+            arch: paths::arch_name(),
+        }
+    }
+}
+
+#[cfg(not(windows))]
 fn download_failed(version: &str, detail: impl std::fmt::Display) -> ServiceError {
     ServiceError::FrankenphpDownloadFailed {
         version: version.to_string(),
@@ -126,13 +162,52 @@ async fn ensure_in(
     version: &str,
     version_dir: &Path,
 ) -> Result<PathBuf> {
-    if !version_dir.is_dir() {
-        return Err(ServiceError::VersionNotFound {
+    require_version(version, version_dir)?;
+    let _install = INSTALL.lock().await;
+    let directory = version_dir.join("frankenphp");
+    let binary = directory.join(BINARY);
+    // The marker is written before the directory takes its place: with it,
+    // the install is complete.
+    if installed_archive(&directory).is_some() && binary.is_file() {
+        return Ok(binary);
+    }
+    install_release(source, emitter, version, version_dir).await
+}
+
+/// [`refresh`] against `source`, for the PHP version installed in `version_dir`.
+#[cfg(not(windows))]
+async fn refresh_in(
+    source: &Source<'_>,
+    emitter: &EventEmitter,
+    version: &str,
+    version_dir: &Path,
+) -> Result<PathBuf> {
+    require_version(version, version_dir)?;
+    let _install = INSTALL.lock().await;
+    install_release(source, emitter, version, version_dir).await
+}
+
+#[cfg(not(windows))]
+fn require_version(version: &str, version_dir: &Path) -> Result<()> {
+    if version_dir.is_dir() {
+        Ok(())
+    } else {
+        Err(ServiceError::VersionNotFound {
             service: super::model::DISPLAY_NAME,
             version: version.to_string(),
-        });
+        })
     }
-    let _install = INSTALL.lock().await;
+}
+
+/// Installs the FrankenPHP the catalogue pairs with the version, unless the
+/// installed one came from the same archive. Run under [`INSTALL`].
+#[cfg(not(windows))]
+async fn install_release(
+    source: &Source<'_>,
+    emitter: &EventEmitter,
+    version: &str,
+    version_dir: &Path,
+) -> Result<PathBuf> {
     let directory = version_dir.join("frankenphp");
     let binary = directory.join(BINARY);
     let release = source.release(version).await?;

@@ -195,7 +195,30 @@ async fn the_first_call_installs_the_frankenphp_of_the_catalogue() {
 }
 
 #[tokio::test]
-async fn an_install_that_matches_the_catalogue_is_left_as_is() {
+async fn an_installed_frankenphp_is_used_without_the_catalogue() {
+    // A native Octane server must start offline once its FrankenPHP is
+    // there: only the update of the version reads the catalogue again.
+    let fake = FakeBinaries::default();
+    let archive = package(b"frankenphp 1.14.1");
+    let path = fake.publish(&archive, &sha256(&archive));
+    let base_url = fake.start().await;
+    let root = tempfile::tempdir().unwrap();
+    let version_dir = installed_php(root.path());
+    ensure_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+        .await
+        .unwrap();
+    fake.serve(CATALOGUE, b"unreachable".to_vec());
+
+    let binary = ensure_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+        .await
+        .unwrap();
+
+    assert_eq!(binary, version_dir.join("frankenphp/frankenphp"));
+    assert_eq!(fake.requests(), [CATALOGUE.to_string(), path]);
+}
+
+#[tokio::test]
+async fn a_refresh_that_matches_the_catalogue_leaves_the_install_as_is() {
     let fake = FakeBinaries::default();
     let archive = package(b"frankenphp 1.14.1");
     let path = fake.publish(&archive, &sha256(&archive));
@@ -208,7 +231,7 @@ async fn an_install_that_matches_the_catalogue_is_left_as_is() {
     let marker = version_dir.join("frankenphp/extensions/marker");
     std::fs::write(&marker, b"untouched").unwrap();
 
-    ensure_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+    refresh_in(&source(&base_url), &emitter(), "8.5", &version_dir)
         .await
         .unwrap();
 
@@ -220,6 +243,22 @@ async fn an_install_that_matches_the_catalogue_is_left_as_is() {
         fake.requests(),
         [CATALOGUE.to_string(), path, CATALOGUE.to_string()]
     );
+}
+
+#[tokio::test]
+async fn a_refresh_installs_a_frankenphp_that_is_missing() {
+    let fake = FakeBinaries::default();
+    let archive = package(b"frankenphp 1.14.1");
+    fake.publish(&archive, &sha256(&archive));
+    let base_url = fake.start().await;
+    let root = tempfile::tempdir().unwrap();
+    let version_dir = installed_php(root.path());
+
+    refresh_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+        .await
+        .unwrap();
+
+    assert!(is_installed_in(&version_dir));
 }
 
 #[tokio::test]
@@ -261,7 +300,7 @@ async fn a_failed_refresh_keeps_the_installed_frankenphp() {
 
     let newer = package(b"frankenphp 1.15.0");
     fake.publish(&newer, &sha256(b"another archive"));
-    let error = ensure_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+    let error = refresh_in(&source(&base_url), &emitter(), "8.5", &version_dir)
         .await
         .unwrap_err();
 
@@ -277,7 +316,7 @@ async fn a_failed_refresh_keeps_the_installed_frankenphp() {
 }
 
 #[tokio::test]
-async fn a_new_catalogue_record_replaces_the_installed_frankenphp() {
+async fn a_refresh_puts_a_new_catalogue_record_in_place_of_the_installed_frankenphp() {
     let fake = FakeBinaries::default();
     let archive = package(b"frankenphp 1.14.1");
     fake.publish(&archive, &sha256(&archive));
@@ -291,7 +330,7 @@ async fn a_new_catalogue_record_replaces_the_installed_frankenphp() {
 
     let newer = package(b"frankenphp 1.15.0");
     let path = fake.publish(&newer, &sha256(&newer));
-    ensure_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+    refresh_in(&source(&base_url), &emitter(), "8.5", &version_dir)
         .await
         .unwrap();
 
