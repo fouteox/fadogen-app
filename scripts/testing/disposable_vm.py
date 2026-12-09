@@ -34,22 +34,45 @@ IMAGES = {
     'ubuntu-desktop': 'images:ubuntu/26.04/desktop',
 }
 
+# Shell functions for the package installs a VM runs as root.
+PACKAGES = r'''
+# An archive can publish between the read of its index and the download, its
+# pool then answering 404 for a build the index still names, issue #499: the
+# whole pair is retried, the next index naming what the pool serves.
+apt_install() {
+    for attempt in 1 2 3; do
+        if apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@"; then
+            return 0
+        fi
+        if [ "$attempt" -eq 3 ]; then return 1; fi
+        echo "apt-get attempt $attempt failed, retrying" >&2
+        sleep 30
+    done
+}
+dnf_install() {
+    for attempt in 1 2 3; do
+        if dnf -y -q --refresh install "$@"; then return 0; fi
+        if [ "$attempt" -eq 3 ]; then return 1; fi
+        echo "dnf attempt $attempt failed, retrying" >&2
+        sleep 30
+    done
+}
+'''
+
 # Run as root once the first boot is over: it brings any of the images to the contract.
-CONTRACT = r'''
-set -eu
+CONTRACT = 'set -eu\n' + PACKAGES + r'''
 if command -v apt-get >/dev/null; then
     missing=
     command -v sudo >/dev/null || missing="$missing sudo"
     [ -x /usr/sbin/sshd ] || missing="$missing openssh-server"
     if [ -n "$missing" ]; then
-        apt-get update -qq
         # shellcheck disable=SC2086
-        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $missing
+        apt_install $missing
     fi
     ssh_unit=ssh
 else
     if ! command -v sudo >/dev/null || [ ! -x /usr/sbin/sshd ]; then
-        dnf -y -q install sudo openssh-server
+        dnf_install sudo openssh-server
     fi
     ssh_unit=sshd
 fi
@@ -80,10 +103,9 @@ fi
 # The guest agent is copied into /run at every boot, where it would be labeled
 # var_run_t and refused execution: it gets the label the agent's own installer
 # gives it under SELinux, applied once the copy exists.
-SELINUX = r'''
-set -eu
+SELINUX = 'set -eu\n' + PACKAGES + r'''
 if command -v dnf >/dev/null && [ ! -d /etc/selinux/targeted/policy ]; then
-    dnf -y -q install selinux-policy-targeted policycoreutils-python-utils
+    dnf_install selinux-policy-targeted policycoreutils-python-utils
     semanage fcontext -a -t bin_t /run/incus_agent/incus-agent
     mkdir -p /etc/systemd/system/incus-agent.service.d
     printf '[Service]\nExecStartPre=/usr/sbin/restorecon /run/incus_agent/incus-agent\n' \
