@@ -476,13 +476,18 @@ mod tests {
     async fn a_node_already_initialized_goes_through_the_sequence_again() {
         // Every refusal below is the answer of a node that already went
         // through the step: the sequence runs at every gesture and launch.
+        // Such a node stages no layout change, so nothing is applied
+        // (issue #494).
         let podman = ScriptedPodman::new()
             .ssh_output(output(0, "active\n", ""))
             .ssh_output(status())
             .ssh_output(status())
             .ssh_output(output(1, "", "Error: node already has a role"))
-            .ssh_output(output(0, "==== CURRENT CLUSTER LAYOUT ====\n", ""))
-            .ssh_output(output(1, "", "Error: this layout is already applied"))
+            .ssh_output(output(
+                0,
+                "==== CURRENT CLUSTER LAYOUT ====\n\nCurrent cluster layout version: 1\n",
+                "",
+            ))
             .ssh_output(output(1, "", "Error: key already exists"))
             .ssh_output(ok())
             .ssh_output(output(1, "", "Error: bucket already exists"))
@@ -492,9 +497,13 @@ mod tests {
         finish(&podman, &pod(garage(Some("myapp")))).await.unwrap();
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 11);
-        assert_eq!(calls[8], cli(&["bucket", "create", "myapp"]));
-        assert_eq!(calls[9], cli(&["bucket", "info", "myapp"]));
+        assert_eq!(calls.len(), 10);
+        assert!(
+            !calls.contains(&cli(&["layout", "apply", "--version", "1"])),
+            "{calls:?}"
+        );
+        assert_eq!(calls[7], cli(&["bucket", "create", "myapp"]));
+        assert_eq!(calls[8], cli(&["bucket", "info", "myapp"]));
     }
 
     #[tokio::test]
@@ -504,7 +513,7 @@ mod tests {
             .ssh_output(status())
             .ssh_output(status())
             .ssh_output(ok())
-            .ssh_output(ok())
+            .ssh_output(output(0, "    garage layout apply --version 1\n", ""))
             .ssh_output(ok())
             .ssh_output(ok())
             .ssh_output(ok())
