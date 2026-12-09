@@ -131,6 +131,9 @@ function Invoke-NativePhp([string[]] $phpArgs) {
     }
 }
 
+# The labels earlier rounds gave the members, which the next round finds.
+$script:memberRounds = @()
+
 # Enters the Container mode, reads and writes from the pod, through the
 # Proxy local, and returns with the data, over the current transport.
 function Invoke-RoundTrip([string] $transport) {
@@ -184,6 +187,25 @@ function Invoke-RoundTrip([string] $transport) {
             Add-Failure "a file written by the pod over $transport reaches C:"
         }
     }
+    Invoke-Step "the members of the pod over $transport" {
+        # Typesense indexes and finds, Garage stores and returns, each
+        # through the client a Laravel project uses. What an earlier round
+        # wrote is still there: the members keep their volumes across a
+        # return to native and a new entry.
+        $label = "pod$transport"
+        $members = Invoke-Request @("http://127.0.0.1:$port/bench/members/$label") 3
+        $members
+        if (-not $members) { Add-Failure "the members answer over $transport"; return }
+        $json = $members | ConvertFrom-Json -ErrorAction Stop
+        if ($json.error) { Add-Failure "the members over ${transport}: $($json.error)"; return }
+        if ($json.typesense_health -ne $true) { Add-Failure "the Typesense member is healthy over $transport" }
+        if ($json.s3_read -ne $label) { Add-Failure "the Garage member returns the object written over $transport" }
+        foreach ($round in $script:memberRounds + $label) {
+            if (@($json.typesense_labels) -notcontains $round) { Add-Failure "the Typesense member finds $round over $transport" }
+            if (@($json.s3_objects) -notcontains "bench-$round.txt") { Add-Failure "the Garage member lists bench-$round.txt over $transport" }
+        }
+        $script:memberRounds += $label
+    }
     Invoke-Step "launch pass over $transport" {
         Invoke-BenchTest windows_bench_replays_the_launch_pass
     }
@@ -203,6 +225,14 @@ function Invoke-RoundTrip([string] $transport) {
     }
     Invoke-Step "return over $transport" {
         Invoke-BenchTest windows_bench_returns_to_native
+        # The plan announces both members, which do not come back native,
+        # and does not block on them.
+        $plan = Read-BenchValue windows_bench_returns_to_native 'plan'
+        foreach ($service in 'Typesense', 'Garage') {
+            if ("$plan" -notmatch "SharedServiceUnavailable \{ service: $service \}") {
+                Add-Failure "the return plan over $transport announces that $service stays in the pod"
+            }
+        }
     }
     Invoke-Step "read natively after $transport" {
         $native = Invoke-NativePhp @('bench-read.php', "pod$transport") | Out-String
@@ -334,6 +364,12 @@ Invoke-Step 'a Laravel project on C:' {
     # The PHP of the runner lacks fileinfo, and only fetches the tree: the
     # native PHP of the app and the member of the pod read it.
     composer create-project laravel/laravel $project --no-interaction --prefer-dist --no-scripts --no-progress --ignore-platform-req=ext-fileinfo
+    # The S3 driver of Laravel, the client a project stores on Garage with.
+    Push-Location $project
+    try {
+        composer require league/flysystem-aws-s3-v3 --no-interaction --no-scripts --no-progress --ignore-platform-req=ext-fileinfo
+        if ($LASTEXITCODE -ne 0) { throw 'composer require of the S3 driver failed' }
+    } finally { Pop-Location }
     $settings = [ordered]@{
         APP_NAME = $projectName
         APP_KEY = 'base64:' + [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
@@ -351,6 +387,20 @@ Invoke-Step 'a Laravel project on C:' {
         REDIS_CLIENT = 'phpredis'
         REDIS_HOST = '127.0.0.1'
         REDIS_PORT = '6379'
+        # Fadogen's Typesense and Garage, as the generation writes them:
+        # Windows serves no native build of either, so the pod carries
+        # both as members (ADR 0025).
+        SCOUT_DRIVER = 'typesense'
+        TYPESENSE_API_KEY = 'fadogen-typesense-key'
+        TYPESENSE_HOST = '127.0.0.1'
+        TYPESENSE_PORT = '8108'
+        TYPESENSE_PROTOCOL = 'http'
+        AWS_ACCESS_KEY_ID = 'GK6661646f67656e3067617261'
+        AWS_SECRET_ACCESS_KEY = '6661646f67656e67617261676573656372657430303030303030303030303030'
+        AWS_DEFAULT_REGION = 'garage'
+        AWS_BUCKET = $projectName
+        AWS_ENDPOINT = 'http://127.0.0.1:3900'
+        AWS_USE_PATH_STYLE_ENDPOINT = 'true'
     }
     $seen = @{}
     $lines = foreach ($line in Get-Content (Join-Path $project '.env.example')) {
