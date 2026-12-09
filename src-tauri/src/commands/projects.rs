@@ -809,9 +809,15 @@ async fn create_laravel_project_inner(
     .await;
 
     // A native project born with Octane is served by its own server from
-    // the start, as a launch would serve it (ADR 0028).
+    // the start, as a launch would serve it (ADR 0028). One that does not
+    // start leaves Octane off, as a failed toggle does.
     if crate::commands::services::native_octane::wants_native_octane(&project) {
-        crate::commands::services::native_octane::launch_native_octane(state, &project).await;
+        crate::commands::services::native_octane::launch_native_octane(
+            state,
+            &project,
+            crate::commands::services::native_octane::FailedStart::TurnsOctaneOff,
+        )
+        .await;
     }
 
     if let Some(birth) = ProjectTarget::at_birth(creation_mode, born_cache, native_builds) {

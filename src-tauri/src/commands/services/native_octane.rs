@@ -196,27 +196,56 @@ pub(crate) async fn start_all_native_octane(state: &AppState) {
             return;
         }
     };
-    for project in projects
+    for listed in projects
         .iter()
         .filter(|project| !wants_native_octane(project) && project.octane_port.is_some())
     {
         let _mode_guard = state.mode_switch_lock.lock().await;
-        stop_native_octane(state, project).await;
+        // The row is read again under the lock: a gesture that turned
+        // Octane on since the listing started the server this would stop.
+        // A project removed meanwhile had its pair freed by its removal.
+        match state.projects.service.get_project(&listed.id).await {
+            Ok(project) if !wants_native_octane(&project) => {
+                stop_native_octane(state, &project).await;
+            }
+            Ok(_) => {}
+            Err(e) => log::debug!("[Octane] {} not read again: {e}", listed.name),
+        }
     }
+    // A project listed with Octane on that a gesture turned off or moved
+    // into its pod since is stopped by the reconciliation under the lock,
+    // which reads its row again. One turned on since runs the server its
+    // gesture started.
     for project in projects
         .iter()
         .filter(|project| wants_native_octane(project))
     {
-        launch_native_octane(state, project).await;
+        launch_native_octane(state, project, FailedStart::KeepsOctane).await;
     }
+}
+
+/// What [`launch_native_octane`] does with a project whose server does not
+/// start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FailedStart {
+    /// The app's launch: Octane stays on, as the developer set it. The
+    /// Proxy local rendered the project to its server from the row before
+    /// the launch reached it, as it does for a server that exited, and the
+    /// project page offers to start it again.
+    KeepsOctane,
+    /// A project created with Octane: Octane turns off, as a failed toggle
+    /// leaves it, and the project keeps the PHP-FPM route its registration
+    /// rendered.
+    TurnsOctaneOff,
 }
 
 /// Brings up the server of a native project with Octane on, outside any
 /// gesture: at the launch, and once a project created with Octane is
 /// registered. Its FrankenPHP is installed before the lock, the server
-/// starts under it, then the Proxy local renders the project to it and the
-/// watcher of ADR 0018 follows it. A failure is recorded under the project.
-pub(crate) async fn launch_native_octane(state: &AppState, project: &Project) {
+/// starts under it, then the Proxy local renders the project to its row and
+/// the watcher of ADR 0018 follows it. A failure is recorded under the
+/// project, and `failed` says what becomes of its Octane.
+pub(crate) async fn launch_native_octane(state: &AppState, project: &Project, failed: FailedStart) {
     {
         // A FrankenPHP that cannot be installed is recorded once, without a
         // second attempt under the lock.
@@ -230,6 +259,10 @@ pub(crate) async fn launch_native_octane(state: &AppState, project: &Project) {
                 "[Octane] The server of {} did not start: {failure}",
                 project.name
             );
+            let failure = match failed {
+                FailedStart::KeepsOctane => failure,
+                FailedStart::TurnsOctaneOff => turn_octane_off(state, project, failure).await,
+            };
             state
                 .record_project_reconciliation_error(&project.id, &failure.into())
                 .await;
@@ -267,6 +300,27 @@ pub(crate) async fn launch_native_octane(state: &AppState, project: &Project) {
             );
         }
     }
+}
+
+/// Turns Octane off on a project whose server did not start, then stops
+/// what the start left: the Proxy local renders the project to its PHP-FPM
+/// from the row. Returns the failure to record, with the reason Octane
+/// stayed on when the flag could not be saved.
+async fn turn_octane_off(
+    state: &AppState,
+    project: &Project,
+    failure: ServiceError,
+) -> ServiceError {
+    if let Err(e) = state.projects.service.set_octane(&project.id, false).await {
+        return ServiceError::InitFailed(format!("{failure}; Octane stayed on: {e}"));
+    }
+    if let Err(e) = reconcile_native_octane(state, &project.id).await {
+        log::warn!(
+            "[Octane] What the failed start of {} left was not stopped: {e}",
+            project.name
+        );
+    }
+    failure
 }
 
 /// Starts again the server of every native project that runs on `version`,
@@ -451,4 +505,74 @@ pub async fn restart_native_octane_server(
     restarted?;
     state.clear_project_reconciliation_error(&id).await;
     Ok(state.projects.native_octane.state(&id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::projects::model::CreateProjectRequest;
+    use crate::shared::event_emitter::EventEmitter;
+    use sqlx::SqlitePool;
+    use std::sync::Arc;
+
+    #[sqlx::test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows has no native Octane yet: no server starts, so none fails"
+    )]
+    async fn a_server_that_does_not_start_turns_octane_off_only_for_a_new_project(
+        pool: SqlitePool,
+    ) {
+        if paths::app_data_dir().is_err() {
+            paths::init_test_app_data_dir(tempfile::tempdir().expect("app data").keep());
+        }
+        let emitter: EventEmitter = Arc::new(|_: &str, _: serde_json::Value| {});
+        let state = AppState::new(pool, emitter);
+        let repo = SqliteProjectRepository::new(state.db.clone());
+        for (name, failed, octane) in [
+            ("born", FailedStart::TurnsOctaneOff, false),
+            ("launched", FailedStart::KeepsOctane, true),
+        ] {
+            // A native project with Octane on and its pair of ports, on the
+            // default PHP version of an app that has none: its server
+            // cannot start, offline.
+            let tree = tempfile::tempdir().expect("project tree");
+            let project = repo
+                .create(
+                    CreateProjectRequest {
+                        name: name.into(),
+                        path: tree.path().display().to_string(),
+                        watched_directory_id: None,
+                        mode: DevMode::Native,
+                        container_born_on: false,
+                        octane: true,
+                    },
+                    &format!("https://{name}.dev.localhost"),
+                    VERSION_DEFAULT,
+                )
+                .await
+                .expect("create project");
+            ensure_octane_ports(&repo, &project.id)
+                .await
+                .expect("ports");
+            launch_native_octane(&state, &project, failed).await;
+            let after = state
+                .projects
+                .service
+                .get_project(&project.id)
+                .await
+                .expect("project");
+            // The Proxy local renders the row: the PHP-FPM with Octane off,
+            // the server's port with it on.
+            assert_eq!(after.octane, octane, "{failed:?}");
+            assert!(
+                state
+                    .project_reconciliation_errors
+                    .read()
+                    .await
+                    .contains_key(&project.id),
+                "{failed:?} records the failure under the project"
+            );
+        }
+    }
 }
