@@ -581,7 +581,9 @@ pub async fn get_php_config(
     )?)
 }
 
-/// Updates the PHP configuration and restarts PHP-FPM if running.
+/// Updates the PHP configuration and restarts PHP-FPM if running, and the
+/// native Octane servers on that version, which read it at their start
+/// (ADR 0028).
 #[tauri::command]
 #[specta::specta]
 pub async fn update_php_config(
@@ -590,7 +592,24 @@ pub async fn update_php_config(
     state: State<'_, AppState>,
 ) -> Result<()> {
     require_installed(&version)?;
-    Ok(state.php.service.update_config(&version, &config).await?)
+    state.php.service.update_config(&version, &config).await?;
+    crate::commands::services::native_octane::restart_version_native_octane(&state, &version).await;
+    Ok(())
+}
+
+/// Updates an installed PHP version, then starts again the native Octane
+/// servers on it, which keep the replaced runtime loaded until their next
+/// start (ADR 0028).
+#[tauri::command]
+#[specta::specta]
+pub async fn update_php_version(version: String, state: State<'_, AppState>) -> Result<()> {
+    state
+        .php
+        .service
+        .update_version(&state.emitter, &version)
+        .await?;
+    crate::commands::services::native_octane::restart_version_native_octane(&state, &version).await;
+    Ok(())
 }
 
 /// Opens the PHP config directory in the system file explorer.

@@ -138,11 +138,12 @@ macro_rules! singleton_trivial_commands {
     };
 }
 
-/// Generates 5 standard Tauri commands for a versioned runtime:
+/// Generates 4 standard Tauri commands for a versioned runtime:
 /// `list_{tool}_versions`, `get_default_{tool}_version`, `download_{tool}_version`,
-/// `update_{tool}_version`, `get_available_{tool}_versions`.
+/// `get_available_{tool}_versions`.
 ///
-/// Commands with runtime-specific logic (set_default, remove) remain manual.
+/// Commands with runtime-specific logic (set_default, remove, update) remain
+/// manual.
 ///
 /// The caller must have `State`, `AppState`, `Result`, and `versioned_runtime` in scope.
 #[macro_export]
@@ -173,15 +174,6 @@ macro_rules! runtime_commands {
                 state: State<'_, AppState>,
             ) -> Result<()> {
                 Ok(state.$state_field.service.download_version(&state.emitter, &version).await?)
-            }
-
-            #[tauri::command]
-            #[specta::specta]
-            pub async fn [<update_ $tool _version>](
-                version: String,
-                state: State<'_, AppState>,
-            ) -> Result<()> {
-                Ok(state.$state_field.service.update_version(&state.emitter, &version).await?)
             }
 
             #[tauri::command]

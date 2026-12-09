@@ -226,6 +226,45 @@ pub(crate) async fn start_all_native_octane(state: &AppState) {
     }
 }
 
+/// Starts again the server of every native project that runs on `version`,
+/// its own or the default one, once that PHP's runtime or configuration
+/// changed: a running server keeps what it loaded until its next start
+/// (ADR 0028). Takes the mode switch lock for each project. A failure is
+/// recorded under its project, and the next one goes on.
+pub(crate) async fn restart_version_native_octane(state: &AppState, version: &str) {
+    let projects = match state.projects.service.list_projects().await {
+        Ok(projects) => projects,
+        Err(e) => {
+            log::warn!("[Octane] Projects not listed, no native Octane server restarted: {e}");
+            return;
+        }
+    };
+    let short = paths::version_short(version);
+    for project in projects
+        .iter()
+        .filter(|project| wants_native_octane(project))
+    {
+        let _mode_guard = state.mode_switch_lock.lock().await;
+        match project_php_version(state, project).await {
+            Ok(runs_on) if paths::version_short(&runs_on) == short => {}
+            Ok(_) => continue,
+            Err(e) => {
+                log::warn!("[Octane] PHP version of {} unread: {e}", project.name);
+                continue;
+            }
+        }
+        if let Err(failure) = restart_native_octane(state, &project.id).await {
+            log::error!(
+                "[Octane] The server of {} did not start again on PHP {version}: {failure}",
+                project.name
+            );
+            state
+                .record_project_reconciliation_error(&project.id, &failure.into())
+                .await;
+        }
+    }
+}
+
 /// Starts again the server of every native project on the default PHP
 /// version, once that default changed: a server runs on the PHP and the
 /// FrankenPHP of its version. Run under the mode switch lock the caller

@@ -20,13 +20,22 @@ export const commands = {
 	/**  Gets the status of PHP-FPM for a specific version. */
 	getPhpFpmStatus: (version: string) => typedError<FpmStatus, AppError>(__TAURI_INVOKE("get_php_fpm_status", { version })),
 	downloadPhpVersion: (version: string) => typedError<null, AppError>(__TAURI_INVOKE("download_php_version", { version })),
+	/**
+	 *  Updates an installed PHP version, then starts again the native Octane
+	 *  servers on it, which keep the replaced runtime loaded until their next
+	 *  start (ADR 0028).
+	 */
 	updatePhpVersion: (version: string) => typedError<null, AppError>(__TAURI_INVOKE("update_php_version", { version })),
 	/**  Removes an installed PHP version. */
 	removePhpVersion: (version: string) => typedError<null, AppError>(__TAURI_INVOKE("remove_php_version", { version })),
 	getAvailablePhpVersions: () => typedError<string[], AppError>(__TAURI_INVOKE("get_available_php_versions")),
 	/**  Gets the PHP configuration for a version. */
 	getPhpConfig: (version: string) => typedError<PhpConfig, AppError>(__TAURI_INVOKE("get_php_config", { version })),
-	/**  Updates the PHP configuration and restarts PHP-FPM if running. */
+	/**
+	 *  Updates the PHP configuration and restarts PHP-FPM if running, and the
+	 *  native Octane servers on that version, which read it at their start
+	 *  (ADR 0028).
+	 */
 	updatePhpConfig: (version: string, config: PhpConfig) => typedError<null, AppError>(__TAURI_INVOKE("update_php_config", { version, config })),
 	/**  Opens the PHP config directory in the system file explorer. */
 	openPhpConfigDir: (version: string) => typedError<null, AppError>(__TAURI_INVOKE("open_php_config_dir", { version })),
@@ -306,19 +315,20 @@ export const commands = {
 	/**  Updates a project's PHP version. */
 	updateProject: (id: string, phpVersion: string | null) => typedError<Project, AppError>(__TAURI_INVOKE("update_project", { id, phpVersion })),
 	/**
-	 *  Sets the project's Octane opt-in (ADR 0014): the flag is persisted,
-	 *  then the recorded pod, if any, in Container mode, is redeposited so
-	 *  its PHP member follows the flag (octane:start or the classic image
-	 *  CMD), and the native watcher is reconciled (ADR 0018). Outside
-	 *  Container mode, or before any deposit, the flag simply waits for the
-	 *  next deposit.
+	 *  Sets the project's Octane opt-in (ADR 0014, ADR 0028): the flag is
+	 *  persisted, then a native project's own Octane server starts or stops and
+	 *  the Proxy local follows it, and the recorded pod, if any, in Container
+	 *  mode, is redeposited so its PHP member follows the flag (octane:start or
+	 *  the classic image CMD). The watcher of ADR 0018 is reconciled in both
+	 *  modes. Before any deposit, the pod's flag waits for the next deposit.
 	 */
 	setProjectOctane: (id: string, octane: boolean) => typedError<Project, AppError>(__TAURI_INVOKE("set_project_octane", { id, octane })),
 	/**  What the project page shows of a project's native Octane server. */
 	getNativeOctaneState: (id: string) => typedError<NativeOctaneState, AppError>(__TAURI_INVOKE("get_native_octane_state", { id })),
 	/**
 	 *  Starts a project's native Octane server again, the gesture of its page
-	 *  after it exited or never started, then renders the project to it.
+	 *  after it exited or never started, then renders the project to it. Under
+	 *  the mode switch lock, as every gesture that moves a project's server.
 	 */
 	restartNativeOctaneServer: (id: string) => typedError<NativeOctaneState, AppError>(__TAURI_INVOKE("restart_native_octane_server", { id })),
 	/**
@@ -1256,7 +1266,10 @@ export type NativeInstall = {
 	port: number,
 };
 
-/**  What the project page shows of a project's native Octane server. */
+/**
+ *  What the project page shows of a project's native Octane server. Only
+ *  `Unsupported` and `Off` exist on Windows, which runs no native server.
+ */
 export type NativeOctaneState = 
 /**  No native Octane on this platform yet: Windows. */
 { state: "unsupported" } | 
