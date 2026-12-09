@@ -89,20 +89,33 @@ async fn native_octane_launch(state: &AppState, project: &Project) -> ServiceRes
     })
 }
 
-/// Installs the FrankenPHP a native project's server runs on, ahead of the
-/// mode lock: the download is the slow part of a first start, and neither a
-/// gesture nor the pods of a launch must wait behind it (ADR 0028). Nothing
-/// to do for a project in the Container mode or on Windows.
+/// Installs the FrankenPHP of a PHP version, the `default` sentinel
+/// included, ahead of the mode lock: the download is the slow part of a
+/// first start, and neither a gesture nor the pods of a launch must wait
+/// behind it (ADR 0028). Nothing to do on Windows.
+pub(crate) async fn prepare_frankenphp(state: &AppState, version: &str) -> ServiceResult<()> {
+    if cfg!(windows) {
+        return Ok(());
+    }
+    let version = if version == VERSION_DEFAULT {
+        php_repo::get_default_php_version(&state.db).await?
+    } else {
+        version.to_string()
+    };
+    crate::domain::services::php::frankenphp::ensure(&state.emitter, &version).await?;
+    Ok(())
+}
+
+/// [`prepare_frankenphp`] for the version a native project runs on.
+/// Nothing to do for a project in the Container mode.
 pub(crate) async fn prepare_native_octane(
     state: &AppState,
     project: &Project,
 ) -> ServiceResult<()> {
-    if cfg!(windows) || project.mode != DevMode::Native {
+    if project.mode != DevMode::Native {
         return Ok(());
     }
-    let version = project_php_version(state, project).await?;
-    crate::domain::services::php::frankenphp::ensure(&state.emitter, &version).await?;
-    Ok(())
+    prepare_frankenphp(state, &project.php_version).await
 }
 
 /// Starts a project's server: the FrankenPHP of its version installed on
@@ -170,10 +183,20 @@ pub(crate) async fn start_all_native_octane(state: &AppState) {
         let _mode_guard = state.mode_switch_lock.lock().await;
         stop_native_octane(state, project).await;
     }
-    let reference_dir = paths::units_reference_dir();
     for project in projects
         .iter()
         .filter(|project| wants_native_octane(project))
+    {
+        launch_native_octane(state, project).await;
+    }
+}
+
+/// Brings up the server of a native project with Octane on, outside any
+/// gesture: at the launch, and once a project created with Octane is
+/// registered. Its FrankenPHP is installed before the lock, the server
+/// starts under it, then the Proxy local renders the project to it and the
+/// watcher of ADR 0018 follows it. A failure is recorded under the project.
+pub(crate) async fn launch_native_octane(state: &AppState, project: &Project) {
     {
         // A FrankenPHP that cannot be installed is recorded once, without a
         // second attempt under the lock.
@@ -204,7 +227,7 @@ pub(crate) async fn start_all_native_octane(state: &AppState) {
         // The watcher of ADR 0018 reloads the server on saves. The rollout
         // that reconciles every watcher runs for the container projects
         // only, and an app without any must not lose the native ones.
-        let watched = match &reference_dir {
+        let watched = match &paths::units_reference_dir() {
             Ok(reference_dir) => {
                 crate::commands::services::mode::reconcile_octane_watcher_at(
                     state,

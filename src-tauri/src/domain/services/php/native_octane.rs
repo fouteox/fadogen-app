@@ -543,13 +543,17 @@ mod supervision {
         }
     }
 
-    /// Waits until both ports listen while the child lives: the ports were
-    /// free before the spawn, so a listener on them is this server.
+    /// Waits until both ports listen while the child lives, each held by a
+    /// process of the server's group: the FrankenPHP that Octane starts, not
+    /// a program that took a port between its freeing and the spawn. A
+    /// listener whose holder the OS does not name counts, as in
+    /// [`port_check::is_listening_as`].
     async fn wait_ready(
         child: &mut Child,
         launch: &OctaneLaunch,
     ) -> std::result::Result<(), String> {
         let start = std::time::Instant::now();
+        let group = child.id();
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => return Err(format!("it exited ({status})")),
@@ -557,7 +561,11 @@ mod supervision {
                 Err(e) => return Err(format!("it could not be watched: {e}")),
             }
             let listening = |port: u16| {
-                port_check::listening_socket_pids(port).is_ok_and(|pids| pids.is_some())
+                port_check::listening_socket_pids(port).is_ok_and(|pids| {
+                    pids.is_some_and(|pids| {
+                        pids.is_empty() || pids.iter().any(|&pid| in_group(pid, group))
+                    })
+                })
             };
             if listening(launch.port) && listening(launch.admin_port) {
                 return Ok(());
@@ -572,6 +580,17 @@ mod supervision {
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
+    }
+
+    /// Whether the process `pid` belongs to the process group `group`.
+    fn in_group(pid: u32, group: u32) -> bool {
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: getpgid only reads the group of a process; one that no
+        // longer exists answers -1.
+        let pgid = unsafe { libc::getpgid(pid) };
+        u32::try_from(pgid).is_ok_and(|pgid| pgid == group)
     }
 
     /// Frees a port of the pair from a server of a previous launch, or

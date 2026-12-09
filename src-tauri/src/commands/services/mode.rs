@@ -393,6 +393,13 @@ async fn apply_native_plan(state: &AppState, project_id: &str, accepted: bool) -
     if inputs.php_version != VERSION_DEFAULT {
         php::start_fpm_internal(&inputs.php_version, state.php.running_fpm.clone()).await?;
     }
+    // A project with Octane on comes back to its own server, which runs on
+    // the FrankenPHP of its version (ADR 0028): installed here, outside the
+    // mode lock the switch holds, and one that cannot be refuses the switch.
+    if state.projects.service.get_project(project_id).await?.octane {
+        crate::commands::services::native_octane::prepare_frankenphp(state, &inputs.php_version)
+            .await?;
+    }
     for install in &plan.installs {
         // Auto-start on: the project renders to this instance the moment
         // the switch completes, so it has to be running.

@@ -280,6 +280,16 @@ pub(crate) async fn apply_project_octane(
             } else {
                 Ok(())
             };
+            // A server that did not start leaves the flag off and the
+            // project on the PHP-FPM routes it was served by: nothing is
+            // rendered to a port nothing serves, and the gesture's error
+            // says why. Nothing is left to record under the project.
+            if let Err(failure) = started {
+                state.projects.service.set_octane(id, false).await?;
+                crate::commands::services::native_octane::reconcile_native_octane(state, id)
+                    .await?;
+                return Err(failure.into());
+            }
             // Read again: a first start allocated the ports both render to.
             let project = state.projects.service.get_project(id).await?;
             let proxied =
@@ -292,13 +302,6 @@ pub(crate) async fn apply_project_octane(
             if !octane && proxied.is_ok() && tunneled.is_ok() {
                 crate::commands::services::native_octane::reconcile_native_octane(state, id)
                     .await?;
-            }
-            if let Err(failure) = started {
-                let failure: crate::error::AppError = failure.into();
-                state
-                    .record_project_reconciliation_error(id, &failure)
-                    .await;
-                return Err(failure);
             }
             proxied?;
             tunneled?;
@@ -349,12 +352,22 @@ pub(crate) async fn apply_project_octane(
 /// takes it: a gesture making the project native installs or checks the line
 /// it read, and a version changed between its plan and its mode write would
 /// be committed native with a line nothing installed.
+///
+/// A native project with Octane on gets the FrankenPHP of the new version
+/// first, before any lock and before anything is persisted: a version whose
+/// FrankenPHP cannot be installed is refused, as its server could not start
+/// (ADR 0028).
 pub(crate) async fn persist_php_version(
     state: &AppState,
     id: &str,
     project_name: &str,
     version: &str,
 ) -> Result<Project> {
+    if crate::commands::services::native_octane::wants_native_octane(
+        &state.projects.service.get_project(id).await?,
+    ) {
+        crate::commands::services::native_octane::prepare_frankenphp(state, version).await?;
+    }
     let _line = state.php.native_line_gate.write().await;
     let _mode_guard = state.mode_switch_lock.lock().await;
     // The project's own mode decides, re-read under the lock: a gesture
@@ -794,6 +807,12 @@ async fn create_laravel_project_inner(
         &state.emitter,
     )
     .await;
+
+    // A native project born with Octane is served by its own server from
+    // the start, as a launch would serve it (ADR 0028).
+    if crate::commands::services::native_octane::wants_native_octane(&project) {
+        crate::commands::services::native_octane::launch_native_octane(state, &project).await;
+    }
 
     if let Some(birth) = ProjectTarget::at_birth(creation_mode, born_cache, native_builds) {
         finalize_birth(state, &project, birth).await;

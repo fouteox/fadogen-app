@@ -292,6 +292,30 @@ mod supervision {
         launch
     }
 
+    /// Replaces the script of a launch's `php`, once its ports are known.
+    fn write_script(launch: &OctaneLaunch, script: &str) {
+        std::fs::write(&launch.php_binary, format!("#!/bin/sh\n{script}\n")).unwrap();
+    }
+
+    /// A shell line that starts a listener on `ports` as a child of the
+    /// script, in the server's process group as the FrankenPHP of Octane
+    /// is, and writes its PID to `pid_file`.
+    fn listen_line(root: &Path, ports: &[u16], pid_file: &Path) -> String {
+        let listener = root.join("listen.py");
+        std::fs::write(
+            &listener,
+            format!(
+                "import socket, time\nheld = []\nfor port in {ports:?}:\n    s = socket.socket()\n    s.bind(('127.0.0.1', port))\n    s.listen()\n    held.append(s)\ntime.sleep(600)\n"
+            ),
+        )
+        .unwrap();
+        format!(
+            "python3 '{}' & echo $! > '{}'",
+            listener.display(),
+            pid_file.display()
+        )
+    }
+
     async fn wait_for(
         servers: &NativeOctaneServers,
         id: &str,
@@ -349,29 +373,17 @@ mod supervision {
     async fn a_server_runs_once_both_ports_listen_and_stops_with_its_group() {
         let root = tempfile::tempdir().unwrap();
         // The `php` starts a child of its own, as Octane starts FrankenPHP,
-        // and both wait: the stop must reach the child too.
+        // which listens on both ports once its workers boot, and both wait:
+        // the stop must reach the child too.
         let marker = root.path().join("child.pid");
-        let launch = fake_launch(
-            root.path(),
-            &format!("sleep 600 & echo $! > '{}'; wait", marker.display()),
-            22200,
-        );
+        let launch = fake_launch(root.path(), "", 22200);
+        let listen = listen_line(root.path(), &[launch.port, launch.admin_port], &marker);
+        write_script(&launch, &format!("{listen}; wait"));
         let servers = NativeOctaneServers::default();
-        let starting = {
-            let servers = servers.clone();
-            let launch = launch.clone();
-            tokio::spawn(async move { servers.start(launch).await })
-        };
-        wait_for(&servers, "project-1", |state| {
-            *state == NativeOctaneState::Starting
-        })
-        .await;
-        // The server listens: what FrankenPHP does once its workers boot.
-        let _server =
-            TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, launch.port)).unwrap();
-        let _admin =
-            TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, launch.admin_port)).unwrap();
-        starting.await.unwrap().expect("the server starts");
+        servers
+            .start(launch.clone())
+            .await
+            .expect("the server starts");
         assert_eq!(
             servers.state("project-1"),
             NativeOctaneState::Running { port: launch.port }
@@ -401,30 +413,22 @@ mod supervision {
     async fn a_running_server_that_exits_is_shown_exited_and_never_restarted() {
         let root = tempfile::tempdir().unwrap();
         let release = root.path().join("release");
-        let launch = fake_launch(
-            root.path(),
+        let marker = root.path().join("child.pid");
+        let launch = fake_launch(root.path(), "", 22300);
+        let listen = listen_line(root.path(), &[launch.port, launch.admin_port], &marker);
+        write_script(
+            &launch,
             &format!(
-                "while [ ! -e '{}' ]; do sleep 0.05; done; echo 'Worker crashed' >&2; exit 9",
-                release.display()
+                "{listen}; while [ ! -e '{}' ]; do sleep 0.05; done; kill \"$(cat '{}')\"; echo 'Worker crashed' >&2; exit 9",
+                release.display(),
+                marker.display()
             ),
-            22300,
         );
         let servers = NativeOctaneServers::default();
-        let starting = {
-            let servers = servers.clone();
-            let launch = launch.clone();
-            tokio::spawn(async move { servers.start(launch).await })
-        };
-        wait_for(&servers, "project-1", |state| {
-            *state == NativeOctaneState::Starting
-        })
-        .await;
-        let server =
-            TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, launch.port)).unwrap();
-        let admin =
-            TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, launch.admin_port)).unwrap();
-        starting.await.unwrap().expect("the server starts");
-        drop((server, admin));
+        servers
+            .start(launch.clone())
+            .await
+            .expect("the server starts");
 
         std::fs::write(&release, "").unwrap();
         wait_for(&servers, "project-1", |state| {
@@ -437,6 +441,47 @@ mod supervision {
             NativeOctaneState::Exited { status, .. } => assert!(status.contains('9'), "{status}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_listener_outside_the_server_group_is_not_its_readiness() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("child.pid");
+        let launch = fake_launch(root.path(), "", 22600);
+        // The server only ever listens on its admin port, then exits.
+        let listen = listen_line(root.path(), &[launch.admin_port], &marker);
+        write_script(
+            &launch,
+            &format!(
+                "{listen}; sleep 2; kill \"$(cat '{}')\"; exit 5",
+                marker.display()
+            ),
+        );
+        let servers = NativeOctaneServers::default();
+        let starting = {
+            let servers = servers.clone();
+            let launch = launch.clone();
+            tokio::spawn(async move { servers.start(launch).await })
+        };
+        wait_for(&servers, "project-1", |state| {
+            *state == NativeOctaneState::Starting
+        })
+        .await;
+        // Another program takes the server port once it was freed.
+        let _taken =
+            TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, launch.port)).unwrap();
+        let error = starting
+            .await
+            .unwrap()
+            .expect_err("never ready on a port it does not hold");
+        assert!(
+            matches!(error, ServiceError::NativeOctaneFailed { .. }),
+            "{error:?}"
+        );
+        assert!(matches!(
+            servers.state("project-1"),
+            NativeOctaneState::Exited { .. }
+        ));
     }
 
     #[tokio::test]
