@@ -8,11 +8,9 @@
 //! does not do itself: Podman, the Laravel tree, the data on either side,
 //! the setting of the drive transport and the reads it quotes.
 //!
-//! The Container mode stays closed to Windows in every build the app ships:
-//! each test opens it for its own process, after the opt-in, through
-//! [`engine::WINDOWS_BENCH_PORTAL`]. Each test is one gesture of the app and
-//! one process, sharing the app data directory and its database with the
-//! next, as two launches of the app would.
+//! Each test is one gesture of the app and one process, sharing the app data
+//! directory and its database with the next, as two launches of the app
+//! would.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -68,9 +66,8 @@ fn required(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} must be set by the runner"))
 }
 
-/// Refuses any host but a hosted runner its workflow opted in, opens the
-/// Container mode to Windows for this process, then builds the application
-/// state over the shared app data directory.
+/// Refuses any host but a hosted runner its workflow opted in, then builds
+/// the application state over the shared app data directory.
 async fn bench_state() -> AppState {
     assert_eq!(std::env::var(OPT_IN).as_deref(), Ok("1"));
     assert_eq!(
@@ -80,7 +77,6 @@ async fn bench_state() -> AppState {
     );
     assert!(Platform::current().needs_wsl());
     assert_eq!(Platform::current().podman_channel(), Channel::Machine);
-    engine::WINDOWS_BENCH_PORTAL.store(true, std::sync::atomic::Ordering::Relaxed);
     if log::set_logger(&BenchLog).is_ok() {
         log::set_max_level(log::LevelFilter::Warn);
     }
@@ -189,7 +185,7 @@ fn print_proxy_logs(state: &AppState) {
 #[ignore = "requires the disposable Windows runner of the code bench"]
 async fn windows_bench_detects_an_available_engine() {
     // A real Engine above the floor and a usable WSL 2 answer, and nothing
-    // but the portal this process opened blocks the Container mode.
+    // blocks the Container mode.
     let state = bench_state().await;
     let status = engine::detect(&state.podman, Platform::current()).await;
     println!("[bench] detect {status:?}");

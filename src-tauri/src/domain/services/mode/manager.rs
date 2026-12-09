@@ -6596,6 +6596,42 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn mode_status_offers_the_container_mode_on_windows_with_its_machine(pool: SqlitePool) {
+        // Windows runs the Container mode in the WSL Machine of Podman
+        // (issue #234): an Engine above the floor and a WSL that can run
+        // the Machine leave nothing blocking it, and the dashboard reads a
+        // Machine as on macOS.
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let caddy_running = RwLock::new(None);
+        let podman = ScriptedPodman::new()
+            .version(Some("6.1.2"))
+            .wsl_status(Ok(Some(crate::infra::podman::WslStatus::Ready)))
+            .machines(vec![Machine {
+                name: crate::infra::podman::DEFAULT_MACHINE_NAME.into(),
+                running: false,
+                starting: false,
+            }]);
+
+        let status = get_mode_status(
+            &podman,
+            Platform {
+                os: "windows",
+                arch: "x86_64",
+            },
+            Some(&unit_paths),
+            &caddy_running,
+            &pool,
+        )
+        .await
+        .unwrap();
+
+        assert!(status.podman.platform_supported);
+        assert_eq!(status.podman.unavailable_reason, None);
+        assert!(status.has_machine);
+        assert_eq!(status.machine, Some(MachineState::Stopped));
+    }
+
+    #[sqlx::test]
     async fn mode_status_on_a_local_host_says_no_machine_and_observes_the_units(pool: SqlitePool) {
         // A local host has no Machine to list and is always ready: the
         // Units are observed straight away. No machine list is scripted, so
