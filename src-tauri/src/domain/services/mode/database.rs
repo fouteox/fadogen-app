@@ -203,14 +203,39 @@ pub fn needs_reconciliation(reference_dir: &Path, pod: &ProjectPod) -> bool {
     })
 }
 
-/// Completes the shared post-gesture boundary of switches and startup.
-/// An inactive member with pending SQL deliberately retains its old pod
-/// marker: the next active gesture must finish this work before recording it.
+/// What the database half of the post-gesture boundary leaves to the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Identity {
+    /// The member's identity is the one its receipt records, or the pod has
+    /// no database member: the other members and the marker may follow.
+    Reconciled,
+    /// The member is stopped with pending SQL: the pod keeps its old marker,
+    /// and the next active gesture finishes this work before recording it.
+    Pending,
+}
+
+/// Completes the shared post-gesture boundary of switches and startup: the
+/// database identity, then the other members and the marker. A gesture runs
+/// the two halves itself, with the data copy between them, which needs the
+/// identity and nothing of the other members (issue #496).
 pub async fn finish(
     podman: &impl PodmanPort,
     reference_dir: &Path,
     pod: &ProjectPod,
 ) -> Result<()> {
+    match reconcile_identity(podman, reference_dir, pod).await? {
+        Identity::Reconciled => finish_members(podman, reference_dir, pod).await,
+        Identity::Pending => Ok(()),
+    }
+}
+
+/// The database half of [`finish`]: waits for the member and reconciles its
+/// identity when its receipt is not current.
+pub async fn reconcile_identity(
+    podman: &impl PodmanPort,
+    reference_dir: &Path,
+    pod: &ProjectPod,
+) -> Result<Identity> {
     if let Some(database) = &pod.database {
         let receipt = state_path(
             reference_dir,
@@ -233,8 +258,8 @@ pub async fn finish(
             let service = format!("fadogen-{}-db.service", pod.slug);
             let bound = pod.member_start_timeout(CopyMember::Database);
             match member_wait::settled(podman, &service, bound).await {
-                Ok(Settled::Inactive) => return Ok(()),
-                Ok(Settled::Failed) if !pod.enabled => return Ok(()),
+                Ok(Settled::Inactive) => return Ok(Identity::Pending),
+                Ok(Settled::Failed) if !pod.enabled => return Ok(Identity::Pending),
                 Ok(Settled::Failed) => {
                     return Err(failure(pod, "database member failed before reconciliation"));
                 }
@@ -282,10 +307,18 @@ pub async fn finish(
             file.persist(receipt).map_err(|e| e.error)?;
         }
     }
-    // The Garage member, where a pod carries one, is initialized at the same
-    // boundary and before the marker: a pod whose cluster could not be
-    // initialized is not applied, and the next gesture or launch comes back
-    // to it (ADR 0025).
+    Ok(Identity::Reconciled)
+}
+
+/// The rest of [`finish`], once the identity is reconciled. The Garage
+/// member, where a pod carries one, is initialized before the marker: a pod
+/// whose cluster could not be initialized is not applied, and the next
+/// gesture or launch comes back to it (ADR 0025).
+pub async fn finish_members(
+    podman: &impl PodmanPort,
+    reference_dir: &Path,
+    pod: &ProjectPod,
+) -> Result<()> {
     if super::garage_member::finish(podman, pod).await? == super::garage_member::Finished::Pending {
         return Ok(());
     }
