@@ -145,6 +145,10 @@ pub(crate) enum ErrorArgs {
     Version {
         version: String,
     },
+    VersionDetail {
+        version: String,
+        detail: String,
+    },
     PathDetail {
         path: String,
         detail: String,
@@ -508,6 +512,26 @@ impl ErrorInfo for ServiceError {
                 "capabilityUnreadable",
                 "The port-binding capability of Caddy could not be read: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::FrankenphpUnavailable => (
+                "frankenphpUnavailable",
+                "FrankenPHP has no native build for this platform",
+                ErrorArgs::None {},
+            ),
+            Self::FrankenphpDownloadFailed { version, detail } => (
+                "frankenphpDownloadFailed",
+                "The FrankenPHP of PHP {{version}} could not be downloaded: {{detail}}",
+                ErrorArgs::VersionDetail {
+                    version: version.clone(),
+                    detail: detail.clone(),
+                },
+            ),
+            Self::FrankenphpDigestMismatch { version } => (
+                "frankenphpDigestMismatch",
+                "The FrankenPHP downloaded for PHP {{version}} does not match the digest of its catalogue, so it was not installed",
+                ErrorArgs::Version {
+                    version: version.clone(),
+                },
             ),
             Self::InvalidInput(d) => (
                 "invalidInput",
@@ -1061,6 +1085,50 @@ mod tests {
                 "args": {"command": "sudo cp 'a.crt' 'b.crt' && sudo update-ca-certificates"}
             })
         );
+    }
+
+    /// Each failure of the FrankenPHP installed on demand is a kind of its
+    /// own, with the PHP version it was for (issue #485).
+    #[test]
+    fn every_frankenphp_failure_serializes_as_its_own_kind() {
+        use crate::domain::services::error::ServiceError;
+        let cases = [
+            (
+                ServiceError::FrankenphpUnavailable,
+                serde_json::json!({
+                    "kind": "frankenphpUnavailable",
+                    "message": "FrankenPHP has no native build for this platform",
+                    "args": {}
+                }),
+            ),
+            (
+                ServiceError::FrankenphpDownloadFailed {
+                    version: "8.5".into(),
+                    detail: "HTTP 503".into(),
+                },
+                serde_json::json!({
+                    "kind": "frankenphpDownloadFailed",
+                    "message": "The FrankenPHP of PHP {{version}} could not be downloaded: {{detail}}",
+                    "args": {"version": "8.5", "detail": "HTTP 503"}
+                }),
+            ),
+            (
+                ServiceError::FrankenphpDigestMismatch {
+                    version: "8.5".into(),
+                },
+                serde_json::json!({
+                    "kind": "frankenphpDigestMismatch",
+                    "message": "The FrankenPHP downloaded for PHP {{version}} does not match the digest of its catalogue, so it was not installed",
+                    "args": {"version": "8.5"}
+                }),
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(
+                serde_json::to_value(super::AppError::from(error)).unwrap(),
+                expected
+            );
+        }
     }
 
     /// The refusal of a copy over PostgreSQL extensions is a kind of its

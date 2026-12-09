@@ -157,8 +157,15 @@ impl PhpService {
     }
 
     /// Updates an installed PHP version (delegates to generic orchestration).
+    ///
+    /// A FrankenPHP the version installed on demand follows it: the one the
+    /// catalogue pairs with the new version takes its place.
     pub async fn update_version(&self, emitter: &EventEmitter, version: &str) -> Result<()> {
-        versioned_runtime::update_version(self, emitter, version).await
+        versioned_runtime::update_version(self, emitter, version).await?;
+        if super::frankenphp::is_installed(version) {
+            super::frankenphp::ensure(emitter, version).await?;
+        }
+        Ok(())
     }
 
     /// Returns Composer info (installed version, update availability).

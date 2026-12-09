@@ -299,3 +299,58 @@ describe("formatCalendarDay", () => {
     expect(formatCalendarDay("2027-11-11", "fr-FR")).toBe("11 nov. 2027");
   });
 });
+
+// What the backend serializes when the FrankenPHP of a PHP version cannot be
+// installed on demand (issue #485).
+const frankenphpDownloadFailed: AppError = {
+  kind: "frankenphpDownloadFailed",
+  message: "The FrankenPHP of PHP {{version}} could not be downloaded: {{detail}}",
+  args: { version: "8.5", detail: "HTTP 503 for https://binaries.fadogen.app/frankenphp.tar.gz" },
+};
+
+const frankenphpDigestMismatch: AppError = {
+  kind: "frankenphpDigestMismatch",
+  message:
+    "The FrankenPHP downloaded for PHP {{version}} does not match the digest of its catalogue, so it was not installed",
+  args: { version: "8.5" },
+};
+
+const frankenphpUnavailable: AppError = {
+  kind: "frankenphpUnavailable",
+  message: "FrankenPHP has no native build for this platform",
+  args: {},
+};
+
+describe("getErrorMessage on the FrankenPHP of a PHP version", () => {
+  afterEach(async () => {
+    await i18n.changeLanguage("en");
+  });
+
+  test("names the version and what failed", () => {
+    expect(getErrorMessage(frankenphpDownloadFailed, "fallback")).toBe(
+      "The FrankenPHP of PHP 8.5 could not be downloaded: HTTP 503 for https://binaries.fadogen.app/frankenphp.tar.gz",
+    );
+    expect(getErrorMessage(frankenphpDigestMismatch, "fallback")).toBe(
+      "The FrankenPHP downloaded for PHP 8.5 does not match the digest of its catalogue, so it was not installed",
+    );
+    expect(getErrorMessage(frankenphpUnavailable, "fallback")).toBe(
+      "FrankenPHP has no native build for this platform",
+    );
+  });
+
+  test("translates each failure in French", async () => {
+    await i18n.changeLanguage("fr");
+    for (const error of [
+      frankenphpDownloadFailed,
+      frankenphpDigestMismatch,
+      frankenphpUnavailable,
+    ]) {
+      const message = getErrorMessage(error, "fallback");
+      expect(message).toContain("FrankenPHP");
+      expect(message).not.toContain("{{");
+      expect(message).not.toBe(error.message);
+    }
+    expect(getErrorMessage(frankenphpDownloadFailed, "fallback")).toContain("PHP 8.5");
+    expect(getErrorMessage(frankenphpDigestMismatch, "fallback")).toContain("PHP 8.5");
+  });
+});
