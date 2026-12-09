@@ -21,9 +21,9 @@ export const commands = {
 	getPhpFpmStatus: (version: string) => typedError<FpmStatus, AppError>(__TAURI_INVOKE("get_php_fpm_status", { version })),
 	downloadPhpVersion: (version: string) => typedError<null, AppError>(__TAURI_INVOKE("download_php_version", { version })),
 	/**
-	 *  Updates an installed PHP version, then starts again the native Octane
-	 *  servers on it, which keep the replaced runtime loaded until their next
-	 *  start (ADR 0028).
+	 *  Updates an installed PHP version, whose PHP-FPM the service starts again
+	 *  on the new PHP, then the other processes on that version, which keep the
+	 *  replaced runtime loaded until their next start.
 	 */
 	updatePhpVersion: (version: string) => typedError<null, AppError>(__TAURI_INVOKE("update_php_version", { version })),
 	/**  Removes an installed PHP version. */
@@ -32,9 +32,8 @@ export const commands = {
 	/**  Gets the PHP configuration for a version. */
 	getPhpConfig: (version: string) => typedError<PhpConfig, AppError>(__TAURI_INVOKE("get_php_config", { version })),
 	/**
-	 *  Updates the PHP configuration and restarts PHP-FPM if running, and the
-	 *  native Octane servers on that version, which read it at their start
-	 *  (ADR 0028).
+	 *  Updates the PHP configuration and restarts PHP-FPM if running, then the
+	 *  other processes on that version, which read it at their start.
 	 */
 	updatePhpConfig: (version: string, config: PhpConfig) => typedError<null, AppError>(__TAURI_INVOKE("update_php_config", { version, config })),
 	/**  Opens the PHP config directory in the system file explorer. */
