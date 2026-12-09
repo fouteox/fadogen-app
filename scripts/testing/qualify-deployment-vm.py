@@ -16,13 +16,12 @@ import disposable_vm
 REPO = Path(__file__).resolve().parents[2]
 # The bench-only DNS module the DNS-01 issuance scenario presents its TXT record with.
 ACMEPROXY = 'd26f4e3437db40f4210a1d61ca30bbd1f70b1e20'
-BOOTSTRAP = r'''
+BOOTSTRAP = disposable_vm.PACKAGES + r'''
 export DEBIAN_FRONTEND=noninteractive
 # The image schedules unattended upgrades, which would hold the APT lock and change packages mid-run.
 systemctl disable --now apt-daily.timer apt-daily-upgrade.timer
 systemd-run --wait --quiet --property=After=apt-daily.service --property=After=apt-daily-upgrade.service true
-apt-get update -qq
-apt-get install -y -qq podman uidmap slirp4netns dbus-user-session curl iproute2 acl python3-venv nftables git
+apt_install podman uidmap slirp4netns dbus-user-session curl iproute2 acl python3-venv nftables git
 useradd -m -s /bin/bash deploy
 for user in deploy admin; do
     chmod 700 "/home/$user"

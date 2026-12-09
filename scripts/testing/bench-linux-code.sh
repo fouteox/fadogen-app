@@ -100,10 +100,23 @@ vm() { ssh "${options[@]}" "admin@$ip" "$@" </dev/null; }
 step() { echo "== $1"; shift; vm "$@" 2>&1 | tee -a "$logs/bench.log"; }
 
 # zsh is what the shell integration tests run, as the Linux job of the CI installs it.
+# An archive can publish between the read of its index and the download, its
+# pool then answering 404 for a build the index still names, issue #499: the
+# whole command is retried, the next index naming what the pool serves.
+install_packages() {
+  local attempt
+  for attempt in 1 2 3; do
+    if vm "$1" >>"$logs/packages.log" 2>&1; then return 0; fi
+    if [ "$attempt" -eq 3 ]; then return 1; fi
+    echo "package attempt $attempt failed, retrying" >>"$logs/packages.log"
+    sleep 30
+  done
+}
+: >"$logs/packages.log"
 if [ "$distro" != fedora ]; then
-  vm 'export DEBIAN_FRONTEND=noninteractive; sudo apt-get update -qq && sudo apt-get install -y -qq build-essential pkg-config libssl-dev curl git rsync jq libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libcap2-bin xdg-utils podman uidmap passt dbus-user-session zsh procps' >"$logs/packages.log" 2>&1
+  install_packages 'export DEBIAN_FRONTEND=noninteractive; sudo apt-get update -qq && sudo apt-get install -y -qq build-essential pkg-config libssl-dev curl git rsync jq libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libcap2-bin xdg-utils podman uidmap passt dbus-user-session zsh procps'
 else
-  vm 'sudo dnf -y -q install podman netavark aardvark-dns passt crun conmon container-selinux gcc gcc-c++ make pkgconf-pkg-config openssl-devel webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel patchelf rsync jq git audit libcap sqlite zsh tar procps-ng && sudo dnf -y -q upgrade podman netavark aardvark-dns passt crun conmon container-selinux' >"$logs/packages.log" 2>&1
+  install_packages 'sudo dnf -y -q --refresh install podman netavark aardvark-dns passt crun conmon container-selinux gcc gcc-c++ make pkgconf-pkg-config openssl-devel webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel patchelf rsync jq git audit libcap sqlite zsh tar procps-ng && sudo dnf -y -q upgrade podman netavark aardvark-dns passt crun conmon container-selinux'
 fi
 vm 'curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal' >>"$logs/packages.log" 2>&1
 # The user manager started with the first SSH session, before dbus-user-session
