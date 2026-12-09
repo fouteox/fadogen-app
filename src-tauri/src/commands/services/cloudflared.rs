@@ -28,6 +28,32 @@ pub(crate) async fn teardown_project_tunnel(state: &AppState, project: &Project)
     manager::remove_tunnel_config(project).await;
 }
 
+/// Renders a project's running tunnel again from its row: a native project
+/// with Octane on is served through its own server, and through its PHP-FPM
+/// with Octane off (ADR 0028), so a change of the flag must reach the public
+/// URL as it reaches the project's own domain. No-op without a running
+/// tunnel.
+pub(crate) async fn refresh_project_tunnel(state: &AppState, project: &Project) -> Result<()> {
+    let public_url = state
+        .tunnels
+        .read()
+        .await
+        .get(&project.id)
+        .map(|tunnel| tunnel.public_url.clone());
+    let Some(hostname) = public_url.as_deref().and_then(manager::extract_hostname) else {
+        return Ok(());
+    };
+    let default_php = php_repo::get_default_php_version(&state.db).await?;
+    manager::apply_tunnel_config(
+        project,
+        &hostname,
+        project.sharing_password_hash.as_deref(),
+        &default_php,
+    )
+    .await?;
+    Ok(())
+}
+
 /// Starts a Quick Tunnel for a project. Refused for a container project,
 /// whose Caddyfile is a `reverse_proxy` into its pod while a tunnel
 /// Caddyfile is built for PHP-FPM only (ADR 0025). Returns the public tunnel

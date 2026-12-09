@@ -368,10 +368,8 @@ async fn linux_bench_holds_native_octane() {
         .get(&project.id)
         .cloned();
     assert!(error.is_none(), "the launch recorded {error:?}");
-    let reference_dir = app_unit_paths().expect("unit paths").reference_dir;
-    reconcile_octane_watcher_at(&state, &project.id, &reference_dir)
-        .await
-        .expect("the watcher of the native server");
+    // The launch registered the watcher itself, as an app with no container
+    // project runs no rollout that would.
     let watched = state
         .projects
         .octane_watchers

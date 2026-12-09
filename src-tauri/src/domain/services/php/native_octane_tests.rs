@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::services::core::port_check::PortUser;
 
 /// The Caddyfile stub of laravel/octane 2.x,
 /// `src/Commands/stubs/Caddyfile`, as a project installs it.
@@ -138,7 +139,46 @@ fn launch(root: &Path) -> OctaneLaunch {
         state_dir: root.join("native-octane/project-1"),
         port: 20010,
         admin_port: 20011,
+        bin_dir: root.join("bin"),
     }
+}
+
+fn holder(name: &str, exe: Option<&str>) -> PortUser {
+    PortUser {
+        port: 20010,
+        pid: 4242,
+        process_name: name.into(),
+        exe_path: exe.map(PathBuf::from),
+    }
+}
+
+#[test]
+fn only_a_php_of_the_app_runtimes_counts_as_a_server_left_behind() {
+    let bin = Path::new("/data/bin");
+    let leftover = "/data/bin/php85/frankenphp/frankenphp";
+    assert!(left_by_the_app(&holder("frankenphp", Some(leftover)), bin));
+    assert!(left_by_the_app(
+        &holder("php-cli", Some("/data/bin/php85/php-cli")),
+        bin
+    ));
+    // A binary a refresh replaced still runs, under the name Linux gives it.
+    let replaced = format!("{leftover} (deleted)");
+    assert!(left_by_the_app(&holder("frankenphp", Some(&replaced)), bin));
+    // The user's own PHP keeps its port.
+    assert!(!left_by_the_app(&holder("php", Some("/usr/bin/php")), bin));
+    assert!(!left_by_the_app(
+        &holder("php", Some("/data/bin-old/php85/php-cli")),
+        bin
+    ));
+    // So does another runtime of the app, and a holder the OS does not name.
+    let mariadb = "/data/bin/mariadb/12/bin/mariadbd";
+    assert!(!left_by_the_app(&holder("mariadbd", Some(mariadb)), bin));
+    assert!(!left_by_the_app(&holder("frankenphp", None), bin));
+    let unnamed = PortUser {
+        pid: 0,
+        ..holder("frankenphp", Some(leftover))
+    };
+    assert!(!left_by_the_app(&unnamed, bin));
 }
 
 #[test]
@@ -198,11 +238,19 @@ fn the_server_runs_with_the_native_ini_and_its_frankenphp_first_on_the_path() {
     }
     assert_eq!(
         environment[OsStr::new("XDG_CONFIG_HOME")],
-        Some(root.join("native-octane/project-1").join("config").as_os_str())
+        Some(
+            root.join("native-octane/project-1")
+                .join("config")
+                .as_os_str()
+        )
     );
     assert_eq!(
         environment[OsStr::new("XDG_DATA_HOME")],
-        Some(root.join("native-octane/project-1").join("data").as_os_str())
+        Some(
+            root.join("native-octane/project-1")
+                .join("data")
+                .as_os_str()
+        )
     );
     // The reload runs with the very same environment.
     let reload = launch.reload_command(Some(&inherited)).expect("reload");
@@ -416,7 +464,11 @@ mod supervision {
         let servers = NativeOctaneServers::default();
 
         servers
-            .stop_and_free("project-1", &[launch.port, launch.admin_port])
+            .stop_and_free(
+                "project-1",
+                &[launch.port, launch.admin_port],
+                &launch.bin_dir,
+            )
             .await;
 
         assert_eq!(servers.state("project-1"), NativeOctaneState::Stopped);

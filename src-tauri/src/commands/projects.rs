@@ -144,7 +144,27 @@ pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) ->
     // The watcher is dropped only AFTER the deletion committed: the service
     // can refuse it (a tombstone that cannot be written), and a directory
     // still configured must keep being watched (review of PR #63).
-    let deleted_projects = state.projects.service.delete_watched_directory(&id).await?;
+    let deleted_projects = {
+        // Under the mode lock, like the single deletion: a native Octane
+        // start in flight completes before the rows go (ADR 0028).
+        let _mode_guard = state.mode_switch_lock.lock().await;
+        let deleted_projects = state.projects.service.delete_watched_directory(&id).await?;
+        for project in &deleted_projects {
+            // Each cascade-deleted project's Octane watcher dies with its
+            // row, exactly like the single deletion's: the trees stay on
+            // disk, and a surviving handle would keep firing execs at
+            // removed containers (review of PR #64). So does its native
+            // Octane server.
+            state
+                .projects
+                .octane_watchers
+                .write()
+                .await
+                .remove(&project.id);
+            crate::commands::services::native_octane::stop_native_octane(&state, project).await;
+        }
+        deleted_projects
+    };
 
     {
         let mut watchers = state.projects.directory_watchers.write().await;
@@ -152,17 +172,6 @@ pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) ->
     }
 
     for project in &deleted_projects {
-        // Each cascade-deleted project's Octane watcher dies with its row,
-        // exactly like the single deletion's: the trees stay on disk, and a
-        // surviving handle would keep firing execs at removed containers
-        // (review of PR #64).
-        state
-            .projects
-            .octane_watchers
-            .write()
-            .await
-            .remove(&project.id);
-        crate::commands::services::native_octane::stop_native_octane(&state, project).await;
         crate::commands::services::cloudflared::teardown_project_tunnel(&state, project).await;
         state.emitter.emit_serialized(
             events::PROJECT_DELETED,
@@ -249,31 +258,49 @@ pub(crate) async fn apply_project_octane(
             ))
             .into());
         }
+        // A native project's FrankenPHP is installed before the mode lock
+        // and before the flag is saved: a slow download queues no gesture,
+        // and one that fails leaves Octane off (ADR 0028).
+        crate::commands::services::native_octane::prepare_native_octane(state, &project).await?;
     }
-    state.projects.service.set_octane(id, octane).await?;
-    // A native project is served by its own Octane server once the flag is
-    // on, and by the PHP-FPM of its version again once it is off (ADR 0028):
-    // the server starts before the Proxy local renders the project to it,
-    // and stops once it renders the project to its FPM.
-    if state.projects.service.get_project(id).await?.mode == DevMode::Native {
+    {
+        // The flag is saved under the mode lock, and the native server
+        // follows it there: a switch of the project either completes first,
+        // and the project is native below, or runs after and reads the flag.
         let _mode_guard = state.mode_switch_lock.lock().await;
-        let started = if octane {
-            crate::commands::services::native_octane::reconcile_native_octane(state, id).await
-        } else {
-            Ok(())
-        };
-        let proxied = reconcile_project_caddyfile(&state.db, id, state.caddy.running.clone()).await;
-        if !octane {
-            crate::commands::services::native_octane::reconcile_native_octane(state, id).await?;
+        state.projects.service.set_octane(id, octane).await?;
+        // A native project is served by its own Octane server once the flag
+        // is on, and by the PHP-FPM of its version again once it is off
+        // (ADR 0028): the server starts before the Proxy local and a running
+        // tunnel render the project to it, and stops once they render the
+        // project to its FPM.
+        if state.projects.service.get_project(id).await?.mode == DevMode::Native {
+            let started = if octane {
+                crate::commands::services::native_octane::reconcile_native_octane(state, id).await
+            } else {
+                Ok(())
+            };
+            // Read again: a first start allocated the ports both render to.
+            let project = state.projects.service.get_project(id).await?;
+            let proxied =
+                reconcile_project_caddyfile(&state.db, id, state.caddy.running.clone()).await;
+            let tunneled =
+                crate::commands::services::cloudflared::refresh_project_tunnel(state, &project)
+                    .await;
+            if !octane {
+                crate::commands::services::native_octane::reconcile_native_octane(state, id)
+                    .await?;
+            }
+            if let Err(failure) = started {
+                let failure: crate::error::AppError = failure.into();
+                state
+                    .record_project_reconciliation_error(id, &failure)
+                    .await;
+                return Err(failure);
+            }
+            proxied?;
+            tunneled?;
         }
-        if let Err(failure) = started {
-            let failure: crate::error::AppError = failure.into();
-            state
-                .record_project_reconciliation_error(id, &failure)
-                .await;
-            return Err(failure);
-        }
-        proxied?;
     }
     match crate::commands::services::mode::switch_project_target(
         state,
@@ -485,22 +512,30 @@ pub async fn delete_project(id: String, state: State<'_, AppState>) -> Result<()
     // Capture the project before deletion so its tunnel can be torn down after.
     // Only a missing project is benign here: on any other read error, abort rather
     // than delete-then-skip-teardown, which would re-orphan a running tunnel.
-    let project = match state.projects.service.get_project(&id).await {
-        Ok(project) => Some(project),
-        Err(ProjectError::NotFound(_)) => None,
-        Err(e) => return Err(e.into()),
-    };
-    state.projects.service.delete_project(&id).await?;
-    // The deleted project's Octane watcher dies with its row: it must not
-    // keep firing execs at the pod the sweep below removes (ADR 0018).
-    state.projects.octane_watchers.write().await.remove(&id);
-    // So does its native Octane server, which serves a project that is gone.
-    match &project {
-        Some(project) => {
-            crate::commands::services::native_octane::stop_native_octane(&state, project).await;
+    let project = {
+        // Under the mode lock: a native Octane start in flight completes
+        // before the row goes, and its server is stopped with it (ADR 0028).
+        let _mode_guard = state.mode_switch_lock.lock().await;
+        let project = match state.projects.service.get_project(&id).await {
+            Ok(project) => Some(project),
+            Err(ProjectError::NotFound(_)) => None,
+            Err(e) => return Err(e.into()),
+        };
+        state.projects.service.delete_project(&id).await?;
+        // The deleted project's Octane watcher dies with its row: it must
+        // not keep firing execs at the pod the sweep below removes
+        // (ADR 0018).
+        state.projects.octane_watchers.write().await.remove(&id);
+        // So does its native Octane server, which serves a project that is
+        // gone.
+        match &project {
+            Some(project) => {
+                crate::commands::services::native_octane::stop_native_octane(&state, project).await;
+            }
+            None => state.projects.native_octane.stop(&id).await,
         }
-        None => state.projects.native_octane.stop(&id).await,
-    }
+        project
+    };
     if let Some(project) = &project {
         crate::commands::services::cloudflared::teardown_project_tunnel(&state, project).await;
     }

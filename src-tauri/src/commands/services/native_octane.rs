@@ -38,11 +38,22 @@ fn octane_ports(project: &Project) -> Vec<u16> {
 /// an app killed without its shutdown: what a project whose server must not
 /// run goes through, entering its pod, removed, or Octane off.
 pub(crate) async fn stop_native_octane(state: &AppState, project: &Project) {
-    state
-        .projects
-        .native_octane
-        .stop_and_free(&project.id, &octane_ports(project))
-        .await;
+    match paths::bin_dir() {
+        Ok(bin_dir) => {
+            state
+                .projects
+                .native_octane
+                .stop_and_free(&project.id, &octane_ports(project), &bin_dir)
+                .await;
+        }
+        Err(e) => {
+            log::warn!(
+                "[Octane] Runtimes unlocated, the ports of {} stay: {e}",
+                project.name
+            );
+            state.projects.native_octane.stop(&project.id).await;
+        }
+    }
 }
 
 /// The PHP version a native project runs on, its own or the default one.
@@ -74,7 +85,24 @@ async fn native_octane_launch(state: &AppState, project: &Project) -> ServiceRes
         state_dir,
         port,
         admin_port,
+        bin_dir: paths::bin_dir()?,
     })
+}
+
+/// Installs the FrankenPHP a native project's server runs on, ahead of the
+/// mode lock: the download is the slow part of a first start, and neither a
+/// gesture nor the pods of a launch must wait behind it (ADR 0028). Nothing
+/// to do for a project in the Container mode or on Windows.
+pub(crate) async fn prepare_native_octane(
+    state: &AppState,
+    project: &Project,
+) -> ServiceResult<()> {
+    if cfg!(windows) || project.mode != DevMode::Native {
+        return Ok(());
+    }
+    let version = project_php_version(state, project).await?;
+    crate::domain::services::php::frankenphp::ensure(&state.emitter, &version).await?;
+    Ok(())
 }
 
 /// Starts a project's server: the FrankenPHP of its version installed on
@@ -142,12 +170,19 @@ pub(crate) async fn start_all_native_octane(state: &AppState) {
         let _mode_guard = state.mode_switch_lock.lock().await;
         stop_native_octane(state, project).await;
     }
+    let reference_dir = paths::units_reference_dir();
     for project in projects
         .iter()
         .filter(|project| wants_native_octane(project))
     {
+        // A FrankenPHP that cannot be installed is recorded once, without a
+        // second attempt under the lock.
+        let prepared = prepare_native_octane(state, project).await;
         let _mode_guard = state.mode_switch_lock.lock().await;
-        if let Err(failure) = reconcile_native_octane(state, &project.id).await {
+        if let Err(failure) = match prepared {
+            Ok(()) => reconcile_native_octane(state, &project.id).await,
+            Err(failure) => Err(failure),
+        } {
             log::error!(
                 "[Octane] The server of {} did not start: {failure}",
                 project.name
@@ -163,6 +198,28 @@ pub(crate) async fn start_all_native_octane(state: &AppState) {
         {
             log::warn!(
                 "[Octane] The Proxy local did not follow {}: {e}",
+                project.name
+            );
+        }
+        // The watcher of ADR 0018 reloads the server on saves. The rollout
+        // that reconciles every watcher runs for the container projects
+        // only, and an app without any must not lose the native ones.
+        let watched = match &reference_dir {
+            Ok(reference_dir) => {
+                crate::commands::services::mode::reconcile_octane_watcher_at(
+                    state,
+                    &project.id,
+                    reference_dir,
+                )
+                .await
+            }
+            Err(e) => Err(ServiceError::InvalidInput(format!(
+                "the unit paths are unavailable: {e}"
+            ))),
+        };
+        if let Err(e) = watched {
+            log::warn!(
+                "[Octane] No watcher reloads the server of {}: {e}",
                 project.name
             );
         }
@@ -224,6 +281,7 @@ pub(crate) async fn reload_native_octane(
         state_dir,
         port: project.octane_port.unwrap_or_default(),
         admin_port: project.octane_admin_port.unwrap_or_default(),
+        bin_dir: paths::bin_dir()?,
     };
     let output = launch
         .reload_command(std::env::var_os("PATH").as_deref())?

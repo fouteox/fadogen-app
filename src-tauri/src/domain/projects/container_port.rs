@@ -90,7 +90,9 @@ async fn ensure_octane_ports_in(
         return Ok(ports);
     }
     let (start, end) = (*range.start(), *range.end());
-    let mut candidates = range.filter(|port| port_check::is_port_bindable(*port));
+    // The server binds both loopback addresses (ADR 0028): a port held on
+    // either is never one of the pair.
+    let mut candidates = range.filter(|port| port_check::is_loopback_port_bindable(*port));
     let Some(mut server) = candidates.next() else {
         return Err(ProjectError::NoFreePort { start, end });
     };
@@ -328,6 +330,25 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    #[sqlx::test]
+    async fn octane_ports_skip_a_port_held_on_the_ipv6_loopback_only(pool: SqlitePool) {
+        use std::net::{Ipv6Addr, SocketAddrV6};
+        let repo = SqliteProjectRepository::new(pool);
+        let project = create_project(&repo, "myapp").await;
+        let (start, held) = bind_free_ports(21800, 3);
+        drop(held);
+        // The IPv4 bind of the port still succeeds beside this listener.
+        let Ok(_v6) = TcpListener::bind(SocketAddrV6::new(Ipv6Addr::LOCALHOST, start, 0, 0)) else {
+            eprintln!("no IPv6 loopback on this host, nothing to hold there");
+            return;
+        };
+
+        let ports = ensure_octane_ports_in(&repo, &project.id, start..=start + 2)
+            .await
+            .expect("allocate");
+        assert_eq!(ports, (start + 1, start + 2));
     }
 
     #[sqlx::test]
