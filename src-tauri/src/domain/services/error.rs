@@ -170,6 +170,23 @@ pub enum ServiceError {
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     #[error("The port-binding capability of Caddy could not be read: {0}")]
     CapabilityUnreadable(String),
+    /// The platform has no native FrankenPHP: Windows, whose native PHP is
+    /// not thread safe (ADR 0028).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    #[error("FrankenPHP has no native build for this platform")]
+    FrankenphpUnavailable,
+    /// The FrankenPHP of a PHP version could not be read from the catalogue
+    /// or downloaded.
+    #[cfg_attr(windows, allow(dead_code))]
+    #[error("The FrankenPHP of PHP {version} could not be downloaded: {detail}")]
+    FrankenphpDownloadFailed { version: String, detail: String },
+    /// The archive downloaded for the FrankenPHP of a PHP version differs
+    /// from the digest its catalogue publishes, and was not installed.
+    #[cfg_attr(windows, allow(dead_code))]
+    #[error(
+        "The FrankenPHP downloaded for PHP {version} does not match the digest of its catalogue, so it was not installed"
+    )]
+    FrankenphpDigestMismatch { version: String },
     #[error("Invalid input: {0}")]
     InvalidInput(String),
     /// A `garage bucket` command the node refused, with what it wrote on stderr.

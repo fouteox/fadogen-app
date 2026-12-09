@@ -242,6 +242,18 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
         "pkexec was not found, so Fadogen cannot ask for the rights to trust its local certificate authority; install polkit, or run `{{command}}` yourself in a terminal",
         { command: interp(args.command) },
       );
+    case "frankenphpUnavailable":
+      return i18n.t("FrankenPHP has no native build for this platform");
+    case "frankenphpDownloadFailed":
+      return i18n.t("The FrankenPHP of PHP {{version}} could not be downloaded: {{detail}}", {
+        version: interp(args.version),
+        detail: interp(args.detail),
+      });
+    case "frankenphpDigestMismatch":
+      return i18n.t(
+        "The FrankenPHP downloaded for PHP {{version}} does not match the digest of its catalogue, so it was not installed",
+        { version: interp(args.version) },
+      );
     case "capabilityToolNotFound":
       return i18n.t("getcap was not found, the port-binding capability of Caddy could not be read");
     case "capabilityUnreadable":

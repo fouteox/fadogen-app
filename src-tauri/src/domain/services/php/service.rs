@@ -157,7 +157,17 @@ impl PhpService {
     }
 
     /// Updates an installed PHP version (delegates to generic orchestration).
+    ///
+    /// A FrankenPHP the version installed on demand follows it: the one the
+    /// catalogue pairs with the version takes its place first. A FrankenPHP
+    /// that cannot be fetched then fails the update before PHP changes, so
+    /// the update reads as failed only while nothing was replaced, and the
+    /// next attempt replaces both. A FrankenPHP replaced before a PHP that
+    /// failed runs on its own PHP, which needs nothing from the other.
     pub async fn update_version(&self, emitter: &EventEmitter, version: &str) -> Result<()> {
+        if super::frankenphp::is_installed(version) {
+            super::frankenphp::ensure(emitter, version).await?;
+        }
         versioned_runtime::update_version(self, emitter, version).await
     }
 

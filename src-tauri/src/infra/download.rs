@@ -255,6 +255,44 @@ pub struct EmittingInstallParams<'a> {
     pub timeout: u64,
 }
 
+/// The progress callback that emits `SERVICE_DOWNLOAD_PROGRESS` for `service_id`.
+fn progress_events(emitter: &EventEmitter, service_id: &str) -> impl Fn(&DownloadProgress) + use<> {
+    let emitter = emitter.clone();
+    let service_id = service_id.to_string();
+    move |progress: &DownloadProgress| {
+        emitter.emit_serialized(
+            events::SERVICE_DOWNLOAD_PROGRESS,
+            &ServiceDownloadProgress {
+                service_id: service_id.clone(),
+                progress: progress.clone(),
+            },
+        );
+    }
+}
+
+/// Downloads `url` into `dest` with event-based progress, and nothing else:
+/// the caller verifies and extracts. A failed download leaves no `dest`.
+// Its caller, the FrankenPHP installed on demand, has no Windows build.
+#[cfg_attr(windows, allow(dead_code))]
+pub async fn download_with_events(
+    emitter: &EventEmitter,
+    service_id: &str,
+    url: &str,
+    dest: &Path,
+    version_label: Option<&str>,
+    timeout: u64,
+) -> Result<u64> {
+    let client = crate::infra::create_download_client(timeout)?;
+    download_with_progress(
+        &progress_events(emitter, service_id),
+        &client,
+        url,
+        dest,
+        version_label,
+    )
+    .await
+}
+
 /// Full download→verify→extract→cleanup pipeline with event-based progress.
 ///
 /// Emits `SERVICE_DOWNLOAD_PROGRESS` events automatically during download.
@@ -264,21 +302,8 @@ pub async fn install_with_events(
     on_extract_start: impl FnOnce(),
     extract_fn: impl FnOnce(&Path) -> Result<()> + Send + 'static,
 ) -> Result<u64> {
-    let emitter = params.emitter.clone();
-    let service_id = params.service_id.to_string();
-
-    let progress_fn = move |progress: &DownloadProgress| {
-        emitter.emit_serialized(
-            events::SERVICE_DOWNLOAD_PROGRESS,
-            &ServiceDownloadProgress {
-                service_id: service_id.clone(),
-                progress: progress.clone(),
-            },
-        );
-    };
-
     install_binary(
-        &progress_fn,
+        &progress_events(params.emitter, params.service_id),
         &InstallBinaryParams {
             url: params.url,
             temp_archive: params.temp_archive,

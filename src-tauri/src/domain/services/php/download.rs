@@ -28,7 +28,7 @@ use crate::infra::{BINARIES_BASE_URL, DOWNLOAD_TIMEOUT, fetch_json, paths};
 
 /// Directory of a Unix PHP package, kept in the installed version, that holds
 /// the notices of PHP and of every library linked into it.
-const LICENSE_DIR: &str = "license";
+pub(super) const LICENSE_DIR: &str = "license";
 
 /// Returns the PHP metadata URL for the current platform and architecture.
 fn metadata_url() -> String {
@@ -131,7 +131,7 @@ fn extract_version_from_filename(archive_path: &Path) -> Option<String> {
 /// Path of an archive entry inside the package's `license/` directory,
 /// relative to it. None for an entry outside it, or one whose path does not
 /// stay inside it.
-fn license_entry(path: &Path) -> Option<PathBuf> {
+pub(super) fn license_entry(path: &Path) -> Option<PathBuf> {
     let mut components = path.components().filter(|c| *c != Component::CurDir);
     if components.next()? != Component::Normal(OsStr::new(LICENSE_DIR)) {
         return None;
@@ -351,23 +351,29 @@ pub async fn remove_php_binaries(version: &str) -> Result<()> {
     }
 
     #[cfg(not(windows))]
-    {
-        for binary_type in [paths::php_sapi_type(), "cli"] {
-            let path = paths::php_binary_path(version, binary_type)?;
-            if tokio::fs::try_exists(&path).await.unwrap_or(false) {
-                tokio::fs::remove_file(&path).await?;
-            }
-        }
-
-        let license_dir = paths::php_version_dir(version)?.join(LICENSE_DIR);
-        for dir in [paths::extensions_dir(version)?, license_dir] {
-            if tokio::fs::try_exists(&dir).await.unwrap_or(false) {
-                tokio::fs::remove_dir_all(&dir).await?;
-            }
-        }
-    }
+    remove_unix_binaries(&paths::php_version_dir(version)?).await?;
 
     info!("[PHP Remove] PHP {} binaries removed", version);
+    Ok(())
+}
+
+/// Removes what a Unix PHP package installed in `version_dir`, and the
+/// FrankenPHP the version installed on demand, which goes with it. The
+/// configuration stays.
+#[cfg(not(windows))]
+pub(super) async fn remove_unix_binaries(version_dir: &Path) -> Result<()> {
+    for binary in ["php-fpm", "php-cli"] {
+        let path = version_dir.join(binary);
+        if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+            tokio::fs::remove_file(&path).await?;
+        }
+    }
+    for dir in ["extensions", LICENSE_DIR, "frankenphp"] {
+        let dir = version_dir.join(dir);
+        if tokio::fs::try_exists(&dir).await.unwrap_or(false) {
+            tokio::fs::remove_dir_all(&dir).await?;
+        }
+    }
     Ok(())
 }
 
@@ -432,6 +438,8 @@ mod tests {
         assert!(version_dir.join("php-fpm").is_file());
         assert!(version_dir.join("extensions/redis.so").is_file());
         assert!(!version_dir.join("PROVENANCE.json").exists());
+        // FrankenPHP comes only when a native Octane project asks for it.
+        assert!(!version_dir.join("frankenphp").exists());
     }
 
     #[test]

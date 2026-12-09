@@ -265,6 +265,12 @@ pub fn php_version_dir(version: &str) -> Result<PathBuf> {
     Ok(bin_dir()?.join(format!("php{}", version_short(version))))
 }
 
+/// Directory of the FrankenPHP a PHP version installs on demand, inside the
+/// version's own directory so that it goes with it.
+pub fn frankenphp_dir(version: &str) -> Result<PathBuf> {
+    Ok(php_version_dir(version)?.join("frankenphp"))
+}
+
 pub fn php_binary_path(version: &str, binary_type: &str) -> Result<PathBuf> {
     Ok(php_version_dir(version)?.join(format!("php-{}{}", binary_type, exe_extension())))
 }
