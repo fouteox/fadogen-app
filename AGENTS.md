@@ -6,7 +6,7 @@ Réécriture Tauri/Rust de l'application Swift Fadogen. Le projet s'appelle **Fa
 
 Chaque projet porte son mode, et les deux tournent côte à côte sur la même machine (ADR 0025) :
 
-- **Natif** : le projet est servi par le PHP-FPM de sa version, et ses données vivent dans les instances natives partagées.
+- **Natif** : le projet est servi par le PHP-FPM de sa version, ou, Octane activé sous macOS et Linux, par son propre serveur FrankenPHP sur deux ports de la boucle locale (ADR 0028), et ses données vivent dans les instances natives partagées.
 - **Conteneur** : le projet tourne dans son propre pod Podman, servi par le port qu'il publie. Aucun service natif ne s'arrête pour un mode.
 
 Le Proxy local, l'unique Caddy natif, rend chaque projet selon son mode. Les services partagés (Mailpit, Reverb, Typesense, Garage) restent natifs et sont joints depuis un pod par la passerelle hôte. Là où la plateforme ne sert aucun binaire natif de Typesense ou de Garage, Windows aujourd'hui, le pod porte le service en membre.

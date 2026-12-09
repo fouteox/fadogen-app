@@ -517,6 +517,8 @@ mod tests {
             sharing_password: None,
             sharing_password_hash: None,
             container_port: None,
+            octane_port: None,
+            octane_admin_port: None,
             created_at: String::new(),
             updated_at: String::new(),
         };

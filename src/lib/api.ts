@@ -201,6 +201,9 @@ export const updateProject = (id: string, phpVersion?: string) =>
   commands.updateProject(id, phpVersion ?? null).then(unwrap);
 export const setProjectOctane = (id: string, octane: boolean) =>
   commands.setProjectOctane(id, octane).then(unwrap);
+export const getNativeOctaneState = (id: string) => commands.getNativeOctaneState(id).then(unwrap);
+export const restartNativeOctaneServer = (id: string) =>
+  commands.restartNativeOctaneServer(id).then(unwrap);
 export const acknowledgeProjectModeNotice = (id: string) =>
   commands.acknowledgeProjectModeNotice(id).then(unwrap);
 export const checkProjectNameAvailable = (watchedDirectoryId: string, projectName: string) =>

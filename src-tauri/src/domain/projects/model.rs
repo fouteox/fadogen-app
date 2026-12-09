@@ -126,14 +126,23 @@ pub struct Project {
     /// (ADR 0014). Allocated on the project's first switch to container mode,
     /// then reused for life; `None` until then.
     pub container_port: Option<u16>,
+    /// Loopback port of the project's native Octane server (ADR 0028), from
+    /// the range of the published ports. Allocated at its first native Octane
+    /// start with [`Project::octane_admin_port`], then kept for life; `None`
+    /// until then.
+    pub octane_port: Option<u16>,
+    /// Loopback port of the admin API of the Caddy inside the project's
+    /// native Octane server, allocated and kept with [`Project::octane_port`].
+    pub octane_admin_port: Option<u16>,
     /// Whether the project was created through Fadogen in Container mode:
     /// born switched on (ADR 0017). The intent lives in the row, a birth
     /// gesture failing before any reference copy lands must never silently
     /// degrade the project to the watched-directory OFF birth state
     /// (review of PR #63).
     pub container_born_on: bool,
-    /// Whether the project opted into Laravel Octane (ADR 0014): its
-    /// Container-mode PHP member then runs `octane:start` and the native
+    /// Whether the project opted into Laravel Octane (ADR 0014, ADR 0028):
+    /// in the Container mode its PHP member runs `octane:start`, in the
+    /// Native mode its own FrankenPHP serves it, and in both the native
     /// watcher drives `octane:reload` on saves (ADR 0018).
     pub octane: bool,
     /// When the project was created.

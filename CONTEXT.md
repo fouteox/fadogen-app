@@ -10,6 +10,10 @@ Application desktop qui fait tourner des projets web en local, chacun dans l'un 
 Mode d'un projet dont PHP, base et cache tournent directement sur la machine de l'utilisateur, servis par les instances natives partagées.
 _Avoid_ : mode classique, mode binaire, mode global
 
+**Serveur Octane natif** :
+Le FrankenPHP de Fadogen qui sert un projet en mode natif dont Octane est activé, lancé par `octane:start` et surveillé par l'app, sur deux ports de la boucle locale que le projet garde à vie ; le Proxy local le joint à la place du PHP-FPM. Un projet n'a jamais qu'un serveur, celui de son pod ou celui-ci.
+_Avoid_ : FrankenPHP d'Octane, binaire téléchargé par Octane, worker
+
 **Mode conteneur** :
 Mode d'un projet, choisi délibérément par le développeur, dont PHP, base et cache tournent dans son pod ; les services partagés et l'outillage de développement restent natifs. Le pod épingle des versions et n'isole pas le code du projet de l'hôte.
 _Avoid_ : mode Docker, mode Podman, mode compose, mode hybride, mode global

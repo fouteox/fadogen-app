@@ -1,0 +1,410 @@
+use super::*;
+
+/// The Caddyfile stub of laravel/octane 2.x,
+/// `src/Commands/stubs/Caddyfile`, as a project installs it.
+const OCTANE_2_STUB: &str = r#"{
+	{$CADDY_GLOBAL_OPTIONS}
+
+	admin {$CADDY_SERVER_ADMIN_HOST}:{$CADDY_SERVER_ADMIN_PORT}
+
+	frankenphp {
+		worker {
+			file "{$APP_PUBLIC_PATH}/frankenphp-worker.php"
+			{$CADDY_SERVER_WORKER_DIRECTIVE}
+			{$CADDY_SERVER_WATCH_DIRECTIVES}
+		}
+	}
+}
+
+{$CADDY_EXTRA_CONFIG}
+
+{$CADDY_SERVER_SERVER_NAME} {
+	log {
+		level {$CADDY_SERVER_LOG_LEVEL}
+	}
+
+	route {
+		root * "{$APP_PUBLIC_PATH}"
+		encode zstd br gzip
+
+		{$CADDY_SERVER_EXTRA_DIRECTIVES}
+
+		php_server {
+			index frankenphp-worker.php
+			try_files {path} frankenphp-worker.php
+			resolve_root_symlink
+		}
+	}
+}
+"#;
+
+fn stub_path() -> PathBuf {
+    PathBuf::from("/projects/shop").join(OCTANE_STUB)
+}
+
+#[test]
+fn the_caddyfile_binds_the_loopback_and_loads_frankenphp_extensions() {
+    let rendered = render_caddyfile(
+        OCTANE_2_STUB,
+        &stub_path(),
+        Path::new("/data/bin/php85/frankenphp/extensions"),
+    )
+    .expect("the stub of Octane 2 renders");
+    let lines: Vec<&str> = rendered.lines().collect();
+    let options = lines
+        .iter()
+        .position(|line| line.trim() == "{$CADDY_GLOBAL_OPTIONS}")
+        .expect("the global options stay");
+    assert_eq!(lines[options + 1], "\tdefault_bind 127.0.0.1 [::1]");
+    let block = lines
+        .iter()
+        .position(|line| *line == "\tfrankenphp {")
+        .expect("the frankenphp block stays");
+    assert_eq!(
+        lines[block + 1],
+        "\t\tphp_ini extension_dir `/data/bin/php85/frankenphp/extensions`"
+    );
+    // Nothing else changes: the two lines out, the stub is back.
+    let restored: String = rendered
+        .split_inclusive('\n')
+        .filter(|line| !line.contains("default_bind") && !line.contains("php_ini extension_dir"))
+        .collect();
+    assert_eq!(restored, OCTANE_2_STUB);
+}
+
+#[test]
+fn a_stub_without_either_line_is_refused_with_its_path() {
+    let without_options = OCTANE_2_STUB.replace("\t{$CADDY_GLOBAL_OPTIONS}\n", "");
+    let without_block = OCTANE_2_STUB.replace("\tfrankenphp {\n", "\tphp {\n");
+    for stub in [without_options, without_block, String::new()] {
+        let error = render_caddyfile(&stub, &stub_path(), Path::new("/ext"))
+            .expect_err("a stub Fadogen cannot render around is refused");
+        assert!(
+            matches!(
+                &error,
+                ServiceError::OctaneCaddyfileUnusable { path } if path == &stub_path().display().to_string()
+            ),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn an_extension_directory_caddy_cannot_read_literally_is_refused() {
+    for directory in ["/data/odd`dir", "/data/odd\ndir"] {
+        assert!(matches!(
+            render_caddyfile(OCTANE_2_STUB, &stub_path(), Path::new(directory)),
+            Err(ServiceError::InvalidInput(_))
+        ));
+    }
+}
+
+#[test]
+fn a_missing_stub_is_refused_with_its_path() {
+    let project = tempfile::tempdir().expect("project tree");
+    let target = project.path().join("rendered/Caddyfile");
+    let error = write_caddyfile(project.path(), Path::new("/ext"), &target)
+        .expect_err("a project without Octane installed has no stub");
+    assert!(
+        matches!(
+            &error,
+            ServiceError::OctaneCaddyfileUnusable { path }
+                if path == &project.path().join(OCTANE_STUB).display().to_string()
+        ),
+        "{error:?}"
+    );
+    assert!(!target.exists());
+
+    let stub = project.path().join(OCTANE_STUB);
+    std::fs::create_dir_all(stub.parent().unwrap()).unwrap();
+    std::fs::write(&stub, OCTANE_2_STUB).unwrap();
+    write_caddyfile(project.path(), Path::new("/ext"), &target).expect("written");
+    assert!(
+        std::fs::read_to_string(&target)
+            .unwrap()
+            .contains("default_bind 127.0.0.1 [::1]")
+    );
+}
+
+fn launch(root: &Path) -> OctaneLaunch {
+    OctaneLaunch {
+        project_id: "project-1".into(),
+        project_name: "shop".into(),
+        project_path: root.join("shop"),
+        php_binary: root.join("bin/php85/php-cli"),
+        php_config_dir: root.join("bin/php85"),
+        frankenphp_dir: root.join("bin/php85/frankenphp"),
+        caddyfile: root.join("native-octane/project-1/Caddyfile"),
+        state_dir: root.join("native-octane/project-1"),
+        port: 20010,
+        admin_port: 20011,
+    }
+}
+
+#[test]
+fn the_server_starts_on_its_two_ports_and_its_rendered_caddyfile() {
+    let root = PathBuf::from("/data");
+    let command = launch(&root)
+        .start_command(Some(OsStr::new("/usr/local/bin:/usr/bin")))
+        .expect("command");
+    assert_eq!(command.get_program(), root.join("bin/php85/php-cli"));
+    assert_eq!(command.get_current_dir(), Some(root.join("shop").as_path()));
+    let arguments: Vec<&OsStr> = command.get_args().collect();
+    let caddyfile = format!(
+        "--caddyfile={}",
+        root.join("native-octane/project-1/Caddyfile").display()
+    );
+    assert_eq!(
+        arguments,
+        [
+            "artisan",
+            "octane:start",
+            "--server=frankenphp",
+            "--host=127.0.0.1",
+            "--port=20010",
+            "--admin-port=20011",
+            caddyfile.as_str(),
+        ]
+        .map(OsStr::new)
+    );
+}
+
+#[test]
+fn the_server_runs_with_the_native_ini_and_its_frankenphp_first_on_the_path() {
+    let root = PathBuf::from("/data");
+    let launch = launch(&root);
+    let command = launch
+        .start_command(Some(OsStr::new("/usr/local/bin:/usr/bin")))
+        .expect("command");
+    let environment: std::collections::HashMap<&OsStr, Option<&OsStr>> =
+        command.get_envs().collect();
+    let path: Vec<PathBuf> =
+        std::env::split_paths(environment[OsStr::new("PATH")].expect("a PATH")).collect();
+    assert_eq!(
+        path,
+        [
+            root.join("bin/php85/frankenphp"),
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/usr/bin"),
+        ]
+    );
+    // The ini environment the shim gives the native php of the version.
+    for (key, value) in crate::infra::paths::php_ini_env(&root.join("bin/php85")) {
+        assert_eq!(
+            environment[OsStr::new(key)],
+            Some(value.as_os_str()),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        environment[OsStr::new("XDG_CONFIG_HOME")],
+        Some(root.join("native-octane/project-1/config").as_os_str())
+    );
+    assert_eq!(
+        environment[OsStr::new("XDG_DATA_HOME")],
+        Some(root.join("native-octane/project-1/data").as_os_str())
+    );
+    // The reload runs with the very same environment.
+    let reload = launch
+        .reload_command(Some(OsStr::new("/usr/local/bin:/usr/bin")))
+        .expect("reload");
+    let reload = reload.as_std();
+    assert_eq!(
+        reload.get_args().collect::<Vec<_>>(),
+        ["artisan", "octane:reload", "--server=frankenphp"].map(OsStr::new)
+    );
+    assert_eq!(
+        reload.get_envs().collect::<Vec<_>>(),
+        command.get_envs().collect::<Vec<_>>()
+    );
+}
+
+#[cfg(unix)]
+mod supervision {
+    use super::*;
+    use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    /// A launch whose `php` is a shell script, in a tree of its own, on two
+    /// ports free when the test starts.
+    fn fake_launch(root: &Path, script: &str, from: u16) -> OctaneLaunch {
+        let mut launch = launch(root);
+        std::fs::create_dir_all(root.join("shop")).unwrap();
+        std::fs::create_dir_all(root.join("bin/php85")).unwrap();
+        std::fs::write(&launch.php_binary, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&launch.php_binary, std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        let mut port = from;
+        let free =
+            |port: u16| TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)).is_ok();
+        while !(free(port) && free(port + 1)) {
+            port += 2;
+        }
+        launch.port = port;
+        launch.admin_port = port + 1;
+        launch
+    }
+
+    async fn wait_for(
+        servers: &NativeOctaneServers,
+        id: &str,
+        wanted: fn(&NativeOctaneState) -> bool,
+    ) {
+        for _ in 0..100 {
+            if wanted(&servers.state(id)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!(
+            "the server never reached the state: {:?}",
+            servers.state(id)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_that_exits_while_starting_is_shown_with_its_last_lines() {
+        let root = tempfile::tempdir().unwrap();
+        let launch = fake_launch(
+            root.path(),
+            "echo 'INFO Booting'; echo 'Unable to locate FrankenPHP binary.' >&2; exit 3",
+            22100,
+        );
+        let servers = NativeOctaneServers::default();
+        let error = servers
+            .start(launch.clone())
+            .await
+            .expect_err("the server exits before it listens");
+        match error {
+            ServiceError::NativeOctaneFailed { name, detail } => {
+                assert_eq!(name, "shop");
+                assert!(detail.contains("exited"), "{detail}");
+                assert!(
+                    detail.contains("Unable to locate FrankenPHP binary."),
+                    "{detail}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        match servers.state("project-1") {
+            NativeOctaneState::Exited { status, output } => {
+                assert!(status.contains('3'), "{status}");
+                assert!(output.contains(&"INFO Booting".to_string()), "{output:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // A stop forgets it: nothing is shown any more.
+        servers.stop("project-1").await;
+        assert_eq!(servers.state("project-1"), NativeOctaneState::Stopped);
+    }
+
+    #[tokio::test]
+    async fn a_server_runs_once_both_ports_listen_and_stops_with_its_group() {
+        let root = tempfile::tempdir().unwrap();
+        // The `php` starts a child of its own, as Octane starts FrankenPHP,
+        // and both wait: the stop must reach the child too.
+        let marker = root.path().join("child.pid");
+        let launch = fake_launch(
+            root.path(),
+            &format!("sleep 600 & echo $! > '{}'; wait", marker.display()),
+            22200,
+        );
+        let servers = NativeOctaneServers::default();
+        let starting = {
+            let servers = servers.clone();
+            let launch = launch.clone();
+            tokio::spawn(async move { servers.start(launch).await })
+        };
+        wait_for(&servers, "project-1", |state| {
+            *state == NativeOctaneState::Starting
+        })
+        .await;
+        // The server listens: what FrankenPHP does once its workers boot.
+        let _server =
+            TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, launch.port)).unwrap();
+        let _admin =
+            TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, launch.admin_port)).unwrap();
+        starting.await.unwrap().expect("the server starts");
+        assert_eq!(
+            servers.state("project-1"),
+            NativeOctaneState::Running { port: launch.port }
+        );
+        // A second start of a running server changes nothing.
+        servers.start(launch.clone()).await.expect("idempotent");
+
+        let child: i32 = std::fs::read_to_string(&marker)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        servers.stop("project-1").await;
+        assert_eq!(servers.state("project-1"), NativeOctaneState::Stopped);
+        // SAFETY: signal 0 only asks whether the process exists.
+        let alive = |pid: i32| unsafe { libc::kill(pid, 0) } == 0;
+        for _ in 0..50 {
+            if !alive(child) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!alive(child), "the server's child outlived its stop");
+    }
+
+    #[tokio::test]
+    async fn a_running_server_that_exits_is_shown_exited_and_never_restarted() {
+        let root = tempfile::tempdir().unwrap();
+        let release = root.path().join("release");
+        let launch = fake_launch(
+            root.path(),
+            &format!(
+                "while [ ! -e '{}' ]; do sleep 0.05; done; echo 'Worker crashed' >&2; exit 9",
+                release.display()
+            ),
+            22300,
+        );
+        let servers = NativeOctaneServers::default();
+        let starting = {
+            let servers = servers.clone();
+            let launch = launch.clone();
+            tokio::spawn(async move { servers.start(launch).await })
+        };
+        wait_for(&servers, "project-1", |state| {
+            *state == NativeOctaneState::Starting
+        })
+        .await;
+        let server =
+            TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, launch.port)).unwrap();
+        let admin =
+            TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, launch.admin_port)).unwrap();
+        starting.await.unwrap().expect("the server starts");
+        drop((server, admin));
+
+        std::fs::write(&release, "").unwrap();
+        wait_for(&servers, "project-1", |state| {
+            matches!(state, NativeOctaneState::Exited { .. })
+        })
+        .await;
+        // Its last line reaches the page, and it stays exited.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        match servers.state("project-1") {
+            NativeOctaneState::Exited { status, .. } => assert!(status.contains('9'), "{status}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_port_held_by_another_program_refuses_the_start() {
+        let root = tempfile::tempdir().unwrap();
+        let launch = fake_launch(root.path(), "sleep 600", 22400);
+        // This test process holds the server port: not a PHP, never killed.
+        let _held = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, launch.port)).unwrap();
+        let servers = NativeOctaneServers::default();
+        let error = servers.start(launch).await.expect_err("the port is taken");
+        assert!(
+            !matches!(error, ServiceError::NativeOctaneFailed { .. }),
+            "refused before anything ran: {error:?}"
+        );
+        assert_eq!(servers.state("project-1"), NativeOctaneState::Stopped);
+    }
+}

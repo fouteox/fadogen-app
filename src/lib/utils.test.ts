@@ -354,3 +354,48 @@ describe("getErrorMessage on the FrankenPHP of a PHP version", () => {
     expect(getErrorMessage(frankenphpDigestMismatch, "fallback")).toContain("PHP 8.5");
   });
 });
+
+// What the backend serializes when a project's native Octane server cannot
+// run (issue #486).
+const octaneCaddyfileUnusable: AppError = {
+  kind: "octaneCaddyfileUnusable",
+  message:
+    "The Caddyfile of Octane at {{path}} has no {$CADDY_GLOBAL_OPTIONS} line or no frankenphp block, so its server cannot be kept on the loopback",
+  args: { path: "/work/shop/vendor/laravel/octane/src/Commands/stubs/Caddyfile" },
+};
+
+const nativeOctaneFailed: AppError = {
+  kind: "nativeOctaneFailed",
+  message: "The Octane server of {{name}} did not start: {{detail}}",
+  args: { name: "shop", detail: "exited with status 1" },
+};
+
+describe("getErrorMessage on a native Octane server", () => {
+  afterEach(async () => {
+    await i18n.changeLanguage("en");
+  });
+
+  test("names the stub or the project and what failed", () => {
+    expect(getErrorMessage(octaneCaddyfileUnusable, "fallback")).toBe(
+      "The Caddyfile of Octane at /work/shop/vendor/laravel/octane/src/Commands/stubs/Caddyfile has no {$CADDY_GLOBAL_OPTIONS} line or no frankenphp block, so its server cannot be kept on the loopback",
+    );
+    expect(getErrorMessage(nativeOctaneFailed, "fallback")).toBe(
+      "The Octane server of shop did not start: exited with status 1",
+    );
+  });
+
+  test("translates each failure in French", async () => {
+    await i18n.changeLanguage("fr");
+    expect(getErrorMessage(octaneCaddyfileUnusable, "fallback")).toContain(
+      "/work/shop/vendor/laravel/octane/src/Commands/stubs/Caddyfile",
+    );
+    expect(getErrorMessage(nativeOctaneFailed, "fallback")).toBe(
+      "Le serveur Octane de shop n'a pas démarré : exited with status 1",
+    );
+    for (const error of [octaneCaddyfileUnusable, nativeOctaneFailed]) {
+      const message = getErrorMessage(error, "fallback");
+      expect(message).not.toContain("{{");
+      expect(message).not.toBe(error.message);
+    }
+  });
+});

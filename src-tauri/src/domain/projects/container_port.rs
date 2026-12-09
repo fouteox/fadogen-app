@@ -1,4 +1,5 @@
-//! Per-project published container port allocation (ADR 0014).
+//! Per-project published container port allocation (ADR 0014), and the
+//! loopback ports of a project's native Octane server (ADR 0028).
 //!
 //! In container mode each project's pod publishes its web tier on a high
 //! loopback port. The port is allocated on the project's first switch to
@@ -61,6 +62,53 @@ async fn ensure_container_port_in(
         }
     }
 
+    Err(ProjectError::NoFreePort { start, end })
+}
+
+/// The loopback ports of the project's native Octane server, the server's
+/// and its admin API's, allocated together at its first native Octane start
+/// and kept for life (ADR 0028). They come from the range of the published
+/// ports, and the claim refuses a port any project holds, for its pod or
+/// for its own native Octane. An allocated pair is returned as-is.
+pub async fn ensure_octane_ports(
+    repo: &SqliteProjectRepository,
+    project_id: &str,
+) -> Result<(u16, u16)> {
+    ensure_octane_ports_in(repo, project_id, CONTAINER_PORT_RANGE).await
+}
+
+/// Range-parametrized core of [`ensure_octane_ports`].
+async fn ensure_octane_ports_in(
+    repo: &SqliteProjectRepository,
+    project_id: &str,
+    range: RangeInclusive<u16>,
+) -> Result<(u16, u16)> {
+    let allocated = |project: &crate::domain::projects::Project| {
+        project.octane_port.zip(project.octane_admin_port)
+    };
+    if let Some(ports) = allocated(&repo.get_by_id(project_id).await?) {
+        return Ok(ports);
+    }
+    let (start, end) = (*range.start(), *range.end());
+    let mut candidates = range.filter(|port| port_check::is_port_bindable(*port));
+    let Some(mut server) = candidates.next() else {
+        return Err(ProjectError::NoFreePort { start, end });
+    };
+    for admin in candidates {
+        if repo
+            .try_claim_octane_ports(project_id, server, admin)
+            .await?
+        {
+            return Ok((server, admin));
+        }
+        // A concurrent allocation for this same project won: it is final.
+        if let Some(ports) = allocated(&repo.get_by_id(project_id).await?) {
+            return Ok(ports);
+        }
+        // A port another project holds is never one of the pair: the next
+        // candidate pairs with the next one.
+        server = admin;
+    }
     Err(ProjectError::NoFreePort { start, end })
 }
 
@@ -213,6 +261,97 @@ mod tests {
             .await
             .expect("reuse persisted port");
         assert_eq!(reused, port);
+    }
+
+    #[sqlx::test]
+    async fn octane_ports_are_allocated_together_and_kept_for_life(pool: SqlitePool) {
+        let repo = SqliteProjectRepository::new(pool);
+        let project = create_project(&repo, "myapp").await;
+        let (start, held) = bind_free_ports(21500, 2);
+        drop(held);
+
+        let ports = ensure_octane_ports_in(&repo, &project.id, start..=start + 1)
+            .await
+            .expect("allocate");
+        assert_eq!(ports, (start, start + 1));
+        let fetched = repo.get_by_id(&project.id).await.expect("get by id");
+        assert_eq!(
+            (fetched.octane_port, fetched.octane_admin_port),
+            (Some(start), Some(start + 1))
+        );
+        // Kept for life: returned as-is, even with both ports now busy.
+        let _busy = bind_free_ports(start, 2);
+        assert_eq!(
+            ensure_octane_ports(&repo, &project.id)
+                .await
+                .expect("reuse"),
+            ports
+        );
+    }
+
+    #[sqlx::test]
+    async fn octane_ports_skip_busy_ports_and_those_any_project_holds(pool: SqlitePool) {
+        let repo = SqliteProjectRepository::new(pool);
+        let owner = create_project(&repo, "owner").await;
+        let other = create_project(&repo, "other").await;
+        let newcomer = create_project(&repo, "newcomer").await;
+        let (start, mut held) = bind_free_ports(21600, 6);
+        // start: busy on the loopback; start + 1: another project's pod;
+        // start + 2 and start + 3: another project's native Octane.
+        let _occupied = held.remove(0);
+        drop(held);
+        assert!(
+            repo.try_claim_container_port(&owner.id, start + 1)
+                .await
+                .unwrap()
+        );
+        assert!(
+            repo.try_claim_octane_ports(&other.id, start + 2, start + 3)
+                .await
+                .unwrap()
+        );
+
+        let ports = ensure_octane_ports_in(&repo, &newcomer.id, start..=start + 5)
+            .await
+            .expect("allocate");
+        assert_eq!(ports, (start + 4, start + 5));
+        // The pod of a project never takes a port a native Octane holds.
+        assert!(
+            !repo
+                .try_claim_container_port(&newcomer.id, start + 3)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !repo
+                .try_claim_container_port(&newcomer.id, start + 5)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[sqlx::test]
+    async fn octane_ports_need_two_free_ports(pool: SqlitePool) {
+        let repo = SqliteProjectRepository::new(pool);
+        let project = create_project(&repo, "myapp").await;
+        let (start, held) = bind_free_ports(21700, 1);
+        drop(held);
+
+        let err = ensure_octane_ports_in(&repo, &project.id, start..=start)
+            .await
+            .expect_err("one port is not a pair");
+        assert!(
+            matches!(
+                err,
+                crate::domain::projects::error::ProjectError::NoFreePort { .. }
+            ),
+            "expected NoFreePort, got: {err}"
+        );
+        let fetched = repo.get_by_id(&project.id).await.expect("get by id");
+        assert_eq!(
+            (fetched.octane_port, fetched.octane_admin_port),
+            (None, None)
+        );
     }
 
     #[sqlx::test]

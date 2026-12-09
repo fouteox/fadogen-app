@@ -346,6 +346,9 @@ pub struct ProjectsState {
     /// a handle stops its watcher; the application layer reconciles this
     /// map on every gesture that can change the three conditions.
     pub octane_watchers: Arc<RwLock<HashMap<String, OctaneWatcherHandle>>>,
+    /// The native Octane servers of the projects with Octane on in the
+    /// Native mode (ADR 0028), keyed by project id.
+    pub native_octane: php::native_octane::NativeOctaneServers,
 }
 
 pub struct VpState {
@@ -425,6 +428,7 @@ impl AppState {
                 service: projects::ProjectService::new(pool.clone()),
                 directory_watchers: Arc::new(RwLock::new(HashMap::new())),
                 octane_watchers: Arc::new(RwLock::new(HashMap::new())),
+                native_octane: Default::default(),
             },
             php: PhpState {
                 service: php::PhpService::new(pool.clone(), running_fpm.clone()),

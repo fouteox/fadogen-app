@@ -114,6 +114,8 @@ impl SqliteProjectRepository {
             sharing_password: None,
             sharing_password_hash: None,
             container_port: None,
+            octane_port: None,
+            octane_admin_port: None,
             created_at: now.clone(),
             updated_at: now,
         })
@@ -312,12 +314,46 @@ impl SqliteProjectRepository {
         let updated = sqlx::query(
             "UPDATE projects SET container_port = ?, updated_at = ? \
              WHERE id = ? AND container_port IS NULL \
-             AND NOT EXISTS (SELECT 1 FROM projects WHERE container_port = ?)",
+             AND NOT EXISTS (SELECT 1 FROM projects \
+                 WHERE ? IN (container_port, octane_port, octane_admin_port))",
         )
         .bind(port)
         .bind(&now)
         .bind(id)
         .bind(port)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(updated == 1)
+    }
+
+    /// Claims the two loopback ports of the project's native Octane server
+    /// (ADR 0028) in one statement, like [`Self::try_claim_container_port`]:
+    /// refused when the project already has its ports, or when any project
+    /// holds either port, for its pod or for its own native Octane.
+    pub async fn try_claim_octane_ports(
+        &self,
+        id: &str,
+        port: u16,
+        admin_port: u16,
+    ) -> Result<bool> {
+        if port == admin_port {
+            return Ok(false);
+        }
+        let now = crate::infra::now_rfc3339();
+        let updated = sqlx::query(
+            "UPDATE projects SET octane_port = ?, octane_admin_port = ?, updated_at = ? \
+             WHERE id = ? AND octane_port IS NULL AND octane_admin_port IS NULL \
+             AND NOT EXISTS (SELECT 1 FROM projects \
+                 WHERE ? IN (container_port, octane_port, octane_admin_port) \
+                 OR ? IN (container_port, octane_port, octane_admin_port))",
+        )
+        .bind(port)
+        .bind(admin_port)
+        .bind(&now)
+        .bind(id)
+        .bind(port)
+        .bind(admin_port)
         .execute(&self.pool)
         .await?
         .rows_affected();

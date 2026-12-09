@@ -35,6 +35,7 @@ import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import { OnAirIndicator } from "@/components/on-air-indicator";
 import { OpenInIdeButton } from "@/components/open-in-ide-button";
 import { ProjectContainerSection } from "@/components/project-container-section";
+import { ProjectOctaneSection } from "@/components/project-octane-section";
 import { ProjectModeSection } from "@/components/project-mode-section";
 
 export const Route = createFileRoute("/projects/$id")({
@@ -189,11 +190,10 @@ function ProjectDetailPage() {
           <ProjectModeSection project={project} />
 
           {/* Container mode: the per-project switch (ADR 0017) */}
-          <ProjectContainerSection
-            projectId={project.id}
-            mode={project.mode}
-            octane={project.octane}
-          />
+          <ProjectContainerSection projectId={project.id} mode={project.mode} />
+
+          {/* Laravel Octane in either mode (ADR 0014, ADR 0028) */}
+          <ProjectOctaneSection project={project} />
 
           {/* Sharing */}
           <div>

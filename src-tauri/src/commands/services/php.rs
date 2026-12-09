@@ -107,6 +107,11 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
             &state.reverb,
         )
         .await?;
+        // A native Octane server runs on the PHP and the FrankenPHP of its
+        // version: a project on the default starts again on the new one
+        // (ADR 0028).
+        crate::commands::services::native_octane::restart_default_version_native_octane(&state)
+            .await;
         container_default
     };
 

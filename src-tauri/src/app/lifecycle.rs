@@ -27,6 +27,7 @@ async fn shutdown_processes_async(app_handle: &tauri::AppHandle) {
 
     tokio::join!(
         php::stop_all_fpm_internal(state.php.running_fpm.clone()),
+        state.projects.native_octane.stop_all(),
         caddy::stop_caddy_internal(state.caddy.running.clone()),
         stop_service(state.mailpit.running.clone(), mailpit::SERVICE),
         stop_service(state.reverb.running.clone(), reverb::SERVICE),

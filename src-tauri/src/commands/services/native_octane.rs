@@ -1,0 +1,252 @@
+//! The native Octane server of each project, driven on the live application
+//! state (ADR 0028): started when a native project has Octane on, at the
+//! launch, when the flag is turned on and when the project comes back from
+//! the Container mode, and stopped in every other case.
+
+use std::path::{Path, PathBuf};
+
+use tauri::State;
+
+use crate::AppState;
+use crate::domain::projects::container_port::ensure_octane_ports;
+use crate::domain::projects::model::VERSION_DEFAULT;
+use crate::domain::projects::repository::SqliteProjectRepository;
+use crate::domain::projects::{DevMode, Project};
+use crate::domain::services::caddy;
+use crate::domain::services::error::{Result as ServiceResult, ServiceError};
+use crate::domain::services::php::native_octane::{self, NativeOctaneState, OctaneLaunch};
+use crate::domain::services::php::repository as php_repo;
+use crate::error::Result;
+use crate::infra::paths;
+
+/// Whether a project runs a native Octane server: Octane on, in the Native
+/// mode, on a platform that has native Octane, Windows not yet.
+pub(crate) fn wants_native_octane(project: &Project) -> bool {
+    cfg!(not(windows)) && project.mode == DevMode::Native && project.octane
+}
+
+/// The PHP version a native project runs on, its own or the default one.
+async fn project_php_version(state: &AppState, project: &Project) -> ServiceResult<String> {
+    if project.php_version == VERSION_DEFAULT {
+        php_repo::get_default_php_version(&state.db).await
+    } else {
+        Ok(project.php_version.clone())
+    }
+}
+
+/// The launch of a project's server: the paths of its version, and its
+/// ports, allocated at the first native start and kept for life.
+async fn native_octane_launch(state: &AppState, project: &Project) -> ServiceResult<OctaneLaunch> {
+    let version = project_php_version(state, project).await?;
+    let (port, admin_port) =
+        ensure_octane_ports(&SqliteProjectRepository::new(state.db.clone()), &project.id)
+            .await
+            .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+    let state_dir = paths::native_octane_dir(&project.id)?;
+    Ok(OctaneLaunch {
+        project_id: project.id.clone(),
+        project_name: project.name.clone(),
+        project_path: PathBuf::from(&project.path),
+        php_binary: paths::php_binary_path(&version, "cli")?,
+        php_config_dir: paths::php_config_dir(&version)?,
+        frankenphp_dir: paths::frankenphp_dir(&version)?,
+        caddyfile: state_dir.join("Caddyfile"),
+        state_dir,
+        port,
+        admin_port,
+    })
+}
+
+/// Starts a project's server: the FrankenPHP of its version installed on
+/// demand, the Caddyfile rendered from the stub of its Octane, then the
+/// server, once it listens on both its ports.
+async fn start_native_octane(state: &AppState, project: &Project) -> ServiceResult<()> {
+    let version = project_php_version(state, project).await?;
+    crate::domain::services::php::frankenphp::ensure(&state.emitter, &version).await?;
+    let launch = native_octane_launch(state, project).await?;
+    native_octane::write_caddyfile(
+        Path::new(&project.path),
+        &launch.frankenphp_dir.join("extensions"),
+        &launch.caddyfile,
+    )?;
+    state.projects.native_octane.start(launch).await
+}
+
+/// Brings a project's server in line with its row: started when it should
+/// run and does not, stopped and forgotten when it should not. A server
+/// that exited stays shown until a gesture starts it again: this never
+/// restarts it on its own.
+pub(crate) async fn reconcile_native_octane(
+    state: &AppState,
+    project_id: &str,
+) -> ServiceResult<()> {
+    let project = state
+        .projects
+        .service
+        .get_project(project_id)
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+    if !wants_native_octane(&project) {
+        state.projects.native_octane.stop(project_id).await;
+        return Ok(());
+    }
+    match state.projects.native_octane.state(project_id) {
+        NativeOctaneState::Stopped => start_native_octane(state, &project).await,
+        _ => Ok(()),
+    }
+}
+
+/// Stops a project's server and starts it again on its current row: the
+/// gesture of the project page, and a change of its PHP version.
+pub(crate) async fn restart_native_octane(state: &AppState, project_id: &str) -> ServiceResult<()> {
+    state.projects.native_octane.stop(project_id).await;
+    reconcile_native_octane(state, project_id).await
+}
+
+/// Starts the server of every native project with Octane on, at the
+/// launch, then renders each to it. A failure is recorded under its
+/// project, whose page and banner show it.
+pub(crate) async fn start_all_native_octane(state: &AppState) {
+    let projects = match state.projects.service.list_projects().await {
+        Ok(projects) => projects,
+        Err(e) => {
+            log::warn!("[Octane] Projects not listed, no native Octane server started: {e}");
+            return;
+        }
+    };
+    for project in projects
+        .iter()
+        .filter(|project| wants_native_octane(project))
+    {
+        let _mode_guard = state.mode_switch_lock.lock().await;
+        if let Err(failure) = reconcile_native_octane(state, &project.id).await {
+            log::error!(
+                "[Octane] The server of {} did not start: {failure}",
+                project.name
+            );
+            state
+                .record_project_reconciliation_error(&project.id, &failure.into())
+                .await;
+        }
+        // Its first start allocated the ports the Proxy local renders it to.
+        if let Err(e) =
+            caddy::reconcile_and_reload_project(&state.db, &project.id, state.caddy.running.clone())
+                .await
+        {
+            log::warn!(
+                "[Octane] The Proxy local did not follow {}: {e}",
+                project.name
+            );
+        }
+    }
+}
+
+/// Starts again the server of every native project on the default PHP
+/// version, once that default changed: a server runs on the PHP and the
+/// FrankenPHP of its version. Run under the mode switch lock the caller
+/// holds. A failure is recorded under its project, and the next one goes on.
+pub(crate) async fn restart_default_version_native_octane(state: &AppState) {
+    let projects = match state.projects.service.list_projects().await {
+        Ok(projects) => projects,
+        Err(e) => {
+            log::warn!("[Octane] Projects not listed, no native Octane server restarted: {e}");
+            return;
+        }
+    };
+    for project in projects
+        .iter()
+        .filter(|project| project.php_version == VERSION_DEFAULT && wants_native_octane(project))
+    {
+        if let Err(failure) = restart_native_octane(state, &project.id).await {
+            log::error!(
+                "[Octane] The server of {} did not start on the new default PHP: {failure}",
+                project.name
+            );
+            state
+                .record_project_reconciliation_error(&project.id, &failure.into())
+                .await;
+        }
+    }
+}
+
+/// Reloads the workers of a project's native server gracefully, with the
+/// server's own environment: what the watcher drives on saves (ADR 0018).
+pub(crate) async fn reload_native_octane(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+) -> ServiceResult<()> {
+    let project = SqliteProjectRepository::new(pool.clone())
+        .get_by_id(project_id)
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+    let version = if project.php_version == VERSION_DEFAULT {
+        php_repo::get_default_php_version(pool).await?
+    } else {
+        project.php_version.clone()
+    };
+    let state_dir = paths::native_octane_dir(&project.id)?;
+    let launch = OctaneLaunch {
+        project_id: project.id.clone(),
+        project_name: project.name.clone(),
+        project_path: PathBuf::from(&project.path),
+        php_binary: paths::php_binary_path(&version, "cli")?,
+        php_config_dir: paths::php_config_dir(&version)?,
+        frankenphp_dir: paths::frankenphp_dir(&version)?,
+        caddyfile: state_dir.join("Caddyfile"),
+        state_dir,
+        port: project.octane_port.unwrap_or_default(),
+        admin_port: project.octane_admin_port.unwrap_or_default(),
+    };
+    let output = launch
+        .reload_command(std::env::var_os("PATH").as_deref())?
+        .output()
+        .await
+        .map_err(crate::infra::error::InfraError::Io)?;
+    if output.status.success() {
+        return Ok(());
+    }
+    // Artisan prints its own errors on stdout, PHP its fatal ones on stderr.
+    let printed = [&output.stderr, &output.stdout]
+        .into_iter()
+        .map(|stream| String::from_utf8_lossy(stream).trim().to_string())
+        .find(|text| !text.is_empty())
+        .unwrap_or_else(|| output.status.to_string());
+    Err(ServiceError::InitFailed(format!(
+        "octane:reload of {} failed: {printed}",
+        project.name
+    )))
+}
+
+/// What the project page shows of a project's native Octane server.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_native_octane_state(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<NativeOctaneState> {
+    if cfg!(windows) {
+        return Ok(NativeOctaneState::Unsupported);
+    }
+    let project = state.projects.service.get_project(&id).await?;
+    if !wants_native_octane(&project) {
+        return Ok(NativeOctaneState::Off);
+    }
+    Ok(state.projects.native_octane.state(&id))
+}
+
+/// Starts a project's native Octane server again, the gesture of its page
+/// after it exited or never started, then renders the project to it. Under
+/// the mode switch lock, as every gesture that moves a project's server.
+#[tauri::command]
+#[specta::specta]
+pub async fn restart_native_octane_server(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<NativeOctaneState> {
+    let _mode_guard = state.mode_switch_lock.lock().await;
+    let restarted = restart_native_octane(&state, &id).await;
+    caddy::reconcile_and_reload_project(&state.db, &id, state.caddy.running.clone()).await?;
+    restarted?;
+    state.clear_project_reconciliation_error(&id).await;
+    Ok(state.projects.native_octane.state(&id))
+}

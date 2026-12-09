@@ -254,6 +254,16 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
         "The FrankenPHP downloaded for PHP {{version}} does not match the digest of its catalogue, so it was not installed",
         { version: interp(args.version) },
       );
+    case "octaneCaddyfileUnusable":
+      return i18n.t(
+        "The Caddyfile of Octane at {{path}} has no {$CADDY_GLOBAL_OPTIONS} line or no frankenphp block, so its server cannot be kept on the loopback",
+        { path: interp(args.path) },
+      );
+    case "nativeOctaneFailed":
+      return i18n.t("The Octane server of {{name}} did not start: {{detail}}", {
+        name: interp(args.name),
+        detail: interp(args.detail),
+      });
     case "capabilityToolNotFound":
       return i18n.t("getcap was not found, the port-binding capability of Caddy could not be read");
     case "capabilityUnreadable":

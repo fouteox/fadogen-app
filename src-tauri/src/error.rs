@@ -533,6 +533,19 @@ impl ErrorInfo for ServiceError {
                     version: version.clone(),
                 },
             ),
+            Self::OctaneCaddyfileUnusable { path } => (
+                "octaneCaddyfileUnusable",
+                "The Caddyfile of Octane at {{path}} has no {$CADDY_GLOBAL_OPTIONS} line or no frankenphp block, so its server cannot be kept on the loopback",
+                ErrorArgs::Path { path: path.clone() },
+            ),
+            Self::NativeOctaneFailed { name, detail } => (
+                "nativeOctaneFailed",
+                "The Octane server of {{name}} did not start: {{detail}}",
+                ErrorArgs::NameDetail {
+                    name: name.clone(),
+                    detail: detail.clone(),
+                },
+            ),
             Self::InvalidInput(d) => (
                 "invalidInput",
                 "Invalid input: {{detail}}",
@@ -1120,6 +1133,42 @@ mod tests {
                     "kind": "frankenphpDigestMismatch",
                     "message": "The FrankenPHP downloaded for PHP {{version}} does not match the digest of its catalogue, so it was not installed",
                     "args": {"version": "8.5"}
+                }),
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(
+                serde_json::to_value(super::AppError::from(error)).unwrap(),
+                expected
+            );
+        }
+    }
+
+    /// The two refusals of a native Octane start are kinds of their own,
+    /// with the file or the project they name (issue #486).
+    #[test]
+    fn every_native_octane_failure_serializes_as_its_own_kind() {
+        use crate::domain::services::error::ServiceError;
+        let cases = [
+            (
+                ServiceError::OctaneCaddyfileUnusable {
+                    path: "/p/vendor/laravel/octane/src/Commands/stubs/Caddyfile".into(),
+                },
+                serde_json::json!({
+                    "kind": "octaneCaddyfileUnusable",
+                    "message": "The Caddyfile of Octane at {{path}} has no {$CADDY_GLOBAL_OPTIONS} line or no frankenphp block, so its server cannot be kept on the loopback",
+                    "args": {"path": "/p/vendor/laravel/octane/src/Commands/stubs/Caddyfile"}
+                }),
+            ),
+            (
+                ServiceError::NativeOctaneFailed {
+                    name: "shop".into(),
+                    detail: "exited with status 1".into(),
+                },
+                serde_json::json!({
+                    "kind": "nativeOctaneFailed",
+                    "message": "The Octane server of {{name}} did not start: {{detail}}",
+                    "args": {"name": "shop", "detail": "exited with status 1"}
                 }),
             ),
         ];

@@ -755,6 +755,11 @@ pub async fn switch_project(
         // project that runs in a pod, so the project's tunnel goes down with
         // the move.
         steps.stop_project_tunnel().await;
+        // Its native Octane server goes down before the pod starts: one
+        // server for one project, whatever the mode (ADR 0028).
+        if entering {
+            steps.stop_native_octane().await;
+        }
         entering
     } else {
         false
@@ -1170,6 +1175,14 @@ written: {e}",
                 log::warn!("[Mode] The project's FPM did not start: {failure}");
                 first_failure.get_or_insert(failure);
             }
+            // The pod is stopped: an Octane project's own server starts now,
+            // before the proxy renders the project to it (ADR 0028).
+            if pod.octane
+                && let Err(failure) = steps.start_native_octane().await
+            {
+                log::warn!("[Mode] The project's native Octane server did not start: {failure}");
+                first_failure.get_or_insert(failure);
+            }
         }
     }
 
@@ -1562,6 +1575,8 @@ mod tests {
         EnsureRuntime,
         Probe(String),
         StopTunnel,
+        StopNativeOctane,
+        StartNativeOctane,
         EnsureFpm(String),
         ApplyProxy,
         PurgePathCaches(std::path::PathBuf),
@@ -1580,6 +1595,9 @@ mod tests {
         /// local renders (ADR 0025), and only the call count can say so.
         podman: Option<&'a ScriptedPodman>,
         calls_before_the_proxy: Option<usize>,
+        /// The Podman calls already made when the native Octane server was
+        /// stopped or started: one server for one project (ADR 0028).
+        calls_at_native_octane: Vec<usize>,
         /// What the platform answers about its native builds, all served
         /// when the test says nothing, and every question it was asked.
         native_builds: Option<NativeBuilds>,
@@ -1655,6 +1673,21 @@ mod tests {
 
         async fn stop_project_tunnel(&mut self) {
             self.steps.push(PStep::StopTunnel);
+        }
+
+        async fn stop_native_octane(&mut self) {
+            self.steps.push(PStep::StopNativeOctane);
+            if let Some(podman) = self.podman {
+                self.calls_at_native_octane.push(podman.calls().len());
+            }
+        }
+
+        async fn start_native_octane(&mut self) -> Result<()> {
+            self.steps.push(PStep::StartNativeOctane);
+            if let Some(podman) = self.podman {
+                self.calls_at_native_octane.push(podman.calls().len());
+            }
+            Ok(())
         }
 
         async fn ensure_project_fpm(&mut self, php_version: &str) -> Result<()> {
@@ -3447,6 +3480,154 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn an_entry_stops_the_native_octane_server_before_the_pod_starts() {
+        // One server for one project (ADR 0028): the native Octane server
+        // holds the project's code and its admin port, so it goes down
+        // before the pod is deposited and started.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = create_project(&pool, "octane-entry", "8.4").await;
+        claim_port(&pool, &project.id, 20777).await;
+        let repo = crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone());
+        repo.set_mode(&project.id, DevMode::Native).await.unwrap();
+        repo.set_octane(&project.id, true).await.unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php: present
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()); // restart the pod service
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps {
+            podman: Some(&podman),
+            ..RecordingProjectSteps::default()
+        };
+
+        switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
+            },
+            &project.id,
+            ProjectTarget::Container(true),
+            &mut steps,
+        )
+        .await
+        .expect("the gesture succeeds");
+
+        assert!(!steps.steps.contains(&PStep::StartNativeOctane));
+        let stops = steps
+            .steps
+            .iter()
+            .filter(|step| **step == PStep::StopNativeOctane)
+            .count();
+        assert_eq!(stops, 1, "{:?}", steps.steps);
+        let calls = podman.calls();
+        let restart = calls
+            .iter()
+            .position(|call| format!("{call:?}").contains("restart"))
+            .expect("the pod is started");
+        assert_eq!(steps.calls_at_native_octane.len(), 1);
+        assert!(
+            steps.calls_at_native_octane[0] <= restart,
+            "the native server stopped after the pod started: {calls:?}"
+        );
+    }
+
+    /// A Container-mode project with Octane `octane` coming back to Native,
+    /// its pod deposited ON: the steps and the Podman calls made when the
+    /// native Octane server moved.
+    async fn octane_return(octane: bool) -> (Vec<PStep>, Vec<usize>, Vec<PodmanCall>) {
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = create_project(&pool, "octane-return", "8.5").await;
+        claim_port(&pool, &project.id, 20777).await;
+        crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone())
+            .set_octane(&project.id, octane)
+            .await
+            .unwrap();
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        std::fs::write(
+            unit_paths.reference_dir.join("fadogen-octane-return.pod"),
+            format!(
+                "# FadogenProject={}\n[Pod]\nPodName=fadogen-octane-return\n\n[Install]\nWantedBy=default.target\n",
+                projects::volume_key(&project.id).unwrap()
+            ),
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // batched deposit without [Install]
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()); // stop the pod service
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps {
+            podman: Some(&podman),
+            ..RecordingProjectSteps::default()
+        };
+
+        switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
+            },
+            &project.id,
+            ProjectTarget::Native,
+            &mut steps,
+        )
+        .await
+        .expect("the gesture succeeds");
+
+        (steps.steps, steps.calls_at_native_octane, podman.calls())
+    }
+
+    #[tokio::test]
+    async fn a_return_starts_the_native_octane_server_once_the_pod_is_off() {
+        // The pod's server holds the project until its stop lands: the
+        // native one starts after it, then the proxy renders the project to
+        // the native server (ADR 0028).
+        let (steps, moved_at, calls) = octane_return(true).await;
+
+        assert_eq!(
+            steps,
+            vec![
+                PStep::EnsureFpm("8.5".into()),
+                PStep::StartNativeOctane,
+                PStep::ApplyProxy
+            ]
+        );
+        assert_eq!(moved_at, vec![calls.len()]);
+        assert_eq!(
+            calls.last(),
+            Some(&PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "stop",
+                "fadogen-octane-return-pod.service"
+            ]))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_return_without_octane_starts_no_native_server() {
+        let (steps, moved_at, _) = octane_return(false).await;
+
+        assert_eq!(
+            steps,
+            vec![PStep::EnsureFpm("8.5".into()), PStep::ApplyProxy]
+        );
+        assert!(moved_at.is_empty());
+    }
+
     /// The purge failure a test hands the gesture.
     fn purge_refused() -> ServiceError {
         ServiceError::PathCachesNotPurged {
@@ -3606,6 +3787,7 @@ mod tests {
                 PStep::Probe("purged-entry".into()),
                 PStep::PurgePathCaches(project.path.clone().into()),
                 PStep::StopTunnel,
+                PStep::StopNativeOctane,
                 PStep::VerifyServing("purged-entry".into()),
                 PStep::ApplyProxy,
             ]

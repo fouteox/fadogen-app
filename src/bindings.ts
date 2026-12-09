@@ -314,6 +314,13 @@ export const commands = {
 	 *  next deposit.
 	 */
 	setProjectOctane: (id: string, octane: boolean) => typedError<Project, AppError>(__TAURI_INVOKE("set_project_octane", { id, octane })),
+	/**  What the project page shows of a project's native Octane server. */
+	getNativeOctaneState: (id: string) => typedError<NativeOctaneState, AppError>(__TAURI_INVOKE("get_native_octane_state", { id })),
+	/**
+	 *  Starts a project's native Octane server again, the gesture of its page
+	 *  after it exited or never started, then renders the project to it.
+	 */
+	restartNativeOctaneServer: (id: string) => typedError<NativeOctaneState, AppError>(__TAURI_INVOKE("restart_native_octane_server", { id })),
 	/**
 	 *  Records that the developer acknowledged the data notice for this
 	 *  project. The dialog opens once per project, before its first passage
@@ -1249,6 +1256,27 @@ export type NativeInstall = {
 	port: number,
 };
 
+/**  What the project page shows of a project's native Octane server. */
+export type NativeOctaneState = 
+/**  No native Octane on this platform yet: Windows. */
+{ state: "unsupported" } | 
+/**
+ *  The project runs no native Octane server: Octane off, or the
+ *  project in the Container mode.
+ */
+{ state: "off" } | 
+/**
+ *  The project should run one, and none runs: never started at this
+ *  launch, or its start was refused before anything ran.
+ */
+{ state: "stopped" } | 
+/**  A start is waiting for the server to listen. */
+{ state: "starting" } | 
+/**  The server listens on its loopback port. */
+{ state: "running"; port: number } | 
+/**  The server exited, with how and the last lines it printed. */
+{ state: "exited"; status: string; output: string[] };
+
 /**
  *  Why a project cannot come back native on this machine at all. Unlike a
  *  warning, it refuses the switch whatever the developer validated, before
@@ -1450,6 +1478,18 @@ export type Project = {
 	 */
 	container_port: number | null,
 	/**
+	 *  Loopback port of the project's native Octane server (ADR 0028), from
+	 *  the range of the published ports. Allocated at its first native Octane
+	 *  start with [`Project::octane_admin_port`], then kept for life; `None`
+	 *  until then.
+	 */
+	octane_port: number | null,
+	/**
+	 *  Loopback port of the admin API of the Caddy inside the project's
+	 *  native Octane server, allocated and kept with [`Project::octane_port`].
+	 */
+	octane_admin_port: number | null,
+	/**
 	 *  Whether the project was created through Fadogen in Container mode:
 	 *  born switched on (ADR 0017). The intent lives in the row, a birth
 	 *  gesture failing before any reference copy lands must never silently
@@ -1458,8 +1498,9 @@ export type Project = {
 	 */
 	container_born_on: boolean,
 	/**
-	 *  Whether the project opted into Laravel Octane (ADR 0014): its
-	 *  Container-mode PHP member then runs `octane:start` and the native
+	 *  Whether the project opted into Laravel Octane (ADR 0014, ADR 0028):
+	 *  in the Container mode its PHP member runs `octane:start`, in the
+	 *  Native mode its own FrankenPHP serves it, and in both the native
 	 *  watcher drives `octane:reload` on saves (ADR 0018).
 	 */
 	octane: boolean,
