@@ -468,6 +468,36 @@ async fn a_slug_with_a_reserved_affix_gets_a_bucket_garage_creates() {
 
 #[tokio::test]
 #[ignore = "requires an installed Garage; starts a throwaway cluster"]
+async fn an_initialized_cluster_goes_through_the_initialization_again() {
+    assert_eq!(
+        std::env::var("FADOGEN_DISPOSABLE_GARAGE_TESTS").as_deref(),
+        Ok("1")
+    );
+
+    let server = DisposableGarage::start().await;
+    // Every gesture and every launch that starts Garage runs the
+    // initialization, on a node that holds its role since the first one,
+    // issue #494.
+    if let Err(e) = initializer::initialize_cluster_at(&server.binary, &server.config_path).await {
+        panic!(
+            "a second initialization must succeed: {e}. Server log:\n{}",
+            server.log()
+        );
+    }
+
+    let layout = server.cli(&["layout", "show"]);
+    assert!(
+        layout.contains("Current cluster layout version: 1"),
+        "the second initialization must leave the first layout in place: {layout}"
+    );
+    let bucket = bucket_name("https://second-pass.dev.localhost");
+    buckets::ensure_bucket_at(&server.binary, &server.config_path, &bucket)
+        .await
+        .expect("the key must still create a bucket");
+}
+
+#[tokio::test]
+#[ignore = "requires an installed Garage; starts a throwaway cluster"]
 async fn s3_env_writes_and_reads_a_file_in_the_native_garage() {
     assert_eq!(
         std::env::var("FADOGEN_DISPOSABLE_GARAGE_TESTS").as_deref(),
