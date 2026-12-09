@@ -229,8 +229,9 @@ function Invoke-RoundTrip([string] $transport) {
     Invoke-Step "return over $transport" {
         Invoke-BenchTest windows_bench_returns_to_native
         # The plan announces both members, which do not come back native,
-        # and does not block on them.
-        $plan = Read-BenchValue windows_bench_returns_to_native 'plan'
+        # and does not block on them. The key names the plan's type, since
+        # the line that times its landing also starts with `plan`.
+        $plan = Read-BenchValue windows_bench_returns_to_native 'plan NativeSwitchPlan'
         foreach ($service in 'Typesense', 'Garage') {
             if ("$plan" -notmatch "SharedServiceUnavailable \{ service: $service \}") {
                 Add-Failure "the return plan over $transport announces that $service stays in the pod"
