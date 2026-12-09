@@ -595,6 +595,23 @@ mod supervision {
         }
     }
 
+    /// The arguments the process `pid` was started with, empty when the OS
+    /// does not give them.
+    fn process_arguments(pid: u32) -> Vec<std::ffi::OsString> {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+        let Ok(mut sys) = System::new() else {
+            return Vec::new();
+        };
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[Pid::from_u32(pid)]),
+            true,
+            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+        );
+        sys.process(Pid::from_u32(pid))
+            .map(|process| process.cmd().to_vec())
+            .unwrap_or_default()
+    }
+
     /// Whether the process `pid` belongs to the process group `group`.
     fn in_group(pid: u32, group: u32) -> bool {
         let Ok(pid) = libc::pid_t::try_from(pid) else {
@@ -617,7 +634,7 @@ mod supervision {
             return Ok(());
         };
         let pid = user.pid;
-        let arguments = tokio::task::spawn_blocking(move || port_check::process_arguments(pid))
+        let arguments = tokio::task::spawn_blocking(move || process_arguments(pid))
             .await
             .unwrap_or_default();
         if !super::left_by_the_app(&user, &arguments, bin_dir, caddyfile) {
