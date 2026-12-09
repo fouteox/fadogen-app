@@ -126,6 +126,11 @@ const EXCLUSION_REASONS: { pattern: string; because: string }[] = [
       "raw logs of the Windows placement bench kept as the script wrote them, cited line by line by its note and ADR 0014, never rewritten",
   },
   {
+    pattern: "docs/testing/windows-code-bench-runs/**",
+    because:
+      "raw log of the Windows code bench kept as the script wrote it, cited line by line by its note, never rewritten",
+  },
+  {
     pattern: "docs/testing/ubuntu-2604-bench-runs/**",
     because:
       "raw Tart bench logs kept verbatim as evidence, cited by the Ubuntu 26.04 bench note and ADR 0025, never rewritten",

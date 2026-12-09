@@ -1,0 +1,75 @@
+name: Windows code bench
+
+# Fadogen's own Container mode code under Windows, issue #233: the ignored
+# tests of windows_bench_tests.rs drive the WSL Machine of Podman under a
+# real AppState, with a Laravel project on C:, over 9p then virtiofs. Opt-in
+# like the other Windows benches: GitHub does not guarantee the nested
+# virtualization the Machine needs. See
+# docs/testing/container-mode-windows-code-bench.md.
+on:
+  workflow_dispatch:
+    inputs:
+      podman_version:
+        description: Podman release whose Windows client creates the Machine, 6.1.2 being the client of the runs of #148 and #225
+        type: string
+        required: true
+        default: 6.1.2
+
+concurrency:
+  group: windows-code-bench-${{ github.ref }}-${{ inputs.podman_version || '6.1.2' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: windows-2025
+    timeout-minutes: 180
+    env:
+      RUSTUP_MAX_RETRIES: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The toolchain, cache and NASM objects of the Windows job of
+      # cross-target.yml, for the same reasons.
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        timeout-minutes: 10
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+          save-if: false
+
+      - name: Use the prebuilt NASM objects of aws-lc-sys
+        shell: bash
+        run: echo "AWS_LC_SYS_PREBUILT_NASM=1" >> "$GITHUB_ENV"
+
+      - name: Stub bundled resources
+        shell: bash
+        run: bash scripts/prerequisites.sh resources
+
+      # Every step logs its outcome and the script goes on, failing at the end
+      # with the list of what failed.
+      - name: Bench
+        shell: pwsh
+        env:
+          PODMAN_VERSION: ${{ inputs.podman_version || '6.1.2' }}
+        run: ./scripts/testing/windows-wsl-bench/code.ps1 -LogDir "$env:RUNNER_TEMP\bench-logs"
+
+      - name: Summarize
+        if: always()
+        shell: pwsh
+        run: |
+          $summary = "$env:RUNNER_TEMP\bench-logs\summary.md"
+          if (Test-Path $summary) { Get-Content $summary | Add-Content $env:GITHUB_STEP_SUMMARY }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-code-bench-${{ inputs.podman_version || '6.1.2' }}
+          path: ${{ runner.temp }}\bench-logs
+          if-no-files-found: warn
