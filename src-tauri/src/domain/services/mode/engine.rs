@@ -21,13 +21,6 @@ use crate::infra::podman::{Channel, PodmanPort, WslStatus};
 /// Oldest Podman the Container mode accepts on the developer machine.
 pub const MINIMUM_PODMAN_VERSION: (u64, u64) = (5, 4);
 
-/// Set by the Windows code bench alone (#233), after the opt-in of its
-/// ignored tests: it opens the Container mode to Windows in the process of
-/// the bench, and exists in no build the app ships.
-#[cfg(test)]
-pub(crate) static WINDOWS_BENCH_PORTAL: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
 /// The host platform, as seen by the detection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Platform {
@@ -49,26 +42,12 @@ impl Platform {
         }
     }
 
-    /// macOS on Apple silicon and Linux run the Container mode. Linux takes
-    /// neither a list of distributions nor an architecture guard: the
-    /// version floor and the write probe guard a host no bench measured
-    /// (ADR 0025).
+    /// macOS on Apple silicon, Linux and Windows run the Container mode.
+    /// Neither Linux nor Windows takes a list of versions or an architecture
+    /// guard: the version floor, the WSL probe and the write probe guard a
+    /// host no bench measured (ADR 0025).
     pub fn supports_container_mode(self) -> bool {
-        self == Self::MACOS_ARM64 || self.os == "linux" || self.opened_by_the_bench()
-    }
-
-    /// Whether the Windows code bench opened the Container mode to Windows
-    /// for its own process (#233), after the opt-in its ignored tests check.
-    #[cfg(test)]
-    fn opened_by_the_bench(self) -> bool {
-        self.os == "windows" && WINDOWS_BENCH_PORTAL.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// No build the app ships opens the Container mode to Windows: #234
-    /// does, once the bench of #233 has played it.
-    #[cfg(not(test))]
-    fn opened_by_the_bench(self) -> bool {
-        false
+        self == Self::MACOS_ARM64 || self.os == "linux" || self.os == "windows"
     }
 
     /// Whether the Machine of this platform is a WSL distribution, which
@@ -76,7 +55,8 @@ impl Platform {
     /// any host see both answers. Independent of
     /// [`Self::supports_container_mode`], like [`Self::podman_channel`].
     /// No version of Windows is guarded: what was measured is written in
-    /// `docs/testing/container-mode-windows-wsl-bench.md`.
+    /// `docs/testing/container-mode-windows-wsl-bench.md` and
+    /// `docs/testing/container-mode-windows-code-bench.md`.
     pub fn needs_wsl(self) -> bool {
         self.os == "windows"
     }
@@ -105,8 +85,8 @@ impl Platform {
     ///
     /// On macOS and Linux the host sees every connection arrive from
     /// `127.0.0.1`, so a service bound to loopback only needs no change; on
-    /// Windows a service bound to `127.0.0.1` alone answers, and the peer
-    /// address it sees is not measured. Independent of
+    /// Windows a service bound to `127.0.0.1` alone answers, and the native
+    /// MariaDB sees the pod as `localhost`. Independent of
     /// [`Self::supports_container_mode`], like [`Self::podman_channel`].
     pub fn host_gateway(self) -> Option<&'static str> {
         match self.podman_channel() {
@@ -487,25 +467,40 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_platforms_block_even_with_podman_installed() {
-        for platform in [WINDOWS_X64, MACOS_X64] {
+    fn windows_runs_the_container_mode_on_either_architecture() {
+        // As on Linux, no list of versions and no architecture guard: the
+        // version floor, the WSL probe and the write probe are the guards
+        // of an unmeasured host.
+        for platform in [WINDOWS_X64, WINDOWS_ARM64] {
+            assert!(platform.supports_container_mode(), "{platform:?}");
             let status = evaluate(
                 platform,
-                &Probe::Found("6.0.2".into()),
-                &WslProbe::NotNeeded,
+                &Probe::Found("6.1.2".into()),
+                &WslProbe::Found(WslStatus::Ready),
             );
-            assert_eq!(
-                status.unavailable_reason,
-                Some(ContainerModeBlocker::PlatformUnsupported),
-                "{platform:?}"
-            );
-            assert!(status.installed);
-            assert!(!status.platform_supported);
-            assert!(matches!(
-                status.require_available(),
-                Err(ServiceError::ContainerModeUnsupportedPlatform)
-            ));
+            assert_eq!(status.unavailable_reason, None, "{platform:?}");
+            assert!(status.platform_supported);
+            assert!(status.require_available().is_ok());
         }
+    }
+
+    #[test]
+    fn unsupported_platforms_block_even_with_podman_installed() {
+        let status = evaluate(
+            MACOS_X64,
+            &Probe::Found("6.0.2".into()),
+            &WslProbe::NotNeeded,
+        );
+        assert_eq!(
+            status.unavailable_reason,
+            Some(ContainerModeBlocker::PlatformUnsupported)
+        );
+        assert!(status.installed);
+        assert!(!status.platform_supported);
+        assert!(matches!(
+            status.require_available(),
+            Err(ServiceError::ContainerModeUnsupportedPlatform)
+        ));
     }
 
     #[test]
@@ -613,10 +608,8 @@ mod tests {
 
     #[tokio::test]
     async fn detect_keeps_platform_as_the_blocker_when_the_probe_fails_elsewhere() {
-        let podman = ScriptedPodman::new()
-            .version_result(Err(command_failed("--version", "boom")))
-            .wsl_status(Ok(Some(WslStatus::Ready)));
-        let status = detect(&podman, WINDOWS_X64).await;
+        let podman = ScriptedPodman::new().version_result(Err(command_failed("--version", "boom")));
+        let status = detect(&podman, MACOS_X64).await;
         assert_eq!(
             status.unavailable_reason,
             Some(ContainerModeBlocker::PlatformUnsupported)
@@ -733,15 +726,15 @@ mod tests {
 
     #[test]
     fn an_unavailable_wsl_refuses_the_mode_with_its_command() {
-        let status = PodmanStatus {
-            unavailable_reason: Some(ContainerModeBlocker::WslUnavailable),
-            platform_supported: true,
-            ..evaluate(
-                WINDOWS_X64,
-                &Probe::Found("6.1.2".into()),
-                &WslProbe::Found(WslStatus::KernelMissing),
-            )
-        };
+        let status = evaluate(
+            WINDOWS_X64,
+            &Probe::Found("6.1.2".into()),
+            &WslProbe::Found(WslStatus::KernelMissing),
+        );
+        assert_eq!(
+            status.unavailable_reason,
+            Some(ContainerModeBlocker::WslUnavailable)
+        );
         assert!(matches!(
             status.require_available(),
             Err(ServiceError::WslUnavailable { command }) if command == "wsl --update"
@@ -767,15 +760,15 @@ mod tests {
 
     #[test]
     fn a_wsl_probe_that_fails_refuses_the_mode_by_naming_wsl_and_not_podman() {
-        let status = PodmanStatus {
-            unavailable_reason: Some(ContainerModeBlocker::WslProbeFailed),
-            platform_supported: true,
-            ..evaluate(
-                WINDOWS_X64,
-                &Probe::Found("6.1.2".into()),
-                &WslProbe::Failed("timed out".into()),
-            )
-        };
+        let status = evaluate(
+            WINDOWS_X64,
+            &Probe::Found("6.1.2".into()),
+            &WslProbe::Failed("timed out".into()),
+        );
+        assert_eq!(
+            status.unavailable_reason,
+            Some(ContainerModeBlocker::WslProbeFailed)
+        );
         assert!(matches!(
             status.require_available(),
             Err(ServiceError::WslProbeFailed(d)) if d == "timed out"
@@ -792,9 +785,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_stays_behind_the_portal_whatever_its_wsl_says() {
-        // The portal opens to Windows with #234: until then the platform
-        // masks the blocker the detection already computes.
+    fn windows_names_what_its_wsl_lacks_rather_than_its_platform() {
         let status = evaluate(
             WINDOWS_X64,
             &Probe::Found("6.1.2".into()),
@@ -802,8 +793,9 @@ mod tests {
         );
         assert_eq!(
             status.unavailable_reason,
-            Some(ContainerModeBlocker::PlatformUnsupported)
+            Some(ContainerModeBlocker::WslUnavailable)
         );
+        assert!(status.platform_supported);
     }
 
     #[test]
@@ -860,14 +852,6 @@ mod tests {
             );
         }
         assert_eq!(MACOS_X64.host_gateway(), None);
-    }
-
-    #[test]
-    fn windows_has_its_gateway_before_the_container_mode_opens_to_it() {
-        // The gateway is apart from the portal: the code hands out the
-        // measured address while the Container mode stays closed to Windows.
-        assert!(!WINDOWS_X64.supports_container_mode());
-        assert!(WINDOWS_X64.host_gateway().is_some());
     }
 
     #[test]

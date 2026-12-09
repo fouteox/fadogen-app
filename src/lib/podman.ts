@@ -17,7 +17,9 @@ export function containerModeUnavailableReason(t: TFunction, podman: PodmanStatu
     case null:
       return null;
     case "platformUnsupported":
-      return t("Container mode is only available on Linux and on macOS with Apple silicon");
+      return t(
+        "Container mode is only available on Linux, on Windows and on macOS with Apple silicon",
+      );
     case "wslUnavailable":
       return t("WSL 2 is not available on this computer");
     case "podmanNotInstalled":
@@ -58,7 +60,7 @@ export function containerModeNextStep(
     case "podmanNotInstalled":
       return host.hasMachine
         ? t(
-            "Install Podman {{minimum}} or later yourself (brew install podman, or the installer from podman.io), then come back here.",
+            "Install Podman {{minimum}} or later yourself, with the installer from podman.io, Homebrew on macOS or winget on Windows, then come back here.",
             values,
           )
         : t(
@@ -68,7 +70,7 @@ export function containerModeNextStep(
     case "podmanTooOld":
       return host.hasMachine
         ? t(
-            "Update Podman to {{minimum}} or later yourself (brew upgrade podman, or the installer from podman.io), then come back here.",
+            "Update Podman to {{minimum}} or later yourself, with the installer from podman.io, Homebrew on macOS or winget on Windows, then come back here.",
             values,
           )
         : t(

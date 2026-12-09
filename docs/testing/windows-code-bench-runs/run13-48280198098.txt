@@ -1,0 +1,785 @@
+== host
+
+OsName                      : Microsoft Windows Server 2025 Datacenter
+OsVersion                   : 10.0.26100
+OsBuildNumber               : 26100
+CsNumberOfLogicalProcessors : 4
+CsTotalPhysicalMemory       : 17174360064
+
+USERPROFILE C:\Users\runneradmin
+WSL version: 3.0.5.0
+Kernel version: 6.18.58.1-1
+WSLg version: 1.0.79
+MSRDC version: 1.2.7391
+Direct3D version: 1.611.1-81528511
+DXCore version: 10.0.26100.1-240331-1435.ge-release
+Windows version: 10.0.26100.33828
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+PHP 8.5.13 (cli) (built: Nov 18 2026 00:59:53) (NTS Visual C++ 2022 x64)
+Copyright (c) The PHP Group
+Built by The PHP Group
+Zend Engine v4.5.13, Copyright (c) Zend Technologies
+    with Zend OPcache v8.5.13, Copyright (c), by Zend Technologies
+Composer version 2.11.3 2026-11-24 10:14:18
+PHP version 8.5.13 (c:\tools\php\php.exe)
+Run the "diagnose" command to get more detailed diagnostics output.
+-- exit 0 in 6.1 s
+== podman 5.4.2 from the release archive
+sha256 expected 8b2f0efb4aae1e31ac6cef381fec73895f2d2e1a801e068aafe0b71ceb285ba2
+sha256 actual   8b2f0efb4aae1e31ac6cef381fec73895f2d2e1a801e068aafe0b71ceb285ba2
+bin D:\a\_temp\bench233\podman-5.4.2\usr\bin
+gvproxy.exe
+podman.exe
+win-sshproxy.exe
+podman version 5.4.2
+-- exit 0 in 2.6 s
+== compile the bench
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+  Executable unittests src\lib.rs (target\debug\build\fadogen/aa9f3eadaec4a97c\out\fadogen_lib-aa9f3eadaec4a97c.exe)
+-- exit 0 in 337.2 s
+== the Engine is detected available
+[bench] detect PodmanStatus { installed: true, version: Some("5.4.2"), minimum_version: "5.4", platform_supported: true, probe_error: None, wsl_command: None, unavailable_reason: None }
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1633 filtered out; finished in 0.45s
+-- exit 0 in 1.5 s
+== native services
+[bench] event service:install-phase
+[bench] event service:install-phase
+[bench] event service:download-progress
+[bench] event service:download-progress
+[bench] event service:download-progress
+[bench] event service:download-progress
+[bench] event service:download-progress
+[bench] event service:download-progress
+[bench] event service:install-phase
+[bench] event service:install-complete
+[bench] php 8.4 installed in 2.5210299s
+[bench] php binary D:\a\_temp\bench233\app\bin\php84\php-cli.exe
+[bench] php config D:\a\_temp\bench233\app\bin\php84
+[bench] event service:install-phase
+[bench] event service:install-phase
+[bench] event service:download-progress
+[bench] event service:download-progress
+[bench] event service:download-progress
+[bench] event service:download-progress
+[bench] event service:download-progress
+[bench] event service:download-progress
+[bench] event service:install-phase
+[bench] event service:install-phase
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:log:mariadb-11
+[bench] event service:install-complete
+[bench] native mariadb:11:3306 up in 6.4064886s
+[bench] event service:install-phase
+[bench] event service:install-phase
+[bench] event service:download-progress
+[bench] event service:install-phase
+[bench] event service:install-phase
+[bench] event service:install-complete
+[bench] native redis:8:6379 up in 2.6010576s
+[bench] natives held
+-- exit 0 in 15.1 s
+native php D:\a\_temp\bench233\app\bin\php84\php-cli.exe, configuration D:\a\_temp\bench233\app\bin\php84
+== the binary of the Proxy local
+sha512 expected fff45b117b9d9ea5cc3f824f3c18de89630bcb43a0b759ca5e7163b7a3c1fb39ec7dae7f3147012d602213c950a46c8b0ef8095c77109e807ebf90132deeb759
+sha512 actual   fff45b117b9d9ea5cc3f824f3c18de89630bcb43a0b759ca5e7163b7a3c1fb39ec7dae7f3147012d602213c950a46c8b0ef8095c77109e807ebf90132deeb759
+v2.11.8 h1:E2pv1BoZ5bJaWqFkU6QvLa21iGAX8bDzlEQG4dDQ/Vc=
+-- exit 0 in 1.1 s
+== the error of a port IIS holds
+[bench] log WARN [Caddy] Port 80 is already in use by System (PID 4)
+[bench] says Port 80 is held by Windows itself, the System process. Most often that is HTTP.sys, the HTTP server of Windows, listening for another program; of the programs known to serve through it, this computer runs IIS. `netsh http show servicestate view=requestq` lists the address each program registered with it
+[bench] error {"kind":"portHeldBySystemWithHttpSysClients","message":"Port {{port}} is held by Windows itself, the System process. Most often that is HTTP.sys, the HTTP server of Windows, listening for another program; of the programs known to serve through it, this computer runs {{programs}}. `netsh http show servicestate view=requestq` lists the address each program registered with it","args":{"port":80,"programs":"IIS"}}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1633 filtered out; finished in 0.02s
+-- exit 0 in 1.8 s
+== ports 80 and 443 for the Proxy local
+listening :::80 pid 4 System
+Request queue name: DefaultAppPool
+        Request queue name: DefaultAppPool
+            Number of registered URLs: 1
+            Registered URLs:
+                HTTP://*:80/
+Request queue name: Request queue is unnamed.
+        Request queue name: Request queue is unnamed.
+            Number of registered URLs: 3
+            Registered URLs:
+                HTTPS://+:5986/WSMAN/
+                HTTP://+:5985/WSMAN/
+                HTTP://+:47001/WSMAN/
+service SSDPSRV Stopped
+service W3SVC Running
+service WAS Running
+service WinRM Running
+-- exit 0 in 8.0 s
+== a Laravel project on C:
+Creating a "laravel/laravel" project at "C:/Users/runneradmin/Sites/benchmaria"
+Ignoring the "home" config set in the root package, use the COMPOSER_HOME env var to change it.
+Installing laravel/laravel (v13.11.0)
+  - Downloading laravel/laravel (v13.11.0)
+  - Installing laravel/laravel (v13.11.0): Extracting archive
+Created project in C:\Users\runneradmin\Sites\benchmaria
+Loading composer repositories with package information
+Updating dependencies
+Lock file operations: 110 installs, 0 updates, 0 removals
+  - Locking brick/math (1.0.0)
+  - Locking carbonphp/carbon-doctrine-types (3.2.1)
+  - Locking dflydev/dot-access-data (v3.0.3)
+  - Locking doctrine/inflector (2.1.1)
+  - Locking doctrine/lexer (3.0.3)
+  - Locking dragonmantank/cron-expression (v3.6.1)
+  - Locking egulias/email-validator (4.0.5)
+  - Locking fakerphp/faker (v1.24.1)
+  - Locking filp/whoops (2.19.4)
+  - Locking fruitcake/php-cors (v1.4.0)
+  - Locking graham-campbell/result-type (v1.2.0)
+  - Locking guzzlehttp/guzzle (8.6.4)
+  - Locking guzzlehttp/promises (3.2.0)
+  - Locking guzzlehttp/psr7 (3.6.1)
+  - Locking guzzlehttp/uri-template (v2.0.1)
+  - Locking hamcrest/hamcrest-php (v3.0.0)
+  - Locking laravel/agent-detector (v2.0.5)
+  - Locking laravel/framework (v13.46.0)
+  - Locking laravel/pail (v1.3.0)
+  - Locking laravel/pao (v1.1.6)
+  - Locking laravel/pint (v1.32.3)
+  - Locking laravel/prompts (v0.3.29)
+  - Locking laravel/serializable-closure (v2.2.0)
+  - Locking laravel/tinker (v3.2.0)
+  - Locking league/commonmark (2.10.11)
+  - Locking league/config (v1.2.0)
+  - Locking league/flysystem (3.36.0)
+  - Locking league/flysystem-local (3.35.3)
+  - Locking league/mime-type-detection (1.17.0)
+  - Locking league/uri (7.10.1)
+  - Locking league/uri-interfaces (7.10.1)
+  - Locking mockery/mockery (1.6.15)
+  - Locking monolog/monolog (3.13.0)
+  - Locking myclabs/deep-copy (1.14.0)
+  - Locking nesbot/carbon (3.15.2)
+  - Locking nette/schema (v1.4.0)
+  - Locking nette/utils (v4.1.6)
+  - Locking nikic/php-parser (v5.10.0)
+  - Locking nunomaduro/collision (v8.9.6)
+  - Locking nunomaduro/termwind (v2.4.1)
+  - Locking phar-io/manifest (2.0.4)
+  - Locking phar-io/version (3.2.1)
+  - Locking phpoption/phpoption (1.10.0)
+  - Locking phpunit/php-code-coverage (12.5.8)
+  - Locking phpunit/php-file-iterator (6.0.2)
+  - Locking phpunit/php-invoker (6.0.0)
+  - Locking phpunit/php-text-template (5.0.1)
+  - Locking phpunit/php-timer (8.0.0)
+  - Locking phpunit/phpunit (12.5.48)
+  - Locking psr/clock (1.0.0)
+  - Locking psr/container (2.0.2)
+  - Locking psr/event-dispatcher (1.0.0)
+  - Locking psr/http-client (1.0.3)
+  - Locking psr/http-factory (1.1.0)
+  - Locking psr/http-message (2.0)
+  - Locking psr/log (3.0.2)
+  - Locking psr/simple-cache (3.0.0)
+  - Locking psy/psysh (v0.12.24)
+  - Locking ramsey/collection (2.1.1)
+  - Locking ramsey/uuid (4.10.0)
+  - Locking sebastian/cli-parser (4.2.1)
+  - Locking sebastian/comparator (7.1.8)
+  - Locking sebastian/complexity (5.0.0)
+  - Locking sebastian/diff (7.0.1)
+  - Locking sebastian/environment (8.1.2)
+  - Locking sebastian/exporter (7.0.3)
+  - Locking sebastian/global-state (8.0.3)
+  - Locking sebastian/lines-of-code (4.0.1)
+  - Locking sebastian/object-enumerator (7.0.0)
+  - Locking sebastian/object-reflector (5.0.0)
+  - Locking sebastian/recursion-context (7.0.1)
+  - Locking sebastian/type (6.0.4)
+  - Locking sebastian/version (6.0.2)
+  - Locking staabm/side-effects-detector (1.0.5)
+  - Locking symfony/clock (v8.2.0)
+  - Locking symfony/console (v8.2.0)
+  - Locking symfony/css-selector (v8.2.0)
+  - Locking symfony/deprecation-contracts (v3.8.1)
+  - Locking symfony/error-handler (v8.2.0)
+  - Locking symfony/event-dispatcher (v8.2.0)
+  - Locking symfony/event-dispatcher-contracts (v3.8.1)
+  - Locking symfony/finder (v8.2.0)
+  - Locking symfony/http-foundation (v8.2.0)
+  - Locking symfony/http-kernel (v8.2.0)
+  - Locking symfony/mailer (v8.2.0)
+  - Locking symfony/mime (v8.2.0)
+  - Locking symfony/polyfill-ctype (v1.37.0)
+  - Locking symfony/polyfill-deepclone (v1.44.1)
+  - Locking symfony/polyfill-intl-grapheme (v1.44.1)
+  - Locking symfony/polyfill-intl-idn (v1.43.0)
+  - Locking symfony/polyfill-intl-normalizer (v1.43.0)
+  - Locking symfony/polyfill-mbstring (v1.44.1)
+  - Locking symfony/polyfill-php80 (v1.43.0)
+  - Locking symfony/polyfill-php82 (v1.43.0)
+  - Locking symfony/polyfill-php84 (v1.43.0)
+  - Locking symfony/polyfill-php85 (v1.44.0)
+  - Locking symfony/polyfill-php86 (v1.44.1)
+  - Locking symfony/polyfill-time (v1.42.0)
+  - Locking symfony/process (v8.2.0)
+  - Locking symfony/routing (v8.2.0)
+  - Locking symfony/service-contracts (v3.8.1)
+  - Locking symfony/string (v8.2.0)
+  - Locking symfony/translation (v8.2.0)
+  - Locking symfony/translation-contracts (v3.8.1)
+  - Locking symfony/uid (v8.2.0)
+  - Locking symfony/var-dumper (v8.2.0)
+  - Locking theseer/tokenizer (2.0.1)
+  - Locking tijsverkoyen/css-to-inline-styles (v2.4.0)
+  - Locking vlucas/phpdotenv (v5.8.1)
+  - Locking voku/portable-ascii (2.1.1)
+Writing lock file
+Installing dependencies from lock file (including require-dev)
+Package operations: 110 installs, 0 updates, 0 removals
+  - Downloading doctrine/inflector (2.1.1)
+  - Downloading doctrine/lexer (3.0.3)
+  - Downloading dragonmantank/cron-expression (v3.6.1)
+  - Downloading symfony/deprecation-contracts (v3.8.1)
+  - Downloading psr/container (2.0.2)
+  - Downloading fakerphp/faker (v1.24.1)
+  - Downloading symfony/polyfill-mbstring (v1.44.1)
+  - Downloading symfony/polyfill-deepclone (v1.44.1)
+  - Downloading symfony/http-foundation (v8.2.0)
+  - Downloading fruitcake/php-cors (v1.4.0)
+  - Downloading symfony/polyfill-php82 (v1.43.0)
+  - Downloading symfony/polyfill-php80 (v1.43.0)
+  - Downloading psr/http-message (2.0)
+  - Downloading psr/http-factory (1.1.0)
+  - Downloading psr/http-client (1.0.3)
+  - Downloading guzzlehttp/psr7 (3.6.1)
+  - Downloading guzzlehttp/promises (3.2.0)
+  - Downloading guzzlehttp/guzzle (8.6.4)
+  - Downloading guzzlehttp/uri-template (v2.0.1)
+  - Downloading symfony/polyfill-intl-normalizer (v1.43.0)
+  - Downloading symfony/polyfill-intl-grapheme (v1.44.1)
+  - Downloading symfony/polyfill-ctype (v1.37.0)
+  - Downloading symfony/string (v8.2.0)
+  - Downloading symfony/service-contracts (v3.8.1)
+  - Downloading symfony/polyfill-php85 (v1.44.0)
+  - Downloading symfony/console (v8.2.0)
+  - Downloading nunomaduro/termwind (v2.4.1)
+  - Downloading voku/portable-ascii (2.1.1)
+  - Downloading phpoption/phpoption (1.10.0)
+  - Downloading graham-campbell/result-type (v1.2.0)
+  - Downloading vlucas/phpdotenv (v5.8.1)
+  - Downloading symfony/css-selector (v8.2.0)
+  - Downloading tijsverkoyen/css-to-inline-styles (v2.4.0)
+  - Downloading symfony/var-dumper (v8.2.0)
+  - Downloading symfony/uid (v8.2.0)
+  - Downloading symfony/routing (v8.2.0)
+  - Downloading symfony/process (v8.2.0)
+  - Downloading symfony/polyfill-php86 (v1.44.1)
+  - Downloading symfony/polyfill-php84 (v1.43.0)
+  - Downloading symfony/polyfill-intl-idn (v1.43.0)
+  - Downloading symfony/mime (v8.2.0)
+  - Downloading psr/event-dispatcher (1.0.0)
+  - Downloading symfony/event-dispatcher-contracts (v3.8.1)
+  - Downloading symfony/event-dispatcher (v8.2.0)
+  - Downloading psr/log (3.0.2)
+  - Downloading egulias/email-validator (4.0.5)
+  - Downloading symfony/mailer (v8.2.0)
+  - Downloading symfony/error-handler (v8.2.0)
+  - Downloading symfony/http-kernel (v8.2.0)
+  - Downloading symfony/finder (v8.2.0)
+  - Downloading ramsey/collection (2.1.1)
+  - Downloading brick/math (1.0.0)
+  - Downloading ramsey/uuid (4.10.0)
+  - Downloading psr/simple-cache (3.0.0)
+  - Downloading symfony/translation-contracts (v3.8.1)
+  - Downloading symfony/translation (v8.2.0)
+  - Downloading symfony/polyfill-time (v1.42.0)
+  - Downloading psr/clock (1.0.0)
+  - Downloading symfony/clock (v8.2.0)
+  - Downloading carbonphp/carbon-doctrine-types (3.2.1)
+  - Downloading nesbot/carbon (3.15.2)
+  - Downloading monolog/monolog (3.13.0)
+  - Downloading league/uri-interfaces (7.10.1)
+  - Downloading league/uri (7.10.1)
+  - Downloading league/mime-type-detection (1.17.0)
+  - Downloading league/flysystem-local (3.35.3)
+  - Downloading league/flysystem (3.36.0)
+  - Downloading nette/utils (v4.1.6)
+  - Downloading nette/schema (v1.4.0)
+  - Downloading dflydev/dot-access-data (v3.0.3)
+  - Downloading league/config (v1.2.0)
+  - Downloading league/commonmark (2.10.11)
+  - Downloading laravel/serializable-closure (v2.2.0)
+  - Downloading laravel/prompts (v0.3.29)
+  - Downloading laravel/framework (v13.46.0)
+  - Downloading laravel/pail (v1.3.0)
+  - Downloading laravel/agent-detector (v2.0.5)
+  - Downloading laravel/pao (v1.1.6)
+  - Downloading laravel/pint (v1.32.3)
+  - Downloading nikic/php-parser (v5.10.0)
+  - Downloading psy/psysh (v0.12.24)
+  - Downloading laravel/tinker (v3.2.0)
+  - Downloading hamcrest/hamcrest-php (v3.0.0)
+  - Downloading mockery/mockery (1.6.15)
+  - Downloading filp/whoops (2.19.4)
+  - Downloading nunomaduro/collision (v8.9.6)
+  - Downloading staabm/side-effects-detector (1.0.5)
+  - Downloading sebastian/version (6.0.2)
+  - Downloading sebastian/type (6.0.4)
+  - Downloading sebastian/recursion-context (7.0.1)
+  - Downloading sebastian/object-reflector (5.0.0)
+  - Downloading sebastian/object-enumerator (7.0.0)
+  - Downloading sebastian/global-state (8.0.3)
+  - Downloading sebastian/exporter (7.0.3)
+  - Downloading sebastian/environment (8.1.2)
+  - Downloading sebastian/diff (7.0.1)
+  - Downloading sebastian/comparator (7.1.8)
+  - Downloading sebastian/cli-parser (4.2.1)
+  - Downloading phpunit/php-timer (8.0.0)
+  - Downloading phpunit/php-text-template (5.0.1)
+  - Downloading phpunit/php-invoker (6.0.0)
+  - Downloading phpunit/php-file-iterator (6.0.2)
+  - Downloading theseer/tokenizer (2.0.1)
+  - Downloading sebastian/lines-of-code (4.0.1)
+  - Downloading sebastian/complexity (5.0.0)
+  - Downloading phpunit/php-code-coverage (12.5.8)
+  - Downloading phar-io/version (3.2.1)
+  - Downloading phar-io/manifest (2.0.4)
+  - Downloading myclabs/deep-copy (1.14.0)
+  - Downloading phpunit/phpunit (12.5.48)
+  - Installing doctrine/inflector (2.1.1): Extracting archive
+  - Installing doctrine/lexer (3.0.3): Extracting archive
+  - Installing dragonmantank/cron-expression (v3.6.1): Extracting archive
+  - Installing symfony/deprecation-contracts (v3.8.1): Extracting archive
+  - Installing psr/container (2.0.2): Extracting archive
+  - Installing fakerphp/faker (v1.24.1): Extracting archive
+  - Installing symfony/polyfill-mbstring (v1.44.1): Extracting archive
+  - Installing symfony/polyfill-deepclone (v1.44.1): Extracting archive
+  - Installing symfony/http-foundation (v8.2.0): Extracting archive
+  - Installing fruitcake/php-cors (v1.4.0): Extracting archive
+  - Installing symfony/polyfill-php82 (v1.43.0): Extracting archive
+  - Installing symfony/polyfill-php80 (v1.43.0): Extracting archive
+  - Installing psr/http-message (2.0): Extracting archive
+  - Installing psr/http-factory (1.1.0): Extracting archive
+  - Installing psr/http-client (1.0.3): Extracting archive
+  - Installing guzzlehttp/psr7 (3.6.1): Extracting archive
+  - Installing guzzlehttp/promises (3.2.0): Extracting archive
+  - Installing guzzlehttp/guzzle (8.6.4): Extracting archive
+  - Installing guzzlehttp/uri-template (v2.0.1): Extracting archive
+  - Installing symfony/polyfill-intl-normalizer (v1.43.0): Extracting archive
+  - Installing symfony/polyfill-intl-grapheme (v1.44.1): Extracting archive
+  - Installing symfony/polyfill-ctype (v1.37.0): Extracting archive
+  - Installing symfony/string (v8.2.0): Extracting archive
+  - Installing symfony/service-contracts (v3.8.1): Extracting archive
+  - Installing symfony/polyfill-php85 (v1.44.0): Extracting archive
+  - Installing symfony/console (v8.2.0): Extracting archive
+  - Installing nunomaduro/termwind (v2.4.1): Extracting archive
+  - Installing voku/portable-ascii (2.1.1): Extracting archive
+  - Installing phpoption/phpoption (1.10.0): Extracting archive
+  - Installing graham-campbell/result-type (v1.2.0): Extracting archive
+  - Installing vlucas/phpdotenv (v5.8.1): Extracting archive
+  - Installing symfony/css-selector (v8.2.0): Extracting archive
+  - Installing tijsverkoyen/css-to-inline-styles (v2.4.0): Extracting archive
+  - Installing symfony/var-dumper (v8.2.0): Extracting archive
+  - Installing symfony/uid (v8.2.0): Extracting archive
+  - Installing symfony/routing (v8.2.0): Extracting archive
+  - Installing symfony/process (v8.2.0): Extracting archive
+  - Installing symfony/polyfill-php86 (v1.44.1): Extracting archive
+  - Installing symfony/polyfill-php84 (v1.43.0): Extracting archive
+  - Installing symfony/polyfill-intl-idn (v1.43.0): Extracting archive
+  - Installing symfony/mime (v8.2.0): Extracting archive
+  - Installing psr/event-dispatcher (1.0.0): Extracting archive
+  - Installing symfony/event-dispatcher-contracts (v3.8.1): Extracting archive
+  - Installing symfony/event-dispatcher (v8.2.0): Extracting archive
+  - Installing psr/log (3.0.2): Extracting archive
+  - Installing egulias/email-validator (4.0.5): Extracting archive
+  - Installing symfony/mailer (v8.2.0): Extracting archive
+  - Installing symfony/error-handler (v8.2.0): Extracting archive
+  - Installing symfony/http-kernel (v8.2.0): Extracting archive
+  - Installing symfony/finder (v8.2.0): Extracting archive
+  - Installing ramsey/collection (2.1.1): Extracting archive
+  - Installing brick/math (1.0.0): Extracting archive
+  - Installing ramsey/uuid (4.10.0): Extracting archive
+  - Installing psr/simple-cache (3.0.0): Extracting archive
+  - Installing symfony/translation-contracts (v3.8.1): Extracting archive
+  - Installing symfony/translation (v8.2.0): Extracting archive
+  - Installing symfony/polyfill-time (v1.42.0): Extracting archive
+  - Installing psr/clock (1.0.0): Extracting archive
+  - Installing symfony/clock (v8.2.0): Extracting archive
+  - Installing carbonphp/carbon-doctrine-types (3.2.1): Extracting archive
+  - Installing nesbot/carbon (3.15.2): Extracting archive
+  - Installing monolog/monolog (3.13.0): Extracting archive
+  - Installing league/uri-interfaces (7.10.1): Extracting archive
+  - Installing league/uri (7.10.1): Extracting archive
+  - Installing league/mime-type-detection (1.17.0): Extracting archive
+  - Installing league/flysystem-local (3.35.3): Extracting archive
+  - Installing league/flysystem (3.36.0): Extracting archive
+  - Installing nette/utils (v4.1.6): Extracting archive
+  - Installing nette/schema (v1.4.0): Extracting archive
+  - Installing dflydev/dot-access-data (v3.0.3): Extracting archive
+  - Installing league/config (v1.2.0): Extracting archive
+  - Installing league/commonmark (2.10.11): Extracting archive
+  - Installing laravel/serializable-closure (v2.2.0): Extracting archive
+  - Installing laravel/prompts (v0.3.29): Extracting archive
+  - Installing laravel/framework (v13.46.0): Extracting archive
+  - Installing laravel/pail (v1.3.0): Extracting archive
+  - Installing laravel/agent-detector (v2.0.5): Extracting archive
+  - Installing laravel/pao (v1.1.6): Extracting archive
+  - Installing laravel/pint (v1.32.3): Extracting archive
+  - Installing nikic/php-parser (v5.10.0): Extracting archive
+  - Installing psy/psysh (v0.12.24): Extracting archive
+  - Installing laravel/tinker (v3.2.0): Extracting archive
+  - Installing hamcrest/hamcrest-php (v3.0.0): Extracting archive
+  - Installing mockery/mockery (1.6.15): Extracting archive
+  - Installing filp/whoops (2.19.4): Extracting archive
+  - Installing nunomaduro/collision (v8.9.6): Extracting archive
+  - Installing staabm/side-effects-detector (1.0.5): Extracting archive
+  - Installing sebastian/version (6.0.2): Extracting archive
+  - Installing sebastian/type (6.0.4): Extracting archive
+  - Installing sebastian/recursion-context (7.0.1): Extracting archive
+  - Installing sebastian/object-reflector (5.0.0): Extracting archive
+  - Installing sebastian/object-enumerator (7.0.0): Extracting archive
+  - Installing sebastian/global-state (8.0.3): Extracting archive
+  - Installing sebastian/exporter (7.0.3): Extracting archive
+  - Installing sebastian/environment (8.1.2): Extracting archive
+  - Installing sebastian/diff (7.0.1): Extracting archive
+  - Installing sebastian/comparator (7.1.8): Extracting archive
+  - Installing sebastian/cli-parser (4.2.1): Extracting archive
+  - Installing phpunit/php-timer (8.0.0): Extracting archive
+  - Installing phpunit/php-text-template (5.0.1): Extracting archive
+  - Installing phpunit/php-invoker (6.0.0): Extracting archive
+  - Installing phpunit/php-file-iterator (6.0.2): Extracting archive
+  - Installing theseer/tokenizer (2.0.1): Extracting archive
+  - Installing sebastian/lines-of-code (4.0.1): Extracting archive
+  - Installing sebastian/complexity (5.0.0): Extracting archive
+  - Installing phpunit/php-code-coverage (12.5.8): Extracting archive
+  - Installing phar-io/version (3.2.1): Extracting archive
+  - Installing phar-io/manifest (2.0.4): Extracting archive
+  - Installing myclabs/deep-copy (1.14.0): Extracting archive
+  - Installing phpunit/phpunit (12.5.48): Extracting archive
+78 package suggestions were added by new dependencies, use `composer suggest` to see details.
+Generating optimized autoload files
+80 packages you are using are looking for funding.
+Use the `composer fund` command to find out more!
+No security vulnerability advisories found.
+./composer.json has been updated
+Running composer update league/flysystem-aws-s3-v3
+Loading composer repositories with package information
+Updating dependencies
+Lock file operations: 5 installs, 0 updates, 0 removals
+  - Locking aws/aws-crt-php (v1.2.7)
+  - Locking aws/aws-sdk-php (3.413.0)
+  - Locking league/flysystem-aws-s3-v3 (3.35.3)
+  - Locking mtdowling/jmespath.php (2.11.0)
+  - Locking symfony/filesystem (v8.2.0)
+Writing lock file
+Installing dependencies from lock file (including require-dev)
+Package operations: 5 installs, 0 updates, 0 removals
+  - Downloading aws/aws-crt-php (v1.2.7)
+  - Downloading symfony/filesystem (v8.2.0)
+  - Downloading mtdowling/jmespath.php (2.11.0)
+  - Downloading aws/aws-sdk-php (3.413.0)
+  - Downloading league/flysystem-aws-s3-v3 (3.35.3)
+  - Installing aws/aws-crt-php (v1.2.7): Extracting archive
+  - Installing symfony/filesystem (v8.2.0): Extracting archive
+  - Installing mtdowling/jmespath.php (2.11.0): Extracting archive
+  - Installing aws/aws-sdk-php (3.413.0): Extracting archive
+  - Installing league/flysystem-aws-s3-v3 (3.35.3): Extracting archive
+5 package suggestions were added by new dependencies, use `composer suggest` to see details.
+Generating optimized autoload files
+81 packages you are using are looking for funding.
+Use the `composer fund` command to find out more!
+No security vulnerability advisories found.
+Using version ^3.35 for league/flysystem-aws-s3-v3
+files on the host: 12926
+DB_CONNECTION=mariadb
+DB_HOST=127.0.0.1
+DB_PORT=3306
+DB_DATABASE=benchmaria
+DB_USERNAME=root
+DB_PASSWORD=
+CACHE_STORE=redis
+REDIS_CLIENT=phpredis
+REDIS_HOST=127.0.0.1
+REDIS_PASSWORD=null
+REDIS_PORT=6379
+-- exit 0 in 39.2 s
+== the configuration of the native PHP
+Configuration File (php.ini) Path: 
+Loaded Configuration File:         D:\a\_temp\bench233\app\bin\php84\php.ini
+Scan for additional .ini files in: D:\a\_temp\bench233\app\bin\php84\conf.d\
+Additional .ini files parsed:      (none)
+
+-- exit 0 in 0.2 s
+== seed natively
+rows=2
+
+-- exit 0 in 0.2 s
+== enter over 9p
+[bench] event mode:machine-state-changed
+[bench] event mode:machine-state-changed
+[bench] event mode:machine-state-changed
+[bench] log WARN [Machine] The Windows drives reach the Machine over 9p, every pod reads its project slowly
+[bench] event mode:image-pull-progress
+[bench] event mode:image-pull-progress
+[bench] event mode:image-pull-progress
+[bench] event mode:image-pull-progress
+[bench] event mode:image-pull-progress
+[bench] event mode:image-pull-complete
+[bench] event mode:data-copy-progress
+[bench] event mode:data-copy-progress
+[bench] event mode:data-copy-progress
+[bench] event mode:data-copy-progress
+[bench] event mode:data-copy-complete
+[bench] enter benchmaria in 146.245404s: Ok(())
+[bench] status has_container_projects=true has_machine=true machine=Some(Running) podman=PodmanStatus { installed: true, version: Some("5.4.2"), minimum_version: "5.4", platform_supported: true, probe_error: None, wsl_command: None, unavailable_reason: None }
+[bench] unit UnitStatus { name: "fadogen-network.service", active: true, desired_active: true, project: None }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-pod.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Pod }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-php.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Php }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-db.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Database }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-cache.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Cache }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-typesense.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Typesense }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-garage.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Garage }) }
+[bench] user_mode_networking_warning=None
+[bench] drive_transport_warning=Some(DrivesOver9p { file: "%USERPROFILE%\\.wslconfig", setting: "[wsl2]\nvirtiofs=true", command: "wsl --shutdown\npodman machine start" })
+[bench] port Some(20000)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1633 filtered out; finished in 147.15s
+-- exit 0 in 148.0 s
+== the drive transport read over 9p
+[bench] log WARN [Machine] The Windows drives reach the Machine over 9p, every pod reads its project slowly
+[bench] transport 9p: Some(DrivesOver9p { file: "%USERPROFILE%\\.wslconfig", setting: "[wsl2]\nvirtiofs=true", command: "wsl --shutdown\npodman machine start" })
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1633 filtered out; finished in 0.47s
+-- exit 0 in 1.3 s
+== write probe over 9p
+[bench] probe in 1.0376239s: Ok(())
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1633 filtered out; finished in 1.05s
+-- exit 0 in 1.9 s
+published port 20000
+== read from the pod over 9p
+first answer after 5.0106105 s
+{"rows":["native-1","native-2"],"cache":"seeded-natively","user":"33","php":"8.4.28","remote_addr":"10.89.0.2","db_host":"127.0.0.1","db_peer":"127.0.0.1:42638","native_db_peer":"192.168.127.254 sees localhost:52236"}
+db peer seen by the database of the pod: 127.0.0.1:42638
+peer seen by the native MariaDB: 192.168.127.254 sees localhost:52236
+remote address seen by the pod: 10.89.0.2
+warm request 1 in 5.9528399 s
+warm request 2 in 3.467735 s
+warm request 3 in 1.6962465 s
+-- exit 0 in 16.1 s
+== write from the pod over 9p
+{"bytes":5,"file":"\/mnt\/c\/Users\/runneradmin\/Sites\/benchmaria\/storage\/app\/bench-pod9p.txt"}
+the file the pod wrote reads pod9p on C:
+-- exit 0 in 2.1 s
+== the members of the pod over 9p
+{"typesense_host":"127.0.0.1","typesense_health":true,"typesense_labels":["pod9p"],"s3_endpoint":"http:\/\/127.0.0.1:3900","s3_bucket":"benchmaria","s3_objects":["bench-pod9p.txt"],"s3_read":"pod9p"}
+-- exit 0 in 4.3 s
+== launch pass over 9p
+[bench] log WARN [Machine] The Windows drives reach the Machine over 9p, every pod reads its project slowly
+[bench] event mode:image-pull-complete
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event mode:image-pull-complete
+[bench] launch pass in 20.1144218s: None
+[bench] status has_container_projects=true has_machine=true machine=Some(Running) podman=PodmanStatus { installed: true, version: Some("5.4.2"), minimum_version: "5.4", platform_supported: true, probe_error: None, wsl_command: None, unavailable_reason: None }
+[bench] unit UnitStatus { name: "fadogen-network.service", active: true, desired_active: true, project: None }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-pod.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Pod }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-php.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Php }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-db.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Database }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-cache.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Cache }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-typesense.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Typesense }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-garage.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Garage }) }
+[bench] user_mode_networking_warning=None
+[bench] drive_transport_warning=Some(DrivesOver9p { file: "%USERPROFILE%\\.wslconfig", setting: "[wsl2]\nvirtiofs=true", command: "wsl --shutdown\npodman machine start" })
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1633 filtered out; finished in 21.08s
+-- exit 0 in 22.1 s
+== through the Proxy local over 9p
+{"rows":["native-1","native-2","pod9p"],"cache":"seeded-natively","user":"33","php":"8.4.28","remote_addr":"127.0.0.1","db_host":"127.0.0.1","db_peer":"127.0.0.1:48832","native_db_peer":"192.168.127.254 sees localhost:52294"}
+REMOTE_ADDR through the Proxy local: 127.0.0.1
+-- exit 0 in 1.7 s
+== return over 9p
+[bench] plan NativeSwitchPlan { php_install: None, installs: [], env_writes: [], warnings: [SharedServiceUnavailable { service: Typesense }, SharedServiceUnavailable { service: Garage }], blocked: None }
+[bench] event mode:data-copy-progress
+[bench] event mode:data-copy-progress
+[bench] event mode:data-copy-progress
+[bench] event mode:data-copy-progress
+[bench] event mode:data-copy-complete
+[bench] plan applied in 6.810088s: Ok(())
+[bench] return in 12.9793782s: Ok(())
+[bench] status has_container_projects=false has_machine=true machine=Some(Running) podman=PodmanStatus { installed: true, version: Some("5.4.2"), minimum_version: "5.4", platform_supported: true, probe_error: None, wsl_command: None, unavailable_reason: None }
+[bench] user_mode_networking_warning=None
+[bench] drive_transport_warning=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1633 filtered out; finished in 13.93s
+-- exit 0 in 14.9 s
+== read natively after 9p
+{"rows":["native-1","native-2","pod9p"],"native":"seeded-natively","pod":"written-by-pod9p"}
+
+-- exit 0 in 0.2 s
+== virtiofs for the drives
+Starting machine "podman-machine-default"
+Starting user-mode networking...
+
+This machine is currently configured in rootless mode. If your containers
+require root permissions (e.g. ports < 1024), or if you run into compatibility
+issues with non-podman clients, you can switch using the following command:
+
+	podman machine set --rootful
+
+API forwarding for Docker API clients is not available due to the following startup failures.
+	could not start api proxy since expected pipe is not available: podman-machine-default
+
+Podman clients are still able to connect.
+Machine "podman-machine-default" started successfully
+the drives are served over virtiofs
+-- exit 0 in 14.5 s
+== enter over virtiofs
+[bench] event mode:data-copy-progress
+[bench] event mode:data-copy-progress
+[bench] event mode:data-copy-progress
+[bench] event mode:data-copy-progress
+[bench] event mode:data-copy-complete
+[bench] enter benchmaria in 32.5489702s: Ok(())
+[bench] status has_container_projects=true has_machine=true machine=Some(Running) podman=PodmanStatus { installed: true, version: Some("5.4.2"), minimum_version: "5.4", platform_supported: true, probe_error: None, wsl_command: None, unavailable_reason: None }
+[bench] unit UnitStatus { name: "fadogen-network.service", active: true, desired_active: true, project: None }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-pod.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Pod }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-php.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Php }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-db.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Database }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-cache.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Cache }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-typesense.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Typesense }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-garage.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Garage }) }
+[bench] user_mode_networking_warning=None
+[bench] drive_transport_warning=None
+[bench] port Some(20000)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1633 filtered out; finished in 33.39s
+-- exit 0 in 34.2 s
+== the drive transport read over virtiofs
+[bench] transport virtiofs: None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1633 filtered out; finished in 0.44s
+-- exit 0 in 1.4 s
+== write probe over virtiofs
+[bench] probe in 974.9896ms: Ok(())
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1633 filtered out; finished in 0.98s
+-- exit 0 in 1.8 s
+published port 20000
+== read from the pod over virtiofs
+first answer after 1.2812272 s
+{"rows":["native-1","native-2","pod9p"],"cache":"seeded-natively","user":"33","php":"8.4.28","remote_addr":"10.89.0.2","db_host":"127.0.0.1","db_peer":"127.0.0.1:56486","native_db_peer":"192.168.127.254 sees localhost:52432"}
+db peer seen by the database of the pod: 127.0.0.1:56486
+peer seen by the native MariaDB: 192.168.127.254 sees localhost:52432
+remote address seen by the pod: 10.89.0.2
+warm request 1 in 0.6613089 s
+warm request 2 in 0.314447 s
+warm request 3 in 0.2947869 s
+-- exit 0 in 2.6 s
+== write from the pod over virtiofs
+{"bytes":11,"file":"\/mnt\/c\/Users\/runneradmin\/Sites\/benchmaria\/storage\/app\/bench-podvirtiofs.txt"}
+the file the pod wrote reads podvirtiofs on C:
+-- exit 0 in 0.4 s
+== the members of the pod over virtiofs
+{"typesense_host":"127.0.0.1","typesense_health":true,"typesense_labels":["podvirtiofs","pod9p"],"s3_endpoint":"http:\/\/127.0.0.1:3900","s3_bucket":"benchmaria","s3_objects":["bench-pod9p.txt","bench-podvirtiofs.txt"],"s3_read":"podvirtiofs"}
+-- exit 0 in 0.8 s
+== launch pass over virtiofs
+[bench] event mode:image-pull-complete
+[bench] log WARN [Caddy] Port 80 held by the Caddy of an earlier run (PID 6240), stopping it...
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event caddy:log
+[bench] event mode:image-pull-complete
+[bench] launch pass in 9.5775722s: None
+[bench] status has_container_projects=true has_machine=true machine=Some(Running) podman=PodmanStatus { installed: true, version: Some("5.4.2"), minimum_version: "5.4", platform_supported: true, probe_error: None, wsl_command: None, unavailable_reason: None }
+[bench] unit UnitStatus { name: "fadogen-network.service", active: true, desired_active: true, project: None }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-pod.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Pod }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-php.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Php }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-db.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Database }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-cache.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Cache }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-typesense.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Typesense }) }
+[bench] unit UnitStatus { name: "fadogen-benchmaria-garage.service", active: true, desired_active: true, project: Some(ProjectUnit { identity: "d2598c36", role: Garage }) }
+[bench] user_mode_networking_warning=None
+[bench] drive_transport_warning=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1633 filtered out; finished in 10.40s
+-- exit 0 in 11.2 s
+== through the Proxy local over virtiofs
+{"rows":["native-1","native-2","pod9p","podvirtiofs"],"cache":"seeded-natively","user":"33","php":"8.4.28","remote_addr":"127.0.0.1","db_host":"127.0.0.1","db_peer":"127.0.0.1:45120","native_db_peer":"192.168.127.254 sees localhost:52465"}
+REMOTE_ADDR through the Proxy local: 127.0.0.1
+-- exit 0 in 0.4 s
+== return over virtiofs
+[bench] plan NativeSwitchPlan { php_install: None, installs: [], env_writes: [], warnings: [SharedServiceUnavailable { service: Typesense }, SharedServiceUnavailable { service: Garage }], blocked: None }
+[bench] log WARN [PHP-CGI 8.4] Port 9084 occupied by orphan PHP process (PID 7540), killing its master (PID 7540) (attempt 1)...
+[bench] event mode:data-copy-progress
+[bench] event mode:data-copy-progress
+[bench] event mode:data-copy-progress
+[bench] event mode:data-copy-progress
+[bench] event mode:data-copy-complete
+[bench] plan applied in 6.309948s: Ok(())
+[bench] return in 12.5348892s: Ok(())
+[bench] status has_container_projects=false has_machine=true machine=Some(Running) podman=PodmanStatus { installed: true, version: Some("5.4.2"), minimum_version: "5.4", platform_supported: true, probe_error: None, wsl_command: None, unavailable_reason: None }
+[bench] user_mode_networking_warning=None
+[bench] drive_transport_warning=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1633 filtered out; finished in 13.67s
+-- exit 0 in 14.5 s
+== read natively after virtiofs
+{"rows":["native-1","native-2","pod9p","podvirtiofs"],"native":"seeded-natively","pod":"written-by-podvirtiofs"}
+
+-- exit 0 in 0.2 s
+== release the natives
+[bench] natives released
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1633 filtered out; finished in 360.06s
+-- exit 0 in 0.6 s

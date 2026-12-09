@@ -30,7 +30,7 @@ gh api -X POST repos/fouteox/fadogen-app/actions/workflows/windows-code-bench.ym
 
 It runs `scripts/testing/windows-wsl-bench/code.ps1` on a disposable `windows-2025` runner, in about fifteen minutes with the Rust cache of the Cross-target workflow. Every step logs its outcome and the script goes on, then fails at the end with the list of what failed. The artifact `windows-code-bench-<podman_version>` holds `bench.log`, `summary.md` and the whole output of each test.
 
-The gestures are the ignored tests of `src-tauri/src/commands/services/mode/windows_bench_tests.rs`, one cargo process per step, like an app relaunched between gestures. They refuse any host but a hosted runner whose script set `FADOGEN_DISPOSABLE_WINDOWS_BENCH=1`. `supports_container_mode` still refuses Windows in every build: the tests open it for their own process through `WINDOWS_BENCH_PORTAL` in `domain/services/mode/engine.rs`, which exists under `cfg(test)` only. Issue [#234](https://github.com/fouteox/fadogen-app/issues/234) opens it for the app.
+The gestures are the ignored tests of `src-tauri/src/commands/services/mode/windows_bench_tests.rs`, one cargo process per step, like an app relaunched between gestures. They refuse any host but a hosted runner whose script set `FADOGEN_DISPOSABLE_WINDOWS_BENCH=1`. Up to run 11 the tests opened the Container mode to Windows for their own process, through a portal that existed under `cfg(test)` only. Since [#234](https://github.com/fouteox/fadogen-app/issues/234), `supports_container_mode` accepts Windows in every build, and the tests reach the mode as the app does. See [the opening by #234](#the-opening-by-234).
 
 A holder test installs the native PHP 8.4, MariaDB 11 and Redis 8 through the app and keeps them up for the whole bench, as the running app does, l. 62-124. The bench installs Caddy 2.11.8 itself, its SHA-512 checked against the release, l. 127-131, since the workflow stubs the bundled resources.
 
@@ -46,6 +46,9 @@ A holder test installs the native PHP 8.4, MariaDB 11 and Redis 8 through the ap
 | 8   | 48194852034 | Failed: #494, which led to #496                                                          |
 | 9   | 48199249416 | Lost: the hosted runner lost communication with the server after 55 minutes, no log kept |
 | 10  | 48207472877 | Passed, every step, with members                                                         |
+| 11  | 48279465963 | Passed, with the check that the native MariaDB sees the pod as `localhost`               |
+| 12  | 48280193062 | Passed, without the portal, on the Podman client 6.1.2                                   |
+| 13  | 48280198098 | Passed, without the portal, on the Podman client 5.4.2                                   |
 
 The full Rust suite runs under Windows in the Cross-target workflow on each pull request. On the head of run 10, `cargo test --workspace` passed in run 48207482896, job `rust (windows)`: 1594 tests of the library passed, none failed and 37 were ignored, then those of the other crates.
 
@@ -122,6 +125,19 @@ In run 8, the second entry failed at the Garage member after the pod was up, and
 - **The PHP of the runner lacks `fileinfo`.** Composer creates the project with `--ignore-platform-req=ext-fileinfo` and `--no-scripts`: the PHP of the runner only fetches the tree, which the native PHP of the app and the pod then run.
 - **Each step is a new process.** The Caddy and the `php-cgi` of an earlier step are still there when the next one starts, and the app finds and stops them as it does after a crash, l. 746 and 789.
 - **A hosted runner can be lost.** Run 9 ended after 55 minutes with "The hosted runner lost communication with the server", without a log or an artifact. Run 10, the same bench on the same code, passed in fifteen minutes.
+
+## The opening by #234
+
+[#234](https://github.com/fouteox/fadogen-app/issues/234) opens the Container mode to Windows, on the model of #193 for Linux: no list of versions and no architecture guard. The Podman floor of 5.4, the WSL probe of #232 and the write probe of the mount guard a host no bench measured, and the user-mode networking warning of #226 names a Machine that cannot reach the native services.
+
+Qualified, on the hosted `windows-2025` runner:
+
+- Windows Server 2025 on build 26100, the build of Windows 11 24H2, x86_64, with WSL 3.0.5.
+- The Windows client of Podman 6.1.2, and the floor, 5.4.2, whose `machine init` pulls `machine-os-wsl:5.4`, a Podman 5.6.1 by the bench of #148. Without the portal and without any local fix, run 12 passed every step on 6.1.2 and run 13 on 5.4.2, with Typesense and Garage as members. The log of run 13 is kept in [`windows-code-bench-runs/`](windows-code-bench-runs/run13-48280198098.txt), and the lines this item cites are its own: entry over 9p in 146.2 s and over virtiofs in 32.5 s, l. 550 and 680, first answer in 5.01 s and 1.28 s, l. 575 and 704, the pod seen as `localhost` by the native MariaDB, l. 578 and 707. Starting the Machine again for virtiofs, the 5.4.2 client says it could not start its API proxy and that Podman clients are still able to connect, l. 668-670, and the Machine starts. The app drives the Machine through the `podman` client alone.
+- A project on its Windows drive over 9p, the default transport of WSL, and over virtiofs. The app recommends virtiofs for such a project through the warning of #229, and says that Microsoft calls the setting experimental. The price of each transport is in [the placement bench](container-mode-windows-placement-bench.md).
+- The native services the pod joins through `192.168.127.254`: MariaDB and Redis, then Typesense and Garage as members of the pod, Windows having no native build of either.
+
+Not qualified: Windows 10, a Windows 11 desktop, arm64, the `mirrored` networking mode of WSL, and the rest of [Not played](#not-played). The maintainer's Windows 11 desktop did not serve.
 
 ## Not played
 
