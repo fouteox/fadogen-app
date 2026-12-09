@@ -371,23 +371,21 @@ pub(crate) async fn apply_project_octane(
 /// it read, and a version changed between its plan and its mode write would
 /// be committed native with a line nothing installed.
 ///
-/// A native project with Octane on gets the FrankenPHP of the new version
-/// first, before any lock and before anything is persisted: a version whose
-/// FrankenPHP cannot be installed is refused, as its server could not start
-/// (ADR 0028).
+/// A project that runs a native Octane server under the locks gets the
+/// FrankenPHP of the new version first, installed outside them and before
+/// anything is persisted: a version whose FrankenPHP cannot be installed is
+/// refused, as its server could not start (ADR 0028).
 pub(crate) async fn persist_php_version(
     state: &AppState,
     id: &str,
     project_name: &str,
     version: &str,
 ) -> Result<Project> {
-    if crate::commands::services::native_octane::wants_native_octane(
-        &state.projects.service.get_project(id).await?,
-    ) {
-        crate::commands::services::native_octane::prepare_frankenphp(state, version).await?;
-    }
-    let _line = state.php.native_line_gate.write().await;
-    let _mode_guard = state.mode_switch_lock.lock().await;
+    let (_line, _mode_guard) = crate::commands::services::native_octane::lock_line_with_frankenphp(
+        state,
+        crate::commands::services::native_octane::FrankenphpNeed::ProjectVersion { id, version },
+    )
+    .await?;
     // The project's own mode decides, re-read under the lock: a gesture
     // moving it into the Container mode must not let an unsupported version
     // land unvalidated (review of PR #63).

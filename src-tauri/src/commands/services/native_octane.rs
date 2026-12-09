@@ -132,6 +132,13 @@ pub(crate) enum FrankenphpNeed<'a> {
     /// The one of the version the project of this id runs its native
     /// Octane server on, when it runs one: a start from the project page.
     Server(&'a str),
+    /// The one of `version`, when the project of this id runs a native
+    /// Octane server: a change of the project's PHP version.
+    ProjectVersion { id: &'a str, version: &'a str },
+    /// The one of the version the native Octane servers on this version
+    /// move to once it is removed, the default or its successor: a removal
+    /// of a PHP version.
+    Removal(&'a str),
 }
 
 /// The PHP versions whose FrankenPHP `need` names now, the `default`
@@ -161,7 +168,66 @@ async fn needed_versions(state: &AppState, need: FrankenphpNeed<'_>) -> Result<V
                 Vec::new()
             }
         }
+        FrankenphpNeed::ProjectVersion { id, version } => {
+            if wants_native_octane(&state.projects.service.get_project(id).await?) {
+                vec![version.to_string()]
+            } else {
+                Vec::new()
+            }
+        }
+        FrankenphpNeed::Removal(version) => {
+            if native_octane_on_version(state, version).await?.is_empty() {
+                Vec::new()
+            } else if php_repo::get_default_php_version(&state.db).await? == version {
+                state
+                    .php
+                    .service
+                    .removal_successor(version)
+                    .await?
+                    .into_iter()
+                    .collect()
+            } else {
+                vec![VERSION_DEFAULT.to_string()]
+            }
+        }
     })
+}
+
+/// The FrankenPHP that `need` names now and that is not installed, less the
+/// versions a previous round installed. Nothing on Windows.
+async fn missing_frankenphp(
+    state: &AppState,
+    need: FrankenphpNeed<'_>,
+    installed: &std::collections::HashSet<String>,
+) -> Result<Vec<String>> {
+    let mut missing = Vec::new();
+    if cfg!(windows) {
+        return Ok(missing);
+    }
+    for version in needed_versions(state, need).await? {
+        let version = resolved_version(state, &version).await?;
+        if !crate::domain::services::php::frankenphp::is_installed(&version)
+            && !installed.contains(&version)
+            && !missing.contains(&version)
+        {
+            missing.push(version);
+        }
+    }
+    Ok(missing)
+}
+
+/// Installs `missing` outside every lock, recording each version in
+/// `installed`. The first that cannot be installed refuses the gesture.
+async fn install_frankenphp(
+    state: &AppState,
+    missing: Vec<String>,
+    installed: &mut std::collections::HashSet<String>,
+) -> Result<()> {
+    for version in missing {
+        prepare_frankenphp(state, &version).await?;
+        installed.insert(version);
+    }
+    Ok(())
 }
 
 /// Takes the mode switch lock once the FrankenPHP that `need` names under
@@ -180,27 +246,37 @@ pub(crate) async fn lock_with_frankenphp<'a>(
     let mut installed = std::collections::HashSet::new();
     loop {
         let guard = state.mode_switch_lock.lock().await;
-        if cfg!(windows) {
-            return Ok(guard);
-        }
-        let mut missing = Vec::new();
-        for version in needed_versions(state, need).await? {
-            let version = resolved_version(state, &version).await?;
-            if !crate::domain::services::php::frankenphp::is_installed(&version)
-                && !installed.contains(&version)
-                && !missing.contains(&version)
-            {
-                missing.push(version);
-            }
-        }
+        let missing = missing_frankenphp(state, need, &installed).await?;
         if missing.is_empty() {
             return Ok(guard);
         }
         drop(guard);
-        for version in missing {
-            prepare_frankenphp(state, &version).await?;
-            installed.insert(version);
+        install_frankenphp(state, missing, &mut installed).await?;
+    }
+}
+
+/// [`lock_with_frankenphp`] for a gesture that also holds the native line
+/// gate, taken before the mode lock as every such gesture takes it: a PHP
+/// version change of a project, and a PHP removal. A missing FrankenPHP
+/// drops both for its download.
+pub(crate) async fn lock_line_with_frankenphp<'a>(
+    state: &'a AppState,
+    need: FrankenphpNeed<'_>,
+) -> Result<(
+    tokio::sync::RwLockWriteGuard<'a, ()>,
+    tokio::sync::MutexGuard<'a, ()>,
+)> {
+    let mut installed = std::collections::HashSet::new();
+    loop {
+        let line = state.php.native_line_gate.write().await;
+        let guard = state.mode_switch_lock.lock().await;
+        let missing = missing_frankenphp(state, need, &installed).await?;
+        if missing.is_empty() {
+            return Ok((line, guard));
         }
+        drop(guard);
+        drop(line);
+        install_frankenphp(state, missing, &mut installed).await?;
     }
 }
 

@@ -704,9 +704,57 @@ mod supervision {
         }
     }
 
+    /// Whether a process of the group `pgid` still runs. On Linux a member
+    /// that exited stays a zombie until its new parent reaps it, which some
+    /// container inits never do: only a member in another state counts.
+    #[cfg(target_os = "linux")]
+    fn group_runs(pgid: u32) -> bool {
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return group_exists(pgid);
+        };
+        entries.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.bytes().all(|byte| byte.is_ascii_digit()))
+                && std::fs::read_to_string(entry.path().join("stat"))
+                    .is_ok_and(|stat| runs_in_group(&stat, pgid))
+        })
+    }
+
+    /// Whether a `/proc/<pid>/stat` line is that of a process of the group
+    /// `pgid` that is neither a zombie nor dead. The command name can hold
+    /// spaces and parentheses: the fields read come after its last `)`, the
+    /// state first, then the parent and the group.
+    #[cfg(target_os = "linux")]
+    pub(super) fn runs_in_group(stat: &str, pgid: u32) -> bool {
+        let Some((_, fields)) = stat.rsplit_once(')') else {
+            return false;
+        };
+        let mut fields = fields.split_whitespace();
+        let state = fields.next();
+        let group = fields.nth(1).and_then(|group| group.parse::<u32>().ok());
+        !matches!(state, None | Some("Z" | "X" | "x")) && group == Some(pgid)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn group_runs(pgid: u32) -> bool {
+        group_exists(pgid)
+    }
+
+    /// Whether the group `pgid` has a process, as `killpg` without a signal
+    /// answers it.
+    fn group_exists(pgid: u32) -> bool {
+        // SAFETY: signal 0 delivers nothing; a group without any process
+        // answers ESRCH.
+        libc::pid_t::try_from(pgid).is_ok_and(|pgid| unsafe { libc::killpg(pgid, 0) } == 0)
+    }
+
     /// Stops a server's process group: SIGTERM, which Octane answers by
     /// stopping FrankenPHP, then SIGKILL to whatever remains once the
-    /// `php` has exited or the timeout passed. Returns how the `php` ended.
+    /// group has exited or the timeout passed. The `php` can exit before
+    /// the FrankenPHP that drains its requests, so the group is waited for
+    /// past it. Returns how the `php` ended.
     fn stop_group(mut child: Child, pid: u32) -> String {
         signal_group(pid, libc::SIGTERM);
         let deadline = std::time::Instant::now() + STOP_TIMEOUT;
@@ -719,6 +767,9 @@ mod supervision {
                 _ => break None,
             }
         };
+        while status.is_some() && std::time::Instant::now() < deadline && group_runs(pid) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
         signal_group(pid, libc::SIGKILL);
         let status = status.or_else(|| child.wait().ok());
         status.map_or_else(|| "stopped".into(), |status| status.to_string())

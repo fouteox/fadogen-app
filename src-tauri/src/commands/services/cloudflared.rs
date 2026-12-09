@@ -54,6 +54,28 @@ pub(crate) async fn refresh_project_tunnel(state: &AppState, project: &Project) 
     Ok(())
 }
 
+/// Renders a tunnel's route from the project's current row, refused for a
+/// project that moved into the Container mode since its tunnel started.
+async fn apply_current_tunnel_config(
+    state: &AppState,
+    project_id: &str,
+    hostname: &str,
+) -> Result<()> {
+    let project = SqliteProjectRepository::new(state.db.clone())
+        .get_by_id(project_id)
+        .await?;
+    manager::require_tunnels_available(&project)?;
+    let default_php = php_repo::get_default_php_version(&state.db).await?;
+    manager::apply_tunnel_config(
+        &project,
+        hostname,
+        project.sharing_password_hash.as_deref(),
+        &default_php,
+    )
+    .await?;
+    Ok(())
+}
+
 /// Starts a Quick Tunnel for a project. Refused for a container project,
 /// whose Caddyfile is a `reverse_proxy` into its pod while a tunnel
 /// Caddyfile is built for PHP-FPM only (ADR 0025). Returns the public tunnel
@@ -76,20 +98,21 @@ pub async fn start_quick_tunnel(project_id: String, state: State<'_, AppState>) 
     .await?;
 
     if let Some(hostname) = manager::extract_hostname(&url) {
-        let default_php = php_repo::get_default_php_version(&state.db).await?;
-        if let Err(e) = manager::apply_tunnel_config(
-            &project,
-            &hostname,
-            project.sharing_password_hash.as_deref(),
-            &default_php,
-        )
-        .await
-        {
+        // The route is rendered from the row read under the mode switch
+        // lock: a gesture that moves the project, Octane on or off among
+        // them, renders a running tunnel under the same lock, so it either
+        // completed and the row says so, or runs after and finds this tunnel
+        // to render again (ADR 0028).
+        let applied = {
+            let _mode_guard = state.mode_switch_lock.lock().await;
+            apply_current_tunnel_config(&state, &project_id, &hostname).await
+        };
+        if let Err(e) = applied {
             // The public URL would route to nothing, tear the tunnel back down
             // instead of returning a URL that does not work.
             manager::stop_tunnel_internal(emitter, &project_id, state.tunnels.clone()).await;
             manager::remove_tunnel_config(&project).await;
-            return Err(e.into());
+            return Err(e);
         }
     }
 

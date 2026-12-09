@@ -554,6 +554,45 @@ mod supervision {
     }
 
     #[tokio::test]
+    async fn a_stop_waits_for_the_child_that_drains_after_its_php_exited() {
+        let root = tempfile::tempdir().unwrap();
+        // The `php` exits at once on SIGTERM, while its child, as a
+        // FrankenPHP draining its requests, finishes a moment later: the
+        // stop waits for it rather than killing it.
+        let drained = root.path().join("drained");
+        let launch = fake_launch(root.path(), "", 22700);
+        let child = root.path().join("drain.py");
+        std::fs::write(
+            &child,
+            format!(
+                "import signal, socket, sys, time\n\
+                 def drain(*_):\n    time.sleep(1)\n    open('{}', 'w').close()\n    sys.exit(0)\n\
+                 signal.signal(signal.SIGTERM, drain)\n\
+                 held = []\n\
+                 for port in {:?}:\n    s = socket.socket()\n    s.bind(('127.0.0.1', port))\n    s.listen()\n    held.append(s)\n\
+                 while True:\n    time.sleep(1)\n",
+                drained.display(),
+                [launch.port, launch.admin_port]
+            ),
+        )
+        .unwrap();
+        write_script(
+            &launch,
+            &format!("python3 '{}' & trap 'exit 0' TERM; wait", child.display()),
+        );
+        let servers = NativeOctaneServers::default();
+        servers
+            .start(launch.clone())
+            .await
+            .expect("the server starts");
+        servers.stop("project-1").await;
+        assert!(
+            drained.exists(),
+            "the stop killed the child before it drained"
+        );
+    }
+
+    #[tokio::test]
     async fn a_port_held_by_another_program_refuses_the_start() {
         let root = tempfile::tempdir().unwrap();
         let launch = fake_launch(root.path(), "sleep 600", 22400);
@@ -593,4 +632,19 @@ mod supervision {
             "the port is still held by its program"
         );
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn only_a_live_process_counts_in_a_stopping_server_group() {
+    use super::supervision::runs_in_group;
+    assert!(runs_in_group("4321 (frankenphp) S 1 4300 4300 0 -1", 4300));
+    // A command name with spaces and a parenthesis.
+    assert!(runs_in_group(
+        "4322 (php (artisan) x) R 4300 4300 4300 0",
+        4300
+    ));
+    assert!(!runs_in_group("4323 (frankenphp) Z 1 4300 4300 0", 4300));
+    assert!(!runs_in_group("4324 (frankenphp) S 1 4400 4400 0", 4300));
+    assert!(!runs_in_group("garbage", 4300));
 }
