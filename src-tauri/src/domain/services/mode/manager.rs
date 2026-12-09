@@ -1041,49 +1041,71 @@ written: {e}",
             // while every later launch keeps restarting the healthy pod
             // against the same silent failure (review of PR #63).
             if fully_deposited && !stale_removal_failed {
-                match super::database::finish(podman, &unit_paths.reference_dir, &pod).await {
-                    // The member is active and its identity reconciled:
-                    // the project's data can now follow it (ADR 0025). A
-                    // pod switched off has no member to copy into, and
-                    // keeps what it is owed until the gesture that switches
-                    // it on.
-                    Ok(()) if !pod.enabled => {}
-                    Ok(()) => {
-                        match data_copy::copy_into_member(
-                            handles,
-                            &pod,
-                            unit_paths,
-                            entering_container,
-                        )
-                        .await
-                        {
-                            // The schema dump follows the copy, which empties
-                            // and refills the member (issue #153). A copy
-                            // that failed is retried by the next gesture, and
-                            // the load with it.
-                            Ok(()) => {
-                                if let Err(e) = schema_dump::load_into_member(podman, &pod).await {
-                                    // Its detail is a fixed phase, never
-                                    // what a client said.
-                                    log::warn!("[Mode] {e}");
+                let incomplete = |e: ServiceError| {
+                    log::warn!(
+                        "[Mode] Reconciliation of {} did not complete: {e}",
+                        pod.slug
+                    );
+                    ServiceError::InitFailed(format!(
+                        "the reconciliation of {} did not complete: {e}",
+                        pod.slug
+                    ))
+                };
+                match super::database::reconcile_identity(podman, &unit_paths.reference_dir, &pod)
+                    .await
+                {
+                    Ok(identity) => {
+                        // The member is active and its identity reconciled:
+                        // the project's data can now follow it (ADR 0025),
+                        // before the other members, whose failure must not
+                        // hold the copy back (issue #496). A pod switched
+                        // off has no member to copy into, and keeps what it
+                        // is owed until the gesture that switches it on.
+                        if pod.enabled {
+                            match data_copy::copy_into_member(
+                                handles,
+                                &pod,
+                                unit_paths,
+                                entering_container,
+                            )
+                            .await
+                            {
+                                // The schema dump follows the copy, which
+                                // empties and refills the member (issue
+                                // #153). A copy that failed is retried by the
+                                // next gesture, and the load with it.
+                                Ok(()) => {
+                                    if let Err(e) =
+                                        schema_dump::load_into_member(podman, &pod).await
+                                    {
+                                        // Its detail is a fixed phase, never
+                                        // what a client said.
+                                        log::warn!("[Mode] {e}");
+                                        first_failure.get_or_insert(e);
+                                    }
+                                }
+                                Err(e) => {
+                                    log::warn!(
+                                        "[Mode] The data of {} was not copied: {e}",
+                                        pod.slug
+                                    );
                                     first_failure.get_or_insert(e);
                                 }
                             }
-                            Err(e) => {
-                                log::warn!("[Mode] The data of {} was not copied: {e}", pod.slug);
-                                first_failure.get_or_insert(e);
-                            }
+                        }
+                        if identity == super::database::Identity::Reconciled
+                            && let Err(e) = super::database::finish_members(
+                                podman,
+                                &unit_paths.reference_dir,
+                                &pod,
+                            )
+                            .await
+                        {
+                            first_failure.get_or_insert(incomplete(e));
                         }
                     }
                     Err(e) => {
-                        log::warn!(
-                            "[Mode] Reconciliation of {} did not complete: {e}",
-                            pod.slug
-                        );
-                        first_failure.get_or_insert(ServiceError::InitFailed(format!(
-                            "the reconciliation of {} did not complete: {e}",
-                            pod.slug
-                        )));
+                        first_failure.get_or_insert(incomplete(e));
                     }
                 }
             }
@@ -4114,6 +4136,92 @@ mod tests {
             }
             _ => None,
         }
+    }
+
+    #[sqlx::test]
+    async fn a_garage_member_that_fails_to_initialize_holds_no_copy_back(pool: SqlitePool) {
+        // The copy needs the identity of the database member and nothing of
+        // the Garage member: a member whose initialization fails still lets
+        // the project's data in, and only withholds the marker, so the next
+        // gesture or launch comes back to it (issue #496).
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let project = project_with_a_native_mariadb(&pool, "stocked", "12", 3306).await;
+        let env = std::path::Path::new(&project.path).join(".env");
+        let mut contents = std::fs::read_to_string(&env).unwrap();
+        contents.push_str(&format!(
+            "AWS_ENDPOINT=http://127.0.0.1:3900\nAWS_BUCKET=stocked\nAWS_ACCESS_KEY_ID={}\n",
+            crate::domain::services::garage::model::GARAGE_ACCESS_KEY_ID
+        ));
+        std::fs::write(&env, contents).unwrap();
+        claim_port(&pool, &project.id, 20779).await;
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php
+            .ssh_output(ok_ssh()) // image exists mariadb
+            .ssh_output(ok_ssh()) // image exists garage
+            .ssh_output(ok_ssh()) // the Garage configuration, through tee
+            .ssh_output(ok_ssh()) // batched deposit
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // restart the pod service
+            .ssh_output(active()) // is-active for the identity reconciliation
+            .ssh_output(ok_ssh()) // the identity SQL
+            .ssh_output(volumes_created(&project.id, "stocked", &["mariadb12"])) // the volume the copy will land in is witnessed
+            .ssh_output(active()) // the copy reads the member it runs in
+            .ssh_output(saved()) // the member is saved
+            .ssh_output(ok_ssh()) // the native data is loaded into it
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(3),
+                stdout: "failed\n".into(),
+                stderr: String::new(),
+            }); // the Garage member failed before its initialization
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps {
+            native_builds: Some(NativeBuilds {
+                garage: false,
+                ..NativeBuilds::all_served()
+            }),
+            ..RecordingProjectSteps::default()
+        };
+
+        let failure = switch_project(
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+                platform: Platform::MACOS_ARM64,
+            },
+            &project.id,
+            ProjectTarget::Container(true),
+            &mut steps,
+        )
+        .await
+        .expect_err("the failure of the Garage member surfaces");
+
+        assert!(
+            failure
+                .to_string()
+                .contains("Garage member failed before initialization"),
+            "{failure}"
+        );
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 14);
+        let scripts: Vec<String> = calls
+            .iter()
+            .filter_map(|call| member_script(call, "'fadogen-stocked-db'"))
+            .collect();
+        assert_eq!(scripts.len(), 3, "identity, save, then the copy");
+        assert!(scripts[2].contains("mariadb-dump"), "the copy ran");
+        assert_eq!(
+            copy_due_of(&unit_paths, "stocked", &project.id),
+            copy_due::CopyDue::default(),
+            "the copy landed and consumed its token"
+        );
+        assert!(
+            !projects::has_applied_marker(&unit_paths.reference_dir, "stocked").unwrap(),
+            "a pod whose Garage member is not initialized is not applied"
+        );
     }
 
     #[sqlx::test]
