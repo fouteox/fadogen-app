@@ -46,6 +46,9 @@ A holder test installs the native PHP 8.4, MariaDB 11 and Redis 8 through the ap
 | 8   | 48194852034 | Failed: #494, which led to #496                                                          |
 | 9   | 48199249416 | Lost: the hosted runner lost communication with the server after 55 minutes, no log kept |
 | 10  | 48207472877 | Passed, every step, with members                                                         |
+| 11  | 48279465963 | Passed, with the check that the native MariaDB sees the pod as `localhost`               |
+| 12  | 48280193062 | Passed, without the portal, on the Podman client 6.1.2                                   |
+| 13  | 48280198098 | Passed, without the portal, on the Podman client 5.4.2                                   |
 
 The full Rust suite runs under Windows in the Cross-target workflow on each pull request. On the head of run 10, `cargo test --workspace` passed in run 48207482896, job `rust (windows)`: 1594 tests of the library passed, none failed and 37 were ignored, then those of the other crates.
 
@@ -130,7 +133,7 @@ In run 8, the second entry failed at the Garage member after the pod was up, and
 Qualified, on the hosted `windows-2025` runner:
 
 - Windows Server 2025 on build 26100, the build of Windows 11 24H2, x86_64, with WSL 3.0.5.
-- The Windows client of Podman 6.1.2 and the floor, 5.4.2. RUNS_PLACEHOLDER
+- The Windows client of Podman 6.1.2, and the floor, 5.4.2, whose `machine init` pulls `machine-os-wsl:5.4`, a Podman 5.6.1 by the bench of #148. Without the portal and without any local fix, run 12 passed every step on 6.1.2 and run 13 on 5.4.2, with Typesense and Garage as members. The log of run 13 is kept in [`windows-code-bench-runs/`](windows-code-bench-runs/run13-48280198098.txt), and the lines this item cites are its own: entry over 9p in 146.2 s and over virtiofs in 32.5 s, l. 550 and 680, first answer in 5.01 s and 1.28 s, l. 575 and 704, the pod seen as `localhost` by the native MariaDB, l. 578 and 707. Starting the Machine again for virtiofs, the 5.4.2 client says it could not start its API proxy and that Podman clients are still able to connect, l. 668-670, and the Machine starts. The app drives the Machine through the `podman` client alone.
 - A project on its Windows drive over 9p, the default transport of WSL, and over virtiofs. The app recommends virtiofs for such a project through the warning of #229, and says that Microsoft calls the setting experimental. The price of each transport is in [the placement bench](container-mode-windows-placement-bench.md).
 - The native services the pod joins through `192.168.127.254`: MariaDB and Redis, then Typesense and Garage as members of the pod, Windows having no native build of either.
 
