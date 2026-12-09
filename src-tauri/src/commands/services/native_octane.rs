@@ -97,6 +97,16 @@ async fn native_octane_launch(state: &AppState, project: &Project) -> ServiceRes
     })
 }
 
+/// A PHP version as the app runs it: the `default` sentinel is the
+/// current default version.
+async fn resolved_version(state: &AppState, version: &str) -> ServiceResult<String> {
+    if version == VERSION_DEFAULT {
+        php_repo::get_default_php_version(&state.db).await
+    } else {
+        Ok(version.to_string())
+    }
+}
+
 /// Installs the FrankenPHP of a PHP version, the `default` sentinel
 /// included, ahead of the mode lock: the download is the slow part of a
 /// first start, and neither a gesture nor the pods of a launch must wait
@@ -105,13 +115,82 @@ pub(crate) async fn prepare_frankenphp(state: &AppState, version: &str) -> Servi
     if cfg!(windows) {
         return Ok(());
     }
-    let version = if version == VERSION_DEFAULT {
-        php_repo::get_default_php_version(&state.db).await?
-    } else {
-        version.to_string()
-    };
+    let version = resolved_version(state, version).await?;
     crate::domain::services::php::frankenphp::ensure(&state.emitter, &version).await?;
     Ok(())
+}
+
+/// The FrankenPHP a gesture needs, read under the mode lock.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FrankenphpNeed<'a> {
+    /// The one of the version the project of this id runs on, when the
+    /// project is native: Octane turned on.
+    Project(&'a str),
+    /// The one of this version, when a native project on the default runs
+    /// its own Octane server: a change of the default.
+    NewDefault(&'a str),
+}
+
+/// The PHP versions whose FrankenPHP `need` names now, the `default`
+/// sentinel included.
+async fn needed_versions(state: &AppState, need: FrankenphpNeed<'_>) -> Result<Vec<String>> {
+    Ok(match need {
+        FrankenphpNeed::Project(id) => {
+            let project = state.projects.service.get_project(id).await?;
+            if project.mode == DevMode::Native {
+                vec![project.php_version]
+            } else {
+                Vec::new()
+            }
+        }
+        FrankenphpNeed::NewDefault(version) => {
+            if default_version_runs_native_octane(state).await? {
+                vec![version.to_string()]
+            } else {
+                Vec::new()
+            }
+        }
+    })
+}
+
+/// Takes the mode switch lock once the FrankenPHP that `need` names under
+/// it is installed. A missing one is installed outside the lock, then the
+/// lock is taken again and the need read again: a gesture that changed it
+/// in between costs another round, not a download that holds every mode
+/// and Octane gesture behind it (ADR 0028). Each version is installed once,
+/// so the rounds end, and one still missing after its round is left to the
+/// start under the lock. A FrankenPHP that cannot be installed refuses the
+/// caller's gesture before it persists anything. Nothing to install on
+/// Windows.
+pub(crate) async fn lock_with_frankenphp<'a>(
+    state: &'a AppState,
+    need: FrankenphpNeed<'_>,
+) -> Result<tokio::sync::MutexGuard<'a, ()>> {
+    let mut installed = std::collections::HashSet::new();
+    loop {
+        let guard = state.mode_switch_lock.lock().await;
+        if cfg!(windows) {
+            return Ok(guard);
+        }
+        let mut missing = Vec::new();
+        for version in needed_versions(state, need).await? {
+            let version = resolved_version(state, &version).await?;
+            if !crate::domain::services::php::frankenphp::is_installed(&version)
+                && !installed.contains(&version)
+                && !missing.contains(&version)
+            {
+                missing.push(version);
+            }
+        }
+        if missing.is_empty() {
+            return Ok(guard);
+        }
+        drop(guard);
+        for version in missing {
+            prepare_frankenphp(state, &version).await?;
+            installed.insert(version);
+        }
+    }
 }
 
 /// Whether a native project on the default PHP version runs its own Octane
@@ -574,5 +653,113 @@ mod tests {
                 "{failed:?} records the failure under the project"
             );
         }
+    }
+
+    #[sqlx::test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows has no native FrankenPHP: nothing is installed before the lock"
+    )]
+    async fn the_frankenphp_a_gesture_needs_is_read_under_the_lock_and_installed_outside(
+        pool: SqlitePool,
+    ) {
+        if paths::app_data_dir().is_err() {
+            paths::init_test_app_data_dir(tempfile::tempdir().expect("app data").keep());
+        }
+        let emitter: EventEmitter = Arc::new(|_: &str, _: serde_json::Value| {});
+        let state = AppState::new(pool, emitter);
+        let repo = SqliteProjectRepository::new(state.db.clone());
+
+        // A FrankenPHP already installed: the lock is taken at once, and held.
+        let installed = repo
+            .create(
+                CreateProjectRequest {
+                    name: "installed".into(),
+                    path: tempfile::tempdir()
+                        .expect("tree")
+                        .keep()
+                        .display()
+                        .to_string(),
+                    watched_directory_id: None,
+                    mode: DevMode::Native,
+                    container_born_on: false,
+                    octane: true,
+                },
+                "https://installed.dev.localhost",
+                "9.91",
+            )
+            .await
+            .expect("create project");
+        let binary = crate::domain::services::php::frankenphp::binary_path("9.91").expect("path");
+        std::fs::create_dir_all(binary.parent().expect("directory")).expect("directory");
+        std::fs::write(&binary, b"").expect("binary");
+        let guard = lock_with_frankenphp(&state, FrankenphpNeed::Project(&installed.id))
+            .await
+            .expect("installed");
+        assert!(state.mode_switch_lock.try_lock().is_err());
+        drop(guard);
+
+        // A missing one is installed outside the lock: one that cannot be
+        // refuses the gesture, and the lock is free again.
+        let missing = repo
+            .create(
+                CreateProjectRequest {
+                    name: "missing".into(),
+                    path: tempfile::tempdir()
+                        .expect("tree")
+                        .keep()
+                        .display()
+                        .to_string(),
+                    watched_directory_id: None,
+                    mode: DevMode::Native,
+                    container_born_on: false,
+                    octane: false,
+                },
+                "https://missing.dev.localhost",
+                "9.92",
+            )
+            .await
+            .expect("create project");
+        assert!(
+            lock_with_frankenphp(&state, FrankenphpNeed::Project(&missing.id))
+                .await
+                .is_err()
+        );
+        assert!(state.mode_switch_lock.try_lock().is_ok());
+
+        // A new default is needed only once a native project on the default
+        // runs Octane, read when the lock is taken.
+        let on_default = repo
+            .create(
+                CreateProjectRequest {
+                    name: "default".into(),
+                    path: tempfile::tempdir()
+                        .expect("tree")
+                        .keep()
+                        .display()
+                        .to_string(),
+                    watched_directory_id: None,
+                    mode: DevMode::Native,
+                    container_born_on: false,
+                    octane: false,
+                },
+                "https://default.dev.localhost",
+                VERSION_DEFAULT,
+            )
+            .await
+            .expect("create project");
+        drop(
+            lock_with_frankenphp(&state, FrankenphpNeed::NewDefault("9.93"))
+                .await
+                .expect("no server on the default"),
+        );
+        repo.set_octane(&on_default.id, true)
+            .await
+            .expect("set octane");
+        assert!(
+            lock_with_frankenphp(&state, FrankenphpNeed::NewDefault("9.93"))
+                .await
+                .is_err()
+        );
     }
 }

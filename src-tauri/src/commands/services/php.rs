@@ -33,13 +33,6 @@ fn require_installed(version: &str) -> Result<()> {
 #[specta::specta]
 pub async fn set_default_php_version(version: String, state: State<'_, AppState>) -> Result<()> {
     require_installed(&version)?;
-    // A native Octane server on the default starts again on the FrankenPHP
-    // of the new one: installed first, outside the mode lock, and a default
-    // whose FrankenPHP cannot be installed is refused before anything is
-    // persisted, as a project's own version change is (ADR 0028).
-    if crate::commands::services::native_octane::default_version_runs_native_octane(&state).await? {
-        crate::commands::services::native_octane::prepare_frankenphp(&state, &version).await?;
-    }
     // Validation and persistence run under the mode switch lock, exactly
     // like a project's own version change: every default-version project
     // resolves its pod image from this setting, and a container project on
@@ -51,7 +44,17 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
     // not be tagged as unrepaired debt (review of PR #63).
     let mut mutation_unrepaired = false;
     let container_default = {
-        let _mode_guard = state.mode_switch_lock.lock().await;
+        // A native Octane server on the default starts again on the
+        // FrankenPHP of the new one, installed outside the mode lock. The
+        // need is read again under the lock, so a project on the default
+        // that turns Octane on meanwhile has it too. A default whose
+        // FrankenPHP cannot be installed is refused before anything is
+        // persisted, as a project's own version change is (ADR 0028).
+        let _mode_guard = crate::commands::services::native_octane::lock_with_frankenphp(
+            &state,
+            crate::commands::services::native_octane::FrankenphpNeed::NewDefault(&version),
+        )
+        .await?;
         // An unreadable listing must not pass for "no container project":
         // that would skip the image guard, persist an unsupported default
         // and report success (review of PR #63).

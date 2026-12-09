@@ -258,16 +258,24 @@ pub(crate) async fn apply_project_octane(
             ))
             .into());
         }
-        // A native project's FrankenPHP is installed before the mode lock
-        // and before the flag is saved: a slow download queues no gesture,
-        // and one that fails leaves Octane off (ADR 0028).
-        crate::commands::services::native_octane::prepare_native_octane(state, &project).await?;
     }
     {
         // The flag is saved under the mode lock, and the native server
         // follows it there: a switch of the project either completes first,
         // and the project is native below, or runs after and reads the flag.
-        let _mode_guard = state.mode_switch_lock.lock().await;
+        // A native project's FrankenPHP, of the version it runs on under
+        // the lock, is installed outside it and before the flag is saved: a
+        // slow download queues no gesture, and one that fails leaves Octane
+        // off (ADR 0028).
+        let _mode_guard = if octane {
+            crate::commands::services::native_octane::lock_with_frankenphp(
+                state,
+                crate::commands::services::native_octane::FrankenphpNeed::Project(id),
+            )
+            .await?
+        } else {
+            state.mode_switch_lock.lock().await
+        };
         state.projects.service.set_octane(id, octane).await?;
         // A native project is served by its own Octane server once the flag
         // is on, and by the PHP-FPM of its version again once it is off
