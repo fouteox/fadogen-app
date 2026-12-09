@@ -261,7 +261,9 @@ async fn get_node_id(cli: &impl GarageCli) -> Result<String> {
 
 /// The version `garage layout show` asks to apply the staged role changes
 /// at, none when it stages nothing: Garage then prints only its current
-/// layout version, and no `apply --version` line.
+/// layout version, and no `apply --version` line. An `apply --version` line
+/// without a version this code reads is an error, never taken for a layout
+/// with nothing staged.
 async fn staged_layout_version(cli: &impl GarageCli) -> Result<Option<u32>> {
     let output = cli.run(&["layout", "show"]).await?;
 
@@ -276,19 +278,22 @@ async fn staged_layout_version(cli: &impl GarageCli) -> Result<Option<u32>> {
     let stdout = &output.stdout;
     debug!("[Garage] Layout show output:\n{}", stdout);
 
-    for line in stdout.lines() {
-        if !line.contains("apply --version") {
-            continue;
-        }
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if let Some(idx) = parts.iter().position(|&p| p == "--version")
-            && let Some(version) = parts.get(idx + 1).and_then(|v| v.parse::<u32>().ok())
-        {
-            return Ok(Some(version));
-        }
-    }
-
-    Ok(None)
+    let Some(line) = stdout.lines().find(|line| line.contains("apply --version")) else {
+        return Ok(None);
+    };
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    parts
+        .iter()
+        .position(|&p| p == "--version")
+        .and_then(|idx| parts.get(idx + 1))
+        .and_then(|v| v.parse::<u32>().ok())
+        .map(Some)
+        .ok_or_else(|| {
+            ServiceError::InitFailed(format!(
+                "layout show asks to apply a version it does not give: {}",
+                line.trim()
+            ))
+        })
 }
 
 #[cfg(test)]
@@ -401,6 +406,50 @@ Current cluster layout version: 1
                 ["key", "import", ..] | ["key", "allow", ..] => answer(true, "", ""),
                 other => panic!("no recorded answer for garage {other:?}"),
             })
+        }
+    }
+
+    /// A node whose `layout show` prints the given text.
+    struct ShowOnly(&'static str);
+
+    impl GarageCli for ShowOnly {
+        async fn run(&self, args: &[&str]) -> Result<CliOutput> {
+            assert_eq!(args, ["layout", "show"]);
+            Ok(CliOutput {
+                success: true,
+                stdout: self.0.into(),
+                stderr: String::new(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_staged_version_is_the_one_layout_show_asks_for() {
+        assert_eq!(
+            staged_layout_version(&ShowOnly(SHOW_STAGED)).await.unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            staged_layout_version(&ShowOnly(SHOW_APPLIED))
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn an_apply_line_without_a_version_is_an_error() {
+        for show in [
+            "To enact the staged role changes, type:\n\n    garage layout apply --version\n",
+            "To enact the staged role changes, type:\n\n    garage layout apply --version <n>\n",
+        ] {
+            let error = staged_layout_version(&ShowOnly(show))
+                .await
+                .expect_err("an unreadable version");
+            assert!(
+                matches!(&error, ServiceError::InitFailed(detail) if detail.contains("apply --version")),
+                "{error:?}"
+            );
         }
     }
 
