@@ -258,6 +258,8 @@ mod unsupported {
 
         pub async fn stop(&self, _project_id: &str) {}
 
+        pub async fn stop_and_free(&self, _project_id: &str, _ports: &[u16]) {}
+
         pub async fn stop_all(&self) {}
 
         pub fn project_ids(&self) -> Vec<String> {
@@ -449,6 +451,26 @@ mod supervision {
         /// included. Stopping nothing is nothing.
         pub async fn stop(&self, project_id: &str) {
             let _gesture = self.gestures.lock().await;
+            self.stop_locked(project_id).await;
+        }
+
+        /// Stops the project's server, then frees `ports`, the project's
+        /// pair, from a server an app killed without its shutdown left
+        /// behind: a PHP or a FrankenPHP still holding one is killed, and
+        /// another program holding one is left alone. A project whose server
+        /// must not run goes through here, so a leftover cannot keep serving
+        /// beside its pod.
+        pub async fn stop_and_free(&self, project_id: &str, ports: &[u16]) {
+            let _gesture = self.gestures.lock().await;
+            self.stop_locked(project_id).await;
+            for &port in ports {
+                if let Err(e) = free_port(port).await {
+                    log::warn!("[Octane] Port {port} of {project_id} not freed: {e}");
+                }
+            }
+        }
+
+        async fn stop_locked(&self, project_id: &str) {
             let record = self.records.lock().remove(project_id);
             if let Some(Record::Running { child, pid, .. }) = record {
                 log::info!("[Octane] Stopping the server of {project_id} (PID {pid})");

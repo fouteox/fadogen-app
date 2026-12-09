@@ -162,7 +162,7 @@ pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) ->
             .write()
             .await
             .remove(&project.id);
-        state.projects.native_octane.stop(&project.id).await;
+        crate::commands::services::native_octane::stop_native_octane(&state, project).await;
         crate::commands::services::cloudflared::teardown_project_tunnel(&state, project).await;
         state.emitter.emit_serialized(
             events::PROJECT_DELETED,
@@ -208,18 +208,27 @@ pub async fn acknowledge_project_mode_notice(
     Ok(state.projects.service.get_project(&id).await?)
 }
 
-/// Sets the project's Octane opt-in (ADR 0014): the flag is persisted,
-/// then the recorded pod, if any, in Container mode, is redeposited so
-/// its PHP member follows the flag (octane:start or the classic image
-/// CMD), and the native watcher is reconciled (ADR 0018). Outside
-/// Container mode, or before any deposit, the flag simply waits for the
-/// next deposit.
+/// Sets the project's Octane opt-in (ADR 0014, ADR 0028): the flag is
+/// persisted, then a native project's own Octane server starts or stops and
+/// the Proxy local follows it, and the recorded pod, if any, in Container
+/// mode, is redeposited so its PHP member follows the flag (octane:start or
+/// the classic image CMD). The watcher of ADR 0018 is reconciled in both
+/// modes. Before any deposit, the pod's flag waits for the next deposit.
 #[tauri::command]
 #[specta::specta]
 pub async fn set_project_octane(
     id: String,
     octane: bool,
     state: State<'_, AppState>,
+) -> Result<Project> {
+    apply_project_octane(&state, &id, octane).await
+}
+
+/// [`set_project_octane`] on the application state.
+pub(crate) async fn apply_project_octane(
+    state: &AppState,
+    id: &str,
+    octane: bool,
 ) -> Result<Project> {
     use crate::domain::services::error::ServiceError;
     use crate::domain::services::mode::manager::ProjectSwitch;
@@ -229,7 +238,7 @@ pub async fn set_project_octane(
         // member: refused before anything is persisted (review of PR #64).
         // The check reads composer.json best effort; unreadable refuses
         // conservatively. Disabling needs no package.
-        let project = state.projects.service.get_project(&id).await?;
+        let project = state.projects.service.get_project(id).await?;
         if !crate::domain::services::mode::octane::octane_dependency_declared(std::path::Path::new(
             &project.path,
         )) {
@@ -241,35 +250,34 @@ pub async fn set_project_octane(
             .into());
         }
     }
-    state.projects.service.set_octane(&id, octane).await?;
+    state.projects.service.set_octane(id, octane).await?;
     // A native project is served by its own Octane server once the flag is
     // on, and by the PHP-FPM of its version again once it is off (ADR 0028):
     // the server starts before the Proxy local renders the project to it,
     // and stops once it renders the project to its FPM.
-    if state.projects.service.get_project(&id).await?.mode == DevMode::Native {
+    if state.projects.service.get_project(id).await?.mode == DevMode::Native {
         let _mode_guard = state.mode_switch_lock.lock().await;
         let started = if octane {
-            crate::commands::services::native_octane::reconcile_native_octane(&state, &id).await
+            crate::commands::services::native_octane::reconcile_native_octane(state, id).await
         } else {
             Ok(())
         };
-        let proxied =
-            reconcile_project_caddyfile(&state.db, &id, state.caddy.running.clone()).await;
+        let proxied = reconcile_project_caddyfile(&state.db, id, state.caddy.running.clone()).await;
         if !octane {
-            crate::commands::services::native_octane::reconcile_native_octane(&state, &id).await?;
+            crate::commands::services::native_octane::reconcile_native_octane(state, id).await?;
         }
         if let Err(failure) = started {
             let failure: crate::error::AppError = failure.into();
             state
-                .record_project_reconciliation_error(&id, &failure)
+                .record_project_reconciliation_error(id, &failure)
                 .await;
             return Err(failure);
         }
         proxied?;
     }
     match crate::commands::services::mode::switch_project_target(
-        &state,
-        &id,
+        state,
+        id,
         crate::domain::services::mode::manager::ProjectTarget::ContainerRecorded,
     )
     .await
@@ -277,7 +285,7 @@ pub async fn set_project_octane(
         // The redeposit ran: like the interrupteur, a completed gesture
         // resolves THIS project's pending failure (review of PR #63).
         Ok(ProjectSwitch::Applied) => {
-            state.clear_project_reconciliation_error(&id).await;
+            state.clear_project_reconciliation_error(id).await;
         }
         // Nothing to drive: the flag is saved, the next deposit applies it.
         Ok(ProjectSwitch::NotInContainerMode | ProjectSwitch::NotDeposited) => {}
@@ -289,12 +297,12 @@ pub async fn set_project_octane(
             // The flag IS persisted but the pod still runs the previous
             // command: recorded under the project, like a failed toggle.
             state
-                .record_project_reconciliation_error(&id, &failure)
+                .record_project_reconciliation_error(id, &failure)
                 .await;
             return Err(failure);
         }
     }
-    Ok(state.projects.service.get_project(&id).await?)
+    Ok(state.projects.service.get_project(id).await?)
 }
 
 /// Validates and persists a project's PHP version, and starts its FPM when
@@ -487,7 +495,12 @@ pub async fn delete_project(id: String, state: State<'_, AppState>) -> Result<()
     // keep firing execs at the pod the sweep below removes (ADR 0018).
     state.projects.octane_watchers.write().await.remove(&id);
     // So does its native Octane server, which serves a project that is gone.
-    state.projects.native_octane.stop(&id).await;
+    match &project {
+        Some(project) => {
+            crate::commands::services::native_octane::stop_native_octane(&state, project).await;
+        }
+        None => state.projects.native_octane.stop(&id).await,
+    }
     if let Some(project) = &project {
         crate::commands::services::cloudflared::teardown_project_tunnel(&state, project).await;
     }

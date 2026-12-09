@@ -25,6 +25,26 @@ pub(crate) fn wants_native_octane(project: &Project) -> bool {
     cfg!(not(windows)) && project.mode == DevMode::Native && project.octane
 }
 
+/// The pair of loopback ports a project's native server was given, once
+/// allocated.
+fn octane_ports(project: &Project) -> Vec<u16> {
+    [project.octane_port, project.octane_admin_port]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// Stops a project's native server and frees its ports from a leftover of
+/// an app killed without its shutdown: what a project whose server must not
+/// run goes through, entering its pod, removed, or Octane off.
+pub(crate) async fn stop_native_octane(state: &AppState, project: &Project) {
+    state
+        .projects
+        .native_octane
+        .stop_and_free(&project.id, &octane_ports(project))
+        .await;
+}
+
 /// The PHP version a native project runs on, its own or the default one.
 async fn project_php_version(state: &AppState, project: &Project) -> ServiceResult<String> {
     if project.php_version == VERSION_DEFAULT {
@@ -87,7 +107,7 @@ pub(crate) async fn reconcile_native_octane(
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
     if !wants_native_octane(&project) {
-        state.projects.native_octane.stop(project_id).await;
+        stop_native_octane(state, &project).await;
         return Ok(());
     }
     match state.projects.native_octane.state(project_id) {
@@ -105,7 +125,8 @@ pub(crate) async fn restart_native_octane(state: &AppState, project_id: &str) ->
 
 /// Starts the server of every native project with Octane on, at the
 /// launch, then renders each to it. A failure is recorded under its
-/// project, whose page and banner show it.
+/// project, whose page and banner show it. The ports of every other project
+/// that was given a pair are freed from a server a killed app left behind.
 pub(crate) async fn start_all_native_octane(state: &AppState) {
     let projects = match state.projects.service.list_projects().await {
         Ok(projects) => projects,
@@ -114,6 +135,13 @@ pub(crate) async fn start_all_native_octane(state: &AppState) {
             return;
         }
     };
+    for project in projects
+        .iter()
+        .filter(|project| !wants_native_octane(project) && project.octane_port.is_some())
+    {
+        let _mode_guard = state.mode_switch_lock.lock().await;
+        stop_native_octane(state, project).await;
+    }
     for project in projects
         .iter()
         .filter(|project| wants_native_octane(project))

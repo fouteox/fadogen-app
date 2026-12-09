@@ -405,4 +405,25 @@ mod supervision {
         );
         assert_eq!(servers.state("project-1"), NativeOctaneState::Stopped);
     }
+
+    #[tokio::test]
+    async fn freeing_the_ports_of_a_project_leaves_another_program_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let launch = fake_launch(root.path(), "sleep 600", 22500);
+        // This test process holds the admin port: not a PHP, never killed.
+        let held =
+            TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, launch.admin_port)).unwrap();
+        let servers = NativeOctaneServers::default();
+
+        servers
+            .stop_and_free("project-1", &[launch.port, launch.admin_port])
+            .await;
+
+        assert_eq!(servers.state("project-1"), NativeOctaneState::Stopped);
+        assert_eq!(held.local_addr().unwrap().port(), launch.admin_port);
+        assert!(
+            TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, launch.admin_port)).is_err(),
+            "the port is still held by its program"
+        );
+    }
 }

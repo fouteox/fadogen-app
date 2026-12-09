@@ -1084,11 +1084,27 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
     }
 
     async fn stop_native_octane(&mut self) {
-        self.state
+        match self
+            .state
             .projects
-            .native_octane
-            .stop(self.project_id)
-            .await;
+            .service
+            .get_project(self.project_id)
+            .await
+        {
+            Ok(project) => {
+                crate::commands::services::native_octane::stop_native_octane(self.state, &project)
+                    .await;
+            }
+            // Without its row, the server of this launch stops all the same.
+            Err(e) => {
+                log::warn!("[Octane] Project not read, its ports left as they are: {e}");
+                self.state
+                    .projects
+                    .native_octane
+                    .stop(self.project_id)
+                    .await;
+            }
+        }
     }
 
     async fn start_native_octane(&mut self) -> ServiceResult<()> {
