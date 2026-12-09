@@ -129,6 +129,9 @@ pub(crate) enum FrankenphpNeed<'a> {
     /// The one of this version, when a native project on the default runs
     /// its own Octane server: a change of the default.
     NewDefault(&'a str),
+    /// The one of the version the project of this id runs its native
+    /// Octane server on, when it runs one: a start from the project page.
+    Server(&'a str),
 }
 
 /// The PHP versions whose FrankenPHP `need` names now, the `default`
@@ -146,6 +149,14 @@ async fn needed_versions(state: &AppState, need: FrankenphpNeed<'_>) -> Result<V
         FrankenphpNeed::NewDefault(version) => {
             if default_version_runs_native_octane(state).await? {
                 vec![version.to_string()]
+            } else {
+                Vec::new()
+            }
+        }
+        FrankenphpNeed::Server(id) => {
+            let project = state.projects.service.get_project(id).await?;
+            if wants_native_octane(&project) {
+                vec![project.php_version]
             } else {
                 Vec::new()
             }
@@ -219,34 +230,79 @@ pub(crate) async fn prepare_native_octane(
 
 /// Starts a project's server: the FrankenPHP of its version installed on
 /// demand, the Caddyfile rendered from the stub of its Octane, then the
-/// server, once it listens on both its ports. When another program took a
-/// port of the pair since its allocation, the project trades the pair for a
-/// free one and the Proxy local and a running tunnel follow it: a route
-/// left on that port would reach the other program (ADR 0028).
+/// server, once it listens on both its ports. The Proxy local and a running
+/// tunnel follow a pair this start drew, once the server listens on it.
+/// When another program took a port of the pair since its allocation, the
+/// project trades the pair for a free one: a route left on that port would
+/// reach the other program (ADR 0028).
 async fn start_native_octane(state: &AppState, project: &Project) -> ServiceResult<()> {
     let version = project_php_version(state, project).await?;
     crate::domain::services::php::frankenphp::ensure(&state.emitter, &version).await?;
+    let drawn = project.octane_port.is_none() || project.octane_admin_port.is_none();
     let launch = native_octane_launch(state, project).await?;
     let pair = (launch.port, launch.admin_port);
     match start_on_its_ports(state, project, launch).await {
+        Ok(()) => {
+            if drawn {
+                follow_octane_ports(state, &project.id).await;
+            }
+            Ok(())
+        }
         Err(ServiceError::PortInUse { port, process_info }) => {
             log::warn!(
                 "[Octane] Port {port} of {} is held by {process_info}: the server takes another pair",
                 project.name
             );
-            SqliteProjectRepository::new(state.db.clone())
-                .release_octane_ports(&project.id, pair.0, pair.1)
-                .await
-                .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-            let started = match native_octane_launch(state, project).await {
-                Ok(launch) => start_on_its_ports(state, project, launch).await,
-                Err(failure) => Err(failure),
-            };
+            release_pair(state, project, pair).await?;
+            let traded = start_on_a_new_pair(state, project).await;
+            if traded.is_err() {
+                ensure_fpm(state, project).await.unwrap_or_else(|e| {
+                    log::warn!(
+                        "[Octane] The PHP-FPM of {} did not start: {e}",
+                        project.name
+                    )
+                });
+            }
             follow_octane_ports(state, &project.id).await;
-            started
+            traded
         }
-        other => other,
+        Err(failure) => Err(failure),
     }
+}
+
+/// Draws a new pair for a project and starts its server there. A server
+/// that does not start gives the pair back: the row holds none, so the
+/// Proxy local and a running tunnel render the project to the PHP-FPM of
+/// its version, and the next start draws a pair again.
+async fn start_on_a_new_pair(state: &AppState, project: &Project) -> ServiceResult<()> {
+    let launch = native_octane_launch(state, project).await?;
+    let pair = (launch.port, launch.admin_port);
+    let started = start_on_its_ports(state, project, launch).await;
+    if started.is_err()
+        && let Err(e) = release_pair(state, project, pair).await
+    {
+        log::warn!(
+            "[Octane] The pair of {} that no server listens on stays in its row: {e}",
+            project.name
+        );
+    }
+    started
+}
+
+/// Clears a project's pair from its row, when the row still holds it.
+async fn release_pair(state: &AppState, project: &Project, pair: (u16, u16)) -> ServiceResult<()> {
+    SqliteProjectRepository::new(state.db.clone())
+        .release_octane_ports(&project.id, pair.0, pair.1)
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))
+}
+
+/// Starts the PHP-FPM of the version a native project runs on, its own or
+/// the default one, when it does not run yet: what serves the project once
+/// it leaves its Octane server.
+pub(crate) async fn ensure_fpm(state: &AppState, project: &Project) -> ServiceResult<()> {
+    let version = project_php_version(state, project).await?;
+    crate::domain::services::php::start_fpm_internal(&version, state.php.running_fpm.clone()).await
 }
 
 /// Writes the Caddyfile of a launch and starts its server.
@@ -623,14 +679,16 @@ pub async fn get_native_octane_state(
 
 /// Starts a project's native Octane server again, the gesture of its page
 /// after it exited or never started, then renders the project to it. Under
-/// the mode switch lock, as every gesture that moves a project's server.
+/// the mode switch lock, as every gesture that moves a project's server,
+/// with the FrankenPHP of the version its row names under the lock
+/// installed outside it (ADR 0028).
 #[tauri::command]
 #[specta::specta]
 pub async fn restart_native_octane_server(
     id: String,
     state: State<'_, AppState>,
 ) -> Result<NativeOctaneState> {
-    let _mode_guard = state.mode_switch_lock.lock().await;
+    let _mode_guard = lock_with_frankenphp(&state, FrankenphpNeed::Server(&id)).await?;
     let restarted = restart_native_octane(&state, &id).await;
     caddy::reconcile_and_reload_project(&state.db, &id, state.caddy.running.clone()).await?;
     restarted?;
@@ -812,6 +870,198 @@ mod tests {
             lock_with_frankenphp(&state, FrankenphpNeed::NewDefault("9.93"))
                 .await
                 .is_err()
+        );
+    }
+
+    /// A native project with Octane on, on PHP `version`, whose FrankenPHP
+    /// is installed, whose tree holds an Octane stub, and whose `php` is a
+    /// shell script running `script`.
+    #[cfg(unix)]
+    async fn project_on_a_fake_php(
+        repo: &SqliteProjectRepository,
+        name: &str,
+        version: &str,
+        script: &str,
+    ) -> Project {
+        use std::os::unix::fs::PermissionsExt;
+        let frankenphp = crate::domain::services::php::frankenphp::binary_path(version)
+            .expect("frankenphp path");
+        let directory = frankenphp.parent().expect("frankenphp directory");
+        std::fs::create_dir_all(directory.join("extensions")).expect("frankenphp directory");
+        std::fs::write(&frankenphp, b"").expect("frankenphp");
+        std::fs::write(directory.join(".archive-sha256"), b"0").expect("marker");
+        let php = paths::php_binary_path(version, "cli").expect("php path");
+        std::fs::create_dir_all(php.parent().expect("php directory")).expect("php directory");
+        std::fs::write(&php, format!("#!/bin/sh\n{script}\n")).expect("php");
+        std::fs::set_permissions(&php, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let tree = tempfile::tempdir().expect("project tree").keep();
+        let stub = tree.join(native_octane::OCTANE_STUB);
+        std::fs::create_dir_all(stub.parent().expect("stub directory")).expect("stub directory");
+        std::fs::write(
+            &stub,
+            "{\n\t{$CADDY_GLOBAL_OPTIONS}\n\n\tfrankenphp {\n\t}\n}\n",
+        )
+        .expect("stub");
+        repo.create(
+            CreateProjectRequest {
+                name: name.into(),
+                path: tree.display().to_string(),
+                watched_directory_id: None,
+                mode: DevMode::Native,
+                container_born_on: false,
+                octane: true,
+            },
+            &format!("https://{name}.dev.localhost"),
+            version,
+        )
+        .await
+        .expect("create project")
+    }
+
+    /// The server port of a project's row, held by this test process: a
+    /// program that is not a server the app left.
+    #[cfg(unix)]
+    async fn hold_server_port(
+        repo: &SqliteProjectRepository,
+        id: &str,
+    ) -> ((u16, u16), std::net::TcpListener) {
+        let pair = ensure_octane_ports(repo, id).await.expect("ports");
+        let held = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, pair.0))
+            .expect("hold the server port");
+        (pair, held)
+    }
+
+    // The fake `php` is a shell script, made executable through the Unix
+    // permissions: this test does not compile on Windows.
+    #[cfg(unix)]
+    #[sqlx::test]
+    async fn a_traded_pair_is_published_only_once_a_server_listens_on_it(pool: SqlitePool) {
+        if paths::app_data_dir().is_err() {
+            paths::init_test_app_data_dir(tempfile::tempdir().expect("app data").keep());
+        }
+        let emitter: EventEmitter = Arc::new(|_: &str, _: serde_json::Value| {});
+        let state = AppState::new(pool, emitter);
+        let repo = SqliteProjectRepository::new(state.db.clone());
+
+        // A server that does not start on the new pair gives it back: the
+        // row holds no pair, so the project renders to its PHP-FPM and no
+        // route reaches the program that took the old one.
+        let failing = project_on_a_fake_php(&repo, "failing", "9.95", "exit 3").await;
+        let (_, _held) = hold_server_port(&repo, &failing.id).await;
+        let failing = state
+            .projects
+            .service
+            .get_project(&failing.id)
+            .await
+            .expect("project");
+        start_native_octane(&state, &failing)
+            .await
+            .expect_err("no server listens on the new pair");
+        let after = state
+            .projects
+            .service
+            .get_project(&failing.id)
+            .await
+            .expect("project");
+        assert_eq!((after.octane_port, after.octane_admin_port), (None, None));
+        assert!(after.octane, "Octane stays as the developer set it");
+
+        // A server that listens on the new pair keeps it in the row.
+        let listener = tempfile::tempdir()
+            .expect("listener")
+            .keep()
+            .join("listen.py");
+        std::fs::write(
+            &listener,
+            "import socket, sys, time\n\
+             held = []\n\
+             for argument in sys.argv[1:]:\n\
+             \x20   for option in ('--port=', '--admin-port='):\n\
+             \x20       if argument.startswith(option):\n\
+             \x20           s = socket.socket()\n\
+             \x20           s.bind(('127.0.0.1', int(argument[len(option):])))\n\
+             \x20           s.listen()\n\
+             \x20           held.append(s)\n\
+             time.sleep(600)\n",
+        )
+        .expect("listener");
+        let listening = project_on_a_fake_php(
+            &repo,
+            "listening",
+            "9.96",
+            &format!("exec python3 '{}' \"$@\"", listener.display()),
+        )
+        .await;
+        let (taken, _held) = hold_server_port(&repo, &listening.id).await;
+        let listening = state
+            .projects
+            .service
+            .get_project(&listening.id)
+            .await
+            .expect("project");
+        let started = start_native_octane(&state, &listening).await;
+        let after = state
+            .projects
+            .service
+            .get_project(&listening.id)
+            .await
+            .expect("project");
+        state.projects.native_octane.stop(&listening.id).await;
+        started.expect("the server listens on the new pair");
+        let traded = (
+            after.octane_port.expect("server port"),
+            after.octane_admin_port.expect("admin port"),
+        );
+        assert_ne!(traded.0, taken.0);
+        assert_ne!(traded.1, taken.0);
+    }
+
+    #[sqlx::test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows has no native Octane yet: Octane off never leaves a server"
+    )]
+    async fn octane_stays_on_when_the_php_fpm_that_would_serve_the_project_cannot_start(
+        pool: SqlitePool,
+    ) {
+        if paths::app_data_dir().is_err() {
+            paths::init_test_app_data_dir(tempfile::tempdir().expect("app data").keep());
+        }
+        let emitter: EventEmitter = Arc::new(|_: &str, _: serde_json::Value| {});
+        let state = AppState::new(pool, emitter);
+        let repo = SqliteProjectRepository::new(state.db.clone());
+        // A native project with Octane on, on a PHP version whose FPM is not
+        // installed.
+        let project = repo
+            .create(
+                CreateProjectRequest {
+                    name: "served".into(),
+                    path: tempfile::tempdir()
+                        .expect("tree")
+                        .keep()
+                        .display()
+                        .to_string(),
+                    watched_directory_id: None,
+                    mode: DevMode::Native,
+                    container_born_on: false,
+                    octane: true,
+                },
+                "https://served.dev.localhost",
+                "9.97",
+            )
+            .await
+            .expect("create project");
+        crate::commands::projects::apply_project_octane(&state, &project.id, false)
+            .await
+            .expect_err("no PHP-FPM serves the project without its server");
+        assert!(
+            state
+                .projects
+                .service
+                .get_project(&project.id)
+                .await
+                .expect("project")
+                .octane
         );
     }
 }

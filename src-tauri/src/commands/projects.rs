@@ -276,6 +276,16 @@ pub(crate) async fn apply_project_octane(
         } else {
             state.mode_switch_lock.lock().await
         };
+        // A native project leaving its Octane server is served by the
+        // PHP-FPM of its version again: that FPM runs before the flag is
+        // saved, and one that cannot start leaves Octane on, the project on
+        // the server that serves it (ADR 0028).
+        if !octane {
+            let project = state.projects.service.get_project(id).await?;
+            if crate::commands::services::native_octane::wants_native_octane(&project) {
+                crate::commands::services::native_octane::ensure_fpm(state, &project).await?;
+            }
+        }
         state.projects.service.set_octane(id, octane).await?;
         // A native project is served by its own Octane server once the flag
         // is on, and by the PHP-FPM of its version again once it is off

@@ -331,6 +331,61 @@ pub async fn get_php_fpm_status(version: String, state: State<'_, AppState>) -> 
     }
 }
 
+/// The locks a PHP removal runs under, the native line gate then the mode
+/// switch lock, with the native Octane servers the removal moves, read under
+/// them. Each of these servers starts again on the version its project moves
+/// to, the default or its successor, whose FrankenPHP is installed outside
+/// the locks: a missing one drops both for its download, then the servers are
+/// read again, so a gesture in between costs another round. Each version is
+/// installed once, so the rounds end. A removal that would move a server to a
+/// FrankenPHP that cannot be installed is refused before anything is removed,
+/// as a version change is (ADR 0028).
+async fn lock_for_removal<'a>(
+    state: &'a AppState,
+    version: &str,
+) -> Result<(
+    tokio::sync::RwLockWriteGuard<'a, ()>,
+    tokio::sync::MutexGuard<'a, ()>,
+    Vec<String>,
+)> {
+    let mut installed = std::collections::HashSet::new();
+    loop {
+        // The line gate is taken before the mode lock, as a native gesture
+        // takes it: no project is between its plan and its mode write while
+        // its line goes.
+        let line = state.php.native_line_gate.write().await;
+        let mode_guard = state.mode_switch_lock.lock().await;
+        let moved_servers =
+            crate::commands::services::native_octane::native_octane_on_version(state, version)
+                .await?;
+        let destination = if moved_servers.is_empty() {
+            None
+        } else {
+            let default =
+                crate::domain::services::php::repository::get_default_php_version(&state.db)
+                    .await?;
+            if default == version {
+                state.php.service.removal_successor(version).await?
+            } else {
+                Some(default)
+            }
+        };
+        match destination {
+            Some(destination)
+                if !crate::domain::services::php::frankenphp::is_installed(&destination)
+                    && !installed.contains(&destination) =>
+            {
+                drop(mode_guard);
+                drop(line);
+                crate::commands::services::native_octane::prepare_frankenphp(state, &destination)
+                    .await?;
+                installed.insert(destination);
+            }
+            _ => return Ok((line, mode_guard, moved_servers)),
+        }
+    }
+}
+
 /// Removes an installed PHP version.
 #[tauri::command]
 #[specta::specta]
@@ -346,32 +401,8 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
     // rewrite, pinned-row reset) itself failed: a fully repaired removal
     // must not be tagged as unrepaired debt (review of PR #63).
     let mut mutation_unrepaired = false;
-    // The native Octane servers on the removed version start again on the
-    // version their project moves to, the default or its successor, whose
-    // FrankenPHP is installed first, outside the locks: a removal that would
-    // move a server to a FrankenPHP that cannot be installed is refused
-    // before anything is removed, as a version change is (ADR 0028).
-    let moved_servers =
-        crate::commands::services::native_octane::native_octane_on_version(&state, &version)
-            .await?;
-    if !moved_servers.is_empty() {
-        let default =
-            crate::domain::services::php::repository::get_default_php_version(&state.db).await?;
-        let destination = if default == version {
-            state.php.service.removal_successor(&version).await?
-        } else {
-            Some(default)
-        };
-        if let Some(destination) = destination {
-            crate::commands::services::native_octane::prepare_frankenphp(&state, &destination)
-                .await?;
-        }
-    }
-    let (result, container_default) = {
-        // Taken before the mode lock, as a native gesture takes it: no
-        // project is between its plan and its mode write while its line goes.
-        let _line = state.php.native_line_gate.write().await;
-        let _mode_guard = state.mode_switch_lock.lock().await;
+    let (result, container_default, moved_servers) = {
+        let (_line, _mode_guard, moved_servers) = lock_for_removal(&state, &version).await?;
         let container_default = state
             .projects
             .service
@@ -535,7 +566,7 @@ be reset: {e}"
                 None
             }
         };
-        (result, container_default)
+        (result, container_default, moved_servers)
     };
 
     let reconcile = container_default
