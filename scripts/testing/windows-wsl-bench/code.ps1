@@ -157,11 +157,12 @@ function Invoke-RoundTrip([string] $transport) {
         $read
         $json = $read | ConvertFrom-Json -ErrorAction Stop
         # The peer the database of the pod sees, and the one the native
-        # MariaDB sees when the pod reaches it through the host gateway.
+        # MariaDB sees when the pod reaches it through the host gateway: the
+        # pod must arrive as localhost, the host its grants name.
         "db peer seen by the database of the pod: $($json.db_peer)"
         "peer seen by the native MariaDB: $($json.native_db_peer)"
         "remote address seen by the pod: $($json.remote_addr)"
-        if ("$($json.native_db_peer)" -notmatch '^192\.168\.127\.254 sees ') {
+        if ("$($json.native_db_peer)" -notmatch '^192\.168\.127\.254 sees localhost:\d+$') {
             Add-Failure "the pod reaches the native MariaDB through the host gateway over $transport"
         }
         if (-not "$($json.php)".StartsWith('8.4.')) { Add-Failure "PHP 8.4 in the pod over $transport" }
