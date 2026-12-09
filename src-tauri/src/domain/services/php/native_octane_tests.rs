@@ -173,9 +173,9 @@ fn the_server_starts_on_its_two_ports_and_its_rendered_caddyfile() {
 fn the_server_runs_with_the_native_ini_and_its_frankenphp_first_on_the_path() {
     let root = PathBuf::from("/data");
     let launch = launch(&root);
-    let command = launch
-        .start_command(Some(OsStr::new("/usr/local/bin:/usr/bin")))
-        .expect("command");
+    // Joined with the separator of the platform: `;` on Windows.
+    let inherited = std::env::join_paths(["/usr/local/bin", "/usr/bin"]).expect("a PATH");
+    let command = launch.start_command(Some(&inherited)).expect("command");
     let environment: std::collections::HashMap<&OsStr, Option<&OsStr>> =
         command.get_envs().collect();
     let path: Vec<PathBuf> =
@@ -205,9 +205,7 @@ fn the_server_runs_with_the_native_ini_and_its_frankenphp_first_on_the_path() {
         Some(root.join("native-octane/project-1/data").as_os_str())
     );
     // The reload runs with the very same environment.
-    let reload = launch
-        .reload_command(Some(OsStr::new("/usr/local/bin:/usr/bin")))
-        .expect("reload");
+    let reload = launch.reload_command(Some(&inherited)).expect("reload");
     let reload = reload.as_std();
     assert_eq!(
         reload.get_args().collect::<Vec<_>>(),
