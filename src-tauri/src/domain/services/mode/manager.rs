@@ -1742,7 +1742,11 @@ mod tests {
             .ssh_output(status()) // ready
             .ssh_output(status()) // node id
             .ssh_output(ok_ssh()) // layout assign
-            .ssh_output(ok_ssh()) // layout show
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                stdout: "    garage layout apply --version 1\n".into(),
+                stderr: String::new(),
+            }) // layout show, the role change staged
             .ssh_output(ok_ssh()) // layout apply
             .ssh_output(ok_ssh()) // key import
             .ssh_output(ok_ssh()) // key allow
