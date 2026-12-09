@@ -52,7 +52,9 @@ export FADOGEN_LINUX_BENCH_RELEASE=$release
 (cd ~/fadogen/src-tauri && nohup cargo test --locked --lib "$T::linux_bench_holds_native_octane" \
   -- --ignored --nocapture --exact >"$holder" 2>&1 </dev/null &)
 for _ in $(seq 1 180); do grep -q 'native octane held on\|panicked\|test result' "$holder" && break; sleep 2; done
-grep '\[bench\]\|panicked' "$holder" | cut -c1-400
+grep '\[bench\]' "$holder" | cut -c1-400
+# A panic keeps its message whole, on the lines after its location.
+grep -A 4 'panicked' "$holder"
 held=$(grep -o 'native octane held on [0-9]* admin [0-9]*' "$holder")
 if [ -z "$held" ]; then
   bench_failed "$T::linux_bench_holds_native_octane"

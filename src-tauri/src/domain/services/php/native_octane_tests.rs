@@ -198,11 +198,11 @@ fn the_server_runs_with_the_native_ini_and_its_frankenphp_first_on_the_path() {
     }
     assert_eq!(
         environment[OsStr::new("XDG_CONFIG_HOME")],
-        Some(root.join("native-octane/project-1/config").as_os_str())
+        Some(root.join("native-octane/project-1").join("config").as_os_str())
     );
     assert_eq!(
         environment[OsStr::new("XDG_DATA_HOME")],
-        Some(root.join("native-octane/project-1/data").as_os_str())
+        Some(root.join("native-octane/project-1").join("data").as_os_str())
     );
     // The reload runs with the very same environment.
     let reload = launch.reload_command(Some(&inherited)).expect("reload");
