@@ -327,6 +327,19 @@ impl SqliteProjectRepository {
         Ok(updated == 1)
     }
 
+    /// Whether any project holds `port`, for its pod or for its own native
+    /// Octane server.
+    pub async fn is_port_held(&self, port: u16) -> Result<bool> {
+        let held: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM projects \
+             WHERE ? IN (container_port, octane_port, octane_admin_port))",
+        )
+        .bind(port)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(held)
+    }
+
     /// Claims the two loopback ports of the project's native Octane server
     /// (ADR 0028) in one statement, like [`Self::try_claim_container_port`]:
     /// refused when the project already has its ports, or when any project

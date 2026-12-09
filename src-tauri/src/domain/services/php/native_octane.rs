@@ -132,9 +132,9 @@ pub struct OctaneLaunch {
     pub state_dir: PathBuf,
     pub port: u16,
     pub admin_port: u16,
-    /// The directory of the app's runtimes: a PHP or a FrankenPHP run from
-    /// there that holds a port of the pair is a server an earlier launch
-    /// left, see [`left_by_the_app`].
+    /// The directory of the app's runtimes: a FrankenPHP run from there on
+    /// this project's Caddyfile that holds a port of the pair is a server an
+    /// earlier launch left, see [`left_by_the_app`].
     pub bin_dir: PathBuf,
 }
 
@@ -235,24 +235,34 @@ pub fn write_caddyfile(project_path: &Path, extension_dir: &Path, target: &Path)
     Ok(())
 }
 
-/// Whether the program holding a port of a project's pair is a server an
-/// earlier launch of the app left: a PHP or a FrankenPHP whose executable
-/// lives under `bin_dir`, the app's runtimes. Any other holder keeps its
-/// port, a PHP the user runs on their own included, and refuses the start.
+/// Whether the program holding a port of a project's pair is the server an
+/// earlier launch of the app left for that project: a FrankenPHP whose
+/// executable lives under `bin_dir`, the app's runtimes, and whose
+/// `arguments` run the project's own `caddyfile`, which Octane passes with
+/// `-c` once resolved. Any other holder keeps its port and refuses the
+/// start: a PHP the user runs through the shim of the app included, though
+/// it runs from `bin_dir` too.
 #[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn left_by_the_app(
     user: &crate::domain::services::core::port_check::PortUser,
+    arguments: &[OsString],
     bin_dir: &Path,
+    caddyfile: &Path,
 ) -> bool {
-    let name = user.process_name.to_lowercase();
-    let runtime = name.contains("frankenphp") || name.contains("php");
+    let frankenphp = user.process_name.to_lowercase().contains("frankenphp");
     // A replaced binary still runs from where it was, which Linux reads
     // with a ` (deleted)` suffix on its last component only.
     let owned = user.exe_path.as_deref().is_some_and(|exe| {
         exe.starts_with(bin_dir)
             || std::fs::canonicalize(bin_dir).is_ok_and(|bin_dir| exe.starts_with(bin_dir))
     });
-    user.pid != 0 && runtime && owned
+    let resolved = std::fs::canonicalize(caddyfile).ok();
+    let runs_caddyfile = arguments.windows(2).any(|pair| {
+        pair[0] == "-c"
+            && (Path::new(&pair[1]) == caddyfile
+                || resolved.as_deref() == Some(Path::new(&pair[1])))
+    });
+    user.pid != 0 && frankenphp && owned && runs_caddyfile
 }
 
 #[cfg(unix)]
@@ -287,6 +297,7 @@ mod unsupported {
             _project_id: &str,
             _ports: &[u16],
             _bin_dir: &std::path::Path,
+            _caddyfile: &std::path::Path,
         ) {
         }
 
@@ -388,16 +399,17 @@ mod supervision {
 
         /// Starts the project's server and waits until it listens on both
         /// its ports. A server that already runs is left as it is. A port
-        /// held by a PHP or a FrankenPHP of the app's runtimes is freed
-        /// first: the pair is the project's alone, so its holder is a server
-        /// of this project that outlived an app killed without its shutdown.
+        /// held by a FrankenPHP of the app's runtimes running this project's
+        /// Caddyfile is freed first: it is a server of this project that
+        /// outlived an app killed without its shutdown, see
+        /// [`super::left_by_the_app`].
         pub async fn start(&self, launch: OctaneLaunch) -> Result<()> {
             let _gesture = self.gestures.lock().await;
             if self.is_running(&launch.project_id) {
                 return Ok(());
             }
             for port in [launch.port, launch.admin_port] {
-                free_port(port, &launch.bin_dir).await?;
+                free_port(port, &launch.bin_dir, &launch.caddyfile).await?;
             }
             let mut command = launch.start_command(std::env::var_os("PATH").as_deref())?;
             {
@@ -486,9 +498,9 @@ mod supervision {
 
         /// Stops the project's server, then frees `ports`, the project's
         /// pair, from a server an app killed without its shutdown left
-        /// behind: a PHP or a FrankenPHP of the app's runtimes under
-        /// `bin_dir` still holding one is killed, and any other program
-        /// holding one is left alone. A project whose server must not run
+        /// behind: a FrankenPHP of the app's runtimes under `bin_dir` running
+        /// `caddyfile`, the project's own, still holding one is killed, and
+        /// any other program holding one is left alone. A project whose server must not run
         /// goes through here, so a leftover cannot keep serving beside its
         /// pod.
         pub async fn stop_and_free(
@@ -496,11 +508,12 @@ mod supervision {
             project_id: &str,
             ports: &[u16],
             bin_dir: &std::path::Path,
+            caddyfile: &std::path::Path,
         ) {
             let _gesture = self.gestures.lock().await;
             self.stop_locked(project_id).await;
             for &port in ports {
-                if let Err(e) = free_port(port, bin_dir).await {
+                if let Err(e) = free_port(port, bin_dir, caddyfile).await {
                     log::warn!("[Octane] Port {port} of {project_id} not freed: {e}");
                 }
             }
@@ -595,11 +608,19 @@ mod supervision {
 
     /// Frees a port of the pair from a server of a previous launch, or
     /// refuses with what holds it.
-    async fn free_port(port: u16, bin_dir: &std::path::Path) -> Result<()> {
+    async fn free_port(
+        port: u16,
+        bin_dir: &std::path::Path,
+        caddyfile: &std::path::Path,
+    ) -> Result<()> {
         let Some(user) = port_check::check_port_async(port).await? else {
             return Ok(());
         };
-        if !super::left_by_the_app(&user, bin_dir) {
+        let pid = user.pid;
+        let arguments = tokio::task::spawn_blocking(move || port_check::process_arguments(pid))
+            .await
+            .unwrap_or_default();
+        if !super::left_by_the_app(&user, &arguments, bin_dir, caddyfile) {
             return Err(port_check::port_in_use(&user));
         }
         log::warn!(
@@ -607,7 +628,6 @@ mod supervision {
             user.process_name,
             user.pid
         );
-        let pid = user.pid;
         tokio::task::spawn_blocking(move || crate::infra::pid::kill_process(pid))
             .await
             .ok();

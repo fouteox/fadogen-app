@@ -1115,11 +1115,36 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
     }
 
     async fn start_native_octane(&mut self) -> ServiceResult<()> {
-        crate::commands::services::native_octane::reconcile_native_octane(
+        let Err(failure) = crate::commands::services::native_octane::reconcile_native_octane(
             self.state,
             self.project_id,
         )
         .await
+        else {
+            return Ok(());
+        };
+        // As a failed Octane gesture does: the flag goes off, and the
+        // project stays on the PHP-FPM this switch started for it.
+        if let Err(e) = self
+            .state
+            .projects
+            .service
+            .set_octane(self.project_id, false)
+            .await
+        {
+            return Err(ServiceError::InitFailed(format!(
+                "{failure}; Octane could not be turned off: {e}"
+            )));
+        }
+        if let Err(e) = crate::commands::services::native_octane::reconcile_native_octane(
+            self.state,
+            self.project_id,
+        )
+        .await
+        {
+            log::warn!("[Octane] The server that did not start was not cleared: {e}");
+        }
+        Err(failure)
     }
 
     async fn ensure_project_fpm(&mut self, php_version: &str) -> ServiceResult<()> {

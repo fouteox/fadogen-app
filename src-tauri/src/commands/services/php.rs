@@ -33,6 +33,13 @@ fn require_installed(version: &str) -> Result<()> {
 #[specta::specta]
 pub async fn set_default_php_version(version: String, state: State<'_, AppState>) -> Result<()> {
     require_installed(&version)?;
+    // A native Octane server on the default starts again on the FrankenPHP
+    // of the new one: installed first, outside the mode lock, and a default
+    // whose FrankenPHP cannot be installed is refused before anything is
+    // persisted, as a project's own version change is (ADR 0028).
+    if crate::commands::services::native_octane::default_version_runs_native_octane(&state).await? {
+        crate::commands::services::native_octane::prepare_frankenphp(&state, &version).await?;
+    }
     // Validation and persistence run under the mode switch lock, exactly
     // like a project's own version change: every default-version project
     // resolves its pod image from this setting, and a container project on
@@ -336,6 +343,27 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
     // rewrite, pinned-row reset) itself failed: a fully repaired removal
     // must not be tagged as unrepaired debt (review of PR #63).
     let mut mutation_unrepaired = false;
+    // The native Octane servers on the removed version start again on the
+    // version their project moves to, the default or its successor, whose
+    // FrankenPHP is installed first, outside the locks: a removal that would
+    // move a server to a FrankenPHP that cannot be installed is refused
+    // before anything is removed, as a version change is (ADR 0028).
+    let moved_servers =
+        crate::commands::services::native_octane::native_octane_on_version(&state, &version)
+            .await?;
+    if !moved_servers.is_empty() {
+        let default =
+            crate::domain::services::php::repository::get_default_php_version(&state.db).await?;
+        let destination = if default == version {
+            state.php.service.removal_successor(&version).await?
+        } else {
+            Some(default)
+        };
+        if let Some(destination) = destination {
+            crate::commands::services::native_octane::prepare_frankenphp(&state, &destination)
+                .await?;
+        }
+    }
     let (result, container_default) = {
         // Taken before the mode lock, as a native gesture takes it: no
         // project is between its plan and its mode write while its line goes.
@@ -539,6 +567,16 @@ be reset: {e}"
             }
             None => e,
         });
+    }
+
+    // Once the version is gone, a server that ran on it keeps the removed
+    // runtime loaded until it starts again, on the version its row names now.
+    if !is_version_installed(&version) {
+        crate::commands::services::native_octane::restart_projects_native_octane(
+            &state,
+            &moved_servers,
+        )
+        .await;
     }
 
     match deferred_failure {

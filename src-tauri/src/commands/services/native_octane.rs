@@ -19,6 +19,9 @@ use crate::domain::services::php::repository as php_repo;
 use crate::error::Result;
 use crate::infra::paths;
 
+/// The name of the Caddyfile a project's server runs, in its state directory.
+const CADDYFILE: &str = "Caddyfile";
+
 /// Whether a project runs a native Octane server: Octane on, in the Native
 /// mode, on a platform that has native Octane, Windows not yet.
 pub(crate) fn wants_native_octane(project: &Project) -> bool {
@@ -38,12 +41,17 @@ fn octane_ports(project: &Project) -> Vec<u16> {
 /// an app killed without its shutdown: what a project whose server must not
 /// run goes through, entering its pod, removed, or Octane off.
 pub(crate) async fn stop_native_octane(state: &AppState, project: &Project) {
-    match paths::bin_dir() {
-        Ok(bin_dir) => {
+    match paths::bin_dir().and_then(|bin_dir| {
+        Ok((
+            bin_dir,
+            paths::native_octane_dir(&project.id)?.join(CADDYFILE),
+        ))
+    }) {
+        Ok((bin_dir, caddyfile)) => {
             state
                 .projects
                 .native_octane
-                .stop_and_free(&project.id, &octane_ports(project), &bin_dir)
+                .stop_and_free(&project.id, &octane_ports(project), &bin_dir, &caddyfile)
                 .await;
         }
         Err(e) => {
@@ -81,7 +89,7 @@ async fn native_octane_launch(state: &AppState, project: &Project) -> ServiceRes
         php_binary: paths::php_binary_path(&version, "cli")?,
         php_config_dir: paths::php_config_dir(&version)?,
         frankenphp_dir: paths::frankenphp_dir(&version)?,
-        caddyfile: state_dir.join("Caddyfile"),
+        caddyfile: state_dir.join(CADDYFILE),
         state_dir,
         port,
         admin_port,
@@ -104,6 +112,18 @@ pub(crate) async fn prepare_frankenphp(state: &AppState, version: &str) -> Servi
     };
     crate::domain::services::php::frankenphp::ensure(&state.emitter, &version).await?;
     Ok(())
+}
+
+/// Whether a native project on the default PHP version runs its own Octane
+/// server, which a change of that default moves.
+pub(crate) async fn default_version_runs_native_octane(state: &AppState) -> Result<bool> {
+    Ok(state
+        .projects
+        .service
+        .list_projects()
+        .await?
+        .iter()
+        .any(|project| project.php_version == VERSION_DEFAULT && wants_native_octane(project)))
 }
 
 /// [`prepare_frankenphp`] for the version a native project runs on.
@@ -288,6 +308,40 @@ pub(crate) async fn restart_version_native_octane(state: &AppState, version: &st
     }
 }
 
+/// The native projects whose Octane server runs on `version`, their own or
+/// the default one.
+pub(crate) async fn native_octane_on_version(
+    state: &AppState,
+    version: &str,
+) -> Result<Vec<String>> {
+    let short = paths::version_short(version);
+    let mut ids = Vec::new();
+    for project in state.projects.service.list_projects().await? {
+        if wants_native_octane(&project)
+            && paths::version_short(&project_php_version(state, &project).await?) == short
+        {
+            ids.push(project.id);
+        }
+    }
+    Ok(ids)
+}
+
+/// Starts again the servers of `project_ids` on their current rows, each
+/// under the mode switch lock: the projects a removed PHP version moved to
+/// another one. A failure is recorded under its project, and the next one
+/// goes on.
+pub(crate) async fn restart_projects_native_octane(state: &AppState, project_ids: &[String]) {
+    for project_id in project_ids {
+        let _mode_guard = state.mode_switch_lock.lock().await;
+        if let Err(failure) = restart_native_octane(state, project_id).await {
+            log::error!("[Octane] The server of {project_id} did not start again: {failure}");
+            state
+                .record_project_reconciliation_error(project_id, &failure.into())
+                .await;
+        }
+    }
+}
+
 /// Starts again the server of every native project on the default PHP
 /// version, once that default changed: a server runs on the PHP and the
 /// FrankenPHP of its version. Run under the mode switch lock the caller
@@ -339,7 +393,7 @@ pub(crate) async fn reload_native_octane(
         php_binary: paths::php_binary_path(&version, "cli")?,
         php_config_dir: paths::php_config_dir(&version)?,
         frankenphp_dir: paths::frankenphp_dir(&version)?,
-        caddyfile: state_dir.join("Caddyfile"),
+        caddyfile: state_dir.join(CADDYFILE),
         state_dir,
         port: project.octane_port.unwrap_or_default(),
         admin_port: project.octane_admin_port.unwrap_or_default(),

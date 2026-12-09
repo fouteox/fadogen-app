@@ -91,12 +91,18 @@ async fn ensure_octane_ports_in(
     }
     let (start, end) = (*range.start(), *range.end());
     // The server binds both loopback addresses (ADR 0028): a port held on
-    // either is never one of the pair.
-    let mut candidates = range.filter(|port| port_check::is_loopback_port_bindable(*port));
-    let Some(mut server) = candidates.next() else {
-        return Err(ProjectError::NoFreePort { start, end });
-    };
-    for admin in candidates {
+    // either is never one of the pair, and neither is a port any project
+    // holds. Octane takes each port on its own option, so the two need not
+    // be adjacent: the first two free candidates make the pair.
+    let mut pair: Vec<u16> = Vec::with_capacity(2);
+    for port in range.filter(|port| port_check::is_loopback_port_bindable(*port)) {
+        if repo.is_port_held(port).await? {
+            continue;
+        }
+        pair.push(port);
+        let [server, admin] = pair[..] else {
+            continue;
+        };
         if repo
             .try_claim_octane_ports(project_id, server, admin)
             .await?
@@ -107,9 +113,14 @@ async fn ensure_octane_ports_in(
         if let Some(ports) = allocated(&repo.get_by_id(project_id).await?) {
             return Ok(ports);
         }
-        // A port another project holds is never one of the pair: the next
-        // candidate pairs with the next one.
-        server = admin;
+        // Another project claimed one of the two meanwhile: the one it left
+        // free pairs with the next candidate.
+        pair.clear();
+        if !repo.is_port_held(admin).await? {
+            pair.push(admin);
+        } else if !repo.is_port_held(server).await? {
+            pair.push(server);
+        }
     }
     Err(ProjectError::NoFreePort { start, end })
 }
@@ -330,6 +341,34 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    #[sqlx::test]
+    async fn octane_ports_pair_two_free_ports_that_are_not_adjacent(pool: SqlitePool) {
+        let repo = SqliteProjectRepository::new(pool);
+        let owner = create_project(&repo, "owner").await;
+        let other = create_project(&repo, "other").await;
+        let newcomer = create_project(&repo, "newcomer").await;
+        let (start, held) = bind_free_ports(21900, 5);
+        drop(held);
+        // Every adjacent pair holds a claimed port: start + 1 is a pod's,
+        // start + 3 another project's native Octane, whose admin port is
+        // outside the range.
+        assert!(
+            repo.try_claim_container_port(&owner.id, start + 1)
+                .await
+                .unwrap()
+        );
+        assert!(
+            repo.try_claim_octane_ports(&other.id, start + 3, start + 10)
+                .await
+                .unwrap()
+        );
+
+        let ports = ensure_octane_ports_in(&repo, &newcomer.id, start..=start + 4)
+            .await
+            .expect("allocate");
+        assert_eq!(ports, (start, start + 2));
     }
 
     #[sqlx::test]

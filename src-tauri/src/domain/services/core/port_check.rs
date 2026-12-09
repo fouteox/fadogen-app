@@ -5,8 +5,9 @@
 use crate::domain::services::error::{Result, ServiceError};
 use log::{debug, warn};
 use netstat2::{AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, TcpState, get_sockets_info};
+use std::ffi::OsString;
 use std::path::PathBuf;
-use sysinfo::{Pid, ProcessesToUpdate, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 /// Information about a process using a port.
 #[derive(Debug)]
@@ -119,6 +120,22 @@ fn get_process_info(pid: u32) -> (String, Option<PathBuf>) {
             })
         })
         .unwrap_or_else(|| (format!("PID {}", pid), None))
+}
+
+/// The arguments the process `pid` was started with, empty when the OS does
+/// not give them.
+pub fn process_arguments(pid: u32) -> Vec<OsString> {
+    let Ok(mut sys) = System::new() else {
+        return Vec::new();
+    };
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[Pid::from_u32(pid)]),
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    sys.process(Pid::from_u32(pid))
+        .map(|p| p.cmd().to_vec())
+        .unwrap_or_default()
 }
 
 /// Checks if a port is available, returning an error if occupied.

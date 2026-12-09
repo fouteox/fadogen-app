@@ -152,33 +152,87 @@ fn holder(name: &str, exe: Option<&str>) -> PortUser {
     }
 }
 
+fn arguments(list: &[&str]) -> Vec<OsString> {
+    list.iter().map(OsString::from).collect()
+}
+
 #[test]
-fn only_a_php_of_the_app_runtimes_counts_as_a_server_left_behind() {
+fn only_the_frankenphp_of_the_app_on_the_project_caddyfile_counts_as_a_server_left_behind() {
     let bin = Path::new("/data/bin");
+    let caddyfile = Path::new("/data/native-octane/project-1/Caddyfile");
     let leftover = "/data/bin/php85/frankenphp/frankenphp";
-    assert!(left_by_the_app(&holder("frankenphp", Some(leftover)), bin));
-    assert!(left_by_the_app(
-        &holder("php-cli", Some("/data/bin/php85/php-cli")),
-        bin
-    ));
+    let octane = arguments(&[
+        leftover,
+        "run",
+        "-c",
+        "/data/native-octane/project-1/Caddyfile",
+    ]);
+    let left =
+        |user: &PortUser, arguments: &[OsString]| left_by_the_app(user, arguments, bin, caddyfile);
+    assert!(left(&holder("frankenphp", Some(leftover)), &octane));
     // A binary a refresh replaced still runs, under the name Linux gives it.
     let replaced = format!("{leftover} (deleted)");
-    assert!(left_by_the_app(&holder("frankenphp", Some(&replaced)), bin));
-    // The user's own PHP keeps its port.
-    assert!(!left_by_the_app(&holder("php", Some("/usr/bin/php")), bin));
-    assert!(!left_by_the_app(
-        &holder("php", Some("/data/bin-old/php85/php-cli")),
-        bin
+    assert!(left(&holder("frankenphp", Some(&replaced)), &octane));
+    // A PHP the user runs through the shim of the app runs from its
+    // runtimes too, and keeps its port.
+    let shim = "/data/bin/php85/php-cli";
+    assert!(!left(
+        &holder("php-cli", Some(shim)),
+        &arguments(&[shim, "-S", "127.0.0.1:20010"])
     ));
-    // So does another runtime of the app, and a holder the OS does not name.
-    let mariadb = "/data/bin/mariadb/12/bin/mariadbd";
-    assert!(!left_by_the_app(&holder("mariadbd", Some(mariadb)), bin));
-    assert!(!left_by_the_app(&holder("frankenphp", None), bin));
+    // So does a FrankenPHP of the app's runtimes on anything but this
+    // project's Caddyfile, and one the user installed.
+    for other in [
+        arguments(&[leftover, "php-server", "--listen", "127.0.0.1:20010"]),
+        arguments(&[
+            leftover,
+            "run",
+            "-c",
+            "/data/native-octane/project-2/Caddyfile",
+        ]),
+        arguments(&[leftover, "run", "/data/native-octane/project-1/Caddyfile"]),
+    ] {
+        assert!(
+            !left(&holder("frankenphp", Some(leftover)), &other),
+            "{other:?}"
+        );
+    }
+    assert!(!left(
+        &holder("frankenphp", Some("/usr/local/bin/frankenphp")),
+        &octane
+    ));
+    // And a holder the OS does not name.
+    assert!(!left(&holder("frankenphp", None), &octane));
     let unnamed = PortUser {
         pid: 0,
         ..holder("frankenphp", Some(leftover))
     };
-    assert!(!left_by_the_app(&unnamed, bin));
+    assert!(!left(&unnamed, &octane));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_caddyfile_octane_resolved_is_the_project_one() {
+    let root = tempfile::tempdir().unwrap();
+    let real = root.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::write(real.join("Caddyfile"), "").unwrap();
+    let linked = root.path().join("linked");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let resolved = std::fs::canonicalize(real.join("Caddyfile")).unwrap();
+    let leftover = root.path().join("bin/php85/frankenphp/frankenphp");
+    let octane = vec![
+        leftover.clone().into_os_string(),
+        "run".into(),
+        "-c".into(),
+        resolved.into_os_string(),
+    ];
+    assert!(left_by_the_app(
+        &holder("frankenphp", leftover.to_str()),
+        &octane,
+        &root.path().join("bin"),
+        &linked.join("Caddyfile"),
+    ));
 }
 
 #[test]
@@ -513,6 +567,7 @@ mod supervision {
                 "project-1",
                 &[launch.port, launch.admin_port],
                 &launch.bin_dir,
+                &launch.caddyfile,
             )
             .await;
 
