@@ -161,6 +161,9 @@ function Invoke-RoundTrip([string] $transport) {
         "db peer seen by the database of the pod: $($json.db_peer)"
         "peer seen by the native MariaDB: $($json.native_db_peer)"
         "remote address seen by the pod: $($json.remote_addr)"
+        if ("$($json.native_db_peer)" -notmatch '^192\.168\.127\.254 sees ') {
+            Add-Failure "the pod reaches the native MariaDB through the host gateway over $transport"
+        }
         if (-not "$($json.php)".StartsWith('8.4.')) { Add-Failure "PHP 8.4 in the pod over $transport" }
         foreach ($row in 'native-1', 'native-2') {
             if (@($json.rows) -notcontains $row) { Add-Failure "the native row $row copied into the pod over $transport" }
