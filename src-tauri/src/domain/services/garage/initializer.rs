@@ -149,9 +149,15 @@ async fn assign_layout(cli: &impl GarageCli, node_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Applies the layout configuration.
+/// Applies the layout change the node stages, if any. A node that already
+/// holds its role stages nothing, even after `layout assign` with the same
+/// zone and capacity, and Garage refuses to apply its current version again,
+/// issue #494.
 async fn apply_layout(cli: &impl GarageCli) -> Result<()> {
-    let version = get_layout_version(cli).await?;
+    let Some(version) = staged_layout_version(cli).await? else {
+        debug!("[Garage] No staged layout change, the node already holds its role");
+        return Ok(());
+    };
     info!("[Garage] Applying layout version {}", version);
 
     let version_str = version.to_string();
@@ -253,8 +259,10 @@ async fn get_node_id(cli: &impl GarageCli) -> Result<String> {
     ))
 }
 
-/// Gets the next layout version to apply from `garage layout show`.
-async fn get_layout_version(cli: &impl GarageCli) -> Result<u32> {
+/// The version `garage layout show` asks to apply the staged role changes
+/// at, none when it stages nothing: Garage then prints only its current
+/// layout version, and no `apply --version` line.
+async fn staged_layout_version(cli: &impl GarageCli) -> Result<Option<u32>> {
     let output = cli.run(&["layout", "show"]).await?;
 
     if !output.success {
@@ -276,9 +284,161 @@ async fn get_layout_version(cli: &impl GarageCli) -> Result<u32> {
         if let Some(idx) = parts.iter().position(|&p| p == "--version")
             && let Some(version) = parts.get(idx + 1).and_then(|v| v.parse::<u32>().ok())
         {
-            return Ok(version);
+            return Ok(Some(version));
         }
     }
 
-    Ok(1)
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    // What Garage v2.4.1 answers, recorded against `dxflrs/garage:v2.4.1`,
+    // the image a pod's Garage member pins, with the sections the sequence
+    // does not read cut short.
+    const STATUS: &str = "\
+==== HEALTHY NODES ====
+ID                Hostname  Address         Tags  Zone  Capacity          DataAvail  Version
+c40fbe8147de68dd  vm        127.0.0.1:3901              NO ROLE ASSIGNED             v2.4.1
+";
+    const ASSIGNED: &str = "\
+Role changes are staged but not yet committed.
+Use `garage layout show` to view staged role changes,
+and `garage layout apply` to enact staged changes.
+";
+    const SHOW_STAGED: &str = "\
+==== CURRENT CLUSTER LAYOUT ====
+No nodes currently have a role in the cluster.
+See `garage status` to view available nodes.
+
+Current cluster layout version: 0
+
+==== STAGED ROLE CHANGES ====
+ID                Tags  Zone  Capacity
+c40fbe8147de68dd  []    dc1   953.7 MiB
+
+
+To enact the staged role changes, type:
+
+    garage layout apply --version 1
+
+You can also revert all proposed changes with: garage layout revert
+";
+    const SHOW_APPLIED: &str = "\
+==== CURRENT CLUSTER LAYOUT ====
+ID                Tags  Zone  Capacity   Usable capacity
+c40fbe8147de68dd  []    dc1   953.7 MiB  953.7 MiB (100.0%)
+
+Zone redundancy: maximum
+
+Current cluster layout version: 1
+";
+    const VERSION_REFUSED: &str = "Error: ApplyClusterLayout returned InternalError (500): Internal error: Invalid new layout version\n";
+    const KEY_EXISTS: &str = "Error: ImportKey returned KeyAlreadyExists (409): Key GK6661646f67656e3067617261 already exists in data store. Even if it is deleted, we can't let you create a new key with the same ID. Sorry.\n";
+
+    /// A node of Garage v2.4.1, fresh or already through the sequence, that
+    /// answers as recorded and keeps every call. `layout assign` with the
+    /// same zone and capacity says it staged a change on either, and stages
+    /// none on the initialized node.
+    struct RecordedNode {
+        initialized: bool,
+        calls: Mutex<Vec<Vec<String>>>,
+    }
+
+    impl RecordedNode {
+        fn new(initialized: bool) -> Self {
+            Self {
+                initialized,
+                calls: Mutex::default(),
+            }
+        }
+
+        fn applied(&self) -> Vec<Vec<String>> {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|call| call.starts_with(&["layout".into(), "apply".into()]))
+                .cloned()
+                .collect()
+        }
+
+        fn called(&self, words: &[&str]) -> bool {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|call| call.iter().take(words.len()).eq(words.iter()))
+        }
+    }
+
+    impl GarageCli for RecordedNode {
+        async fn run(&self, args: &[&str]) -> Result<CliOutput> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(args.iter().map(|a| a.to_string()).collect());
+            let answer = |success: bool, stdout: &str, stderr: &str| CliOutput {
+                success,
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            };
+            Ok(match args {
+                ["status"] => answer(true, STATUS, ""),
+                ["layout", "assign", ..] => answer(true, ASSIGNED, ""),
+                ["layout", "show"] if self.initialized => answer(true, SHOW_APPLIED, ""),
+                ["layout", "show"] => answer(true, SHOW_STAGED, ""),
+                ["layout", "apply", "--version", "1"] if !self.initialized => answer(
+                    true,
+                    "New cluster layout with updated role assignment has been applied in cluster.\n",
+                    "",
+                ),
+                ["layout", "apply", ..] => answer(false, "", VERSION_REFUSED),
+                ["key", "import", ..] if self.initialized => answer(false, "", KEY_EXISTS),
+                ["key", "import", ..] | ["key", "allow", ..] => answer(true, "", ""),
+                other => panic!("no recorded answer for garage {other:?}"),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fresh_node_applies_the_layout_it_stages() {
+        let node = RecordedNode::new(false);
+
+        initialize_cluster_with(&node).await.expect("initialized");
+
+        assert_eq!(
+            node.applied(),
+            vec![vec!["layout", "apply", "--version", "1"]]
+        );
+        assert!(node.called(&[
+            "layout",
+            "assign",
+            "-z",
+            "dc1",
+            "-c",
+            "1G",
+            "c40fbe8147de68dd"
+        ]));
+        assert!(node.called(&["key", "allow", "--create-bucket", GARAGE_KEY_NAME]));
+    }
+
+    #[tokio::test]
+    async fn an_initialized_node_goes_through_the_sequence_again() {
+        // What every gesture and every launch does to a pod's Garage member
+        // after its first initialization, issue #494: nothing is staged, so
+        // nothing is applied, and the key steps still run.
+        let node = RecordedNode::new(true);
+
+        initialize_cluster_with(&node)
+            .await
+            .expect("initialized again");
+
+        assert!(node.applied().is_empty(), "{:?}", node.applied());
+        assert!(node.called(&["key", "import"]));
+        assert!(node.called(&["key", "allow", "--create-bucket", GARAGE_KEY_NAME]));
+    }
 }
