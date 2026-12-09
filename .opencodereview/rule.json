@@ -9,6 +9,7 @@
     "src/i18n/resources.d.ts",
     "docs/testing/windows-wsl-bench-runs/**",
     "docs/testing/windows-placement-bench-runs/**",
+    "docs/testing/windows-code-bench-runs/**",
     "docs/testing/ubuntu-2604-bench-runs/**",
     "scripts/tests/golden/**",
     "src-tauri/src/domain/servers/deployment/testdata/**"

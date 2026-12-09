@@ -7,10 +7,6 @@ name: Windows code bench
 # virtualization the Machine needs. See
 # docs/testing/container-mode-windows-code-bench.md.
 on:
-  # Temporary, while the bench is written: a workflow can only be dispatched
-  # once it is on the default branch. Removed before the merge.
-  push:
-    branches: [claude/issue-233]
   workflow_dispatch:
     inputs:
       podman_version:
