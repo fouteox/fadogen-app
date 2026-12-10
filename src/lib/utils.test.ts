@@ -315,12 +315,6 @@ const frankenphpDigestMismatch: AppError = {
   args: { version: "8.5" },
 };
 
-const frankenphpUnavailable: AppError = {
-  kind: "frankenphpUnavailable",
-  message: "FrankenPHP has no native build for this platform",
-  args: {},
-};
-
 describe("getErrorMessage on the FrankenPHP of a PHP version", () => {
   afterEach(async () => {
     await i18n.changeLanguage("en");
@@ -333,18 +327,11 @@ describe("getErrorMessage on the FrankenPHP of a PHP version", () => {
     expect(getErrorMessage(frankenphpDigestMismatch, "fallback")).toBe(
       "The FrankenPHP downloaded for PHP 8.5 does not match the digest of its catalogue, so it was not installed",
     );
-    expect(getErrorMessage(frankenphpUnavailable, "fallback")).toBe(
-      "FrankenPHP has no native build for this platform",
-    );
   });
 
   test("translates each failure in French", async () => {
     await i18n.changeLanguage("fr");
-    for (const error of [
-      frankenphpDownloadFailed,
-      frankenphpDigestMismatch,
-      frankenphpUnavailable,
-    ]) {
+    for (const error of [frankenphpDownloadFailed, frankenphpDigestMismatch]) {
       const message = getErrorMessage(error, "fallback");
       expect(message).toContain("FrankenPHP");
       expect(message).not.toContain("{{");

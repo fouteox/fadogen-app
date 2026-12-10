@@ -276,7 +276,8 @@ fn the_caddyfile_octane_resolved_is_the_project_one() {
 #[test]
 fn the_server_starts_on_its_two_ports_and_its_rendered_caddyfile() {
     let root = PathBuf::from("/data");
-    let command = launch(&root)
+    let launch = launch(&root);
+    let command = launch
         .start_command(Some(OsStr::new("/usr/local/bin:/usr/bin")))
         .expect("command");
     assert_eq!(command.get_program(), root.join("bin/php85/php-cli"));
@@ -286,18 +287,47 @@ fn the_server_starts_on_its_two_ports_and_its_rendered_caddyfile() {
         "--caddyfile={}",
         root.join("native-octane/project-1/Caddyfile").display()
     );
+    // PHP for Windows has no signal for Octane to subscribe to: the start
+    // runs through the launcher there.
+    let launcher = launch.launcher();
+    let entry = if cfg!(windows) {
+        launcher.as_os_str()
+    } else {
+        OsStr::new("artisan")
+    };
     assert_eq!(
         arguments,
         [
-            "artisan",
-            "octane:start",
-            "--server=frankenphp",
-            "--host=127.0.0.1",
-            "--port=20010",
-            "--admin-port=20011",
-            caddyfile.as_str(),
+            entry,
+            OsStr::new("octane:start"),
+            OsStr::new("--server=frankenphp"),
+            OsStr::new("--host=127.0.0.1"),
+            OsStr::new("--port=20010"),
+            OsStr::new("--admin-port=20011"),
+            OsStr::new(caddyfile.as_str()),
         ]
-        .map(OsStr::new)
+    );
+}
+
+#[test]
+fn the_launcher_is_written_in_the_state_directory_of_the_server() {
+    let root = tempfile::tempdir().unwrap();
+    let launch = launch(root.path());
+    launch.write_launcher().expect("written");
+    assert_eq!(
+        launch.launcher(),
+        root.path().join("native-octane/project-1/octane-start.php")
+    );
+    let written = std::fs::read_to_string(launch.launcher()).unwrap();
+    assert_eq!(written, LAUNCHER_SOURCE);
+    // Both start commands of Octane come back without their signals.
+    assert!(written.contains("extends Laravel\\Octane\\Commands\\StartCommand"));
+    assert!(written.contains("extends Laravel\\Octane\\Commands\\StartFrankenPhpCommand"));
+    assert_eq!(
+        written
+            .matches("public function getSubscribedSignals(): array")
+            .count(),
+        2
     );
 }
 
@@ -704,10 +734,114 @@ mod supervision {
     }
 }
 
+/// The job object of a Windows server, measured with the programs every
+/// Windows has: `cmd.exe` starts `PING.EXE` and exits, as Octane starts
+/// FrankenPHP through `cmd.exe`.
+#[cfg(windows)]
+mod job {
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    use super::super::group::Group;
+
+    const PING: &str = r"C:\Windows\System32\PING.EXE";
+
+    /// The PIDs of the `PING.EXE` processes the job holds.
+    fn pings_in(group: &Group) -> Vec<u32> {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+        let mut sys = System::new().expect("process table");
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        sys.processes()
+            .iter()
+            .filter(|(_, process)| process.name().eq_ignore_ascii_case("PING.EXE"))
+            .map(|(pid, _)| pid.as_u32())
+            .filter(|&pid| group.contains(pid))
+            .collect()
+    }
+
+    #[test]
+    fn the_job_holds_what_its_process_started_after_it_exited_and_kills_it() {
+        let mut command = Command::new(r"C:\Windows\System32\cmd.exe");
+        command
+            .args([
+                "/d",
+                "/c",
+                "start",
+                "",
+                "/b",
+                PING,
+                "-n",
+                "120",
+                "127.0.0.1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let (mut child, group) = Group::spawn(&mut command).expect("spawned in its job");
+        // The process was resumed once in the job: it ran and exited.
+        assert!(child.wait().expect("cmd exits").success());
+        assert!(group.runs(), "the job lost what cmd started");
+        let pings = pings_in(&group);
+        assert_eq!(pings.len(), 1, "{pings:?}");
+
+        group.kill();
+        for _ in 0..50 {
+            if !group.runs() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(!group.runs(), "the kill left a process of the job");
+        assert!(pings_in(&group).is_empty());
+    }
+
+    #[test]
+    fn closing_the_job_kills_what_it_holds() {
+        // The app killed without its shutdown closes the job, and no server
+        // outlives it.
+        let mut command = Command::new(PING);
+        command
+            .args(["-n", "120", "127.0.0.1"])
+            .stdout(Stdio::null());
+        let (mut child, group) = Group::spawn(&mut command).expect("spawned in its job");
+        drop(group);
+        let mut exited = None;
+        for _ in 0..50 {
+            exited = child.try_wait().expect("watched");
+            if exited.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(exited.is_some(), "the program outlived its job");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_never_listened_does_not_take_the_stop() {
+        let free = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("a port")
+            .local_addr()
+            .expect("its address")
+            .port();
+        let mut command = Command::new(PING);
+        command
+            .args(["-n", "120", "127.0.0.1"])
+            .stdout(Stdio::null());
+        let (mut child, group) = Group::spawn(&mut command).expect("spawned in its job");
+        assert!(!group.ask_to_stop(free).await);
+        group.kill();
+        child.wait().expect("killed");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn only_a_live_process_counts_in_a_stopping_server_group() {
-    use super::supervision::runs_in_group;
+    use super::group::runs_in_group;
     assert!(runs_in_group("4321 (frankenphp) S 1 4300 4300 0 -1", 4300));
     // A command name with spaces and a parenthesis.
     assert!(runs_in_group(

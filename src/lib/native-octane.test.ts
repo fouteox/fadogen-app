@@ -32,23 +32,16 @@ describe("the native Octane server a project page reads", () => {
     }
   });
 
-  test("is not polled where no server can run, nor before its first answer", () => {
+  test("is not polled where no server runs, nor before its first answer", () => {
     expect(nativeOctanePollInterval({ state: "off" })).toBe(false);
-    expect(nativeOctanePollInterval({ state: "unsupported" })).toBe(false);
     expect(nativeOctanePollInterval(undefined)).toBe(false);
   });
 });
 
 describe("what the Octane toggle says it does", () => {
-  test("names the pod in the Container mode, whatever the platform", () => {
-    expect(octaneDescription(DEV_MODE.CONTAINER, undefined)).toBe("pod");
-    expect(octaneDescription(DEV_MODE.CONTAINER, { state: "unsupported" })).toBe("pod");
-  });
-
-  test("names FrankenPHP in the Native mode, and the platform where it cannot run", () => {
-    expect(octaneDescription(DEV_MODE.NATIVE, RUNNING)).toBe("native");
-    expect(octaneDescription(DEV_MODE.NATIVE, undefined)).toBe("native");
-    expect(octaneDescription(DEV_MODE.NATIVE, { state: "unsupported" })).toBe("nativeUnsupported");
+  test("names the pod in the Container mode and FrankenPHP in the Native mode", () => {
+    expect(octaneDescription(DEV_MODE.CONTAINER)).toBe("pod");
+    expect(octaneDescription(DEV_MODE.NATIVE)).toBe("native");
   });
 });
 
@@ -59,7 +52,6 @@ describe("the server row of a project page", () => {
     expect(nativeOctaneRow(DEV_MODE.NATIVE, false, RUNNING)).toBeNull();
     expect(nativeOctaneRow(DEV_MODE.NATIVE, true, undefined)).toBeNull();
     expect(nativeOctaneRow(DEV_MODE.NATIVE, true, { state: "off" })).toBeNull();
-    expect(nativeOctaneRow(DEV_MODE.NATIVE, true, { state: "unsupported" })).toBeNull();
   });
 
   test("shows a running server with its port, and offers a restart", () => {

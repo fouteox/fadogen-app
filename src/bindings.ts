@@ -1267,13 +1267,8 @@ export type NativeInstall = {
 	port: number,
 };
 
-/**
- *  What the project page shows of a project's native Octane server. Only
- *  `Unsupported` and `Off` exist on Windows, which runs no native server.
- */
+/**  What the project page shows of a project's native Octane server. */
 export type NativeOctaneState = 
-/**  No native Octane on this platform yet: Windows. */
-{ state: "unsupported" } | 
 /**
  *  The project runs no native Octane server: Octane off, or the
  *  project in the Container mode.

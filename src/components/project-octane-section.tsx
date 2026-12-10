@@ -30,10 +30,7 @@ export function ProjectOctaneSection({ project }: { project: Project }) {
   const description = {
     pod: t("Runs the pod on octane:start; saves reload the workers"),
     native: t("Runs octane:start on Fadogen's FrankenPHP; saves reload the workers"),
-    nativeUnsupported: t(
-      "Octane runs in the Native mode on macOS and Linux only for now; the Container mode runs it here",
-    ),
-  }[octaneDescription(project.mode, state)];
+  }[octaneDescription(project.mode)];
   const row = nativeOctaneRow(project.mode, project.octane, state);
 
   const handleOctane = (checked: boolean) => {

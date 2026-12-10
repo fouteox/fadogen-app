@@ -23,9 +23,9 @@ use crate::infra::paths;
 const CADDYFILE: &str = "Caddyfile";
 
 /// Whether a project runs a native Octane server: Octane on, in the Native
-/// mode, on a platform that has native Octane, Windows not yet.
+/// mode.
 pub(crate) fn wants_native_octane(project: &Project) -> bool {
-    cfg!(not(windows)) && project.mode == DevMode::Native && project.octane
+    project.mode == DevMode::Native && project.octane
 }
 
 /// The pair of loopback ports a project's native server was given, once
@@ -110,11 +110,8 @@ async fn resolved_version(state: &AppState, version: &str) -> ServiceResult<Stri
 /// Installs the FrankenPHP of a PHP version, the `default` sentinel
 /// included, ahead of the mode lock: the download is the slow part of a
 /// first start, and neither a gesture nor the pods of a launch must wait
-/// behind it (ADR 0028). Nothing to do on Windows.
+/// behind it (ADR 0028).
 pub(crate) async fn prepare_frankenphp(state: &AppState, version: &str) -> ServiceResult<()> {
-    if cfg!(windows) {
-        return Ok(());
-    }
     let version = resolved_version(state, version).await?;
     crate::domain::services::php::frankenphp::ensure(&state.emitter, &version).await?;
     Ok(())
@@ -194,16 +191,13 @@ async fn needed_versions(state: &AppState, need: FrankenphpNeed<'_>) -> Result<V
 }
 
 /// The FrankenPHP that `need` names now and that is not installed, less the
-/// versions a previous round installed. Nothing on Windows.
+/// versions a previous round installed.
 async fn missing_frankenphp(
     state: &AppState,
     need: FrankenphpNeed<'_>,
     installed: &std::collections::HashSet<String>,
 ) -> Result<Vec<String>> {
     let mut missing = Vec::new();
-    if cfg!(windows) {
-        return Ok(missing);
-    }
     for version in needed_versions(state, need).await? {
         let version = resolved_version(state, &version).await?;
         if !crate::domain::services::php::frankenphp::is_installed(&version)
@@ -237,8 +231,7 @@ async fn install_frankenphp(
 /// and Octane gesture behind it (ADR 0028). Each version is installed once,
 /// so the rounds end, and one still missing after its round is left to the
 /// start under the lock. A FrankenPHP that cannot be installed refuses the
-/// caller's gesture before it persists anything. Nothing to install on
-/// Windows.
+/// caller's gesture before it persists anything.
 pub(crate) async fn lock_with_frankenphp<'a>(
     state: &'a AppState,
     need: FrankenphpNeed<'_>,
@@ -408,7 +401,7 @@ async fn start_on_its_ports(
 ) -> ServiceResult<()> {
     native_octane::write_caddyfile(
         Path::new(&project.path),
-        &launch.frankenphp_dir.join("extensions"),
+        &crate::domain::services::php::frankenphp::extension_dir(&launch.frankenphp_dir),
         &launch.caddyfile,
     )?;
     state.projects.native_octane.start(launch).await
@@ -843,9 +836,6 @@ pub async fn get_native_octane_state(
     id: String,
     state: State<'_, AppState>,
 ) -> Result<NativeOctaneState> {
-    if cfg!(windows) {
-        return Ok(NativeOctaneState::Unsupported);
-    }
     let project = state.projects.service.get_project(&id).await?;
     if !wants_native_octane(&project) {
         return Ok(NativeOctaneState::Off);
@@ -881,10 +871,6 @@ mod tests {
     use std::sync::Arc;
 
     #[sqlx::test]
-    #[cfg_attr(
-        windows,
-        ignore = "Windows has no native Octane yet: no server starts, so none fails"
-    )]
     async fn a_server_that_does_not_start_turns_octane_off_only_for_a_new_project(
         pool: SqlitePool,
     ) {
@@ -947,10 +933,6 @@ mod tests {
     }
 
     #[sqlx::test]
-    #[cfg_attr(
-        windows,
-        ignore = "Windows has no native FrankenPHP: nothing is installed before the lock"
-    )]
     async fn the_frankenphp_a_gesture_needs_is_read_under_the_lock_and_installed_outside(
         pool: SqlitePool,
     ) {
@@ -1341,10 +1323,6 @@ mod tests {
     }
 
     #[sqlx::test]
-    #[cfg_attr(
-        windows,
-        ignore = "Windows has no native Octane yet: Octane off never leaves a server"
-    )]
     async fn octane_stays_on_when_the_php_fpm_that_would_serve_the_project_cannot_start(
         pool: SqlitePool,
     ) {
@@ -1389,3 +1367,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, windows))]
+#[path = "native_octane_windows_bench_tests.rs"]
+mod windows_bench_tests;
