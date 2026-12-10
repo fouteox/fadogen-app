@@ -77,8 +77,11 @@ pub enum NativeOctaneState {
 /// FrankenPHP as the first directive of the global `frankenphp` block. The
 /// native php.ini of the version names the directory of the native PHP,
 /// whose extensions are not thread safe, and an extension it loads, Xdebug
-/// for one, must come from FrankenPHP's own. A stub without either line is
-/// refused with the file it was read from.
+/// for one, must come from FrankenPHP's own. FrankenPHP hands each
+/// `php_ini` value to PHP's ini scanner as it reads it, so the directory is
+/// written as a quoted ini string, see [`super::config::ini_quoted`], inside
+/// a backtick token, which Caddy reads literally. A stub without either line
+/// is refused with the file it was read from.
 pub fn render_caddyfile(
     stub: &str,
     stub_path: &Path,
@@ -88,14 +91,17 @@ pub fn render_caddyfile(
     let unusable = || ServiceError::OctaneCaddyfileUnusable {
         path: stub_path.display().to_string(),
     };
-    let directory = extension_dir.to_string_lossy();
     // A backtick token is read literally by Caddy, and only a backtick or a
     // line break could end it.
-    if directory.contains(['`', '\n', '\r']) {
+    if extension_dir.to_string_lossy().contains(['`', '\n', '\r']) {
         return Err(ServiceError::InvalidInput(format!(
-            "the extension directory of FrankenPHP cannot be written in a Caddyfile: {directory}"
+            "the extension directory of FrankenPHP cannot be written in a Caddyfile: {}",
+            extension_dir.display()
         )));
     }
+    // The quoting also escapes each `$`, so no `{$NAME}` is left for Caddy,
+    // which replaces those with the environment before it reads any token.
+    let directory = super::config::ini_quoted(extension_dir);
     let mut rendered = String::with_capacity(stub.len() + 128);
     let (mut bound, mut extensions) = (false, false);
     for line in stub.split_inclusive('\n') {

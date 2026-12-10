@@ -12,7 +12,7 @@
 //! home under the temporary directory, and the bench leaves nothing behind but
 //! the fixture cache.
 
-use super::published_fixtures::{cached_archive, fixture_cache};
+use super::published_fixtures::{cached_archive, fixture_cache, published_php_cli};
 use super::scaffold::build_scaffold_args;
 use crate::domain::projects::DevMode;
 use crate::domain::projects::generation::model::{
@@ -26,7 +26,6 @@ use crate::domain::projects::generation::process::{
 use crate::domain::projects::generation::scripted_commands::silent_emitter;
 use crate::domain::services::mode::env_services::{Dialect, lookup};
 use crate::domain::services::singleton::ServiceMetadata;
-use crate::infra::set_executable;
 use crate::shared::event_emitter::EventEmitter;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -168,27 +167,6 @@ impl CommandRunner for ConfinedCommands {
     }
 }
 
-/// The PHP CLI of [`PHP_VERSION`], from the metadata the app's own PHP
-/// download reads.
-async fn published_php_cli() -> PathBuf {
-    let versions = crate::domain::services::php::download::fetch_metadata()
-        .await
-        .expect("the PHP metadata must be reachable");
-    let published = versions
-        .get(PHP_VERSION)
-        .unwrap_or_else(|| panic!("PHP {PHP_VERSION} must be published for this platform"));
-    let metadata = ServiceMetadata {
-        latest: published.latest.clone(),
-        sha256: published.sha256.clone(),
-        filename: published.filename.clone(),
-    };
-    let binary = cached_archive("php", metadata, "php-cli")
-        .await
-        .join("php-cli");
-    set_executable(&binary).expect("the PHP CLI must be executable");
-    binary
-}
-
 /// The published Composer. Its archive carries a single file named `composer`.
 async fn published_composer() -> PathBuf {
     let published = crate::domain::services::composer::download::fetch_metadata()
@@ -208,7 +186,7 @@ async fn published_composer() -> PathBuf {
 /// out under its data directory. The PHP CLI stays in the fixture cache, and
 /// Composer is copied under the name the app installs it as.
 async fn disposable_tooling(root: &Path) -> GenerationTooling {
-    let php_cli = published_php_cli().await;
+    let php_cli = published_php_cli(PHP_VERSION).await;
     let composer = published_composer().await;
 
     let bin = root.join("bin");

@@ -69,3 +69,25 @@ pub async fn cached_archive(
     );
     install
 }
+
+/// The PHP CLI of a version, from the metadata the app's own PHP download
+/// reads. The PHP published for Windows is a zip, which [`cached_archive`]
+/// does not read, so only the macOS and Linux benches run it.
+pub async fn published_php_cli(version: &str) -> PathBuf {
+    let versions = crate::domain::services::php::download::fetch_metadata()
+        .await
+        .expect("the PHP metadata must be reachable");
+    let published = versions
+        .get(version)
+        .unwrap_or_else(|| panic!("PHP {version} must be published for this platform"));
+    let metadata = ServiceMetadata {
+        latest: published.latest.clone(),
+        sha256: published.sha256.clone(),
+        filename: published.filename.clone(),
+    };
+    let binary = cached_archive("php", metadata, "php-cli")
+        .await
+        .join("php-cli");
+    crate::infra::set_executable(&binary).expect("the PHP CLI must be executable");
+    binary
+}

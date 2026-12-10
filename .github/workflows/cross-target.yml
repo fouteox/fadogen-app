@@ -116,7 +116,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$RUNNER_OS" = macOS ]; then
-            metadata="metadata-typesense-darwin-arm64.json metadata-garage-darwin-arm64.json metadata-reverb.json"
+            metadata="metadata-typesense-darwin-arm64.json metadata-garage-darwin-arm64.json metadata-php-darwin-arm64.json metadata-reverb.json"
           else
             metadata="metadata-reverb.json"
           fi
@@ -137,7 +137,9 @@ jobs:
       # and reaches it with the values the generation writes. One at a time,
       # as on Linux: each test starts a server and takes ports. Windows runs
       # the Reverb test alone: binaries.fadogen.app publishes no Typesense and
-      # no Garage for it, so their tests build on macOS and Linux only.
+      # no Garage for it, so their tests build on macOS and Linux only. The PHP
+      # it publishes for Windows is a zip, which the fixture cache does not
+      # read, so the ini test of PHP builds there only too.
       - name: Qualify the generated .env against the native services
         if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
         timeout-minutes: 15
