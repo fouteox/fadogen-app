@@ -24,8 +24,8 @@ pub fn ssl_ini_section() -> Option<String> {
         return None;
     }
     Some(format!(
-        "; === SSL Certificates (SHARED) ===\ncurl.cainfo=\"{path}\"\nopenssl.cafile=\"{path}\"\n",
-        path = path.to_string_lossy()
+        "; === SSL Certificates (SHARED) ===\ncurl.cainfo={path}\nopenssl.cafile={path}\n",
+        path = super::config::ini_quoted(&path)
     ))
 }
 

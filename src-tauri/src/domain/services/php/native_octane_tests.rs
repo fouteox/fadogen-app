@@ -76,7 +76,7 @@ fn the_caddyfile_binds_the_loopback_and_loads_frankenphp_extensions() {
         .expect("the frankenphp block stays");
     assert_eq!(
         lines[block + 1],
-        "\t\tphp_ini extension_dir `/data/bin/php85/frankenphp/extensions`"
+        "\t\tphp_ini extension_dir `\"/data/bin/php85/frankenphp/extensions\"`"
     );
     // Nothing else changes: the two lines out, the stub is back.
     let restored: String = rendered
@@ -101,6 +101,29 @@ fn a_stub_without_either_line_is_refused_with_its_path() {
             "{error:?}"
         );
     }
+}
+
+#[test]
+fn the_extension_directory_reaches_php_as_a_quoted_ini_string() {
+    let rendered = render_caddyfile(
+        OCTANE_2_STUB,
+        &stub_path(),
+        Path::new(r"C:\Users\Jean (Work) & Co!\o'brien\{$HOME}\ext"),
+        true,
+    )
+    .expect("an odd directory renders");
+    let line = rendered
+        .lines()
+        .find(|line| line.contains("php_ini extension_dir"))
+        .expect("the directive is written");
+    assert_eq!(
+        line.trim(),
+        r#"php_ini extension_dir `"C:\\Users\\Jean (Work) & Co!\\o'brien\\{\$HOME}\\ext"`"#
+    );
+    assert!(
+        !rendered.contains("{$HOME}"),
+        "Caddy would replace a {{$NAME}} with the environment"
+    );
 }
 
 #[test]

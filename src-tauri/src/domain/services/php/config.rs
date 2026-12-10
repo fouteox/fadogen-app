@@ -8,6 +8,24 @@ use crate::infra::paths;
 
 use super::model::PhpConfig;
 
+/// A path as a double-quoted php.ini string. PHP's ini scanner turns `\\`,
+/// `\"` and `\$` back into the character and keeps any other backslash, so
+/// with those three escaped any path reads back whole: a quote does not end
+/// it, and a `${` expands nothing.
+pub fn ini_quoted(path: &std::path::Path) -> String {
+    let path = path.to_string_lossy();
+    let mut quoted = String::with_capacity(path.len() + 2);
+    quoted.push('"');
+    for character in path.chars() {
+        if matches!(character, '\\' | '"' | '$') {
+            quoted.push('\\');
+        }
+        quoted.push(character);
+    }
+    quoted.push('"');
+    quoted
+}
+
 /// The php.ini directive of each PECL DLL a Windows package may carry, by
 /// extension name. A package carries one once its stable release supports
 /// the PHP branch, so a new branch can ship without it and gain it later.
@@ -144,10 +162,7 @@ pub fn ensure_php_ini(version: &str) -> Result<()> {
     // Build extension_dir with absolute path (needed for Windows)
     let extensions_dir = paths::extensions_dir(version)?;
     let extension_dir_line = if extensions_dir.exists() {
-        format!(
-            "extension_dir=\"{}\"\n",
-            extensions_dir.to_string_lossy().replace('\\', "/")
-        )
+        format!("extension_dir={}\n", ini_quoted(&extensions_dir))
     } else {
         String::new()
     };
@@ -587,6 +602,24 @@ pub fn get_config_dir_path(version: &str) -> Result<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_is_quoted_with_the_three_escapes_php_reads_back() {
+        for (path, quoted) in [
+            (
+                "/Users/o'brien/Library/Application Support/Fadogen",
+                r#""/Users/o'brien/Library/Application Support/Fadogen""#,
+            ),
+            (
+                r"C:\Users\Jean (Work) & Co!\ext",
+                r#""C:\\Users\\Jean (Work) & Co!\\ext""#,
+            ),
+            (r#"/a"b/${HOME}/c;d"#, r#""/a\"b/\${HOME}/c;d""#),
+            (r"C:\trailing\", r#""C:\\trailing\\""#),
+        ] {
+            assert_eq!(ini_quoted(std::path::Path::new(path)), quoted, "{path}");
+        }
+    }
 
     #[test]
     fn a_php_ini_line_names_the_extension_it_loads_even_commented_out() {

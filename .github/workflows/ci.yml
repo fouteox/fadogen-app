@@ -303,9 +303,10 @@ jobs:
       # build, and a rerun downloads nothing. The platform pair follows the
       # runner, with the arm64 spelling the binaries host uses.
       # Reverb is a Laravel application rather than a binary, so it publishes
-      # one build for every platform, and so does Composer, a phar. PHP and
-      # Composer serve the generation bench further down, which also keeps
-      # Composer's download cache in there.
+      # one build for every platform, and so does Composer, a phar. PHP reads
+      # back the ini paths of the qualification, and with Composer serves the
+      # generation bench further down, which also keeps Composer's download
+      # cache in there.
       - name: Resolve published service versions
         if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' }}
         id: service-fixtures
