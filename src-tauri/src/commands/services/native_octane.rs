@@ -310,59 +310,78 @@ pub(crate) async fn prepare_native_octane(
 /// tunnel follow a pair this start drew, once the server listens on it.
 /// When another program took a port of the pair since its allocation, the
 /// project trades the pair for a free one: a route left on that port would
-/// reach the other program (ADR 0028).
+/// reach the other program. A server that does not start gives its pair
+/// back, and the project is served by its PHP-FPM until a start draws a
+/// pair again (ADR 0028).
 async fn start_native_octane(state: &AppState, project: &Project) -> ServiceResult<()> {
+    match start_on_a_pair(state, project).await {
+        Ok(drawn) => {
+            if drawn {
+                follow_octane_ports(state, &project.id).await;
+            }
+            Ok(())
+        }
+        Err(failure) => {
+            fall_back_to_fpm(state, project).await;
+            Err(failure)
+        }
+    }
+}
+
+/// Starts a project's server on the pair its row holds, on a pair drawn
+/// when it holds none, or on a new one when another program took a port of
+/// it. Returns whether the server listens on a pair this start drew.
+async fn start_on_a_pair(state: &AppState, project: &Project) -> ServiceResult<bool> {
     let version = project_php_version(state, project).await?;
     crate::domain::services::php::frankenphp::ensure(&state.emitter, &version).await?;
     let drawn = project.octane_port.is_none() || project.octane_admin_port.is_none();
     let launch = native_octane_launch(state, project).await?;
     let pair = (launch.port, launch.admin_port);
     match start_on_its_ports(state, project, launch).await {
-        Ok(()) => {
-            if drawn {
-                follow_octane_ports(state, &project.id).await;
-            }
-            Ok(())
-        }
+        Ok(()) => Ok(drawn),
         Err(ServiceError::PortInUse { port, process_info }) => {
             log::warn!(
                 "[Octane] Port {port} of {} is held by {process_info}: the server takes another pair",
                 project.name
             );
             release_pair(state, project, pair).await?;
-            let traded = start_on_a_new_pair(state, project).await;
-            if traded.is_err() {
-                ensure_fpm(state, project).await.unwrap_or_else(|e| {
-                    log::warn!(
-                        "[Octane] The PHP-FPM of {} did not start: {e}",
-                        project.name
-                    )
-                });
-            }
-            follow_octane_ports(state, &project.id).await;
-            traded
+            let launch = native_octane_launch(state, project).await?;
+            start_on_its_ports(state, project, launch).await?;
+            Ok(true)
         }
         Err(failure) => Err(failure),
     }
 }
 
-/// Draws a new pair for a project and starts its server there. A server
-/// that does not start gives the pair back: the row holds none, so the
-/// Proxy local and a running tunnel render the project to the PHP-FPM of
-/// its version, and the next start draws a pair again.
-async fn start_on_a_new_pair(state: &AppState, project: &Project) -> ServiceResult<()> {
-    let launch = native_octane_launch(state, project).await?;
-    let pair = (launch.port, launch.admin_port);
-    let started = start_on_its_ports(state, project, launch).await;
-    if started.is_err()
-        && let Err(e) = release_pair(state, project, pair).await
-    {
+/// Gives back the pair of a project whose server did not start, then
+/// renders the project to the PHP-FPM of its version, started first, on the
+/// Proxy local and a running tunnel: no route is left on a port no server
+/// of the project listens on. Each failure is logged, the failure of the
+/// start being the one the caller reports.
+async fn fall_back_to_fpm(state: &AppState, project: &Project) {
+    match state.projects.service.get_project(&project.id).await {
+        Ok(current) => {
+            if let (Some(port), Some(admin_port)) = (current.octane_port, current.octane_admin_port)
+                && let Err(e) = release_pair(state, project, (port, admin_port)).await
+            {
+                log::warn!(
+                    "[Octane] The pair of {} that no server listens on stays in its row: {e}",
+                    project.name
+                );
+            }
+        }
+        Err(e) => log::warn!(
+            "[Octane] The row of {} was not read again: {e}",
+            project.name
+        ),
+    }
+    if let Err(e) = ensure_fpm(state, project).await {
         log::warn!(
-            "[Octane] The pair of {} that no server listens on stays in its row: {e}",
+            "[Octane] The PHP-FPM of {} did not start: {e}",
             project.name
         );
     }
-    started
+    follow_octane_ports(state, &project.id).await;
 }
 
 /// Clears a project's pair from its row, when the row still holds it.
@@ -491,10 +510,9 @@ pub(crate) async fn start_all_native_octane(state: &AppState) {
 /// start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FailedStart {
-    /// The app's launch: Octane stays on, as the developer set it. The
-    /// Proxy local rendered the project to its server from the row before
-    /// the launch reached it, as it does for a server that exited, and the
-    /// project page offers to start it again.
+    /// The app's launch: Octane stays on, as the developer set it, and the
+    /// project is served by its PHP-FPM until the project page starts its
+    /// server again.
     KeepsOctane,
     /// A project created with Octane: Octane turns off, as a failed toggle
     /// leaves it, and the project keeps the PHP-FPM route its registration
@@ -516,7 +534,10 @@ pub(crate) async fn launch_native_octane(state: &AppState, project: &Project, fa
         let _mode_guard = state.mode_switch_lock.lock().await;
         if let Err(failure) = match prepared {
             Ok(()) => reconcile_native_octane(state, &project.id).await,
-            Err(failure) => Err(failure),
+            Err(failure) => {
+                fall_back_to_fpm(state, project).await;
+                Err(failure)
+            }
         } {
             log::error!(
                 "[Octane] The server of {} did not start: {failure}",
@@ -589,8 +610,10 @@ async fn turn_octane_off(
 /// Starts again the server of every native project that runs on `version`,
 /// its own or the default one, once that PHP's runtime or configuration
 /// changed: a running server keeps what it loaded until its next start
-/// (ADR 0028). Takes the mode switch lock for each project. A failure is
-/// recorded under its project, and the next one goes on.
+/// (ADR 0028). Takes the mode switch lock for each project, with the
+/// FrankenPHP of its version installed outside it, and reads the project's
+/// version again under it. A failure is recorded under its project, and the
+/// next one goes on.
 pub(crate) async fn restart_version_native_octane(state: &AppState, version: &str) {
     let projects = match state.projects.service.list_projects().await {
         Ok(projects) => projects,
@@ -604,7 +627,27 @@ pub(crate) async fn restart_version_native_octane(state: &AppState, version: &st
         .iter()
         .filter(|project| wants_native_octane(project))
     {
-        let _mode_guard = state.mode_switch_lock.lock().await;
+        // A project on another version needs nothing installed for it.
+        if !project_php_version(state, project)
+            .await
+            .is_ok_and(|runs_on| paths::version_short(&runs_on) == short)
+        {
+            continue;
+        }
+        let _mode_guard =
+            match lock_with_frankenphp(state, FrankenphpNeed::Server(&project.id)).await {
+                Ok(guard) => guard,
+                Err(failure) => {
+                    log::error!(
+                        "[Octane] The server of {} did not start again on PHP {version}: {failure}",
+                        project.name
+                    );
+                    state
+                        .record_project_reconciliation_error(&project.id, &failure)
+                        .await;
+                    continue;
+                }
+            };
         match project_php_version(state, project).await {
             Ok(runs_on) if paths::version_short(&runs_on) == short => {}
             Ok(_) => continue,
@@ -644,12 +687,23 @@ pub(crate) async fn native_octane_on_version(
 }
 
 /// Starts again the servers of `project_ids` on their current rows, each
-/// under the mode switch lock: the projects a removed PHP version moved to
-/// another one. A failure is recorded under its project, and the next one
-/// goes on.
+/// under the mode switch lock with the FrankenPHP of its version installed
+/// outside it: the projects a removed PHP version moved to another one. A
+/// failure is recorded under its project, and the next one goes on.
 pub(crate) async fn restart_projects_native_octane(state: &AppState, project_ids: &[String]) {
     for project_id in project_ids {
-        let _mode_guard = state.mode_switch_lock.lock().await;
+        let _mode_guard = match lock_with_frankenphp(state, FrankenphpNeed::Server(project_id))
+            .await
+        {
+            Ok(guard) => guard,
+            Err(failure) => {
+                log::error!("[Octane] The server of {project_id} did not start again: {failure}");
+                state
+                    .record_project_reconciliation_error(project_id, &failure)
+                    .await;
+                continue;
+            }
+        };
         if let Err(failure) = restart_native_octane(state, project_id).await {
             log::error!("[Octane] The server of {project_id} did not start again: {failure}");
             state
@@ -827,9 +881,14 @@ mod tests {
                 .get_project(&project.id)
                 .await
                 .expect("project");
-            // The Proxy local renders the row: the PHP-FPM with Octane off,
-            // the server's port with it on.
+            // The pair is given back either way: the Proxy local renders the
+            // project to its PHP-FPM, Octane off or on.
             assert_eq!(after.octane, octane, "{failed:?}");
+            assert_eq!(
+                (after.octane_port, after.octane_admin_port),
+                (None, None),
+                "{failed:?}"
+            );
             assert!(
                 state
                     .project_reconciliation_errors
@@ -1090,6 +1149,42 @@ mod tests {
         );
         assert_ne!(traded.0, taken.0);
         assert_ne!(traded.1, taken.0);
+    }
+
+    // The fake `php` is a shell script, made executable through the Unix
+    // permissions: this test does not compile on Windows.
+    #[cfg(unix)]
+    #[sqlx::test]
+    async fn a_restart_that_does_not_start_leaves_the_project_to_its_php_fpm(pool: SqlitePool) {
+        if paths::app_data_dir().is_err() {
+            paths::init_test_app_data_dir(tempfile::tempdir().expect("app data").keep());
+        }
+        let emitter: EventEmitter = Arc::new(|_: &str, _: serde_json::Value| {});
+        let state = AppState::new(pool, emitter);
+        let repo = SqliteProjectRepository::new(state.db.clone());
+        // A server with its pair whose Octane stub went away: its restart,
+        // after a change of its PHP version, cannot render its Caddyfile.
+        let project = project_on_a_fake_php(&repo, "unstubbed", "9.98", "exit 3").await;
+        ensure_octane_ports(&repo, &project.id)
+            .await
+            .expect("ports");
+        std::fs::remove_file(Path::new(&project.path).join(native_octane::OCTANE_STUB))
+            .expect("remove the stub");
+        let failure = restart_native_octane(&state, &project.id)
+            .await
+            .expect_err("no Caddyfile, no server");
+        assert!(
+            matches!(failure, ServiceError::OctaneCaddyfileUnusable { .. }),
+            "{failure:?}"
+        );
+        let after = state
+            .projects
+            .service
+            .get_project(&project.id)
+            .await
+            .expect("project");
+        assert!(after.octane, "Octane stays as the developer set it");
+        assert_eq!((after.octane_port, after.octane_admin_port), (None, None));
     }
 
     #[sqlx::test]
