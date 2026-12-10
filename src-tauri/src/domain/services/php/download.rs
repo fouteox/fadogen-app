@@ -384,28 +384,20 @@ pub async fn remove_replaced_version_trees(version: &str) -> Result<()> {
 }
 
 /// Removes the trees an update of `version_short` put aside under
-/// `dest_dir` that no program runs from. A tree a program runs from stays
-/// whole until a later call: Windows would delete the rest of it under that
-/// program and only refuse the files it runs. Nothing is removed when the
-/// running programs cannot be listed.
+/// `dest_dir` that no program uses. A tree a program uses stays whole until
+/// a later call: Windows would delete the rest of it under that program and
+/// only refuse the files it runs.
 fn remove_replaced_trees(dest_dir: &Path, version_short: &str) {
     let prefix = replaced_prefix(version_short);
     let Ok(entries) = std::fs::read_dir(dest_dir) else {
         return;
     };
-    let replaced: Vec<PathBuf> = entries
+    let replaced = entries
         .flatten()
         .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
-        .map(|entry| entry.path())
-        .collect();
-    if replaced.is_empty() {
-        return;
-    }
-    let Some(running) = running_executables() else {
-        return;
-    };
+        .map(|entry| entry.path());
     for tree in replaced {
-        if runs_from(&running, &tree) {
+        if in_use_tree(&tree) {
             debug!(
                 "[PHP Download] {} stays until its programs stop",
                 tree.display()
@@ -416,34 +408,30 @@ fn remove_replaced_trees(dest_dir: &Path, version_short: &str) {
     }
 }
 
-/// The executables of the running processes, None when they cannot be listed.
-fn running_executables() -> Option<Vec<PathBuf>> {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    let mut sys = System::new().ok()?;
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
-    );
-    Some(
-        sys.processes()
-            .values()
-            .filter_map(|process| process.exe().map(Path::to_path_buf))
-            .collect(),
-    )
-}
-
-/// Whether one of `running` is inside `tree`. Matched on the name of the
-/// tree, which no other directory carries, since Windows may report a
-/// process under the long form of a parent that `tree` names in its short
-/// form.
-fn runs_from(running: &[PathBuf], tree: &Path) -> bool {
-    let Some(name) = tree.file_name() else {
-        return false;
+/// Whether a program uses a file of `tree`, which then refuses to open for
+/// writing: Windows refuses it for a program or library a process runs, and
+/// for a file a program opened without sharing it. The files are asked
+/// rather than the process list, which names a program by the path it
+/// started from and so misses the tree a rename moved it into. A tree that
+/// cannot be read counts as in use.
+fn in_use_tree(tree: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(tree) else {
+        return true;
     };
-    running
-        .iter()
-        .any(|exe| exe.ancestors().any(|dir| dir.file_name() == Some(name)))
+    entries.into_iter().any(|entry| {
+        let Ok(entry) = entry else {
+            return true;
+        };
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => in_use_tree(&entry.path()),
+            Ok(kind) if kind.is_file() => std::fs::OpenOptions::new()
+                .write(true)
+                .open(entry.path())
+                .is_err(),
+            Ok(_) => false,
+            Err(_) => true,
+        }
+    })
 }
 
 /// Fetches available PHP versions from the metadata server.
