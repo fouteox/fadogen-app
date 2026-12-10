@@ -49,6 +49,7 @@ fn the_caddyfile_binds_the_loopback_and_loads_frankenphp_extensions() {
         OCTANE_2_STUB,
         &stub_path(),
         Path::new("/data/bin/php85/frankenphp/extensions"),
+        true,
     )
     .expect("the stub of Octane 2 renders");
     let lines: Vec<&str> = rendered.lines().collect();
@@ -57,6 +58,18 @@ fn the_caddyfile_binds_the_loopback_and_loads_frankenphp_extensions() {
         .position(|line| line.trim() == "{$CADDY_GLOBAL_OPTIONS}")
         .expect("the global options stay");
     assert_eq!(lines[options + 1], "\tdefault_bind 127.0.0.1 [::1]");
+    // A host without an IPv6 loopback, where Caddy could not bind `[::1]`.
+    let ipv4 = render_caddyfile(
+        OCTANE_2_STUB,
+        &stub_path(),
+        Path::new("/data/bin/php85/frankenphp/extensions"),
+        false,
+    )
+    .expect("the stub of Octane 2 renders");
+    assert_eq!(
+        ipv4.lines().nth(options + 1),
+        Some("\tdefault_bind 127.0.0.1")
+    );
     let block = lines
         .iter()
         .position(|line| *line == "\tfrankenphp {")
@@ -78,7 +91,7 @@ fn a_stub_without_either_line_is_refused_with_its_path() {
     let without_options = OCTANE_2_STUB.replace("\t{$CADDY_GLOBAL_OPTIONS}\n", "");
     let without_block = OCTANE_2_STUB.replace("\tfrankenphp {\n", "\tphp {\n");
     for stub in [without_options, without_block, String::new()] {
-        let error = render_caddyfile(&stub, &stub_path(), Path::new("/ext"))
+        let error = render_caddyfile(&stub, &stub_path(), Path::new("/ext"), true)
             .expect_err("a stub Fadogen cannot render around is refused");
         assert!(
             matches!(
@@ -94,7 +107,7 @@ fn a_stub_without_either_line_is_refused_with_its_path() {
 fn an_extension_directory_caddy_cannot_read_literally_is_refused() {
     for directory in ["/data/odd`dir", "/data/odd\ndir"] {
         assert!(matches!(
-            render_caddyfile(OCTANE_2_STUB, &stub_path(), Path::new(directory)),
+            render_caddyfile(OCTANE_2_STUB, &stub_path(), Path::new(directory), true),
             Err(ServiceError::InvalidInput(_))
         ));
     }
@@ -120,11 +133,13 @@ fn a_missing_stub_is_refused_with_its_path() {
     std::fs::create_dir_all(stub.parent().unwrap()).unwrap();
     std::fs::write(&stub, OCTANE_2_STUB).unwrap();
     write_caddyfile(project.path(), Path::new("/ext"), &target).expect("written");
-    assert!(
-        std::fs::read_to_string(&target)
-            .unwrap()
-            .contains("default_bind 127.0.0.1 [::1]")
-    );
+    // The IPv6 loopback is bound where this host has one.
+    let bind = if crate::domain::services::core::port_check::is_ipv6_loopback_bindable() {
+        "\tdefault_bind 127.0.0.1 [::1]\n"
+    } else {
+        "\tdefault_bind 127.0.0.1\n"
+    };
+    assert!(std::fs::read_to_string(&target).unwrap().contains(bind));
 }
 
 fn launch(root: &Path) -> OctaneLaunch {
@@ -152,33 +167,87 @@ fn holder(name: &str, exe: Option<&str>) -> PortUser {
     }
 }
 
+fn arguments(list: &[&str]) -> Vec<OsString> {
+    list.iter().map(OsString::from).collect()
+}
+
 #[test]
-fn only_a_php_of_the_app_runtimes_counts_as_a_server_left_behind() {
+fn only_the_frankenphp_of_the_app_on_the_project_caddyfile_counts_as_a_server_left_behind() {
     let bin = Path::new("/data/bin");
+    let caddyfile = Path::new("/data/native-octane/project-1/Caddyfile");
     let leftover = "/data/bin/php85/frankenphp/frankenphp";
-    assert!(left_by_the_app(&holder("frankenphp", Some(leftover)), bin));
-    assert!(left_by_the_app(
-        &holder("php-cli", Some("/data/bin/php85/php-cli")),
-        bin
-    ));
+    let octane = arguments(&[
+        leftover,
+        "run",
+        "-c",
+        "/data/native-octane/project-1/Caddyfile",
+    ]);
+    let left =
+        |user: &PortUser, arguments: &[OsString]| left_by_the_app(user, arguments, bin, caddyfile);
+    assert!(left(&holder("frankenphp", Some(leftover)), &octane));
     // A binary a refresh replaced still runs, under the name Linux gives it.
     let replaced = format!("{leftover} (deleted)");
-    assert!(left_by_the_app(&holder("frankenphp", Some(&replaced)), bin));
-    // The user's own PHP keeps its port.
-    assert!(!left_by_the_app(&holder("php", Some("/usr/bin/php")), bin));
-    assert!(!left_by_the_app(
-        &holder("php", Some("/data/bin-old/php85/php-cli")),
-        bin
+    assert!(left(&holder("frankenphp", Some(&replaced)), &octane));
+    // A PHP the user runs through the shim of the app runs from its
+    // runtimes too, and keeps its port.
+    let shim = "/data/bin/php85/php-cli";
+    assert!(!left(
+        &holder("php-cli", Some(shim)),
+        &arguments(&[shim, "-S", "127.0.0.1:20010"])
     ));
-    // So does another runtime of the app, and a holder the OS does not name.
-    let mariadb = "/data/bin/mariadb/12/bin/mariadbd";
-    assert!(!left_by_the_app(&holder("mariadbd", Some(mariadb)), bin));
-    assert!(!left_by_the_app(&holder("frankenphp", None), bin));
+    // So does a FrankenPHP of the app's runtimes on anything but this
+    // project's Caddyfile, and one the user installed.
+    for other in [
+        arguments(&[leftover, "php-server", "--listen", "127.0.0.1:20010"]),
+        arguments(&[
+            leftover,
+            "run",
+            "-c",
+            "/data/native-octane/project-2/Caddyfile",
+        ]),
+        arguments(&[leftover, "run", "/data/native-octane/project-1/Caddyfile"]),
+    ] {
+        assert!(
+            !left(&holder("frankenphp", Some(leftover)), &other),
+            "{other:?}"
+        );
+    }
+    assert!(!left(
+        &holder("frankenphp", Some("/usr/local/bin/frankenphp")),
+        &octane
+    ));
+    // And a holder the OS does not name.
+    assert!(!left(&holder("frankenphp", None), &octane));
     let unnamed = PortUser {
         pid: 0,
         ..holder("frankenphp", Some(leftover))
     };
-    assert!(!left_by_the_app(&unnamed, bin));
+    assert!(!left(&unnamed, &octane));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_caddyfile_octane_resolved_is_the_project_one() {
+    let root = tempfile::tempdir().unwrap();
+    let real = root.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::write(real.join("Caddyfile"), "").unwrap();
+    let linked = root.path().join("linked");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let resolved = std::fs::canonicalize(real.join("Caddyfile")).unwrap();
+    let leftover = root.path().join("bin/php85/frankenphp/frankenphp");
+    let octane = vec![
+        leftover.clone().into_os_string(),
+        "run".into(),
+        "-c".into(),
+        resolved.into_os_string(),
+    ];
+    assert!(left_by_the_app(
+        &holder("frankenphp", leftover.to_str()),
+        &octane,
+        &root.path().join("bin"),
+        &linked.join("Caddyfile"),
+    ));
 }
 
 #[test]
@@ -485,6 +554,92 @@ mod supervision {
     }
 
     #[tokio::test]
+    async fn a_stop_waits_for_the_child_that_drains_after_its_php_exited() {
+        let root = tempfile::tempdir().unwrap();
+        // The `php` exits at once on SIGTERM, while its child, as a
+        // FrankenPHP draining its requests, finishes a moment later: the
+        // stop waits for it rather than killing it.
+        let drained = root.path().join("drained");
+        let launch = fake_launch(root.path(), "", 22700);
+        let child = root.path().join("drain.py");
+        std::fs::write(
+            &child,
+            format!(
+                "import signal, socket, sys, time\n\
+                 def drain(*_):\n    time.sleep(1)\n    open('{}', 'w').close()\n    sys.exit(0)\n\
+                 signal.signal(signal.SIGTERM, drain)\n\
+                 held = []\n\
+                 for port in {:?}:\n    s = socket.socket()\n    s.bind(('127.0.0.1', port))\n    s.listen()\n    held.append(s)\n\
+                 while True:\n    time.sleep(1)\n",
+                drained.display(),
+                [launch.port, launch.admin_port]
+            ),
+        )
+        .unwrap();
+        write_script(
+            &launch,
+            &format!("python3 '{}' & trap 'exit 0' TERM; wait", child.display()),
+        );
+        let servers = NativeOctaneServers::default();
+        servers
+            .start(launch.clone())
+            .await
+            .expect("the server starts");
+        servers.stop("project-1").await;
+        assert!(
+            drained.exists(),
+            "the stop killed the child before it drained"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_line_read_after_the_exit_was_seen_still_shows() {
+        let root = tempfile::tempdir().unwrap();
+        let release = root.path().join("release");
+        let detached = root.path().join("detached");
+        let marker = root.path().join("child.pid");
+        let launch = fake_launch(root.path(), "", 22800);
+        let listen = listen_line(root.path(), &[launch.port, launch.admin_port], &marker);
+        // A process that left the server's group keeps its stderr and prints
+        // the last line a moment after the `php` exited: its reader gets it
+        // once the exit was already seen.
+        let late = root.path().join("late.py");
+        std::fs::write(
+            &late,
+            format!(
+                "import os, sys, time\nos.setsid()\nopen('{}', 'w').close()\ntime.sleep(0.5)\nsys.stderr.write('Fatal error: late\\n')\nsys.stderr.flush()\n",
+                detached.display()
+            ),
+        )
+        .unwrap();
+        write_script(
+            &launch,
+            &format!(
+                "{listen}; while [ ! -e '{}' ]; do sleep 0.05; done; python3 '{}' & while [ ! -e '{}' ]; do sleep 0.05; done; exit 9",
+                release.display(),
+                late.display(),
+                detached.display()
+            ),
+        );
+        let servers = NativeOctaneServers::default();
+        servers
+            .start(launch.clone())
+            .await
+            .expect("the server starts");
+        std::fs::write(&release, "").unwrap();
+        wait_for(&servers, "project-1", |state| {
+            matches!(state, NativeOctaneState::Exited { .. })
+        })
+        .await;
+        wait_for(&servers, "project-1", |state| {
+            matches!(state, NativeOctaneState::Exited { output, .. }
+                if output.iter().any(|line| line == "Fatal error: late"))
+        })
+        .await;
+        servers.stop("project-1").await;
+    }
+
+    #[tokio::test]
     async fn a_port_held_by_another_program_refuses_the_start() {
         let root = tempfile::tempdir().unwrap();
         let launch = fake_launch(root.path(), "sleep 600", 22400);
@@ -513,6 +668,7 @@ mod supervision {
                 "project-1",
                 &[launch.port, launch.admin_port],
                 &launch.bin_dir,
+                &launch.caddyfile,
             )
             .await;
 
@@ -523,4 +679,75 @@ mod supervision {
             "the port is still held by its program"
         );
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn only_a_live_process_counts_in_a_stopping_server_group() {
+    use super::supervision::runs_in_group;
+    assert!(runs_in_group("4321 (frankenphp) S 1 4300 4300 0 -1", 4300));
+    // A command name with spaces and a parenthesis.
+    assert!(runs_in_group(
+        "4322 (php (artisan) x) R 4300 4300 4300 0",
+        4300
+    ));
+    assert!(!runs_in_group("4323 (frankenphp) Z 1 4300 4300 0", 4300));
+    assert!(!runs_in_group("4324 (frankenphp) S 1 4400 4400 0", 4300));
+    assert!(!runs_in_group("garbage", 4300));
+}
+
+#[test]
+fn only_a_server_of_the_app_for_a_project_it_no_longer_knows_is_an_orphan() {
+    let bin_dir = Path::new("/data/bin");
+    let root = Path::new("/data/native-octane");
+    let known: std::collections::HashSet<String> = ["kept".to_string()].into();
+    let frankenphp = Path::new("/data/bin/php85/frankenphp/frankenphp");
+    let arguments = |id: &str| -> Vec<OsString> {
+        vec![
+            "frankenphp".into(),
+            "run".into(),
+            "-c".into(),
+            format!("/data/native-octane/{id}/Caddyfile").into(),
+        ]
+    };
+    let orphan = |name: &str, exe: &Path, arguments: &[OsString]| {
+        orphan_server_project(
+            OsStr::new(name),
+            Some(exe),
+            arguments,
+            bin_dir,
+            root,
+            &known,
+        )
+    };
+    assert_eq!(
+        orphan("frankenphp", frankenphp, &arguments("gone")),
+        Some("gone".to_string())
+    );
+    // A project the app knows frees its server through its own pair.
+    assert_eq!(orphan("frankenphp", frankenphp, &arguments("kept")), None);
+    // Another FrankenPHP, or another program, is never the app's.
+    assert_eq!(
+        orphan(
+            "frankenphp",
+            Path::new("/usr/local/bin/frankenphp"),
+            &arguments("gone")
+        ),
+        None
+    );
+    assert_eq!(orphan("php", frankenphp, &arguments("gone")), None);
+    // A Caddyfile outside the directories of the native servers.
+    assert_eq!(
+        orphan(
+            "frankenphp",
+            frankenphp,
+            &[
+                "frankenphp".into(),
+                "run".into(),
+                "-c".into(),
+                "/srv/site/Caddyfile".into()
+            ]
+        ),
+        None
+    );
 }

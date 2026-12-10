@@ -34,8 +34,16 @@ const FRANKENPHP_BLOCK: &str = "frankenphp {";
 
 /// Without `--https`, Octane names the site `http://:<port>`, every
 /// interface: this global option keeps each listener of the server on the
-/// loopback, IPv4 and IPv6.
-pub const DEFAULT_BIND: &str = "default_bind 127.0.0.1 [::1]";
+/// loopback, IPv4 and IPv6. A host without an IPv6 loopback refuses the
+/// bind of `[::1]`, and Caddy starts no listener whose addresses do not all
+/// bind: there the option names IPv4 alone.
+fn default_bind(ipv6_loopback: bool) -> &'static str {
+    if ipv6_loopback {
+        "default_bind 127.0.0.1 [::1]"
+    } else {
+        "default_bind 127.0.0.1"
+    }
+}
 
 /// How many lines of its output a server keeps for its project page.
 #[cfg_attr(windows, allow(dead_code))]
@@ -71,7 +79,12 @@ pub enum NativeOctaneState {
 /// whose extensions are not thread safe, and an extension it loads, Xdebug
 /// for one, must come from FrankenPHP's own. A stub without either line is
 /// refused with the file it was read from.
-pub fn render_caddyfile(stub: &str, stub_path: &Path, extension_dir: &Path) -> Result<String> {
+pub fn render_caddyfile(
+    stub: &str,
+    stub_path: &Path,
+    extension_dir: &Path,
+    ipv6_loopback: bool,
+) -> Result<String> {
     let unusable = || ServiceError::OctaneCaddyfileUnusable {
         path: stub_path.display().to_string(),
     };
@@ -93,7 +106,7 @@ pub fn render_caddyfile(stub: &str, stub_path: &Path, extension_dir: &Path) -> R
             if !line.ends_with('\n') {
                 rendered.push('\n');
             }
-            rendered.push_str(&format!("{indent}{DEFAULT_BIND}\n"));
+            rendered.push_str(&format!("{indent}{}\n", default_bind(ipv6_loopback)));
             bound = true;
         } else if bound && !extensions && content == FRANKENPHP_BLOCK {
             if !line.ends_with('\n') {
@@ -132,9 +145,9 @@ pub struct OctaneLaunch {
     pub state_dir: PathBuf,
     pub port: u16,
     pub admin_port: u16,
-    /// The directory of the app's runtimes: a PHP or a FrankenPHP run from
-    /// there that holds a port of the pair is a server an earlier launch
-    /// left, see [`left_by_the_app`].
+    /// The directory of the app's runtimes: a FrankenPHP run from there on
+    /// this project's Caddyfile that holds a port of the pair is a server an
+    /// earlier launch left, see [`left_by_the_app`].
     pub bin_dir: PathBuf,
 }
 
@@ -220,14 +233,20 @@ impl OctaneLaunch {
 }
 
 /// Reads the Octane stub of a project and writes the Caddyfile its server
-/// runs on, see [`render_caddyfile`].
+/// runs on, see [`render_caddyfile`], bound to the IPv6 loopback where the
+/// host has one.
 pub fn write_caddyfile(project_path: &Path, extension_dir: &Path, target: &Path) -> Result<()> {
     let stub_path = project_path.join(OCTANE_STUB);
     let stub =
         std::fs::read_to_string(&stub_path).map_err(|_| ServiceError::OctaneCaddyfileUnusable {
             path: stub_path.display().to_string(),
         })?;
-    let rendered = render_caddyfile(&stub, &stub_path, extension_dir)?;
+    let rendered = render_caddyfile(
+        &stub,
+        &stub_path,
+        extension_dir,
+        crate::domain::services::core::port_check::is_ipv6_loopback_bindable(),
+    )?;
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(crate::infra::error::InfraError::Io)?;
     }
@@ -235,24 +254,113 @@ pub fn write_caddyfile(project_path: &Path, extension_dir: &Path, target: &Path)
     Ok(())
 }
 
-/// Whether the program holding a port of a project's pair is a server an
-/// earlier launch of the app left: a PHP or a FrankenPHP whose executable
-/// lives under `bin_dir`, the app's runtimes. Any other holder keeps its
-/// port, a PHP the user runs on their own included, and refuses the start.
+/// Whether the program holding a port of a project's pair is the server an
+/// earlier launch of the app left for that project: a FrankenPHP whose
+/// executable lives under `bin_dir`, the app's runtimes, and whose
+/// `arguments` run the project's own `caddyfile`, which Octane passes with
+/// `-c` once resolved. Any other holder keeps its port and refuses the
+/// start: a PHP the user runs through the shim of the app included, though
+/// it runs from `bin_dir` too.
 #[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn left_by_the_app(
     user: &crate::domain::services::core::port_check::PortUser,
+    arguments: &[OsString],
     bin_dir: &Path,
+    caddyfile: &Path,
 ) -> bool {
-    let name = user.process_name.to_lowercase();
-    let runtime = name.contains("frankenphp") || name.contains("php");
+    let frankenphp = user.process_name.to_lowercase().contains("frankenphp");
     // A replaced binary still runs from where it was, which Linux reads
     // with a ` (deleted)` suffix on its last component only.
     let owned = user.exe_path.as_deref().is_some_and(|exe| {
         exe.starts_with(bin_dir)
             || std::fs::canonicalize(bin_dir).is_ok_and(|bin_dir| exe.starts_with(bin_dir))
     });
-    user.pid != 0 && runtime && owned
+    let resolved = std::fs::canonicalize(caddyfile).ok();
+    let runs_caddyfile = arguments.windows(2).any(|pair| {
+        pair[0] == "-c"
+            && (Path::new(&pair[1]) == caddyfile
+                || resolved.as_deref() == Some(Path::new(&pair[1])))
+    });
+    user.pid != 0 && frankenphp && owned && runs_caddyfile
+}
+
+/// The project whose server a process is, when an app killed without its
+/// shutdown left it running for a project the app no longer knows: a
+/// FrankenPHP whose executable lives under `bin_dir`, running with `-c` a
+/// Caddyfile of a project directory under `state_root`, the directories of
+/// the native servers, whose name is the id of a project absent from
+/// `projects`. No row holds a pair to free such a server from.
+pub fn orphan_server_project(
+    name: &OsStr,
+    exe: Option<&Path>,
+    arguments: &[OsString],
+    bin_dir: &Path,
+    state_root: &Path,
+    projects: &std::collections::HashSet<String>,
+) -> Option<String> {
+    if !name.to_string_lossy().to_lowercase().contains("frankenphp") {
+        return None;
+    }
+    let resolved_bin = std::fs::canonicalize(bin_dir).ok();
+    let owned = exe.is_some_and(|exe| {
+        exe.starts_with(bin_dir)
+            || resolved_bin
+                .as_deref()
+                .is_some_and(|bin| exe.starts_with(bin))
+    });
+    if !owned {
+        return None;
+    }
+    let resolved_root = std::fs::canonicalize(state_root).ok();
+    arguments.windows(2).find_map(|pair| {
+        if pair[0] != "-c" {
+            return None;
+        }
+        let directory = Path::new(&pair[1]).parent()?;
+        let root = directory.parent()?;
+        let id = directory.file_name()?.to_str()?;
+        let under_root = root == state_root || resolved_root.as_deref() == Some(root);
+        (under_root && !projects.contains(id)).then(|| id.to_string())
+    })
+}
+
+/// Kills every server [`orphan_server_project`] names among the running
+/// processes, and returns the projects they served. Blocking: it reads
+/// every process and waits for each kill.
+pub fn stop_orphan_servers(
+    bin_dir: &Path,
+    state_root: &Path,
+    projects: &std::collections::HashSet<String>,
+) -> Vec<String> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let Ok(mut sys) = System::new() else {
+        return Vec::new();
+    };
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
+            .with_cmd(UpdateKind::Always)
+            .with_exe(UpdateKind::Always),
+    );
+    let mut stopped = Vec::new();
+    for (pid, process) in sys.processes() {
+        if let Some(project) = orphan_server_project(
+            process.name(),
+            process.exe(),
+            process.cmd(),
+            bin_dir,
+            state_root,
+            projects,
+        ) {
+            log::warn!(
+                "[Octane] A server of the deleted project {project} outlived the app (PID {pid}): killing it"
+            );
+            crate::infra::pid::kill_process(pid.as_u32());
+            stopped.push(project);
+        }
+    }
+    stopped
 }
 
 #[cfg(unix)]
@@ -287,6 +395,7 @@ mod unsupported {
             _project_id: &str,
             _ports: &[u16],
             _bin_dir: &std::path::Path,
+            _caddyfile: &std::path::Path,
         ) {
         }
 
@@ -318,6 +427,11 @@ mod supervision {
     /// How long a stopping server is given to exit before it is killed.
     const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
+    /// How long the readers of a server that did not start are given to
+    /// reach the end of its output: a process that left its group could
+    /// keep a pipe open.
+    const READERS_TIMEOUT: Duration = Duration::from_secs(2);
+
     type Output = Arc<parking_lot::Mutex<VecDeque<String>>>;
 
     /// One project's server, as the supervision knows it.
@@ -329,9 +443,11 @@ mod supervision {
             port: u16,
             output: Output,
         },
+        /// The last lines stay shared with the readers: a line the server
+        /// printed before it exited can reach them after the exit was seen.
         Exited {
             status: String,
-            output: Vec<String>,
+            output: Output,
         },
     }
 
@@ -360,7 +476,7 @@ mod supervision {
                     signal_group(*pid, libc::SIGKILL);
                     Record::Exited {
                         status: status.to_string(),
-                        output: output.lock().iter().cloned().collect(),
+                        output: output.clone(),
                     }
                 }),
                 _ => None,
@@ -373,7 +489,7 @@ mod supervision {
                 Record::Running { port, .. } => NativeOctaneState::Running { port: *port },
                 Record::Exited { status, output } => NativeOctaneState::Exited {
                     status: status.clone(),
-                    output: output.clone(),
+                    output: output.lock().iter().cloned().collect(),
                 },
             }
         }
@@ -388,16 +504,17 @@ mod supervision {
 
         /// Starts the project's server and waits until it listens on both
         /// its ports. A server that already runs is left as it is. A port
-        /// held by a PHP or a FrankenPHP of the app's runtimes is freed
-        /// first: the pair is the project's alone, so its holder is a server
-        /// of this project that outlived an app killed without its shutdown.
+        /// held by a FrankenPHP of the app's runtimes running this project's
+        /// Caddyfile is freed first: it is a server of this project that
+        /// outlived an app killed without its shutdown, see
+        /// [`super::left_by_the_app`].
         pub async fn start(&self, launch: OctaneLaunch) -> Result<()> {
             let _gesture = self.gestures.lock().await;
             if self.is_running(&launch.project_id) {
                 return Ok(());
             }
             for port in [launch.port, launch.admin_port] {
-                free_port(port, &launch.bin_dir).await?;
+                free_port(port, &launch.bin_dir, &launch.caddyfile).await?;
             }
             let mut command = launch.start_command(std::env::var_os("PATH").as_deref())?;
             {
@@ -420,11 +537,12 @@ mod supervision {
             );
             let output: Output = Arc::default();
             let prefix = format!("[Octane {}]", launch.project_name);
+            let mut readers = Vec::new();
             if let Some(stdout) = child.stdout.take() {
-                collect_output(stdout, prefix.clone(), output.clone());
+                readers.push(collect_output(stdout, prefix.clone(), output.clone()));
             }
             if let Some(stderr) = child.stderr.take() {
-                collect_output(stderr, prefix, output.clone());
+                readers.push(collect_output(stderr, prefix, output.clone()));
             }
             self.records
                 .lock()
@@ -446,15 +564,20 @@ mod supervision {
                     let status = tokio::task::spawn_blocking(move || stop_group(child, pid))
                         .await
                         .unwrap_or_else(|_| "stopped".into());
-                    // The readers end with the process: what it printed last
-                    // is in by now, or nearly.
-                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    // The readers end with the group: what it printed last is
+                    // in once they reached the end of its pipes.
+                    let deadline = std::time::Instant::now() + READERS_TIMEOUT;
+                    while std::time::Instant::now() < deadline
+                        && !readers.iter().all(std::thread::JoinHandle::is_finished)
+                    {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
                     let lines: Vec<String> = output.lock().iter().cloned().collect();
                     self.records.lock().insert(
                         launch.project_id.clone(),
                         Record::Exited {
                             status,
-                            output: lines.clone(),
+                            output: output.clone(),
                         },
                     );
                     let tail = lines
@@ -486,9 +609,9 @@ mod supervision {
 
         /// Stops the project's server, then frees `ports`, the project's
         /// pair, from a server an app killed without its shutdown left
-        /// behind: a PHP or a FrankenPHP of the app's runtimes under
-        /// `bin_dir` still holding one is killed, and any other program
-        /// holding one is left alone. A project whose server must not run
+        /// behind: a FrankenPHP of the app's runtimes under `bin_dir` running
+        /// `caddyfile`, the project's own, still holding one is killed, and
+        /// any other program holding one is left alone. A project whose server must not run
         /// goes through here, so a leftover cannot keep serving beside its
         /// pod.
         pub async fn stop_and_free(
@@ -496,11 +619,12 @@ mod supervision {
             project_id: &str,
             ports: &[u16],
             bin_dir: &std::path::Path,
+            caddyfile: &std::path::Path,
         ) {
             let _gesture = self.gestures.lock().await;
             self.stop_locked(project_id).await;
             for &port in ports {
-                if let Err(e) = free_port(port, bin_dir).await {
+                if let Err(e) = free_port(port, bin_dir, caddyfile).await {
                     log::warn!("[Octane] Port {port} of {project_id} not freed: {e}");
                 }
             }
@@ -582,6 +706,23 @@ mod supervision {
         }
     }
 
+    /// The arguments the process `pid` was started with, empty when the OS
+    /// does not give them.
+    fn process_arguments(pid: u32) -> Vec<std::ffi::OsString> {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+        let Ok(mut sys) = System::new() else {
+            return Vec::new();
+        };
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[Pid::from_u32(pid)]),
+            true,
+            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+        );
+        sys.process(Pid::from_u32(pid))
+            .map(|process| process.cmd().to_vec())
+            .unwrap_or_default()
+    }
+
     /// Whether the process `pid` belongs to the process group `group`.
     fn in_group(pid: u32, group: u32) -> bool {
         let Ok(pid) = libc::pid_t::try_from(pid) else {
@@ -595,11 +736,19 @@ mod supervision {
 
     /// Frees a port of the pair from a server of a previous launch, or
     /// refuses with what holds it.
-    async fn free_port(port: u16, bin_dir: &std::path::Path) -> Result<()> {
+    async fn free_port(
+        port: u16,
+        bin_dir: &std::path::Path,
+        caddyfile: &std::path::Path,
+    ) -> Result<()> {
         let Some(user) = port_check::check_port_async(port).await? else {
             return Ok(());
         };
-        if !super::left_by_the_app(&user, bin_dir) {
+        let pid = user.pid;
+        let arguments = tokio::task::spawn_blocking(move || process_arguments(pid))
+            .await
+            .unwrap_or_default();
+        if !super::left_by_the_app(&user, &arguments, bin_dir, caddyfile) {
             return Err(port_check::port_in_use(&user));
         }
         log::warn!(
@@ -607,7 +756,6 @@ mod supervision {
             user.process_name,
             user.pid
         );
-        let pid = user.pid;
         tokio::task::spawn_blocking(move || crate::infra::pid::kill_process(pid))
             .await
             .ok();
@@ -619,8 +767,12 @@ mod supervision {
     }
 
     /// Copies the lines of a stream into the app's logs and into the
-    /// server's last lines.
-    fn collect_output<R: Read + Send + 'static>(stream: R, prefix: String, output: Output) {
+    /// server's last lines, until the stream ends.
+    fn collect_output<R: Read + Send + 'static>(
+        stream: R,
+        prefix: String,
+        output: Output,
+    ) -> std::thread::JoinHandle<()> {
         std::thread::spawn(move || {
             for line in BufReader::new(stream)
                 .lines()
@@ -633,7 +785,7 @@ mod supervision {
                 }
                 lines.push_back(line);
             }
-        });
+        })
     }
 
     /// Sends `signal` to the process group `pgid`, the group a server's
@@ -648,9 +800,57 @@ mod supervision {
         }
     }
 
+    /// Whether a process of the group `pgid` still runs. On Linux a member
+    /// that exited stays a zombie until its new parent reaps it, which some
+    /// container inits never do: only a member in another state counts.
+    #[cfg(target_os = "linux")]
+    fn group_runs(pgid: u32) -> bool {
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return group_exists(pgid);
+        };
+        entries.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.bytes().all(|byte| byte.is_ascii_digit()))
+                && std::fs::read_to_string(entry.path().join("stat"))
+                    .is_ok_and(|stat| runs_in_group(&stat, pgid))
+        })
+    }
+
+    /// Whether a `/proc/<pid>/stat` line is that of a process of the group
+    /// `pgid` that is neither a zombie nor dead. The command name can hold
+    /// spaces and parentheses: the fields read come after its last `)`, the
+    /// state first, then the parent and the group.
+    #[cfg(target_os = "linux")]
+    pub(super) fn runs_in_group(stat: &str, pgid: u32) -> bool {
+        let Some((_, fields)) = stat.rsplit_once(')') else {
+            return false;
+        };
+        let mut fields = fields.split_whitespace();
+        let state = fields.next();
+        let group = fields.nth(1).and_then(|group| group.parse::<u32>().ok());
+        !matches!(state, None | Some("Z" | "X" | "x")) && group == Some(pgid)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn group_runs(pgid: u32) -> bool {
+        group_exists(pgid)
+    }
+
+    /// Whether the group `pgid` has a process, as `killpg` without a signal
+    /// answers it.
+    fn group_exists(pgid: u32) -> bool {
+        // SAFETY: signal 0 delivers nothing; a group without any process
+        // answers ESRCH.
+        libc::pid_t::try_from(pgid).is_ok_and(|pgid| unsafe { libc::killpg(pgid, 0) } == 0)
+    }
+
     /// Stops a server's process group: SIGTERM, which Octane answers by
     /// stopping FrankenPHP, then SIGKILL to whatever remains once the
-    /// `php` has exited or the timeout passed. Returns how the `php` ended.
+    /// group has exited or the timeout passed. The `php` can exit before
+    /// the FrankenPHP that drains its requests, so the group is waited for
+    /// past it. Returns how the `php` ended.
     fn stop_group(mut child: Child, pid: u32) -> String {
         signal_group(pid, libc::SIGTERM);
         let deadline = std::time::Instant::now() + STOP_TIMEOUT;
@@ -663,6 +863,9 @@ mod supervision {
                 _ => break None,
             }
         };
+        while status.is_some() && std::time::Instant::now() < deadline && group_runs(pid) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
         signal_group(pid, libc::SIGKILL);
         let status = status.or_else(|| child.wait().ok());
         status.map_or_else(|| "stopped".into(), |status| status.to_string())

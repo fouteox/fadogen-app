@@ -327,6 +327,19 @@ impl SqliteProjectRepository {
         Ok(updated == 1)
     }
 
+    /// Whether any project holds `port`, for its pod or for its own native
+    /// Octane server.
+    pub async fn is_port_held(&self, port: u16) -> Result<bool> {
+        let held: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM projects \
+             WHERE ? IN (container_port, octane_port, octane_admin_port))",
+        )
+        .bind(port)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(held)
+    }
+
     /// Claims the two loopback ports of the project's native Octane server
     /// (ADR 0028) in one statement, like [`Self::try_claim_container_port`]:
     /// refused when the project already has its ports, or when any project
@@ -358,6 +371,24 @@ impl SqliteProjectRepository {
         .await?
         .rows_affected();
         Ok(updated == 1)
+    }
+
+    /// Gives up the pair of the project's native Octane server while it is
+    /// still `port` and `admin_port`: another program took one of them, and
+    /// the next allocation draws a free pair (ADR 0028).
+    pub async fn release_octane_ports(&self, id: &str, port: u16, admin_port: u16) -> Result<()> {
+        let now = crate::infra::now_rfc3339();
+        sqlx::query(
+            "UPDATE projects SET octane_port = NULL, octane_admin_port = NULL, updated_at = ? \
+             WHERE id = ? AND octane_port = ? AND octane_admin_port = ?",
+        )
+        .bind(&now)
+        .bind(id)
+        .bind(port)
+        .bind(admin_port)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Deletes a project by ID.

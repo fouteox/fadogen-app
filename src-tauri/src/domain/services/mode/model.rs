@@ -158,7 +158,10 @@ pub trait ProjectSwitchSteps {
 
     /// Starts the project's native Octane server once it is back in the
     /// Native mode with Octane on, its pod stopped, before the Proxy local
-    /// renders the project to it (ADR 0028).
+    /// renders the project to it (ADR 0028). A server that does not start
+    /// leaves Octane off, so the Proxy local renders the project to its
+    /// PHP-FPM instead of a port nothing serves, and its failure is the
+    /// gesture's.
     async fn start_native_octane(&mut self) -> Result<()> {
         Ok(())
     }

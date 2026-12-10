@@ -1176,7 +1176,9 @@ written: {e}",
                 first_failure.get_or_insert(failure);
             }
             // The pod is stopped: an Octane project's own server starts now,
-            // before the proxy renders the project to it (ADR 0028).
+            // before the proxy renders the project to it (ADR 0028). One that
+            // does not start turns Octane off, and the proxy below renders
+            // the project to the FPM started above.
             if pod.octane
                 && let Err(failure) = steps.start_native_octane().await
             {

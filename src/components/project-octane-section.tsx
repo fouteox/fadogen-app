@@ -23,7 +23,7 @@ import type { Project } from "@/types";
 export function ProjectOctaneSection({ project }: { project: Project }) {
   const { t } = useTranslation();
   const octaneMutation = useSetProjectOctane();
-  const stateQuery = useNativeOctaneState(project.id, project.mode);
+  const stateQuery = useNativeOctaneState(project.id);
   const restart = useRestartNativeOctane();
 
   const state = stateQuery.data;

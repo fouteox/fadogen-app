@@ -466,15 +466,24 @@ async fn set_mode(
 ) -> Result<()> {
     match mode {
         DevMode::Native => {
-            // Held until the mode write: the line the plan installed or
-            // checked stays installed, and stays the project's, for the
-            // switch that follows.
-            let _line = state.php.native_line_gate.read().await;
-            // Before the switch, never during: an install or a write that
-            // fails leaves a container project untouched, and the developer
-            // retries.
-            apply_native_plan(state, project_id, plan_accepted).await?;
-            apply_project_target(state, project_id, ProjectTarget::Native).await
+            let switched = {
+                // Held until the mode write: the line the plan installed or
+                // checked stays installed, and stays the project's, for the
+                // switch that follows.
+                let _line = state.php.native_line_gate.read().await;
+                // Before the switch, never during: an install or a write
+                // that fails leaves a container project untouched, and the
+                // developer retries.
+                apply_native_plan(state, project_id, plan_accepted).await?;
+                apply_project_target(state, project_id, ProjectTarget::Native).await
+            };
+            if switched.is_ok() {
+                crate::commands::services::native_octane::start_deferred_native_octane(
+                    state, project_id,
+                )
+                .await;
+            }
+            switched
         }
         DevMode::Container => {
             apply_project_target(state, project_id, ProjectTarget::Container(true)).await
@@ -1115,11 +1124,52 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
     }
 
     async fn start_native_octane(&mut self) -> ServiceResult<()> {
-        crate::commands::services::native_octane::reconcile_native_octane(
+        // A FrankenPHP the preflight did not install, Octane turned on after
+        // it read the flag, is not downloaded under the mode lock: the
+        // project is served by its PHP-FPM, and its server starts once the
+        // switch is done (ADR 0028).
+        if let Ok(project) = self
+            .state
+            .projects
+            .service
+            .get_project(self.project_id)
+            .await
+            && !crate::commands::services::native_octane::frankenphp_ready(self.state, &project)
+                .await
+        {
+            crate::commands::services::native_octane::fall_back_to_fpm(self.state, &project).await;
+            return Ok(());
+        }
+        let Err(failure) = crate::commands::services::native_octane::reconcile_native_octane(
             self.state,
             self.project_id,
         )
         .await
+        else {
+            return Ok(());
+        };
+        // As a failed Octane gesture does: the flag goes off, and the
+        // project stays on the PHP-FPM this switch started for it.
+        if let Err(e) = self
+            .state
+            .projects
+            .service
+            .set_octane(self.project_id, false)
+            .await
+        {
+            return Err(ServiceError::InitFailed(format!(
+                "{failure}; Octane could not be turned off: {e}"
+            )));
+        }
+        if let Err(e) = crate::commands::services::native_octane::reconcile_native_octane(
+            self.state,
+            self.project_id,
+        )
+        .await
+        {
+            log::warn!("[Octane] The server that did not start was not cleared: {e}");
+        }
+        Err(failure)
     }
 
     async fn ensure_project_fpm(&mut self, php_version: &str) -> ServiceResult<()> {
