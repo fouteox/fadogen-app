@@ -30,6 +30,11 @@ pub enum InfraError {
     #[error("Not found: {0}")]
     NotFound(String),
 
+    /// A program outside the app holds the path: Windows refuses to rename
+    /// or delete it until that program lets it go.
+    #[error("A program outside Fadogen holds {0}")]
+    InUse(String),
+
     #[error("Keyring error: {0}")]
     Keyring(String),
 

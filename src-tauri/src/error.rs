@@ -215,6 +215,11 @@ impl ErrorInfo for InfraError {
                 "Nothing published at {{path}}",
                 ErrorArgs::Path { path: url.clone() },
             ),
+            Self::InUse(path) => (
+                "inUse",
+                "A program outside Fadogen holds {{path}}: close it, then try again",
+                ErrorArgs::Path { path: path.clone() },
+            ),
             Self::Keyring(d) => (
                 "keyring",
                 "Keyring error: {{detail}}",

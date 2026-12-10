@@ -628,7 +628,7 @@ pub async fn update_php_config(
 
 /// Updates an installed PHP version, then starts again its PHP-FPM and the
 /// other processes on that version, which keep the replaced runtime loaded
-/// until their next start.
+/// until their next start. On Windows the replaced files go once they have.
 #[tauri::command]
 #[specta::specta]
 pub async fn update_php_version(version: String, state: State<'_, AppState>) -> Result<()> {
@@ -637,7 +637,13 @@ pub async fn update_php_version(version: String, state: State<'_, AppState>) -> 
         .service
         .update_version(&state.emitter, &version)
         .await?;
-    restart_on_version(&state, &version, "update").await
+    let restarted = restart_on_version(&state, &version, "update").await;
+    if let Err(e) =
+        crate::domain::services::php::download::remove_replaced_version_trees(&version).await
+    {
+        log::warn!("[PHP] {e}");
+    }
+    restarted
 }
 
 /// Starts again every process that runs on the PHP of `version`: its

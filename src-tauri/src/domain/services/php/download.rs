@@ -218,7 +218,31 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Extracts a zip archive to a destination directory (Windows).
+/// The configuration of a Windows version, which Windows keeps beside the
+/// binaries, see [`paths::php_settings_root`]: its archive holds none of it,
+/// and an update copies it into the new tree.
+const CONFIGURATION: [&str; 2] = ["php.ini", "conf.d"];
+
+/// Directory of the FrankenPHP a version installed on demand, see
+/// [`paths::frankenphp_dir`], which an update moves into the new tree.
+const FRANKENPHP_DIR: &str = "frankenphp";
+
+/// Prefix of the name a replaced version directory takes beside the new one
+/// until the programs that ran from it stop.
+fn replaced_prefix(version_short: &str) -> String {
+    format!("php{version_short}.replaced-")
+}
+
+/// Extracts a Windows PHP package into `php<major><minor>` under `dest_dir`.
+///
+/// The package is extracted beside the version first. An installed version
+/// is then renamed aside and the new tree renamed into its place, with the
+/// configuration copied over and its FrankenPHP moved over. Windows renames a
+/// directory whose programs run, while it refuses to delete their files: the
+/// replaced tree stays aside, whole, until they stop, see
+/// [`remove_replaced_trees`].
+/// A rename that a program outside the app prevents leaves the installed
+/// version whole and fails with [`InfraError::InUse`].
 fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     let version_short = extract_version_from_filename(archive_path).ok_or_else(|| {
         InfraError::Download(format!(
@@ -226,56 +250,188 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
             archive_path.display()
         ))
     })?;
+    remove_replaced_trees(dest_dir, &version_short);
 
+    let staging = dest_dir.join(format!("php{version_short}.new"));
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging)?;
+    }
+    std::fs::create_dir_all(&staging)?;
+    let version_dir = dest_dir.join(format!("php{version_short}"));
+    let swapped = stage_zip(archive_path, &staging, &version_dir)
+        .and_then(|staged| swap_version_dir(&staged, &version_dir, dest_dir, &version_short));
+    let _ = std::fs::remove_dir_all(&staging);
+    let replaced = swapped?;
+
+    if let Some(replaced) = replaced {
+        let frankenphp = replaced.join(FRANKENPHP_DIR);
+        if frankenphp.exists()
+            && let Err(e) = std::fs::rename(&frankenphp, version_dir.join(FRANKENPHP_DIR))
+        {
+            // FrankenPHP installs on demand: a version without it fetches it
+            // again when a project needs it.
+            log::warn!(
+                "[PHP Download] FrankenPHP of PHP {version_short} not kept across the update: {e}"
+            );
+        }
+        remove_replaced_trees(dest_dir, &version_short);
+    }
+    Ok(())
+}
+
+/// Extracts the package into `staging` and copies the configuration of the
+/// installed `version_dir` into the extracted tree. Returns the tree: the
+/// `php-*` folder of the package, or `staging` itself for a package without
+/// one.
+fn stage_zip(archive_path: &Path, staging: &Path, version_dir: &Path) -> Result<PathBuf> {
     let file = File::open(archive_path)?;
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|e| InfraError::Download(format!("Failed to open zip: {}", e)))?;
-
-    // Create temp directory for extraction
-    let temp_dir = dest_dir.join("php-extract-temp");
-    if temp_dir.exists() {
-        std::fs::remove_dir_all(&temp_dir)?;
-    }
-    std::fs::create_dir_all(&temp_dir)?;
-
-    // Extract to temp directory
     archive
-        .extract(&temp_dir)
+        .extract(staging)
         .map_err(|e| InfraError::Download(format!("Failed to extract zip: {}", e)))?;
 
-    // Check if content is in a subfolder or directly in temp_dir
-    let temp_contents: Vec<_> = std::fs::read_dir(&temp_dir)?
+    let subfolder = std::fs::read_dir(staging)?
         .filter_map(|e| e.ok())
-        .collect();
+        .find(|e| e.file_name().to_string_lossy().starts_with("php-") && e.path().is_dir());
+    let staged = subfolder.map_or_else(|| staging.to_path_buf(), |sub| sub.path());
 
-    // Look for a php-* subfolder
-    let subfolder = temp_contents.iter().find(|e| {
-        let name = e.file_name();
-        let name_str = name.to_string_lossy();
-        name_str.starts_with("php-") && e.path().is_dir()
-    });
-
-    let source_dir = if let Some(sub) = subfolder {
-        sub.path()
-    } else {
-        temp_dir.clone()
-    };
-
-    // Final destination: php84/
-    let version_dir = dest_dir.join(format!("php{}", version_short));
-    if version_dir.exists() {
-        std::fs::remove_dir_all(&version_dir)?;
+    for name in CONFIGURATION {
+        let installed = version_dir.join(name);
+        if installed.is_dir() {
+            copy_tree(&installed, &staged.join(name))?;
+        } else if installed.is_file() {
+            std::fs::copy(&installed, staged.join(name))?;
+        }
     }
+    Ok(staged)
+}
 
-    // Move content to version directory
-    if subfolder.is_some() {
-        std::fs::rename(&source_dir, &version_dir)?;
-        let _ = std::fs::remove_dir_all(&temp_dir);
-    } else {
-        std::fs::rename(&temp_dir, &version_dir)?;
+/// Copies the directory `from` and everything under it to `to`.
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
     }
-
     Ok(())
+}
+
+/// Puts the tree `staged` in place of `version_dir`. Returns where the
+/// installed tree was renamed to, or None when no version was installed. A
+/// failed swap leaves `version_dir` as it was.
+fn swap_version_dir(
+    staged: &Path,
+    version_dir: &Path,
+    dest_dir: &Path,
+    version_short: &str,
+) -> Result<Option<PathBuf>> {
+    let replaced = if version_dir.exists() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let replaced = dest_dir.join(format!(
+            "{}{}-{stamp}",
+            replaced_prefix(version_short),
+            std::process::id()
+        ));
+        std::fs::rename(version_dir, &replaced).map_err(|e| in_use(e, version_dir))?;
+        Some(replaced)
+    } else {
+        None
+    };
+    if let Err(e) = std::fs::rename(staged, version_dir) {
+        if let Some(replaced) = &replaced {
+            std::fs::rename(replaced, version_dir)?;
+        }
+        return Err(InfraError::Io(e).into());
+    }
+    Ok(replaced)
+}
+
+/// The error of a rename that another program prevents, which Windows
+/// reports as access denied or as a sharing violation.
+fn in_use(error: std::io::Error, path: &Path) -> crate::domain::services::error::ServiceError {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    if cfg!(windows)
+        && matches!(
+            error.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+        )
+    {
+        InfraError::InUse(path.display().to_string()).into()
+    } else {
+        InfraError::Io(error).into()
+    }
+}
+
+/// Removes the trees the updates of `version` put aside, once what ran from
+/// them started again on the new one. A tree whose programs still run stays
+/// for the next update.
+pub async fn remove_replaced_version_trees(version: &str) -> Result<()> {
+    let bin_dir = paths::bin_dir()?;
+    let version_short = paths::version_short(version);
+    tokio::task::spawn_blocking(move || remove_replaced_trees(&bin_dir, &version_short))
+        .await
+        .map_err(|e| InfraError::Download(format!("Replaced PHP trees not removed: {e}")))?;
+    Ok(())
+}
+
+/// Removes the trees an update of `version_short` put aside under
+/// `dest_dir` that no program uses. A tree a program uses stays whole until
+/// a later call: Windows would delete the rest of it under that program and
+/// only refuse the files it runs.
+fn remove_replaced_trees(dest_dir: &Path, version_short: &str) {
+    let prefix = replaced_prefix(version_short);
+    let Ok(entries) = std::fs::read_dir(dest_dir) else {
+        return;
+    };
+    let replaced = entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|entry| entry.path());
+    for tree in replaced {
+        if in_use_tree(&tree) {
+            debug!(
+                "[PHP Download] {} stays until its programs stop",
+                tree.display()
+            );
+        } else if let Err(e) = std::fs::remove_dir_all(&tree) {
+            debug!("[PHP Download] {} not removed: {e}", tree.display());
+        }
+    }
+}
+
+/// Whether a program uses a file of `tree`, which then refuses to open for
+/// writing: Windows refuses it for a program or library a process runs, and
+/// for a file a program opened without sharing it. The files are asked
+/// rather than the process list, which names a program by the path it
+/// started from and so misses the tree a rename moved it into. A tree that
+/// cannot be read counts as in use.
+fn in_use_tree(tree: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(tree) else {
+        return true;
+    };
+    entries.into_iter().any(|entry| {
+        let Ok(entry) = entry else {
+            return true;
+        };
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => in_use_tree(&entry.path()),
+            Ok(kind) if kind.is_file() => std::fs::OpenOptions::new()
+                .write(true)
+                .open(entry.path())
+                .is_err(),
+            Ok(_) => false,
+            Err(_) => true,
+        }
+    })
 }
 
 /// Fetches available PHP versions from the metadata server.
@@ -310,6 +466,9 @@ pub async fn remove_php_binaries(version: &str) -> Result<()> {
 
     #[cfg(windows)]
     {
+        // What an update left beside the version for a program that ran from
+        // it goes with the version once that program has stopped.
+        remove_replaced_version_trees(version).await?;
         let version_dir = paths::php_version_dir(version)?;
         if !tokio::fs::try_exists(&version_dir).await.unwrap_or(false) {
             return Ok(());
@@ -476,6 +635,215 @@ mod tests {
         assert_eq!(license_entry(Path::new("license/../php-fpm")), None);
         assert_eq!(license_entry(Path::new("extensions/license")), None);
         assert_eq!(license_entry(Path::new("/license/php_0.txt")), None);
+    }
+
+    /// Writes a zip laid out as a fadogen-binaries Windows PHP package.
+    fn write_windows_package(path: &Path, entries: &[(&str, &[u8])]) {
+        use std::io::Write;
+
+        let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, contents) in entries {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(contents).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    /// The names under `dir` that an update left beside the versions.
+    fn leftovers(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains('.'))
+            .collect();
+        names.sort();
+        names
+    }
+
+    // A tree an update left beside the version, for a program that has
+    // stopped since, goes with the version.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn removing_a_windows_version_removes_the_trees_its_updates_left() {
+        if paths::app_data_dir().is_err() {
+            paths::init_test_app_data_dir(tempfile::tempdir().unwrap().keep());
+        }
+        let version = paths::php_version_dir("9.91").unwrap();
+        std::fs::create_dir_all(version.join("ext")).unwrap();
+        std::fs::write(version.join("php.ini"), b"memory_limit=1G").unwrap();
+        let replaced = paths::bin_dir()
+            .unwrap()
+            .join(format!("{}1-2", replaced_prefix("991")));
+        std::fs::create_dir_all(replaced.join("ext")).unwrap();
+        std::fs::write(replaced.join("php-cgi.exe"), b"cgi 9.91.0").unwrap();
+
+        remove_php_binaries("9.91").await.unwrap();
+
+        assert!(!replaced.exists());
+        assert!(!version.join("ext").exists());
+        assert_eq!(
+            std::fs::read(version.join("php.ini")).unwrap(),
+            b"memory_limit=1G"
+        );
+    }
+
+    #[test]
+    fn a_windows_update_keeps_the_configuration_and_the_frankenphp_of_its_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("bin");
+        let installed = dir.path().join("php-8.4.17.zip");
+        write_windows_package(
+            &installed,
+            &[
+                ("php-8.4.17/php-cgi.exe", b"cgi 8.4.17"),
+                ("php-8.4.17/ext/php_gone.dll", b"gone"),
+            ],
+        );
+        extract_archive(&installed, &dest).unwrap();
+        let version = dest.join("php84");
+        std::fs::write(version.join("php.ini"), b"memory_limit=1G").unwrap();
+        std::fs::create_dir_all(version.join("conf.d")).unwrap();
+        std::fs::write(version.join("conf.d/90-own.ini"), b"own").unwrap();
+        std::fs::create_dir_all(version.join("frankenphp")).unwrap();
+        std::fs::write(version.join("frankenphp/frankenphp.exe"), b"frankenphp").unwrap();
+
+        let update = dir.path().join("php-8.4.18.zip");
+        write_windows_package(
+            &update,
+            &[
+                ("php-8.4.18/php-cgi.exe", b"cgi 8.4.18"),
+                ("php-8.4.18/ext/php_new.dll", b"new"),
+            ],
+        );
+        extract_archive(&update, &dest).unwrap();
+
+        assert_eq!(
+            std::fs::read(version.join("php-cgi.exe")).unwrap(),
+            b"cgi 8.4.18"
+        );
+        assert!(version.join("ext/php_new.dll").exists());
+        assert!(!version.join("ext/php_gone.dll").exists());
+        assert_eq!(
+            std::fs::read(version.join("php.ini")).unwrap(),
+            b"memory_limit=1G"
+        );
+        assert_eq!(
+            std::fs::read(version.join("conf.d/90-own.ini")).unwrap(),
+            b"own"
+        );
+        assert_eq!(
+            std::fs::read(version.join("frankenphp/frankenphp.exe")).unwrap(),
+            b"frankenphp"
+        );
+        assert!(leftovers(&dest).is_empty(), "{:?}", leftovers(&dest));
+    }
+
+    /// A program of the system copied as the `php-cgi.exe` of a package, so
+    /// that the installed version has an executable that runs.
+    #[cfg(windows)]
+    fn running_package(path: &Path, version: &str, cli: &[u8]) {
+        let ping = std::fs::read(r"C:\Windows\System32\PING.EXE").unwrap();
+        write_windows_package(
+            path,
+            &[
+                (&format!("php-{version}/php-cgi.exe"), &ping),
+                (&format!("php-{version}/php.exe"), cli),
+                (&format!("php-{version}/ext/php_x.dll"), b"ext"),
+            ],
+        );
+    }
+
+    // Windows refuses to delete an executable that runs, which is what an
+    // update has to replace there: this test only means something on Windows.
+    #[cfg(windows)]
+    #[test]
+    fn a_running_windows_version_is_replaced_and_its_old_tree_goes_once_it_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("bin");
+        let installed = dir.path().join("php-8.4.17.zip");
+        running_package(&installed, "8.4.17", b"cli 8.4.17");
+        extract_archive(&installed, &dest).unwrap();
+        let version = dest.join("php84");
+        let mut running = std::process::Command::new(version.join("php-cgi.exe"))
+            .args(["-n", "120", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+
+        let update = dir.path().join("php-8.4.18.zip");
+        running_package(&update, "8.4.18", b"cli 8.4.18");
+        let updated = extract_archive(&update, &dest);
+        let replaced = leftovers(&dest);
+        // What the program runs from, read before it stops.
+        let kept = replaced.first().map(|name| {
+            let old = dest.join(name);
+            (
+                std::fs::read(old.join("php.exe")).ok(),
+                old.join("ext/php_x.dll").exists(),
+            )
+        });
+        running.kill().unwrap();
+        running.wait().unwrap();
+
+        updated.unwrap();
+        assert_eq!(
+            std::fs::read(version.join("php.exe")).unwrap(),
+            b"cli 8.4.18"
+        );
+        assert!(version.join("ext/php_x.dll").exists());
+        assert_eq!(replaced.len(), 1, "{replaced:?}");
+        assert!(replaced[0].starts_with("php84.replaced-"), "{replaced:?}");
+        assert_eq!(kept, Some((Some(b"cli 8.4.17".to_vec()), true)));
+        remove_replaced_trees(&dest, "84");
+        assert!(leftovers(&dest).is_empty(), "{:?}", leftovers(&dest));
+    }
+
+    // A directory that a process works in cannot be renamed on Windows.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_version_a_program_outside_the_app_holds_stays_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("bin");
+        let installed = dir.path().join("php-8.4.17.zip");
+        running_package(&installed, "8.4.17", b"cli 8.4.17");
+        extract_archive(&installed, &dest).unwrap();
+        let version = dest.join("php84");
+        std::fs::write(version.join("php.ini"), b"memory_limit=1G").unwrap();
+        let mut terminal = std::process::Command::new(r"C:\Windows\System32\PING.EXE")
+            .args(["-n", "120", "127.0.0.1"])
+            .current_dir(&version)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+
+        let update = dir.path().join("php-8.4.18.zip");
+        running_package(&update, "8.4.18", b"cli 8.4.18");
+        let refused = extract_archive(&update, &dest);
+        let left = leftovers(&dest);
+        terminal.kill().unwrap();
+        terminal.wait().unwrap();
+
+        assert!(
+            matches!(
+                refused,
+                Err(crate::domain::services::error::ServiceError::Infra(
+                    InfraError::InUse(_)
+                ))
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(
+            std::fs::read(version.join("php.exe")).unwrap(),
+            b"cli 8.4.17"
+        );
+        assert!(version.join("ext/php_x.dll").exists());
+        assert!(version.join("php-cgi.exe").exists());
+        assert_eq!(
+            std::fs::read(version.join("php.ini")).unwrap(),
+            b"memory_limit=1G"
+        );
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]
