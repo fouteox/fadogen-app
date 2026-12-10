@@ -695,3 +695,59 @@ fn only_a_live_process_counts_in_a_stopping_server_group() {
     assert!(!runs_in_group("4324 (frankenphp) S 1 4400 4400 0", 4300));
     assert!(!runs_in_group("garbage", 4300));
 }
+
+#[test]
+fn only_a_server_of_the_app_for_a_project_it_no_longer_knows_is_an_orphan() {
+    let bin_dir = Path::new("/data/bin");
+    let root = Path::new("/data/native-octane");
+    let known: std::collections::HashSet<String> = ["kept".to_string()].into();
+    let frankenphp = Path::new("/data/bin/php85/frankenphp/frankenphp");
+    let arguments = |id: &str| -> Vec<OsString> {
+        vec![
+            "frankenphp".into(),
+            "run".into(),
+            "-c".into(),
+            format!("/data/native-octane/{id}/Caddyfile").into(),
+        ]
+    };
+    let orphan = |name: &str, exe: &Path, arguments: &[OsString]| {
+        orphan_server_project(
+            OsStr::new(name),
+            Some(exe),
+            arguments,
+            bin_dir,
+            root,
+            &known,
+        )
+    };
+    assert_eq!(
+        orphan("frankenphp", frankenphp, &arguments("gone")),
+        Some("gone".to_string())
+    );
+    // A project the app knows frees its server through its own pair.
+    assert_eq!(orphan("frankenphp", frankenphp, &arguments("kept")), None);
+    // Another FrankenPHP, or another program, is never the app's.
+    assert_eq!(
+        orphan(
+            "frankenphp",
+            Path::new("/usr/local/bin/frankenphp"),
+            &arguments("gone")
+        ),
+        None
+    );
+    assert_eq!(orphan("php", frankenphp, &arguments("gone")), None);
+    // A Caddyfile outside the directories of the native servers.
+    assert_eq!(
+        orphan(
+            "frankenphp",
+            frankenphp,
+            &[
+                "frankenphp".into(),
+                "run".into(),
+                "-c".into(),
+                "/srv/site/Caddyfile".into()
+            ]
+        ),
+        None
+    );
+}

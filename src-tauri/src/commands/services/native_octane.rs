@@ -478,6 +478,23 @@ pub(crate) async fn start_all_native_octane(state: &AppState) {
             return;
         }
     };
+    // A server an app killed without its shutdown left running for a
+    // project deleted before that has no row whose pair frees it: it is
+    // stopped here, before any server starts (ADR 0028).
+    match paths::bin_dir().and_then(|bin_dir| Ok((bin_dir, paths::native_octane_root()?))) {
+        Ok((bin_dir, state_root)) => {
+            let known: std::collections::HashSet<String> =
+                projects.iter().map(|project| project.id.clone()).collect();
+            if let Err(e) = tokio::task::spawn_blocking(move || {
+                native_octane::stop_orphan_servers(&bin_dir, &state_root, &known)
+            })
+            .await
+            {
+                log::warn!("[Octane] The servers of deleted projects were not looked for: {e}");
+            }
+        }
+        Err(e) => log::warn!("[Octane] Runtimes unlocated, no leftover server looked for: {e}"),
+    }
     for listed in projects
         .iter()
         .filter(|project| !wants_native_octane(project) && project.octane_port.is_some())

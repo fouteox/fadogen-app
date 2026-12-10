@@ -284,6 +284,85 @@ pub(crate) fn left_by_the_app(
     user.pid != 0 && frankenphp && owned && runs_caddyfile
 }
 
+/// The project whose server a process is, when an app killed without its
+/// shutdown left it running for a project the app no longer knows: a
+/// FrankenPHP whose executable lives under `bin_dir`, running with `-c` a
+/// Caddyfile of a project directory under `state_root`, the directories of
+/// the native servers, whose name is the id of a project absent from
+/// `projects`. No row holds a pair to free such a server from.
+pub fn orphan_server_project(
+    name: &OsStr,
+    exe: Option<&Path>,
+    arguments: &[OsString],
+    bin_dir: &Path,
+    state_root: &Path,
+    projects: &std::collections::HashSet<String>,
+) -> Option<String> {
+    if !name.to_string_lossy().to_lowercase().contains("frankenphp") {
+        return None;
+    }
+    let resolved_bin = std::fs::canonicalize(bin_dir).ok();
+    let owned = exe.is_some_and(|exe| {
+        exe.starts_with(bin_dir)
+            || resolved_bin
+                .as_deref()
+                .is_some_and(|bin| exe.starts_with(bin))
+    });
+    if !owned {
+        return None;
+    }
+    let resolved_root = std::fs::canonicalize(state_root).ok();
+    arguments.windows(2).find_map(|pair| {
+        if pair[0] != "-c" {
+            return None;
+        }
+        let directory = Path::new(&pair[1]).parent()?;
+        let root = directory.parent()?;
+        let id = directory.file_name()?.to_str()?;
+        let under_root = root == state_root || resolved_root.as_deref() == Some(root);
+        (under_root && !projects.contains(id)).then(|| id.to_string())
+    })
+}
+
+/// Kills every server [`orphan_server_project`] names among the running
+/// processes, and returns the projects they served. Blocking: it reads
+/// every process and waits for each kill.
+pub fn stop_orphan_servers(
+    bin_dir: &Path,
+    state_root: &Path,
+    projects: &std::collections::HashSet<String>,
+) -> Vec<String> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let Ok(mut sys) = System::new() else {
+        return Vec::new();
+    };
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
+            .with_cmd(UpdateKind::Always)
+            .with_exe(UpdateKind::Always),
+    );
+    let mut stopped = Vec::new();
+    for (pid, process) in sys.processes() {
+        if let Some(project) = orphan_server_project(
+            process.name(),
+            process.exe(),
+            process.cmd(),
+            bin_dir,
+            state_root,
+            projects,
+        ) {
+            log::warn!(
+                "[Octane] A server of the deleted project {project} outlived the app (PID {pid}): killing it"
+            );
+            crate::infra::pid::kill_process(pid.as_u32());
+            stopped.push(project);
+        }
+    }
+    stopped
+}
+
 #[cfg(unix)]
 pub use supervision::NativeOctaneServers;
 #[cfg(windows)]
