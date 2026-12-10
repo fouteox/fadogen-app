@@ -23,7 +23,7 @@ export const commands = {
 	/**
 	 *  Updates an installed PHP version, then starts again its PHP-FPM and the
 	 *  other processes on that version, which keep the replaced runtime loaded
-	 *  until their next start.
+	 *  until their next start. On Windows the replaced files go once they have.
 	 */
 	updatePhpVersion: (version: string) => typedError<null, AppError>(__TAURI_INVOKE("update_php_version", { version })),
 	/**  Removes an installed PHP version. */

@@ -56,6 +56,10 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       return i18n.t("Download error: {{detail}}", { detail: interp(args.detail) });
     case "downloadNotFound":
       return i18n.t("Nothing published at {{path}}", { path: interp(args.path) });
+    case "inUse":
+      return i18n.t("A program outside Fadogen holds {{path}}: close it, then try again", {
+        path: interp(args.path),
+      });
     case "keyring":
       return i18n.t("Keyring error: {{detail}}", { detail: interp(args.detail) });
     case "ssh":
