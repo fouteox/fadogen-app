@@ -96,17 +96,18 @@ impl PhpService {
         Ok(())
     }
 
-    /// Updates PHP config and restarts FPM if running.
+    /// Validates and writes the PHP configuration of `version`. The processes
+    /// that read it at their start pick it up once the caller restarts them,
+    /// PHP-FPM through [`Self::restart_fpm_if_running`].
     pub async fn update_config(&self, version: &str, php_config: &PhpConfig) -> Result<()> {
         Self::validate_config(php_config)?;
-        config::update_php_config(version, php_config)?;
-        self.restart_fpm_if_running(version, "config change").await
+        config::update_php_config(version, php_config)
     }
 
     /// Stops and starts the PHP-FPM of `version` when it runs: a running
     /// master and its workers keep the binary, the extensions and the php.ini
     /// they started with. A version whose FPM does not run needs nothing.
-    async fn restart_fpm_if_running(&self, version: &str, reason: &str) -> Result<()> {
+    pub async fn restart_fpm_if_running(&self, version: &str, reason: &str) -> Result<()> {
         let short = paths::version_short(version);
         if !self.running_fpm.read().await.contains_key(&short) {
             return Ok(());
@@ -165,15 +166,14 @@ impl PhpService {
     /// next attempt replaces both. A FrankenPHP replaced before a PHP that
     /// failed runs on its own PHP, which needs nothing from the other.
     ///
-    /// The version's PHP-FPM, when it runs, starts again on the new PHP once
-    /// it is in place. A failed update replaced nothing, so its FPM is left
-    /// as it runs.
+    /// The processes running on the version keep the replaced PHP until the
+    /// caller restarts them, PHP-FPM through [`Self::restart_fpm_if_running`].
+    /// A failed update replaced nothing, so they are left as they run.
     pub async fn update_version(&self, emitter: &EventEmitter, version: &str) -> Result<()> {
         if super::frankenphp::is_installed(version) {
             super::frankenphp::refresh(emitter, version).await?;
         }
-        versioned_runtime::update_version(self, emitter, version).await?;
-        self.restart_fpm_if_running(version, "update").await
+        versioned_runtime::update_version(self, emitter, version).await
     }
 
     /// Returns Composer info (installed version, update availability).

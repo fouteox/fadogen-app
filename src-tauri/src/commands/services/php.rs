@@ -623,12 +623,12 @@ pub async fn update_php_config(
 ) -> Result<()> {
     require_installed(&version)?;
     state.php.service.update_config(&version, &config).await?;
-    restart_version_dependents(&state, &version).await
+    restart_on_version(&state, &version, "config change").await
 }
 
-/// Updates an installed PHP version, whose PHP-FPM the service starts again
-/// on the new PHP, then the other processes on that version, which keep the
-/// replaced runtime loaded until their next start.
+/// Updates an installed PHP version, then starts again its PHP-FPM and the
+/// other processes on that version, which keep the replaced runtime loaded
+/// until their next start.
 #[tauri::command]
 #[specta::specta]
 pub async fn update_php_version(version: String, state: State<'_, AppState>) -> Result<()> {
@@ -637,7 +637,25 @@ pub async fn update_php_version(version: String, state: State<'_, AppState>) -> 
         .service
         .update_version(&state.emitter, &version)
         .await?;
-    restart_version_dependents(&state, &version).await
+    restart_on_version(&state, &version, "update").await
+}
+
+/// Starts again every process that runs on the PHP of `version`: its
+/// PHP-FPM when it runs, then the others. One that cannot start leaves the
+/// others to start on the new PHP all the same, and its error is the one
+/// reported.
+pub(crate) async fn restart_on_version(
+    state: &AppState,
+    version: &str,
+    reason: &str,
+) -> Result<()> {
+    let fpm = state
+        .php
+        .service
+        .restart_fpm_if_running(version, reason)
+        .await;
+    let dependents = restart_version_dependents(state, version).await;
+    fpm.map_err(Into::into).and(dependents)
 }
 
 /// Starts again what runs on the PHP of `version` besides its PHP-FPM: the

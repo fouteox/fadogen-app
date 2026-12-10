@@ -21,9 +21,9 @@ export const commands = {
 	getPhpFpmStatus: (version: string) => typedError<FpmStatus, AppError>(__TAURI_INVOKE("get_php_fpm_status", { version })),
 	downloadPhpVersion: (version: string) => typedError<null, AppError>(__TAURI_INVOKE("download_php_version", { version })),
 	/**
-	 *  Updates an installed PHP version, whose PHP-FPM the service starts again
-	 *  on the new PHP, then the other processes on that version, which keep the
-	 *  replaced runtime loaded until their next start.
+	 *  Updates an installed PHP version, then starts again its PHP-FPM and the
+	 *  other processes on that version, which keep the replaced runtime loaded
+	 *  until their next start.
 	 */
 	updatePhpVersion: (version: string) => typedError<null, AppError>(__TAURI_INVOKE("update_php_version", { version })),
 	/**  Removes an installed PHP version. */
@@ -327,7 +327,9 @@ export const commands = {
 	/**
 	 *  Starts a project's native Octane server again, the gesture of its page
 	 *  after it exited or never started, then renders the project to it. Under
-	 *  the mode switch lock, as every gesture that moves a project's server.
+	 *  the mode switch lock, as every gesture that moves a project's server,
+	 *  with the FrankenPHP of the version its row names under the lock
+	 *  installed outside it (ADR 0028).
 	 */
 	restartNativeOctaneServer: (id: string) => typedError<NativeOctaneState, AppError>(__TAURI_INVOKE("restart_native_octane_server", { id })),
 	/**

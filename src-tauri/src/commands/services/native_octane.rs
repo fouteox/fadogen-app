@@ -1233,6 +1233,61 @@ mod tests {
         assert_eq!((after.octane_port, after.octane_admin_port), (None, None));
     }
 
+    // The fake `php` is a shell script, made executable through the Unix
+    // permissions, and the fake PHP-FPM a `sleep`: this test does not compile
+    // on Windows.
+    #[cfg(unix)]
+    #[sqlx::test]
+    async fn the_servers_on_an_updated_php_start_again_when_its_php_fpm_cannot(pool: SqlitePool) {
+        if paths::app_data_dir().is_err() {
+            paths::init_test_app_data_dir(tempfile::tempdir().expect("app data").keep());
+        }
+        let emitter: EventEmitter = Arc::new(|_: &str, _: serde_json::Value| {});
+        let state = AppState::new(pool, emitter);
+        let repo = SqliteProjectRepository::new(state.db.clone());
+        // A running PHP-FPM whose binary the update left unable to start,
+        // and a server on the same version whose restart is seen through
+        // its pair: a server that cannot render its Caddyfile gives it back.
+        let child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("fake PHP-FPM");
+        let pid = child.id();
+        state.php.running_fpm.write().await.insert(
+            paths::version_short("9.94"),
+            crate::domain::services::php::model::RunningFpm { child, pid },
+        );
+        let project = project_on_a_fake_php(&repo, "updated", "9.94", "exit 3").await;
+        ensure_octane_ports(&repo, &project.id)
+            .await
+            .expect("ports");
+        std::fs::remove_file(Path::new(&project.path).join(native_octane::OCTANE_STUB))
+            .expect("remove the stub");
+
+        let failure =
+            crate::commands::services::php::restart_on_version(&state, "9.94", "update").await;
+        assert!(
+            matches!(
+                failure,
+                Err(crate::error::AppError::Service(
+                    ServiceError::VersionNotFound { .. }
+                ))
+            ),
+            "the PHP-FPM failure is the one reported: {failure:?}"
+        );
+        let after = state
+            .projects
+            .service
+            .get_project(&project.id)
+            .await
+            .expect("project");
+        assert_eq!(
+            (after.octane_port, after.octane_admin_port),
+            (None, None),
+            "the server was started again all the same"
+        );
+    }
+
     #[sqlx::test]
     async fn a_native_project_never_saves_a_php_version_that_is_not_installed(pool: SqlitePool) {
         if paths::app_data_dir().is_err() {
