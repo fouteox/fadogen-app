@@ -358,7 +358,7 @@ async fn start_on_a_pair(state: &AppState, project: &Project) -> ServiceResult<b
 /// Proxy local and a running tunnel: no route is left on a port no server
 /// of the project listens on. Each failure is logged, the failure of the
 /// start being the one the caller reports.
-async fn fall_back_to_fpm(state: &AppState, project: &Project) {
+pub(crate) async fn fall_back_to_fpm(state: &AppState, project: &Project) {
     match state.projects.service.get_project(&project.id).await {
         Ok(current) => {
             if let (Some(port), Some(admin_port)) = (current.octane_port, current.octane_admin_port)
@@ -583,6 +583,35 @@ pub(crate) async fn launch_native_octane(state: &AppState, project: &Project, fa
                 project.name
             );
         }
+    }
+}
+
+/// Whether the FrankenPHP a project's native server runs on is installed,
+/// or the project needs none. A version that cannot be read counts as
+/// ready: the start reports it.
+pub(crate) async fn frankenphp_ready(state: &AppState, project: &Project) -> bool {
+    if !wants_native_octane(project) {
+        return true;
+    }
+    match project_php_version(state, project).await {
+        Ok(version) => crate::domain::services::php::frankenphp::is_installed(&version),
+        Err(_) => true,
+    }
+}
+
+/// Starts the server that a switch into the Native mode left for after its
+/// lock, its FrankenPHP missing: Octane was turned on after the switch read
+/// the flag. The FrankenPHP is installed outside the lock, then the server
+/// starts under it, and one that does not start turns Octane off, as a
+/// failed switch leaves it (ADR 0028).
+pub(crate) async fn start_deferred_native_octane(state: &AppState, project_id: &str) {
+    let Ok(project) = state.projects.service.get_project(project_id).await else {
+        return;
+    };
+    if wants_native_octane(&project)
+        && state.projects.native_octane.state(project_id) == NativeOctaneState::Stopped
+    {
+        launch_native_octane(state, &project, FailedStart::TurnsOctaneOff).await;
     }
 }
 
@@ -1185,6 +1214,58 @@ mod tests {
             .expect("project");
         assert!(after.octane, "Octane stays as the developer set it");
         assert_eq!((after.octane_port, after.octane_admin_port), (None, None));
+    }
+
+    #[sqlx::test]
+    async fn a_native_project_never_saves_a_php_version_that_is_not_installed(pool: SqlitePool) {
+        if paths::app_data_dir().is_err() {
+            paths::init_test_app_data_dir(tempfile::tempdir().expect("app data").keep());
+        }
+        let emitter: EventEmitter = Arc::new(|_: &str, _: serde_json::Value| {});
+        let state = AppState::new(pool, emitter);
+        // A version removed while the change waited outside the locks is
+        // not on the host any more when they are taken again.
+        let project = SqliteProjectRepository::new(state.db.clone())
+            .create(
+                CreateProjectRequest {
+                    name: "moving".into(),
+                    path: tempfile::tempdir()
+                        .expect("tree")
+                        .keep()
+                        .display()
+                        .to_string(),
+                    watched_directory_id: None,
+                    mode: DevMode::Native,
+                    container_born_on: false,
+                    octane: false,
+                },
+                "https://moving.dev.localhost",
+                VERSION_DEFAULT,
+            )
+            .await
+            .expect("create project");
+        let refused =
+            crate::commands::projects::persist_php_version(&state, &project.id, "moving", "9.99")
+                .await;
+        assert!(
+            matches!(
+                refused,
+                Err(crate::error::AppError::Service(
+                    ServiceError::VersionNotFound { .. }
+                ))
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(
+            state
+                .projects
+                .service
+                .get_project(&project.id)
+                .await
+                .expect("project")
+                .php_version,
+            VERSION_DEFAULT
+        );
     }
 
     #[sqlx::test]

@@ -148,13 +148,26 @@ pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) ->
         // Under the mode lock, like the single deletion: a native Octane
         // start in flight completes before the rows go (ADR 0028).
         let _mode_guard = state.mode_switch_lock.lock().await;
+        // The native Octane servers of the directory's projects stop before
+        // their rows go, as in the single deletion: the rows hold the pairs
+        // a launch after a crash frees leftover servers from.
+        for project in state
+            .projects
+            .service
+            .list_projects()
+            .await?
+            .iter()
+            .filter(|project| project.watched_directory_id.as_deref() == Some(id.as_str()))
+        {
+            crate::commands::services::native_octane::stop_native_octane(&state, project).await;
+        }
         let deleted_projects = state.projects.service.delete_watched_directory(&id).await?;
         for project in &deleted_projects {
             // Each cascade-deleted project's Octane watcher dies with its
             // row, exactly like the single deletion's: the trees stay on
             // disk, and a surviving handle would keep firing execs at
-            // removed containers (review of PR #64). So does its native
-            // Octane server.
+            // removed containers (review of PR #64). Its native server is
+            // stopped again, for a project the directory gained meanwhile.
             state
                 .projects
                 .octane_watchers
@@ -259,6 +272,9 @@ pub(crate) async fn apply_project_octane(
             .into());
         }
     }
+    // A rendering that failed is reported once the watcher below follows
+    // the flag: the server runs, and its saves must reload it all the same.
+    let mut render_failure: Option<crate::error::AppError> = None;
     {
         // The flag is saved under the mode lock, and the native server
         // follows it there: a switch of the project either completes first,
@@ -321,8 +337,10 @@ pub(crate) async fn apply_project_octane(
                 crate::commands::services::native_octane::reconcile_native_octane(state, id)
                     .await?;
             }
-            proxied?;
-            tunneled?;
+            render_failure = proxied
+                .map_err(crate::error::AppError::from)
+                .and(tunneled)
+                .err();
         }
     }
     match crate::commands::services::mode::switch_project_target(
@@ -351,6 +369,9 @@ pub(crate) async fn apply_project_octane(
                 .await;
             return Err(failure);
         }
+    }
+    if let Some(failure) = render_failure {
+        return Err(failure);
     }
     Ok(state.projects.service.get_project(id).await?)
 }
@@ -390,6 +411,21 @@ pub(crate) async fn persist_php_version(
     // moving it into the Container mode must not let an unsupported version
     // land unvalidated (review of PR #63).
     let mode = state.projects.service.get_project(id).await?.mode;
+    // A native project runs the version on the host: one removed while its
+    // FrankenPHP was installed outside the locks is refused here, before
+    // anything is persisted (ADR 0028).
+    if mode == DevMode::Native
+        && version != VERSION_DEFAULT
+        && !crate::domain::services::php::manager::is_version_installed(version)
+    {
+        return Err(
+            crate::domain::services::error::ServiceError::VersionNotFound {
+                service: crate::domain::services::php::model::DISPLAY_NAME,
+                version: version.to_string(),
+            }
+            .into(),
+        );
+    }
     if mode == DevMode::Container {
         let concrete = if version == VERSION_DEFAULT {
             crate::domain::services::php::repository::get_default_php_version(&state.db).await?
@@ -552,19 +588,19 @@ pub async fn delete_project(id: String, state: State<'_, AppState>) -> Result<()
             Err(ProjectError::NotFound(_)) => None,
             Err(e) => return Err(e.into()),
         };
-        state.projects.service.delete_project(&id).await?;
-        // The deleted project's Octane watcher dies with its row: it must
-        // not keep firing execs at the pod the sweep below removes
-        // (ADR 0018).
-        state.projects.octane_watchers.write().await.remove(&id);
-        // So does its native Octane server, which serves a project that is
-        // gone.
+        // Its native Octane server stops before the row goes: the row holds
+        // the pair a launch after a crash frees a leftover server from.
         match &project {
             Some(project) => {
                 crate::commands::services::native_octane::stop_native_octane(&state, project).await;
             }
             None => state.projects.native_octane.stop(&id).await,
         }
+        state.projects.service.delete_project(&id).await?;
+        // The deleted project's Octane watcher dies with its row: it must
+        // not keep firing execs at the pod the sweep below removes
+        // (ADR 0018).
+        state.projects.octane_watchers.write().await.remove(&id);
         project
     };
     if let Some(project) = &project {
