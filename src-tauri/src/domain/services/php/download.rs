@@ -466,6 +466,9 @@ pub async fn remove_php_binaries(version: &str) -> Result<()> {
 
     #[cfg(windows)]
     {
+        // What an update left beside the version for a program that ran from
+        // it goes with the version once that program has stopped.
+        remove_replaced_version_trees(version).await?;
         let version_dir = paths::php_version_dir(version)?;
         if !tokio::fs::try_exists(&version_dir).await.unwrap_or(false) {
             return Ok(());
@@ -656,6 +659,33 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    // A tree an update left beside the version, for a program that has
+    // stopped since, goes with the version.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn removing_a_windows_version_removes_the_trees_its_updates_left() {
+        if paths::app_data_dir().is_err() {
+            paths::init_test_app_data_dir(tempfile::tempdir().unwrap().keep());
+        }
+        let version = paths::php_version_dir("9.91").unwrap();
+        std::fs::create_dir_all(version.join("ext")).unwrap();
+        std::fs::write(version.join("php.ini"), b"memory_limit=1G").unwrap();
+        let replaced = paths::bin_dir()
+            .unwrap()
+            .join(format!("{}1-2", replaced_prefix("991")));
+        std::fs::create_dir_all(replaced.join("ext")).unwrap();
+        std::fs::write(replaced.join("php-cgi.exe"), b"cgi 9.91.0").unwrap();
+
+        remove_php_binaries("9.91").await.unwrap();
+
+        assert!(!replaced.exists());
+        assert!(!version.join("ext").exists());
+        assert_eq!(
+            std::fs::read(version.join("php.ini")).unwrap(),
+            b"memory_limit=1G"
+        );
     }
 
     #[test]
