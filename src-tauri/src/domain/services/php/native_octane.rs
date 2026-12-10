@@ -348,6 +348,11 @@ mod supervision {
     /// How long a stopping server is given to exit before it is killed.
     const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
+    /// How long the readers of a server that did not start are given to
+    /// reach the end of its output: a process that left its group could
+    /// keep a pipe open.
+    const READERS_TIMEOUT: Duration = Duration::from_secs(2);
+
     type Output = Arc<parking_lot::Mutex<VecDeque<String>>>;
 
     /// One project's server, as the supervision knows it.
@@ -359,9 +364,11 @@ mod supervision {
             port: u16,
             output: Output,
         },
+        /// The last lines stay shared with the readers: a line the server
+        /// printed before it exited can reach them after the exit was seen.
         Exited {
             status: String,
-            output: Vec<String>,
+            output: Output,
         },
     }
 
@@ -390,7 +397,7 @@ mod supervision {
                     signal_group(*pid, libc::SIGKILL);
                     Record::Exited {
                         status: status.to_string(),
-                        output: output.lock().iter().cloned().collect(),
+                        output: output.clone(),
                     }
                 }),
                 _ => None,
@@ -403,7 +410,7 @@ mod supervision {
                 Record::Running { port, .. } => NativeOctaneState::Running { port: *port },
                 Record::Exited { status, output } => NativeOctaneState::Exited {
                     status: status.clone(),
-                    output: output.clone(),
+                    output: output.lock().iter().cloned().collect(),
                 },
             }
         }
@@ -451,11 +458,12 @@ mod supervision {
             );
             let output: Output = Arc::default();
             let prefix = format!("[Octane {}]", launch.project_name);
+            let mut readers = Vec::new();
             if let Some(stdout) = child.stdout.take() {
-                collect_output(stdout, prefix.clone(), output.clone());
+                readers.push(collect_output(stdout, prefix.clone(), output.clone()));
             }
             if let Some(stderr) = child.stderr.take() {
-                collect_output(stderr, prefix, output.clone());
+                readers.push(collect_output(stderr, prefix, output.clone()));
             }
             self.records
                 .lock()
@@ -477,15 +485,20 @@ mod supervision {
                     let status = tokio::task::spawn_blocking(move || stop_group(child, pid))
                         .await
                         .unwrap_or_else(|_| "stopped".into());
-                    // The readers end with the process: what it printed last
-                    // is in by now, or nearly.
-                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    // The readers end with the group: what it printed last is
+                    // in once they reached the end of its pipes.
+                    let deadline = std::time::Instant::now() + READERS_TIMEOUT;
+                    while std::time::Instant::now() < deadline
+                        && !readers.iter().all(std::thread::JoinHandle::is_finished)
+                    {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
                     let lines: Vec<String> = output.lock().iter().cloned().collect();
                     self.records.lock().insert(
                         launch.project_id.clone(),
                         Record::Exited {
                             status,
-                            output: lines.clone(),
+                            output: output.clone(),
                         },
                     );
                     let tail = lines
@@ -675,8 +688,12 @@ mod supervision {
     }
 
     /// Copies the lines of a stream into the app's logs and into the
-    /// server's last lines.
-    fn collect_output<R: Read + Send + 'static>(stream: R, prefix: String, output: Output) {
+    /// server's last lines, until the stream ends.
+    fn collect_output<R: Read + Send + 'static>(
+        stream: R,
+        prefix: String,
+        output: Output,
+    ) -> std::thread::JoinHandle<()> {
         std::thread::spawn(move || {
             for line in BufReader::new(stream)
                 .lines()
@@ -689,7 +706,7 @@ mod supervision {
                 }
                 lines.push_back(line);
             }
-        });
+        })
     }
 
     /// Sends `signal` to the process group `pgid`, the group a server's

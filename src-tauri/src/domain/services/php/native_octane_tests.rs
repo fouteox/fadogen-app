@@ -593,6 +593,53 @@ mod supervision {
     }
 
     #[tokio::test]
+    async fn a_line_read_after_the_exit_was_seen_still_shows() {
+        let root = tempfile::tempdir().unwrap();
+        let release = root.path().join("release");
+        let detached = root.path().join("detached");
+        let marker = root.path().join("child.pid");
+        let launch = fake_launch(root.path(), "", 22800);
+        let listen = listen_line(root.path(), &[launch.port, launch.admin_port], &marker);
+        // A process that left the server's group keeps its stderr and prints
+        // the last line a moment after the `php` exited: its reader gets it
+        // once the exit was already seen.
+        let late = root.path().join("late.py");
+        std::fs::write(
+            &late,
+            format!(
+                "import os, sys, time\nos.setsid()\nopen('{}', 'w').close()\ntime.sleep(0.5)\nsys.stderr.write('Fatal error: late\\n')\nsys.stderr.flush()\n",
+                detached.display()
+            ),
+        )
+        .unwrap();
+        write_script(
+            &launch,
+            &format!(
+                "{listen}; while [ ! -e '{}' ]; do sleep 0.05; done; python3 '{}' & while [ ! -e '{}' ]; do sleep 0.05; done; exit 9",
+                release.display(),
+                late.display(),
+                detached.display()
+            ),
+        );
+        let servers = NativeOctaneServers::default();
+        servers
+            .start(launch.clone())
+            .await
+            .expect("the server starts");
+        std::fs::write(&release, "").unwrap();
+        wait_for(&servers, "project-1", |state| {
+            matches!(state, NativeOctaneState::Exited { .. })
+        })
+        .await;
+        wait_for(&servers, "project-1", |state| {
+            matches!(state, NativeOctaneState::Exited { output, .. }
+                if output.iter().any(|line| line == "Fatal error: late"))
+        })
+        .await;
+        servers.stop("project-1").await;
+    }
+
+    #[tokio::test]
     async fn a_port_held_by_another_program_refuses_the_start() {
         let root = tempfile::tempdir().unwrap();
         let launch = fake_launch(root.path(), "sleep 600", 22400);
