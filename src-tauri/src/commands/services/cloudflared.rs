@@ -207,7 +207,6 @@ pub async fn set_sharing_password(
     // PHP-FPM behind its hostname, and `apply_tunnel_config` below would
     // write a tunnel Caddyfile that proxies into nothing (ADR 0025).
     manager::require_tunnels_available(&repo.get_by_id(&project_id).await?)?;
-    let default_php = php_repo::get_default_php_version(&state.db).await?;
 
     // Compute the new password state without persisting it yet.
     let (password, password_hash) = if enabled {
@@ -218,20 +217,28 @@ pub async fn set_sharing_password(
         (None, None)
     };
 
-    // If the tunnel is active, apply the new config FIRST so a failure aborts the
-    // whole operation, the persisted state and the running tunnel can never
-    // disagree, and the UI never reports a password it didn't actually enforce.
-    // Snapshot the URL under a short read, then release the lock before any DB /
-    // Caddy work (don't hold `state.tunnels` across the Caddy reload).
-    let public_url = state
-        .tunnels
-        .read()
-        .await
-        .get(&project_id)
-        .map(|t| t.public_url.clone());
-    if let Some(public_url) = public_url {
+    {
+        // The route and the password are rendered and saved under the mode
+        // switch lock, from the row read there: a gesture that moves the
+        // project, Octane on or off among them, renders a running tunnel
+        // under the same lock, from the row and its password, so neither
+        // render lands over the other with a stale upstream (ADR 0028).
+        let _mode_guard = state.mode_switch_lock.lock().await;
         let project = repo.get_by_id(&project_id).await?;
-        if let Some(hostname) = manager::extract_hostname(&public_url) {
+        manager::require_tunnels_available(&project)?;
+        // If the tunnel is active, apply the new config FIRST so a failure
+        // aborts the whole operation, the persisted state and the running
+        // tunnel can never disagree, and the UI never reports a password it
+        // didn't actually enforce. The URL is read under a short lock of
+        // `state.tunnels`, never held across the Caddy reload.
+        let public_url = state
+            .tunnels
+            .read()
+            .await
+            .get(&project_id)
+            .map(|t| t.public_url.clone());
+        if let Some(hostname) = public_url.as_deref().and_then(manager::extract_hostname) {
+            let default_php = php_repo::get_default_php_version(&state.db).await?;
             manager::apply_tunnel_config(
                 &project,
                 &hostname,
@@ -240,15 +247,16 @@ pub async fn set_sharing_password(
             )
             .await?;
         }
-    }
 
-    // Persist only after the running tunnel (if any) accepted the new config. If
-    // this DB write fails after a successful apply, the live tunnel briefly
-    // enforces a password that wasn't persisted; it self-heals on the next tunnel
-    // restart (which re-applies from the persisted state), an acceptable trade
-    // for never persisting a password the tunnel rejected.
-    repo.update_sharing_password(&project_id, password.as_deref(), password_hash.as_deref())
-        .await?;
+        // Persist only after a running tunnel accepted the new config. If
+        // this DB write fails after a successful apply, the live tunnel
+        // briefly enforces a password that wasn't persisted. It self-heals
+        // on the next tunnel restart, which re-applies from the persisted
+        // state: an acceptable trade for never persisting a password the
+        // tunnel rejected.
+        repo.update_sharing_password(&project_id, password.as_deref(), password_hash.as_deref())
+            .await?;
+    }
     info!(
         "[Cloudflared] Sharing password {} for project {}",
         if enabled { "set" } else { "cleared" },
