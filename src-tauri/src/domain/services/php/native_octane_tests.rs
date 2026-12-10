@@ -303,6 +303,7 @@ fn the_server_starts_on_its_two_ports_and_its_rendered_caddyfile() {
             OsStr::new("--server=frankenphp"),
             OsStr::new("--host=127.0.0.1"),
             OsStr::new("--port=20010"),
+            OsStr::new("--admin-host=127.0.0.1"),
             OsStr::new("--admin-port=20011"),
             OsStr::new(caddyfile.as_str()),
         ]
@@ -833,6 +834,28 @@ mod job {
             .stdout(Stdio::null());
         let (mut child, group) = Group::spawn(&mut command).expect("spawned in its job");
         assert!(!group.ask_to_stop(free).await);
+        group.kill();
+        child.wait().expect("killed");
+    }
+
+    #[tokio::test]
+    async fn a_listener_outside_the_job_never_gets_the_stop() {
+        // A server that exited left its admin port to another program,
+        // here the test itself: the stop must not reach it.
+        let foreign = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        foreign.set_nonblocking(true).expect("nonblocking");
+        let port = foreign.local_addr().expect("its address").port();
+        let mut command = Command::new(PING);
+        command
+            .args(["-n", "120", "127.0.0.1"])
+            .stdout(Stdio::null());
+        let (mut child, group) = Group::spawn(&mut command).expect("spawned in its job");
+        assert!(!group.ask_to_stop(port).await);
+        assert_eq!(
+            foreign.accept().map(|_| ()).map_err(|e| e.kind()),
+            Err(std::io::ErrorKind::WouldBlock),
+            "the stop reached a listener of another program"
+        );
         group.kill();
         child.wait().expect("killed");
     }

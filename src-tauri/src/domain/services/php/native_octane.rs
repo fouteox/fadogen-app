@@ -199,7 +199,9 @@ impl OctaneLaunch {
 
     /// The arguments of `octane:start`: both ports always given, the admin
     /// port included, which Octane would otherwise default to 2019 for
-    /// every project. The command runs through `artisan`, or through the
+    /// every project, and the admin API on the IPv4 loopback, where a stop
+    /// asks it, rather than Octane's `localhost`, which a host may resolve
+    /// to `::1` first. The command runs through `artisan`, or through the
     /// launcher on Windows, see [`LAUNCHER_SOURCE`].
     pub fn start_arguments(&self) -> Vec<OsString> {
         let mut caddyfile = OsString::from("--caddyfile=");
@@ -215,6 +217,7 @@ impl OctaneLaunch {
             "--server=frankenphp".into(),
             "--host=127.0.0.1".into(),
             format!("--port={}", self.port).into(),
+            "--admin-host=127.0.0.1".into(),
             format!("--admin-port={}", self.admin_port).into(),
             caddyfile,
         ]
@@ -1062,9 +1065,19 @@ mod group {
 
         /// Asks the server's FrankenPHP to stop through its admin API, as
         /// `octane:stop` does where no signal reaches it: Octane's `php`
-        /// exits once its server has. False when the API did not take the
-        /// request, from a server that never listened on it.
+        /// exits once its server has. The request goes only to a listener
+        /// of the job: a server that exited may have left its admin port to
+        /// another program, another Caddy's admin API for one. False when
+        /// the API did not take the request, or no process of the job
+        /// listens on its port.
         pub(super) async fn ask_to_stop(&self, admin_port: u16) -> bool {
+            let ours = crate::domain::services::core::port_check::listening_socket_pids(admin_port)
+                .is_ok_and(|pids| {
+                    pids.is_some_and(|pids| pids.iter().any(|&pid| self.contains(pid)))
+                });
+            if !ours {
+                return false;
+            }
             let Ok(client) = crate::infra::http::reqwest::Client::builder()
                 .no_proxy()
                 .timeout(STOP_REQUEST_TIMEOUT)

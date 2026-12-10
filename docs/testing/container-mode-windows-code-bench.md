@@ -149,5 +149,5 @@ Not qualified: Windows 10, a Windows 11 desktop, arm64, the `mirrored` networkin
 - **A Machine created before Fadogen without user-mode networking.** The app created the Machine here.
 - **Mailpit and Reverb reached from a pod.** The bench project sends no mail and broadcasts nothing.
 - **MySQL, PostgreSQL and Valkey.** The bench used MariaDB 11 and Redis 8.
-- **Octane**, which the Native mode of Windows does not serve yet, #487.
+- **Octane**, which the Native mode of Windows did not serve at the time of this bench, #487.
 - **A Podman client other than 6.1.2.**
