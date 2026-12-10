@@ -239,7 +239,8 @@ fn replaced_prefix(version_short: &str) -> String {
 /// is then renamed aside and the new tree renamed into its place, with the
 /// configuration copied over and its FrankenPHP moved over. Windows renames a
 /// directory whose programs run, while it refuses to delete their files: the
-/// replaced tree stays aside until they stop, see [`remove_replaced_trees`].
+/// replaced tree stays aside, whole, until they stop, see
+/// [`remove_replaced_trees`].
 /// A rename that a program outside the app prevents leaves the installed
 /// version whole and fails with [`InfraError::InUse`].
 fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
@@ -273,12 +274,7 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
                 "[PHP Download] FrankenPHP of PHP {version_short} not kept across the update: {e}"
             );
         }
-        if let Err(e) = std::fs::remove_dir_all(&replaced) {
-            debug!(
-                "[PHP Download] {} stays until its programs stop: {e}",
-                replaced.display()
-            );
-        }
+        remove_replaced_trees(dest_dir, &version_short);
     }
     Ok(())
 }
@@ -388,22 +384,66 @@ pub async fn remove_replaced_version_trees(version: &str) -> Result<()> {
 }
 
 /// Removes the trees an update of `version_short` put aside under
-/// `dest_dir`. A tree whose programs still run stays for the next call.
+/// `dest_dir` that no program runs from. A tree a program runs from stays
+/// whole until a later call: Windows would delete the rest of it under that
+/// program and only refuse the files it runs. Nothing is removed when the
+/// running programs cannot be listed.
 fn remove_replaced_trees(dest_dir: &Path, version_short: &str) {
     let prefix = replaced_prefix(version_short);
     let Ok(entries) = std::fs::read_dir(dest_dir) else {
         return;
     };
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&prefix)
-            && let Err(e) = std::fs::remove_dir_all(entry.path())
-        {
+    let replaced: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|entry| entry.path())
+        .collect();
+    if replaced.is_empty() {
+        return;
+    }
+    let Some(running) = running_executables() else {
+        return;
+    };
+    for tree in replaced {
+        if runs_from(&running, &tree) {
             debug!(
-                "[PHP Download] {} stays until its programs stop: {e}",
-                entry.path().display()
+                "[PHP Download] {} stays until its programs stop",
+                tree.display()
             );
+        } else if let Err(e) = std::fs::remove_dir_all(&tree) {
+            debug!("[PHP Download] {} not removed: {e}", tree.display());
         }
     }
+}
+
+/// The executables of the running processes, None when they cannot be listed.
+fn running_executables() -> Option<Vec<PathBuf>> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let mut sys = System::new().ok()?;
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
+    );
+    Some(
+        sys.processes()
+            .values()
+            .filter_map(|process| process.exe().map(Path::to_path_buf))
+            .collect(),
+    )
+}
+
+/// Whether one of `running` is inside `tree`. Matched on the name of the
+/// tree, which no other directory carries, since Windows may report a
+/// process under the long form of a parent that `tree` names in its short
+/// form.
+fn runs_from(running: &[PathBuf], tree: &Path) -> bool {
+    let Some(name) = tree.file_name() else {
+        return false;
+    };
+    running
+        .iter()
+        .any(|exe| exe.ancestors().any(|dir| dir.file_name() == Some(name)))
 }
 
 /// Fetches available PHP versions from the metadata server.
@@ -717,6 +757,14 @@ mod tests {
         running_package(&update, "8.4.18", b"cli 8.4.18");
         let updated = extract_archive(&update, &dest);
         let replaced = leftovers(&dest);
+        // What the program runs from, read before it stops.
+        let kept = replaced.first().map(|name| {
+            let old = dest.join(name);
+            (
+                std::fs::read(old.join("php.exe")).ok(),
+                old.join("ext/php_x.dll").exists(),
+            )
+        });
         running.kill().unwrap();
         running.wait().unwrap();
 
@@ -728,6 +776,7 @@ mod tests {
         assert!(version.join("ext/php_x.dll").exists());
         assert_eq!(replaced.len(), 1, "{replaced:?}");
         assert!(replaced[0].starts_with("php84.replaced-"), "{replaced:?}");
+        assert_eq!(kept, Some((Some(b"cli 8.4.17".to_vec()), true)));
         remove_replaced_trees(&dest, "84");
         assert!(leftovers(&dest).is_empty(), "{:?}", leftovers(&dest));
     }
