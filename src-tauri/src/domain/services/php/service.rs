@@ -96,24 +96,25 @@ impl PhpService {
         Ok(())
     }
 
-    /// Updates PHP config and restarts FPM if running.
+    /// Validates and writes the PHP configuration of `version`. The processes
+    /// that read it at their start pick it up once the caller restarts them,
+    /// PHP-FPM through [`Self::restart_fpm_if_running`].
     pub async fn update_config(&self, version: &str, php_config: &PhpConfig) -> Result<()> {
         Self::validate_config(php_config)?;
-        config::update_php_config(version, php_config)?;
+        config::update_php_config(version, php_config)
+    }
 
+    /// Stops and starts the PHP-FPM of `version` when it runs: a running
+    /// master and its workers keep the binary, the extensions and the php.ini
+    /// they started with. A version whose FPM does not run needs nothing.
+    pub async fn restart_fpm_if_running(&self, version: &str, reason: &str) -> Result<()> {
         let short = paths::version_short(version);
-        let is_running = {
-            let fpm_map = self.running_fpm.read().await;
-            fpm_map.contains_key(&short)
-        };
-
-        if is_running {
-            info!("[PHP] Restarting PHP-FPM {} after config change", version);
-            manager::stop_fpm_internal(version, self.running_fpm.clone()).await?;
-            manager::start_fpm_internal(version, self.running_fpm.clone()).await?;
+        if !self.running_fpm.read().await.contains_key(&short) {
+            return Ok(());
         }
-
-        Ok(())
+        info!("[PHP] Restarting PHP-FPM {version} after {reason}");
+        manager::stop_fpm_internal(version, self.running_fpm.clone()).await?;
+        manager::start_fpm_internal(version, self.running_fpm.clone()).await
     }
 
     /// Removes a PHP version with full orchestration + PHP-specific post-removal
@@ -164,6 +165,10 @@ impl PhpService {
     /// the update reads as failed only while nothing was replaced, and the
     /// next attempt replaces both. A FrankenPHP replaced before a PHP that
     /// failed runs on its own PHP, which needs nothing from the other.
+    ///
+    /// The processes running on the version keep the replaced PHP until the
+    /// caller restarts them, PHP-FPM through [`Self::restart_fpm_if_running`].
+    /// A failed update replaced nothing, so they are left as they run.
     pub async fn update_version(&self, emitter: &EventEmitter, version: &str) -> Result<()> {
         if super::frankenphp::is_installed(version) {
             super::frankenphp::refresh(emitter, version).await?;

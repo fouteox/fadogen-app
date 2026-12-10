@@ -612,9 +612,8 @@ pub async fn get_php_config(
     )?)
 }
 
-/// Updates the PHP configuration and restarts PHP-FPM if running, and the
-/// native Octane servers on that version, which read it at their start
-/// (ADR 0028).
+/// Updates the PHP configuration and restarts PHP-FPM if running, then the
+/// other processes on that version, which read it at their start.
 #[tauri::command]
 #[specta::specta]
 pub async fn update_php_config(
@@ -624,13 +623,12 @@ pub async fn update_php_config(
 ) -> Result<()> {
     require_installed(&version)?;
     state.php.service.update_config(&version, &config).await?;
-    crate::commands::services::native_octane::restart_version_native_octane(&state, &version).await;
-    Ok(())
+    restart_on_version(&state, &version, "config change").await
 }
 
-/// Updates an installed PHP version, then starts again the native Octane
-/// servers on it, which keep the replaced runtime loaded until their next
-/// start (ADR 0028).
+/// Updates an installed PHP version, then starts again its PHP-FPM and the
+/// other processes on that version, which keep the replaced runtime loaded
+/// until their next start.
 #[tauri::command]
 #[specta::specta]
 pub async fn update_php_version(version: String, state: State<'_, AppState>) -> Result<()> {
@@ -639,7 +637,45 @@ pub async fn update_php_version(version: String, state: State<'_, AppState>) -> 
         .service
         .update_version(&state.emitter, &version)
         .await?;
-    crate::commands::services::native_octane::restart_version_native_octane(&state, &version).await;
+    restart_on_version(&state, &version, "update").await
+}
+
+/// Starts again every process that runs on the PHP of `version`: its
+/// PHP-FPM when it runs, then the others. One that cannot start leaves the
+/// others to start on the new PHP all the same, and its error is the one
+/// reported.
+pub(crate) async fn restart_on_version(
+    state: &AppState,
+    version: &str,
+    reason: &str,
+) -> Result<()> {
+    let fpm = state
+        .php
+        .service
+        .restart_fpm_if_running(version, reason)
+        .await;
+    let dependents = restart_version_dependents(state, version).await;
+    fpm.map_err(Into::into).and(dependents)
+}
+
+/// Starts again what runs on the PHP of `version` besides its PHP-FPM: the
+/// native Octane servers on it (ADR 0028), then Reverb when `version` is the
+/// default.
+async fn restart_version_dependents(state: &AppState, version: &str) -> Result<()> {
+    crate::commands::services::native_octane::restart_version_native_octane(state, version).await;
+    let default =
+        crate::domain::services::php::repository::get_default_php_version(&state.db).await?;
+    if paths::version_short(&default) != paths::version_short(version) {
+        return Ok(());
+    }
+    // Reverb restarts under the mode lock, as the default switch does it.
+    let _mode_guard = state.mode_switch_lock.lock().await;
+    crate::domain::services::orchestration::restart_php_dependents(
+        &state.emitter,
+        &state.db,
+        &state.reverb,
+    )
+    .await?;
     Ok(())
 }
 
