@@ -14,4 +14,9 @@ export const projectQueries = {
       queryFn: () => api.getProject(id),
       enabled: id.length > 0,
     }),
+  nativeOctane: (id: string) =>
+    queryOptions({
+      queryKey: projectKeys.nativeOctane(id),
+      queryFn: () => api.getNativeOctaneState(id),
+    }),
 };

@@ -350,6 +350,19 @@ pub fn units_reference_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("units"))
 }
 
+/// Directory of a project's native Octane server (ADR 0028): the Caddyfile
+/// Fadogen renders for it, and the configuration and data directories of
+/// the Caddy inside it, apart from the user's own Caddy.
+pub fn native_octane_dir(project_id: &str) -> Result<PathBuf> {
+    Ok(native_octane_root()?.join(project_id))
+}
+
+/// Directory holding the directory of each project's native Octane server,
+/// see [`native_octane_dir`].
+pub fn native_octane_root() -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("native-octane"))
+}
+
 /// Backups a data copy takes of the side it is about to reload, for the
 /// length of one switch (ADR 0025): a failed copy reloads the target from
 /// here, a successful one leaves nothing behind.

@@ -7,7 +7,6 @@ import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { UnitLogsViewer } from "@/components/unit-logs-viewer";
 import { usePolledModeStatus, useProjectContainerState } from "@/hooks/queries/use-mode";
-import { useSetProjectOctane } from "@/hooks/queries/use-projects";
 import { StatusIndicator } from "@/components/status-indicator";
 import { membersOwedTheirData } from "@/lib/copy-due";
 import {
@@ -29,21 +28,12 @@ import { DEV_MODE, type DevMode, type UnitStatus } from "@/types";
  * states come from the polled mode status, and every journal is one click
  * away (issue #139).
  */
-export function ProjectContainerSection({
-  projectId,
-  mode,
-  octane,
-}: {
-  projectId: string;
-  mode: DevMode;
-  octane: boolean;
-}) {
+export function ProjectContainerSection({ projectId, mode }: { projectId: string; mode: DevMode }) {
   const { t } = useTranslation();
   // Polled: no event fires when the pod dies or restarts, only the poll
   // keeps these indicators honest while the page stays open.
   const modeStatus = usePolledModeStatus();
   const { stateQuery, mutation } = useProjectContainerState(projectId);
-  const octaneMutation = useSetProjectOctane();
   const [openLogsService, setOpenLogsService] = useState<string | null>(null);
 
   // The pod belongs to a container project alone (ADR 0025).
@@ -73,16 +63,6 @@ export function ProjectContainerSection({
         toast.success(checked ? t("Project switched on") : t("Project switched off")),
       onError: (error) => toast.error(getErrorMessage(error, t("Failed to switch the project"))),
     });
-  };
-
-  const handleOctane = (checked: boolean) => {
-    octaneMutation.mutate(
-      { id: projectId, octane: checked },
-      {
-        onSuccess: () => toast.success(checked ? t("Octane enabled") : t("Octane disabled")),
-        onError: (error) => toast.error(getErrorMessage(error, t("Failed to update Octane"))),
-      },
-    );
   };
 
   return (
@@ -118,23 +98,6 @@ export function ProjectContainerSection({
             <UnitLogsButton unit={unit} openService={openLogsService} onToggle={toggleLogs} />
           </div>
         ))}
-        <div className="flex items-center justify-between py-3.5">
-          <div className="min-w-0">
-            <span className="text-sm">{t("Laravel Octane")}</span>
-            <p className="text-xs text-muted-foreground">
-              {t("Runs the pod on octane:start; saves reload the workers")}
-            </p>
-          </div>
-          <div className="flex items-center gap-1">
-            {octaneMutation.isPending && <Loader2 className="size-3 animate-spin" />}
-            <Switch
-              size="sm"
-              checked={octane}
-              disabled={octaneMutation.isPending}
-              onCheckedChange={handleOctane}
-            />
-          </div>
-        </div>
         {owed.length > 0 && (
           <div className="flex items-center justify-between gap-3 py-3.5">
             <p className="text-xs text-destructive">

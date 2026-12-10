@@ -1,4 +1,5 @@
-//! Native Octane watcher for Container mode (ADR 0018).
+//! Native Octane watcher (ADR 0018), for the pod of a Container-mode
+//! project and for the native Octane server of a native one (ADR 0028).
 //!
 //! Octane's own `--watch` drives a watcher inside the container, blind on a
 //! bind mount: the pod starts Octane without it, and Fadogen watches the
@@ -8,11 +9,15 @@
 //! capability of [`PodmanPort`]. The pod's admin port 2019 is never
 //! published; the reload rides the existing `podman machine ssh` channel.
 //!
+//! A native Octane server needs no watcher of its own either: Octane's
+//! `--watch` runs a Node process, and the same watcher drives
+//! `php artisan octane:reload` on the host instead (ADR 0028).
+//!
 //! This watcher is DISTINCT from the discovery watcher of
 //! `domain::projects::watcher`: that one is non-recursive and deaf to
-//! writes. This one only ever runs while the project has Octane enabled,
-//! is switched on and the Container mode is active; the application layer
-//! drops the handle in every other state.
+//! writes. This one only ever runs while the project has Octane enabled and
+//! either runs natively, or is switched on in the Container mode; the
+//! application layer drops the handle in every other state.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -206,11 +211,22 @@ pub type OctaneReload = Arc<
         + Sync,
 >;
 
+/// Which server the reloads of a watcher reach: the PHP member of the
+/// project's pod, or the project's native Octane server (ADR 0028).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OctaneServer {
+    Pod,
+    Native,
+}
+
 /// A running Octane watcher. Dropping it stops the filesystem watcher and
 /// the reload task.
 pub struct OctaneWatcherHandle {
     _debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache>,
     task: tokio::task::JoinHandle<()>,
+    /// The server its reloads reach, the pod's unless [`Self::serving`]
+    /// says otherwise: a project that changes mode needs another watcher.
+    server: OctaneServer,
     /// The watch entries the running callback filters on, shared with it:
     /// the callback refreshes them itself when `config/octane.php` changes
     /// (review of PR #64), and the reconciliation compares them to a fresh
@@ -223,6 +239,17 @@ impl OctaneWatcherHandle {
     /// The entries the callback currently filters on.
     pub fn watch_entries(&self) -> Vec<String> {
         self.watch_entries.read().clone()
+    }
+
+    /// Names the server the reloads reach.
+    pub fn serving(mut self, server: OctaneServer) -> Self {
+        self.server = server;
+        self
+    }
+
+    /// The server the reloads reach.
+    pub fn server(&self) -> OctaneServer {
+        self.server
     }
 }
 
@@ -294,6 +321,7 @@ pub fn start_octane_watcher(
     Ok(OctaneWatcherHandle {
         _debouncer: debouncer,
         task,
+        server: OctaneServer::Pod,
         watch_entries,
     })
 }

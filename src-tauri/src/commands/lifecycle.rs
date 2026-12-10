@@ -94,6 +94,11 @@ pub async fn auto_start_services(state: &AppState) {
     // no-op of a running Caddy.
     start_native_services(state).await;
 
+    // A native project with Octane on is served by its own server, which
+    // runs on the natives above (ADR 0028). Each start holds the mode lock,
+    // so that no gesture moves its project into a pod meanwhile.
+    crate::commands::services::native_octane::start_all_native_octane(state).await;
+
     // The Machine is only touched when a project actually runs in it: an app
     // with no container project never boots a VM (ADR 0025).
     reconcile_container_workloads(state, ReconcileDriver::Startup).await;

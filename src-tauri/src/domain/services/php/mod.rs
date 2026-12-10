@@ -14,6 +14,7 @@ mod fpm_master;
 pub mod frankenphp;
 pub mod manager;
 pub mod model;
+pub mod native_octane;
 pub mod repository;
 pub mod service;
 

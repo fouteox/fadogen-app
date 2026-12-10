@@ -150,6 +150,22 @@ pub trait ProjectSwitchSteps {
     /// project that runs in a pod.
     async fn stop_project_tunnel(&mut self);
 
+    /// Stops the project's native Octane server before it enters the
+    /// Container mode, where its pod serves it (ADR 0028): the switch never
+    /// leaves two servers running for one project. Stopping nothing is
+    /// nothing.
+    async fn stop_native_octane(&mut self) {}
+
+    /// Starts the project's native Octane server once it is back in the
+    /// Native mode with Octane on, its pod stopped, before the Proxy local
+    /// renders the project to it (ADR 0028). A server that does not start
+    /// leaves Octane off, so the Proxy local renders the project to its
+    /// PHP-FPM instead of a port nothing serves, and its failure is the
+    /// gesture's.
+    async fn start_native_octane(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     /// Starts the PHP-FPM of `php_version` when it is not running: the Proxy
     /// local renders a native project to it. No FPM ever stops for a mode
     /// (ADR 0025), so this only ever adds one.

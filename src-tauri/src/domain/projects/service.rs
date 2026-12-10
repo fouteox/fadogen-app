@@ -335,10 +335,11 @@ impl ProjectService {
         Err(ProjectError::HostnameCollision(base_name.to_string()))
     }
 
-    /// Removes projects whose path no longer exists on the filesystem.
-    pub async fn cleanup_missing_projects(&self) -> Result<usize> {
+    /// Removes projects whose path no longer exists on the filesystem, and
+    /// returns them.
+    pub async fn cleanup_missing_projects(&self) -> Result<Vec<Project>> {
         let projects = self.project_repo.get_all().await?;
-        let mut removed = 0;
+        let mut removed = Vec::new();
 
         for project in projects
             .into_iter()
@@ -350,7 +351,7 @@ impl ProjectService {
                 project.path
             );
             match self.delete_project(&project.id).await {
-                Ok(()) => removed += 1,
+                Ok(()) => removed.push(project),
                 Err(e) => warn!(
                     "[Projects] Failed to delete project '{}': {}",
                     project.name, e
@@ -381,10 +382,13 @@ impl ProjectService {
         Ok(all_projects)
     }
 
-    /// Removes watched directories whose path no longer exists on the filesystem.
-    pub async fn cleanup_missing_watched_directories(&self) -> Result<usize> {
+    /// Removes watched directories whose path no longer exists on the
+    /// filesystem, and returns the count of directories and the projects
+    /// removed with them.
+    pub async fn cleanup_missing_watched_directories(&self) -> Result<(usize, Vec<Project>)> {
         let dirs = self.watched_dir_repo.get_all().await?;
         let mut removed = 0;
+        let mut projects = Vec::new();
 
         for dir in dirs.into_iter().filter(|d| !Path::new(&d.path).exists()) {
             log::info!(
@@ -392,7 +396,10 @@ impl ProjectService {
                 dir.path
             );
             match self.delete_watched_directory(&dir.id).await {
-                Ok(_) => removed += 1,
+                Ok(deleted) => {
+                    removed += 1;
+                    projects.extend(deleted);
+                }
                 Err(e) => warn!(
                     "[Projects] Failed to delete watched directory '{}': {}",
                     dir.path, e
@@ -400,7 +407,7 @@ impl ProjectService {
             }
         }
 
-        Ok(removed)
+        Ok((removed, projects))
     }
 }
 

@@ -104,6 +104,8 @@ mod tests {
             sharing_password: None,
             sharing_password_hash: None,
             container_port: None,
+            octane_port: None,
+            octane_admin_port: None,
             container_born_on: false,
             octane: false,
             created_at: String::new(),

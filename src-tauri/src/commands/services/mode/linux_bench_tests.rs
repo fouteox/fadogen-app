@@ -345,6 +345,102 @@ async fn linux_bench_reloads_octane() {
 
 #[tokio::test]
 #[ignore = "requires the disposable Linux VM of the code bench"]
+async fn linux_bench_holds_native_octane() {
+    // A launch of the app with the project back in the Native mode, Octane
+    // on (ADR 0028): its server starts on the FrankenPHP of its version,
+    // freeing its ports from the one the gesture before left behind, and
+    // the watcher of ADR 0018 reloads it on saves. Both belong to this
+    // process, as they belong to the running app, until the runner
+    // releases them.
+    let state = bench_state().await;
+    let project = bench_project(&state).await;
+    let started = Instant::now();
+    crate::commands::services::native_octane::start_all_native_octane(&state).await;
+    let server = state.projects.native_octane.state(&project.id);
+    println!(
+        "[bench] native octane launch in {:?}: {server:?}",
+        started.elapsed()
+    );
+    let error = state
+        .project_reconciliation_errors
+        .read()
+        .await
+        .get(&project.id)
+        .cloned();
+    assert!(error.is_none(), "the launch recorded {error:?}");
+    // The launch registered the watcher itself, as an app with no container
+    // project runs no rollout that would.
+    let watched = state
+        .projects
+        .octane_watchers
+        .read()
+        .await
+        .get(&project.id)
+        .map(|handle| handle.server());
+    println!("[bench] watcher {watched:?}");
+    assert_eq!(
+        watched,
+        Some(crate::domain::services::mode::octane::OctaneServer::Native)
+    );
+    let project = bench_project(&state).await;
+    let (Some(port), Some(admin)) = (project.octane_port, project.octane_admin_port) else {
+        panic!("the server runs without its ports: {project:?}");
+    };
+    assert_eq!(
+        server,
+        crate::domain::services::php::native_octane::NativeOctaneState::Running { port }
+    );
+    println!("[bench] native octane held on {port} admin {admin}");
+    let release = PathBuf::from(required(RELEASE_FILE));
+    while !release.exists() {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    state.projects.octane_watchers.write().await.clear();
+    state.projects.native_octane.stop_all().await;
+    println!("[bench] native octane stopped");
+}
+
+/// The Octane gesture of the project page on the bench project.
+async fn set_bench_octane(octane: bool) {
+    let state = bench_state().await;
+    let project = bench_project(&state).await;
+    let started = Instant::now();
+    let outcome =
+        crate::commands::projects::apply_project_octane(&state, &project.id, octane).await;
+    println!(
+        "[bench] octane {} in {:?}: {:?}",
+        if octane { "on" } else { "off" },
+        started.elapsed(),
+        outcome.as_ref().map(|project| project.octane)
+    );
+    outcome.expect("the Octane gesture lands");
+    println!(
+        "[bench] native server {:?}",
+        state.projects.native_octane.state(&project.id)
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable Linux VM of the code bench"]
+async fn linux_bench_turns_octane_off() {
+    // The project falls back to the PHP-FPM of its version, which the app
+    // keeps running for every native project.
+    set_bench_octane(false).await;
+    let state = bench_state().await;
+    let project = bench_project(&state).await;
+    php::start_fpm_internal(&project.php_version, state.php.running_fpm.clone())
+        .await
+        .expect("the FPM of the project");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable Linux VM of the code bench"]
+async fn linux_bench_turns_octane_on() {
+    set_bench_octane(true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable Linux VM of the code bench"]
 async fn linux_bench_replays_the_launch_pass() {
     // What a launch of the app does to the container workloads, here after
     // a reboot of the VM: the runner compares the start time of the pod on

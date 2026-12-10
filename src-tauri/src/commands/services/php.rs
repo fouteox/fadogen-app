@@ -44,7 +44,17 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
     // not be tagged as unrepaired debt (review of PR #63).
     let mut mutation_unrepaired = false;
     let container_default = {
-        let _mode_guard = state.mode_switch_lock.lock().await;
+        // A native Octane server on the default starts again on the
+        // FrankenPHP of the new one, installed outside the mode lock. The
+        // need is read again under the lock, so a project on the default
+        // that turns Octane on meanwhile has it too. A default whose
+        // FrankenPHP cannot be installed is refused before anything is
+        // persisted, as a project's own version change is (ADR 0028).
+        let _mode_guard = crate::commands::services::native_octane::lock_with_frankenphp(
+            &state,
+            crate::commands::services::native_octane::FrankenphpNeed::NewDefault(&version),
+        )
+        .await?;
         // An unreadable listing must not pass for "no container project":
         // that would skip the image guard, persist an unsupported default
         // and report success (review of PR #63).
@@ -107,6 +117,11 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
             &state.reverb,
         )
         .await?;
+        // A native Octane server runs on the PHP and the FrankenPHP of its
+        // version: a project on the default starts again on the new one
+        // (ADR 0028).
+        crate::commands::services::native_octane::restart_default_version_native_octane(&state)
+            .await;
         container_default
     };
 
@@ -331,11 +346,22 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
     // rewrite, pinned-row reset) itself failed: a fully repaired removal
     // must not be tagged as unrepaired debt (review of PR #63).
     let mut mutation_unrepaired = false;
-    let (result, container_default) = {
-        // Taken before the mode lock, as a native gesture takes it: no
-        // project is between its plan and its mode write while its line goes.
-        let _line = state.php.native_line_gate.write().await;
-        let _mode_guard = state.mode_switch_lock.lock().await;
+    let (result, container_default, moved_servers) = {
+        // The native Octane servers on the removed version start again on
+        // the version their project moves to, the default or its successor,
+        // read under the locks, whose FrankenPHP is installed outside them:
+        // a removal that would move a server to a FrankenPHP that cannot be
+        // installed is refused before anything is removed, as a version
+        // change is (ADR 0028).
+        let (_line, _mode_guard) =
+            crate::commands::services::native_octane::lock_line_with_frankenphp(
+                &state,
+                crate::commands::services::native_octane::FrankenphpNeed::Removal(&version),
+            )
+            .await?;
+        let moved_servers =
+            crate::commands::services::native_octane::native_octane_on_version(&state, &version)
+                .await?;
         let container_default = state
             .projects
             .service
@@ -499,7 +525,7 @@ be reset: {e}"
                 None
             }
         };
-        (result, container_default)
+        (result, container_default, moved_servers)
     };
 
     let reconcile = container_default
@@ -534,6 +560,16 @@ be reset: {e}"
             }
             None => e,
         });
+    }
+
+    // Once the version is gone, a server that ran on it keeps the removed
+    // runtime loaded until it starts again, on the version its row names now.
+    if !is_version_installed(&version) {
+        crate::commands::services::native_octane::restart_projects_native_octane(
+            &state,
+            &moved_servers,
+        )
+        .await;
     }
 
     match deferred_failure {
@@ -576,7 +612,9 @@ pub async fn get_php_config(
     )?)
 }
 
-/// Updates the PHP configuration and restarts PHP-FPM if running.
+/// Updates the PHP configuration and restarts PHP-FPM if running, and the
+/// native Octane servers on that version, which read it at their start
+/// (ADR 0028).
 #[tauri::command]
 #[specta::specta]
 pub async fn update_php_config(
@@ -585,7 +623,24 @@ pub async fn update_php_config(
     state: State<'_, AppState>,
 ) -> Result<()> {
     require_installed(&version)?;
-    Ok(state.php.service.update_config(&version, &config).await?)
+    state.php.service.update_config(&version, &config).await?;
+    crate::commands::services::native_octane::restart_version_native_octane(&state, &version).await;
+    Ok(())
+}
+
+/// Updates an installed PHP version, then starts again the native Octane
+/// servers on it, which keep the replaced runtime loaded until their next
+/// start (ADR 0028).
+#[tauri::command]
+#[specta::specta]
+pub async fn update_php_version(version: String, state: State<'_, AppState>) -> Result<()> {
+    state
+        .php
+        .service
+        .update_version(&state.emitter, &version)
+        .await?;
+    crate::commands::services::native_octane::restart_version_native_octane(&state, &version).await;
+    Ok(())
 }
 
 /// Opens the PHP config directory in the system file explorer.

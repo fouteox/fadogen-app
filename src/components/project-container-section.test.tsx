@@ -86,7 +86,7 @@ async function renderSection({
     client.setQueryData(modeKeys.unitLogs(observed.name), logs);
   }
   const { container } = await renderWithProviders(
-    <ProjectContainerSection projectId={PROJECT_ID} mode={mode} octane={false} />,
+    <ProjectContainerSection projectId={PROJECT_ID} mode={mode} />,
     { language, client },
   );
   /** What a poll does under a mounted section: a new observation lands in

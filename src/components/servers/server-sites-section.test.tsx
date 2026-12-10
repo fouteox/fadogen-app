@@ -65,6 +65,8 @@ const project: Project = {
   sharing_password: null,
   sharing_password_hash: null,
   container_port: null,
+  octane_port: null,
+  octane_admin_port: null,
   container_born_on: false,
   octane: false,
   created_at: "2026-09-27T00:00:00Z",

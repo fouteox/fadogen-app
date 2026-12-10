@@ -49,6 +49,18 @@ never counts. After an edit of the route, the classic member must serve it at
 once and Octane after the `octane:reload` the app drives. Each then returns to
 native.
 
+Back in the Native mode, `bench octane` is served by its own FrankenPHP, as
+ADR 0028 decided. `scripts/testing/linux-code-bench/native-octane.sh` runs a
+launch of the app that starts the server and the watcher of ADR 0018, and holds
+them while the bench reads the project through the project file the Proxy local
+imports, on the Caddy that `shared.sh` pinned. It fails unless one worker served
+two of sixteen requests on PHP 8.4, both ports listen on `127.0.0.1` or `[::1]`
+only, and an edit of the route is served once the watcher reloaded the workers.
+Octane off must leave the ports closed and PHP-FPM serving each request from
+one. Octane on again, then an entry into the Container mode, must leave the
+ports closed while the pod runs, and the way back must stop the pod and start
+the native server again.
+
 ## Ouverture du portail par #193
 
 Le 2026-09-18, [#193](https://github.com/fouteox/fadogen-app/issues/193) ouvre `supports_container_mode` à Linux dans le code, x86_64 comme aarch64, sans liste de distributions ni garde d'architecture. Le plancher Podman 5.4 et la sonde d'écriture sont les gardes d'un hôte que personne n'a mesuré, et un pod qui ne démarre pas attrape un pasta refusé. Windows et macOS Intel restent refusés. Le banc ne porte plus aucun correctif local à la VM : `open-portal.sh` et son étape sont supprimés, et l'arbre tourne tel que l'hôte l'envoie.

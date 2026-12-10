@@ -393,6 +393,13 @@ async fn apply_native_plan(state: &AppState, project_id: &str, accepted: bool) -
     if inputs.php_version != VERSION_DEFAULT {
         php::start_fpm_internal(&inputs.php_version, state.php.running_fpm.clone()).await?;
     }
+    // A project with Octane on comes back to its own server, which runs on
+    // the FrankenPHP of its version (ADR 0028): installed here, outside the
+    // mode lock the switch holds, and one that cannot be refuses the switch.
+    if state.projects.service.get_project(project_id).await?.octane {
+        crate::commands::services::native_octane::prepare_frankenphp(state, &inputs.php_version)
+            .await?;
+    }
     for install in &plan.installs {
         // Auto-start on: the project renders to this instance the moment
         // the switch completes, so it has to be running.
@@ -459,15 +466,24 @@ async fn set_mode(
 ) -> Result<()> {
     match mode {
         DevMode::Native => {
-            // Held until the mode write: the line the plan installed or
-            // checked stays installed, and stays the project's, for the
-            // switch that follows.
-            let _line = state.php.native_line_gate.read().await;
-            // Before the switch, never during: an install or a write that
-            // fails leaves a container project untouched, and the developer
-            // retries.
-            apply_native_plan(state, project_id, plan_accepted).await?;
-            apply_project_target(state, project_id, ProjectTarget::Native).await
+            let switched = {
+                // Held until the mode write: the line the plan installed or
+                // checked stays installed, and stays the project's, for the
+                // switch that follows.
+                let _line = state.php.native_line_gate.read().await;
+                // Before the switch, never during: an install or a write
+                // that fails leaves a container project untouched, and the
+                // developer retries.
+                apply_native_plan(state, project_id, plan_accepted).await?;
+                apply_project_target(state, project_id, ProjectTarget::Native).await
+            };
+            if switched.is_ok() {
+                crate::commands::services::native_octane::start_deferred_native_octane(
+                    state, project_id,
+                )
+                .await;
+            }
+            switched
         }
         DevMode::Container => {
             apply_project_target(state, project_id, ProjectTarget::Container(true)).await
@@ -745,12 +761,14 @@ pub(crate) fn deleted_project_cleanup(
     let startup_error = state.startup_reconciliation_error.clone();
     let project_errors = state.project_reconciliation_errors.clone();
     let octane_watchers = state.projects.octane_watchers.clone();
+    let native_octane = state.projects.native_octane.clone();
     std::sync::Arc::new(move || {
         let pool = pool.clone();
         let mode_switch_lock = mode_switch_lock.clone();
         let startup_error = startup_error.clone();
         let project_errors = project_errors.clone();
         let octane_watchers = octane_watchers.clone();
+        let native_octane = native_octane.clone();
         Box::pin(async move {
             // A deleted project's Octane watcher dies with its row, or it
             // would keep firing execs at a pod being removed (ADR 0018). An
@@ -766,6 +784,12 @@ pub(crate) fn deleted_project_cleanup(
                         .write()
                         .await
                         .retain(|id, _| living.contains(id));
+                    // So does its native Octane server (ADR 0028).
+                    for id in native_octane.project_ids() {
+                        if !living.contains(&id) {
+                            native_octane.stop(&id).await;
+                        }
+                    }
                 }
                 Err(e) => log::warn!("[Octane] Watchers of deleted projects not pruned: {e}"),
             }
@@ -790,8 +814,9 @@ pub(crate) fn deleted_project_cleanup(
 const OCTANE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Reconciles one project's native Octane watcher onto the settled state:
-/// running only while the PROJECT is in Container mode, has Octane enabled
-/// and its recorded desired state is ON (ADR 0018, ADR 0025). Every step is
+/// running only while the PROJECT has Octane enabled and either runs its
+/// native Octane server (ADR 0028) or is in Container mode with its
+/// recorded desired state ON (ADR 0018, ADR 0025). Every step is
 /// local and fast, so the mode switch lock is held across the whole
 /// reconciliation. `Err` means the watcher SHOULD run but could not start:
 /// the caller surfaces it, the UI must not promise save-triggered reloads
@@ -838,32 +863,42 @@ pub(crate) async fn reconcile_octane_watcher_at(
             return Ok(());
         }
     };
-    // A native project execs nothing into a pod (ADR 0025).
-    if project.mode != DevMode::Container {
-        watchers.write().await.remove(project_id);
-        return Ok(());
-    }
+    use crate::domain::services::mode::octane::OctaneServer;
     if !project.octane {
         watchers.write().await.remove(project_id);
         return Ok(());
     }
-    let recorded = match projects::recorded_state(&state.db, project_id, reference_dir).await {
-        Ok(recorded) => recorded,
-        Err(e) => {
-            log::warn!(
-                "[Octane] Recorded state of {} unreadable, watcher stopped: {e}",
-                project.name
-            );
+    // A native project reloads its own Octane server on the host, where
+    // there is one (ADR 0028), and execs nothing into a pod (ADR 0025).
+    let server = if crate::commands::services::native_octane::wants_native_octane(&project) {
+        OctaneServer::Native
+    } else if project.mode == DevMode::Container {
+        OctaneServer::Pod
+    } else {
+        watchers.write().await.remove(project_id);
+        return Ok(());
+    };
+    if server == OctaneServer::Pod {
+        let recorded = match projects::recorded_state(&state.db, project_id, reference_dir).await {
+            Ok(recorded) => recorded,
+            Err(e) => {
+                log::warn!(
+                    "[Octane] Recorded state of {} unreadable, watcher stopped: {e}",
+                    project.name
+                );
+                watchers.write().await.remove(project_id);
+                return Ok(());
+            }
+        };
+        if recorded != Some(true) {
             watchers.write().await.remove(project_id);
             return Ok(());
         }
-    };
-    if recorded != Some(true) {
-        watchers.write().await.remove(project_id);
-        return Ok(());
     }
     let mut watchers = watchers.write().await;
-    if let Some(existing) = watchers.get(project_id) {
+    if let Some(existing) = watchers.get(project_id)
+        && existing.server() == server
+    {
         // The running callback keeps its own filter fresh on octane.php
         // edits; this comparison is the backstop for a list changed while
         // no watcher event fired (a config swapped from outside the tree's
@@ -874,8 +909,9 @@ pub(crate) async fn reconcile_octane_watcher_at(
         if existing.watch_entries() == fresh {
             return Ok(());
         }
-        watchers.remove(project_id);
     }
+    // A watcher on another list, or reloading the other server, goes.
+    watchers.remove(project_id);
     let slug = projects::slug_from_local_url(&project).inspect_err(|e| {
         log::warn!(
             "[Octane] Slug of {} unusable, watcher not started: {e}",
@@ -883,23 +919,40 @@ pub(crate) async fn reconcile_octane_watcher_at(
         );
     })?;
     let path = std::path::PathBuf::from(&project.path);
-    let reload: crate::domain::services::mode::octane::OctaneReload = {
-        let podman = state.podman;
-        let slug = slug.clone();
-        let path = path.clone();
-        std::sync::Arc::new(move || {
+    let reload: crate::domain::services::mode::octane::OctaneReload = match server {
+        OctaneServer::Pod => {
+            let podman = state.podman;
             let slug = slug.clone();
             let path = path.clone();
-            Box::pin(async move {
-                crate::domain::services::mode::octane::reload_octane(
-                    &podman,
-                    Platform::current(),
-                    &slug,
-                    &path,
-                )
-                .await
+            std::sync::Arc::new(move || {
+                let slug = slug.clone();
+                let path = path.clone();
+                Box::pin(async move {
+                    crate::domain::services::mode::octane::reload_octane(
+                        &podman,
+                        Platform::current(),
+                        &slug,
+                        &path,
+                    )
+                    .await
+                })
             })
-        })
+        }
+        OctaneServer::Native => {
+            let pool = state.db.clone();
+            let project_id = project_id.to_string();
+            std::sync::Arc::new(move || {
+                let pool = pool.clone();
+                let project_id = project_id.clone();
+                Box::pin(async move {
+                    crate::commands::services::native_octane::reload_native_octane(
+                        &pool,
+                        &project_id,
+                    )
+                    .await
+                })
+            })
+        }
     };
     // A refused watch (a vanished tree, an exhausted handle budget)
     // surfaces: reporting success would promise save-triggered reloads
@@ -910,7 +963,8 @@ pub(crate) async fn reconcile_octane_watcher_at(
         &path,
         OCTANE_DEBOUNCE,
     )
-    .inspect_err(|e| log::warn!("[Octane] Watcher of {} not started: {e}", project.name))?;
+    .inspect_err(|e| log::warn!("[Octane] Watcher of {} not started: {e}", project.name))?
+    .serving(server);
     watchers.insert(project_id.to_string(), handle);
     Ok(())
 }
@@ -922,14 +976,18 @@ pub(crate) async fn reconcile_octane_watcher_at(
 /// watchers were legitimately started, and the next gesture reconciles
 /// again.
 pub(crate) async fn reconcile_all_octane_watchers(state: &AppState) {
-    let reference_dir = match paths::units_reference_dir() {
-        Ok(dir) => dir,
+    match paths::units_reference_dir() {
+        Ok(reference_dir) => reconcile_all_octane_watchers_at(state, &reference_dir).await,
         Err(e) => {
             log::warn!("[Octane] Unit paths unavailable, watchers stopped: {e}");
             state.projects.octane_watchers.write().await.clear();
-            return;
         }
-    };
+    }
+}
+
+/// [`reconcile_all_octane_watchers`] against the reference copies of
+/// `reference_dir`.
+async fn reconcile_all_octane_watchers_at(state: &AppState, reference_dir: &std::path::Path) {
     let projects = match state.projects.service.list_projects().await {
         Ok(projects) => projects,
         Err(e) => {
@@ -948,7 +1006,7 @@ pub(crate) async fn reconcile_all_octane_watchers(state: &AppState) {
         // A bulk pass has no caller to surface a refused watch to: the
         // failure is recorded under ITS project, retryable from the
         // dashboard like any pod gesture failure (review of PR #64).
-        if let Err(e) = reconcile_octane_watcher_at(state, &project.id, &reference_dir).await {
+        if let Err(e) = reconcile_octane_watcher_at(state, &project.id, reference_dir).await {
             let failure: crate::error::AppError = e.into();
             state
                 .record_project_reconciliation_error(&project.id, &failure)
@@ -1039,6 +1097,79 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
                 self.project_id
             ),
         }
+    }
+
+    async fn stop_native_octane(&mut self) {
+        match self
+            .state
+            .projects
+            .service
+            .get_project(self.project_id)
+            .await
+        {
+            Ok(project) => {
+                crate::commands::services::native_octane::stop_native_octane(self.state, &project)
+                    .await;
+            }
+            // Without its row, the server of this launch stops all the same.
+            Err(e) => {
+                log::warn!("[Octane] Project not read, its ports left as they are: {e}");
+                self.state
+                    .projects
+                    .native_octane
+                    .stop(self.project_id)
+                    .await;
+            }
+        }
+    }
+
+    async fn start_native_octane(&mut self) -> ServiceResult<()> {
+        // A FrankenPHP the preflight did not install, Octane turned on after
+        // it read the flag, is not downloaded under the mode lock: the
+        // project is served by its PHP-FPM, and its server starts once the
+        // switch is done (ADR 0028).
+        if let Ok(project) = self
+            .state
+            .projects
+            .service
+            .get_project(self.project_id)
+            .await
+            && !crate::commands::services::native_octane::frankenphp_ready(self.state, &project)
+                .await
+        {
+            crate::commands::services::native_octane::fall_back_to_fpm(self.state, &project).await;
+            return Ok(());
+        }
+        let Err(failure) = crate::commands::services::native_octane::reconcile_native_octane(
+            self.state,
+            self.project_id,
+        )
+        .await
+        else {
+            return Ok(());
+        };
+        // As a failed Octane gesture does: the flag goes off, and the
+        // project stays on the PHP-FPM this switch started for it.
+        if let Err(e) = self
+            .state
+            .projects
+            .service
+            .set_octane(self.project_id, false)
+            .await
+        {
+            return Err(ServiceError::InitFailed(format!(
+                "{failure}; Octane could not be turned off: {e}"
+            )));
+        }
+        if let Err(e) = crate::commands::services::native_octane::reconcile_native_octane(
+            self.state,
+            self.project_id,
+        )
+        .await
+        {
+            log::warn!("[Octane] The server that did not start was not cleared: {e}");
+        }
+        Err(failure)
     }
 
     async fn ensure_project_fpm(&mut self, php_version: &str) -> ServiceResult<()> {
@@ -1346,9 +1477,16 @@ mod tests {
 
     #[sqlx::test]
     async fn octane_watcher_follows_the_project_mode_flag_and_recorded_state(pool: SqlitePool) {
-        // The watcher runs ONLY with all three conditions met, the PROJECT
-        // in Container mode, Octane enabled, project switched on, and is
-        // stopped by losing any one of them (ADR 0018, ADR 0025).
+        // The watcher of a pod runs ONLY with all three conditions met, the
+        // PROJECT in Container mode, Octane enabled, project switched on, and
+        // is stopped by losing any one of them (ADR 0018, ADR 0025). A native
+        // project with Octane on gets one that reloads its own server, where
+        // native Octane runs (ADR 0028).
+        use crate::domain::services::mode::octane::OctaneServer;
+        let server = |state: &AppState, id: &str| {
+            let watchers = state.projects.octane_watchers.try_read().expect("unlocked");
+            watchers.get(id).map(|handle| handle.server())
+        };
         let state = test_state(pool);
         let tree = tempfile::tempdir().expect("project tree");
         let repo = SqliteProjectRepository::new(state.db.clone());
@@ -1385,14 +1523,29 @@ mod tests {
             "watcher must run for an ON container octane project"
         );
 
-        // The project switched to Native stops it.
+        assert_eq!(server(&state, &project.id), Some(OctaneServer::Pod));
+
+        // The project switched to Native trades it for the watcher of its
+        // own server, none under Windows.
         repo.set_mode(&project.id, DevMode::Native)
             .await
             .expect("set mode");
         reconcile_octane_watcher_at(&state, &project.id, reference.path())
             .await
             .expect("reconcile");
+        let native = (!cfg!(windows)).then_some(OctaneServer::Native);
+        assert_eq!(server(&state, &project.id), native);
+        // Octane off on a native project: none.
+        repo.set_octane(&project.id, false)
+            .await
+            .expect("set octane");
+        reconcile_octane_watcher_at(&state, &project.id, reference.path())
+            .await
+            .expect("reconcile");
         assert!(state.projects.octane_watchers.read().await.is_empty());
+        repo.set_octane(&project.id, true)
+            .await
+            .expect("set octane");
         repo.set_mode(&project.id, DevMode::Container)
             .await
             .expect("set mode");
@@ -1505,7 +1658,15 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn bulk_reconciliation_stops_the_watcher_of_a_project_gone_native(pool: SqlitePool) {
+    async fn bulk_reconciliation_moves_the_watcher_of_a_project_gone_native(pool: SqlitePool) {
+        // The pod's watcher goes with the pod. A native project with Octane
+        // on gets one that reloads its own server where native Octane runs
+        // (ADR 0028), and none once Octane is off.
+        use crate::domain::services::mode::octane::OctaneServer;
+        let server = |state: &AppState, id: &str| {
+            let watchers = state.projects.octane_watchers.try_read().expect("unlocked");
+            watchers.get(id).map(|handle| handle.server())
+        };
         let state = test_state(pool);
         let tree = tempfile::tempdir().expect("project tree");
         let repo = SqliteProjectRepository::new(state.db.clone());
@@ -1530,12 +1691,19 @@ mod tests {
         reconcile_octane_watcher_at(&state, &project.id, reference.path())
             .await
             .expect("reconcile");
-        assert!(!state.projects.octane_watchers.read().await.is_empty());
+        assert_eq!(server(&state, &project.id), Some(OctaneServer::Pod));
 
         repo.set_mode(&project.id, DevMode::Native)
             .await
             .expect("set mode");
-        reconcile_all_octane_watchers(&state).await;
+        reconcile_all_octane_watchers_at(&state, reference.path()).await;
+        let native = (!cfg!(windows)).then_some(OctaneServer::Native);
+        assert_eq!(server(&state, &project.id), native);
+
+        repo.set_octane(&project.id, false)
+            .await
+            .expect("set octane");
+        reconcile_all_octane_watchers_at(&state, reference.path()).await;
         assert!(state.projects.octane_watchers.read().await.is_empty());
     }
 }

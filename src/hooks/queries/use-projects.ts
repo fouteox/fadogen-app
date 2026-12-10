@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
 import { modeKeys, projectKeys } from "@/lib/query-keys";
 import { projectQueries } from "@/lib/queries/projects";
+import { nativeOctanePollInterval } from "@/lib/native-octane";
 import type { CreateLaravelProjectRequest, CreateSymfonyProjectRequest, Project } from "@/types";
 
 export function useProjects() {
@@ -55,8 +56,40 @@ export function useSetProjectOctane() {
     onError: () => {
       queryClient.invalidateQueries({ queryKey: projectKeys.all });
     },
-    onSettled: () => {
+    // In the Native mode the gesture also starts or stops the project's own
+    // Octane server (ADR 0028), whether or not it succeeded.
+    onSettled: (_data, _error, { id }) => {
       queryClient.invalidateQueries({ queryKey: modeKeys.all });
+      queryClient.invalidateQueries({ queryKey: projectKeys.nativeOctane(id) });
+    },
+  });
+}
+
+/**
+ * The native Octane server of a project, polled while there is one to
+ * watch: no event fires when it exits. It is read in every mode, so that a
+ * gesture made while the project is in its pod refreshes it: the backend
+ * answers `off` there, which is not polled.
+ */
+export function useNativeOctaneState(id: string) {
+  return useQuery({
+    ...projectQueries.nativeOctane(id),
+    refetchInterval: (query) => nativeOctanePollInterval(query.state.data),
+  });
+}
+
+/** Starts a project's native Octane server again, after it exited or failed to start. */
+export function useRestartNativeOctane() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (id: string) => api.restartNativeOctaneServer(id),
+    onSuccess: (state, id) => {
+      queryClient.setQueryData(projectKeys.nativeOctane(id), state);
+    },
+    // A failed start leaves the server exited with its output: read it.
+    onError: (_error, id) => {
+      queryClient.invalidateQueries({ queryKey: projectKeys.nativeOctane(id) });
     },
   });
 }

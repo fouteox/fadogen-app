@@ -166,7 +166,7 @@ impl PhpService {
     /// failed runs on its own PHP, which needs nothing from the other.
     pub async fn update_version(&self, emitter: &EventEmitter, version: &str) -> Result<()> {
         if super::frankenphp::is_installed(version) {
-            super::frankenphp::ensure(emitter, version).await?;
+            super::frankenphp::refresh(emitter, version).await?;
         }
         versioned_runtime::update_version(self, emitter, version).await
     }

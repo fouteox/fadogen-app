@@ -219,6 +219,28 @@ pub fn is_port_bindable(port: u16) -> bool {
     TcpListener::bind(addr).is_ok()
 }
 
+/// Whether `port` binds on both loopback addresses: `127.0.0.1`, and `[::1]`
+/// unless a program holds it there. A server bound with `default_bind
+/// 127.0.0.1 [::1]` needs it free on both, and a listener on `[::1]` alone
+/// does not stop the IPv4 bind. A host without IPv6, or without its
+/// loopback address, refuses the `[::1]` bind for another reason, and has
+/// nothing there to hold the port.
+pub fn is_loopback_port_bindable(port: u16) -> bool {
+    use std::net::{Ipv6Addr, SocketAddrV6, TcpListener};
+
+    is_port_bindable(port)
+        && match TcpListener::bind(SocketAddrV6::new(Ipv6Addr::LOCALHOST, port, 0, 0)) {
+            Ok(_) => true,
+            Err(e) => e.kind() != std::io::ErrorKind::AddrInUse,
+        }
+}
+
+/// Whether the host has an IPv6 loopback to listen on: a kernel booted
+/// with IPv6 disabled, or a container without it, refuses `[::1]`.
+pub fn is_ipv6_loopback_bindable() -> bool {
+    std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)).is_ok()
+}
+
 /// Waits for a port to be released by attempting to bind to it.
 pub async fn wait_for_port_release(port: u16, timeout: std::time::Duration) {
     use tokio::time::{Instant, sleep};

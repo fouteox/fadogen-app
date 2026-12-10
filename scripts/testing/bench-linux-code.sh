@@ -163,6 +163,9 @@ step 'a tree with a space, classic and Octane' 'bash ~/spaced.sh benchspaced "be
 step 'pod left on for the reads' ". ~/bench-env.sh; pkill -o php-fpm; bench_test $tests::linux_bench_enters_the_container_mode | grep 'bench\] enter'; bench_test $tests::linux_bench_probes_the_project_write | grep 'bench\] probe'; bash ~/observe.sh benchmaria"
 step 'shared services and proxy' 'bash ~/shared.sh benchmaria && bash ~/proxy.sh benchmaria'
 step 'exec window of issue #204' 'bash ~/exec-gap.sh benchmaria'
+# ADR 0028: the Octane project of the spaced step, back in the Native mode,
+# served by its own FrankenPHP and read through the Caddy shared.sh pinned.
+step 'native Octane' 'bash ~/native-octane.sh benchoctane "bench octane"'
 
 {
   vms reboot "$name"
