@@ -665,10 +665,12 @@ mod supervision {
         }
     }
 
-    /// Waits until both ports listen while the child lives, each held by a
-    /// process of the server's group: the FrankenPHP that Octane starts, not
-    /// a program that took a port between its freeing and the spawn. A
-    /// listener whose holder the OS does not name counts, as in
+    /// Waits until both ports listen while the child lives, every listener
+    /// held by a process of the server's group: the FrankenPHP that Octane
+    /// starts, not a program that took a port, or another address of it,
+    /// between its freeing and the spawn. A port shared with another program
+    /// never becomes ready, and the start fails at its timeout. A listener
+    /// whose holder the OS does not name counts, as in
     /// [`port_check::is_listening_as`].
     async fn wait_ready(
         child: &mut Child,
@@ -683,11 +685,10 @@ mod supervision {
                 Err(e) => return Err(format!("it could not be watched: {e}")),
             }
             let listening = |port: u16| {
-                port_check::listening_socket_pids(port).is_ok_and(|pids| {
-                    pids.is_some_and(|pids| {
-                        pids.is_empty() || pids.iter().any(|&pid| group.contains(pid))
-                    })
-                })
+                matches!(
+                    super::port_holders(group, port),
+                    super::PortHolders::Server | super::PortHolders::Unnamed
+                )
             };
             if listening(launch.port) && listening(launch.admin_port) {
                 return Ok(());
@@ -1073,13 +1074,7 @@ mod group {
         /// the request, or a process outside the job listens on its port,
         /// or none does.
         pub(super) async fn ask_to_stop(&self, admin_port: u16) -> bool {
-            let ours = crate::domain::services::core::port_check::listening_socket_pids(admin_port)
-                .is_ok_and(|pids| {
-                    pids.is_some_and(|pids| {
-                        !pids.is_empty() && pids.iter().all(|&pid| self.contains(pid))
-                    })
-                });
-            if !ours {
+            if super::port_holders(self, admin_port) != super::PortHolders::Server {
                 return false;
             }
             let Ok(client) = crate::infra::http::reqwest::Client::builder()
@@ -1137,6 +1132,53 @@ mod group {
             io::ErrorKind::NotFound,
             format!("no thread of process {pid} to resume"),
         ))
+    }
+}
+
+/// Who holds the listeners of a port, as the OS reports them.
+#[derive(Debug, PartialEq, Eq)]
+enum PortHolders {
+    /// Nothing listens on the port, or its sockets could not be read.
+    Free,
+    /// Something listens, and the OS names the holder of no listener.
+    Unnamed,
+    /// Every listener has its holders named, all in the server's group.
+    Server,
+    /// The OS names the holders of some listeners only, all in the server's
+    /// group: whether the others are the server's is not known yet.
+    Unresolved,
+    /// Another program holds one of its listeners.
+    Shared,
+}
+
+/// The holders of the listeners of `port`. A port has a listener for each
+/// address it is bound on, the IPv4 and the IPv6 loopback among them, and
+/// Octane reaches the admin API by `localhost`, which may resolve to
+/// either: a port is the server's only when every one of its listeners is
+/// (#515).
+fn port_holders(group: &group::Group, port: u16) -> PortHolders {
+    holders_of(
+        crate::domain::services::core::port_check::listening_socket_holders(port)
+            .ok()
+            .flatten(),
+        |pid| group.contains(pid),
+    )
+}
+
+/// [`port_holders`] on the holders the OS gave for each listener, `None`
+/// when nothing listens.
+fn holders_of(sockets: Option<Vec<Vec<u32>>>, in_group: impl Fn(u32) -> bool) -> PortHolders {
+    let Some(sockets) = sockets.filter(|sockets| !sockets.is_empty()) else {
+        return PortHolders::Free;
+    };
+    if sockets.iter().flatten().any(|&pid| !in_group(pid)) {
+        PortHolders::Shared
+    } else if sockets.iter().all(Vec::is_empty) {
+        PortHolders::Unnamed
+    } else if sockets.iter().any(Vec::is_empty) {
+        PortHolders::Unresolved
+    } else {
+        PortHolders::Server
     }
 }
 
