@@ -19,7 +19,7 @@
 //! either runs natively, or is switched on in the Container mode; the
 //! application layer drops the handle in every other state.
 
-use std::path::Path;
+use std::path::{Component, Path};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -113,16 +113,27 @@ pub fn octane_dependency_declared(project_path: &Path) -> bool {
 /// Whether a path, relative to the project root, falls under one of the
 /// watch entries. A plain entry covers itself and everything below it; an
 /// entry with glob metacharacters (`*`, `?`) is matched segment-wise, `**`
-/// spanning any number of segments.
+/// spanning any number of segments. The entries are written with `/`, so
+/// the path is rebuilt from its components and joined with `/`, whatever
+/// the platform's separator; a component that is not a plain UTF-8 name
+/// matches nothing.
 pub(crate) fn is_watched(entries: &[String], relative: &Path) -> bool {
-    let Some(path) = relative.to_str() else {
+    let Some(segments) = relative
+        .components()
+        .map(|component| match component {
+            Component::Normal(segment) => segment.to_str(),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
         return false;
     };
+    let path = segments.join("/");
     entries.iter().any(|entry| {
         if entry.contains(['*', '?']) {
-            glob_match(entry, path)
+            glob_match(entry, &path)
         } else {
-            path == entry
+            path == *entry
                 || path
                     .strip_prefix(entry.as_str())
                     .is_some_and(|rest| rest.starts_with('/'))
