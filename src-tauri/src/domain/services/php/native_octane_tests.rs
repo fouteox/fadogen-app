@@ -858,6 +858,53 @@ mod job {
         group.kill();
         child.wait().expect("killed");
     }
+
+    #[tokio::test]
+    async fn a_port_shared_with_another_program_never_gets_the_stop() {
+        // The job listens on the IPv4 loopback of the admin port, another
+        // program on its IPv6 loopback: a request to `localhost` could
+        // reach either, so the stop goes to neither.
+        let foreign = std::net::TcpListener::bind("[::1]:0").expect("an IPv6 loopback port");
+        foreign.set_nonblocking(true).expect("nonblocking");
+        let port = foreign.local_addr().expect("its address").port();
+        let mut command =
+            Command::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+        command
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, {port}); $l.Start(); Start-Sleep -Seconds 120"
+                ),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let (mut child, group) = Group::spawn(&mut command).expect("spawned in its job");
+        let mut shared = false;
+        for _ in 0..200 {
+            shared = crate::domain::services::core::port_check::listening_socket_pids(port)
+                .is_ok_and(|pids| {
+                    pids.is_some_and(|pids| {
+                        pids.iter().any(|&pid| group.contains(pid))
+                            && pids.iter().any(|&pid| !group.contains(pid))
+                    })
+                });
+            if shared {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(shared, "the job never listened beside the other program");
+        assert!(!group.ask_to_stop(port).await);
+        assert_eq!(
+            foreign.accept().map(|_| ()).map_err(|e| e.kind()),
+            Err(std::io::ErrorKind::WouldBlock),
+            "the stop reached a listener of another program"
+        );
+        group.kill();
+        child.wait().expect("killed");
+    }
 }
 
 #[cfg(target_os = "linux")]

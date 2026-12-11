@@ -1065,14 +1065,19 @@ mod group {
         /// exits once its server has. `octane:start` takes no admin host
         /// and binds the API on `localhost`, so the request goes to that
         /// name, whichever loopback it resolves to, as Octane's own stop
-        /// does. It goes only to a listener of the job: a server that
-        /// exited may have left its admin port to another program, another
-        /// Caddy's admin API for one. False when the API did not take the
-        /// request, or no process of the job listens on its port.
+        /// does. It goes only to a port every listener of which belongs to
+        /// the job: a server that exited may have left its admin port to
+        /// another program, another Caddy's admin API for one, and a
+        /// program listening on the other loopback of the same port could
+        /// take a request to `localhost`. False when the API did not take
+        /// the request, or a process outside the job listens on its port,
+        /// or none does.
         pub(super) async fn ask_to_stop(&self, admin_port: u16) -> bool {
             let ours = crate::domain::services::core::port_check::listening_socket_pids(admin_port)
                 .is_ok_and(|pids| {
-                    pids.is_some_and(|pids| pids.iter().any(|&pid| self.contains(pid)))
+                    pids.is_some_and(|pids| {
+                        !pids.is_empty() && pids.iter().all(|&pid| self.contains(pid))
+                    })
                 });
             if !ours {
                 return false;
