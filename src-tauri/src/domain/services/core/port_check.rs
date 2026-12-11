@@ -78,25 +78,33 @@ pub async fn check_port_async(port: u16) -> Result<Option<PortUser>> {
 /// not name its owner (a transient resolution miss). Callers that already know
 /// their own child is alive may treat that as a soft positive.
 pub fn listening_socket_pids(port: u16) -> Result<Option<Vec<u32>>> {
+    Ok(listening_socket_holders(port)?.map(|sockets| sockets.into_iter().flatten().collect()))
+}
+
+/// Returns the holders of each LISTEN socket on `port`, one set per socket, its
+/// IPv4 and IPv6 addresses apart, or `None` if nothing is listening there. A
+/// socket whose owner the OS would not name has an empty set, as in
+/// [`listening_socket_pids`], which merges them.
+pub fn listening_socket_holders(port: u16) -> Result<Option<Vec<Vec<u32>>>> {
     let sockets = get_sockets_info(
         AddressFamilyFlags::IPV4 | AddressFamilyFlags::IPV6,
         ProtocolFlags::TCP,
     )
     .map_err(|e| ServiceError::ConfigGeneration(format!("Failed to get socket info: {}", e)))?;
 
-    let mut pids: Vec<u32> = Vec::new();
-    let mut listening = false;
-    for socket in sockets {
-        if let ProtocolSocketInfo::Tcp(tcp_info) = socket.protocol_socket_info
-            && tcp_info.local_port == port
-            && tcp_info.state == TcpState::Listen
-        {
-            listening = true;
-            pids.extend(socket.associated_pids.iter().copied());
-        }
-    }
+    let holders: Vec<Vec<u32>> = sockets
+        .into_iter()
+        .filter_map(|socket| match socket.protocol_socket_info {
+            ProtocolSocketInfo::Tcp(tcp_info)
+                if tcp_info.local_port == port && tcp_info.state == TcpState::Listen =>
+            {
+                Some(socket.associated_pids)
+            }
+            _ => None,
+        })
+        .collect();
 
-    Ok(listening.then_some(pids))
+    Ok((!holders.is_empty()).then_some(holders))
 }
 
 /// Whether `port` is listening and held by the process `pid`, the readiness of

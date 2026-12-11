@@ -388,23 +388,29 @@ fn the_server_runs_with_the_native_ini_and_its_frankenphp_first_on_the_path() {
 }
 
 #[test]
-fn a_port_is_the_servers_only_when_every_named_holder_is() {
+fn a_port_is_the_servers_only_when_every_listener_is() {
     let in_group = |pid: u32| pid == 40 || pid == 41;
+    let holders = |sockets: &[&[u32]]| {
+        holders_of(
+            Some(sockets.iter().map(|pids| pids.to_vec()).collect()),
+            in_group,
+        )
+    };
     assert_eq!(holders_of(None, in_group), PortHolders::Free);
-    assert_eq!(holders_of(Some(vec![]), in_group), PortHolders::Unnamed);
-    assert_eq!(holders_of(Some(vec![40]), in_group), PortHolders::Server);
+    assert_eq!(holders(&[]), PortHolders::Free);
+    assert_eq!(holders(&[&[]]), PortHolders::Unnamed);
+    assert_eq!(holders(&[&[], &[]]), PortHolders::Unnamed);
+    assert_eq!(holders(&[&[40]]), PortHolders::Server);
     // The IPv4 and the IPv6 loopback of the port, both the server's.
-    assert_eq!(
-        holders_of(Some(vec![40, 41]), in_group),
-        PortHolders::Server
-    );
+    assert_eq!(holders(&[&[40], &[40, 41]]), PortHolders::Server);
     // One address of the port is another program's: `localhost` may reach
     // it, so the port is not the server's (#515).
-    assert_eq!(
-        holders_of(Some(vec![40, 77]), in_group),
-        PortHolders::Shared
-    );
-    assert_eq!(holders_of(Some(vec![77]), in_group), PortHolders::Shared);
+    assert_eq!(holders(&[&[40], &[77]]), PortHolders::Shared);
+    assert_eq!(holders(&[&[77]]), PortHolders::Shared);
+    assert_eq!(holders(&[&[], &[77]]), PortHolders::Shared);
+    // A listener whose holder the OS does not name, beside the server's:
+    // it may be another program's, so the port is not yet the server's.
+    assert_eq!(holders(&[&[40], &[]]), PortHolders::Unresolved);
 }
 
 #[cfg(unix)]

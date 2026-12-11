@@ -1140,34 +1140,45 @@ mod group {
 enum PortHolders {
     /// Nothing listens on the port, or its sockets could not be read.
     Free,
-    /// Something listens, and the OS names no holder.
+    /// Something listens, and the OS names the holder of no listener.
     Unnamed,
-    /// Every holder the OS names is a process of the server's group.
+    /// Every listener has its holders named, all in the server's group.
     Server,
+    /// The OS names the holders of some listeners only, all in the server's
+    /// group: whether the others are the server's is not known yet.
+    Unresolved,
     /// Another program holds one of its listeners.
     Shared,
 }
 
-/// The holders of the listeners of `port`. The OS reports every address of
-/// a port together, the IPv4 and the IPv6 loopback among them, and Octane
-/// reaches the admin API by `localhost`, which may resolve to either: a
-/// port is the server's only when every holder is (#515).
+/// The holders of the listeners of `port`. A port has a listener for each
+/// address it is bound on, the IPv4 and the IPv6 loopback among them, and
+/// Octane reaches the admin API by `localhost`, which may resolve to
+/// either: a port is the server's only when every one of its listeners is
+/// (#515).
 fn port_holders(group: &group::Group, port: u16) -> PortHolders {
     holders_of(
-        crate::domain::services::core::port_check::listening_socket_pids(port)
+        crate::domain::services::core::port_check::listening_socket_holders(port)
             .ok()
             .flatten(),
         |pid| group.contains(pid),
     )
 }
 
-/// [`port_holders`] on the PIDs the OS gave, `None` when nothing listens.
-fn holders_of(pids: Option<Vec<u32>>, in_group: impl Fn(u32) -> bool) -> PortHolders {
-    match pids {
-        None => PortHolders::Free,
-        Some(pids) if pids.is_empty() => PortHolders::Unnamed,
-        Some(pids) if pids.iter().all(|&pid| in_group(pid)) => PortHolders::Server,
-        Some(_) => PortHolders::Shared,
+/// [`port_holders`] on the holders the OS gave for each listener, `None`
+/// when nothing listens.
+fn holders_of(sockets: Option<Vec<Vec<u32>>>, in_group: impl Fn(u32) -> bool) -> PortHolders {
+    let Some(sockets) = sockets.filter(|sockets| !sockets.is_empty()) else {
+        return PortHolders::Free;
+    };
+    if sockets.iter().flatten().any(|&pid| !in_group(pid)) {
+        PortHolders::Shared
+    } else if sockets.iter().all(Vec::is_empty) {
+        PortHolders::Unnamed
+    } else if sockets.iter().any(Vec::is_empty) {
+        PortHolders::Unresolved
+    } else {
+        PortHolders::Server
     }
 }
 
