@@ -106,20 +106,44 @@ fn emitter() -> EventEmitter {
     Arc::new(|_: &str, _: serde_json::Value| {})
 }
 
-/// A FrankenPHP package as fadogen-binaries lays it out, whose binary holds
-/// `binary`.
+/// The thread-safe Xdebug of a package, relative to the installed directory.
+const XDEBUG: &str = if cfg!(windows) {
+    "ext/php_xdebug.dll"
+} else {
+    "extensions/xdebug.so"
+};
+
+/// A FrankenPHP package of the platform as fadogen-binaries lays it out,
+/// whose binary holds `binary`.
 fn package(binary: &[u8]) -> Vec<u8> {
+    if cfg!(windows) {
+        windows_package(binary)
+    } else {
+        unix_package(binary)
+    }
+}
+
+/// The tar.gz of macOS and Linux.
+fn unix_package(binary: &[u8]) -> Vec<u8> {
     let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
     for (name, contents, mode) in [
-        ("./frankenphp", binary, 0o755),
-        ("./extensions/xdebug.so", b"zts xdebug".as_slice(), 0o644),
-        ("./license/php_0.txt", b"PHP License".as_slice(), 0o644),
+        (format!("./{BINARY}"), binary, 0o755),
         (
-            "./license/go/golang.org/x/net@v0.50.0/LICENSE",
+            "./extensions/xdebug.so".into(),
+            b"zts xdebug".as_slice(),
+            0o644,
+        ),
+        (
+            "./license/php_0.txt".into(),
+            b"PHP License".as_slice(),
+            0o644,
+        ),
+        (
+            "./license/go/golang.org/x/net@v0.50.0/LICENSE".into(),
             b"BSD".as_slice(),
             0o644,
         ),
-        ("./PROVENANCE.json", b"{}".as_slice(), 0o644),
+        ("./PROVENANCE.json".into(), b"{}".as_slice(), 0o644),
     ] {
         let mut header = tar::Header::new_gnu();
         header.set_size(contents.len() as u64);
@@ -128,6 +152,28 @@ fn package(binary: &[u8]) -> Vec<u8> {
         builder.append_data(&mut header, name, contents).unwrap();
     }
     builder.into_inner().unwrap().finish().unwrap()
+}
+
+/// The zip of Windows: the binary at the root of the thread-safe PHP tree.
+fn windows_package(binary: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, contents) in [
+        (BINARY, binary),
+        ("php8ts.dll", b"thread-safe PHP".as_slice()),
+        ("ext/php_xdebug.dll", b"zts xdebug".as_slice()),
+        ("license/php_0.txt", b"PHP License".as_slice()),
+        (
+            "license/go/golang.org/x/net@v0.50.0/LICENSE",
+            b"BSD".as_slice(),
+        ),
+        ("PROVENANCE.json", b"{}".as_slice()),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(contents).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -167,8 +213,9 @@ async fn the_first_call_installs_the_frankenphp_of_the_catalogue() {
         .await
         .unwrap();
 
-    assert_eq!(binary, version_dir.join("frankenphp/frankenphp"));
+    assert_eq!(binary, version_dir.join("frankenphp").join(BINARY));
     assert_eq!(std::fs::read(&binary).unwrap(), b"frankenphp 1.14.1");
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&binary).unwrap().permissions().mode();
@@ -176,8 +223,12 @@ async fn the_first_call_installs_the_frankenphp_of_the_catalogue() {
     }
     let directory = version_dir.join("frankenphp");
     assert_eq!(
-        std::fs::read(directory.join("extensions/xdebug.so")).unwrap(),
+        std::fs::read(directory.join(XDEBUG)).unwrap(),
         b"zts xdebug"
+    );
+    assert_eq!(
+        extension_dir(&directory),
+        directory.join(XDEBUG).parent().unwrap()
     );
     assert_eq!(
         std::fs::read(directory.join("license/php_0.txt")).unwrap(),
@@ -188,7 +239,9 @@ async fn the_first_call_installs_the_frankenphp_of_the_catalogue() {
             .join("license/go/golang.org/x/net@v0.50.0/LICENSE")
             .is_file()
     );
-    assert!(!directory.join("PROVENANCE.json").exists());
+    // The Windows tree is kept whole, the PHP its binary links included.
+    assert_eq!(directory.join("PROVENANCE.json").exists(), cfg!(windows));
+    assert_eq!(directory.join("php8ts.dll").exists(), cfg!(windows));
     assert_eq!(leftovers(&version_dir), ["frankenphp"]);
     assert_eq!(fake.requests(), [CATALOGUE.to_string(), path]);
     assert!(is_installed_in(&version_dir));
@@ -213,7 +266,7 @@ async fn an_installed_frankenphp_is_used_without_the_catalogue() {
         .await
         .unwrap();
 
-    assert_eq!(binary, version_dir.join("frankenphp/frankenphp"));
+    assert_eq!(binary, version_dir.join("frankenphp").join(BINARY));
     assert_eq!(fake.requests(), [CATALOGUE.to_string(), path]);
 }
 
@@ -228,7 +281,7 @@ async fn a_refresh_that_matches_the_catalogue_leaves_the_install_as_is() {
     ensure_in(&source(&base_url), &emitter(), "8.5", &version_dir)
         .await
         .unwrap();
-    let marker = version_dir.join("frankenphp/extensions/marker");
+    let marker = extension_dir(&version_dir.join("frankenphp")).join("marker");
     std::fs::write(&marker, b"untouched").unwrap();
 
     refresh_in(&source(&base_url), &emitter(), "8.5", &version_dir)
@@ -309,7 +362,7 @@ async fn a_failed_refresh_keeps_the_installed_frankenphp() {
         ServiceError::FrankenphpDigestMismatch { .. }
     ));
     assert_eq!(
-        std::fs::read(version_dir.join("frankenphp/frankenphp")).unwrap(),
+        std::fs::read(version_dir.join("frankenphp").join(BINARY)).unwrap(),
         b"frankenphp 1.14.1"
     );
     assert_eq!(leftovers(&version_dir), ["frankenphp"]);
@@ -326,7 +379,8 @@ async fn a_refresh_puts_a_new_catalogue_record_in_place_of_the_installed_franken
     ensure_in(&source(&base_url), &emitter(), "8.5", &version_dir)
         .await
         .unwrap();
-    std::fs::write(version_dir.join("frankenphp/extensions/stale.so"), b"old").unwrap();
+    let stale = extension_dir(&version_dir.join("frankenphp")).join("stale");
+    std::fs::write(&stale, b"old").unwrap();
 
     let newer = package(b"frankenphp 1.15.0");
     let path = fake.publish(&newer, &sha256(&newer));
@@ -336,12 +390,60 @@ async fn a_refresh_puts_a_new_catalogue_record_in_place_of_the_installed_franken
 
     let directory = version_dir.join("frankenphp");
     assert_eq!(
-        std::fs::read(directory.join("frankenphp")).unwrap(),
+        std::fs::read(directory.join(BINARY)).unwrap(),
         b"frankenphp 1.15.0"
     );
-    assert!(!directory.join("extensions/stale.so").exists());
+    assert!(!stale.exists());
     assert_eq!(installed_archive(&directory), Some(sha256(&newer)));
     assert_eq!(fake.requests().last(), Some(&path));
+    // On Windows the replaced directory went aside, and nothing ran from it.
+    assert_eq!(leftovers(&version_dir), ["frankenphp"]);
+}
+
+// Windows refuses to delete the files of a program that runs: the
+// FrankenPHP a native Octane server runs goes aside, whole, until it stops.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_refresh_puts_aside_a_frankenphp_that_runs() {
+    let fake = FakeBinaries::default();
+    let archive = package(b"frankenphp 1.14.1");
+    fake.publish(&archive, &sha256(&archive));
+    let base_url = fake.start().await;
+    let root = tempfile::tempdir().unwrap();
+    let version_dir = installed_php(root.path());
+    ensure_in(&source(&base_url), &emitter(), "8.5", &version_dir)
+        .await
+        .unwrap();
+    let program = version_dir.join("frankenphp/server.exe");
+    std::fs::copy(r"C:\Windows\System32\PING.EXE", &program).unwrap();
+    let mut running = std::process::Command::new(&program)
+        .args(["-n", "120", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let newer = package(b"frankenphp 1.15.0");
+    fake.publish(&newer, &sha256(&newer));
+    let refreshed = refresh_in(&source(&base_url), &emitter(), "8.5", &version_dir).await;
+    let while_running = leftovers(&version_dir);
+    let kept = while_running
+        .get(1)
+        .map(|aside| version_dir.join(aside).join("server.exe").is_file());
+    running.kill().unwrap();
+    running.wait().unwrap();
+
+    refreshed.unwrap();
+    assert_eq!(
+        std::fs::read(version_dir.join("frankenphp").join(BINARY)).unwrap(),
+        b"frankenphp 1.15.0"
+    );
+    assert_eq!(while_running.len(), 2, "{while_running:?}");
+    assert!(
+        while_running[1].starts_with("frankenphp.replaced-"),
+        "{while_running:?}"
+    );
+    assert_eq!(kept, Some(true));
+    super::super::download::remove_replaced_trees(&version_dir.join("frankenphp"));
     assert_eq!(leftovers(&version_dir), ["frankenphp"]);
 }
 
@@ -402,6 +504,7 @@ async fn a_php_version_that_is_not_installed_downloads_nothing() {
     assert!(!root.path().join("php85").exists());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn removing_the_php_version_removes_its_frankenphp_and_keeps_its_configuration() {
     let fake = FakeBinaries::default();
@@ -425,14 +528,14 @@ async fn removing_the_php_version_removes_its_frankenphp_and_keeps_its_configura
 }
 
 #[test]
-fn only_the_binary_extensions_and_notices_are_extracted() {
+fn only_the_binary_extensions_and_notices_of_the_unix_package_are_extracted() {
     let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
     for (name, contents) in [
-        ("./frankenphp", b"binary".as_slice()),
-        ("./bin/frankenphp", b"nested".as_slice()),
-        ("./extensions/xdebug.so", b"so".as_slice()),
-        ("./extensions/readme.txt", b"text".as_slice()),
-        ("./other/extensions/x.so", b"nested".as_slice()),
+        (format!("./{BINARY}"), b"binary".as_slice()),
+        (format!("./bin/{BINARY}"), b"nested".as_slice()),
+        ("./extensions/xdebug.so".into(), b"so".as_slice()),
+        ("./extensions/readme.txt".into(), b"text".as_slice()),
+        ("./other/extensions/x.so".into(), b"nested".as_slice()),
     ] {
         let mut header = tar::Header::new_gnu();
         header.set_size(contents.len() as u64);
@@ -452,15 +555,55 @@ fn only_the_binary_extensions_and_notices_are_extracted() {
     std::fs::write(&archive, builder.into_inner().unwrap().finish().unwrap()).unwrap();
     let directory = root.path().join("frankenphp");
 
-    extract(&archive, &directory).unwrap();
+    extract_tar_gz(&archive, &directory).unwrap();
 
     let mut found: Vec<String> = walk(&directory);
     found.sort();
-    assert_eq!(found, ["extensions/xdebug.so", "frankenphp"]);
+    assert_eq!(found, ["extensions/xdebug.so", BINARY]);
 }
 
 #[test]
-fn a_package_without_its_binary_is_refused() {
+fn the_windows_package_is_extracted_whole() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = root.path().join("frankenphp.zip");
+    std::fs::write(&archive, windows_package(b"binary")).unwrap();
+    let directory = root.path().join("frankenphp");
+
+    extract_zip(&archive, &directory).unwrap();
+
+    let mut found: Vec<String> = walk(&directory);
+    found.sort();
+    let mut expected = vec![
+        "PROVENANCE.json",
+        BINARY,
+        "ext/php_xdebug.dll",
+        "license/go/golang.org/x/net@v0.50.0/LICENSE",
+        "license/php_0.txt",
+        "php8ts.dll",
+    ];
+    expected.sort_unstable();
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_windows_package_without_its_binary_or_with_an_entry_outside_is_refused() {
+    use std::io::Write;
+    let root = tempfile::tempdir().unwrap();
+    for (index, name) in ["ext/php_xdebug.dll", "../outside.dll"].iter().enumerate() {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"dll").unwrap();
+        let archive = root.path().join(format!("frankenphp-{index}.zip"));
+        std::fs::write(&archive, zip.finish().unwrap().into_inner()).unwrap();
+
+        assert!(extract_zip(&archive, &root.path().join(format!("frankenphp-{index}"))).is_err());
+    }
+    assert!(!root.path().join("outside.dll").exists());
+}
+
+#[test]
+fn a_unix_package_without_its_binary_is_refused() {
     let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
     let mut header = tar::Header::new_gnu();
     header.set_size(2);
@@ -473,7 +616,7 @@ fn a_package_without_its_binary_is_refused() {
     let archive = root.path().join("frankenphp.tar.gz");
     std::fs::write(&archive, builder.into_inner().unwrap().finish().unwrap()).unwrap();
 
-    assert!(extract(&archive, &root.path().join("frankenphp")).is_err());
+    assert!(extract_tar_gz(&archive, &root.path().join("frankenphp")).is_err());
 }
 
 /// Every file under `directory`, relative to it.

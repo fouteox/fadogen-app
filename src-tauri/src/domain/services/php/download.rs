@@ -227,10 +227,10 @@ const CONFIGURATION: [&str; 2] = ["php.ini", "conf.d"];
 /// [`paths::frankenphp_dir`], which an update moves into the new tree.
 const FRANKENPHP_DIR: &str = "frankenphp";
 
-/// Prefix of the name a replaced version directory takes beside the new one
-/// until the programs that ran from it stop.
-fn replaced_prefix(version_short: &str) -> String {
-    format!("php{version_short}.replaced-")
+/// Prefix of the name a replaced tree takes beside the one that replaced it,
+/// until the programs that ran from it stop: `php84.replaced-` for `php84`.
+fn replaced_prefix(name: &str) -> String {
+    format!("{name}.replaced-")
 }
 
 /// Extracts a Windows PHP package into `php<major><minor>` under `dest_dir`.
@@ -240,7 +240,7 @@ fn replaced_prefix(version_short: &str) -> String {
 /// configuration copied over and its FrankenPHP moved over. Windows renames a
 /// directory whose programs run, while it refuses to delete their files: the
 /// replaced tree stays aside, whole, until they stop, see
-/// [`remove_replaced_trees`].
+/// [`replace_tree`] and [`remove_replaced_trees`].
 /// A rename that a program outside the app prevents leaves the installed
 /// version whole and fails with [`InfraError::InUse`].
 fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
@@ -250,16 +250,16 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
             archive_path.display()
         ))
     })?;
-    remove_replaced_trees(dest_dir, &version_short);
+    let version_dir = dest_dir.join(format!("php{version_short}"));
+    remove_replaced_trees(&version_dir);
 
     let staging = dest_dir.join(format!("php{version_short}.new"));
     if staging.exists() {
         std::fs::remove_dir_all(&staging)?;
     }
     std::fs::create_dir_all(&staging)?;
-    let version_dir = dest_dir.join(format!("php{version_short}"));
     let swapped = stage_zip(archive_path, &staging, &version_dir)
-        .and_then(|staged| swap_version_dir(&staged, &version_dir, dest_dir, &version_short));
+        .and_then(|staged| replace_tree(&staged, &version_dir));
     let _ = std::fs::remove_dir_all(&staging);
     let replaced = swapped?;
 
@@ -274,7 +274,7 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
                 "[PHP Download] FrankenPHP of PHP {version_short} not kept across the update: {e}"
             );
         }
-        remove_replaced_trees(dest_dir, &version_short);
+        remove_replaced_trees(&version_dir);
     }
     Ok(())
 }
@@ -322,32 +322,34 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Puts the tree `staged` in place of `version_dir`. Returns where the
-/// installed tree was renamed to, or None when no version was installed. A
-/// failed swap leaves `version_dir` as it was.
-fn swap_version_dir(
-    staged: &Path,
-    version_dir: &Path,
-    dest_dir: &Path,
-    version_short: &str,
-) -> Result<Option<PathBuf>> {
-    let replaced = if version_dir.exists() {
+/// Puts the tree `staged` in place of `installed`, which is renamed aside
+/// beside it first. Returns where the installed tree went, or None when
+/// nothing was installed. A failed swap leaves `installed` as it was.
+pub(super) fn replace_tree(staged: &Path, installed: &Path) -> Result<Option<PathBuf>> {
+    let replaced = if installed.exists() {
+        let (Some(parent), Some(name)) = (installed.parent(), installed.file_name()) else {
+            return Err(InfraError::Download(format!(
+                "{} has no directory to be replaced in",
+                installed.display()
+            ))
+            .into());
+        };
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let replaced = dest_dir.join(format!(
+        let replaced = parent.join(format!(
             "{}{}-{stamp}",
-            replaced_prefix(version_short),
+            replaced_prefix(&name.to_string_lossy()),
             std::process::id()
         ));
-        std::fs::rename(version_dir, &replaced).map_err(|e| in_use(e, version_dir))?;
+        std::fs::rename(installed, &replaced).map_err(|e| in_use(e, installed))?;
         Some(replaced)
     } else {
         None
     };
-    if let Err(e) = std::fs::rename(staged, version_dir) {
+    if let Err(e) = std::fs::rename(staged, installed) {
         if let Some(replaced) = &replaced {
-            std::fs::rename(replaced, version_dir)?;
+            std::fs::rename(replaced, installed)?;
         }
         return Err(InfraError::Io(e).into());
     }
@@ -371,25 +373,30 @@ fn in_use(error: std::io::Error, path: &Path) -> crate::domain::services::error:
     }
 }
 
-/// Removes the trees the updates of `version` put aside, once what ran from
-/// them started again on the new one. A tree whose programs still run stays
-/// for the next update.
+/// Removes the trees the updates of `version` put aside, those of its PHP
+/// and those of its FrankenPHP, once what ran from them started again on
+/// the new one. A tree whose programs still run stays for the next update.
 pub async fn remove_replaced_version_trees(version: &str) -> Result<()> {
-    let bin_dir = paths::bin_dir()?;
-    let version_short = paths::version_short(version);
-    tokio::task::spawn_blocking(move || remove_replaced_trees(&bin_dir, &version_short))
-        .await
-        .map_err(|e| InfraError::Download(format!("Replaced PHP trees not removed: {e}")))?;
+    let version_dir = paths::php_version_dir(version)?;
+    tokio::task::spawn_blocking(move || {
+        remove_replaced_trees(&version_dir.join(FRANKENPHP_DIR));
+        remove_replaced_trees(&version_dir);
+    })
+    .await
+    .map_err(|e| InfraError::Download(format!("Replaced PHP trees not removed: {e}")))?;
     Ok(())
 }
 
-/// Removes the trees an update of `version_short` put aside under
-/// `dest_dir` that no program uses. A tree a program uses stays whole until
-/// a later call: Windows would delete the rest of it under that program and
-/// only refuse the files it runs.
-fn remove_replaced_trees(dest_dir: &Path, version_short: &str) {
-    let prefix = replaced_prefix(version_short);
-    let Ok(entries) = std::fs::read_dir(dest_dir) else {
+/// Removes the trees that [`replace_tree`] put aside from `installed` and
+/// that no program uses. A tree a program uses stays whole until a later
+/// call: Windows would delete the rest of it under that program and only
+/// refuse the files it runs.
+pub(super) fn remove_replaced_trees(installed: &Path) {
+    let (Some(parent), Some(name)) = (installed.parent(), installed.file_name()) else {
+        return;
+    };
+    let prefix = replaced_prefix(&name.to_string_lossy());
+    let Ok(entries) = std::fs::read_dir(parent) else {
         return;
     };
     let replaced = entries
@@ -674,7 +681,7 @@ mod tests {
         std::fs::write(version.join("php.ini"), b"memory_limit=1G").unwrap();
         let replaced = paths::bin_dir()
             .unwrap()
-            .join(format!("{}1-2", replaced_prefix("991")));
+            .join(format!("{}1-2", replaced_prefix("php991")));
         std::fs::create_dir_all(replaced.join("ext")).unwrap();
         std::fs::write(replaced.join("php-cgi.exe"), b"cgi 9.91.0").unwrap();
 
@@ -795,7 +802,7 @@ mod tests {
         assert_eq!(replaced.len(), 1, "{replaced:?}");
         assert!(replaced[0].starts_with("php84.replaced-"), "{replaced:?}");
         assert_eq!(kept, Some((Some(b"cli 8.4.17".to_vec()), true)));
-        remove_replaced_trees(&dest, "84");
+        remove_replaced_trees(&dest.join("php84"));
         assert!(leftovers(&dest).is_empty(), "{:?}", leftovers(&dest));
     }
 

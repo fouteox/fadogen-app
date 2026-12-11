@@ -80,11 +80,15 @@ binaries.fadogen.app. Those packages are produced in public by
   every library linked into it, which Fadogen keeps when it installs the version. On Windows it is
   the official NTS build from windows.php.net, with its `license.txt`.
 - FrankenPHP is built the same way, beside the PHP of each branch on macOS and Linux, from the
-  same plan on a thread-safe PHP. A PHP version installs it only when a native Octane project of
-  that version needs it, into `frankenphp` inside the version, as `php84/frankenphp` for PHP 8.4,
-  and removes it with the version. Its package carries a `license` directory with the notices of
-  PHP, of every library linked into it, of Go and of every Go module linked into it, which
-  Fadogen keeps as `php84/frankenphp/license`. Windows has no native FrankenPHP.
+  same plan on a thread-safe PHP. On Windows, Go builds it the way FrankenPHP's own Windows
+  release is built, against the official thread-safe build of the same PHP release from
+  windows.php.net, with Brotli and pthreads from vcpkg, and its package holds `frankenphp.exe`
+  beside that thread-safe PHP and its `license.txt`. A PHP version installs it only when a native
+  Octane project of that version needs it, into `frankenphp` inside the version, as
+  `php84/frankenphp` for PHP 8.4, and removes it with the version. Its package carries a `license`
+  directory with the notices of PHP, of every library linked into it, of Go and of every Go module
+  linked into it, which Fadogen keeps as `php84/frankenphp/license`. On Windows, those of PHP are
+  in the `license.txt` of its build.
 - Typesense is the official archive from typesense.org, to which the packager adds the GPL-3.0
   text of the release tag, and Composer the official PHAR from getcomposer.org.
 
@@ -127,8 +131,8 @@ entry below says what is missing:
   included, each Git tree as an archive of its files, and the source of static-php-cli at the
   release that drove the build. The `PROVENANCE.json` of each package lists them and names the
   fouteox/fadogen-binaries commit whose recipe built it.
-- For FrankenPHP: the same complete input as the PHP of its branch, FrankenPHP's own source
-  included. The Go modules linked into it are under no GNU license, which its build refuses.
+- For FrankenPHP on macOS and Linux: the same complete input as the PHP of its branch,
+  FrankenPHP's own source included. The Go modules linked into it are under no GNU license, which its build refuses.
 
 Each entry of the package catalogues, such as
 [metadata-services-linux-x86_64.json](https://binaries.fadogen.app/metadata-services-linux-x86_64.json),

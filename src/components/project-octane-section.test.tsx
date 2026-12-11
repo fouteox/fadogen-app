@@ -114,15 +114,6 @@ describe("the Octane toggle of a project", () => {
     expect(container.textContent).toContain("Runs octane:start on Fadogen's FrankenPHP");
   });
 
-  test("says where native Octane runs on a platform without it, and shows no server", async () => {
-    const { container } = await renderSection({ state: { state: "unsupported" } });
-
-    expect(container.textContent).toContain(
-      "Octane runs in the Native mode on macOS and Linux only for now",
-    );
-    expect(serverTone(container)).toBeNull();
-  });
-
   test("a click turns Octane on for this project", async () => {
     const { commands } = await renderSection({ octane: false, state: { state: "off" } });
 

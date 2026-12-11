@@ -11,8 +11,13 @@
 //! The server is supervised like the PHP-FPM of a version: its output goes
 //! to the logs of the app, and a server that exits is shown with the last
 //! lines it printed until a gesture starts it again. Nothing restarts it on
-//! its own. Windows has no native Octane yet: its native PHP is not thread
-//! safe, and no `frankenphp` is built for it.
+//! its own. Its processes are held together, the `php` and the FrankenPHP it
+//! starts: a process group on macOS and Linux, a job object on Windows.
+//!
+//! PHP for Windows has no pcntl, and Octane's start commands subscribe to
+//! signals that only pcntl defines: there `octane:start` runs through a
+//! launcher that registers them without, see [`LAUNCHER_SOURCE`], and a
+//! stop asks the admin API of the server, as `octane:stop` does.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -20,6 +25,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::error::InfraError;
 
 /// The Caddyfile stub of Octane, relative to the project root: the one
 /// `octane:frankenphp` uses when no `--caddyfile` is given.
@@ -46,17 +52,21 @@ fn default_bind(ipv6_loopback: bool) -> &'static str {
 }
 
 /// How many lines of its output a server keeps for its project page.
-#[cfg_attr(windows, allow(dead_code))]
 const OUTPUT_LINES: usize = 40;
 
-/// What the project page shows of a project's native Octane server. Only
-/// `Unsupported` and `Off` exist on Windows, which runs no native server.
+/// The file name of the launcher in the state directory of a server.
+const LAUNCHER: &str = "octane-start.php";
+
+/// The script `octane:start` runs through on Windows, in place of
+/// `artisan`: it registers Octane's start commands again without the
+/// signals they subscribe to, constants that PHP for Windows does not
+/// define, then runs the command line it was given.
+pub const LAUNCHER_SOURCE: &str = include_str!("octane_start.php");
+
+/// What the project page shows of a project's native Octane server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
-#[cfg_attr(windows, allow(dead_code))]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum NativeOctaneState {
-    /// No native Octane on this platform yet: Windows.
-    Unsupported,
     /// The project runs no native Octane server: Octane off, or the
     /// project in the Container mode.
     Off,
@@ -130,10 +140,8 @@ pub fn render_caddyfile(
 }
 
 /// Everything the start of a project's native Octane server needs, resolved
-/// by the application layer. Windows compiles the same launch and never
-/// starts a server, so what only the start reads goes unread there.
+/// by the application layer.
 #[derive(Debug, Clone)]
-#[cfg_attr(windows, allow(dead_code))]
 pub struct OctaneLaunch {
     pub project_id: String,
     pub project_name: String,
@@ -146,7 +154,7 @@ pub struct OctaneLaunch {
     /// the `PATH` before it would offer a download of its own.
     pub frankenphp_dir: PathBuf,
     /// The rendered Caddyfile, and the directory of the server's Caddy
-    /// configuration and data.
+    /// configuration and data, which holds its launcher on Windows.
     pub caddyfile: PathBuf,
     pub state_dir: PathBuf,
     pub port: u16,
@@ -191,13 +199,18 @@ impl OctaneLaunch {
 
     /// The arguments of `octane:start`: both ports always given, the admin
     /// port included, which Octane would otherwise default to 2019 for
-    /// every project.
-    #[cfg_attr(windows, allow(dead_code))]
+    /// every project. The command runs through `artisan`, or through the
+    /// launcher on Windows, see [`LAUNCHER_SOURCE`].
     pub fn start_arguments(&self) -> Vec<OsString> {
         let mut caddyfile = OsString::from("--caddyfile=");
         caddyfile.push(&self.caddyfile);
+        let entry = if cfg!(windows) {
+            self.launcher().into_os_string()
+        } else {
+            "artisan".into()
+        };
         vec![
-            "artisan".into(),
+            entry,
             "octane:start".into(),
             "--server=frankenphp".into(),
             "--host=127.0.0.1".into(),
@@ -207,8 +220,19 @@ impl OctaneLaunch {
         ]
     }
 
+    /// Where the launcher of the server is written, in its state directory.
+    pub fn launcher(&self) -> PathBuf {
+        self.state_dir.join(LAUNCHER)
+    }
+
+    /// Writes the launcher that `octane:start` runs through on Windows.
+    pub fn write_launcher(&self) -> Result<()> {
+        std::fs::create_dir_all(&self.state_dir).map_err(InfraError::Io)?;
+        std::fs::write(self.launcher(), LAUNCHER_SOURCE).map_err(InfraError::Io)?;
+        Ok(())
+    }
+
     /// The command that starts the server, in the project's tree.
-    #[cfg_attr(windows, allow(dead_code))]
     pub fn start_command(&self, inherited_path: Option<&OsStr>) -> Result<std::process::Command> {
         let mut command =
             crate::infra::paths::php_command_at(&self.php_binary, &self.php_config_dir);
@@ -254,9 +278,9 @@ pub fn write_caddyfile(project_path: &Path, extension_dir: &Path, target: &Path)
         crate::domain::services::core::port_check::is_ipv6_loopback_bindable(),
     )?;
     if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(crate::infra::error::InfraError::Io)?;
+        std::fs::create_dir_all(parent).map_err(InfraError::Io)?;
     }
-    std::fs::write(target, rendered).map_err(crate::infra::error::InfraError::Io)?;
+    std::fs::write(target, rendered).map_err(InfraError::Io)?;
     Ok(())
 }
 
@@ -267,7 +291,6 @@ pub fn write_caddyfile(project_path: &Path, extension_dir: &Path, target: &Path)
 /// `-c` once resolved. Any other holder keeps its port and refuses the
 /// start: a PHP the user runs through the shim of the app included, though
 /// it runs from `bin_dir` too.
-#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn left_by_the_app(
     user: &crate::domain::services::core::port_check::PortUser,
     arguments: &[OsString],
@@ -369,51 +392,8 @@ pub fn stop_orphan_servers(
     stopped
 }
 
-#[cfg(unix)]
 pub use supervision::NativeOctaneServers;
-#[cfg(windows)]
-pub use unsupported::NativeOctaneServers;
 
-/// Windows runs no native Octane yet (ADR 0028): its native PHP is not
-/// thread safe, and no `frankenphp` is built for it. The supervision keeps
-/// its shape there, with nothing to supervise.
-#[cfg(windows)]
-mod unsupported {
-    use super::{NativeOctaneState, OctaneLaunch};
-    use crate::domain::services::error::{Result, ServiceError};
-
-    #[derive(Clone, Default)]
-    pub struct NativeOctaneServers;
-
-    impl NativeOctaneServers {
-        pub fn state(&self, _project_id: &str) -> NativeOctaneState {
-            NativeOctaneState::Unsupported
-        }
-
-        pub async fn start(&self, _launch: OctaneLaunch) -> Result<()> {
-            Err(ServiceError::FrankenphpUnavailable)
-        }
-
-        pub async fn stop(&self, _project_id: &str) {}
-
-        pub async fn stop_and_free(
-            &self,
-            _project_id: &str,
-            _ports: &[u16],
-            _bin_dir: &std::path::Path,
-            _caddyfile: &std::path::Path,
-        ) {
-        }
-
-        pub async fn stop_all(&self) {}
-
-        pub fn project_ids(&self) -> Vec<String> {
-            Vec::new()
-        }
-    }
-}
-
-#[cfg(unix)]
 mod supervision {
     use std::collections::{HashMap, VecDeque};
     use std::io::{BufRead, BufReader, Read};
@@ -421,6 +401,7 @@ mod supervision {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use super::group::Group;
     use super::{NativeOctaneState, OUTPUT_LINES, OctaneLaunch};
     use crate::domain::services::core::port_check;
     use crate::domain::services::error::{Result, ServiceError};
@@ -445,8 +426,9 @@ mod supervision {
         Starting,
         Running {
             child: Child,
-            pid: u32,
+            group: Group,
             port: u16,
+            admin_port: u16,
             output: Output,
         },
         /// The last lines stay shared with the readers: a line the server
@@ -468,7 +450,7 @@ mod supervision {
 
     impl NativeOctaneServers {
         /// The state of a project's server. A running one that has exited
-        /// since the last read becomes exited here, its process group
+        /// since the last read becomes exited here, its other processes
         /// killed so that no FrankenPHP outlives the `php` that started it.
         pub fn state(&self, project_id: &str) -> NativeOctaneState {
             let mut records = self.records.lock();
@@ -477,9 +459,12 @@ mod supervision {
             };
             let exited = match record {
                 Record::Running {
-                    child, pid, output, ..
+                    child,
+                    group,
+                    output,
+                    ..
                 } => child.try_wait().ok().flatten().map(|status| {
-                    signal_group(*pid, libc::SIGKILL);
+                    group.kill();
                     Record::Exited {
                         status: status.to_string(),
                         output: output.clone(),
@@ -522,23 +507,19 @@ mod supervision {
             for port in [launch.port, launch.admin_port] {
                 free_port(port, &launch.bin_dir, &launch.caddyfile).await?;
             }
-            let mut command = launch.start_command(std::env::var_os("PATH").as_deref())?;
-            {
-                use std::os::unix::process::CommandExt;
-                // Its own process group: a stop reaches the FrankenPHP that
-                // Octane starts as well as the `php` that started it.
-                command.process_group(0);
+            if cfg!(windows) {
+                launch.write_launcher()?;
             }
-            let mut child = command
+            let mut command = launch.start_command(std::env::var_os("PATH").as_deref())?;
+            command
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(InfraError::Io)?;
-            let pid = child.id();
+                .stderr(Stdio::piped());
+            let (mut child, group) = Group::spawn(&mut command).map_err(InfraError::Io)?;
             log::info!(
-                "[Octane {}] Started with PID {pid} on port {}",
+                "[Octane {}] Started with PID {} on port {}",
                 launch.project_name,
+                child.id(),
                 launch.port
             );
             let output: Output = Arc::default();
@@ -553,25 +534,24 @@ mod supervision {
             self.records
                 .lock()
                 .insert(launch.project_id.clone(), Record::Starting);
-            match wait_ready(&mut child, &launch).await {
+            match wait_ready(&mut child, &group, &launch).await {
                 Ok(()) => {
                     self.records.lock().insert(
                         launch.project_id.clone(),
                         Record::Running {
                             child,
-                            pid,
+                            group,
                             port: launch.port,
+                            admin_port: launch.admin_port,
                             output,
                         },
                     );
                     Ok(())
                 }
                 Err(detail) => {
-                    let status = tokio::task::spawn_blocking(move || stop_group(child, pid))
-                        .await
-                        .unwrap_or_else(|_| "stopped".into());
-                    // The readers end with the group: what it printed last is
-                    // in once they reached the end of its pipes.
+                    let status = stop_server(child, group, launch.admin_port).await;
+                    // The readers end with the server: what it printed last
+                    // is in once they reached the end of its pipes.
                     let deadline = std::time::Instant::now() + READERS_TIMEOUT;
                     while std::time::Instant::now() < deadline
                         && !readers.iter().all(std::thread::JoinHandle::is_finished)
@@ -638,9 +618,18 @@ mod supervision {
 
         async fn stop_locked(&self, project_id: &str) {
             let record = self.records.lock().remove(project_id);
-            if let Some(Record::Running { child, pid, .. }) = record {
-                log::info!("[Octane] Stopping the server of {project_id} (PID {pid})");
-                let _ = tokio::task::spawn_blocking(move || stop_group(child, pid)).await;
+            if let Some(Record::Running {
+                child,
+                group,
+                admin_port,
+                ..
+            }) = record
+            {
+                log::info!(
+                    "[Octane] Stopping the server of {project_id} (PID {})",
+                    child.id()
+                );
+                stop_server(child, group, admin_port).await;
             }
         }
 
@@ -656,9 +645,12 @@ mod supervision {
             let stops: Vec<_> = records
                 .into_iter()
                 .filter_map(|record| match record {
-                    Record::Running { child, pid, .. } => {
-                        Some(tokio::task::spawn_blocking(move || stop_group(child, pid)))
-                    }
+                    Record::Running {
+                        child,
+                        group,
+                        admin_port,
+                        ..
+                    } => Some(tokio::spawn(stop_server(child, group, admin_port))),
                     _ => None,
                 })
                 .collect();
@@ -680,10 +672,10 @@ mod supervision {
     /// [`port_check::is_listening_as`].
     async fn wait_ready(
         child: &mut Child,
+        group: &Group,
         launch: &OctaneLaunch,
     ) -> std::result::Result<(), String> {
         let start = std::time::Instant::now();
-        let group = child.id();
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => return Err(format!("it exited ({status})")),
@@ -693,7 +685,7 @@ mod supervision {
             let listening = |port: u16| {
                 port_check::listening_socket_pids(port).is_ok_and(|pids| {
                     pids.is_some_and(|pids| {
-                        pids.is_empty() || pids.iter().any(|&pid| in_group(pid, group))
+                        pids.is_empty() || pids.iter().any(|&pid| group.contains(pid))
                     })
                 })
             };
@@ -727,17 +719,6 @@ mod supervision {
         sys.process(Pid::from_u32(pid))
             .map(|process| process.cmd().to_vec())
             .unwrap_or_default()
-    }
-
-    /// Whether the process `pid` belongs to the process group `group`.
-    fn in_group(pid: u32, group: u32) -> bool {
-        let Ok(pid) = libc::pid_t::try_from(pid) else {
-            return false;
-        };
-        // SAFETY: getpgid only reads the group of a process; one that no
-        // longer exists answers -1.
-        let pgid = unsafe { libc::getpgid(pid) };
-        u32::try_from(pgid).is_ok_and(|pgid| pgid == group)
     }
 
     /// Frees a port of the pair from a server of a previous launch, or
@@ -792,6 +773,89 @@ mod supervision {
                 lines.push_back(line);
             }
         })
+    }
+
+    /// Stops a server: asks it to stop the way Octane does, then kills
+    /// whatever remains of its group once the group has exited or the
+    /// timeout passed. The `php` can exit before the FrankenPHP that drains
+    /// its requests, so the group is waited for past it. A server that did
+    /// not take the request is killed at once. Returns how the `php` ended.
+    async fn stop_server(child: Child, group: Group, admin_port: u16) -> String {
+        let asked = group.ask_to_stop(admin_port).await;
+        tokio::task::spawn_blocking(move || wait_then_kill(child, &group, asked))
+            .await
+            .unwrap_or_else(|_| "stopped".into())
+    }
+
+    fn wait_then_kill(mut child: Child, group: &Group, asked: bool) -> String {
+        let deadline =
+            std::time::Instant::now() + if asked { STOP_TIMEOUT } else { Duration::ZERO };
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                _ => break None,
+            }
+        };
+        while status.is_some() && std::time::Instant::now() < deadline && group.runs() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        group.kill();
+        let status = status.or_else(|| child.wait().ok());
+        status.map_or_else(|| "stopped".into(), |status| status.to_string())
+    }
+}
+
+/// The processes of a server on macOS and Linux: a process group its `php`
+/// leads.
+#[cfg(unix)]
+mod group {
+    use std::process::{Child, Command};
+
+    /// A server's process group, whose id is the PID of its `php`.
+    pub(super) struct Group(u32);
+
+    impl Group {
+        /// Spawns `command` as the leader of a process group of its own: a
+        /// stop reaches the FrankenPHP that Octane starts as well as the
+        /// `php` that started it.
+        pub(super) fn spawn(command: &mut Command) -> std::io::Result<(Child, Group)> {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+            let child = command.spawn()?;
+            let group = Group(child.id());
+            Ok((child, group))
+        }
+
+        /// Whether the process `pid` belongs to the group.
+        pub(super) fn contains(&self, pid: u32) -> bool {
+            let Ok(pid) = libc::pid_t::try_from(pid) else {
+                return false;
+            };
+            // SAFETY: getpgid only reads the group of a process; one that no
+            // longer exists answers -1.
+            let pgid = unsafe { libc::getpgid(pid) };
+            u32::try_from(pgid).is_ok_and(|pgid| pgid == self.0)
+        }
+
+        /// Whether a process of the group still runs.
+        pub(super) fn runs(&self) -> bool {
+            group_runs(self.0)
+        }
+
+        /// Kills every process of the group.
+        pub(super) fn kill(&self) {
+            signal_group(self.0, libc::SIGKILL);
+        }
+
+        /// Sends SIGTERM to the group, which Octane answers by stopping
+        /// FrankenPHP. The admin API is not needed for it.
+        pub(super) async fn ask_to_stop(&self, _admin_port: u16) -> bool {
+            signal_group(self.0, libc::SIGTERM);
+            true
+        }
     }
 
     /// Sends `signal` to the process group `pgid`, the group a server's
@@ -851,30 +915,228 @@ mod supervision {
         // answers ESRCH.
         libc::pid_t::try_from(pgid).is_ok_and(|pgid| unsafe { libc::killpg(pgid, 0) } == 0)
     }
+}
 
-    /// Stops a server's process group: SIGTERM, which Octane answers by
-    /// stopping FrankenPHP, then SIGKILL to whatever remains once the
-    /// group has exited or the timeout passed. The `php` can exit before
-    /// the FrankenPHP that drains its requests, so the group is waited for
-    /// past it. Returns how the `php` ended.
-    fn stop_group(mut child: Child, pid: u32) -> String {
-        signal_group(pid, libc::SIGTERM);
-        let deadline = std::time::Instant::now() + STOP_TIMEOUT;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Some(status),
-                Ok(None) if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                _ => break None,
+/// The processes of a server on Windows: a job object. Octane starts
+/// FrankenPHP through `cmd.exe`, which exits and leaves FrankenPHP without a
+/// parent in the tree of the `php`, where a job holds every process its
+/// members start.
+#[cfg(windows)]
+mod group {
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command};
+    use std::time::Duration;
+
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
+        JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+        TerminateJobObject,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenProcess, OpenThread,
+        PROCESS_QUERY_LIMITED_INFORMATION, ResumeThread, THREAD_SUSPEND_RESUME,
+    };
+
+    /// How long the admin API of a server is given to take a stop.
+    const STOP_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    /// A server's job object. Its `php` joins it before it runs, so every
+    /// process it starts joins it too, and the job kills what it holds once
+    /// its last handle closes: no server outlives the app, even one killed
+    /// without its shutdown.
+    pub(super) struct Group {
+        job: OwnedHandle,
+    }
+
+    impl Group {
+        /// Spawns `command` suspended, assigns it to a new job, then lets it
+        /// run: nothing it starts can run outside the job.
+        pub(super) fn spawn(command: &mut Command) -> io::Result<(Child, Group)> {
+            let group = Group::new()?;
+            command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+            let mut child = command.spawn()?;
+            if let Err(e) = group.adopt(&child) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
             }
-        };
-        while status.is_some() && std::time::Instant::now() < deadline && group_runs(pid) {
-            std::thread::sleep(Duration::from_millis(100));
+            Ok((child, group))
         }
-        signal_group(pid, libc::SIGKILL);
-        let status = status.or_else(|| child.wait().ok());
-        status.map_or_else(|| "stopped".into(), |status| status.to_string())
+
+        fn new() -> io::Result<Group> {
+            // SAFETY: no security attributes and no name, an anonymous job
+            // whose only handle is the one returned.
+            let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if raw.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: a handle CreateJobObjectW just returned, owned here
+            // alone.
+            let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: the structure is the one of the information class, with
+            // its own size.
+            let set = unsafe {
+                SetInformationJobObject(
+                    job.as_raw_handle(),
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::from_ref(&limits).cast(),
+                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            };
+            if set == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Group { job })
+        }
+
+        /// Assigns the suspended `child` to the job, then resumes it.
+        fn adopt(&self, child: &Child) -> io::Result<()> {
+            // SAFETY: both handles stay open for the call.
+            let assigned = unsafe {
+                AssignProcessToJobObject(self.job.as_raw_handle(), child.as_raw_handle())
+            };
+            if assigned == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            resume(child.id())
+        }
+
+        /// Whether the process `pid` belongs to the job.
+        pub(super) fn contains(&self, pid: u32) -> bool {
+            // SAFETY: OpenProcess only opens a handle, null when the process
+            // is gone or out of reach.
+            let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            if raw.is_null() {
+                return false;
+            }
+            // SAFETY: a handle OpenProcess just returned, owned here alone.
+            let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+            let mut inside = 0;
+            // SAFETY: both handles stay open for the call, and `inside` is
+            // written only.
+            let asked = unsafe {
+                IsProcessInJob(
+                    process.as_raw_handle(),
+                    self.job.as_raw_handle(),
+                    &mut inside,
+                )
+            };
+            asked != 0 && inside != 0
+        }
+
+        /// Whether a process of the job still runs. A job that cannot be
+        /// read counts as running, which leaves its kill to the timeout.
+        pub(super) fn runs(&self) -> bool {
+            let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+            // SAFETY: the structure is the one of the information class, with
+            // its own size, and no length is asked back.
+            let read = unsafe {
+                QueryInformationJobObject(
+                    self.job.as_raw_handle(),
+                    JobObjectBasicAccountingInformation,
+                    std::ptr::from_mut(&mut accounting).cast(),
+                    size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                    std::ptr::null_mut(),
+                )
+            };
+            read == 0 || accounting.ActiveProcesses > 0
+        }
+
+        /// Kills every process of the job.
+        pub(super) fn kill(&self) {
+            // SAFETY: the job handle stays open for the call.
+            unsafe {
+                TerminateJobObject(self.job.as_raw_handle(), 1);
+            }
+        }
+
+        /// Asks the server's FrankenPHP to stop through its admin API, as
+        /// `octane:stop` does where no signal reaches it: Octane's `php`
+        /// exits once its server has. `octane:start` takes no admin host
+        /// and binds the API on `localhost`, so the request goes to that
+        /// name, whichever loopback it resolves to, as Octane's own stop
+        /// does. It goes only to a port every listener of which belongs to
+        /// the job: a server that exited may have left its admin port to
+        /// another program, another Caddy's admin API for one, and a
+        /// program listening on the other loopback of the same port could
+        /// take a request to `localhost`. False when the API did not take
+        /// the request, or a process outside the job listens on its port,
+        /// or none does.
+        pub(super) async fn ask_to_stop(&self, admin_port: u16) -> bool {
+            let ours = crate::domain::services::core::port_check::listening_socket_pids(admin_port)
+                .is_ok_and(|pids| {
+                    pids.is_some_and(|pids| {
+                        !pids.is_empty() && pids.iter().all(|&pid| self.contains(pid))
+                    })
+                });
+            if !ours {
+                return false;
+            }
+            let Ok(client) = crate::infra::http::reqwest::Client::builder()
+                .no_proxy()
+                .timeout(STOP_REQUEST_TIMEOUT)
+                .build()
+            else {
+                return false;
+            };
+            client
+                .post(format!("http://localhost:{admin_port}/stop"))
+                .send()
+                .await
+                .is_ok_and(|response| response.status().is_success())
+        }
+    }
+
+    /// Resumes the only thread of the process `pid`, created suspended. The
+    /// standard library keeps no handle to that thread, so it is found in a
+    /// snapshot of the threads of the system.
+    fn resume(pid: u32) -> io::Result<()> {
+        // SAFETY: a snapshot of every thread, the process id unused for it.
+        let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        if raw == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a handle CreateToolhelp32Snapshot just returned, owned here
+        // alone.
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut entry = THREADENTRY32 {
+            dwSize: size_of::<THREADENTRY32>() as u32,
+            ..THREADENTRY32::default()
+        };
+        // SAFETY: the snapshot stays open, and the entry carries its size.
+        let mut listed = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) } != 0;
+        while listed {
+            if entry.th32OwnerProcessID == pid {
+                // SAFETY: OpenThread only opens a handle, null on failure.
+                let raw = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+                if raw.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                // SAFETY: a handle OpenThread just returned, owned here alone.
+                let thread = unsafe { OwnedHandle::from_raw_handle(raw) };
+                // SAFETY: the thread handle stays open for the call.
+                if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+                    return Err(io::Error::last_os_error());
+                }
+                return Ok(());
+            }
+            // SAFETY: as for the first entry.
+            listed = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) } != 0;
+        }
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no thread of process {pid} to resume"),
+        ))
     }
 }
 

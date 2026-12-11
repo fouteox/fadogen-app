@@ -17,7 +17,7 @@ export function showsNativeOctane(mode: DevMode): boolean {
 
 /**
  * The poll of a project's native Octane server: fast while it starts, slow
- * while there is a server to watch, none where no server can run.
+ * while there is a server to watch, none while no server is wanted.
  */
 export function nativeOctanePollInterval(state: NativeOctaneState | undefined): number | false {
   switch (state?.state) {
@@ -32,15 +32,11 @@ export function nativeOctanePollInterval(state: NativeOctaneState | undefined): 
   }
 }
 
-/** What the Octane toggle says it does, by the project's mode and platform. */
-export type OctaneDescription = "pod" | "native" | "nativeUnsupported";
+/** What the Octane toggle says it does, by the project's mode. */
+export type OctaneDescription = "pod" | "native";
 
-export function octaneDescription(
-  mode: DevMode,
-  state: NativeOctaneState | undefined,
-): OctaneDescription {
-  if (mode === DEV_MODE.CONTAINER) return "pod";
-  return state?.state === "unsupported" ? "nativeUnsupported" : "native";
+export function octaneDescription(mode: DevMode): OctaneDescription {
+  return mode === DEV_MODE.CONTAINER ? "pod" : "native";
 }
 
 /** The row a project page shows for its native Octane server. */
@@ -57,7 +53,7 @@ export type NativeOctaneRow = {
 
 /**
  * The server row, or nothing when no native server is wanted: Octane off,
- * the project in its pod, or a platform with no native Octane. The mode and
+ * or the project in its pod. The mode and
  * the flag decide before the state does, a state read before a switch
  * staying in the cache after it. A server the project wants and does not
  * run is a failure, as a Unit whose desired state is active and that is not.

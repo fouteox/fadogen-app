@@ -246,8 +246,6 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
         "pkexec was not found, so Fadogen cannot ask for the rights to trust its local certificate authority; install polkit, or run `{{command}}` yourself in a terminal",
         { command: interp(args.command) },
       );
-    case "frankenphpUnavailable":
-      return i18n.t("FrankenPHP has no native build for this platform");
     case "frankenphpDownloadFailed":
       return i18n.t("The FrankenPHP of PHP {{version}} could not be downloaded: {{detail}}", {
         version: interp(args.version),

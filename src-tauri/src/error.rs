@@ -518,11 +518,6 @@ impl ErrorInfo for ServiceError {
                 "The port-binding capability of Caddy could not be read: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
-            Self::FrankenphpUnavailable => (
-                "frankenphpUnavailable",
-                "FrankenPHP has no native build for this platform",
-                ErrorArgs::None {},
-            ),
             Self::FrankenphpDownloadFailed { version, detail } => (
                 "frankenphpDownloadFailed",
                 "The FrankenPHP of PHP {{version}} could not be downloaded: {{detail}}",
@@ -1111,14 +1106,6 @@ mod tests {
     fn every_frankenphp_failure_serializes_as_its_own_kind() {
         use crate::domain::services::error::ServiceError;
         let cases = [
-            (
-                ServiceError::FrankenphpUnavailable,
-                serde_json::json!({
-                    "kind": "frankenphpUnavailable",
-                    "message": "FrankenPHP has no native build for this platform",
-                    "args": {}
-                }),
-            ),
             (
                 ServiceError::FrankenphpDownloadFailed {
                     version: "8.5".into(),

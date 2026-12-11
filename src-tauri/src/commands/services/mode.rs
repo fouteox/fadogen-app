@@ -1526,15 +1526,14 @@ mod tests {
         assert_eq!(server(&state, &project.id), Some(OctaneServer::Pod));
 
         // The project switched to Native trades it for the watcher of its
-        // own server, none under Windows.
+        // own server.
         repo.set_mode(&project.id, DevMode::Native)
             .await
             .expect("set mode");
         reconcile_octane_watcher_at(&state, &project.id, reference.path())
             .await
             .expect("reconcile");
-        let native = (!cfg!(windows)).then_some(OctaneServer::Native);
-        assert_eq!(server(&state, &project.id), native);
+        assert_eq!(server(&state, &project.id), Some(OctaneServer::Native));
         // Octane off on a native project: none.
         repo.set_octane(&project.id, false)
             .await
@@ -1697,8 +1696,7 @@ mod tests {
             .await
             .expect("set mode");
         reconcile_all_octane_watchers_at(&state, reference.path()).await;
-        let native = (!cfg!(windows)).then_some(OctaneServer::Native);
-        assert_eq!(server(&state, &project.id), native);
+        assert_eq!(server(&state, &project.id), Some(OctaneServer::Native));
 
         repo.set_octane(&project.id, false)
             .await

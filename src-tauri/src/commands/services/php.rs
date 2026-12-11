@@ -207,7 +207,7 @@ async fn record_tool_version_file_failures(state: &crate::AppState, failures: &[
 /// changed the default is already committed and the frontend hides any
 /// same-value retry action, so the same-mode retry is the recovery path
 /// (review of PR #63).
-async fn reconcile_default_version_projects(state: &State<'_, AppState>) -> Result<()> {
+async fn reconcile_default_version_projects(state: &AppState) -> Result<()> {
     // The default change or removal is already committed: even the
     // enumeration failing must land in the slot, or the dashboard would
     // have no same-mode retry for pods left on the old image (review of
@@ -335,6 +335,11 @@ pub async fn get_php_fpm_status(version: String, state: State<'_, AppState>) -> 
 #[tauri::command]
 #[specta::specta]
 pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> Result<()> {
+    remove_php_version_on(&state, version).await
+}
+
+/// The removal of a PHP version on the live application state.
+pub(crate) async fn remove_php_version_on(state: &AppState, version: String) -> Result<()> {
     // Validation and removal run under the mode switch lock, like the
     // default change: removing the current default migrates it to the
     // greatest remaining installed version, and a container project on the
@@ -346,7 +351,10 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
     // rewrite, pinned-row reset) itself failed: a fully repaired removal
     // must not be tagged as unrepaired debt (review of PR #63).
     let mut mutation_unrepaired = false;
-    let (result, container_default, moved_servers) = {
+    // Set when the removal failed before it committed: the servers stopped
+    // for it start again on their rows before the failure surfaces.
+    let mut uncommitted_failure: Option<crate::error::AppError> = None;
+    let (result, container_default, moved_servers) = 'removal: {
         // The native Octane servers on the removed version start again on
         // the version their project moves to, the default or its successor,
         // read under the locks, whose FrankenPHP is installed outside them:
@@ -355,12 +363,12 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
         // change is (ADR 0028).
         let (_line, _mode_guard) =
             crate::commands::services::native_octane::lock_line_with_frankenphp(
-                &state,
+                state,
                 crate::commands::services::native_octane::FrankenphpNeed::Removal(&version),
             )
             .await?;
         let moved_servers =
-            crate::commands::services::native_octane::native_octane_on_version(&state, &version)
+            crate::commands::services::native_octane::native_octane_on_version(state, &version)
                 .await?;
         let container_default = state
             .projects
@@ -377,6 +385,13 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
             crate::domain::services::mode::images::require_frankenphp_image_for_default(
                 &successor,
             )?;
+        }
+        // A server holds the `frankenphp` of its version and, under Windows,
+        // the DLLs of its PHP, which Windows refuses to delete while they
+        // are loaded: the servers on the removed version stop before it
+        // goes, and start again once the locks are released.
+        for project_id in &moved_servers {
+            state.projects.native_octane.stop(project_id).await;
         }
         let result = match state
             .php
@@ -399,7 +414,8 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
                         .await
                         .is_ok_and(|current| current != version);
                 if !committed {
-                    return Err(failure.into());
+                    uncommitted_failure = Some(failure.into());
+                    break 'removal (None, container_default, moved_servers);
                 }
                 // The failure can also predate the row resets: projects
                 // still pinned to the removed version would be filtered
@@ -466,7 +482,7 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
                                 // as PhpRepair debt per project (review of
                                 // PR #63).
                                 if !file_failures.is_empty() {
-                                    record_tool_version_file_failures(&state, &file_failures).await;
+                                    record_tool_version_file_failures(state, &file_failures).await;
                                     let detail = format!(
                                         "{} project(s) kept a stale .tool-versions: {}",
                                         file_failures.len(),
@@ -527,6 +543,14 @@ be reset: {e}"
         };
         (result, container_default, moved_servers)
     };
+    if let Some(failure) = uncommitted_failure {
+        crate::commands::services::native_octane::restart_projects_native_octane(
+            state,
+            &moved_servers,
+        )
+        .await;
+        return Err(failure);
+    }
 
     let reconcile = container_default
         && (deferred_failure.is_some()
@@ -543,14 +567,14 @@ be reset: {e}"
         // The rows are committed: only these entries remember the stale
         // `.tool-versions` files a later repair would otherwise never
         // revisit (review of PR #63).
-        record_tool_version_file_failures(&state, &result.tool_version_file_failures).await;
+        record_tool_version_file_failures(state, &result.tool_version_file_failures).await;
     }
 
     // A removed default migrates every default-version pod to the successor
     // image, and a project pinned to the removed version was reset to the
     // default: both keep serving the removed version's image until their
     // pod is redeposited (review of PR #63).
-    if reconcile && let Err(e) = reconcile_default_version_projects(&state).await {
+    if reconcile && let Err(e) = reconcile_default_version_projects(state).await {
         // Combined like the default change: the marker problem must not
         // hide behind the pod one (review of PR #63).
         deferred_failure = Some(match deferred_failure.take() {
@@ -562,15 +586,11 @@ be reset: {e}"
         });
     }
 
-    // Once the version is gone, a server that ran on it keeps the removed
-    // runtime loaded until it starts again, on the version its row names now.
-    if !is_version_installed(&version) {
-        crate::commands::services::native_octane::restart_projects_native_octane(
-            &state,
-            &moved_servers,
-        )
+    // The servers stopped for the removal start again on the version their
+    // row names now: the default or its successor once the version is gone,
+    // the same version when its files could not all be removed.
+    crate::commands::services::native_octane::restart_projects_native_octane(state, &moved_servers)
         .await;
-    }
 
     match deferred_failure {
         Some(failure) => {
@@ -588,13 +608,13 @@ be reset: {e}"
                 // The FULL repair is rerun before any clear, like the
                 // default change: a marker-only success must not clear a
                 // debt naming still-pinned rows (review of PR #63).
-                repair_php_default_state(&state).await;
+                repair_php_default_state(state).await;
                 state.record_startup_reconciliation_error(&failure).await;
             }
             Err(failure)
         }
         None => {
-            repair_php_default_state(&state).await;
+            repair_php_default_state(state).await;
             Ok(())
         }
     }

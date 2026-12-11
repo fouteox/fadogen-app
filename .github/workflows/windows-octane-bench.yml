@@ -1,0 +1,66 @@
+name: Windows Octane bench
+
+# The native Octane of a project under Windows, issue #487: the ignored tests
+# of native_octane_windows_bench_tests.rs install the native PHP and its
+# FrankenPHP through the app and start the project's server under a real
+# AppState, and the script requests it, edits it and reads its listeners and
+# processes. On dispatch only, like the other benches of a hosted runner.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: windows-octane-bench-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      RUSTUP_MAX_RETRIES: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The toolchain, cache and NASM objects of the Windows job of
+      # cross-target.yml, for the same reasons.
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        timeout-minutes: 10
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+          save-if: false
+
+      - name: Use the prebuilt NASM objects of aws-lc-sys
+        shell: bash
+        run: echo "AWS_LC_SYS_PREBUILT_NASM=1" >> "$GITHUB_ENV"
+
+      - name: Stub bundled resources
+        shell: bash
+        run: bash scripts/prerequisites.sh resources
+
+      # Every step logs its outcome and the script goes on, failing at the end
+      # with the list of what failed.
+      - name: Bench
+        shell: pwsh
+        run: ./scripts/testing/windows-octane-bench/bench.ps1 -LogDir "$env:RUNNER_TEMP\bench-logs"
+
+      - name: Summarize
+        if: always()
+        shell: pwsh
+        run: |
+          $summary = "$env:RUNNER_TEMP\bench-logs\summary.md"
+          if (Test-Path $summary) { Get-Content $summary | Add-Content $env:GITHUB_STEP_SUMMARY }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-octane-bench
+          path: ${{ runner.temp }}\bench-logs
+          if-no-files-found: warn
