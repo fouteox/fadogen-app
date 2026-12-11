@@ -387,6 +387,26 @@ fn the_server_runs_with_the_native_ini_and_its_frankenphp_first_on_the_path() {
     );
 }
 
+#[test]
+fn a_port_is_the_servers_only_when_every_named_holder_is() {
+    let in_group = |pid: u32| pid == 40 || pid == 41;
+    assert_eq!(holders_of(None, in_group), PortHolders::Free);
+    assert_eq!(holders_of(Some(vec![]), in_group), PortHolders::Unnamed);
+    assert_eq!(holders_of(Some(vec![40]), in_group), PortHolders::Server);
+    // The IPv4 and the IPv6 loopback of the port, both the server's.
+    assert_eq!(
+        holders_of(Some(vec![40, 41]), in_group),
+        PortHolders::Server
+    );
+    // One address of the port is another program's: `localhost` may reach
+    // it, so the port is not the server's (#515).
+    assert_eq!(
+        holders_of(Some(vec![40, 77]), in_group),
+        PortHolders::Shared
+    );
+    assert_eq!(holders_of(Some(vec![77]), in_group), PortHolders::Shared);
+}
+
 #[cfg(unix)]
 mod supervision {
     use super::*;
@@ -453,6 +473,43 @@ mod supervision {
             "the server never reached the state: {:?}",
             servers.state(id)
         );
+    }
+
+    #[tokio::test]
+    async fn a_port_another_program_shares_is_not_the_servers() {
+        // The group listens on the IPv4 loopback of a port, this test on
+        // another loopback address of it, the IPv6 one where the host has
+        // one: the port is shared, and is the server's once the test lets
+        // its address go (#515).
+        let foreign = if crate::domain::services::core::port_check::is_ipv6_loopback_bindable() {
+            TcpListener::bind("[::1]:0")
+        } else {
+            TcpListener::bind("127.0.0.2:0")
+        }
+        .expect("another loopback address");
+        let port = foreign.local_addr().expect("its address").port();
+        let root = tempfile::tempdir().unwrap();
+        let listen = listen_line(root.path(), &[port], &root.path().join("pid"));
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", &format!("{listen}; wait")]);
+        let (mut child, group) = super::super::group::Group::spawn(&mut command).expect("spawned");
+        let mut holders = PortHolders::Free;
+        for _ in 0..200 {
+            let pids = crate::domain::services::core::port_check::listening_socket_pids(port)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            if pids.iter().any(|&pid| group.contains(pid)) {
+                holders = port_holders(&group, port);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(holders, PortHolders::Shared);
+        drop(foreign);
+        assert_eq!(port_holders(&group, port), PortHolders::Server);
+        group.kill();
+        child.wait().expect("killed");
     }
 
     #[tokio::test]
