@@ -303,7 +303,6 @@ fn the_server_starts_on_its_two_ports_and_its_rendered_caddyfile() {
             OsStr::new("--server=frankenphp"),
             OsStr::new("--host=127.0.0.1"),
             OsStr::new("--port=20010"),
-            OsStr::new("--admin-host=127.0.0.1"),
             OsStr::new("--admin-port=20011"),
             OsStr::new(caddyfile.as_str()),
         ]

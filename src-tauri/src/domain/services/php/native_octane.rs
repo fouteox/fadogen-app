@@ -199,9 +199,7 @@ impl OctaneLaunch {
 
     /// The arguments of `octane:start`: both ports always given, the admin
     /// port included, which Octane would otherwise default to 2019 for
-    /// every project, and the admin API on the IPv4 loopback, where a stop
-    /// asks it, rather than Octane's `localhost`, which a host may resolve
-    /// to `::1` first. The command runs through `artisan`, or through the
+    /// every project. The command runs through `artisan`, or through the
     /// launcher on Windows, see [`LAUNCHER_SOURCE`].
     pub fn start_arguments(&self) -> Vec<OsString> {
         let mut caddyfile = OsString::from("--caddyfile=");
@@ -217,7 +215,6 @@ impl OctaneLaunch {
             "--server=frankenphp".into(),
             "--host=127.0.0.1".into(),
             format!("--port={}", self.port).into(),
-            "--admin-host=127.0.0.1".into(),
             format!("--admin-port={}", self.admin_port).into(),
             caddyfile,
         ]
@@ -1065,11 +1062,13 @@ mod group {
 
         /// Asks the server's FrankenPHP to stop through its admin API, as
         /// `octane:stop` does where no signal reaches it: Octane's `php`
-        /// exits once its server has. The request goes only to a listener
-        /// of the job: a server that exited may have left its admin port to
-        /// another program, another Caddy's admin API for one. False when
-        /// the API did not take the request, or no process of the job
-        /// listens on its port.
+        /// exits once its server has. `octane:start` takes no admin host
+        /// and binds the API on `localhost`, so the request goes to that
+        /// name, whichever loopback it resolves to, as Octane's own stop
+        /// does. It goes only to a listener of the job: a server that
+        /// exited may have left its admin port to another program, another
+        /// Caddy's admin API for one. False when the API did not take the
+        /// request, or no process of the job listens on its port.
         pub(super) async fn ask_to_stop(&self, admin_port: u16) -> bool {
             let ours = crate::domain::services::core::port_check::listening_socket_pids(admin_port)
                 .is_ok_and(|pids| {
@@ -1086,7 +1085,7 @@ mod group {
                 return false;
             };
             client
-                .post(format!("http://127.0.0.1:{admin_port}/stop"))
+                .post(format!("http://localhost:{admin_port}/stop"))
                 .send()
                 .await
                 .is_ok_and(|response| response.status().is_success())
