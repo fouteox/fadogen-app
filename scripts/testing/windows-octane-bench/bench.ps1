@@ -84,14 +84,14 @@ function Read-BenchValue([string] $file, [string] $key) {
     if ($line) { $line.Matches[0].Groups[1].Value.Trim() }
 }
 
-# Starts the test that holds the server, as the running app holds it, and
+# Starts a test that holds the server, as the running app holds it, and
 # waits until it says the server runs. Returns its log.
-function Start-Holder([string] $name) {
+function Start-Holder([string] $name, [string] $test = 'windows_octane_bench_holds_native_octane') {
     Remove-Item $release -ErrorAction SilentlyContinue
     $holderLog = Join-Path $LogDir "$name.log"
     $script:holder = Start-Process -FilePath cargo -WorkingDirectory $crate -NoNewWindow -PassThru `
         -RedirectStandardOutput $holderLog -RedirectStandardError (Join-Path $LogDir "$name.err") `
-        -ArgumentList @('test', '--locked', '--lib', "${tests}::windows_octane_bench_holds_native_octane", '--', '--ignored', '--nocapture', '--exact')
+        -ArgumentList @('test', '--locked', '--lib', "${tests}::$test", '--', '--ignored', '--nocapture', '--exact')
     foreach ($i in 1..240) {
         if (Select-String -Path $holderLog -Pattern 'native octane held|panicked|FAILED' -Quiet -ErrorAction SilentlyContinue) { break }
         Start-Sleep -Seconds 5
@@ -309,6 +309,31 @@ Invoke-Step 'a killed app leaves no server' {
     if (Get-Listeners) { Add-Failure 'a killed app leaves no port held' }
     New-Item -ItemType File -Force -Path $release | Out-Null
     if ($script:holder) { $script:holder | Wait-Process -Timeout 60 -ErrorAction SilentlyContinue }
+}
+
+# The PHP version a server runs on, removed: Windows refuses to delete the
+# FrankenPHP and the DLLs a running server holds, so the app stops the
+# server first, then starts it again on the version its project moves to.
+Invoke-Step 'removing the PHP of a running server' {
+    $holderLog = Start-Holder 'removal' 'windows_octane_bench_removes_the_php_of_a_running_server'
+    Show-Holder $holderLog
+    $script:port = Read-BenchValue $holderLog 'native octane held on' | ForEach-Object { $_.Split(' ')[0] }
+    if (-not $script:port) {
+        Add-Failure 'the removal of the PHP version a server runs on'
+    } else {
+        $root = Invoke-Server '/'
+        "GET / $($root.Status) $($root.Body)"
+        if ($root.Status -ne '200' -or $root.Body -ne 'home') { Add-Failure 'the server answers again after the removal' }
+        $servers = Get-ServerProcesses
+        $servers | ForEach-Object { "running $($_.ProcessId) $($_.ExecutablePath)" }
+        if (-not $servers) { Add-Failure 'a server runs again after the removal' }
+        if ($servers | Where-Object { "$($_.ExecutablePath)" -like "$data\bin\php85*" }) {
+            Add-Failure 'no server runs from the removed version'
+        }
+    }
+    New-Item -ItemType File -Force -Path $release | Out-Null
+    if ($script:holder) { $script:holder | Wait-Process -Timeout 120 -ErrorAction SilentlyContinue }
+    Get-ServerProcesses | ForEach-Object { "left $($_.ProcessId) $($_.Name)" }
 }
 
 $lines = @('## Windows native Octane bench', '', '| Step | Exit | Time |', '| --- | --- | --- |') + $rows
