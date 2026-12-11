@@ -353,6 +353,8 @@ async fn run_reload_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
     use crate::infra::podman::CommandOutput;
     use crate::infra::podman::fake::{PodmanCall, ScriptedPodman};
 
@@ -667,30 +669,34 @@ return [
         drop(handle);
     }
 
+    /// A path relative to the project root, built from its segments with
+    /// the platform's own separator, as the watcher receives it.
+    fn relative(path: &str) -> PathBuf {
+        path.split('/').collect()
+    }
+
     #[test]
     fn watch_filter_matches_directories_globs_and_files() {
         let entries: Vec<String> = OCTANE_DEFAULT_WATCH.iter().map(|s| s.to_string()).collect();
+        let watched = |path: &str| is_watched(&entries, &relative(path));
 
         // A directory entry covers everything below it.
-        assert!(is_watched(&entries, Path::new("app/Models/User.php")));
-        assert!(is_watched(&entries, Path::new("routes/web.php")));
+        assert!(watched("app/Models/User.php"));
+        assert!(watched("routes/web.php"));
         // A glob entry filters on the extension, at any depth.
-        assert!(is_watched(&entries, Path::new("config/app.php")));
-        assert!(is_watched(
-            &entries,
-            Path::new("resources/views/welcome.blade.php")
-        ));
-        assert!(!is_watched(&entries, Path::new("config/notes.txt")));
+        assert!(watched("config/app.php"));
+        assert!(watched("resources/views/welcome.blade.php"));
+        assert!(!watched("config/notes.txt"));
         // Plain files match exactly.
-        assert!(is_watched(&entries, Path::new(".env")));
-        assert!(is_watched(&entries, Path::new("composer.lock")));
+        assert!(watched(".env"));
+        assert!(watched("composer.lock"));
         // Everything else stays silent: the runtime writes of storage/ must
         // never drive a reload.
-        assert!(!is_watched(&entries, Path::new("storage/logs/laravel.log")));
-        assert!(!is_watched(&entries, Path::new("vendor/autoload.php")));
-        assert!(!is_watched(&entries, Path::new("composer.json")));
+        assert!(!watched("storage/logs/laravel.log"));
+        assert!(!watched("vendor/autoload.php"));
+        assert!(!watched("composer.json"));
         // A sibling whose name merely starts with an entry is not covered.
-        assert!(!is_watched(&entries, Path::new("application/kernel.php")));
+        assert!(!watched("application/kernel.php"));
     }
 
     /// Polls the scripted double until `expected` reload calls are recorded,
@@ -708,6 +714,63 @@ return [
             "expected {expected} reload calls, saw {} in time",
             podman.calls().len()
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_edit_to_an_existing_file_reloads() {
+        // Saving a file that already exists changes no directory entry, so
+        // only the file's own path can match. Under Windows that path is
+        // `routes\web.php`, which entries written with `/` must still cover,
+        // through a directory entry and through a glob (#513).
+        use std::io::Write;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir(dir.path().join("routes")).expect("mkdir routes");
+        std::fs::create_dir(dir.path().join("config")).expect("mkdir config");
+        std::fs::write(dir.path().join("routes/web.php"), "<?php\n").expect("write routes");
+        std::fs::write(dir.path().join("config/app.php"), "<?php\n").expect("write config");
+
+        let reloads = Arc::new(AtomicUsize::new(0));
+        let reload: OctaneReload = {
+            let reloads = reloads.clone();
+            Arc::new(move || {
+                let reloads = reloads.clone();
+                Box::pin(async move {
+                    reloads.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
+            })
+        };
+        let handle = start_octane_watcher(
+            reload,
+            "myapp".into(),
+            dir.path(),
+            Duration::from_millis(200),
+        )
+        .expect("watcher starts");
+
+        for file in ["routes/web.php", "config/app.php"] {
+            // A backend may still deliver the writes made just before the
+            // watch began: they settle first, and only the edit counts.
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            let base = reloads.load(Ordering::SeqCst);
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(dir.path().join(file))
+                .and_then(|mut opened| opened.write_all(b"// edited\n"))
+                .expect("append to the existing file");
+            for _ in 0..100 {
+                if reloads.load(Ordering::SeqCst) > base {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(
+                reloads.load(Ordering::SeqCst) > base,
+                "an edit to {file} drives a reload"
+            );
+        }
+        drop(handle);
     }
 
     #[tokio::test(flavor = "multi_thread")]
