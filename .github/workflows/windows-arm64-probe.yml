@@ -390,7 +390,7 @@ jobs:
           }
           "source: $source"
           "building PHP $version with $crt $toolset"
-          "PHP_SDK_CRT=$crt", "PHP_SDK_TOOLSET=$toolset", "BUILD_PHP_VERSION=$version" | Add-Content $env:GITHUB_ENV
+          "PHP_SDK_CRT=$crt", "PHP_SDK_TOOLSET=$toolset", "BUILD_PHP_VERSION=$version", "PHP_SOURCE_DIR=$source" | Add-Content $env:GITHUB_ENV
           git clone --depth 1 https://github.com/php/php-sdk-binary-tools C:\php-sdk
           Get-Content C:\php-sdk\VERSION
           # The same bench.php as the x64 jobs, whatever branch builds.
@@ -474,6 +474,24 @@ jobs:
           & $php.FullName -n C:\pb\bench.php
           $unexpected = @($failed | Where-Object { $_ -notin $needsClient })
           if ($unexpected.Count) { throw "shared extensions did not load: $($unexpected -join ' ')" }
+
+      # The tests of what the SIMD shims serve: bcmath, and the string and
+      # URL functions of ext/standard that Zend/zend_simd.h speeds up.
+      - name: Test what the SIMD shims serve
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        env:
+          NO_INTERACTION: "1"
+          REPORT_EXIT_STATUS: "1"
+        run: |
+          $php = Get-ChildItem C:\pb\obj -Recurse -Filter php.exe | Select-Object -First 1
+          $env:PATH = "C:\pb\deps\bin;$($php.DirectoryName);$env:PATH"
+          Set-Location $env:PHP_SOURCE_DIR
+          & $php.FullName -n run-tests.php -p $php.FullName -n -q -j4 --show-diff ext/bcmath ext/standard/tests/strings ext/standard/tests/url 2>&1 |
+            Select-String -Pattern '^(Tests |Number of tests|Tests failed|Tests passed|Tests skipped|Tests warned|FAIL |TEST RESULT|Time taken)' |
+            ForEach-Object { $_.Line }
+          "run-tests exit: $LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
   wsl:
     name: WSL and the Arm64 Podman
