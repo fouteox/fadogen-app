@@ -37,11 +37,18 @@ fn caddy_asset(version: &str) -> String {
     format!("caddy_{version}_{os}_{arch}.{extension}")
 }
 
-/// The pinned Caddy, from the fixture cache or its release.
+/// The pinned Caddy, from the fixture cache or its release. The tests of
+/// this module run on threads of one process, so the fetch happens once and
+/// the others wait for it: they would share its archive and staging paths.
 async fn caddy_binary() -> PathBuf {
     if let Some(binary) = std::env::var_os("FADOGEN_CADDY_BINARY") {
         return PathBuf::from(binary);
     }
+    static PINNED: tokio::sync::OnceCell<PathBuf> = tokio::sync::OnceCell::const_new();
+    PINNED.get_or_init(pinned_caddy).await.clone()
+}
+
+async fn pinned_caddy() -> PathBuf {
     let pins: serde_json::Value =
         serde_json::from_str(include_str!("../../../../../bundled-versions.json"))
             .expect("bundled-versions.json must be JSON");
