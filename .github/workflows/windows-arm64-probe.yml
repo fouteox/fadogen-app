@@ -144,22 +144,46 @@ jobs:
             (Get-ChildItem $target -Directory | Select-Object -First 1).FullName
           }
 
-          # Every measure records how it ended and the script goes on.
+          # Every measure records how it ended and the script goes on. Inside
+          # a measure, any native program that exits non-zero ends it as
+          # failed, not only the last one.
           function Measure-Step([string] $name, [scriptblock] $body) {
             Write-Host "== $name"
             $clock = [Diagnostics.Stopwatch]::StartNew()
-            $global:LASTEXITCODE = 0
             $outcome = 'ok'
             try {
-              & $body 2>&1 | Out-String -Stream | ForEach-Object { Write-Host $_ }
-              if ($LASTEXITCODE -ne 0) { $outcome = "exit $LASTEXITCODE" }
+              & {
+                $ErrorActionPreference = 'Stop'
+                $PSNativeCommandUseErrorActionPreference = $true
+                & $body
+              } 2>&1 | Out-String -Stream | ForEach-Object { Write-Host $_ }
             } catch {
-              Write-Host "threw: $_"
-              $outcome = 'threw'
+              Write-Host "failed: $_"
+              $outcome = 'failed'
+            } finally {
+              foreach ($id in $servers) { taskkill /T /F /PID $id 2>&1 | Out-Null }
+              $servers.Clear()
             }
             $elapsed = '{0:n1} s' -f $clock.Elapsed.TotalSeconds
             Write-Host "-- $outcome in $elapsed"
             $rows.Add("| $name | $outcome | $elapsed |")
+          }
+
+          # A server runs in the background with its output in files, so it
+          # holds no handle of a measure's pipeline, which would otherwise
+          # wait for it to exit. The measure kills its tree when it ends.
+          $servers = [System.Collections.Generic.List[int]]::new()
+          function Start-Server([string] $name, [string] $exe, [string[]] $arguments) {
+            $process = Start-Process $exe -ArgumentList $arguments -PassThru -RedirectStandardOutput (Join-Path $work "$name.out") -RedirectStandardError (Join-Path $work "$name.err")
+            $servers.Add($process.Id)
+            $process
+          }
+
+          function Show-Logs([string] $name) {
+            foreach ($file in Get-ChildItem $work -Filter "$name.*" -File | Where-Object Extension -in '.out', '.err', '.log') {
+              "--- $($file.Name)"
+              Get-Content $file.FullName -Tail 30
+            }
           }
 
           function Wait-Port([int] $port) {
@@ -200,6 +224,13 @@ jobs:
             & "$php\php-cli.exe" -n $bench
           }
 
+          Measure-Step 'PHP 8.6 x64: Zend/bench.php under emulation' {
+            $entry = $phpCatalogue.'8.6'
+            $root = Get-Package $entry.filename $entry.sha256
+            & "$root\php-cli.exe" -n -v
+            & "$root\php-cli.exe" -n $bench
+          }
+
           Measure-Step "FrankenPHP $env:PHP_BRANCH x64: version and php-cli" {
             $entry = $frankenCatalogue.$env:PHP_BRANCH
             $root = Get-Package $entry.filename $entry.sha256
@@ -215,10 +246,10 @@ jobs:
             Show-Machine "$root\bin\mariadbd.exe"
             $data = Join-Path $work 'mariadb-data'
             & "$root\bin\mysql_install_db.exe" "--datadir=$data"
-            Start-Process "$root\bin\mariadbd.exe" -ArgumentList "--datadir=$data", '--port=3307', '--bind-address=127.0.0.1', '--skip-grant-tables', '--console' -RedirectStandardError (Join-Path $work 'mariadb.err') -NoNewWindow
-            Wait-Port 3307
+            Start-Server 'mariadb' "$root\bin\mariadbd.exe" "--datadir=$data", '--port=3307', '--bind-address=127.0.0.1', '--skip-grant-tables', '--console' | Out-Null
+            try { Wait-Port 3307 } catch { Show-Logs 'mariadb'; throw }
             & "$root\bin\mariadb.exe" -uroot -h127.0.0.1 -P3307 -e 'SELECT VERSION(), @@version_compile_machine; CREATE DATABASE probe; CREATE TABLE probe.t (id INT PRIMARY KEY, v VARCHAR(32)) ENGINE=InnoDB; INSERT INTO probe.t WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 50000) SELECT n, MD5(n) FROM s; SELECT COUNT(*), SUM(id) FROM probe.t;'
-            & "$root\bin\mariadb-admin.exe" -uroot -h127.0.0.1 -P3307 shutdown
+            try { & "$root\bin\mariadb-admin.exe" -uroot -h127.0.0.1 -P3307 shutdown } catch { "shutdown: $_" }
           }
 
           Measure-Step 'MySQL 8 x64: initialize, start, query' {
@@ -227,10 +258,10 @@ jobs:
             Show-Machine "$root\bin\mysqld.exe"
             $data = Join-Path $work 'mysql-data'
             & "$root\bin\mysqld.exe" --initialize-insecure "--datadir=$data" --console
-            Start-Process "$root\bin\mysqld.exe" -ArgumentList "--datadir=$data", '--port=3308', '--bind-address=127.0.0.1', '--mysqlx=OFF', '--console' -RedirectStandardError (Join-Path $work 'mysql.err') -NoNewWindow
-            Wait-Port 3308
+            Start-Server 'mysql' "$root\bin\mysqld.exe" "--datadir=$data", '--port=3308', '--bind-address=127.0.0.1', '--mysqlx=OFF', '--console' | Out-Null
+            try { Wait-Port 3308 } catch { Show-Logs 'mysql'; throw }
             & "$root\bin\mysql.exe" -uroot -h127.0.0.1 -P3308 -e 'SELECT VERSION(), @@version_compile_machine; CREATE DATABASE probe; CREATE TABLE probe.t (id INT PRIMARY KEY, v VARCHAR(32)); SET SESSION cte_max_recursion_depth = 100000; INSERT INTO probe.t WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 50000) SELECT n, MD5(n) FROM s; SELECT COUNT(*), SUM(id) FROM probe.t;'
-            & "$root\bin\mysqladmin.exe" -uroot -h127.0.0.1 -P3308 shutdown
+            try { & "$root\bin\mysqladmin.exe" -uroot -h127.0.0.1 -P3308 shutdown } catch { "shutdown: $_" }
           }
 
           Measure-Step 'PostgreSQL 18 x64: initdb, start, query' {
@@ -239,21 +270,24 @@ jobs:
             Show-Machine "$root\bin\postgres.exe"
             $data = Join-Path $work 'pg-data'
             & "$root\bin\initdb.exe" -D $data -U postgres -A trust -E UTF8
-            & "$root\bin\pg_ctl.exe" -D $data -o '-p 5433 -c listen_addresses=127.0.0.1' -l (Join-Path $work 'pg.log') -w start
+            # pg_ctl drops the administrator rights PostgreSQL refuses, and
+            # runs in the background so the server never meets the pipeline.
+            Start-Server 'pg' "$root\bin\pg_ctl.exe" '-D', $data, '-o', '"-p 5433 -c listen_addresses=127.0.0.1"', '-l', (Join-Path $work 'pg.log'), 'start' | Out-Null
+            try { Wait-Port 5433 } catch { Show-Logs 'pg'; throw }
             & "$root\bin\psql.exe" -h 127.0.0.1 -p 5433 -U postgres -c 'SELECT version();' -c 'CREATE TABLE t AS SELECT g AS id, md5(g::text) AS v FROM generate_series(1, 50000) g;' -c 'SELECT COUNT(*), SUM(id) FROM t;'
-            & "$root\bin\pg_ctl.exe" -D $data -w stop
+            try { & "$root\bin\pg_ctl.exe" -D $data -w stop } catch { "shutdown: $_" }
           }
 
           Measure-Step 'Redis 8 x64: start, ping, benchmark' {
             $entry = $services.redis.'8'
             $root = Get-Package $entry.filename $entry.sha256
             Show-Machine "$root\redis-server.exe"
-            Start-Process "$root\redis-server.exe" -ArgumentList '--port', '6380', '--bind', '127.0.0.1' -NoNewWindow
-            Wait-Port 6380
+            Start-Server 'redis' "$root\redis-server.exe" '--port', '6380', '--bind', '127.0.0.1' | Out-Null
+            try { Wait-Port 6380 } catch { Show-Logs 'redis'; throw }
             & "$root\redis-cli.exe" -p 6380 ping
             & "$root\redis-cli.exe" -p 6380 info server | Select-String 'redis_version|arch_bits|os:'
             if (Test-Path "$root\redis-benchmark.exe") { & "$root\redis-benchmark.exe" -p 6380 -q -n 20000 -t set,get }
-            & "$root\redis-cli.exe" -p 6380 shutdown nosave
+            try { & "$root\redis-cli.exe" -p 6380 shutdown nosave } catch { "shutdown: $_" }
           }
 
           Measure-Step 'cloudflared x64: version' {
@@ -277,20 +311,37 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          # windows.php.net builds each branch with one Visual Studio, vs17
+          # for 8.5 and vs18 for 8.6, and publishes its Arm64 dependencies
+          # for that one only. The branch follows the Visual Studio the
+          # image carries with its Arm64 compiler.
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          & $vswhere -all -prerelease -format json | ConvertFrom-Json | ForEach-Object { "$($_.displayName) $($_.installationVersion) $($_.installationPath)" }
+          $found = & $vswhere -latest -prerelease -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationVersion
+          "Visual Studio with the Arm64 compiler: $found"
+          switch -Regex ($found) {
+            '^17\.' { $crt = 'vs17'; $version = $env:PHP_VERSION; $branch = $env:PHP_BRANCH }
+            '^18\.' { $crt = 'vs18'; $version = '8.6.0'; $branch = '8.6' }
+            default { throw 'no Visual Studio 2022 or 2026 with the Arm64 compiler' }
+          }
+          "PHP_SDK_CRT=$crt", "BUILD_PHP_VERSION=$version" | Add-Content $env:GITHUB_ENV
+          "building PHP $version with $crt"
           git clone --depth 1 https://github.com/php/php-sdk-binary-tools C:\php-sdk
           Get-Content C:\php-sdk\VERSION
           New-Item -ItemType Directory -Force C:\pb | Out-Null
-          Invoke-WebRequest "https://windows.php.net/downloads/releases/php-$env:PHP_VERSION-src.zip" -OutFile C:\pb\src.zip
+          Invoke-WebRequest "https://windows.php.net/downloads/releases/php-$version-src.zip" -OutFile C:\pb\src.zip
           Expand-Archive C:\pb\src.zip -DestinationPath C:\pb\src
-          $source = (Get-ChildItem C:\pb\src -Directory | Select-Object -First 1).FullName
+          # The source archive holds the tree at its root or under one directory.
+          $source = (Get-ChildItem C:\pb\src -Recurse -Depth 1 -Filter buildconf.bat | Select-Object -First 1).DirectoryName
           "source: $source"
+          # The same bench.php as the emulated job, whatever branch builds.
           Invoke-WebRequest "https://raw.githubusercontent.com/php/php-src/php-$env:PHP_VERSION/Zend/bench.php" -OutFile C:\pb\bench.php
           # The task runs inside the SDK shell, which sets PHP_SDK_ARCH and
           # the Visual Studio environment of the Arm64 host.
           @(
             '@echo off'
             "cd /d $source"
-            "cmd /c phpsdk_deps --update --no-backup --branch $env:PHP_BRANCH --stability stable --deps C:\pb\deps --crt vs17"
+            "cmd /c phpsdk_deps --update --no-backup --branch $branch --stability stable --deps C:\pb\deps --crt $crt"
             'if errorlevel 1 exit /b 3'
             'cmd /c buildconf.bat --force'
             'if errorlevel 1 exit /b 3'
@@ -304,7 +355,7 @@ jobs:
       - name: Build PHP for Arm64
         shell: cmd
         timeout-minutes: 120
-        run: C:\php-sdk\phpsdk-vs17-arm64.bat -t C:\pb\task.bat
+        run: C:\php-sdk\phpsdk-%PHP_SDK_CRT%-arm64.bat -t C:\pb\task.bat
 
       - name: Run the Arm64 build
         if: ${{ !cancelled() }}
@@ -345,9 +396,24 @@ jobs:
             $env:WSL_UTF8 = '1'
             try { wsl @args } finally { Remove-Item Env:WSL_UTF8 }
           }
+          '== virtualization'
+          Get-CimInstance Win32_Processor | Format-List VirtualizationFirmwareEnabled, VMMonitorModeExtensions, SecondLevelAddressTranslationExtensions
+          Get-CimInstance Win32_ComputerSystem | Format-List HypervisorPresent
+          Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform, Microsoft-Windows-Subsystem-Linux, Microsoft-Hyper-V -ErrorAction SilentlyContinue | Format-Table FeatureName, State
           '== wsl'
           Invoke-Wsl --version
+          "exit $LASTEXITCODE"
+          # The windows-11-arm image ships no WSL, unlike windows-2025. The
+          # install below tells whether a hosted Arm64 runner can get one
+          # without the restart a fresh optional feature asks for.
+          '== wsl install'
+          Invoke-Wsl --install --no-distribution --web-download
+          "exit $LASTEXITCODE"
+          Invoke-Wsl --version
+          "exit $LASTEXITCODE"
           Invoke-Wsl --status
+          "exit $LASTEXITCODE"
+          Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform, Microsoft-Windows-Subsystem-Linux -ErrorAction SilentlyContinue | Format-Table FeatureName, State, RestartNeeded
           '== podman client'
           $work = Join-Path $env:RUNNER_TEMP 'podman'
           New-Item -ItemType Directory -Force $work | Out-Null
