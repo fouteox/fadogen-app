@@ -323,49 +323,76 @@ jobs:
           $summary
 
   php-arm64:
-    name: PHP built for Arm64
+    strategy:
+      fail-fast: false
+      matrix:
+        # release: the latest release the image's Visual Studio builds, with
+        # the probe's own patch of the SIMD shims.
+        # pr-24314: php-src pull request 24314, which fixes the MSVC NEON
+        # path of those shims on PHP-8.5, built as it stands, unpatched.
+        source: [release, pr-24314]
+    name: PHP built for Arm64 (${{ matrix.source }})
     runs-on: windows-11-arm
     timeout-minutes: 150
     steps:
       - name: Fetch the PHP SDK and the PHP source
         shell: pwsh
+        env:
+          SOURCE: ${{ matrix.source }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           # windows.php.net builds each branch with one Visual Studio, vs17
           # for 8.5 and vs18 for 8.6, and publishes its Arm64 dependencies
-          # for that one only. The branch follows the Visual Studio the
-          # image carries with its Arm64 compiler.
+          # for that one only.
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           & $vswhere -all -prerelease -format json | ConvertFrom-Json | ForEach-Object { "$($_.displayName) $($_.installationVersion) $($_.installationPath)" }
           $found = & $vswhere -latest -prerelease -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationVersion
+          $vsPath = & $vswhere -latest -prerelease -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
           "Visual Studio with the Arm64 compiler: $found"
-          switch -Regex ($found) {
-            '^17\.' { $crt = 'vs17'; $version = $env:PHP_VERSION; $branch = $env:PHP_BRANCH }
-            '^18\.' { $crt = 'vs18'; $version = '8.6.0'; $branch = '8.6' }
-            default { throw 'no Visual Studio 2022 or 2026 with the Arm64 compiler' }
+          'MSVC toolsets: ' + ((Get-ChildItem "$vsPath\VC\Tools\MSVC" -Directory).Name -join ' ')
+          New-Item -ItemType Directory -Force C:\pb, C:\pb\obj | Out-Null
+          $toolset = ''
+          if ($env:SOURCE -eq 'pr-24314') {
+            # PHP-8.5 takes the vs17 dependencies. Visual Studio 2026 still
+            # carries the 14.44 toolset of Visual Studio 2022, which the SDK
+            # selects by -s.
+            $crt = 'vs17'; $branch = '8.5'; $toolset = '-s 14.44'
+            git init -q C:\pb\src
+            git -C C:\pb\src fetch -q --depth 1 https://github.com/php/php-src refs/pull/24314/head
+            git -C C:\pb\src checkout -q FETCH_HEAD
+            "pull request 24314 at $(git -C C:\pb\src rev-parse HEAD)"
+            git -C C:\pb\src log -1 --format='%s%n%an %ad'
+            $source = 'C:\pb\src'
+            $version = (Select-String -Path "$source\main\php_version.h" -Pattern 'PHP_VERSION "([^"]+)"').Matches[0].Groups[1].Value
+          } else {
+            switch -Regex ($found) {
+              '^17\.' { $crt = 'vs17'; $version = $env:PHP_VERSION; $branch = $env:PHP_BRANCH }
+              '^18\.' { $crt = 'vs18'; $version = '8.6.0'; $branch = '8.6' }
+              default { throw 'no Visual Studio 2022 or 2026 with the Arm64 compiler' }
+            }
+            Invoke-WebRequest "https://windows.php.net/downloads/releases/php-$version-src.zip" -OutFile C:\pb\src.zip
+            Expand-Archive C:\pb\src.zip -DestinationPath C:\pb\src
+            # The source archive holds the tree at its root or under one directory.
+            $source = (Get-ChildItem C:\pb\src -Recurse -Depth 1 -Filter buildconf.bat | Select-Object -First 1).DirectoryName
+            # The NEON path of the SSE shim, bcmath's xsse.h in 8.5 and
+            # Zend/zend_simd.h since 8.6, uses GCC inline assembly and NEON
+            # macros MSVC rejects. Leaving _M_ARM64 out of its guards builds
+            # the scalar path, as on any target without SIMD.
+            foreach ($shim in 'ext\bcmath\libbcmath\src\xsse.h', 'Zend\zend_simd.h') {
+              $file = Join-Path $source $shim
+              if (-not (Test-Path $file)) { continue }
+              $text = Get-Content $file -Raw
+              $patched = $text.Replace('defined(__aarch64__) || defined(_M_ARM64)', 'defined(__aarch64__)')
+              "${shim}: guards rewritten $(($text.Length - $patched.Length) / ' || defined(_M_ARM64)'.Length)"
+              Set-Content $file $patched -NoNewline
+            }
           }
-          "PHP_SDK_CRT=$crt", "BUILD_PHP_VERSION=$version" | Add-Content $env:GITHUB_ENV
-          "building PHP $version with $crt"
+          "source: $source"
+          "building PHP $version with $crt $toolset"
+          "PHP_SDK_CRT=$crt", "PHP_SDK_TOOLSET=$toolset", "BUILD_PHP_VERSION=$version" | Add-Content $env:GITHUB_ENV
           git clone --depth 1 https://github.com/php/php-sdk-binary-tools C:\php-sdk
           Get-Content C:\php-sdk\VERSION
-          New-Item -ItemType Directory -Force C:\pb, C:\pb\obj | Out-Null
-          Invoke-WebRequest "https://windows.php.net/downloads/releases/php-$version-src.zip" -OutFile C:\pb\src.zip
-          Expand-Archive C:\pb\src.zip -DestinationPath C:\pb\src
-          # The source archive holds the tree at its root or under one directory.
-          $source = (Get-ChildItem C:\pb\src -Recurse -Depth 1 -Filter buildconf.bat | Select-Object -First 1).DirectoryName
-          "source: $source"
-          # The NEON path of the SSE shim, bcmath's xsse.h in 8.5 and
-          # Zend/zend_simd.h since 8.6, uses GCC inline assembly and NEON
-          # macros MSVC rejects. Leaving _M_ARM64 out of its guards builds
-          # the scalar path, as on any target without SIMD.
-          foreach ($shim in 'ext\bcmath\libbcmath\src\xsse.h', 'Zend\zend_simd.h') {
-            $file = Join-Path $source $shim
-            if (-not (Test-Path $file)) { continue }
-            $text = Get-Content $file -Raw
-            $patched = $text.Replace('defined(__aarch64__) || defined(_M_ARM64)', 'defined(__aarch64__)')
-            "${shim}: guards rewritten $(($text.Length - $patched.Length) / ' || defined(_M_ARM64)'.Length)"
-            Set-Content $file $patched -NoNewline
-          }
           # The same bench.php as the x64 jobs, whatever branch builds.
           Invoke-WebRequest "https://raw.githubusercontent.com/php/php-src/php-$env:PHP_VERSION/Zend/bench.php" -OutFile C:\pb\bench.php
           # The task runs inside the SDK shell, which sets PHP_SDK_ARCH and
@@ -375,6 +402,7 @@ jobs:
             "cd /d $source"
             "cmd /c phpsdk_deps --update --no-backup --branch $branch --stability stable --deps C:\pb\deps --crt $crt"
             'if errorlevel 1 exit /b 3'
+            'cl 2>&1 | findstr /C:"Version"'
             'cmd /c buildconf.bat --force'
             'if errorlevel 1 exit /b 3'
             'cmd /c configure.bat --enable-snapshot-build --disable-debug-pack --without-analyzer --disable-zts --enable-object-out-dir=C:\pb\obj --with-php-build=C:\pb\deps --disable-test-ini'
@@ -387,7 +415,7 @@ jobs:
       - name: Build PHP for Arm64
         shell: cmd
         timeout-minutes: 120
-        run: C:\php-sdk\phpsdk-%PHP_SDK_CRT%-arm64.bat -t C:\pb\task.bat
+        run: C:\php-sdk\phpsdk-starter.bat -c %PHP_SDK_CRT% -a arm64 %PHP_SDK_TOOLSET% -t C:\pb\task.bat
 
       - name: Run the Arm64 build
         if: ${{ !cancelled() }}
