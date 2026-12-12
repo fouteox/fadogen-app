@@ -12,6 +12,8 @@ mod capabilities;
 mod extract;
 pub mod manager;
 pub mod model;
+#[cfg(test)]
+mod native_site_tests;
 mod orphan;
 pub mod pki;
 

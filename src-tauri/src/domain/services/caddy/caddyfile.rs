@@ -486,7 +486,7 @@ pub fn write_tunnel_caddyfile(
 }
 
 /// The content of a project's tunnel Caddyfile, see [`write_tunnel_caddyfile`].
-fn tunnel_caddyfile_content(
+pub(super) fn tunnel_caddyfile_content(
     project: &Project,
     public_hostname: &str,
     password_hash: Option<&str>,
