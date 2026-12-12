@@ -441,7 +441,9 @@ jobs:
           if (-not $php) { throw 'the build left no php.exe' }
           $out = $php.DirectoryName
           "output: $out"
-          "php.exe machine: $(Get-PeMachine $php.FullName)"
+          $machine = Get-PeMachine $php.FullName
+          "php.exe machine: $machine"
+          if ($machine -ne '0xAA64') { throw 'the build is not Arm64' }
           $env:PATH = "C:\pb\deps\bin;$out;$env:PATH"
           # pdo_firebird links fbclient.dll, the Firebird client. The fbclient
           # package of the deps carries only its import library, so the
@@ -607,7 +609,8 @@ jobs:
           }
           "loaded: $($extensions.Count - $failed.Count) of $($extensions.Count)"
           & $php -n -d extension_dir=C:\pb\dist\ext -d extension=redis -d zend_extension=xdebug -v
-          & $php -n -d extension_dir=C:\pb\dist\ext -d extension=redis -r 'echo phpversion("redis"), PHP_EOL;'
+          & $php -n -d extension_dir=C:\pb\dist\ext -d extension=redis -d zend_extension=xdebug -r 'echo "redis ", phpversion("redis"), ", xdebug ", phpversion("xdebug"), PHP_EOL; exit(extension_loaded("redis") && extension_loaded("xdebug") ? 0 : 1);'
+          if ($LASTEXITCODE -ne 0) { throw 'redis and Xdebug do not load together' }
           & $php -n C:\pb\bench.php
           if ($foreign) { throw 'the zip carries binaries that are not Arm64' }
           if ($failed | Where-Object { $_ -ne 'pdo_firebird' }) { throw "did not load: $($failed -join ' ')" }
