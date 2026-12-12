@@ -94,11 +94,11 @@ jobs:
         working-directory: src-tauri
         run: cargo test --workspace --locked --target ${{ matrix.target }}
 
-      # The native services bench of cross-target.yml. Only the x64 build
-      # runs it: binaries.fadogen.app publishes no Windows Arm64 catalogue,
-      # so the Arm64 build would only report that the catalogue is missing.
+      # The native services bench of cross-target.yml. On Windows it reads
+      # only the Reverb archive, one build for every platform, so both
+      # targets run it.
       - name: Qualify the generated .env against the native services
-        if: ${{ !cancelled() && steps.resources.outcome == 'success' && matrix.target == 'x86_64-pc-windows-msvc' }}
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
         timeout-minutes: 20
         working-directory: src-tauri
         env:
