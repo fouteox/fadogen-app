@@ -323,6 +323,54 @@ pub(crate) fn project_hostname_slug(project: &Project) -> String {
         .unwrap_or_else(|| sanitize_hostname(&project.name))
 }
 
+/// The body of a site that serves a native project through the PHP-FPM at
+/// `listen_address`, indented for a site block. Its own domain and its
+/// tunnel render the same one.
+///
+/// Caddy picks the web root per request, from what the project holds then:
+///
+/// - `public/index.php`, a Laravel or Symfony project: only `public/` is
+///   reachable, the way their own servers serve it.
+/// - `index.php` at the root, a classic PHP project: the root is the web
+///   root.
+/// - neither, a project with no PHP entry point: nothing is served, so the
+///   source tree of a Rust, Go or JavaScript project stays private.
+///
+/// A path with a segment that starts with a dot answers 404 in every case,
+/// `.env` and `.git` above all, except `/.well-known/`.
+fn native_php_site_body(project_path: &str, listen_address: &str) -> String {
+    let root = escape_caddy_value(project_path);
+    let public_root = escape_caddy_value(&Path::new(project_path).join("public").to_string_lossy());
+    format!(
+        r#"    root * `{root}`
+    @hidden {{
+        path_regexp /\.
+        not path /.well-known/*
+    }}
+    @public file /public/index.php
+    @classic file /index.php
+    handle @hidden {{
+        respond 404
+    }}
+    handle @public {{
+        root * `{public_root}`
+        php_fastcgi {listen_address}
+        file_server
+    }}
+    handle @classic {{
+        php_fastcgi {listen_address}
+        file_server
+    }}
+    handle {{
+        respond "{NO_PHP_ENTRY_POINT}" 404
+    }}"#
+    )
+}
+
+/// What a native project with no PHP entry point answers.
+const NO_PHP_ENTRY_POINT: &str =
+    "Fadogen serves this project from public/index.php or index.php, and it has neither.";
+
 fn generate_project_caddyfile_content(
     project: &Project,
     default_php_version: &str,
@@ -341,17 +389,11 @@ https://{hostname}.dev.localhost {{
             ca local
         }}
     }}
-    root * `{path}`
-    php_fastcgi {listen_address} {{
-        try_files /public{{path}} /public/index.php {{path}} /index.php
-    }}
-    file_server
+{body}
 }}
 "#,
         name = escape_caddy_value(&project.name),
-        hostname = hostname,
-        path = escape_caddy_value(&project.path),
-        listen_address = listen_address
+        body = native_php_site_body(&project.path, &listen_address),
     ))
 }
 
@@ -511,11 +553,12 @@ pub(super) fn tunnel_caddyfile_content(
     // PHP-FPM of its version.
     let upstream = match native_octane_port(project) {
         Some(port) => format!("reverse_proxy 127.0.0.1:{port}"),
-        None => format!(
-            "root * `{path}`\n    php_fastcgi {listen_address} {{\n        try_files /public{{path}} /public/index.php {{path}} /index.php\n    }}\n    file_server",
-            path = escape_caddy_value(&project.path),
-            listen_address = crate::domain::services::php::service::fpm_address(php_version)?,
-        ),
+        None => native_php_site_body(
+            &project.path,
+            &crate::domain::services::php::service::fpm_address(php_version)?,
+        )
+        .trim_start()
+        .to_string(),
     };
     let content = format!(
         r#"# Tunnel proxy for project: {name}
@@ -767,6 +810,25 @@ mod tests {
             content.contains("reverse_proxy 127.0.0.1:20001"),
             "{content}"
         );
+    }
+
+    #[test]
+    fn a_native_project_serves_the_same_site_on_its_domain_and_its_tunnel() {
+        // The tunnel publishes the project to the internet, so it must never
+        // serve more than the local domain does: both render one body, whose
+        // behavior native_site_tests.rs qualifies against a real Caddy.
+        let native = project("shop", "/Users/dev/projects/shop", DevMode::Native);
+        let body = native_php_site_body(
+            &native.path,
+            &crate::domain::services::php::service::fpm_address("8.4").unwrap(),
+        );
+        let domain = generate_project_caddyfile_content(&native, "8.4").unwrap();
+        let tunnel = tunnel_caddyfile_content(&native, "shop.example.com", None, "8.4").unwrap();
+        assert!(domain.contains(&body), "{domain}");
+        assert!(tunnel.contains(body.trim_start()), "{tunnel}");
+        // No fallback onto the project root for a project with a public/.
+        assert!(!body.contains("try_files"), "{body}");
+        assert!(body.contains("@public file /public/index.php"), "{body}");
     }
 
     #[test]
