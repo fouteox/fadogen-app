@@ -502,6 +502,116 @@ jobs:
           }
           if ($status -ne 0) { exit 1 }
 
+  php-arm64-package:
+    strategy:
+      fail-fast: false
+      matrix:
+        thread: [nts, ts]
+    name: PHP Arm64 package with PECL (${{ matrix.thread }})
+    runs-on: windows-11-arm
+    timeout-minutes: 150
+    env:
+      REDIS_VERSION: 6.3.0
+      XDEBUG_VERSION: 3.5.3
+    steps:
+      - name: Fetch the SDK, PHP and the PECL sources
+        shell: pwsh
+        env:
+          THREAD: ${{ matrix.thread }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force C:\pb, C:\pb\obj, C:\pb\pecl | Out-Null
+          git clone --depth 1 https://github.com/php/php-sdk-binary-tools C:\php-sdk
+          Invoke-WebRequest "https://windows.php.net/downloads/releases/php-$env:PHP_VERSION-src.zip" -OutFile C:\pb\src.zip
+          Expand-Archive C:\pb\src.zip -DestinationPath C:\pb\src
+          $source = (Get-ChildItem C:\pb\src -Recurse -Depth 1 -Filter buildconf.bat | Select-Object -First 1).DirectoryName
+          "source: $source"
+          foreach ($shim in 'ext\bcmath\libbcmath\src\xsse.h', 'Zend\zend_simd.h') {
+            $file = Join-Path $source $shim
+            if (-not (Test-Path $file)) { continue }
+            $text = Get-Content $file -Raw
+            Set-Content $file $text.Replace('defined(__aarch64__) || defined(_M_ARM64)', 'defined(__aarch64__)') -NoNewline
+          }
+          # The Windows build system adds the extensions it finds in ..\pecl
+          # beside the source tree.
+          $pecl = Join-Path (Split-Path $source -Parent) 'pecl'
+          New-Item -ItemType Directory -Force $pecl | Out-Null
+          foreach ($ext in @{ name = 'redis'; version = $env:REDIS_VERSION }, @{ name = 'xdebug'; version = $env:XDEBUG_VERSION }) {
+            $tgz = "C:\pb\$($ext.name).tgz"
+            Invoke-WebRequest "https://pecl.php.net/get/$($ext.name)-$($ext.version).tgz" -OutFile $tgz
+            tar -xzf $tgz -C $pecl
+            Rename-Item (Join-Path $pecl "$($ext.name)-$($ext.version)") $ext.name
+          }
+          Get-ChildItem $pecl | ForEach-Object { "pecl: $($_.Name)" }
+          $zts = if ($env:THREAD -eq 'ts') { '--enable-zts' } else { '--disable-zts' }
+          "PHP_SOURCE_DIR=$source" | Add-Content $env:GITHUB_ENV
+          Invoke-WebRequest "https://raw.githubusercontent.com/php/php-src/php-$env:PHP_VERSION/Zend/bench.php" -OutFile C:\pb\bench.php
+          @(
+            '@echo off'
+            "cd /d $source"
+            "cmd /c phpsdk_deps --update --no-backup --branch $env:PHP_BRANCH --stability stable --deps C:\pb\deps --crt vs17"
+            'if errorlevel 1 exit /b 3'
+            'cmd /c buildconf.bat --force'
+            'if errorlevel 1 exit /b 3'
+            "cmd /c configure.bat --enable-snapshot-build --disable-debug-pack --without-analyzer $zts --enable-object-out-dir=C:\pb\obj --with-php-build=C:\pb\deps --disable-test-ini"
+            'if errorlevel 1 exit /b 3'
+            'nmake /NOLOGO'
+            'if errorlevel 1 exit /b 3'
+            'nmake /NOLOGO snap'
+            'if errorlevel 1 exit /b 3'
+            'exit /b 0'
+          ) | Set-Content -Encoding ascii C:\pb\task.bat
+
+      - name: Build and package PHP for Arm64
+        shell: cmd
+        timeout-minutes: 120
+        run: C:\php-sdk\phpsdk-starter.bat -c vs17 -a arm64 -s 14.44 -t C:\pb\task.bat
+
+      - name: Inspect and run the package
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-PeMachine([string] $path) {
+            $stream = [IO.File]::OpenRead($path)
+            try {
+              $reader = [IO.BinaryReader]::new($stream)
+              $stream.Position = 0x3C
+              $stream.Position = $reader.ReadInt32() + 4
+              '0x{0:X4}' -f $reader.ReadUInt16()
+            } finally {
+              $stream.Dispose()
+            }
+          }
+          $zips = Get-ChildItem C:\pb\obj -Recurse -Filter *.zip
+          $zips | ForEach-Object { "$($_.FullName) $([math]::Round($_.Length / 1MB, 1)) MB" }
+          $main = $zips | Where-Object { $_.Name -match '^php-[0-9.]+(-nts)?-Win32-.*\.zip$' } | Select-Object -First 1
+          if (-not $main) { throw 'nmake snap left no PHP zip' }
+          Expand-Archive $main.FullName C:\pb\dist
+          $files = Get-ChildItem C:\pb\dist -Recurse -Include *.exe, *.dll
+          "binaries in the zip: $($files.Count)"
+          $foreign = $files | Where-Object { (Get-PeMachine $_.FullName) -ne '0xAA64' }
+          if ($foreign) { $foreign | ForEach-Object { "not Arm64: $($_.FullName) $(Get-PeMachine $_.FullName)" } }
+          'root: ' + ((Get-ChildItem C:\pb\dist -File).Name -join ' ')
+          $env:PATH = "C:\Windows\System32"
+          $php = 'C:\pb\dist\php.exe'
+          & $php -n -v
+          $extensions = Get-ChildItem C:\pb\dist\ext -Filter 'php_*.dll' | ForEach-Object { $_.BaseName.Substring(4) }
+          "shared extensions: $($extensions.Count): $($extensions -join ' ')"
+          $failed = @()
+          foreach ($extension in $extensions) {
+            $directive = if ($extension -eq 'xdebug' -or $extension -eq 'opcache') { 'zend_extension' } else { 'extension' }
+            $said = & $php -n -d "extension_dir=C:\pb\dist\ext" -d "$directive=$extension" -r "exit(extension_loaded('$extension') ? 0 : 1);" 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) { $failed += $extension; "${extension}: exit $LASTEXITCODE $said" }
+          }
+          "loaded: $($extensions.Count - $failed.Count) of $($extensions.Count)"
+          & $php -n -d extension_dir=C:\pb\dist\ext -d extension=redis -d zend_extension=xdebug -v
+          & $php -n -d extension_dir=C:\pb\dist\ext -d extension=redis -r 'echo phpversion("redis"), PHP_EOL;'
+          & $php -n C:\pb\bench.php
+          if ($foreign) { throw 'the zip carries binaries that are not Arm64' }
+          if ($failed | Where-Object { $_ -ne 'pdo_firebird' }) { throw "did not load: $($failed -join ' ')" }
+
   wsl:
     name: WSL and the Arm64 Podman
     runs-on: windows-11-arm
