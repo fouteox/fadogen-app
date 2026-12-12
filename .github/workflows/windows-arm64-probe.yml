@@ -354,15 +354,17 @@ jobs:
           # The source archive holds the tree at its root or under one directory.
           $source = (Get-ChildItem C:\pb\src -Recurse -Depth 1 -Filter buildconf.bat | Select-Object -First 1).DirectoryName
           "source: $source"
-          # The NEON path of bcmath's SSE shim uses GCC inline assembly and
-          # NEON macros MSVC rejects. Leaving _M_ARM64 out of its guards
-          # builds the scalar path, as on any target without SIMD.
-          $xsse = Join-Path $source 'ext\bcmath\libbcmath\src\xsse.h'
-          if (Test-Path $xsse) {
-            $text = Get-Content $xsse -Raw
+          # The NEON path of the SSE shim, bcmath's xsse.h in 8.5 and
+          # Zend/zend_simd.h since 8.6, uses GCC inline assembly and NEON
+          # macros MSVC rejects. Leaving _M_ARM64 out of its guards builds
+          # the scalar path, as on any target without SIMD.
+          foreach ($shim in 'ext\bcmath\libbcmath\src\xsse.h', 'Zend\zend_simd.h') {
+            $file = Join-Path $source $shim
+            if (-not (Test-Path $file)) { continue }
+            $text = Get-Content $file -Raw
             $patched = $text.Replace('defined(__aarch64__) || defined(_M_ARM64)', 'defined(__aarch64__)')
-            "xsse.h guards rewritten: $(($text.Length - $patched.Length) / ' || defined(_M_ARM64)'.Length)"
-            Set-Content $xsse $patched -NoNewline
+            "${shim}: guards rewritten $(($text.Length - $patched.Length) / ' || defined(_M_ARM64)'.Length)"
+            Set-Content $file $patched -NoNewline
           }
           # The same bench.php as the x64 jobs, whatever branch builds.
           Invoke-WebRequest "https://raw.githubusercontent.com/php/php-src/php-$env:PHP_VERSION/Zend/bench.php" -OutFile C:\pb\bench.php
@@ -391,6 +393,8 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $php = Get-ChildItem C:\pb\obj -Recurse -Filter php.exe -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $php) { throw 'the build left no php.exe' }
           $out = $php.DirectoryName
@@ -407,9 +411,19 @@ jobs:
           $extensions = Get-ChildItem $out -Filter 'php_*.dll' | ForEach-Object { $_.BaseName.Substring(4) }
           "shared extensions built: $($extensions.Count)"
           $extensions -join ' '
-          $loads = $extensions | ForEach-Object { '-d'; "extension=$_" }
-          & $php.FullName -n -d "extension_dir=$out" @loads -r 'echo implode(" ", get_loaded_extensions()), PHP_EOL;'
+          # Each extension loads alone, so one that fails names itself.
+          $failed = [System.Collections.Generic.List[string]]::new()
+          foreach ($extension in $extensions) {
+            try {
+              & $php.FullName -n -d "extension_dir=$out" -d "extension=$extension" -r "exit(extension_loaded('$extension') ? 0 : 1);" 2>&1 | Out-Null
+            } catch {
+              $failed.Add($extension)
+            }
+          }
+          "shared extensions loaded: $($extensions.Count - $failed.Count) of $($extensions.Count)"
+          if ($failed.Count) { "failed to load: $($failed -join ' ')" }
           & $php.FullName -n C:\pb\bench.php
+          if ($failed.Count) { throw 'some shared extensions did not load' }
 
   wsl:
     name: WSL and the Arm64 Podman
