@@ -591,6 +591,12 @@ jobs:
           $main = $zips | Where-Object { $_.Name -match '^php-[0-9.]+(-nts)?-Win32-.*\.zip$' } | Select-Object -First 1
           if (-not $main) { throw 'nmake snap left no PHP zip' }
           Expand-Archive $main.FullName C:\pb\dist
+          # `nmake snap` packs the PECL extensions in their own ZIP.
+          $peclZip = $zips | Where-Object { $_.Name -like 'pecl-*.zip' } | Select-Object -First 1
+          if (-not $peclZip) { throw 'nmake snap left no PECL zip' }
+          Expand-Archive $peclZip.FullName C:\pb\pecl-dist
+          'pecl zip: ' + ((Get-ChildItem C:\pb\pecl-dist -Recurse -File).Name -join ' ')
+          Get-ChildItem C:\pb\pecl-dist -Recurse -Filter 'php_*.dll' | Copy-Item -Destination C:\pb\dist\ext
           $files = Get-ChildItem C:\pb\dist -Recurse -Include *.exe, *.dll
           "binaries in the zip: $($files.Count)"
           $foreign = $files | Where-Object { (Get-PeMachine $_.FullName) -ne '0xAA64' }
