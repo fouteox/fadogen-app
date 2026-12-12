@@ -395,31 +395,49 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          function Get-PeMachine([string] $path) {
+            $stream = [IO.File]::OpenRead($path)
+            try {
+              $reader = [IO.BinaryReader]::new($stream)
+              $stream.Position = 0x3C
+              $stream.Position = $reader.ReadInt32() + 4
+              '0x{0:X4}' -f $reader.ReadUInt16()
+            } finally {
+              $stream.Dispose()
+            }
+          }
           $php = Get-ChildItem C:\pb\obj -Recurse -Filter php.exe -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $php) { throw 'the build left no php.exe' }
           $out = $php.DirectoryName
           "output: $out"
-          $stream = [IO.File]::OpenRead($php.FullName)
-          $reader = [IO.BinaryReader]::new($stream)
-          $stream.Position = 0x3C
-          $stream.Position = $reader.ReadInt32() + 4
-          'php.exe machine: 0x{0:X4}' -f $reader.ReadUInt16()
-          $stream.Dispose()
+          "php.exe machine: $(Get-PeMachine $php.FullName)"
           $env:PATH = "C:\pb\deps\bin;$out;$env:PATH"
+          # pdo_firebird links fbclient.dll, the Firebird client.
+          # The Arm64 deps series has an fbclient package: put its DLL on the PATH if it brings one.
+          $fbclient = Get-ChildItem C:\pb\deps -Recurse -Filter fbclient.dll -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($fbclient) {
+            "fbclient.dll: $($fbclient.FullName), machine $(Get-PeMachine $fbclient.FullName)"
+            $env:PATH = "$($fbclient.DirectoryName);$env:PATH"
+          } else {
+            'fbclient.dll: not in the deps'
+          }
           & $php.FullName -n -v
           & $php.FullName -n -m
           $extensions = Get-ChildItem $out -Filter 'php_*.dll' | ForEach-Object { $_.BaseName.Substring(4) }
           "shared extensions built: $($extensions.Count)"
           $extensions -join ' '
-          # Each extension loads alone, so one that fails names itself.
+          # Each extension loads alone, so one that fails names itself with what PHP printed.
           $failed = [System.Collections.Generic.List[string]]::new()
+          $PSNativeCommandUseErrorActionPreference = $false
           foreach ($extension in $extensions) {
-            try {
-              & $php.FullName -n -d "extension_dir=$out" -d "extension=$extension" -r "exit(extension_loaded('$extension') ? 0 : 1);" 2>&1 | Out-Null
-            } catch {
+            $said = & $php.FullName -n -d "extension_dir=$out" -d "extension=$extension" -r "exit(extension_loaded('$extension') ? 0 : 1);" 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) {
               $failed.Add($extension)
+              "${extension} did not load, exit $LASTEXITCODE"
+              $said
             }
           }
+          $PSNativeCommandUseErrorActionPreference = $true
           "shared extensions loaded: $($extensions.Count - $failed.Count) of $($extensions.Count)"
           if ($failed.Count) { "failed to load: $($failed -join ' ')" }
           & $php.FullName -n C:\pb\bench.php
