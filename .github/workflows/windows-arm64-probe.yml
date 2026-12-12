@@ -330,7 +330,7 @@ jobs:
           "building PHP $version with $crt"
           git clone --depth 1 https://github.com/php/php-sdk-binary-tools C:\php-sdk
           Get-Content C:\php-sdk\VERSION
-          New-Item -ItemType Directory -Force C:\pb | Out-Null
+          New-Item -ItemType Directory -Force C:\pb, C:\pb\obj | Out-Null
           Invoke-WebRequest "https://windows.php.net/downloads/releases/php-$version-src.zip" -OutFile C:\pb\src.zip
           Expand-Archive C:\pb\src.zip -DestinationPath C:\pb\src
           # The source archive holds the tree at its root or under one directory.
@@ -398,24 +398,35 @@ jobs:
             $env:WSL_UTF8 = '1'
             try { wsl @args } finally { Remove-Item Env:WSL_UTF8 }
           }
+          function Show-Features {
+            foreach ($feature in 'VirtualMachinePlatform', 'Microsoft-Windows-Subsystem-Linux', 'Microsoft-Hyper-V') {
+              $state = Get-WindowsOptionalFeature -Online -FeatureName $feature -ErrorAction SilentlyContinue
+              "${feature}: $(if ($state) { "$($state.State), restart needed $($state.RestartNeeded)" } else { 'unknown' })"
+            }
+          }
           '== virtualization'
-          Get-CimInstance Win32_Processor | Format-List VirtualizationFirmwareEnabled, VMMonitorModeExtensions, SecondLevelAddressTranslationExtensions
           Get-CimInstance Win32_ComputerSystem | Format-List HypervisorPresent
-          Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform, Microsoft-Windows-Subsystem-Linux, Microsoft-Hyper-V -ErrorAction SilentlyContinue | Format-Table FeatureName, State
+          Show-Features
           '== wsl'
           Invoke-Wsl --version
           "exit $LASTEXITCODE"
-          # The windows-11-arm image ships no WSL, unlike windows-2025. The
-          # install below tells whether a hosted Arm64 runner can get one
-          # without the restart a fresh optional feature asks for.
+          # The windows-11-arm image ships no WSL, unlike windows-2025, and
+          # the inbox wsl.exe refused --install --web-download. The release
+          # package of WSL tells whether a hosted Arm64 runner can get one
+          # without the restart a disabled optional feature asks for.
           '== wsl install'
-          Invoke-Wsl --install --no-distribution --web-download
-          "exit $LASTEXITCODE"
+          $release = Invoke-RestMethod https://api.github.com/repos/microsoft/WSL/releases/latest
+          $asset = $release.assets | Where-Object name -like '*arm64.msi' | Select-Object -First 1
+          "WSL release $($release.tag_name): $($asset.name)"
+          $msi = Join-Path $env:RUNNER_TEMP 'wsl.msi'
+          Invoke-WebRequest $asset.browser_download_url -OutFile $msi
+          $install = Start-Process msiexec.exe -ArgumentList '/i', $msi, '/quiet', '/norestart', '/l*v', (Join-Path $env:RUNNER_TEMP 'wsl-install.log') -PassThru -Wait
+          "msiexec exit $($install.ExitCode)"
+          Show-Features
           Invoke-Wsl --version
           "exit $LASTEXITCODE"
           Invoke-Wsl --status
           "exit $LASTEXITCODE"
-          Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform, Microsoft-Windows-Subsystem-Linux -ErrorAction SilentlyContinue | Format-Table FeatureName, State, RestartNeeded
           '== podman client'
           $work = Join-Path $env:RUNNER_TEMP 'podman'
           New-Item -ItemType Directory -Force $work | Out-Null
