@@ -253,7 +253,7 @@ jobs:
           # is enough to run them there.
           foreach ($tls in 'default', 'skip-ssl') {
             foreach ($major in '10', '11', '12') {
-              Measure-Step "MariaDB $major x64, TLS $tls: install, start, query" {
+              Measure-Step "MariaDB $major x64, TLS ${tls}: install, start, query" {
                 $port = 3300 + [int]$major + $(if ($tls -eq 'default') { 0 } else { 10 })
                 $entry = $services.mariadb.$major
                 $root = Get-Package $entry.filename $entry.sha256
