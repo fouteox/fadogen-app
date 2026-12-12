@@ -6,8 +6,9 @@ name: Windows Arm64 probe
 #
 # - app: the backend built, linted and tested for aarch64-pc-windows-msvc, and
 #   for x86_64-pc-windows-msvc run under the x64 emulation of Windows on Arm.
-# - emulated-services: the x64 builds binaries.fadogen.app publishes today,
-#   started and queried on the Arm64 host through that emulation.
+# - x64-services: the x64 builds binaries.fadogen.app publishes today,
+#   started and queried on the Arm64 host through that emulation, and on
+#   windows-2025 as the native x64 reference.
 # - php-arm64: PHP built for Arm64 with the official PHP SDK and the Arm64
 #   dependencies windows.php.net publishes, which ship no Arm64 PHP itself.
 # - wsl: the Arm64 Podman client and its WSL machine, which the Container
@@ -104,9 +105,13 @@ jobs:
           FADOGEN_SERVICE_FIXTURES: "1"
         run: cargo test --locked --lib --target ${{ matrix.target }} native_services_tests -- --ignored --nocapture --test-threads=1
 
-  emulated-services:
-    name: x64 services under emulation
-    runs-on: windows-11-arm
+  x64-services:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-11-arm, windows-2025]
+    name: x64 services on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
       - name: Start and query each x64 build
@@ -188,9 +193,10 @@ jobs:
             }
           }
 
-          function Wait-Port([int] $port) {
+          function Wait-Port([int] $port, $server) {
             $deadline = (Get-Date).AddSeconds(180)
             while ((Get-Date) -lt $deadline) {
+              if ($server -and $server.HasExited) { throw "the server exited before listening on $port" }
               $client = [Net.Sockets.TcpClient]::new()
               try { $client.Connect('127.0.0.1', $port); return } catch { Start-Sleep -Milliseconds 500 } finally { $client.Dispose() }
             }
@@ -222,11 +228,11 @@ jobs:
             & "$php\php-cgi.exe" -n -v
             & "$php\php-cli.exe" -n -d "extension_dir=$php\ext" -d extension=intl -d extension=mbstring -d extension=openssl -d extension=pdo_mysql -d extension=pdo_pgsql -d extension=sodium -d extension=gd -d extension=curl -d extension=zip -r 'foreach (["intl","mbstring","openssl","pdo_mysql","pdo_pgsql","sodium","gd","curl","zip"] as $e) echo $e, "=", var_export(extension_loaded($e), true), PHP_EOL;'
           }
-          Measure-Step "PHP $env:PHP_BRANCH x64: Zend/bench.php under emulation" {
+          Measure-Step "PHP $env:PHP_BRANCH x64: Zend/bench.php" {
             & "$php\php-cli.exe" -n $bench
           }
 
-          Measure-Step 'PHP 8.6 x64: Zend/bench.php under emulation' {
+          Measure-Step 'PHP 8.6 x64: Zend/bench.php' {
             $entry = $phpCatalogue.'8.6'
             $root = Get-Package $entry.filename $entry.sha256
             & "$root\php-cli.exe" -n -v
@@ -242,16 +248,20 @@ jobs:
             & $exe php-cli -r 'echo PHP_VERSION, " ", php_uname("m"), PHP_EOL;'
           }
 
-          Measure-Step 'MariaDB 11 x64: install, start, query' {
-            $entry = $services.mariadb.'11'
-            $root = Get-Package $entry.filename $entry.sha256
-            Show-Machine "$root\bin\mariadbd.exe"
-            $data = Join-Path $work 'mariadb-data'
-            & "$root\bin\mysql_install_db.exe" "--datadir=$data"
-            Start-Server 'mariadb' "$root\bin\mariadbd.exe" "--datadir=$data", '--port=3307', '--bind-address=127.0.0.1', '--skip-grant-tables', '--console' | Out-Null
-            try { Wait-Port 3307 } catch { Show-Logs 'mariadb'; throw }
-            & "$root\bin\mariadb.exe" -uroot '--host=127.0.0.1' '--port=3307' -e 'SELECT VERSION(), @@version_compile_machine; CREATE DATABASE probe; CREATE TABLE probe.t (id INT PRIMARY KEY, v VARCHAR(32)) ENGINE=InnoDB; INSERT INTO probe.t WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 50000) SELECT n, MD5(n) FROM s; SELECT COUNT(*), SUM(id) FROM probe.t;'
-            try { & "$root\bin\mariadb-admin.exe" -uroot '--host=127.0.0.1' '--port=3307' shutdown } catch { "shutdown: $_" }
+          foreach ($major in '10', '11', '12') {
+            Measure-Step "MariaDB $major x64: install, start, query" {
+              $port = 3300 + [int]$major
+              $entry = $services.mariadb.$major
+              $root = Get-Package $entry.filename $entry.sha256
+              Show-Machine "$root\bin\mariadbd.exe"
+              $data = Join-Path $work "mariadb-$major-data"
+              & "$root\bin\mysql_install_db.exe" "--datadir=$data"
+              # The arguments the app starts MariaDB with on Windows.
+              $server = Start-Server "mariadb-$major" "$root\bin\mariadbd.exe" "--datadir=$data", "--port=$port", '--bind-address=127.0.0.1', '--skip-grant-tables', '--console'
+              try { Wait-Port $port $server } catch { Show-Logs "mariadb-$major"; throw }
+              & "$root\bin\mariadb.exe" -uroot '--host=127.0.0.1' "--port=$port" -e 'SELECT VERSION(), @@version_compile_machine; CREATE DATABASE probe; CREATE TABLE probe.t (id INT PRIMARY KEY, v VARCHAR(32)) ENGINE=InnoDB; INSERT INTO probe.t WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 50000) SELECT n, MD5(n) FROM s; SELECT COUNT(*), SUM(id) FROM probe.t;'
+              try { & "$root\bin\mariadb-admin.exe" -uroot '--host=127.0.0.1' "--port=$port" shutdown } catch { "shutdown: $_" }
+            }
           }
 
           Measure-Step 'MySQL 8 x64: initialize, start, query' {
@@ -260,8 +270,8 @@ jobs:
             Show-Machine "$root\bin\mysqld.exe"
             $data = Join-Path $work 'mysql-data'
             & "$root\bin\mysqld.exe" --initialize-insecure "--datadir=$data" --console
-            Start-Server 'mysql' "$root\bin\mysqld.exe" "--datadir=$data", '--port=3308', '--bind-address=127.0.0.1', '--mysqlx=OFF', '--console' | Out-Null
-            try { Wait-Port 3308 } catch { Show-Logs 'mysql'; throw }
+            $server = Start-Server 'mysql' "$root\bin\mysqld.exe" "--datadir=$data", '--port=3308', '--bind-address=127.0.0.1', '--mysqlx=OFF', '--console'
+            try { Wait-Port 3308 $server } catch { Show-Logs 'mysql'; throw }
             & "$root\bin\mysql.exe" -uroot '--host=127.0.0.1' '--port=3308' -e 'SELECT VERSION(), @@version_compile_machine; CREATE DATABASE probe; CREATE TABLE probe.t (id INT PRIMARY KEY, v VARCHAR(32)); SET SESSION cte_max_recursion_depth = 100000; INSERT INTO probe.t WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 50000) SELECT n, MD5(n) FROM s; SELECT COUNT(*), SUM(id) FROM probe.t;'
             try { & "$root\bin\mysqladmin.exe" -uroot '--host=127.0.0.1' '--port=3308' shutdown } catch { "shutdown: $_" }
           }
@@ -274,7 +284,8 @@ jobs:
             & "$root\bin\initdb.exe" -D $data -U postgres -A trust -E UTF8
             # pg_ctl drops the administrator rights PostgreSQL refuses, and
             # runs in the background so the server never meets the pipeline.
-            Start-Server 'pg' "$root\bin\pg_ctl.exe" '-D', $data, '-o', '"-p 5433 -c listen_addresses=127.0.0.1"', '-l', (Join-Path $work 'pg.log'), 'start' | Out-Null
+            # It exits once the server runs, so only the port is awaited.
+            $server = Start-Server 'pg' "$root\bin\pg_ctl.exe" '-D', $data, '-o', '"-p 5433 -c listen_addresses=127.0.0.1"', '-l', (Join-Path $work 'pg.log'), 'start'
             try { Wait-Port 5433 } catch { Show-Logs 'pg'; throw }
             & "$root\bin\psql.exe" -h 127.0.0.1 -p 5433 -U postgres -c 'SELECT version();' -c 'CREATE TABLE t AS SELECT g AS id, md5(g::text) AS v FROM generate_series(1, 50000) g;' -c 'SELECT COUNT(*), SUM(id) FROM t;'
             try { & "$root\bin\pg_ctl.exe" -D $data -w stop } catch { "shutdown: $_" }
@@ -284,8 +295,8 @@ jobs:
             $entry = $services.redis.'8'
             $root = Get-Package $entry.filename $entry.sha256
             Show-Machine "$root\redis-server.exe"
-            Start-Server 'redis' "$root\redis-server.exe" '--port', '6380', '--bind', '127.0.0.1' | Out-Null
-            try { Wait-Port 6380 } catch { Show-Logs 'redis'; throw }
+            $server = Start-Server 'redis' "$root\redis-server.exe" '--port', '6380', '--bind', '127.0.0.1'
+            try { Wait-Port 6380 $server } catch { Show-Logs 'redis'; throw }
             & "$root\redis-cli.exe" -p 6380 ping
             & "$root\redis-cli.exe" -p 6380 info server | Select-String 'redis_version|arch_bits|os:'
             if (Test-Path "$root\redis-benchmark.exe") { & "$root\redis-benchmark.exe" -p 6380 -q -n 20000 -t set,get }
@@ -336,7 +347,7 @@ jobs:
           # The source archive holds the tree at its root or under one directory.
           $source = (Get-ChildItem C:\pb\src -Recurse -Depth 1 -Filter buildconf.bat | Select-Object -First 1).DirectoryName
           "source: $source"
-          # The same bench.php as the emulated job, whatever branch builds.
+          # The same bench.php as the x64 jobs, whatever branch builds.
           Invoke-WebRequest "https://raw.githubusercontent.com/php/php-src/php-$env:PHP_VERSION/Zend/bench.php" -OutFile C:\pb\bench.php
           # The task runs inside the SDK shell, which sets PHP_SDK_ARCH and
           # the Visual Studio environment of the Arm64 host.
