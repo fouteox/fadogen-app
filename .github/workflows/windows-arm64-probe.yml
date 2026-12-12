@@ -358,7 +358,10 @@ jobs:
             # carries the 14.44 toolset of Visual Studio 2022, which the SDK
             # selects by -s.
             $crt = 'vs17'; $branch = '8.5'; $toolset = '-s 14.44'
+            # LF endings as in the release archives: the runner's Git would
+            # check the tests out with CRLF, which heredoc tests read back.
             git init -q C:\pb\src
+            git -C C:\pb\src config core.autocrlf false
             git -C C:\pb\src fetch -q --depth 1 https://github.com/php/php-src refs/pull/24314/head
             git -C C:\pb\src checkout -q FETCH_HEAD
             "pull request 24314 at $(git -C C:\pb\src rev-parse HEAD)"
@@ -490,8 +493,14 @@ jobs:
           & $php.FullName -n run-tests.php -p $php.FullName -n -q -j4 --show-diff ext/bcmath ext/standard/tests/strings ext/standard/tests/url 2>&1 |
             Select-String -Pattern '^(Tests |Number of tests|Tests failed|Tests passed|Tests skipped|Tests warned|FAIL |TEST RESULT|Time taken)' |
             ForEach-Object { $_.Line }
-          "run-tests exit: $LASTEXITCODE"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $status = $LASTEXITCODE
+          "run-tests exit: $status"
+          # The first diffs say whether a failure is the build's or the test's.
+          Get-ChildItem ext -Recurse -Filter *.diff | Select-Object -First 5 | ForEach-Object {
+            "--- $($_.FullName)"
+            Get-Content $_.FullName -TotalCount 30
+          }
+          if ($status -ne 0) { exit 1 }
 
   wsl:
     name: WSL and the Arm64 Podman
