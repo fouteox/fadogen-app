@@ -398,6 +398,8 @@ async fn a_classic_php_project_serves_its_root_but_no_dotfile() {
     write(&root, "index.php", "<?php");
     write(&root, "style.css", "p{}");
     write(&root, ".well-known/security.txt", "Contact: a@b.c");
+    write(&root, ".well-known/.env", "planted-secret");
+    write(&root, ".well-known/acme/.git/config", "planted-secret");
     let (port, _caddy) = serve(dir.path(), &root).await;
 
     let front = format!("php:{}", root.join("index.php").display());
@@ -407,7 +409,13 @@ async fn a_classic_php_project_serves_its_root_but_no_dotfile() {
         get(port, "/.well-known/security.txt").await,
         (200, "Contact: a@b.c".into())
     );
-    for path in ["/.env", "/%2eenv", "/.git/config"] {
+    for path in [
+        "/.env",
+        "/%2eenv",
+        "/.git/config",
+        "/.well-known/.env",
+        "/.well-known/acme/.git/config",
+    ] {
         assert_refused(get(port, path).await, path);
     }
 }

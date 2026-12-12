@@ -337,7 +337,8 @@ pub(crate) fn project_hostname_slug(project: &Project) -> String {
 ///   source tree of a Rust, Go or JavaScript project stays private.
 ///
 /// A path with a segment that starts with a dot answers 404 in every case,
-/// `.env` and `.git` above all, except `/.well-known/`.
+/// `.env` and `.git` above all. `/.well-known/` is the one exception, and
+/// a dot segment below it is refused too.
 fn native_php_site_body(project_path: &str, listen_address: &str) -> String {
     let root = escape_caddy_value(project_path);
     let public_root = escape_caddy_value(&Path::new(project_path).join("public").to_string_lossy());
@@ -345,7 +346,7 @@ fn native_php_site_body(project_path: &str, listen_address: &str) -> String {
         r#"    root * `{root}`
     @hidden {{
         path_regexp /\.
-        not path /.well-known/*
+        not path_regexp ^/\.well-known(/[^./][^/]*)*/?$
     }}
     @public file /public/index.php
     @classic file /index.php
