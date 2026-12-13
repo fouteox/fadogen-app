@@ -94,7 +94,7 @@ hex = "0.4"
 fastrand = "2"
 
 # BIP-39 mnemonic seed phrases
-bip39 = "2"
+bip39 = "3"
 hkdf = "0.13"
 bech32 = "0.12"
 
