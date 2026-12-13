@@ -82,7 +82,7 @@ thiserror = "2"
 gix = { version = "0.91", default-features = false, features = ["dirwalk", "sha1"] }
 
 # Encryption (age format) + Ed25519 signatures
-age = { version = "0.11", features = ["armor"] }
+age = { version = "0.13", features = ["armor"] }
 ed25519-dalek = "3"
 getrandom = "0.4"
 base64 = "0.23"
