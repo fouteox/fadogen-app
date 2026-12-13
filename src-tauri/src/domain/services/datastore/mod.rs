@@ -15,6 +15,8 @@ mod init;
 pub mod manager;
 pub mod model;
 pub mod ports;
+#[cfg(all(test, windows))]
+mod published_mariadb_tests;
 pub mod repository;
 pub mod service;
 

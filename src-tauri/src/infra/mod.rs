@@ -20,6 +20,7 @@ pub mod files;
 pub mod http;
 pub mod keychain;
 pub mod paths;
+pub mod pe;
 pub mod pid;
 #[cfg(target_os = "linux")]
 pub mod pkexec;
