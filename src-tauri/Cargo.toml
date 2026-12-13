@@ -105,7 +105,7 @@ bech32 = "0.12"
 # safe.
 iroh = "1"
 iroh-gossip = "0.101"
-if-addrs = "0.15"
+if-addrs = "0.16"
 tokio-util = "0.7"
 futures-lite = "2"
 bytes = "1"
