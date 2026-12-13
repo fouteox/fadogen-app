@@ -6,7 +6,7 @@ toolchain go1.27.4
 
 require (
 	github.com/google/go-licenses/v2 v2.0.1
-	golang.org/x/mod v0.43.0
+	golang.org/x/mod v0.44.0
 )
 
 require (
@@ -16,8 +16,8 @@ require (
 	github.com/google/licenseclassifier/v2 v2.0.0 // indirect
 	github.com/sergi/go-diff v1.2.0 // indirect
 	go.opencensus.io v0.24.0 // indirect
-	golang.org/x/net v0.61.0 // indirect
-	golang.org/x/sync v0.24.0 // indirect
-	golang.org/x/tools v0.52.0 // indirect
+	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/tools v0.53.0 // indirect
 	k8s.io/klog/v2 v2.90.1 // indirect
 )
