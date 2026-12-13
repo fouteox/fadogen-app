@@ -83,6 +83,9 @@ async fn each_published_mariadb_starts_and_answers() {
     majors.sort_by(|a, b| a.0.cmp(b.0));
     assert!(!majors.is_empty());
 
+    // Every major runs before the verdict, so one failure does not hide
+    // whether the others start.
+    let mut failures = Vec::new();
     for (major, published) in majors {
         let root = tempfile::tempdir().expect("a temp dir");
         let binary_dir = install(root.path(), major, &published.filename, &published.sha256).await;
@@ -126,17 +129,28 @@ async fn each_published_mariadb_starts_and_answers() {
         let _ = child.kill();
         let _ = child.wait();
         let output = std::fs::read_to_string(&log).unwrap_or_default();
-        let version = version.unwrap_or_else(|| {
-            panic!(
-                "MariaDB {} must answer on {port}:\n{output}",
+        let Some(version) = version else {
+            failures.push(format!(
+                "MariaDB {} did not answer on {port}:\n{output}",
                 published.latest
-            )
-        });
+            ));
+            continue;
+        };
         println!(
             "[bench] MariaDB {} answered as {version} in {:?}",
             published.latest,
             started.elapsed()
         );
-        assert!(version.starts_with(&published.latest), "{version}");
+        // MariaDB 10 prefixes its version with 5.5.5- for old clients.
+        if !version
+            .trim_start_matches("5.5.5-")
+            .starts_with(&published.latest)
+        {
+            failures.push(format!(
+                "MariaDB {} answered as {version}",
+                published.latest
+            ));
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
