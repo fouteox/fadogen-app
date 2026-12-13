@@ -1,7 +1,7 @@
 name: Cross-target
 
-# Builds, lints and tests the backend on macOS and on Windows, the two targets
-# ci.yml, which runs on Linux, never compiles. Runs on GitHub-hosted runners,
+# Builds, lints and tests the backend on macOS and on Windows, x64 and Arm64,
+# the targets ci.yml, which runs on Linux, never compiles. Runs on GitHub-hosted runners,
 # free for a public repository, on every pull request: Fadogen is developed
 # and validated without the maintainer's Mac, so a cfg(target_os = "macos")
 # or cfg(windows) path that only compiled locally would go untested until a
@@ -33,14 +33,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [macos, windows]
+        include:
+          - target: macos
+            runner: macos-26
+          - target: windows
+            runner: windows-2025
+          - target: windows-arm64
+            runner: windows-11-arm
     name: rust (${{ matrix.target }})
     # Pinned images rather than -latest, so a new image is a reviewed change.
-    # Both compile for their own host, aarch64-apple-darwin and
-    # x86_64-pc-windows-msvc, the targets release.yml ships. macOS arm64
-    # runners have no nested virtualization, so nothing that starts a VM runs
-    # there.
-    runs-on: ${{ matrix.target == 'macos' && 'macos-26' || 'windows-2025' }}
+    # Each compiles for its own host, aarch64-apple-darwin,
+    # x86_64-pc-windows-msvc and aarch64-pc-windows-msvc, the targets
+    # release.yml ships. Neither the macOS arm64 runners nor windows-11-arm
+    # have nested virtualization, so nothing that starts a VM runs there.
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     env:
       RUSTUP_MAX_RETRIES: 10
@@ -75,9 +81,10 @@ jobs:
 
       # aws-lc-sys assembles its x86_64 Windows sources with NASM and panics
       # when it finds none. The runner image is not relied on to ship NASM, so
-      # the prebuilt objects the crate publishes are used instead.
+      # the prebuilt objects the crate publishes are used instead. Its Arm64
+      # sources need no NASM.
       - name: Use the prebuilt NASM objects of aws-lc-sys
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && runner.arch == 'X64'
         run: echo "AWS_LC_SYS_PREBUILT_NASM=1" >> "$GITHUB_ENV"
 
       # The bundle.resources globs of tauri.conf.json must each match a file,

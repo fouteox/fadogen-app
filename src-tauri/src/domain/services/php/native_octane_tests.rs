@@ -852,8 +852,11 @@ mod job {
         assert_eq!(pings.len(), 1, "{pings:?}");
 
         group.kill();
+        // The job stops counting a killed process before the kernel tears it
+        // down, and until then IsProcessInJob still places it in the job: the
+        // wait covers both, as Windows on Arm's x64 emulation showed.
         for _ in 0..50 {
-            if !group.runs() {
+            if !group.runs() && pings_in(&group).is_empty() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
