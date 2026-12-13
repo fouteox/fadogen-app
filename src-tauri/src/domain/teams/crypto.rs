@@ -1,13 +1,14 @@
 //! Cryptographic utilities for team blob encryption/decryption.
 //!
-//! Provides AGE encryption (single and multi-recipient) and Ed25519 signing.
+//! Provides hybrid post-quantum age encryption (single and multi-recipient) and
+//! Ed25519 signing.
 
 use std::io::{Read, Write};
 
 use age::{
     Decryptor, Encryptor,
     armor::ArmoredReader,
-    x25519::{Identity, Recipient},
+    pq::{Identity, Recipient},
 };
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use ed25519_dalek::{Signer, Verifier};

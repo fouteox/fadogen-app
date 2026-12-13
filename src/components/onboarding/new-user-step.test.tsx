@@ -12,7 +12,7 @@ afterEach(() => {
 });
 
 const IDENTITY: GeneratedIdentity = {
-  publicKey: "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq",
+  publicKey: "age1pq1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq",
   mnemonic: "abandon ability able about above absent absorb abstract absurd abuse access accident",
 };
 

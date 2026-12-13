@@ -3,7 +3,7 @@
 //! Pure functions for key generation via mnemonic seed phrases,
 //! plus keychain integration via the credentials module.
 
-use age::x25519::Identity;
+use age::pq::Identity;
 use bech32::{Bech32, Hrp};
 use hkdf::Hkdf;
 use sha2::Sha256;
@@ -38,11 +38,7 @@ pub struct GeneratedIdentity {
 
 /// Generates a new 12-word BIP-39 mnemonic phrase.
 pub fn generate_mnemonic() -> Result<String> {
-    let mut entropy = [0u8; 16]; // 128 bits → 12 words
-    getrandom::fill(&mut entropy)
-        .map_err(|e| IdentityError::Identity(format!("Failed to generate entropy: {e}")))?;
-
-    let mnemonic = bip39::Mnemonic::from_entropy(&entropy)
+    let mnemonic = bip39::Mnemonic::generate(bip39::WordCount::Words12)
         .map_err(|e| IdentityError::Identity(format!("Failed to create mnemonic: {e}")))?;
 
     Ok(mnemonic.to_string())
@@ -53,8 +49,9 @@ pub fn generate_mnemonic() -> Result<String> {
 /// Derivation chain:
 /// 1. Mnemonic → PBKDF2-HMAC-SHA512 seed (BIP-39 standard, empty passphrase)
 /// 2. Seed → HKDF-SHA256(salt="fadogen", info="age-identity-v1") → 32 bytes
-/// 3. 32 bytes → bech32(hrp="age-secret-key-") → AGE-SECRET-KEY-1...
-/// 4. Parse as age Identity → extract public key
+/// 3. 32 bytes → bech32(hrp="age-secret-key-pq-") → AGE-SECRET-KEY-PQ-1...
+/// 4. Parse as a hybrid post-quantum age Identity, whose secret key is that
+///    32-byte seed → extract the age1pq1... public key
 pub fn derive_keypair_from_mnemonic(mnemonic: &str) -> Result<KeyPair> {
     let parsed: bip39::Mnemonic = mnemonic
         .parse()
@@ -70,7 +67,7 @@ pub fn derive_keypair_from_mnemonic(mnemonic: &str) -> Result<KeyPair> {
         .map_err(|e| IdentityError::Identity(format!("HKDF expansion failed: {e}")))?;
 
     // Encode as bech32 with age secret key HRP
-    let hrp = Hrp::parse("age-secret-key-")
+    let hrp = Hrp::parse("age-secret-key-pq-")
         .map_err(|e| IdentityError::Identity(format!("Invalid HRP: {e}")))?;
     let secret_key_str = bech32::encode::<Bech32>(hrp, &key_bytes)
         .map_err(|e| IdentityError::Identity(format!("Bech32 encoding failed: {e}")))?;
@@ -213,8 +210,8 @@ mod tests {
         let mnemonic = generate_mnemonic().unwrap();
         let kp = derive_keypair_from_mnemonic(&mnemonic).unwrap();
 
-        assert!(kp.public_key.starts_with("age1"));
-        assert!(kp.private_key.starts_with("AGE-SECRET-KEY-1"));
+        assert!(kp.public_key.starts_with("age1pq1"));
+        assert!(kp.private_key.starts_with("AGE-SECRET-KEY-PQ-1"));
     }
 
     #[test]
@@ -248,7 +245,7 @@ mod tests {
     fn test_generate_identity() {
         let identity = generate_identity().unwrap();
 
-        assert!(identity.public_key.starts_with("age1"));
+        assert!(identity.public_key.starts_with("age1pq1"));
         assert_eq!(identity.mnemonic.split_whitespace().count(), 12);
 
         // Verify mnemonic derives back to the same public key
@@ -323,7 +320,7 @@ mod tests {
 
         assert_eq!(kp1.public_key, kp2.public_key);
         assert_eq!(kp1.private_key, kp2.private_key);
-        assert!(kp1.public_key.starts_with("age1"));
-        assert!(kp1.private_key.starts_with("AGE-SECRET-KEY-1"));
+        assert!(kp1.public_key.starts_with("age1pq1"));
+        assert!(kp1.private_key.starts_with("AGE-SECRET-KEY-PQ-1"));
     }
 }
