@@ -7,11 +7,6 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
-/// `IMAGE_FILE_MACHINE_AMD64`.
-pub const AMD64: u16 = 0x8664;
-/// `IMAGE_FILE_MACHINE_ARM64`.
-pub const ARM64: u16 = 0xAA64;
-
 /// The machine field of the PE image at `path`, `None` when the file is not
 /// a PE image.
 pub fn machine(path: &Path) -> io::Result<Option<u16>> {
@@ -41,18 +36,29 @@ fn read_all(image: &mut impl Read, buffer: &mut [u8]) -> io::Result<bool> {
     }
 }
 
-/// The machine of the images this app was built as.
+/// The native machine of the Windows host, which an x64 build of the app
+/// running emulated on Arm64 does not share: `IsWow64Process2` names it.
+#[cfg(windows)]
 fn host_machine() -> Option<u16> {
-    match std::env::consts::ARCH {
-        "x86_64" => Some(AMD64),
-        "aarch64" => Some(ARM64),
-        _ => None,
-    }
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, IsWow64Process2};
+
+    let mut process = 0u16;
+    let mut native = 0u16;
+    // SAFETY: the pseudo handle of the current process needs no closing, and
+    // both out pointers are valid for the call.
+    let answered = unsafe { IsWow64Process2(GetCurrentProcess(), &mut process, &mut native) };
+    (answered != 0).then_some(native)
+}
+
+#[cfg(not(windows))]
+fn host_machine() -> Option<u16> {
+    None
 }
 
 /// Whether the executable at `path` runs under emulation on this host: a
-/// Windows image whose machine differs from the app's own. An image that
-/// cannot be read, and any executable outside Windows, reads as native.
+/// Windows image whose machine differs from the native machine of the
+/// host. An image that cannot be read, and any executable outside Windows,
+/// reads as native.
 pub fn runs_emulated(path: &Path) -> bool {
     if !cfg!(windows) {
         return false;
@@ -71,6 +77,11 @@ pub fn runs_emulated(path: &Path) -> bool {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    /// `IMAGE_FILE_MACHINE_AMD64`.
+    const AMD64: u16 = 0x8664;
+    /// `IMAGE_FILE_MACHINE_ARM64`.
+    const ARM64: u16 = 0xAA64;
 
     fn image(machine: u16) -> Vec<u8> {
         let mut bytes = vec![0u8; 0x80];
@@ -113,13 +124,21 @@ mod tests {
     }
 
     #[test]
-    fn the_test_binary_itself_runs_natively() {
-        // The running test executable is built for this host, so it is never
-        // emulated, on Windows as anywhere else.
+    fn the_test_binary_runs_emulated_when_built_for_another_machine() {
+        // Cross-target builds the tests for the runner's own machine, so they
+        // run natively there. An x64 build run on Arm64 Windows reads as
+        // emulated, which is the case the app's own x64 build is in.
         let me = std::env::current_exe().unwrap();
-        assert!(!runs_emulated(&me));
+        let built_for = match std::env::consts::ARCH {
+            "aarch64" => ARM64,
+            _ => AMD64,
+        };
         if cfg!(windows) {
-            assert_eq!(machine(&me).unwrap(), host_machine());
+            assert_eq!(machine(&me).unwrap(), Some(built_for));
+            let host = host_machine().expect("IsWow64Process2 answers");
+            assert_eq!(runs_emulated(&me), host != built_for);
+        } else {
+            assert!(!runs_emulated(&me));
         }
     }
 
