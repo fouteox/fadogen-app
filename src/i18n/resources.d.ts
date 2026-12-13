@@ -116,7 +116,7 @@ export default interface Resources {
     "Connecting to the team admin...": "Connecting to the team admin...",
     "Connecting...": "Connecting...",
     "Container": "Container",
-    "Container mode is only available on Linux, on Windows and on macOS with Apple silicon": "Container mode is only available on Linux, on Windows and on macOS with Apple silicon",
+    "Container mode is only available on Linux, on Windows x64 and on macOS with Apple silicon": "Container mode is only available on Linux, on Windows x64 and on macOS with Apple silicon",
     "Continue": "Continue",
     "Copied": "Copied",
     "Copied!": "Copied!",

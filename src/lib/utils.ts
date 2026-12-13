@@ -107,7 +107,7 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       });
     case "containerModeUnsupportedPlatform":
       return i18n.t(
-        "Container mode is only available on Linux, on Windows and on macOS with Apple silicon",
+        "Container mode is only available on Linux, on Windows x64 and on macOS with Apple silicon",
       );
     case "wslProbeFailed":
       return i18n.t("WSL could not be probed: {{detail}}", { detail: interp(args.detail) });

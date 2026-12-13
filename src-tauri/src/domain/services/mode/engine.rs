@@ -42,12 +42,16 @@ impl Platform {
         }
     }
 
-    /// macOS on Apple silicon, Linux and Windows run the Container mode.
-    /// Neither Linux nor Windows takes a list of versions or an architecture
-    /// guard: the version floor, the WSL probe and the write probe guard a
-    /// host no bench measured (ADR 0025).
+    /// macOS on Apple silicon, Linux and Windows on x86_64 run the Container
+    /// mode. Linux takes no list of distributions nor an architecture guard,
+    /// and Windows no list of versions: the version floor, the WSL probe and
+    /// the write probe guard a host no bench measured (ADR 0025). Windows on
+    /// Arm64 stays closed: its Machine needs nested virtualization, which no
+    /// hosted runner offers, so no bench can qualify it.
     pub fn supports_container_mode(self) -> bool {
-        self == Self::MACOS_ARM64 || self.os == "linux" || self.os == "windows"
+        self == Self::MACOS_ARM64
+            || self.os == "linux"
+            || (self.os == "windows" && self.arch == "x86_64")
     }
 
     /// Whether the Machine of this platform is a WSL distribution, which
@@ -467,21 +471,36 @@ mod tests {
     }
 
     #[test]
-    fn windows_runs_the_container_mode_on_either_architecture() {
-        // As on Linux, no list of versions and no architecture guard: the
-        // version floor, the WSL probe and the write probe are the guards
-        // of an unmeasured host.
-        for platform in [WINDOWS_X64, WINDOWS_ARM64] {
-            assert!(platform.supports_container_mode(), "{platform:?}");
-            let status = evaluate(
-                platform,
-                &Probe::Found("6.1.2".into()),
-                &WslProbe::Found(WslStatus::Ready),
-            );
-            assert_eq!(status.unavailable_reason, None, "{platform:?}");
-            assert!(status.platform_supported);
-            assert!(status.require_available().is_ok());
-        }
+    fn windows_runs_the_container_mode_on_x86_64() {
+        // As on Linux, no list of versions: the version floor, the WSL probe
+        // and the write probe are the guards of an unmeasured host.
+        assert!(WINDOWS_X64.supports_container_mode());
+        let status = evaluate(
+            WINDOWS_X64,
+            &Probe::Found("6.1.2".into()),
+            &WslProbe::Found(WslStatus::Ready),
+        );
+        assert_eq!(status.unavailable_reason, None);
+        assert!(status.platform_supported);
+        assert!(status.require_available().is_ok());
+    }
+
+    #[test]
+    fn windows_on_arm64_is_closed_even_with_podman_and_wsl_ready() {
+        // No bench can qualify it: the Machine needs nested virtualization,
+        // which the hosted Arm64 runner lacks.
+        assert!(!WINDOWS_ARM64.supports_container_mode());
+        let status = evaluate(
+            WINDOWS_ARM64,
+            &Probe::Found("6.1.2".into()),
+            &WslProbe::Found(WslStatus::Ready),
+        );
+        assert_eq!(
+            status.unavailable_reason,
+            Some(ContainerModeBlocker::PlatformUnsupported)
+        );
+        assert!(!status.platform_supported);
+        assert!(status.require_available().is_err());
     }
 
     #[test]
