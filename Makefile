@@ -152,11 +152,16 @@ else
 		echo "secret-tool is missing: the Secret Service entry $(DEV_ID) / $(KEYCHAIN_ACCOUNT) is left in place"; \
 		exit 1; \
 	}
-	@# clear skips locked items, so the search unlocks them first, and a
-	@# search that still finds the entry afterwards fails the reset.
+	@# clear skips locked items, so the search unlocks them first. Only the
+	@# last search decides: it fails when the Secret Service does not answer,
+	@# and it still lists the entry, locked or not, when the entry survived.
 	@secret-tool search --unlock service "$(DEV_ID)" username "$(KEYCHAIN_ACCOUNT)" >/dev/null 2>&1; \
-	secret-tool clear service "$(DEV_ID)" username "$(KEYCHAIN_ACCOUNT)"; \
-	if [ -n "$$(secret-tool search service "$(DEV_ID)" username "$(KEYCHAIN_ACCOUNT)" 2>/dev/null)" ]; then \
+	secret-tool clear service "$(DEV_ID)" username "$(KEYCHAIN_ACCOUNT)" 2>/dev/null; \
+	if ! remaining="$$(secret-tool search service "$(DEV_ID)" username "$(KEYCHAIN_ACCOUNT)" 2>/dev/null)"; then \
+		echo "The Secret Service did not answer: the entry $(DEV_ID) / $(KEYCHAIN_ACCOUNT) may be left in place"; \
+		exit 1; \
+	fi; \
+	if [ -n "$$remaining" ]; then \
 		echo "The Secret Service entry $(DEV_ID) / $(KEYCHAIN_ACCOUNT) is still there: unlock its collection and retry"; \
 		exit 1; \
 	fi; \
