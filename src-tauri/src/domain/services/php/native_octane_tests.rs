@@ -758,9 +758,17 @@ mod supervision {
     #[tokio::test]
     async fn a_port_held_by_another_program_refuses_the_start() {
         let root = tempfile::tempdir().unwrap();
-        let launch = fake_launch(root.path(), "sleep 600", 22400);
         // This test process holds the server port: not a PHP, never killed.
-        let _held = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, launch.port)).unwrap();
+        // Another test can take the port fake_launch found free before the
+        // bind, so the search goes on past it.
+        let mut from = 22400;
+        let (launch, _held) = loop {
+            let launch = fake_launch(root.path(), "sleep 600", from);
+            match TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, launch.port)) {
+                Ok(held) => break (launch, held),
+                Err(_) => from = launch.port + 2,
+            }
+        };
         let servers = NativeOctaneServers::default();
         let error = servers.start(launch).await.expect_err("the port is taken");
         assert!(
