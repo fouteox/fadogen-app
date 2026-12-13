@@ -17,7 +17,7 @@ Environnement de développement local pour projets Laravel, Symfony et SPA : ser
 
 Les ressources ont trois usages distincts :
 
-- [src/assets/logo.svg](src/assets/logo.svg) : logo sans texte sur fond transparent, utilisé dans l'application et pour les icônes Windows/Linux.
+- [src/assets/logo.svg](src/assets/logo.svg) : logo sans texte sur fond transparent, utilisé pour les icônes Windows/Linux et par le logo animé.
 - [src/assets/Fadogen.icon](src/assets/Fadogen.icon) : icône macOS éditable dans [Icon Composer](https://developer.apple.com/icon-composer/), avec fond natif et quatre groupes SVG : boîtier, disque, bras et moyeu, poignée. Les SVG partagent un canevas de 1024 × 1024 et ne contiennent ni masque extérieur arrondi ni ombre portée précalculée. Les découpes du disque restent transparentes. Le bras et le moyeu forment un seul contour fermé, avec un coude de rayon 50 pour une largeur de 48 ; les reflets Liquid Glass restent activés sur les quatre groupes.
 - [src/assets/tray-icon.svg](src/assets/tray-icon.svg) : symbole noir et transparent, dessiné pour les 18 points de la barre de menus macOS. Le cercle de 14 points utilise un seul masque ; la manivelle de 2 points conserve un dégagement de 1,25 point. Le rendu est calculé à 144 × 144 pixels puis réduit avec prise en compte de l'alpha à 36 × 36 pixels pour Retina. Le système applique sa couleur via le mode template.
 
@@ -47,7 +47,8 @@ un canevas vectoriel carré et sont décoratifs par défaut. Fournir `aria-label
 `aria-labelledby` pour une icône porteuse d'information sans libellé adjacent.
 MariaDB, SQLite et Scaleway utilisent une variante monochrome en thème sombre.
 
-La barre latérale utilise directement `src/assets/logo.svg` : maintenir le clic, Espace ou Entrée fait tourner
+Le logo animé, `src/components/app-logo.tsx`, n'est affiché sur aucun écran pour l'instant : son sort reste à décider.
+Il utilise directement `src/assets/logo.svg` : maintenir le clic, Espace ou Entrée fait tourner
 la manivelle et joue le jingle. Le bras tourne dans le plan du disque ; la poignée suit son
 extrémité en gardant son axe parallèle à celui du moyeu. Le boîtier et le disque restent fixes.
 Le rayon de la manivelle permet un tour complet sans que la poignée descende sous les pieds.

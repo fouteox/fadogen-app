@@ -18,7 +18,6 @@ import {
   SidebarSeparator,
 } from "@/components/ui/sidebar";
 import { TeamSelector } from "@/components/teams/team-selector";
-import { AppLogo } from "@/components/app-logo";
 import {
   LayoutDashboard,
   Globe,
@@ -70,7 +69,6 @@ function AppSidebar() {
       {macOS && <div data-tauri-drag-region className="h-8 w-full shrink-0" />}
 
       <SidebarHeader>
-        <AppLogo className="ml-1" />
         <TeamSelector />
       </SidebarHeader>
 

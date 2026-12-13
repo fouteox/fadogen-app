@@ -7,6 +7,9 @@ import { cn } from "@/lib/utils";
 
 type LogoInput = { pointer: number } | { key: string };
 
+// TODO: decide what becomes of this animated logo and its jingle. No screen
+// renders it: either give it a place in the app, or delete this component with
+// `lib/jingle.ts`, `lib/logo-motion.ts` and their tests.
 /** Holding the mark drives the crank; releasing it lets the shaft coast. */
 export function AppLogo({ className }: { className?: string }) {
   const { t } = useTranslation();
