@@ -164,6 +164,34 @@ const UNCOVERED_EXEMPTIONS: { file: string; because: string }[] = [
     file: "src-tauri/icons/android/values/ic_launcher_background.xml",
     because: "emitted by the Tauri icon tooling alongside the PNGs",
   },
+  {
+    file: "src/assets/logo.svg",
+    because: "vector artwork, reviewed by looking at the rendered logo and icons",
+  },
+  {
+    file: "src/assets/tray-icon.svg",
+    because: "vector artwork, reviewed by looking at the rendered logo and icons",
+  },
+  {
+    file: "src/assets/Fadogen.icon/Assets/01-case.svg",
+    because: "vector artwork, reviewed by looking at the rendered logo and icons",
+  },
+  {
+    file: "src/assets/Fadogen.icon/Assets/02-wheel.svg",
+    because: "vector artwork, reviewed by looking at the rendered logo and icons",
+  },
+  {
+    file: "src/assets/Fadogen.icon/Assets/03-crank.svg",
+    because: "vector artwork, reviewed by looking at the rendered logo and icons",
+  },
+  {
+    file: "src/assets/Fadogen.icon/Assets/04-grip.svg",
+    because: "vector artwork, reviewed by looking at the rendered logo and icons",
+  },
+  {
+    file: "src/assets/Fadogen.icon/icon.json",
+    because: "written by Icon Composer, reviewed by opening the document there",
+  },
 ];
 
 const config: { include?: string[]; exclude?: string[]; rules: Rule[] } =
