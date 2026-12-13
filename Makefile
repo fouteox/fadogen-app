@@ -148,11 +148,17 @@ ifeq ($(UNAME),Darwin)
 		echo "No keychain entry (dev)"; \
 	fi
 else
-	@if command -v secret-tool >/dev/null 2>&1; then \
-		secret-tool clear service "$(DEV_ID)" username "$(KEYCHAIN_ACCOUNT)" && \
-		echo "Secret Service entry deleted (dev)"; \
-	else \
+	@command -v secret-tool >/dev/null 2>&1 || { \
 		echo "secret-tool is missing: the Secret Service entry $(DEV_ID) / $(KEYCHAIN_ACCOUNT) is left in place"; \
 		exit 1; \
-	fi
+	}
+	@# clear skips locked items, so the search unlocks them first, and a
+	@# search that still finds the entry afterwards fails the reset.
+	@secret-tool search --unlock service "$(DEV_ID)" username "$(KEYCHAIN_ACCOUNT)" >/dev/null 2>&1; \
+	secret-tool clear service "$(DEV_ID)" username "$(KEYCHAIN_ACCOUNT)"; \
+	if [ -n "$$(secret-tool search service "$(DEV_ID)" username "$(KEYCHAIN_ACCOUNT)" 2>/dev/null)" ]; then \
+		echo "The Secret Service entry $(DEV_ID) / $(KEYCHAIN_ACCOUNT) is still there: unlock its collection and retry"; \
+		exit 1; \
+	fi; \
+	echo "Secret Service entry deleted (dev)"
 endif
