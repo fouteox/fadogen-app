@@ -75,12 +75,12 @@
     "i18next-cli": "^1.97.0",
     "pngjs": "7.0.0",
     "typescript": "^7.0.2",
-    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.2000",
     "vite-plus": "1.10.0",
     "webdriverio": "^10.2.0"
   },
   "overrides": {
-    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0"
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.2000"
   },
   "packageManager": "bun@1.4.4"
 }

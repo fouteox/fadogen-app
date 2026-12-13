@@ -82,7 +82,7 @@ thiserror = "2"
 gix = { version = "0.91", default-features = false, features = ["dirwalk", "sha1"] }
 
 # Encryption (age format) + Ed25519 signatures
-age = { version = "0.11", features = ["armor"] }
+age = { version = "0.13", default-features = false, features = ["armor"] }
 ed25519-dalek = "3"
 getrandom = "0.4"
 base64 = "0.23"
@@ -94,7 +94,7 @@ hex = "0.4"
 fastrand = "2"
 
 # BIP-39 mnemonic seed phrases
-bip39 = "3"
+bip39 = { version = "3", features = ["rand"] }
 hkdf = "0.13"
 bech32 = "0.12"
 

@@ -1,11 +1,20 @@
 import path from "path";
 import { defineConfig } from "vite-plus";
+import type { PluginOption } from "vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { FRONTEND_NOTICE } from "./scripts/bundled-licenses";
 
 const host = process.env.TAURI_DEV_HOST;
+
+// Typed up front: inferred inline, the three plugin return types make the
+// comparison with UserConfig exceed the checker's depth limit (TS2321).
+const plugins: PluginOption[] = [
+  tanstackRouter({ target: "react", autoCodeSplitting: true }),
+  react(),
+  tailwindcss(),
+];
 
 // https://vitejs.dev/config/
 // Plain object rather than `defineConfig(async () => ({...}))`: nothing here
@@ -43,7 +52,7 @@ export default defineConfig({
       "src/assets/*.icon/icon.json",
     ],
   },
-  plugins: [tanstackRouter({ target: "react", autoCodeSplitting: true }), react(), tailwindcss()],
+  plugins,
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
