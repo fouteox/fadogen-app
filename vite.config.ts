@@ -40,6 +40,7 @@ export default defineConfig({
       // Golden outputs, compared byte for byte.
       "scripts/tests/golden/**",
       "src-tauri/src/domain/servers/deployment/testdata/**",
+      "src/assets/*.icon/icon.json",
     ],
   },
   plugins: [tanstackRouter({ target: "react", autoCodeSplitting: true }), react(), tailwindcss()],
