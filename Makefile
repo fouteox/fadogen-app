@@ -7,6 +7,11 @@ else
   DEV_DIR := $(HOME)/.local/share/$(DEV_ID)
 endif
 
+# The app keeps every credential in one keychain entry, service DEV_ID and
+# account "credentials", see src-tauri/src/infra/keychain.rs. It outlives the
+# data directory, so a reset deletes it too.
+KEYCHAIN_ACCOUNT := credentials
+
 # Where the disposable VM qualification writes its logs.
 VM_LOGS ?= /tmp/fadogen-deployment-qualification
 
@@ -32,7 +37,7 @@ help:
 	@echo "make test-linux-bench  The Container mode code on a disposable Linux Incus VM, ~40 minutes"
 	@echo "                       LINUX_BENCH_DISTRO=debian, fedora, ubuntu or ubuntu-desktop"
 	@echo ""
-	@echo "make reset             Delete the dev application data"
+	@echo "make reset             Delete the dev application data and keychain entry"
 
 # Nothing here needs a service installed, a container engine or a VM.
 test: test-rust test-services test-front test-python test-go
@@ -136,3 +141,30 @@ test-linux-bench:
 reset:
 	rm -rf "$(DEV_DIR)/"
 	@echo "Application data deleted (dev)"
+ifeq ($(UNAME),Darwin)
+	@if security find-generic-password -s "$(DEV_ID)" -a "$(KEYCHAIN_ACCOUNT)" >/dev/null 2>&1; then \
+		security delete-generic-password -s "$(DEV_ID)" -a "$(KEYCHAIN_ACCOUNT)" >/dev/null && \
+		echo "Keychain entry deleted (dev)"; \
+	else \
+		echo "No keychain entry (dev)"; \
+	fi
+else
+	@command -v secret-tool >/dev/null 2>&1 || { \
+		echo "secret-tool is missing: the Secret Service entry $(DEV_ID) / $(KEYCHAIN_ACCOUNT) is left in place"; \
+		exit 1; \
+	}
+	@# clear skips locked items, so the search unlocks them first. Only the
+	@# last search decides: it fails when the Secret Service does not answer,
+	@# and it still lists the entry, locked or not, when the entry survived.
+	@secret-tool search --unlock service "$(DEV_ID)" username "$(KEYCHAIN_ACCOUNT)" >/dev/null 2>&1; \
+	secret-tool clear service "$(DEV_ID)" username "$(KEYCHAIN_ACCOUNT)" 2>/dev/null; \
+	if ! remaining="$$(secret-tool search service "$(DEV_ID)" username "$(KEYCHAIN_ACCOUNT)" 2>/dev/null)"; then \
+		echo "The Secret Service did not answer: the entry $(DEV_ID) / $(KEYCHAIN_ACCOUNT) may be left in place"; \
+		exit 1; \
+	fi; \
+	if [ -n "$$remaining" ]; then \
+		echo "The Secret Service entry $(DEV_ID) / $(KEYCHAIN_ACCOUNT) is still there: unlock its collection and retry"; \
+		exit 1; \
+	fi; \
+	echo "Secret Service entry deleted (dev)"
+endif

@@ -161,7 +161,7 @@ fn postgresql_command(binary_dir: &Path, data_dir: &Path) -> (PathBuf, Vec<Strin
 }
 
 /// Initializes MariaDB data directory.
-async fn init_mariadb(name: &str, binary_dir: &Path, data_dir: &Path) -> Result<()> {
+pub(super) async fn init_mariadb(name: &str, binary_dir: &Path, data_dir: &Path) -> Result<()> {
     let bd = binary_dir.to_path_buf();
     let dd = data_dir.to_path_buf();
     run_init(name, &MARIADB_CONFIG, data_dir, move || {

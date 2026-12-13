@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { User, Shield, UserMinus, ChevronDown, Pencil } from "lucide-react";
 import { cn, formatShortDate } from "@/lib/utils";
-import { getMemberColorForKey, getInitials } from "@/lib/avatar-utils";
+import { getInitials, getKeyInitials, getMemberColorForKey } from "@/lib/avatar-utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -216,7 +216,7 @@ function RoleDropdown({ currentRole, onRoleChange, disabled }: RoleDropdownProps
 
 function MemberAvatar({ name, publicKey }: { name: string; publicKey: string }) {
   const colorClass = getMemberColorForKey(publicKey);
-  const initials = name ? getInitials(name) : publicKey.slice(4, 6).toUpperCase();
+  const initials = name ? getInitials(name) : getKeyInitials(publicKey);
 
   return (
     <div

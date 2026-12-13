@@ -82,7 +82,7 @@ thiserror = "2"
 gix = { version = "0.91", default-features = false, features = ["dirwalk", "sha1"] }
 
 # Encryption (age format) + Ed25519 signatures
-age = { version = "0.11", features = ["armor"] }
+age = { version = "0.13", default-features = false, features = ["armor"] }
 ed25519-dalek = "3"
 getrandom = "0.4"
 base64 = "0.23"
@@ -94,7 +94,7 @@ hex = "0.4"
 fastrand = "2"
 
 # BIP-39 mnemonic seed phrases
-bip39 = "2"
+bip39 = { version = "3", features = ["rand"] }
 hkdf = "0.13"
 bech32 = "0.12"
 
@@ -105,7 +105,7 @@ bech32 = "0.12"
 # safe.
 iroh = "1"
 iroh-gossip = "0.101"
-if-addrs = "0.15"
+if-addrs = "0.16"
 tokio-util = "0.7"
 futures-lite = "2"
 bytes = "1"
@@ -165,7 +165,7 @@ tauri-plugin-updater = "2"
 # Unix signal handling
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-nix = { version = "0.31", features = ["poll", "user"] }
+nix = { version = "0.32", features = ["poll", "user"] }
 
 # macOS Security Framework (trust store)
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -192,6 +192,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_JobObjects",
   "Win32_System_Services",
+  "Win32_System_SystemInformation",
   "Win32_System_Threading",
 ] }
 

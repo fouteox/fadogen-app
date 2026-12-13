@@ -758,9 +758,17 @@ mod supervision {
     #[tokio::test]
     async fn a_port_held_by_another_program_refuses_the_start() {
         let root = tempfile::tempdir().unwrap();
-        let launch = fake_launch(root.path(), "sleep 600", 22400);
         // This test process holds the server port: not a PHP, never killed.
-        let _held = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, launch.port)).unwrap();
+        // Another test can take the port fake_launch found free before the
+        // bind, so the search goes on past it.
+        let mut from = 22400;
+        let (launch, _held) = loop {
+            let launch = fake_launch(root.path(), "sleep 600", from);
+            match TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, launch.port)) {
+                Ok(held) => break (launch, held),
+                Err(_) => from = launch.port + 2,
+            }
+        };
         let servers = NativeOctaneServers::default();
         let error = servers.start(launch).await.expect_err("the port is taken");
         assert!(
@@ -852,8 +860,11 @@ mod job {
         assert_eq!(pings.len(), 1, "{pings:?}");
 
         group.kill();
+        // The job stops counting a killed process before the kernel tears it
+        // down, and until then IsProcessInJob still places it in the job: the
+        // wait covers both, as Windows on Arm's x64 emulation showed.
         for _ in 0..50 {
-            if !group.runs() {
+            if !group.runs() && pings_in(&group).is_empty() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));

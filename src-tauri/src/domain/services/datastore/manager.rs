@@ -6,7 +6,7 @@ use crate::domain::services::core::port_check;
 use crate::domain::services::core::process::{StartupStderr, graceful_stop, wait_until_ready};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::singleton::MAX_LOG_LINES;
-use crate::infra::{command::silent_cmd, paths, pid};
+use crate::infra::{command::silent_cmd, paths, pe, pid};
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
 use crate::shared::events as typed_events;
@@ -104,7 +104,15 @@ pub async fn start_service(
     let data_dir = paths::service_data_dir(type_str, major)?;
     tokio::fs::create_dir_all(&data_dir).await?;
 
-    let config = build_command(service_type, &binary_dir, &data_dir, port);
+    let emulated = pe::runs_emulated(&binary_dir.join(service_type.primary_executable()));
+    if emulated {
+        info!(
+            "[{} {}] x64 build running under emulation",
+            service_type.display_name(),
+            major
+        );
+    }
+    let config = build_command(service_type, &binary_dir, &data_dir, port, emulated);
 
     let mut cmd = silent_cmd(&config.executable);
     cmd.args(&config.args)
@@ -319,10 +327,10 @@ pub async fn get_running_service_ids(
 // ============================================================================
 
 /// Command configuration: (executable, args, env_vars).
-struct CommandConfig {
-    executable: PathBuf,
-    args: Vec<String>,
-    env_vars: Vec<(String, String)>,
+pub(super) struct CommandConfig {
+    pub(super) executable: PathBuf,
+    pub(super) args: Vec<String>,
+    pub(super) env_vars: Vec<(String, String)>,
 }
 
 /// Arguments loading the modules the Redis bundle carries under
@@ -359,23 +367,33 @@ fn redis_module_args(binary_dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Builds command arguments for a service type.
-fn build_command(
+/// Builds command arguments for a service type. `emulated` says the
+/// executable runs under the x64 emulation of Windows on Arm64.
+pub(super) fn build_command(
     service_type: ServiceType,
     binary_dir: &Path,
     data_dir: &Path,
     port: u16,
+    emulated: bool,
 ) -> CommandConfig {
     let executable = binary_dir.join(service_type.primary_executable());
     let data_path = data_dir.to_string_lossy().to_string();
 
     let (args, env_vars) = match service_type {
         ServiceType::MariaDB | ServiceType::MySQL => {
-            let args = vec![
+            let mut args = vec![
                 format!("--datadir={}", data_dir.display()),
                 format!("--port={}", port),
                 "--bind-address=127.0.0.1".to_string(),
             ];
+
+            // Under emulation, MariaDB 11.8 and 12.3 abort at start on the
+            // TLS key they generate, "Unable to get private key", while 10.11
+            // and every native build start with TLS. The server listens on
+            // the loopback alone, so it serves without TLS there.
+            if emulated && matches!(service_type, ServiceType::MariaDB) {
+                args.push("--skip-ssl".to_string());
+            }
 
             // On Windows, --console forces error output to stderr instead of the error log file
             #[cfg(windows)]
@@ -599,6 +617,7 @@ mod tests {
             bundle.path(),
             Path::new("/data/redis"),
             6379,
+            false,
         );
 
         let loaded: Vec<&String> = config
@@ -622,8 +641,20 @@ mod tests {
     fn redis_loads_the_modules_in_a_stable_order() {
         let bundle = bundle_with_modules(&["rejson.so", "redisearch.so"]);
 
-        let first = build_command(ServiceType::Redis, bundle.path(), Path::new("/data"), 6379);
-        let second = build_command(ServiceType::Redis, bundle.path(), Path::new("/data"), 6379);
+        let first = build_command(
+            ServiceType::Redis,
+            bundle.path(),
+            Path::new("/data"),
+            6379,
+            false,
+        );
+        let second = build_command(
+            ServiceType::Redis,
+            bundle.path(),
+            Path::new("/data"),
+            6379,
+            false,
+        );
 
         assert_eq!(first.args, second.args);
     }
@@ -632,7 +663,13 @@ mod tests {
     fn redis_ignores_anything_that_is_not_a_module() {
         let bundle = bundle_with_modules(&["redisearch.so", "README.md", "libfoo.dylib"]);
 
-        let config = build_command(ServiceType::Redis, bundle.path(), Path::new("/data"), 6379);
+        let config = build_command(
+            ServiceType::Redis,
+            bundle.path(),
+            Path::new("/data"),
+            6379,
+            false,
+        );
 
         assert_eq!(
             config.args.iter().filter(|a| *a == "--loadmodule").count(),
@@ -646,7 +683,13 @@ mod tests {
         // carry no such directory. Nothing to load is not an error.
         let bundle = tempfile::tempdir().expect("temp dir");
 
-        let config = build_command(ServiceType::Redis, bundle.path(), Path::new("/data"), 6379);
+        let config = build_command(
+            ServiceType::Redis,
+            bundle.path(),
+            Path::new("/data"),
+            6379,
+            false,
+        );
 
         assert!(!config.args.iter().any(|arg| arg == "--loadmodule"));
     }
@@ -658,8 +701,27 @@ mod tests {
             Path::new("/bundles/valkey/9"),
             Path::new("/data/valkey"),
             6379,
+            false,
         );
 
         assert!(!config.args.iter().any(|arg| arg == "--loadmodule"));
+    }
+    #[test]
+    fn mariadb_serves_without_tls_under_emulation_alone() {
+        let flags = |service_type, emulated| {
+            build_command(
+                service_type,
+                Path::new("/bundles/db"),
+                Path::new("/data/db"),
+                3306,
+                emulated,
+            )
+            .args
+        };
+
+        assert!(flags(ServiceType::MariaDB, true).contains(&"--skip-ssl".to_string()));
+        assert!(!flags(ServiceType::MariaDB, false).contains(&"--skip-ssl".to_string()));
+        // MySQL starts with TLS under emulation.
+        assert!(!flags(ServiceType::MySQL, true).contains(&"--skip-ssl".to_string()));
     }
 }

@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "icons:generate": "vp exec bun scripts/generate-icons.ts",
     "setup:binaries": "vp exec bun scripts/setup-binaries.ts",
     "dev": "vp dev",
     "build": "tsc && vp build && vp exec bun scripts/stage-frontend-license.ts",
@@ -28,8 +29,8 @@
     "@base-ui/react": "^1.9.0",
     "@tailwindcss/vite": "^4.3.5",
     "@tanstack/react-form": "^1.33.6",
-    "@tanstack/react-query": "^5.108.4",
-    "@tanstack/react-router": "^1.170.46",
+    "@tanstack/react-query": "^5.108.7",
+    "@tanstack/react-router": "^1.171.0",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-autostart": "^2.7.0",
     "@tauri-apps/plugin-log": "^2.10.2",
@@ -39,8 +40,8 @@
     "@tauri-apps/plugin-updater": "^2.14.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "i18next": "^27.2.10",
-    "lucide-react": "^1.87.0",
+    "i18next": "^27.2.11",
+    "lucide-react": "^1.89.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-i18next": "^18.0.3",
@@ -53,12 +54,13 @@
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "^21.0.4",
-    "@tanstack/router-plugin": "^1.170.0",
+    "@tanstack/router-plugin": "^1.170.1",
     "@tauri-apps/cli": "^2.13.0",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@types/bun": "^1.4.5",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
+    "@types/pngjs": "^6.0.5",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
@@ -70,14 +72,15 @@
     "@wdio/tauri-service": "2.0.0-next.1",
     "@wdio/types": "^10.2.0",
     "adm-zip": "^0.6.1",
-    "i18next-cli": "^1.96.1",
+    "i18next-cli": "^1.97.0",
+    "pngjs": "7.0.0",
     "typescript": "^7.0.2",
-    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0",
-    "vite-plus": "1.9.0",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.2000",
+    "vite-plus": "1.10.0",
     "webdriverio": "^10.2.0"
   },
   "overrides": {
-    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0"
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.2000"
   },
   "packageManager": "bun@1.4.4"
 }

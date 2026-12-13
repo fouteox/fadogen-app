@@ -41,3 +41,13 @@ export function getInitials(name: string): string {
     .toUpperCase()
     .slice(0, 2);
 }
+
+const MEMBER_KEY_PREFIX = "age1pq1";
+
+/** Two characters of a member's key, read past the prefix every key shares. */
+export function getKeyInitials(publicKey: string): string {
+  const data = publicKey.startsWith(MEMBER_KEY_PREFIX)
+    ? publicKey.slice(MEMBER_KEY_PREFIX.length)
+    : publicKey;
+  return data.slice(0, 2).toUpperCase();
+}

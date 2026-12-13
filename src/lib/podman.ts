@@ -18,7 +18,7 @@ export function containerModeUnavailableReason(t: TFunction, podman: PodmanStatu
       return null;
     case "platformUnsupported":
       return t(
-        "Container mode is only available on Linux, on Windows and on macOS with Apple silicon",
+        "Container mode is only available on Linux, on Windows x64 and on macOS with Apple silicon",
       );
     case "wslUnavailable":
       return t("WSL 2 is not available on this computer");
