@@ -40,12 +40,15 @@ jobs:
             runner: ubuntu-26.04
           - platform: windows
             runner: windows-2025
+          - platform: windows-arm64
+            runner: windows-11-arm
           - platform: macos
             runner: macos-26
     name: e2e (${{ matrix.platform }})
     # Pinned images rather than -latest, so a new image is a reviewed change.
-    # Linux x64, Windows x64 and macOS arm64, three of the targets release.yml
-    # ships.
+    # Linux x64, Windows x64 and Arm64, and macOS arm64. On Windows Arm64 the
+    # app, PHP, Caddy and Mailpit run natively, and cloudflared and the
+    # databases are x64 builds under emulation.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     env:
@@ -106,7 +109,7 @@ jobs:
       # when it finds none: the prebuilt objects it publishes stand in, as in
       # cross-target.yml.
       - name: Use the prebuilt NASM objects of aws-lc-sys
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && runner.arch == 'X64'
         run: echo "AWS_LC_SYS_PREBUILT_NASM=1" >> "$GITHUB_ENV"
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0

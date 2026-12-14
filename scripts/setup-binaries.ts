@@ -69,6 +69,15 @@ const PLATFORM_CONFIGS: Record<string, PlatformConfig> = {
     mailpitAsset: "mailpit-windows-amd64.zip",
     cloudflaredAsset: "cloudflared-windows-amd64.exe",
   },
+  // cloudflared publishes no Windows Arm64 build: the x64 one runs there
+  // under the emulation of Windows on Arm.
+  "win32-arm64": {
+    targetTriple: "aarch64-pc-windows-msvc",
+    phpSapi: "cgi",
+    caddyAsset: "windows_arm64.zip",
+    mailpitAsset: "mailpit-windows-arm64.zip",
+    cloudflaredAsset: "cloudflared-windows-amd64.exe",
+  },
   "linux-x64": {
     targetTriple: "x86_64-unknown-linux-gnu",
     phpSapi: "fpm",
