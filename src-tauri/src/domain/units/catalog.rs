@@ -63,8 +63,8 @@ pub const FRANKENPHP_HTTP_PORT: u16 = 8080;
 ///
 /// The patch matters too when the copy goes from native to pod: the dump
 /// is read by the member's client, so a member older than the native
-/// server can miss what a newer patch writes. PostgreSQL 14.25, 15.20,
-/// 16.16, 17.12 and 18.7 keep a reserved `pg_attver` column option that an
+/// server can miss what a newer patch writes. PostgreSQL 15.20, 16.16,
+/// 17.12 and 18.7 keep a reserved `pg_attver` column option that an
 /// older `pg_dump` dumps as is and an older server refuses to load; from
 /// those releases on, `pg_dump` strips it and the server drops it.
 pub const MARIADB_IMAGE_REPOSITORY: &str = "docker.io/library/mariadb";
@@ -75,7 +75,6 @@ const MYSQL_IMAGE_TAGS: &[(&str, &str)] = &[("8", "8.4.13"), ("9", "9.7.4")];
 pub const POSTGRESQL_ADMIN_ROLE: &str = "_fadogen_admin";
 pub const POSTGRESQL_IMAGE_REPOSITORY: &str = "docker.io/library/postgres";
 const POSTGRESQL_IMAGE_TAGS: &[(&str, &str)] = &[
-    ("14", "14.25"),
     ("15", "15.20"),
     ("16", "16.16"),
     ("17", "17.12"),
@@ -1761,7 +1760,7 @@ mod tests {
                 POSTGRESQL_IMAGE_REPOSITORY,
                 POSTGRESQL_IMAGE_TAGS,
                 1,
-                &["14", "15", "16", "17", "18", "19"],
+                &["15", "16", "17", "18", "19"],
             ),
             (REDIS_IMAGE_REPOSITORY, REDIS_IMAGE_TAGS, 2, &["8"]),
             (VALKEY_IMAGE_REPOSITORY, VALKEY_IMAGE_TAGS, 2, &["9"]),
@@ -2581,7 +2580,6 @@ TimeoutStartSec=90
                 "fadogen-myapp-a1b2c3d4-mariadb12-data.volume",
                 "fadogen-myapp-a1b2c3d4-mysql8-data.volume",
                 "fadogen-myapp-a1b2c3d4-mysql9-data.volume",
-                "fadogen-myapp-a1b2c3d4-postgresql14-data.volume",
                 "fadogen-myapp-a1b2c3d4-postgresql15-data.volume",
                 "fadogen-myapp-a1b2c3d4-postgresql16-data.volume",
                 "fadogen-myapp-a1b2c3d4-postgresql17-data.volume",
@@ -2615,7 +2613,6 @@ TimeoutStartSec=90
                 "fadogen-myapp-a1b2c3d4-mariadb12-data.volume",
                 "fadogen-myapp-a1b2c3d4-mysql8-data.volume",
                 "fadogen-myapp-a1b2c3d4-mysql9-data.volume",
-                "fadogen-myapp-a1b2c3d4-postgresql14-data.volume",
                 "fadogen-myapp-a1b2c3d4-postgresql15-data.volume",
                 "fadogen-myapp-a1b2c3d4-postgresql16-data.volume",
                 "fadogen-myapp-a1b2c3d4-postgresql17-data.volume",
