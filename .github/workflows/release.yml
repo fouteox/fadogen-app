@@ -70,6 +70,12 @@ jobs:
           - runner: windows-latest
             target: x86_64-pc-windows-msvc
             args: --target x86_64-pc-windows-msvc
+          # NSIS alone: WiX 3, which makes the MSI, builds no Arm64 package.
+          # The NSIS installer itself runs under the x86 emulation of Windows
+          # on Arm and installs the Arm64 app.
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            args: --target aarch64-pc-windows-msvc --bundles nsis
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             args: --target x86_64-unknown-linux-gnu
@@ -286,6 +292,7 @@ jobs:
           DARWIN_AARCH64_SIG=$(download_sig "fadogen-darwin-aarch64.app.tar.gz.sig")
           WINDOWS_NSIS_SIG=$(download_sig "fadogen-windows-x64-setup.exe.sig")
           WINDOWS_MSI_SIG=$(download_sig "fadogen-windows-x64.msi.sig")
+          WINDOWS_ARM_NSIS_SIG=$(download_sig "fadogen-windows-arm64-setup.exe.sig")
           LINUX_APPIMAGE_SIG=$(download_sig "fadogen-linux-amd64.AppImage.sig")
           LINUX_DEB_SIG=$(download_sig "fadogen-linux-amd64.deb.sig")
           LINUX_RPM_SIG=$(download_sig "fadogen-linux-x86_64.rpm.sig")
@@ -306,6 +313,8 @@ jobs:
             --arg win_nsis_url "${BASE_URL}/fadogen-windows-x64-setup.exe" \
             --arg win_msi_sig "$WINDOWS_MSI_SIG" \
             --arg win_msi_url "${BASE_URL}/fadogen-windows-x64.msi" \
+            --arg win_arm_nsis_sig "$WINDOWS_ARM_NSIS_SIG" \
+            --arg win_arm_nsis_url "${BASE_URL}/fadogen-windows-arm64-setup.exe" \
             --arg linux_appimage_sig "$LINUX_APPIMAGE_SIG" \
             --arg linux_appimage_url "${BASE_URL}/fadogen-linux-amd64.AppImage" \
             --arg linux_deb_sig "$LINUX_DEB_SIG" \
@@ -327,6 +336,8 @@ jobs:
                 "windows-x86_64": { signature: $win_nsis_sig, url: $win_nsis_url },
                 "windows-x86_64-nsis": { signature: $win_nsis_sig, url: $win_nsis_url },
                 "windows-x86_64-msi": { signature: $win_msi_sig, url: $win_msi_url },
+                "windows-aarch64": { signature: $win_arm_nsis_sig, url: $win_arm_nsis_url },
+                "windows-aarch64-nsis": { signature: $win_arm_nsis_sig, url: $win_arm_nsis_url },
                 "linux-x86_64": { signature: $linux_appimage_sig, url: $linux_appimage_url },
                 "linux-x86_64-appimage": { signature: $linux_appimage_sig, url: $linux_appimage_url },
                 "linux-x86_64-deb": { signature: $linux_deb_sig, url: $linux_deb_url },
