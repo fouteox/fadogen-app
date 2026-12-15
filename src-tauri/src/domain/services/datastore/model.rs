@@ -369,30 +369,23 @@ pub struct AvailableServiceVersion {
 impl ServiceType {
     /// Returns the default credentials for this service type at the given port.
     pub fn default_credentials(&self, port: u16) -> ServiceCredentials {
-        let port_str = port.to_string();
-
+        let database = |connection: &'static str| {
+            // DB_DATABASE is per project and comes from its hostname slug.
+            vec![
+                ("DB_CONNECTION", connection.into()),
+                ("DB_HOST", "127.0.0.1".into()),
+                ("DB_PORT", port.to_string()),
+                ("DB_USERNAME", "root".into()),
+                ("DB_PASSWORD", String::new()),
+            ]
+        };
         let env_vars = match self {
-            Self::MariaDB | Self::MySQL | Self::PostgreSQL => {
-                let connection = match self {
-                    Self::MariaDB => "mariadb",
-                    Self::MySQL => "mysql",
-                    Self::PostgreSQL => "pgsql",
-                    Self::Redis | Self::Valkey => unreachable!(),
-                };
-                // No DB_DATABASE here: the database is per-project, derived
-                // from the project's hostname slug at creation, a service
-                // has no database of its own to advertise.
-                vec![
-                    ("DB_CONNECTION", connection.into()),
-                    ("DB_HOST", "127.0.0.1".into()),
-                    ("DB_PORT", port_str),
-                    ("DB_USERNAME", "root".into()),
-                    ("DB_PASSWORD", String::new()),
-                ]
-            }
+            Self::MariaDB => database("mariadb"),
+            Self::MySQL => database("mysql"),
+            Self::PostgreSQL => database("pgsql"),
             Self::Redis | Self::Valkey => vec![
                 ("REDIS_HOST", "127.0.0.1".into()),
-                ("REDIS_PORT", port_str),
+                ("REDIS_PORT", port.to_string()),
                 ("REDIS_PASSWORD", String::new()),
             ],
         };

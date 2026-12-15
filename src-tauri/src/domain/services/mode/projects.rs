@@ -494,14 +494,15 @@ async fn installed_services<'a>(
     pool: &SqlitePool,
     cached: &'a mut Option<Vec<ServiceVersion>>,
 ) -> Result<&'a [ServiceVersion]> {
-    if cached.is_none() {
-        *cached = Some(
-            datastore_repo::get_all_services(pool)
+    match cached {
+        Some(services) => Ok(services),
+        None => {
+            let services = datastore_repo::get_all_services(pool)
                 .await
-                .map_err(|e| ServiceError::InvalidInput(e.to_string()))?,
-        );
+                .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+            Ok(cached.insert(services))
+        }
     }
-    Ok(cached.as_deref().expect("just read"))
 }
 
 /// The per-project half of the resolution, shared by the bulk and single
@@ -1245,10 +1246,10 @@ async fn shared_service_ports<'a>(
     pool: &SqlitePool,
     cached: &'a mut Option<ServicePorts>,
 ) -> &'a ServicePorts {
-    if cached.is_none() {
-        *cached = Some(core_ports::fetch_service_ports(pool).await);
+    match cached {
+        Some(ports) => ports,
+        None => cached.insert(core_ports::fetch_service_ports(pool).await),
     }
-    cached.as_ref().expect("just read")
 }
 
 /// Which pods a move of this shared native service's port reaches, as a
