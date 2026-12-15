@@ -52,6 +52,7 @@ test-rust:
 test-services:
 	cd src-tauri && FADOGEN_SERVICE_FIXTURES=1 FADOGEN_DISPOSABLE_TYPESENSE_TESTS=1 FADOGEN_DISPOSABLE_GARAGE_TESTS=1 \
 		cargo test --locked --lib native_services_tests -- --ignored --test-threads=1
+	cd src-tauri && cargo test --locked --lib native_site_tests -- --ignored
 
 test-front:
 	vp exec bun test
