@@ -16,6 +16,7 @@ const BUILD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Status {
     Starting,
+    Stopped,
     Running,
     Exited { reason: String },
 }
@@ -78,14 +79,18 @@ impl Record {
         self.stop();
         self.status = Status::Exited { reason };
     }
-}
 
-impl Drop for Record {
-    fn drop(&mut self) {
+    fn shutdown(&mut self) {
         if let Some((_, task)) = self.watcher.take() {
             task.abort();
         }
         self.stop();
+    }
+}
+
+impl Drop for Record {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -125,6 +130,23 @@ impl Supervisor {
             .and_then(|project| project.get(name))
             .is_some_and(|record| record.running.is_some())
     }
+    /// One snapshot for the project list, without copying private logs across IPC.
+    pub fn activity(&self) -> BTreeMap<String, Status> {
+        self.records
+            .lock()
+            .iter()
+            .filter_map(|(id, records)| {
+                let active = records
+                    .values()
+                    .filter(|record| record.running.is_some())
+                    .max_by_key(|record| {
+                        (record.port.is_some(), record.status == Status::Running)
+                    })?;
+                Some((id.clone(), active.status.clone()))
+            })
+            .collect()
+    }
+
     pub fn views(&self, id: &str) -> Vec<ProcessView> {
         self.records
             .lock()
@@ -265,8 +287,13 @@ impl Supervisor {
     pub fn stop(&self, id: &str, name: Option<&str>) {
         let mut records = self.records.lock();
         if let Some(name) = name {
-            if let Some(project) = records.get_mut(id) {
-                project.remove(name);
+            if let Some(record) = records
+                .get_mut(id)
+                .and_then(|project| project.get_mut(name))
+            {
+                record.shutdown();
+                record.status = Status::Stopped;
+                record.generation = Arc::new(());
             }
         } else {
             records.remove(id);
@@ -311,8 +338,18 @@ mod tests {
         })
         .await
         .unwrap();
+        assert_eq!(supervisor.activity()["shop"], Status::Running);
         supervisor.stop("shop", Some("server"));
-        assert_eq!(supervisor.views("shop")[0].name, "queue");
+        let stopped = supervisor.views("shop");
+        assert_eq!(stopped[0].name, "queue");
+        assert_eq!(stopped[1].status, Status::Stopped);
+        assert!(supervisor.activity().is_empty());
+        let mut restart = Command::new("/bin/sh");
+        restart.args(["-c", "sleep 30"]);
+        supervisor
+            .start("shop", "server", &mut restart, None)
+            .unwrap();
+        assert!(supervisor.is_running("shop", "server"));
         supervisor.stop_all().await;
         assert!(supervisor.views("shop").is_empty());
     }

@@ -152,3 +152,11 @@ pub async fn start_project_processes(
     }
     Ok(())
 }
+
+#[tauri::command]
+#[specta::specta]
+pub fn project_activity(
+    state: State<'_, AppState>,
+) -> std::collections::BTreeMap<String, crate::domain::projects::processes::Status> {
+    state.projects.processes.activity()
+}
