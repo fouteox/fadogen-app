@@ -1096,9 +1096,23 @@ mod tests {
         repo: &SqliteProjectRepository,
         id: &str,
     ) -> ((u16, u16), std::net::TcpListener) {
-        let pair = ensure_octane_ports(repo, id).await.expect("ports");
-        let held = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, pair.0))
-            .expect("hold the server port");
+        // Reserve both sockets before publishing the pair. Only the server
+        // remains occupied when the fixture hands control back to the test.
+        let reserve = || {
+            std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .expect("reserve a loopback port")
+        };
+        let held = reserve();
+        let admin = reserve();
+        let pair = (
+            held.local_addr().expect("server address").port(),
+            admin.local_addr().expect("admin address").port(),
+        );
+        assert!(
+            repo.try_claim_octane_ports(id, pair.0, pair.1)
+                .await
+                .expect("claim the reserved pair")
+        );
         (pair, held)
     }
 
