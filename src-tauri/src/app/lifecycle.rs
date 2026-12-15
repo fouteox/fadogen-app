@@ -41,14 +41,11 @@ async fn shutdown_processes_async(app_handle: &tauri::AppHandle) {
 #[cfg(windows)]
 fn suppress_error_dialogs() {
     use windows_sys::Win32::System::Diagnostics::Debug::{
-        SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
+        SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX,
     };
-    // SAFETY: SetErrorMode is a Windows API that configures error dialog behavior.
-    // Using SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX suppresses error dialogs
-    // during shutdown when spawned processes fail. No memory safety concerns.
-    unsafe {
-        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    }
+    use winwrap::raw::um::errhandlingapi::SetErrorMode;
+
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
 }
 
 pub fn shutdown_processes(app_handle: &tauri::AppHandle) {

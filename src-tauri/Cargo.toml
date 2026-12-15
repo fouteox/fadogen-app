@@ -1,6 +1,12 @@
 [workspace]
 members = ["crates/fadogen-shim"]
 
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[lints]
+workspace = true
+
 [package]
 name = "fadogen"
 version = "0.1.0"
@@ -184,6 +190,7 @@ dbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] 
 [target.'cfg(target_os = "windows")'.dependencies]
 schannel = "0.1"
 wininskit = "0.1.4"
+winwrap = "0.1.1"
 winsafe = { version = "0.0.29", features = ["user"] }
 windows-native-keyring-store = "1"
 wmi = "0.18"
