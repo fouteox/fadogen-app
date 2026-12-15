@@ -349,6 +349,7 @@ pub struct ProjectsState {
     /// The native Octane servers of the projects with Octane on in the
     /// Native mode (ADR 0028), keyed by project id.
     pub native_octane: php::native_octane::NativeOctaneServers,
+    pub processes: crate::domain::projects::processes::Supervisor,
 }
 
 pub struct VpState {
@@ -429,6 +430,7 @@ impl AppState {
                 directory_watchers: Arc::new(RwLock::new(HashMap::new())),
                 octane_watchers: Arc::new(RwLock::new(HashMap::new())),
                 native_octane: Default::default(),
+                processes: Default::default(),
             },
             php: PhpState {
                 service: php::PhpService::new(pool.clone(), running_fpm.clone()),

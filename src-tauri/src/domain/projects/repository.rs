@@ -147,6 +147,7 @@ impl SqliteProjectRepository {
             container_port: None,
             octane_port: None,
             octane_admin_port: None,
+            process_port: None,
             created_at: now.clone(),
             updated_at: now,
         })
@@ -335,6 +336,28 @@ impl SqliteProjectRepository {
         Ok(())
     }
 
+    pub(super) async fn replace_process_port(
+        &self,
+        id: &str,
+        previous: Option<u16>,
+        candidate: u16,
+    ) -> Result<bool> {
+        let result = sqlx::query(
+            "UPDATE projects SET process_port = ?, updated_at = ?
+            WHERE id = ? AND process_port IS ?
+            AND NOT EXISTS (SELECT 1 FROM projects
+                WHERE ? IN (container_port, octane_port, octane_admin_port, process_port))",
+        )
+        .bind(candidate)
+        .bind(crate::infra::now_rfc3339())
+        .bind(id)
+        .bind(previous)
+        .bind(candidate)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     /// Atomically claims a published container port for a project (ADR 0014).
     /// The guarded UPDATE persists in one statement and returns false when
     /// the claim loses: either another project already holds the port, or
@@ -346,7 +369,7 @@ impl SqliteProjectRepository {
             "UPDATE projects SET container_port = ?, updated_at = ? \
              WHERE id = ? AND container_port IS NULL \
              AND NOT EXISTS (SELECT 1 FROM projects \
-                 WHERE ? IN (container_port, octane_port, octane_admin_port))",
+                 WHERE ? IN (container_port, octane_port, octane_admin_port, process_port))",
         )
         .bind(port)
         .bind(&now)
@@ -363,7 +386,7 @@ impl SqliteProjectRepository {
     pub async fn is_port_held(&self, port: u16) -> Result<bool> {
         let held: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM projects \
-             WHERE ? IN (container_port, octane_port, octane_admin_port))",
+             WHERE ? IN (container_port, octane_port, octane_admin_port, process_port))",
         )
         .bind(port)
         .fetch_one(&self.pool)
@@ -389,8 +412,8 @@ impl SqliteProjectRepository {
             "UPDATE projects SET octane_port = ?, octane_admin_port = ?, updated_at = ? \
              WHERE id = ? AND octane_port IS NULL AND octane_admin_port IS NULL \
              AND NOT EXISTS (SELECT 1 FROM projects \
-                 WHERE ? IN (container_port, octane_port, octane_admin_port) \
-                 OR ? IN (container_port, octane_port, octane_admin_port))",
+                 WHERE ? IN (container_port, octane_port, octane_admin_port, process_port) \
+                 OR ? IN (container_port, octane_port, octane_admin_port, process_port))",
         )
         .bind(port)
         .bind(admin_port)

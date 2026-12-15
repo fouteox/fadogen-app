@@ -286,41 +286,18 @@ pub fn start_octane_watcher(
     // notify reports every event under the path given to `watch`, symlinks
     // left unresolved, so the filter compares against that same path.
     // Only the most recent change matters, even while a reload is in flight.
-    let (tx, rx) = watch::channel(());
-    let filter_root = project_path.to_path_buf();
     let config_path = project_path.join("config/octane.php");
-    let callback = move |result: notify::Result<notify::Event>| {
-        let event = match result {
-            Ok(event) => event,
-            Err(error) => {
-                log::warn!(
-                    "[Octane] Watch of {} failed: {error}",
-                    filter_root.display()
-                );
-                return;
-            }
-        };
+    let filter_root = project_path.to_owned();
+    let (watcher, task) = watch_project(reload, slug, project_path, debounce, move |event| {
         if event.paths.contains(&config_path) {
-            let updated = octane_watch_paths(&filter_root);
-            *entries.write() = updated;
+            *entries.write() = octane_watch_paths(&filter_root);
         }
         let current = entries.read();
-        if event.paths.iter().any(|path| {
+        event.paths.iter().any(|path| {
             path.strip_prefix(&filter_root)
                 .is_ok_and(|relative| is_watched(&current, relative))
-        }) {
-            // The receiver closes when the watcher is dropped.
-            let _ = tx.send(());
-        }
-    };
-    let config = Config::default().with_event_kinds(EventKindMask::CORE);
-    let mut watcher = RecommendedWatcher::new(callback, config)
-        .map_err(|e| ServiceError::InitFailed(format!("octane watcher of {slug}: {e}")))?;
-    watcher
-        .watch(project_path, RecursiveMode::Recursive)
-        .map_err(|e| ServiceError::InitFailed(format!("octane watcher of {slug}: {e}")))?;
-
-    let task = tokio::spawn(run_reload_loop(reload, slug, rx, debounce));
+        })
+    })?;
 
     Ok(OctaneWatcherHandle {
         _watcher: watcher,
@@ -328,6 +305,43 @@ pub fn start_octane_watcher(
         server: OctaneServer::Pod,
         watch_entries,
     })
+}
+
+pub(crate) fn watch_project(
+    reload: OctaneReload,
+    slug: String,
+    project_path: &Path,
+    debounce: Duration,
+    matches: impl Fn(&notify::Event) -> bool + Send + 'static,
+) -> Result<(RecommendedWatcher, tokio::task::JoinHandle<()>)> {
+    let (tx, rx) = watch::channel(());
+    let filter_root = project_path.to_path_buf();
+    let callback = move |result: notify::Result<notify::Event>| {
+        let event = match result {
+            Ok(event) => event,
+            Err(error) => {
+                log::warn!(
+                    "[Project] Watch of {} failed: {error}",
+                    filter_root.display()
+                );
+                return;
+            }
+        };
+        if matches(&event) {
+            // The receiver closes when the watcher is dropped.
+            let _ = tx.send(());
+        }
+    };
+    let config = Config::default().with_event_kinds(EventKindMask::CORE);
+    let mut watcher = RecommendedWatcher::new(callback, config)
+        .map_err(|e| ServiceError::InitFailed(format!("project watcher of {slug}: {e}")))?;
+    watcher
+        .watch(project_path, RecursiveMode::Recursive)
+        .map_err(|e| ServiceError::InitFailed(format!("project watcher of {slug}: {e}")))?;
+
+    let task = tokio::spawn(run_reload_loop(reload, slug, rx, debounce));
+
+    Ok((watcher, task))
 }
 
 async fn run_reload_loop(
@@ -344,7 +358,7 @@ async fn run_reload_loop(
             }
         }
         if let Err(e) = reload().await {
-            log::warn!("[Octane] Reload of {slug} failed: {e}");
+            log::warn!("[Project] Reload of {slug} failed: {e}");
         }
     }
 }

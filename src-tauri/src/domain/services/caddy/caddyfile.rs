@@ -422,14 +422,16 @@ https://{hostname}.dev.localhost {{
     )
 }
 
-/// The loopback port of the native Octane server that serves a native
-/// project (ADR 0028): Octane on, and its ports allocated by a first native
-/// start. `None` renders the project to the PHP-FPM of its version.
-pub fn native_octane_port(project: &Project) -> Option<u16> {
-    if project.mode != DevMode::Native || !project.octane {
+fn native_server_port(project: &Project) -> Option<u16> {
+    use crate::domain::projects::server::ProjectServer;
+    if project.mode != DevMode::Native {
         return None;
     }
-    project.octane_port
+    match project.server {
+        ProjectServer::LaravelRust | ProjectServer::LaravelGo => project.process_port,
+        ProjectServer::Php | ProjectServer::Custom if project.octane => project.octane_port,
+        _ => None,
+    }
 }
 
 /// Everything one reconciliation pass needs to render EVERY project,
@@ -456,7 +458,7 @@ pub fn project_caddyfile_content(
     match project.mode {
         // A native Octane project is served by its own FrankenPHP, on the
         // loopback port it keeps for life (ADR 0028), as a pod is.
-        DevMode::Native => Ok(Some(match native_octane_port(project) {
+        DevMode::Native => Ok(Some(match native_server_port(project) {
             Some(port) => generate_container_project_caddyfile_content(project, port),
             None => generate_project_caddyfile_content(project, &targets.default_php_version)?,
         })),
@@ -552,7 +554,7 @@ pub(super) fn tunnel_caddyfile_content(
     // The tunnel serves the project the way its own domain does: a native
     // Octane project through its server (ADR 0028), any other through the
     // PHP-FPM of its version.
-    let upstream = match native_octane_port(project) {
+    let upstream = match native_server_port(project) {
         Some(port) => format!("reverse_proxy 127.0.0.1:{port}"),
         None => native_php_site_body(
             &project.path,
@@ -767,6 +769,24 @@ mod tests {
     }
 
     #[test]
+    fn native_laravel_servers_route_domain_and_tunnel_to_the_same_loopback_port() {
+        use crate::domain::projects::server::ProjectServer;
+        let (_ref, targets) = targets_with_state(&[]);
+        for kind in [ProjectServer::LaravelRust, ProjectServer::LaravelGo] {
+            let mut app = project("shop", "/projects/shop", DevMode::Native);
+            app.server = kind;
+            app.process_port = Some(22451);
+            for site in [
+                project_caddyfile_content(&app, &targets).unwrap().unwrap(),
+                tunnel_caddyfile_content(&app, "shop.example.com", None, "8.4").unwrap(),
+            ] {
+                assert!(site.contains("reverse_proxy 127.0.0.1:22451"), "{site}");
+                assert!(!site.contains("php_fastcgi"), "{site}");
+            }
+        }
+    }
+
+    #[test]
     fn a_native_octane_project_is_proxied_to_its_own_server() {
         // ADR 0028: Octane on, in the Native mode, with the ports of a first
         // native start, the project's own FrankenPHP serves it.
@@ -918,6 +938,7 @@ mod tests {
             container_port: Some(20001),
             octane_port: None,
             octane_admin_port: None,
+            process_port: None,
             server: crate::domain::projects::server::ProjectServer::Php,
             created_at: String::new(),
             updated_at: String::new(),
