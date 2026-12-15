@@ -1,5 +1,5 @@
 import { commands } from "@/bindings";
-import type { AppError, RustAction, ServiceType, VpComponent } from "@/bindings";
+import type { AppError, ManualProcess, RustAction, ServiceType, VpComponent } from "@/bindings";
 import type {
   AddCustomServerParams,
   AddProviderServerParams,
@@ -199,6 +199,11 @@ export const listProjects = () => commands.listProjects().then(unwrap);
 export const getProject = (id: string) => commands.getProject(id).then(unwrap);
 export const updateProject = (id: string, phpVersion?: string) =>
   commands.updateProject(id, phpVersion ?? null).then(unwrap);
+export const manualProcesses = (id: string) => commands.manualProcesses(id).then(unwrap);
+export const saveProjectProcess = (id: string, previous: string | null, process: ManualProcess) =>
+  commands.saveProjectProcess(id, previous, process).then(unwrap);
+export const removeProjectProcess = (id: string, name: string) =>
+  commands.removeProjectProcess(id, name).then(unwrap);
 export const projectProcesses = (id: string) => commands.projectProcesses(id);
 export const changeProcess = (id: string, start: boolean, name: string | null) =>
   (start ? commands.startProjectProcesses(id, name) : commands.stopProjectProcesses(id, name)).then(
