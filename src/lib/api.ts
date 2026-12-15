@@ -199,6 +199,7 @@ export const listProjects = () => commands.listProjects().then(unwrap);
 export const getProject = (id: string) => commands.getProject(id).then(unwrap);
 export const updateProject = (id: string, phpVersion?: string) =>
   commands.updateProject(id, phpVersion ?? null).then(unwrap);
+export const projectProxyNotice = (id: string) => commands.projectProxyNotice(id).then(unwrap);
 export const projectProcesses = (id: string) => commands.projectProcesses(id);
 export const changeProcess = (id: string, start: boolean, name: string | null) =>
   (start ? commands.startProjectProcesses(id, name) : commands.stopProjectProcesses(id, name)).then(
