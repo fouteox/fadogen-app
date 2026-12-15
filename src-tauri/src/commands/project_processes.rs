@@ -38,7 +38,7 @@ pub async fn stop_project_processes(
     Ok(())
 }
 
-async fn process_path(project: &Project) -> Result<std::ffi::OsString> {
+pub(crate) async fn process_path(project: &Project) -> Result<std::ffi::OsString> {
     let root = Path::new(&project.path);
     let mut dirs = Vec::new();
     match project.server {
@@ -122,40 +122,12 @@ pub async fn start_project_processes(
         {
             continue;
         }
-        let mut cmd = match &process.command {
-            Command::Npm(script) => {
-                let mut cmd = npm();
-                cmd.args(["run", script]);
-                cmd
-            }
-            Command::CargoRun => {
-                let mut cmd = silent_cmd("cargo");
-                cmd.arg("run");
-                cmd
-            }
-            Command::GoRun => {
-                let mut cmd = silent_cmd("go");
-                cmd.args(["run", "."]);
-                cmd
-            }
-        };
-        cmd.current_dir(root)
-            .env("LARAVEL_CLI_UPDATE_ATTEMPTED", "1")
-            .env("APP_URL", &project.local_url)
-            .env("PATH", &path);
-        if process.name == "dev:vite" {
-            let (cert, key) = crate::domain::services::caddy::pki::vite_certificate(&project)?;
-            cmd.env("VITE_DEV_SERVER_CERT", cert)
-                .env("VITE_DEV_SERVER_KEY", key);
-        }
         let port = if process.server {
-            let port = container_port::process_port(&repo, &id).await?;
-            cmd.env("SERVER_HOST", "127.0.0.1")
-                .env("SERVER_PORT", port.to_string());
-            Some(port)
+            Some(container_port::process_port(&repo, &id).await?)
         } else {
             None
         };
+        let mut cmd = starter_command(&project, &process, &path, port)?;
         processes.identify(&mut cmd).await?;
         processes
             .start(&id, &process.name, &mut cmd, port)
@@ -311,4 +283,44 @@ async fn edit_process(
     }
     follow_project_ports(state, id).await;
     Ok(())
+}
+
+pub(crate) fn starter_command(
+    project: &Project,
+    process: &plan::Process,
+    path: &std::ffi::OsStr,
+    port: Option<u16>,
+) -> Result<std::process::Command> {
+    let mut cmd = match &process.command {
+        Command::Npm(script) => {
+            let mut cmd = npm();
+            cmd.args(["run", script]);
+            cmd
+        }
+        Command::CargoRun => {
+            let mut cmd = silent_cmd("cargo");
+            cmd.arg("run");
+            cmd
+        }
+        Command::GoRun => {
+            let mut cmd = silent_cmd("go");
+            cmd.args(["run", "."]);
+            cmd
+        }
+    };
+    cmd.current_dir(&project.path)
+        .env("LARAVEL_CLI_UPDATE_ATTEMPTED", "1")
+        .env("APP_URL", &project.local_url)
+        .env("PATH", path);
+    if process.name == "dev:vite" {
+        let (cert, key) = crate::domain::services::caddy::pki::vite_certificate(project)?;
+        cmd.env("VITE_DEV_SERVER_CERT", cert)
+            .env("VITE_DEV_SERVER_KEY", key);
+    }
+
+    if let Some(port) = port {
+        cmd.env("SERVER_HOST", "127.0.0.1")
+            .env("SERVER_PORT", port.to_string());
+    }
+    Ok(cmd)
 }

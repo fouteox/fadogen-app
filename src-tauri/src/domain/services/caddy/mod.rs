@@ -9,6 +9,8 @@ mod caddyfile;
 #[cfg(any(target_os = "linux", test))]
 #[cfg(unix)]
 mod capabilities;
+#[cfg(test)]
+mod cold_starters;
 mod extract;
 pub mod manager;
 pub mod model;
