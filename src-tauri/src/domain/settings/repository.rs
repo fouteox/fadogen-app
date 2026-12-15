@@ -104,13 +104,21 @@ pub async fn get_personal_blob_version(pool: &SqlitePool) -> Result<u64> {
     let v: i64 = sqlx::query_scalar("SELECT personal_blob_version FROM settings WHERE id = 1")
         .fetch_one(pool)
         .await?;
-    Ok(v as u64)
+    u64::try_from(v).map_err(|error| sqlx::Error::Decode(error.into()).into())
+}
+
+/// SQLite stores versions as signed integers. Reject exhaustion before mutation.
+pub fn next_personal_version(current: u64) -> Result<u64> {
+    if current >= i64::MAX as u64 {
+        return Err(sqlx::Error::Protocol("Personal blob version exhausted".into()).into());
+    }
+    Ok(current + 1)
 }
 
 /// Sets the personal blob version counter.
 pub async fn set_personal_blob_version(pool: &SqlitePool, version: u64) -> Result<()> {
     sqlx::query("UPDATE settings SET personal_blob_version = ? WHERE id = 1")
-        .bind(version as i64)
+        .bind(i64::try_from(version).map_err(|error| sqlx::Error::Encode(error.into()))?)
         .execute(pool)
         .await?;
     Ok(())
@@ -159,6 +167,20 @@ pub async fn set_extracted_app_version(pool: &SqlitePool, version: &str) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[sqlx::test]
+    async fn personal_versions_never_wrap_or_overwrite_a_valid_counter(
+        pool: SqlitePool,
+    ) -> Result<()> {
+        let max = i64::MAX as u64;
+        assert_eq!(next_personal_version(max - 1)?, max);
+        assert!(next_personal_version(max).is_err());
+        assert!(next_personal_version(u64::MAX).is_err());
+        set_personal_blob_version(&pool, max).await?;
+        assert!(set_personal_blob_version(&pool, max + 1).await.is_err());
+        assert_eq!(get_personal_blob_version(&pool).await?, max);
+        Ok(())
+    }
 
     #[sqlx::test]
     async fn a_recorded_announcement_sequence_never_goes_back(pool: SqlitePool) {

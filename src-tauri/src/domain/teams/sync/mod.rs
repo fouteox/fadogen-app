@@ -692,28 +692,17 @@ impl SyncState {
             .map_err(|e| TeamError::Identity(e.to_string()))?;
         let topic_id = iroh_gossip::proto::TopicId::from(topic_bytes);
 
-        let public_key = crate::domain::identity::service::derive_public_key(secret_key)
-            .unwrap_or_else(|_| "<invalid key>".to_string());
-        log::info!(
-            "[Sync] Personal topic key: public_key={}, secret_key_len={}",
-            public_key,
-            secret_key.len()
-        );
-
         let own_node_id = self.endpoint.id().to_string();
 
         let peer_repo = PersonalPeerRepository::new(pool.clone());
         // Always persist own NodeId so it appears in personal blob exports,
         // including when the identity is created after app startup.
-        if let Err(e) = peer_repo.upsert(&own_node_id).await {
-            log::warn!("[Sync] Failed to persist own node ID: {}", e);
-        }
+        peer_repo.upsert(&own_node_id).await?;
         let peers = peer_repo.get_all().await?;
         let device_ids: Vec<String> = peers.into_iter().map(|p| p.node_id).collect();
 
-        let version: u64 = crate::domain::settings::repository::get_personal_blob_version(pool)
-            .await
-            .unwrap_or(0);
+        let version: u64 =
+            crate::domain::settings::repository::get_personal_blob_version(pool).await?;
 
         *self.personal_version.write().await = version;
 
@@ -812,15 +801,9 @@ impl SyncState {
             }
         };
 
-        let new_version = {
-            let mut v = self.personal_version.write().await;
-            *v += 1;
-            *v
-        };
-
-        crate::domain::settings::repository::set_personal_blob_version(pool, new_version)
-            .await
-            .map_err(|e| TeamError::Sync(e.to_string()))?;
+        // Serialize publishers with incoming snapshots until the new version is durable.
+        let mut version = self.personal_version.write().await;
+        let new_version = crate::domain::settings::repository::next_personal_version(*version)?;
 
         let own_node_id = self.endpoint.id().to_string();
         let device_ids = self.known_device_ids.read().await.clone();
@@ -834,8 +817,6 @@ impl SyncState {
         )
         .await?;
 
-        *self.known_device_ids.write().await = payload.device_node_ids.clone();
-
         let public_key = crate::domain::identity::service::derive_public_key(secret_key)
             .map_err(|e| TeamError::Identity(e.to_string()))?;
         let encrypted = personal::encrypt_personal_blob(&payload, &public_key)?;
@@ -843,6 +824,11 @@ impl SyncState {
         let wire = serde_json::to_vec(&encrypted)
             .map_err(|e| TeamError::Sync(format!("Serialize personal blob failed: {e}")))?;
         protocol::ensure_fits_one_frame(&wire)?;
+
+        crate::domain::settings::repository::set_personal_blob_version(pool, new_version).await?;
+        *self.known_device_ids.write().await = payload.device_node_ids.clone();
+        *version = new_version;
+        drop(version);
 
         handle
             .sender
