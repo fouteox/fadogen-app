@@ -335,6 +335,10 @@ pub(crate) fn starter_command(
         .env("APP_URL", &project.local_url)
         .env("PATH", path);
     if process.name == "dev:vite" {
+        // Vite resolves modules against long paths and returns 404 for its own
+        // client when the working directory contains a Windows 8.3 alias.
+        #[cfg(windows)]
+        cmd.current_dir(dunce::canonicalize(&project.path)?);
         let (cert, key) = crate::domain::services::caddy::pki::vite_certificate(project)?;
         cmd.env("VITE_DEV_SERVER_CERT", cert)
             .env("VITE_DEV_SERVER_KEY", key);

@@ -2288,6 +2288,7 @@ dependencies = [
  "ctrlc",
  "dbus-secret-service-keyring-store",
  "dirs 7.0.0",
+ "dunce",
  "ed25519-dalek",
  "fadogen-shim",
  "fastrand",
@@ -2360,8 +2361,8 @@ dependencies = [
  "winreg 0.56.0",
  "winsafe",
  "winwrap",
- "x509-parser",
  "wmi",
+ "x509-parser",
  "yaml-rust2",
  "zip",
 ]
