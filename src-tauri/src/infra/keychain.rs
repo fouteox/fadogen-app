@@ -39,7 +39,7 @@ use super::error::{InfraError, Result};
 use super::paths;
 
 /// In-memory cache: loaded once from the keychain, written back on mutation.
-static CACHE: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
+static CACHE: RwLock<Option<Credentials>> = RwLock::new(None);
 
 /// Guards `keyring_core::set_default_store` so a single store is installed
 /// per process. Production code claims the slot through [`init`]; tests claim
@@ -83,21 +83,20 @@ fn keyring_entry() -> Result<keyring_core::Entry> {
     Ok(keyring_core::Entry::new(service, "credentials")?)
 }
 
-/// Loads the JSON map from the keychain into `CACHE` (no-op if already loaded).
-fn ensure_loaded() -> Result<()> {
-    // Fast path: already cached.
-    {
-        let guard = CACHE.read();
-        if guard.is_some() {
-            return Ok(());
-        }
-    }
+type Credentials = HashMap<String, String>;
 
-    // Slow path: first access, read from keychain.
+fn read_credentials<T>(read: impl FnOnce(&Credentials) -> T) -> Result<T> {
+    if let Some(map) = CACHE.read().as_ref() {
+        return Ok(read(map));
+    }
     let mut guard = CACHE.write();
-    // Double-check after acquiring write lock.
-    if guard.is_some() {
-        return Ok(());
+    Ok(read(load_credentials(&mut guard)?))
+}
+
+/// A failed read leaves the cache empty so the next access can retry.
+fn load_credentials(cache: &mut Option<Credentials>) -> Result<&mut Credentials> {
+    if let Some(map) = cache {
+        return Ok(map);
     }
 
     let entry = keyring_entry()?;
@@ -109,12 +108,11 @@ fn ensure_loaded() -> Result<()> {
     };
 
     log::debug!("[Keyring] Loaded credential store ({} keys)", map.len());
-    *guard = Some(map);
-    Ok(())
+    Ok(cache.insert(map))
 }
 
 /// Serializes the in-memory map back to the keychain.
-fn flush(map: &HashMap<String, String>) -> Result<()> {
+fn flush(map: &Credentials) -> Result<()> {
     let entry = keyring_entry()?;
     if map.is_empty() {
         match entry.delete_credential() {
@@ -122,7 +120,8 @@ fn flush(map: &HashMap<String, String>) -> Result<()> {
             Err(e) => return Err(e.into()),
         }
     } else {
-        let json = serde_json::to_string(map).expect("HashMap<String,String> always serializes");
+        let json = serde_json::to_string(map)
+            .map_err(|error| InfraError::Keyring(format!("Cannot encode credentials: {error}")))?;
         entry.set_password(&json)?;
     }
     Ok(())
@@ -130,10 +129,8 @@ fn flush(map: &HashMap<String, String>) -> Result<()> {
 
 /// Stores a credential in the OS keychain.
 pub fn set_credential(key: &str, value: &str) -> Result<()> {
-    ensure_loaded()?;
-
     let mut guard = CACHE.write();
-    let map = guard.as_mut().expect("cache loaded by ensure_loaded");
+    let map = load_credentials(&mut guard)?;
 
     if map.get(key).is_none_or(|v| v != value) {
         let prev = map.insert(key.to_owned(), value.to_owned());
@@ -162,20 +159,14 @@ pub fn set_credential(key: &str, value: &str) -> Result<()> {
 /// Retrieves a credential from the OS keychain.
 /// Returns None if the credential doesn't exist.
 pub fn get_credential(key: &str) -> Result<Option<String>> {
-    ensure_loaded()?;
-
-    let guard = CACHE.read();
-    let map = guard.as_ref().expect("cache loaded by ensure_loaded");
-    Ok(map.get(key).cloned())
+    read_credentials(|map| map.get(key).cloned())
 }
 
 /// Deletes a credential from the OS keychain.
 /// Returns Ok(()) even if the credential didn't exist.
 pub fn delete_credential(key: &str) -> Result<()> {
-    ensure_loaded()?;
-
     let mut guard = CACHE.write();
-    let map = guard.as_mut().expect("cache loaded by ensure_loaded");
+    let map = load_credentials(&mut guard)?;
 
     if let Some(old) = map.remove(key)
         && let Err(e) = flush(map)
@@ -189,7 +180,7 @@ pub fn delete_credential(key: &str) -> Result<()> {
 
 /// Checks if a credential exists in the OS keychain.
 pub fn has_credential(key: &str) -> Result<bool> {
-    get_credential(key).map(|opt| opt.is_some())
+    read_credentials(|map| map.contains_key(key))
 }
 
 // ============================================================================
