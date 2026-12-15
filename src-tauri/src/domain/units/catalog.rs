@@ -2824,7 +2824,7 @@ TimeoutStartSec=90
         ] {
             assert_eq!(image.repository, repository);
             let tag = image.tag.as_str();
-            let version = tag.strip_prefix('v').unwrap_or(tag);
+            let version = tag.trim_prefix('v');
             assert!(
                 version.contains('.')
                     && version

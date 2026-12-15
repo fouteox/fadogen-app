@@ -14,6 +14,7 @@ use crate::shared::event_emitter::EventEmitter;
 use log::{debug, error, info, warn};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
+use std::mem::DropGuard;
 use std::process::{Child, Stdio};
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -458,7 +459,7 @@ pub async fn spawn_singleton<R: Send + Sync>(
 
     let startup_stderr = StartupStderr::default();
     // A cancelled readiness wait must reap the unregistered child and its PID file.
-    let mut starting = scopeguard::guard(child, |mut child| {
+    let mut starting = DropGuard::new(child, |mut child| {
         let _ = child.kill();
         let _ = child.wait();
         let _ = pid::remove_pid_file(service.as_str());
@@ -484,7 +485,7 @@ pub async fn spawn_singleton<R: Send + Sync>(
         || is_ready(pid),
     )
     .await;
-    let mut child = scopeguard::ScopeGuard::into_inner(starting);
+    let mut child = DropGuard::dismiss(starting);
 
     if let Err(e) = outcome {
         let _ = tokio::task::spawn_blocking(move || {
@@ -872,6 +873,7 @@ mod tests {
         assert!(running.read().await.is_none());
         let pid = seen.lock().expect("the probe was given the PID");
         assert!(!is_alive(pid), "PID {pid} is still alive");
+        assert_ne!(pid::read_pid_file(ServiceId::Garage.as_str()), Some(pid));
     }
 
     /// The readiness wait sits under the slot's write guard, so a second start
