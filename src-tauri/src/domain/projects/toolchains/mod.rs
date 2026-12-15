@@ -1,4 +1,5 @@
 pub mod go;
+pub mod laravel;
 use super::error::{ProjectError, Result};
 use super::generation::process::{CommandRunner, SpawningCommands};
 use crate::infra::{
@@ -48,22 +49,26 @@ fn parse_digest(text: &str) -> Result<&str> {
         .ok_or_else(|| InfraError::Download("Invalid SHA-256 digest".into()).into())
 }
 
+async fn download_with_checksum(url: &str, destination: &Path) -> Result<()> {
+    let client = http::api_client()?;
+    let checksum = http::send_validated(client.get(format!("{url}.sha256")), "Release checksum")
+        .await?
+        .text()
+        .await
+        .map_err(|e| InfraError::Download(e.to_string()))?;
+    download_verified(url, destination, parse_digest(&checksum)?).await?;
+    Ok(())
+}
+
 async fn install_rustup(home: &Path) -> Result<PathBuf> {
     let filename = format!("rustup-init{EXE_SUFFIX}");
     let url = format!(
         "https://static.rust-lang.org/rustup/dist/{}/{filename}",
         env!("FADOGEN_TARGET")
     );
-    let client = http::api_client()?;
-    let checksum =
-        http::send_validated(client.get(format!("{url}.sha256")), "rustup-init checksum")
-            .await?
-            .text()
-            .await
-            .map_err(|e| InfraError::Download(e.to_string()))?;
     let temp = tempfile::tempdir()?;
     let installer = temp.path().join(filename);
-    download_verified(&url, &installer, parse_digest(&checksum)?).await?;
+    download_with_checksum(&url, &installer).await?;
     set_executable(&installer)?;
     let mut cmd = silent_cmd(installer);
     cmd.current_dir(temp.path()).env("CARGO_HOME", home).args([
