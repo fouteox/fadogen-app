@@ -197,8 +197,20 @@ describe("first launch", () => {
         now,
         now,
       );
-      await browser.refresh();
       await $('[data-sidebar="menu-button"][href="/projects"]').click();
+      await settle("Projects");
+      // A folder registration also announces the new row. Use the actual
+      // project returned by the backend and keep the first-launch session.
+      await browser.execute(async () => {
+        const { __TAURI_INTERNALS__: tauri } = globalThis as unknown as {
+          __TAURI_INTERNALS__: {
+            invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>;
+          };
+        };
+        const project = await tauri.invoke("get_project", { id: "manual-app" });
+        await tauri.invoke("plugin:event|emit", { event: "project:created", payload: { project } });
+      });
+      await showsContent("Projects", ["manual-app"]);
       await $('a[href="/projects/manual-app"]').click();
       await $("button=Add process").waitForDisplayed();
       await screenshot("project");
