@@ -81,10 +81,7 @@ pub fn initiate_quit(app: &tauri::AppHandle) {
 
 #[cfg(windows)]
 pub fn is_windows_session_ending() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
-    // SAFETY: GetSystemMetrics is a read-only Windows API call. SM_SHUTTINGDOWN
-    // returns a boolean metric with no memory safety implications.
-    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
+    winsafe::GetSystemMetrics(winsafe::co::SM::SHUTTINGDOWN) != 0
 }
 
 pub fn setup_ctrlc_handler(handle: &tauri::AppHandle) {

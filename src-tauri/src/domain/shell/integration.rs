@@ -678,30 +678,12 @@ fn enable_shell_integration_windows() -> Result<Vec<ShellWarning>> {
     env.set_raw_value("Path", &value)
         .map_err(|e| ServiceError::Shell(format!("Failed to set PATH: {}", e)))?;
 
-    broadcast_environment_change();
+    if let Err(error) = wininskit::broadcast_environment_change() {
+        log::warn!("[Shell] Updated the user Path but could not notify Windows: {error}");
+    }
     log::info!("[Shell] Added Fadogen to Windows PATH");
 
     Ok(Vec::new())
-}
-
-#[cfg(windows)]
-fn broadcast_environment_change() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::*;
-
-    unsafe {
-        SendMessageTimeoutW(
-            HWND_BROADCAST,
-            WM_SETTINGCHANGE,
-            0,
-            "Environment\0"
-                .encode_utf16()
-                .collect::<Vec<u16>>()
-                .as_ptr() as isize,
-            SMTO_ABORTIFHUNG,
-            5000,
-            std::ptr::null_mut(),
-        );
-    }
 }
 
 // ============================================================================
