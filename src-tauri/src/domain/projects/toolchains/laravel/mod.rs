@@ -3,7 +3,7 @@ mod version;
 use super::super::error::{ProjectError, Result};
 use super::download_with_checksum;
 use crate::infra::{
-    command::silent_async_cmd,
+    command::silent_cmd,
     download::spawn_extract_cleanup,
     error::InfraError,
     extract_archive, fetch_json,
@@ -24,35 +24,55 @@ fn executable() -> String {
 }
 
 /// Do not search PATH: Herd and the PHP installer expose the same command.
-async fn installed_version(binary: &Path) -> Option<String> {
-    let output = silent_async_cmd(binary)
-        .env("LARAVEL_CLI_UPDATE_ATTEMPTED", "1")
-        .arg("--version")
-        .output()
-        .await
-        .ok()?;
+fn probe(binary: &Path) -> std::process::Command {
+    let mut cmd = silent_cmd(binary);
+    cmd.env("LARAVEL_CLI_UPDATE_ATTEMPTED", "1")
+        .arg("--version");
+    cmd
+}
+
+fn reported_version(output: &std::process::Output) -> Option<&str> {
     if !output.status.success() {
         return None;
     }
-    cli_version(std::str::from_utf8(&output.stdout).ok()?).map(str::to_owned)
+    cli_version(std::str::from_utf8(&output.stdout).ok()?)
 }
 
-async fn install(storage: &Path, tag: &str) -> Result<()> {
+async fn installed_version(binary: &Path) -> Option<String> {
+    let output = tokio::process::Command::from(probe(binary))
+        .output()
+        .await
+        .ok()?;
+    reported_version(&output).map(str::to_owned)
+}
+
+fn publish(candidate: &Path, target: &Path, expected: &str) -> crate::infra::error::Result<()> {
+    if reported_version(&probe(candidate).output()?) != Some(expected) {
+        return Err(InfraError::Download(
+            "Unexpected Laravel CLI version".into(),
+        ));
+    }
+    install_copy(candidate, target, Mode::Executable)?;
+    Ok(())
+}
+
+async fn install(storage: &Path, version: &str) -> Result<()> {
     let extension = if cfg!(windows) { "zip" } else { "tar.xz" };
     let asset = format!("laravel-cli-{}.{extension}", env!("FADOGEN_TARGET"));
-    let url = format!("https://github.com/laravel/cli-releases/releases/download/{tag}/{asset}");
+    let url =
+        format!("https://github.com/laravel/cli-releases/releases/download/v{version}/{asset}");
     tokio::fs::create_dir_all(storage).await?;
     let temp = tempfile::tempdir_in(storage)?;
     let archive = temp.path().join(asset);
     download_with_checksum(&url, &archive).await?;
     let target = storage.join(executable());
+    let expected = version.to_owned();
     spawn_extract_cleanup(
         &archive,
         || {},
         move |archive| {
             let dir = extract_archive(archive, temp.path(), "cli", !cfg!(windows))?;
-            install_copy(&dir.join(executable()), &target, Mode::Executable)?;
-            Ok(())
+            publish(&dir.join(executable()), &target, &expected)
         },
     )
     .await?;
@@ -90,10 +110,7 @@ pub async fn prepare(update: bool) -> Result<PathBuf> {
         .and_then(|v| semver::Version::parse(v).ok())
         .is_none_or(|v| v < version)
     {
-        install(&storage, &release.tag_name).await?;
-        if installed_version(&managed).await.as_deref() != Some(latest) {
-            return Err(InfraError::Download("Unexpected Laravel CLI version".into()).into());
-        }
+        install(&storage, latest).await?;
     }
     Ok(managed)
 }
@@ -118,11 +135,24 @@ mod tests {
         assert_eq!(installed_version(&binary).await.as_deref(), Some("0.5.5"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn rejects_a_mismatched_download_before_replacing_the_installed_cli() {
+        use crate::shared::test_exec::write_executable;
+        let dir = tempfile::tempdir().unwrap();
+        let current = dir.path().join("laravel");
+        std::fs::write(&current, b"previous").unwrap();
+        let candidate = dir.path().join("candidate");
+        write_executable(&candidate, "#!/bin/sh\necho 'Laravel CLI 0.5.4'", 0o755);
+        assert!(publish(&candidate, &current, "0.5.5").is_err());
+        assert_eq!(std::fs::read(&current).unwrap(), b"previous");
+    }
+
     #[tokio::test]
     #[ignore = "Downloads a real Laravel CLI release from GitHub on hosted runners"]
     async fn laravel_cli_host_archive() {
         let dir = tempfile::tempdir().unwrap();
-        install(dir.path(), "v0.5.5").await.unwrap();
+        install(dir.path(), "0.5.5").await.unwrap();
         assert_eq!(
             installed_version(&dir.path().join(executable()))
                 .await
