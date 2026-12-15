@@ -37,6 +37,7 @@ import { OpenInIdeButton } from "@/components/open-in-ide-button";
 import { ProjectContainerSection } from "@/components/project-container-section";
 import { ProjectOctaneSection } from "@/components/project-octane-section";
 import { ProjectServerRow } from "@/components/project-server-row";
+import { ProjectGo } from "@/components/project-go";
 import { ProjectRust } from "@/components/project-rust";
 import { ProjectModeSection } from "@/components/project-mode-section";
 
@@ -153,6 +154,9 @@ function ProjectDetailPage() {
             </button>
 
             {project.mode === DEV_MODE.NATIVE && <ProjectServerRow project={project} />}
+            {project.mode === DEV_MODE.NATIVE && project.server === "laravel-go" && (
+              <ProjectGo key={project.id} id={project.id} />
+            )}
             {project.mode === DEV_MODE.NATIVE && project.server === "laravel-rust" && (
               <ProjectRust key={project.id} id={project.id} />
             )}
