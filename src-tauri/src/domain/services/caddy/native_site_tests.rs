@@ -110,7 +110,7 @@ async fn pinned_caddy() -> PathBuf {
     binary
 }
 
-fn free_port() -> u16 {
+pub(super) fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .expect("a loopback port must be bindable")
         .local_addr()
@@ -202,7 +202,7 @@ async fn fake_fpm() -> u16 {
 }
 
 /// Kills the Caddy of a test whatever its assertions do.
-struct KillOnDrop(Child);
+pub(super) struct KillOnDrop(Child);
 
 impl Drop for KillOnDrop {
     fn drop(&mut self) {
@@ -211,7 +211,7 @@ impl Drop for KillOnDrop {
     }
 }
 
-fn project(path: &Path) -> Project {
+pub(super) fn project(path: &Path) -> Project {
     Project {
         id: "p1".into(),
         path: path.to_string_lossy().into_owned(),
@@ -257,7 +257,7 @@ async fn serve(dir: &Path, root: &Path) -> (u16, KillOnDrop) {
     serve_site(dir, http, &site).await
 }
 
-async fn serve_site(dir: &Path, http: u16, site: &str) -> (u16, KillOnDrop) {
+pub(super) async fn serve_site(dir: &Path, http: u16, site: &str) -> (u16, KillOnDrop) {
     let caddyfile = dir.join("Caddyfile");
     std::fs::write(
         &caddyfile,
