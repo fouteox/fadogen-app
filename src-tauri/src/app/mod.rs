@@ -162,6 +162,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::projects::prepare_project_go,
             crate::commands::project_processes::project_activity,
             crate::commands::project_processes::project_processes,
+            crate::commands::project_processes::project_proxy_notice,
             crate::commands::project_processes::start_project_processes,
             crate::commands::project_processes::stop_project_processes,
             crate::commands::projects::prepare_laravel_cli,
