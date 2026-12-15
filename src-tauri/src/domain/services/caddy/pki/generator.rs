@@ -234,6 +234,15 @@ mod tests {
     use std::fs;
 
     #[test]
+    #[ignore = "Creates the private test CA and Vite leaf for the hosted WebKit bench"]
+    fn vite_webkit_certificates() {
+        let root = std::env::var_os("VITE_BENCH_PKI").unwrap();
+        let paths = CertificatePaths::in_dir(std::path::Path::new(&root));
+        ensure_all_certs_at(&paths).unwrap();
+        super::vite_certificate_at(&paths, "shop").unwrap();
+    }
+
+    #[test]
     fn vite_gets_a_dedicated_leaf_covering_the_project_and_both_loopbacks() {
         use x509_parser::prelude::*;
         let dir = tempfile::tempdir().unwrap();
