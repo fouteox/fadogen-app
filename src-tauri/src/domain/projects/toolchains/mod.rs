@@ -23,6 +23,7 @@ pub enum RustStatus {
     MissingCc,
     MissingMsvc,
     UpdateAvailable { minimum: String },
+    SelectionRequired { minimum: String },
 }
 
 fn cargo_home() -> Result<PathBuf> {
@@ -137,6 +138,13 @@ pub async fn prepare(root: &Path, action: RustAction) -> Result<RustStatus> {
     prepare_toolchain(root, &rustup, action, &SpawningCommands).await
 }
 
+async fn read_manifest(path: &Path) -> Result<toml::Table> {
+    tokio::fs::read_to_string(path)
+        .await?
+        .parse::<toml::Table>()
+        .map_err(|e| ProjectError::InvalidInput(e.to_string()))
+}
+
 async fn prepare_toolchain(
     root: &Path,
     rustup: &Path,
@@ -148,25 +156,56 @@ async fn prepare_toolchain(
         cmd.current_dir(root).args(args);
         runner.run(cmd, "rustup", None).await
     };
-    if matches!(action, RustAction::Update) {
-        run(&["update"]).await?;
-    }
     run(&["toolchain", "install", "--no-update", "--no-self-update"]).await?;
-    let text = tokio::fs::read_to_string(root.join("Cargo.toml")).await?;
-    let manifest = text
-        .parse::<toml::Table>()
-        .map_err(|e| ProjectError::InvalidInput(e.to_string()))?;
-    if let Some(minimum) = manifest
-        .get("package")
-        .and_then(|p| p.get("rust-version"))
-        .and_then(toml::Value::as_str)
+    let manifest = read_manifest(&root.join("Cargo.toml")).await?;
+    let floor = manifest.get("package").and_then(|p| p.get("rust-version"));
+    let workspace;
+    let minimum = if floor
+        .and_then(|v| v.get("workspace"))
+        .and_then(toml::Value::as_bool)
+        == Some(true)
     {
-        let compiler = run(&["which", "rustc"]).await?;
-        let mut cmd = silent_cmd(compiler.trim());
-        cmd.arg("--version");
-        let version = runner.run(cmd, "rustc --version", None).await?;
-        if let Some(minimum) = versions::required_update(minimum, &version) {
-            return Ok(RustStatus::UpdateAvailable {
+        let cargo = run(&["which", "cargo"]).await?;
+        let mut cmd = silent_cmd(cargo.trim());
+        cmd.current_dir(root)
+            .args(["locate-project", "--workspace", "--message-format", "plain"]);
+        let path = runner.run(cmd, "cargo locate-project", None).await?;
+        workspace = read_manifest(Path::new(path.trim())).await?;
+        Some(
+            workspace
+                .get("workspace")
+                .and_then(|w| w.get("package"))
+                .and_then(|p| p.get("rust-version"))
+                .and_then(toml::Value::as_str)
+                .ok_or_else(|| {
+                    ProjectError::InvalidInput("Missing workspace.package.rust-version".into())
+                })?,
+        )
+    } else {
+        floor.and_then(toml::Value::as_str)
+    };
+    if let Some(minimum) = minimum {
+        let insufficient = async || -> Result<bool> {
+            let compiler = run(&["which", "rustc"]).await?;
+            let mut cmd = silent_cmd(compiler.trim());
+            cmd.arg("--version");
+            let version = runner.run(cmd, "rustc --version", None).await?;
+            Ok(versions::required_update(minimum, &version).is_some())
+        };
+        if insufficient().await? {
+            let active = run(&["show", "active-toolchain"]).await?;
+            if versions::is_rolling(&active) {
+                if !matches!(action, RustAction::Update) {
+                    return Ok(RustStatus::UpdateAvailable {
+                        minimum: minimum.into(),
+                    });
+                }
+                run(&["update"]).await?;
+                if !insufficient().await? {
+                    return Ok(RustStatus::Ready);
+                }
+            }
+            return Ok(RustStatus::SelectionRequired {
                 minimum: minimum.into(),
             });
         }
@@ -193,7 +232,8 @@ mod tests {
         let runner = ScriptedCommands::new()
             .ok("")
             .ok("/tools/rustc\n")
-            .ok("rustc 1.99.0 (abc)");
+            .ok("rustc 1.99.0 (abc)")
+            .ok("stable-x86_64-unknown-linux-gnu (default)");
         let status = prepare_toolchain(
             dir.path(),
             Path::new("/tools/rustup"),
@@ -217,6 +257,53 @@ mod tests {
         assert_eq!(calls[1].args, ["which", "rustc"]);
         assert_eq!(calls[2].program, "/tools/rustc");
         assert_eq!(calls[2].args, ["--version"]);
+    }
+
+    #[tokio::test]
+    async fn inherited_floor_and_pinned_compiler_require_a_selection_change() {
+        use crate::domain::projects::generation::scripted_commands::ScriptedCommands;
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("app");
+        fs::create_dir(&package).unwrap();
+        let workspace = dir.path().join("Cargo.toml");
+        fs::write(&workspace, "[workspace.package]\nrust-version='1.99'").unwrap();
+        fs::write(
+            package.join("Cargo.toml"),
+            "[package]\nrust-version.workspace=true",
+        )
+        .unwrap();
+        let runner = ScriptedCommands::new()
+            .ok("")
+            .ok("/tools/cargo")
+            .ok(workspace.to_str().unwrap())
+            .ok("/tools/rustc")
+            .ok("rustc 1.95.0")
+            .ok("1.95.0-x86_64-unknown-linux-gnu (default)");
+        let status = prepare_toolchain(
+            &package,
+            Path::new("/tools/rustup"),
+            RustAction::Update,
+            &runner,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            status,
+            RustStatus::SelectionRequired {
+                minimum: "1.99".into()
+            }
+        );
+        let calls = runner.calls();
+        assert_eq!(
+            calls[2].args,
+            ["locate-project", "--workspace", "--message-format", "plain"]
+        );
+        assert_eq!(calls[2].current_dir.as_ref(), Some(&package));
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call.args.first().is_some_and(|arg| arg == "update"))
+        );
     }
 
     #[test]

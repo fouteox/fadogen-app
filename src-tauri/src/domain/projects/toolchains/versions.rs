@@ -8,6 +8,15 @@ pub fn required_update<'a>(minimum: &'a str, rustc: &str) -> Option<&'a str> {
     (!floor.matches(&active)).then_some(minimum)
 }
 
+pub fn is_rolling(active: &str) -> bool {
+    let Some(name) = active.split_whitespace().next() else {
+        return false;
+    };
+    let mut parts = name.split('-');
+    matches!(parts.next(), Some("stable" | "beta" | "nightly"))
+        && !parts.next().is_some_and(|part| part.parse::<u16>().is_ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -28,4 +37,16 @@ mod tests {
             None
         );
     }
+}
+
+#[test]
+fn only_rolling_channels_can_be_updated() {
+    assert!(is_rolling("stable-x86_64-unknown-linux-gnu (default)"));
+    assert!(is_rolling(
+        "nightly-aarch64-apple-darwin (directory override)"
+    ));
+    assert!(!is_rolling("1.95.0-x86_64-unknown-linux-gnu (default)"));
+    assert!(!is_rolling(
+        "nightly-2026-01-01-x86_64-unknown-linux-gnu (override)"
+    ));
 }
