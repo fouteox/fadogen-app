@@ -275,6 +275,12 @@ jobs:
         working-directory: src-tauri
         run: cargo test --workspace --locked
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: bindings
+          path: src/bindings.ts
+
       # release.yml writes licenses/rust.md into every installer with the same
       # cargo-about command. Running it here makes a dependency bump that
       # brings a license outside the accepted list of about.toml fail on its

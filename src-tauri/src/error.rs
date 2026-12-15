@@ -1244,9 +1244,8 @@ mod tests {
     #[test]
     fn typescript_export_terminates() {
         let builder = crate::app::build_specta_builder();
-        let tmp = tempfile::NamedTempFile::new().expect("create temp file");
         builder
-            .export(specta_typescript::Typescript::default(), tmp.path())
+            .export(specta_typescript::Typescript::default(), "../src/bindings.ts")
             .expect("TypeScript export must succeed");
     }
 }
