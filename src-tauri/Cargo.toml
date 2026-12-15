@@ -202,7 +202,7 @@ win32job = "2.1"
 process-wrap = { version = "11.1", default-features = false, features = ["std", "creation-flags"] }
 # Windows Registry access for shell integration
 winreg = "0.56"
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_System_Diagnostics_Debug",
