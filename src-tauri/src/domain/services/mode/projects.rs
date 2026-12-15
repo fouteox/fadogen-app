@@ -3496,7 +3496,7 @@ mod tests {
         )
         .unwrap();
 
-        let units = deposited_project_units(&reference_dir);
+        let units = deposited_project_units(&reference_dir).unwrap();
 
         assert_eq!(
             super::super::units::observed(&units),
@@ -3510,7 +3510,7 @@ mod tests {
 
     #[test]
     fn deposited_units_of_a_missing_reference_dir_are_none() {
-        let units = deposited_project_units(Path::new("/nonexistent/fadogen-tests"));
+        let units = deposited_project_units(Path::new("/nonexistent/fadogen-tests")).unwrap();
         assert!(units.is_empty());
     }
 
@@ -3526,7 +3526,7 @@ mod tests {
         std::fs::write(reference_dir.join("fadogen-app-php.container"), "").unwrap();
         std::fs::write(reference_dir.join("fadogen-app-php-php.container"), "").unwrap();
 
-        let units = deposited_project_units(reference_dir);
+        let units = deposited_project_units(reference_dir).unwrap();
 
         assert_eq!(
             super::super::units::observed(&units),
@@ -3571,13 +3571,14 @@ mod tests {
         write_pod_copy(reference_dir, "evil name", "a1b2c3d4", true);
         write_pod_copy(reference_dir, "safe", "e5f6a7b8", true);
 
-        let units = deposited_project_units(reference_dir);
+        let units = deposited_project_units(reference_dir).unwrap();
         assert_eq!(
             super::super::units::observed(&units),
             [("fadogen-safe-pod.service", Some("e5f6a7b8"), true)]
         );
 
-        let orphans = orphan_project_units(reference_dir, &std::collections::HashMap::new());
+        let orphans =
+            orphan_project_units(reference_dir, &std::collections::HashMap::new()).unwrap();
         let names: Vec<String> = orphans.units.iter().map(Quadlet::file_name).collect();
         assert_eq!(names, ["fadogen-safe.pod"]);
     }
@@ -3611,7 +3612,7 @@ mod tests {
         let living: std::collections::HashMap<String, String> =
             [("app-db".to_string(), "bbbb2222".to_string())].into();
 
-        let orphans = orphan_project_units(reference_dir, &living);
+        let orphans = orphan_project_units(reference_dir, &living).unwrap();
 
         // Removal order per slug: pod first, then volumes, then containers,
         // the removal stops in reverse, members before their pod.
@@ -3658,7 +3659,7 @@ mod tests {
         let living: std::collections::HashMap<String, String> =
             [("app".to_string(), "aaaa1111".to_string())].into();
 
-        let orphans = orphan_project_units(reference_dir, &living);
+        let orphans = orphan_project_units(reference_dir, &living).unwrap();
 
         let names: Vec<String> = orphans.units.iter().map(Quadlet::file_name).collect();
         assert_eq!(
