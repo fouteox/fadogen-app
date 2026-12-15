@@ -139,6 +139,7 @@ pub async fn start_project_processes(
         } else {
             None
         };
+        processes.identify(&mut cmd).await?;
         processes
             .start(&id, &process.name, &mut cmd, port)
             .map_err(ProjectError::from)?;
