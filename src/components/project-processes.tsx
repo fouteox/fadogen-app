@@ -12,17 +12,8 @@ export function hasProjectProcesses(project: Project) {
   );
 }
 
-export function ProjectActivity({ id }: { id: string }) {
-  const { t } = useTranslation();
-  const { data } = useProjectProcesses(id);
-  if (!data?.length) return null;
-  const server = data.find((p) => p.name === "dev:server");
-  const status = server?.status.state;
-  return (
-    <span className="text-xs text-muted-foreground">
-      {status === "running" ? t("Running") : status === "starting" ? t("Starting") : t("Stopped")}
-    </span>
-  );
+function canStart(state: string) {
+  return state === "exited" || state === "stopped";
 }
 
 export function ProjectProcesses({ id }: { id: string }) {
@@ -66,7 +57,9 @@ export function ProjectProcesses({ id }: { id: string }) {
                 ? t("Running")
                 : status.state === "starting"
                   ? t("Starting")
-                  : status.reason}
+                  : status.state === "stopped"
+                    ? t("Stopped")
+                    : status.reason}
             </span>
             <Button
               size="sm"
@@ -81,9 +74,9 @@ export function ProjectProcesses({ id }: { id: string }) {
               size="sm"
               variant="outline"
               disabled={action.isPending}
-              onClick={() => change(status.state === "exited", name)}
+              onClick={() => change(canStart(status.state), name)}
             >
-              {status.state === "exited" ? t("Start") : t("Stop")}
+              {canStart(status.state) ? t("Start") : t("Stop")}
             </Button>
           </div>
           {selected === name && (

@@ -1,13 +1,16 @@
-import { ProjectActivity, hasProjectProcesses } from "@/components/project-processes";
+import { useTranslation } from "react-i18next";
+import type { ProcessView } from "@/bindings";
 import { Link } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import type { Project } from "@/types";
 
 interface ProjectRowProps {
   project: Project;
+  activity: ProcessView["status"] | undefined;
 }
 
-export function ProjectRow({ project }: ProjectRowProps) {
+export function ProjectRow({ project, activity }: ProjectRowProps) {
+  const { t } = useTranslation();
   return (
     <Link
       to="/projects/$id"
@@ -19,7 +22,11 @@ export function ProjectRow({ project }: ProjectRowProps) {
       <div className="relative flex items-center gap-3 px-4 py-2">
         <span className="text-sm font-medium truncate">{project.name}</span>
         <span className="flex-1" />
-        {hasProjectProcesses(project) && <ProjectActivity id={project.id} />}
+        {activity && (
+          <span className="text-xs text-muted-foreground">
+            {activity.state === "running" ? t("Running") : t("Starting")}
+          </span>
+        )}
         <ChevronRight className="size-4 text-foreground/30" />
       </div>
     </Link>

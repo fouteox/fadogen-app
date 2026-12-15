@@ -281,7 +281,17 @@ pub async fn prepare_project_rust(
 #[tauri::command]
 #[specta::specta]
 pub async fn detect_project_server(id: String, state: State<'_, AppState>) -> Result<Project> {
-    Ok(state.projects.service.detect_server(&id).await?)
+    let _mode = state.mode_switch_lock.lock().await;
+    let previous = state.projects.service.get_project(&id).await?;
+    if previous.mode != DevMode::Native {
+        return Err(ProjectError::InvalidInput("Expected a native project".into()).into());
+    }
+    let project = state.projects.service.detect_server(&id).await?;
+    if previous.server != project.server {
+        state.projects.processes.stop(&id, None);
+        super::services::native_octane::follow_project_ports(&state, &id).await;
+    }
+    Ok(project)
 }
 
 /// Sets the project's Octane opt-in (ADR 0014, ADR 0028): the flag is

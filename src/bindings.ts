@@ -316,6 +316,7 @@ export const commands = {
 	detectProjectServer: (id: string) => typedError<Project, AppError>(__TAURI_INVOKE("detect_project_server", { id })),
 	prepareProjectRust: (id: string, action: RustAction) => typedError<RustStatus, AppError>(__TAURI_INVOKE("prepare_project_rust", { id, action })),
 	prepareProjectGo: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("prepare_project_go", { id })),
+	projectActivity: () => __TAURI_INVOKE<{ [key in string]: Status }>("project_activity"),
 	projectProcesses: (id: string) => __TAURI_INVOKE<ProcessView[]>("project_processes", { id }),
 	startProjectProcesses: (id: string, name: string | null) => typedError<null, AppError>(__TAURI_INVOKE("start_project_processes", { id, name })),
 	stopProjectProcesses: (id: string, name: string | null) => typedError<null, AppError>(__TAURI_INVOKE("stop_project_processes", { id, name })),
@@ -2182,7 +2183,7 @@ export type StarterKit = "none" | "react" | "vue" | "livewire" | "custom";
  */
 export type StartupErrorMap = { [key in string]: AppError };
 
-export type Status = { state: "starting" } | { state: "running" } | { state: "exited"; reason: string };
+export type Status = { state: "starting" } | { state: "stopped" } | { state: "running" } | { state: "exited"; reason: string };
 
 /**
  *  Where Homebrew's retirement of a published major stands on a given day.

@@ -40,3 +40,25 @@ test("a single start runs the stack and keeps process logs separate", async () =
     ["stop_project_processes", { id: "shop", name: null }],
   ]);
 });
+
+test("stopping one process leaves a start button targeting only that process", async () => {
+  const calls: unknown[] = [];
+  let stopped = false;
+  mockIPC((cmd, args) => {
+    if (cmd === "project_processes")
+      return [
+        { name: "dev:queue", status: { state: stopped ? "stopped" : "running" }, output: [] },
+      ];
+    calls.push([cmd, args]);
+    stopped = cmd === "stop_project_processes";
+    return null;
+  });
+  await renderWithProviders(<ProjectProcesses id="shop" />, { language: "en" });
+  fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Start" }));
+  await screen.findByRole("button", { name: "Stop" });
+  expect(calls).toEqual([
+    ["stop_project_processes", { id: "shop", name: "dev:queue" }],
+    ["start_project_processes", { id: "shop", name: "dev:queue" }],
+  ]);
+});
