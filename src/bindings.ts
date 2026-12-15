@@ -292,7 +292,8 @@ export const commands = {
 	 *  Caddyfile is built for PHP-FPM only (ADR 0025). Returns the public tunnel
 	 *  URL.
 	 */
-	startQuickTunnel: (projectId: string) => typedError<string, AppError>(__TAURI_INVOKE("start_quick_tunnel", { projectId })),
+	startQuickTunnel: (projectId: string, build: boolean) => typedError<string, AppError>(__TAURI_INVOKE("start_quick_tunnel", { projectId, build })),
+	localViteAssets: (projectId: string) => typedError<boolean, AppError>(__TAURI_INVOKE("local_vite_assets", { projectId })),
 	/**  Stops a Quick Tunnel for a project. */
 	stopQuickTunnel: (projectId: string) => typedError<null, AppError>(__TAURI_INVOKE("stop_quick_tunnel", { projectId })),
 	/**  Gets the tunnel status for a specific project. */
@@ -2203,7 +2204,7 @@ export type StarterKit = "none" | "react" | "vue" | "livewire" | "custom";
  */
 export type StartupErrorMap = { [key in string]: AppError };
 
-export type Status = { state: "starting" } | { state: "stopped" } | { state: "running" } | { state: "exited"; reason: string };
+export type Status = { state: "starting" } | { state: "stopped" } | { state: "paused" } | { state: "running" } | { state: "exited"; reason: string };
 
 /**
  *  Where Homebrew's retirement of a published major stands on a given day.
