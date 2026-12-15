@@ -211,5 +211,6 @@ windows-sys = { version = "0.101", features = [
 ] }
 
 [dev-dependencies]
+x509-parser = "0.18"
 tokio = { version = "1", features = ["test-util"] }
 yaml-rust2 = "0.13"

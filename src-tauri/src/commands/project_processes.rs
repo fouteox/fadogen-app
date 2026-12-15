@@ -131,6 +131,11 @@ pub async fn start_project_processes(
         cmd.current_dir(root)
             .env("APP_URL", &project.local_url)
             .env("PATH", &path);
+        if process.name == "dev:vite" {
+            let (cert, key) = crate::domain::services::caddy::pki::vite_certificate(&project)?;
+            cmd.env("VITE_DEV_SERVER_CERT", cert)
+                .env("VITE_DEV_SERVER_KEY", key);
+        }
         let port = if process.server {
             let port = container_port::process_port(&repo, &id).await?;
             cmd.env("SERVER_HOST", "127.0.0.1")
