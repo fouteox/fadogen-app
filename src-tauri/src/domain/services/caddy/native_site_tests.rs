@@ -253,6 +253,10 @@ async fn serve(dir: &Path, root: &Path) -> (u16, KillOnDrop) {
             &format!("http://127.0.0.1:{http} {{\n"),
         )
         .replace(&fpm_address, &format!("127.0.0.1:{fpm}"));
+    serve_site(dir, http, &site).await
+}
+
+async fn serve_site(dir: &Path, http: u16, site: &str) -> (u16, KillOnDrop) {
     let caddyfile = dir.join("Caddyfile");
     std::fs::write(
         &caddyfile,
@@ -420,4 +424,67 @@ async fn a_classic_php_project_serves_its_root_but_no_dotfile() {
     ] {
         assert_refused(get(port, path).await, path);
     }
+}
+
+#[tokio::test]
+#[ignore = "Requires the pinned Caddy release"]
+async fn waiting_page_separates_local_output_from_tunnel_and_releases_ready_upstream() {
+    use crate::domain::projects::processes::Status;
+    use crate::domain::projects::processes::waiting::Pages;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("projects")).unwrap();
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = upstream.local_addr().unwrap().port();
+    let pages = Pages::project_at(dir.path(), "shop", Some(port)).unwrap();
+    let local = free_port();
+    let public = free_port();
+    let site = |http, tunnel| {
+        format!(
+            "http://127.0.0.1:{http} {{\n{}\n}}\n",
+            super::caddyfile::waiting_proxy(&pages, Some(port), tunnel)
+        )
+    };
+    std::fs::write(
+        dir.path().join("projects/shop"),
+        site(local, false) + &site(public, true),
+    )
+    .unwrap();
+    let (_, _caddy) = serve_site(dir.path(), local, "import projects/*\n").await;
+    let (code, body) = get(local, "/").await;
+    assert_eq!(code, 502);
+    assert!(body.contains("Not started") && body.contains("refresh"));
+    pages
+        .publish(Some(&Status::Starting), &["<script>secret</script>".into()])
+        .unwrap();
+    let (_, body) = get(local, "/assets/app.js").await;
+    assert!(body.contains("Compiling") && body.contains("&lt;script&gt;secret"));
+    let (_, body) = get(public, "/local.html").await;
+    assert!(body.contains("Compiling") && !body.contains("secret"));
+    pages
+        .publish(
+            Some(&Status::Exited {
+                reason: "secret".into(),
+            }),
+            &[],
+        )
+        .unwrap();
+    let (_, body) = get(public, "/").await;
+    assert!(body.contains("Stopped") && !body.contains("secret"));
+    pages.publish(Some(&Status::Running), &[]).unwrap();
+    tokio::spawn(async move {
+        let (mut client, _) = upstream.accept().await.unwrap();
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut lines = BufReader::new(&mut client).lines();
+        while lines
+            .next_line()
+            .await
+            .unwrap()
+            .is_some_and(|line| !line.is_empty())
+        {}
+        client
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .await
+            .unwrap();
+    });
+    assert_eq!(get(public, "/").await, (200, "ok".into()));
 }
