@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 
 // Build the app's test executable before isolating its toolchain search.
-const home = mkdtempSync(join(tmpdir(), "starters-"));
+const home = realpathSync.native(mkdtempSync(join(tmpdir(), "starters-")));
 for (const [kind, commit] of Object.entries({
   go: "f04156e0c1a15fc3498be0d88fcff4e9c3b1f1e5",
 })) {
