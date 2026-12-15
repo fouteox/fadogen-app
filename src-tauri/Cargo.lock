@@ -2404,8 +2404,8 @@ dependencies = [
 name = "fadogen-shim"
 version = "0.1.0"
 dependencies = [
+ "ctrlc",
  "tempfile",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
