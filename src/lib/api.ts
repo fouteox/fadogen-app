@@ -199,6 +199,7 @@ export const listProjects = () => commands.listProjects().then(unwrap);
 export const getProject = (id: string) => commands.getProject(id).then(unwrap);
 export const updateProject = (id: string, phpVersion?: string) =>
   commands.updateProject(id, phpVersion ?? null).then(unwrap);
+export const prepareProjectGo = (id: string) => commands.prepareProjectGo(id).then(unwrap);
 export const prepareProjectRust = (id: string, action: RustAction) =>
   commands.prepareProjectRust(id, action).then(unwrap);
 export const detectProjectServer = (id: string) => commands.detectProjectServer(id).then(unwrap);
