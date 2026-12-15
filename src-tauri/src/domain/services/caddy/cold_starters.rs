@@ -1,20 +1,19 @@
 use super::native_site_tests::{free_port, project, serve_site};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "Cold toolchain installation in an isolated hosted runner profile"]
 async fn cold_laravel_starters() {
     use crate::infra::paths;
-    let home = PathBuf::from(std::env::var_os("FADOGEN_STARTERS").unwrap());
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
     paths::init_test_app_data_dir(home.join("app"));
     super::pki::ensure_certs_generated().unwrap();
     for tool in ["rustup", "rustc", "cargo", "go", "laravel"] {
         assert!(which::which(tool).is_err(), "{tool} is already installed");
     }
-    for kind in ["rust", "go"] {
-        let root = home.join(kind);
-        qualify_starter(&root).await;
-    }
+    let root = PathBuf::from(std::env::var_os("FADOGEN_STARTER").unwrap());
+    qualify_starter(&root).await;
 }
 
 async fn qualify_starter(root: &Path) {
@@ -71,7 +70,13 @@ async fn qualify_starter(root: &Path) {
         let views = supervisor.views(&app.id);
         for view in &views {
             assert!(
-                !matches!(view.status, Status::Exited { .. }) && Instant::now() < deadline,
+                !matches!(view.status, Status::Exited { .. })
+                    && !view
+                        .output
+                        .iter()
+                        .any(|line| line.contains("[nodemon] app crashed")
+                            || line.contains("booting the application failed"))
+                    && Instant::now() < deadline,
                 "{} {:?}: {:?}",
                 view.name,
                 view.status,
