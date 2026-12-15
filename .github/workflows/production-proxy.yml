@@ -1,6 +1,12 @@
 name: Production proxy
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - bundled-versions.json
+      - containers/caddy/Containerfile
+      - .github/workflows/production-proxy.yml
   workflow_dispatch:
     inputs:
       publish:
@@ -24,6 +30,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check that the desktop and production Caddy pins agree
+        run: |
+          version="$(jq -er '.caddy | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' bundled-versions.json)"
+          containerfile=containers/caddy/Containerfile
+          grep -Fx "ARG CADDY_VERSION=$version" "$containerfile"
+          grep -F "docker.io/library/caddy:$version-builder@sha256:" "$containerfile"
+          grep -F "docker.io/library/caddy:$version-alpine@sha256:" "$containerfile"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: 0.12.19
