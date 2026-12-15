@@ -340,6 +340,7 @@ export default interface Resources {
     "Language": "Language",
     "Laravel Octane": "Laravel Octane",
     "Laravel Reverb": "Laravel Reverb",
+    "Laravel may generate HTTP links behind the local proxy. To trust the loopback addresses, add this line to the middleware configuration in {{path}}.": "Laravel may generate HTTP links behind the local proxy. To trust the loopback addresses, add this line to the middleware configuration in {{path}}.",
     "Laravel queue worker": "Laravel queue worker",
     "Last lines of the Octane server": "Last lines of the Octane server",
     "Launch at login": "Launch at login",

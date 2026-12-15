@@ -364,6 +364,7 @@
   "JS Package Manager": "Gestionnaire de paquets JS",
   "Keyring error: {{detail}}": "Erreur trousseau : {{detail}}",
   "Language": "Langue",
+  "Laravel may generate HTTP links behind the local proxy. To trust the loopback addresses, add this line to the middleware configuration in {{path}}.": "Laravel risque de générer des liens HTTP derrière le proxy local. Pour autoriser les adresses de bouclage, ajoutez cette ligne à la configuration des middlewares dans {{path}}.",
   "Laravel Octane": "Laravel Octane",
   "Laravel queue worker": "Queue worker Laravel",
   "Laravel Reverb": "Laravel Reverb",

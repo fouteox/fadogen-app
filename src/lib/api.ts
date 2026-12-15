@@ -204,6 +204,7 @@ export const saveProjectProcess = (id: string, previous: string | null, process:
   commands.saveProjectProcess(id, previous, process).then(unwrap);
 export const removeProjectProcess = (id: string, name: string) =>
   commands.removeProjectProcess(id, name).then(unwrap);
+export const projectProxyNotice = (id: string) => commands.projectProxyNotice(id).then(unwrap);
 export const projectProcesses = (id: string) => commands.projectProcesses(id);
 export const changeProcess = (id: string, start: boolean, name: string | null) =>
   (start ? commands.startProjectProcesses(id, name) : commands.stopProjectProcesses(id, name)).then(

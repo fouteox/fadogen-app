@@ -38,6 +38,7 @@ import { OpenInIdeButton } from "@/components/open-in-ide-button";
 import { ProjectContainerSection } from "@/components/project-container-section";
 import { ProjectOctaneSection } from "@/components/project-octane-section";
 import { ProjectServerRow } from "@/components/project-server-row";
+import { ProjectProxyNotice } from "@/components/project-proxy-notice";
 import { ProjectProcesses, hasProjectProcesses } from "@/components/project-processes";
 import { ProjectGo } from "@/components/project-go";
 import { ProjectLaravelCli } from "@/components/project-laravel-cli";
@@ -177,6 +178,7 @@ function ProjectDetailPage() {
               <ManualProcesses id={project.id} />
             </div>
           )}
+          {hasProjectProcesses(project) && <ProjectProxyNotice key={project.id} id={project.id} />}
 
           {/* Versions */}
           <div>
