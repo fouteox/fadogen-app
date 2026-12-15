@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 
@@ -51,13 +51,23 @@ for (const [kind, commit] of Object.entries({
   else execFileSync("npm", ["ci"], { cwd, stdio: "inherit" });
 }
 const tools = ["cargo", "rustup", "rustc", "go", "laravel"];
-const path = process.env.PATH.split(delimiter)
-  .filter(
-    (dir) =>
-      dir &&
-      !tools.some((tool) => ["", ".exe", ".cmd"].some((ext) => existsSync(join(dir, tool + ext)))),
-  )
+// A distribution may install Go in /usr/bin alongside cc and the shell.
+// Keep the system tools in those mixed directories in the isolated PATH.
+const hidden = new Set(tools.flatMap((tool) => ["", ".exe", ".cmd"].map((ext) => tool + ext)));
+const path = [...new Set(process.env.PATH.split(delimiter).filter(Boolean))]
+  .flatMap((dir) => {
+    if (![...hidden].some((tool) => existsSync(join(dir, tool)))) return [dir];
+    if (process.platform === "win32") return [];
+    const bin = mkdtempSync(join(home, "bin-"));
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory() && !hidden.has(entry.name))
+        symlinkSync(join(dir, entry.name), join(bin, entry.name));
+    }
+    return [bin];
+  })
   .join(delimiter);
+if (process.platform !== "win32")
+  execFileSync("cc", ["--version"], { env: { ...process.env, PATH: path }, stdio: "inherit" });
 const env = { ...process.env };
 for (const key of Object.keys(env)) {
   if (
