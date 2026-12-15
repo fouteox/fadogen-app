@@ -710,10 +710,11 @@ async fn change(device: &SyncState, db: &SqlitePool, team: &str, secret: &str) -
         })
         .await
         .unwrap();
-    device
+    let announced = device
         .broadcast_blob(team, &blob, version, secret)
         .await
         .unwrap();
+    assert!(announced, "the admin's changed blob must be announced");
     blob
 }
 
@@ -893,12 +894,24 @@ impl Devices {
             .unwrap()
             .topic_id
             .unwrap();
-        a.subscribe_team(&quiet(), &a_db, team, &topic, secret)
+        let (a_emitter, a_events) = recording();
+        let (b_emitter, b_events) = recording();
+        a.subscribe_team(&a_emitter, &a_db, team, &topic, secret)
             .await
             .unwrap();
-        b.subscribe_team(&quiet(), &b_db, team, &topic, secret)
+        b.subscribe_team(&b_emitter, &b_db, team, &topic, secret)
             .await
             .unwrap();
+        // Before the injector joins, each replica can only see the other one.
+        eventually(
+            Duration::from_secs(10),
+            "both replicas must see each other before traffic is injected",
+            async || {
+                emitted(&a_events, events::TEAM_PEER_CONNECTED)
+                    && emitted(&b_events, events::TEAM_PEER_CONNECTED)
+            },
+        )
+        .await;
         let (peer, sender, _drain) = injector(&topic, &[&a, &b], &[&a_lookup, &b_lookup]).await;
         Self {
             a,
@@ -1289,12 +1302,16 @@ async fn a_member_with_stalled_lanes_leaves_room_for_the_admins_change() {
     }
     eventually(
         Duration::from_secs(10),
-        "the second device must fetch the stalled blobs",
-        async || stalling.requested().len() >= 3,
+        "the second device must start a fetch for each member and the shared lane",
+        async || {
+            let requested = stalling.requested();
+            // The first member can hold only one place across its two kinds of blob.
+            (requested.contains(&stalled[0]) || requested.contains(&stalled[1]))
+                && requested.contains(&stalled[2])
+                && requested.contains(&stalled[3])
+        },
     )
     .await;
-    // Every fetch allowed to run has reached the provider by then, and hangs there.
-    tokio::time::sleep(Duration::from_millis(500)).await;
     let blob = change(&devices.a, &devices.a_db, &team, &secret).await;
     eventually(
         Duration::from_secs(5),
