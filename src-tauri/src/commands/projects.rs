@@ -14,9 +14,11 @@ use crate::domain::projects::generation::{
 };
 use crate::domain::projects::model::VERSION_DEFAULT;
 use crate::domain::projects::model::{CreateProjectRequest, Project, WatchedDirectory};
+use crate::domain::projects::server::ProjectServer;
 use crate::domain::projects::service::{
     on_project_registered, on_projects_registered_batch, reconcile_project_caddyfile,
 };
+use crate::domain::projects::toolchains::{self, RustAction, RustStatus};
 use crate::domain::projects::watcher::start_directory_watcher;
 use crate::domain::services::mode::manager::ProjectTarget;
 use crate::domain::services::php;
@@ -228,6 +230,22 @@ pub async fn acknowledge_project_mode_notice(
 ) -> Result<Project> {
     state.projects.service.acknowledge_mode_notice(&id).await?;
     Ok(state.projects.service.get_project(&id).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn prepare_project_rust(
+    id: String,
+    action: RustAction,
+    state: State<'_, AppState>,
+) -> Result<RustStatus> {
+    let project = state.projects.service.get_project(&id).await?;
+    if project.mode != DevMode::Native || project.server != ProjectServer::LaravelRust {
+        return Err(
+            ProjectError::InvalidInput("Expected a native Laravel Rust project".into()).into(),
+        );
+    }
+    Ok(toolchains::prepare(project.path.as_ref(), action).await?)
 }
 
 #[tauri::command]

@@ -275,6 +275,16 @@ jobs:
         working-directory: src-tauri
         run: cargo test --workspace --locked
 
+      - name: Install Rust in a clean home and link a crate
+        working-directory: src-tauri
+        run: |
+          test_binary=$(cargo test --locked --lib --no-run --message-format=json |
+            jq -r 'select(.executable != null and .target.name == "fadogen_lib") | .executable')
+          home=$(mktemp -d)
+          env HOME="$home" CARGO_HOME="$home/.cargo" RUSTUP_HOME="$home/.rustup" PATH=/usr/bin:/bin \
+            "$test_binary" --ignored --exact domain::projects::toolchains::tests::rust_bootstrap_builds_with_the_system_linker
+          test -x "$home/.cargo/bin/rustup"
+
       # release.yml writes licenses/rust.md into every installer with the same
       # cargo-about command. Running it here makes a dependency bump that
       # brings a license outside the accepted list of about.toml fail on its
