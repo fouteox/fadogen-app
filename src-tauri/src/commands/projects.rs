@@ -136,6 +136,11 @@ pub async fn list_watched_directories(state: State<'_, AppState>) -> Result<Vec<
     Ok(state.projects.service.list_watched_directories().await?)
 }
 
+async fn stop_native_project(state: &AppState, project: &Project) {
+    state.projects.processes.stop(&project.id, None);
+    crate::commands::services::native_octane::stop_native_octane(state, project).await;
+}
+
 /// Removes a watched directory and its projects.
 #[tauri::command]
 #[specta::specta]
@@ -161,7 +166,7 @@ pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) ->
             .iter()
             .filter(|project| project.watched_directory_id.as_deref() == Some(id.as_str()))
         {
-            crate::commands::services::native_octane::stop_native_octane(&state, project).await;
+            stop_native_project(&state, project).await;
         }
         let deleted_projects = state.projects.service.delete_watched_directory(&id).await?;
         for project in &deleted_projects {
@@ -176,7 +181,7 @@ pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) ->
                 .write()
                 .await
                 .remove(&project.id);
-            crate::commands::services::native_octane::stop_native_octane(&state, project).await;
+            stop_native_project(&state, project).await;
         }
         deleted_projects
     };
@@ -652,14 +657,16 @@ pub async fn delete_project(id: String, state: State<'_, AppState>) -> Result<()
             Err(ProjectError::NotFound(_)) => None,
             Err(e) => return Err(e.into()),
         };
-        state.projects.processes.stop(&id, None);
         // Its native Octane server stops before the row goes: the row holds
         // the pair a launch after a crash frees a leftover server from.
         match &project {
             Some(project) => {
-                crate::commands::services::native_octane::stop_native_octane(&state, project).await;
+                stop_native_project(&state, project).await;
             }
-            None => state.projects.native_octane.stop(&id).await,
+            None => {
+                state.projects.processes.stop(&id, None);
+                state.projects.native_octane.stop(&id).await
+            }
         }
         state.projects.service.delete_project(&id).await?;
         // The deleted project's Octane watcher dies with its row: it must

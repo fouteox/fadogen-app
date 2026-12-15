@@ -70,6 +70,13 @@ pub async fn process_port(repo: &SqliteProjectRepository, project_id: &str) -> R
     process_port_in(repo, project_id, CONTAINER_PORT_RANGE).await
 }
 
+// Readiness checks every listener on this port, including IPv6 and
+// non-loopback addresses. Do not allocate a port it would reject.
+fn process_port_available(port: u16) -> bool {
+    port_check::is_port_bindable(port)
+        && matches!(port_check::listening_socket_holders(port), Ok(None))
+}
+
 async fn process_port_in(
     repo: &SqliteProjectRepository,
     project_id: &str,
@@ -77,13 +84,13 @@ async fn process_port_in(
 ) -> Result<u16> {
     let previous = repo.get_by_id(project_id).await?.process_port;
     if let Some(port) = previous
-        && port_check::is_port_bindable(port)
+        && process_port_available(port)
     {
         return Ok(port);
     }
     let (start, end) = (*range.start(), *range.end());
     for candidate in range {
-        if port_check::is_port_bindable(candidate)
+        if process_port_available(candidate)
             && repo
                 .replace_process_port(project_id, previous, candidate)
                 .await?
@@ -196,6 +203,28 @@ mod tests {
             }
             start += 1;
         }
+    }
+
+    #[sqlx::test]
+    async fn an_ipv6_listener_blocks_both_reuse_and_new_assignment(pool: SqlitePool) {
+        let repo = SqliteProjectRepository::new(pool);
+        let project = create_project(&repo, "server").await;
+        let (first, held) = bind_free_ports(26200, 2);
+        drop(held);
+        let Ok(_listener) = TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, first)) else {
+            return;
+        };
+        assert!(
+            repo.replace_process_port(&project.id, None, first)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            process_port_in(&repo, &project.id, first..=first + 1)
+                .await
+                .unwrap(),
+            first + 1
+        );
     }
 
     #[sqlx::test]

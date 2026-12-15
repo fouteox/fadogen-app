@@ -1,5 +1,6 @@
 #[cfg(unix)]
 mod orphans;
+use super::error::{ProjectError, Result as ProjectResult};
 use super::server;
 pub mod plan;
 
@@ -120,11 +121,58 @@ type Records = BTreeMap<String, BTreeMap<String, Record>>;
 pub struct Supervisor {
     #[cfg(unix)]
     session: Arc<tokio::sync::OnceCell<uuid::Uuid>>,
+    shutdown: tokio_util::sync::CancellationToken,
     records: Arc<Mutex<Records>>,
     pub gestures: Arc<tokio::sync::Mutex<()>>,
 }
 
+struct Installation(Captured);
+
+impl Drop for Installation {
+    fn drop(&mut self) {
+        self.0.group.kill();
+        let _ = self.0.child.wait();
+    }
+}
+
 impl Supervisor {
+    pub async fn setup<T>(&self, task: impl Future<Output = ProjectResult<T>>) -> ProjectResult<T> {
+        self.shutdown
+            .run_until_cancelled(task)
+            .await
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "Project setup cancelled on shutdown",
+                )
+            })?
+    }
+
+    pub async fn install(&self, mut cmd: Command) -> ProjectResult<()> {
+        self.identify(&mut cmd).await?;
+        let mut install = Installation(Captured::spawn(&mut cmd, "[npm install]".into())?);
+        loop {
+            if let Some(status) = install.0.child.try_wait()? {
+                if status.success() {
+                    return Ok(());
+                }
+                return Err(ProjectError::CommandFailed {
+                    command: "npm install".into(),
+                    exit_code: status.code().unwrap_or(-1),
+                    stderr: install
+                        .0
+                        .output
+                        .lock()
+                        .iter()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                });
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     #[cfg(unix)]
     pub async fn session(&self) -> crate::infra::error::Result<uuid::Uuid> {
         self.session
@@ -189,6 +237,12 @@ impl Supervisor {
         port: Option<u16>,
     ) -> std::io::Result<()> {
         let mut records = self.records.lock();
+        if self.shutdown.is_cancelled() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "Application shutting down",
+            ));
+        }
         let project = records.entry(id.into()).or_default();
         if project.get(name).is_some_and(|r| r.running.is_some()) {
             return Ok(());
@@ -327,6 +381,7 @@ impl Supervisor {
     }
 
     pub async fn stop_all(&self) {
+        self.shutdown.cancel();
         let _guard = self.gestures.lock().await;
         self.records.lock().clear();
     }
@@ -335,6 +390,41 @@ impl Supervisor {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shutdown_interrupts_install_and_rejects_queued_starts() {
+        let supervisor = Supervisor::default();
+        supervisor.session.set(uuid::Uuid::new_v4()).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("pid");
+        let setup = supervisor.clone();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.current_dir(tmp.path())
+            .args(["-c", "echo $$ > pid; exec sleep 60"]);
+        let task = tokio::spawn(async move {
+            let _guard = setup.gestures.lock().await;
+            setup.setup(setup.install(cmd)).await
+        });
+        let pid: u32 = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(pid) = std::fs::read_to_string(&marker)
+                    .ok()
+                    .and_then(|s| s.trim().parse().ok())
+                {
+                    break pid;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), supervisor.stop_all())
+            .await
+            .unwrap();
+        assert!(task.await.unwrap().is_err());
+        assert!(nix::unistd::getpgid(crate::infra::pid::positive_pid(pid)).is_err());
+        assert!(supervisor.setup(async { Ok(()) }).await.is_err());
+    }
 
     #[tokio::test]
     async fn an_exit_keeps_its_own_output_without_restarting_or_stopping_siblings() {

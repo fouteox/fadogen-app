@@ -3,7 +3,7 @@ use crate::AppState;
 use crate::domain::projects::{
     DevMode, Project, container_port,
     error::ProjectError,
-    generation::process::{CommandRunner, SpawningCommands},
+    error::Result as ProjectResult,
     processes::{
         ProcessView,
         plan::{self, Command},
@@ -37,7 +37,7 @@ pub async fn stop_project_processes(
     Ok(())
 }
 
-async fn process_path(project: &Project) -> Result<std::ffi::OsString> {
+async fn process_path(project: &Project) -> ProjectResult<std::ffi::OsString> {
     let root = Path::new(&project.path);
     let mut dirs = Vec::new();
     match project.server {
@@ -45,8 +45,7 @@ async fn process_path(project: &Project) -> Result<std::ffi::OsString> {
             if toolchains::prepare(root, RustAction::Prepare).await? != RustStatus::Ready {
                 return Err(ProjectError::InvalidInput(
                     "Check the Rust toolchain on the project page".into(),
-                )
-                .into());
+                ));
             }
             dirs.push(toolchains::cargo_home()?.join("bin"));
         }
@@ -56,16 +55,29 @@ async fn process_path(project: &Project) -> Result<std::ffi::OsString> {
             }
         }
         _ => {
-            return Err(
-                ProjectError::InvalidInput("Expected a Laravel Rust or Go project".into()).into(),
-            );
+            return Err(ProjectError::InvalidInput(
+                "Expected a Laravel Rust or Go project".into(),
+            ));
         }
     }
     if let Some(dir) = toolchains::laravel::prepare(false).await?.parent() {
         dirs.push(dir.to_owned());
     }
+    let vp = tokio::task::spawn_blocking(crate::domain::services::vp::service::vp_executable)
+        .await
+        .map_err(std::io::Error::other)?;
+    project_path(dirs, vp.as_deref())
+}
+
+fn project_path(
+    mut dirs: Vec<std::path::PathBuf>,
+    vp: Option<&Path>,
+) -> ProjectResult<std::ffi::OsString> {
+    if let Some(bin) = vp.and_then(Path::parent) {
+        dirs.push(bin.to_owned());
+    }
     dirs.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
-    Ok(env::join_paths(dirs).map_err(|e| ProjectError::InvalidInput(e.to_string()))?)
+    env::join_paths(dirs).map_err(|e| ProjectError::InvalidInput(e.to_string()))
 }
 
 fn npm() -> std::process::Command {
@@ -93,11 +105,11 @@ pub async fn start_project_processes(
     };
     let plan = plan::plan(project.server, manifest.as_deref())
         .map_err(|e| ProjectError::InvalidInput(e.to_string()))?;
-    let path = process_path(&project).await?;
+    let path = processes.setup(process_path(&project)).await?;
     if manifest.is_some() && !root.join("node_modules").is_dir() {
         let mut install = npm();
         install.current_dir(root).env("PATH", &path).arg("install");
-        SpawningCommands.run(install, "npm install", None).await?;
+        processes.setup(processes.install(install)).await?;
     }
     let _mode = state.mode_switch_lock.lock().await;
     let fresh = state.projects.service.get_project(&id).await?;
@@ -159,4 +171,20 @@ pub fn project_activity(
     state: State<'_, AppState>,
 ) -> std::collections::BTreeMap<String, crate::domain::projects::processes::Status> {
     state.projects.processes.activity()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fresh_vp_install_supplies_npm_before_the_inherited_path() {
+        let bin = tempfile::tempdir().unwrap();
+        let toolchain = bin.path().join("toolchain");
+        let vp = bin.path().join("vp");
+        let path = project_path(vec![toolchain.clone()], Some(&vp)).unwrap();
+        let mut entries = env::split_paths(&path);
+        assert_eq!(entries.next().unwrap(), toolchain);
+        assert_eq!(entries.next().unwrap(), bin.path());
+    }
 }
