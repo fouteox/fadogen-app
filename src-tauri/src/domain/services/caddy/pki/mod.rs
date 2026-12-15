@@ -34,22 +34,27 @@ use base64::Engine;
 #[serde(tag = "status")]
 pub enum PkiStatus {
     Ready,
-    /// Variant is never constructed on non-Linux platforms.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    MissingCertutil {
-        install_command: String,
-    },
+    MissingCertutil { install_command: String },
     NeedsInstallation,
 }
 
+/// Only Linux requires an external tool for the browser trust stores.
+fn missing_certutil_command() -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    if !nss::is_certutil_available() {
+        return Some(linux::certutil_install_command());
+    }
+    None
+}
+
 pub fn check_pki_status() -> PkiStatus {
+    if let Some(command) = missing_certutil_command() {
+        return PkiStatus::MissingCertutil {
+            install_command: command.to_owned(),
+        };
+    }
     #[cfg(target_os = "linux")]
     {
-        if !nss::is_certutil_available() {
-            return PkiStatus::MissingCertutil {
-                install_command: linux::certutil_install_command().to_string(),
-            };
-        }
         if let Ok(binary) = paths::caddy_binary_path()
             && binary.exists()
         {

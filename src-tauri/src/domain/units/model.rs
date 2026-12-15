@@ -290,10 +290,7 @@ impl std::fmt::Display for ContainerUser {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestartPolicy {
     Always,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no delivered Unit restarts on-failure yet")
-    )]
+    #[cfg(test)]
     OnFailure,
 }
 
