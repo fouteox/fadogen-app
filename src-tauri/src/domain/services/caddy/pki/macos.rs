@@ -13,12 +13,6 @@ use security_framework::os::macos::keychain::SecKeychain;
 use security_framework::trust_settings::Domain;
 use security_framework_sys::base::{errSecDuplicateItem, errSecItemNotFound, errSecSuccess};
 use security_framework_sys::trust_settings::SecTrustSettingsCopyTrustSettings;
-// The trust write is left out of the webdriver build, which cannot answer its
-// prompt on a hosted runner, so its symbols would be unused there.
-#[cfg(not(feature = "webdriver"))]
-use security_framework_sys::trust_settings::{
-    SecTrustSettingsSetTrustSettings, kSecTrustSettingsDomainUser,
-};
 use std::path::Path;
 use std::ptr;
 
@@ -158,26 +152,11 @@ pub fn is_trusted(path: &Path) -> Result<bool> {
 
 #[cfg(not(feature = "webdriver"))]
 fn install_unconstrained_user_trust(cert: &SecCertificate) -> Result<()> {
-    // SAFETY: `cert` remains valid for the duration of the call. Apple defines
-    // a null trust-settings value as an empty array that always trusts a root.
-    // Security.framework performs native user authorization and replaces this
-    // certificate's User-domain trust settings atomically.
-    let status = unsafe {
-        SecTrustSettingsSetTrustSettings(
-            cert.as_concrete_TypeRef(),
-            kSecTrustSettingsDomainUser,
-            ptr::null(),
-        )
-    };
+    use security_framework::trust_settings::TrustSettings;
 
-    if status != errSecSuccess {
-        return Err(pki_error(
-            "Cannot configure macOS root trust",
-            security_framework::base::Error::from_code(status),
-        ));
-    }
-
-    Ok(())
+    TrustSettings::new(Domain::User)
+        .set_trust_settings_always(cert)
+        .map_err(|error| pki_error("Cannot configure macOS root trust", error))
 }
 
 /// Stores the root in the login keychain, then trusts it in the User domain.
