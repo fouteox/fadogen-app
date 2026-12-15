@@ -42,6 +42,7 @@ pub struct RemovalUpdate {
 
 /// Info needed at startup to subscribe and announce teams via P2P.
 pub struct TeamSyncInfo {
+    pub trusted_genesis_hash: String,
     pub team_id: String,
     pub topic_id: String,
     pub version: u64,
@@ -221,6 +222,7 @@ impl TeamService {
                 continue;
             };
             result.push(TeamSyncInfo {
+                trusted_genesis_hash: trusted_genesis.clone(),
                 team_id: row.id,
                 topic_id,
                 version: decrypted.version,

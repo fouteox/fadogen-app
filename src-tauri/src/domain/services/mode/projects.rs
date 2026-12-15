@@ -50,10 +50,8 @@ pub struct ProjectPod {
     pub slug: String,
     /// Absolute path of the project tree on the host.
     pub path: PathBuf,
-    /// Classic-mode document root resolved from the host project tree.
-    pub webroot: PathBuf,
-    /// Concrete PHP minor version, the `default` sentinel resolved.
-    pub php_version: String,
+    /// Project and document root in the container engine's filesystem.
+    pub mount: ProjectMount,
     /// User PHP settings of that version, read from the native php.ini at
     /// resolution time (issue #56); defaults when no php.ini exists.
     pub php_config: PhpConfig,
@@ -110,14 +108,14 @@ impl ProjectPod {
 
     /// The emitter's view of this project on `platform`, which decides what
     /// the pod owes to its host: the gateway to the shared services, the
-    /// user of the PHP member, the relabel of the project mount and the
-    /// name of the project tree where the Engine runs.
+    /// user of the PHP member and the relabel of the project mount.
+    /// The mount paths were resolved with the project.
     fn spec_on(&self, platform: Platform) -> ProjectPodSpec<'_> {
         ProjectPodSpec {
             slug: &self.slug,
-            path: &self.path,
-            webroot: &self.webroot,
-            php_version: &self.php_version,
+            path: &self.mount.path,
+            webroot: &self.mount.webroot,
+            php_image: self.image.clone(),
             php_config: self.php_config,
             container_port: self.container_port,
             enabled: self.enabled,
@@ -137,7 +135,6 @@ impl ProjectPod {
     /// The Units of this project, pod first (see [`catalog::project_units`]).
     pub fn units(&self) -> Vec<Unit> {
         catalog::project_units(&self.spec())
-            .expect("resolution already checked the FrankenPHP image exists")
     }
 
     /// The systemd service of this project's pod, the one the switch starts
@@ -494,14 +491,15 @@ async fn installed_services<'a>(
     pool: &SqlitePool,
     cached: &'a mut Option<Vec<ServiceVersion>>,
 ) -> Result<&'a [ServiceVersion]> {
-    if cached.is_none() {
-        *cached = Some(
-            datastore_repo::get_all_services(pool)
+    match cached {
+        Some(services) => Ok(services),
+        None => {
+            let services = datastore_repo::get_all_services(pool)
                 .await
-                .map_err(|e| ServiceError::InvalidInput(e.to_string()))?,
-        );
+                .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+            Ok(cached.insert(services))
+        }
     }
-    Ok(cached.as_deref().expect("just read"))
 }
 
 /// The per-project half of the resolution, shared by the bulk and single
@@ -542,7 +540,7 @@ async fn resolve_pod(
         born_cache,
         native_builds,
     } = identity;
-    let (path, webroot) = named_tree(Platform::current(), Path::new(&project.path))?;
+    let (path, mount) = named_tree(Platform::current(), Path::new(&project.path))?;
     let php_version = resolve_php_version(pool, project, &mut shared.default_php).await?;
     // The user's native PHP settings travel into the container's PHP_*
     // variables (issue #56). A missing php.ini resolves to the defaults; an
@@ -659,8 +657,7 @@ async fn resolve_pod(
         replayed_off,
         slug,
         path,
-        webroot,
-        php_version,
+        mount,
         php_config: php_settings,
         image,
         container_port,
@@ -836,14 +833,25 @@ pub async fn undeposited_shared_use(
     })
 }
 
-/// The tree of a project and its webroot, once `platform` is known to name
-/// both where the Engine runs. A tree it cannot name refuses this project
-/// alone, here, so the emitter and the write probe never meet one.
-fn named_tree(platform: Platform, project_path: &Path) -> Result<(PathBuf, PathBuf)> {
-    let webroot = resolve_webroot(project_path);
-    platform.machine_path(project_path)?;
-    platform.machine_path(&webroot)?;
-    Ok((project_path.to_path_buf(), webroot))
+#[derive(Debug)]
+pub struct ProjectMount {
+    path: String,
+    webroot: String,
+}
+
+impl ProjectMount {
+    pub(super) fn resolve(platform: Platform, path: &Path, webroot: &Path) -> Result<Self> {
+        Ok(Self {
+            path: platform.machine_path(path)?,
+            webroot: platform.machine_path(webroot)?,
+        })
+    }
+}
+
+/// Keep the host path for the probe and resolve both engine paths once.
+fn named_tree(platform: Platform, project_path: &Path) -> Result<(PathBuf, ProjectMount)> {
+    let mount = ProjectMount::resolve(platform, project_path, &resolve_webroot(project_path))?;
+    Ok((project_path.to_path_buf(), mount))
 }
 
 /// The project's database member, its major settled by [`database_major`]:
@@ -1245,10 +1253,10 @@ async fn shared_service_ports<'a>(
     pool: &SqlitePool,
     cached: &'a mut Option<ServicePorts>,
 ) -> &'a ServicePorts {
-    if cached.is_none() {
-        *cached = Some(core_ports::fetch_service_ports(pool).await);
+    match cached {
+        Some(ports) => ports,
+        None => cached.insert(core_ports::fetch_service_ports(pool).await),
     }
-    cached.as_ref().expect("just read")
 }
 
 /// Which pods a move of this shared native service's port reaches, as a
@@ -2684,7 +2692,7 @@ mod tests {
         assert_eq!(pod.slug, "myapp");
         assert_eq!(pod.path, Path::new(&existing_project_path("myapp")));
         // The `default` sentinel resolved to the concrete default version.
-        assert_eq!(pod.php_version, "8.4");
+        assert_eq!(pod.image, catalog::frankenphp_image("8.4").unwrap());
         assert_eq!(pod.image.tag, "8.4.28-frankenphp-v5.2.4");
         // The port was allocated in the high range and persisted (ADR 0014).
         assert!(CONTAINER_PORT_RANGE.contains(&pod.container_port));
@@ -2737,7 +2745,7 @@ mod tests {
                 .await
                 .unwrap()
                 .pods;
-            let php = catalog::project_php(&pods[0].spec()).unwrap();
+            let php = catalog::project_php(&pods[0].spec());
             let root = php
                 .environment
                 .iter()
@@ -2766,7 +2774,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let php = catalog::project_php(&pod.spec()).unwrap();
+        let php = catalog::project_php(&pod.spec());
         let root = php
             .environment
             .iter()
@@ -4811,8 +4819,12 @@ mod tests {
             replayed_off: false,
             slug: slug.into(),
             path: test_tree(&format!("/tmp/{slug}")),
-            webroot: test_tree(&format!("/tmp/{slug}/public")),
-            php_version: "8.4".into(),
+            mount: ProjectMount::resolve(
+                Platform::MACOS_ARM64,
+                &test_tree(&format!("/tmp/{slug}")),
+                &test_tree(&format!("/tmp/{slug}/public")),
+            )
+            .unwrap(),
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),
             container_port: 20001,
@@ -4841,18 +4853,14 @@ mod tests {
             arch: "x86_64",
         };
         for platform in [linux, Platform::MACOS_ARM64] {
-            let member = catalog::project_php(&pod.spec_on(platform)).expect("PHP 8.4 image");
+            let member = catalog::project_php(&pod.spec_on(platform));
             assert_eq!(
                 member.user,
                 php_member_user(platform.podman_channel()),
                 "{platform:?}"
             );
         }
-        let render = |platform| {
-            catalog::project_php(&pod.spec_on(platform))
-                .expect("PHP 8.4 image")
-                .render()
-        };
+        let render = |platform| catalog::project_php(&pod.spec_on(platform)).render();
         assert!(render(linux).contains("\nUser=0:0\n"));
         assert!(!render(Platform::MACOS_ARM64).contains("User="));
     }
@@ -4892,7 +4900,12 @@ mod tests {
         };
         let windows_pod = ProjectPod {
             path: PathBuf::from(r"C:\Users\Zoé\My Projects\alpha"),
-            webroot: PathBuf::from(r"C:\Users\Zoé\My Projects\alpha\public"),
+            mount: ProjectMount::resolve(
+                windows,
+                std::path::Path::new(r"C:\Users\Zoé\My Projects\alpha"),
+                std::path::Path::new(r"C:\Users\Zoé\My Projects\alpha\public"),
+            )
+            .unwrap(),
             octane: true,
             ..plain_pod("alpha")
         };
@@ -4911,7 +4924,7 @@ mod tests {
                 name,
                 "{platform:?}"
             );
-            let member = catalog::project_php(&pod.spec_on(platform)).expect("PHP 8.4 image");
+            let member = catalog::project_php(&pod.spec_on(platform));
             let mounts: Vec<_> = member
                 .volumes
                 .iter()
@@ -4944,13 +4957,16 @@ mod tests {
         };
         let pod = ProjectPod {
             path: PathBuf::from(r"D:\a\alpha"),
-            webroot: PathBuf::from(r"D:\a\alpha\public"),
+            mount: ProjectMount::resolve(
+                windows,
+                std::path::Path::new(r"D:\a\alpha"),
+                std::path::Path::new(r"D:\a\alpha\public"),
+            )
+            .unwrap(),
             octane: true,
             ..plain_pod("alpha")
         };
-        let rendered = catalog::project_php(&pod.spec_on(windows))
-            .expect("PHP 8.4 image")
-            .render();
+        let rendered = catalog::project_php(&pod.spec_on(windows)).render();
         for line in [
             "\nVolume=/mnt/d/a/alpha:/mnt/d/a/alpha\n",
             "\nEnvironment=APP_BASE_DIR=/mnt/d/a/alpha\n",
@@ -4998,7 +5014,7 @@ mod tests {
             arch: "x86_64",
         };
         for platform in [linux, Platform::MACOS_ARM64] {
-            let member = catalog::project_php(&pod.spec_on(platform)).expect("PHP 8.4 image");
+            let member = catalog::project_php(&pod.spec_on(platform));
             let relabels: Vec<_> = member.volumes.iter().map(|mount| mount.relabel).collect();
             assert_eq!(
                 relabels,
@@ -5039,7 +5055,7 @@ mod tests {
                 rendered.contains("\nPublishPort=127.0.0.1:20001:8080\n"),
                 "{platform:?}: {rendered}"
             );
-            let member = catalog::project_php(&spec).expect("PHP 8.4 image");
+            let member = catalog::project_php(&spec);
             let value = |key: &str| {
                 member
                     .environment
@@ -5078,7 +5094,12 @@ mod tests {
             // A tree the Windows platform can name: the member refuses any
             // other at the resolution of its pod.
             path: PathBuf::from(r"D:\a\alpha"),
-            webroot: PathBuf::from(r"D:\a\alpha\public"),
+            mount: ProjectMount::resolve(
+                windows,
+                std::path::Path::new(r"D:\a\alpha"),
+                std::path::Path::new(r"D:\a\alpha\public"),
+            )
+            .unwrap(),
             typesense: true,
             typesense_member: None,
             s3_endpoint: Some(endpoint),
@@ -5099,7 +5120,7 @@ mod tests {
         assert_eq!(rendered.matches("Network=").count(), 1);
         assert!(!rendered.contains("pasta"), "{rendered}");
 
-        let member = catalog::project_php(&spec).expect("PHP 8.4 image");
+        let member = catalog::project_php(&spec);
         let value = |key: &str| {
             member
                 .environment
@@ -5348,8 +5369,12 @@ mod tests {
             replayed_off: false,
             slug: "stale1".into(),
             path: test_tree("/tmp/stale1"),
-            webroot: test_tree("/tmp/stale1/public"),
-            php_version: "8.4".into(),
+            mount: ProjectMount::resolve(
+                Platform::MACOS_ARM64,
+                &test_tree("/tmp/stale1"),
+                &test_tree("/tmp/stale1/public"),
+            )
+            .unwrap(),
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),
             container_port: 20001,
@@ -5544,7 +5569,7 @@ mod tests {
             .unwrap()
             .pods;
 
-        assert_eq!(pods[0].php_version, "8.3");
+        assert_eq!(pods[0].image, catalog::frankenphp_image("8.3").unwrap());
         assert_eq!(pods[0].image.tag, "8.3.37-frankenphp-v5.2.4");
     }
 }

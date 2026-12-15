@@ -1451,9 +1451,9 @@ mod tests {
     ) {
         let spec = ProjectPodSpec {
             slug: "alpha",
-            path: tree,
-            webroot: tree,
-            php_version: "8.4",
+            path: tree.to_str().unwrap(),
+            webroot: tree.to_str().unwrap(),
+            php_image: catalog::frankenphp_image("8.4").unwrap(),
             php_config: crate::domain::services::php::model::PhpConfig::default(),
             container_port: 20001,
             enabled,

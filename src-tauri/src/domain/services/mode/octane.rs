@@ -23,8 +23,8 @@ use std::path::{Component, Path};
 use std::sync::Arc;
 use std::time::Duration;
 
-use notify::RecursiveMode;
-use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
+use notify::{Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
+use tokio::sync::watch;
 
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mode::engine::Platform;
@@ -233,7 +233,7 @@ pub enum OctaneServer {
 /// A running Octane watcher. Dropping it stops the filesystem watcher and
 /// the reload task.
 pub struct OctaneWatcherHandle {
-    _debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache>,
+    _watcher: RecommendedWatcher,
     task: tokio::task::JoinHandle<()>,
     /// The server its reloads reach, the pod's unless [`Self::serving`]
     /// says otherwise: a project that changes mode needs another watcher.
@@ -242,7 +242,7 @@ pub struct OctaneWatcherHandle {
     /// the callback refreshes them itself when `config/octane.php` changes
     /// (review of PR #64), and the reconciliation compares them to a fresh
     /// read as a backstop. `parking_lot`: read and written from the
-    /// debouncer's synchronous callback thread.
+    /// watcher's synchronous callback thread.
     watch_entries: Arc<parking_lot::RwLock<Vec<String>>>,
 }
 
@@ -285,52 +285,45 @@ pub fn start_octane_watcher(
     let watch_entries = entries.clone();
     // notify reports every event under the path given to `watch`, symlinks
     // left unresolved, so the filter compares against that same path.
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    // Only the most recent change matters, even while a reload is in flight.
+    let (tx, rx) = watch::channel(());
     let filter_root = project_path.to_path_buf();
     let config_path = project_path.join("config/octane.php");
-    let mut debouncer = new_debouncer(debounce, None, move |result: DebounceEventResult| {
-        let Ok(events) = result else { return };
-        let mutation = |event: &&notify_debouncer_full::DebouncedEvent| {
-            matches!(
-                event.kind,
-                notify::EventKind::Create(_)
-                    | notify::EventKind::Modify(_)
-                    | notify::EventKind::Remove(_)
-            )
+    let callback = move |result: notify::Result<notify::Event>| {
+        let event = match result {
+            Ok(event) => event,
+            Err(error) => {
+                log::warn!(
+                    "[Octane] Watch of {} failed: {error}",
+                    filter_root.display()
+                );
+                return;
+            }
         };
-        // The watch list itself changed: the filter refreshes BEFORE the
-        // relevance check, so a save under a newly added path reloads from
-        // this very batch on, no gesture needed to rebuild the watcher
-        // (review of PR #64).
-        if events
-            .iter()
-            .filter(mutation)
-            .any(|event| event.paths.iter().any(|path| path == &config_path))
-        {
-            *entries.write() = octane_watch_paths(&filter_root);
+        if event.paths.contains(&config_path) {
+            let updated = octane_watch_paths(&filter_root);
+            *entries.write() = updated;
         }
-        let current = entries.read().clone();
-        let relevant = events.iter().filter(mutation).any(|event| {
-            event.paths.iter().any(|path| {
-                path.strip_prefix(&filter_root)
-                    .is_ok_and(|relative| is_watched(&current, relative))
-            })
-        });
-        if relevant {
-            // A closed channel means the handle is being dropped: nothing
-            // left to notify.
+        let current = entries.read();
+        if event.paths.iter().any(|path| {
+            path.strip_prefix(&filter_root)
+                .is_ok_and(|relative| is_watched(&current, relative))
+        }) {
+            // The receiver closes when the watcher is dropped.
             let _ = tx.send(());
         }
-    })
-    .map_err(|e| ServiceError::InitFailed(format!("octane watcher of {slug}: {e}")))?;
-    debouncer
+    };
+    let config = Config::default().with_event_kinds(EventKindMask::CORE);
+    let mut watcher = RecommendedWatcher::new(callback, config)
+        .map_err(|e| ServiceError::InitFailed(format!("octane watcher of {slug}: {e}")))?;
+    watcher
         .watch(project_path, RecursiveMode::Recursive)
         .map_err(|e| ServiceError::InitFailed(format!("octane watcher of {slug}: {e}")))?;
 
     let task = tokio::spawn(run_reload_loop(reload, slug, rx, debounce));
 
     Ok(OctaneWatcherHandle {
-        _debouncer: debouncer,
+        _watcher: watcher,
         task,
         server: OctaneServer::Pod,
         watch_entries,
@@ -340,19 +333,14 @@ pub fn start_octane_watcher(
 async fn run_reload_loop(
     reload: OctaneReload,
     slug: String,
-    mut rx: tokio::sync::mpsc::UnboundedReceiver<()>,
+    mut rx: watch::Receiver<()>,
     debounce: Duration,
 ) {
-    while rx.recv().await.is_some() {
-        // The filesystem debouncer expires events per path, so one save burst
-        // can straddle adjacent backend ticks. Reload only after the entire
-        // project has been quiet for a window, including events received while
-        // a previous reload was in flight.
-        loop {
-            match tokio::time::timeout(debounce, rx.recv()).await {
-                Ok(Some(())) => {}
-                Ok(None) => return,
-                Err(_) => break,
+    while rx.changed().await.is_ok() {
+        // Use one quiet window for the whole project, regardless of which file changed.
+        while let Ok(change) = tokio::time::timeout(debounce, rx.changed()).await {
+            if change.is_err() {
+                return;
             }
         }
         if let Err(e) = reload().await {
@@ -380,7 +368,7 @@ mod tests {
                 Box::pin(async { Ok(()) })
             })
         };
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = watch::channel(());
         let task = tokio::spawn(run_reload_loop(
             reload,
             "test".into(),
@@ -421,6 +409,46 @@ mod tests {
             2,
             "closing the watcher cancels pending reloads"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn saves_during_a_slow_reload_trigger_one_follow_up() {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let reload: OctaneReload = {
+            let started = started.clone();
+            let release = release.clone();
+            Arc::new(move || {
+                started.notify_one();
+                let release = release.clone();
+                Box::pin(async move {
+                    release.notified().await;
+                    Ok(())
+                })
+            })
+        };
+        let (tx, rx) = watch::channel(());
+        let window = Duration::from_millis(200);
+        let task = tokio::spawn(run_reload_loop(reload, "test".into(), rx, window));
+        tx.send(()).unwrap();
+        tokio::time::timeout(window * 2, started.notified())
+            .await
+            .unwrap();
+        for _ in 0..1_000 {
+            tx.send(()).unwrap();
+        }
+        release.notify_one();
+        tokio::time::timeout(window * 2, started.notified())
+            .await
+            .unwrap();
+        release.notify_one();
+        assert!(
+            tokio::time::timeout(window * 2, started.notified())
+                .await
+                .is_err()
+        );
+        drop(tx);
+        task.await.unwrap();
     }
 
     fn ok() -> CommandOutput {

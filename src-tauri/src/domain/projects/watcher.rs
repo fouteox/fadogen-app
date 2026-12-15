@@ -339,7 +339,7 @@ pub async fn restore_watchers_on_startup(
         }
     };
 
-    for dir in dirs {
+    for dir in &dirs {
         if !Path::new(&dir.path).exists() {
             warn!("[Watcher] Watched directory no longer exists: {}", dir.path);
             continue;
@@ -348,7 +348,7 @@ pub async fn restore_watchers_on_startup(
         match start_directory_watcher(wiring.clone(), PathBuf::from(&dir.path), dir.id.clone()) {
             Ok(handle) => {
                 let mut watchers_map = watchers.write().await;
-                watchers_map.insert(dir.id, handle);
+                watchers_map.insert(dir.id.clone(), handle);
             }
             Err(e) => {
                 warn!(
@@ -366,12 +366,7 @@ pub async fn restore_watchers_on_startup(
     // exists is deleted now, exactly like a live removal (review of
     // PR #63).
     let mut caught_up_deletion = false;
-    for dir in wiring
-        .service
-        .list_watched_directories()
-        .await
-        .unwrap_or_default()
-    {
+    for dir in dirs {
         if !Path::new(&dir.path).exists() {
             continue;
         }

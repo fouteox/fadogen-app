@@ -131,37 +131,22 @@ pub async fn build_personal_payload(
         crate::domain::teams::service::TeamService::with_key(pool.clone(), secret_key.to_string());
     let teams_info = service.get_all_with_topic().await?;
 
-    let team_repo = TeamRepository::new(pool.clone());
-    let mut entries = Vec::with_capacity(teams_info.len());
-    for t in teams_info {
-        let trusted_genesis_hash = team_repo
-            .get_trusted_genesis_hash(&t.team_id)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-
-        entries.push(PersonalTeamEntry {
-            team_id: t.team_id,
-            topic_id: t.topic_id,
-            trusted_genesis_hash,
-        });
-    }
+    let entries = teams_info
+        .into_iter()
+        .map(|team| PersonalTeamEntry {
+            team_id: team.team_id,
+            topic_id: team.topic_id,
+            trusted_genesis_hash: team.trusted_genesis_hash,
+        })
+        .collect();
 
     let mut device_ids: Vec<String> = known_device_ids.to_vec();
-    if !device_ids.contains(&own_node_id.to_string()) {
+    if !device_ids.iter().any(|id| id == own_node_id) {
         device_ids.push(own_node_id.to_string());
     }
 
-    let github_token = crate::domain::github::service::get_token()
-        .await
-        .unwrap_or_else(|e| {
-            log::warn!(
-                "[Sync] Failed to read GitHub token for personal blob: {}",
-                e
-            );
-            None
-        });
+    // A missing token requests deletion on peers. A failed read must abort publication.
+    let github_token = crate::domain::github::service::get_token().await?;
 
     Ok(PersonalBlobPayload {
         version,
@@ -405,12 +390,9 @@ async fn handle_personal_received(ctx: &PersonalHandlerCtx<'_>, content: &[u8]) 
         // Merge new devices first, reconcile_teams reads known_device_ids to seed peers.
         if !new_ids.is_empty() {
             let mut merged = ctx.known_device_ids.read().await.clone();
-            merged.extend(new_ids.clone());
-            *ctx.known_device_ids.write().await = merged.clone();
-
-            if let Err(e) = ctx.personal_peer_repo.replace_all(&merged).await {
-                log::warn!("[Sync] Failed to persist merged personal peers: {}", e);
-            }
+            merged.extend_from_slice(&new_ids);
+            ctx.personal_peer_repo.replace_all(&merged).await?;
+            *ctx.known_device_ids.write().await = merged;
         }
 
         let new_teams = reconcile_teams(ctx, &payload.teams).await;
@@ -441,27 +423,23 @@ async fn handle_personal_received(ctx: &PersonalHandlerCtx<'_>, content: &[u8]) 
         return Ok(());
     }
 
-    log::info!(
-        "[Sync] Accepted personal blob v{} (was v{}), {} team(s), {} device(s)",
-        payload.version,
-        local_version,
-        payload.teams.len(),
-        payload.device_node_ids.len()
-    );
-
-    *ctx.personal_version.write().await = payload.version;
-    *ctx.known_device_ids.write().await = payload.device_node_ids.clone();
-
-    if let Err(e) = ctx
-        .personal_peer_repo
-        .replace_all(&payload.device_node_ids)
-        .await
-    {
-        log::warn!("[Sync] Failed to persist personal peers: {}", e);
+    // Keep failed writes retryable and seed new teams with the incoming devices.
+    let mut version = ctx.personal_version.write().await;
+    if payload.version <= *version {
+        return Ok(());
     }
-
+    i64::try_from(payload.version)
+        .map_err(|_| TeamError::Sync("Personal version exceeds SQLite range".into()))?;
+    ctx.personal_peer_repo
+        .replace_all(&payload.device_node_ids)
+        .await?;
+    reconcile_github_token(&payload.github_token).await?;
+    crate::domain::settings::repository::set_personal_blob_version(ctx.pool, payload.version)
+        .await?;
+    *ctx.known_device_ids.write().await = payload.device_node_ids;
+    *version = payload.version;
+    drop(version);
     reconcile_teams(ctx, &payload.teams).await;
-    reconcile_github_token(&payload.github_token).await;
 
     ctx.emitter.emit_serialized(
         events::PERSONAL_BLOB_UPDATED,
@@ -485,29 +463,16 @@ fn compute_token_action(local: Option<&str>, remote: &Option<String>) -> TokenAc
     }
 }
 
-/// Reconciles the local GitHub token against an authoritative personal-blob value
-/// (a higher-version synced blob, or a freshly imported backup): stores it when
-/// present, **deletes** it when absent (so a deletion propagates instead of being
-/// conflated with "never had a token"), no-ops when unchanged. Returns `true` if
-/// the local token changed. Shared by the sync apply and the file-import path.
-pub(crate) async fn reconcile_github_token(remote_token: &Option<String>) -> bool {
-    let local_token = crate::domain::github::service::get_token()
-        .await
-        .unwrap_or(None);
+/// A missing token in an authoritative snapshot propagates a deletion.
+pub(crate) async fn reconcile_github_token(
+    remote_token: &Option<String>,
+) -> crate::infra::error::Result<()> {
+    use crate::domain::github::service;
+    let local_token = service::get_token().await?;
     match compute_token_action(local_token.as_deref(), remote_token) {
-        TokenAction::Store(token) => {
-            if let Err(e) = crate::domain::github::service::store_token(&token).await {
-                log::warn!("[Sync] Failed to store synced GitHub token: {}", e);
-            }
-            true
-        }
-        TokenAction::Delete => {
-            if let Err(e) = crate::domain::github::service::delete_token().await {
-                log::warn!("[Sync] Failed to delete synced GitHub token: {}", e);
-            }
-            true
-        }
-        TokenAction::NoOp => false,
+        TokenAction::Store(token) => service::store_token(&token).await,
+        TokenAction::Delete => service::delete_token().await,
+        TokenAction::NoOp => Ok(()),
     }
 }
 

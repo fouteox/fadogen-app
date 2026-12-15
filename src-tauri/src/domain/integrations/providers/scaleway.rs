@@ -2,7 +2,7 @@
 
 use super::{api_client, send_validated};
 use crate::domain::integrations::credentials::IntegrationCredentials;
-use crate::domain::integrations::error::Result;
+use crate::domain::integrations::error::{IntegrationError, Result};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 
@@ -10,16 +10,17 @@ type HmacSha256 = Hmac<Sha256>;
 
 const SERVICE: &str = "s3";
 
-fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
-    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC can take key of any size");
+fn hmac_sha256(key: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+    let mut mac = HmacSha256::new_from_slice(key)
+        .map_err(|_| IntegrationError::Validation("Invalid signing key length".into()))?;
     mac.update(data);
-    mac.finalize().into_bytes().to_vec()
+    Ok(mac.finalize().into_bytes().to_vec())
 }
 
-fn derive_signing_key(secret_key: &str, date: &str, region: &str) -> Vec<u8> {
-    let k_date = hmac_sha256(format!("AWS4{secret_key}").as_bytes(), date.as_bytes());
-    let k_region = hmac_sha256(&k_date, region.as_bytes());
-    let k_service = hmac_sha256(&k_region, SERVICE.as_bytes());
+fn derive_signing_key(secret_key: &str, date: &str, region: &str) -> Result<Vec<u8>> {
+    let k_date = hmac_sha256(format!("AWS4{secret_key}").as_bytes(), date.as_bytes())?;
+    let k_region = hmac_sha256(&k_date, region.as_bytes())?;
+    let k_service = hmac_sha256(&k_region, SERVICE.as_bytes())?;
     hmac_sha256(&k_service, b"aws4_request")
 }
 
@@ -50,8 +51,8 @@ pub async fn validate(creds: &IntegrationCredentials) -> Result<()> {
         hex::encode(Sha256::digest(canonical_request.as_bytes()))
     );
 
-    let signing_key = derive_signing_key(secret_key, &date_stamp, region);
-    let signature = hex::encode(hmac_sha256(&signing_key, string_to_sign.as_bytes()));
+    let signing_key = derive_signing_key(secret_key, &date_stamp, region)?;
+    let signature = hex::encode(hmac_sha256(&signing_key, string_to_sign.as_bytes())?);
 
     let authorization = format!(
         "AWS4-HMAC-SHA256 Credential={access_key}/{credential_scope}, SignedHeaders={signed_headers}, Signature={signature}"

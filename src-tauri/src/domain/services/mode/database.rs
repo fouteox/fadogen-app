@@ -38,9 +38,11 @@ fn state_path(
             crate::domain::units::catalog::database_engine_key(engine)
         ),
     );
-    reference_dir
-        .join(".database")
-        .join(format!("{volume}.{suffix}"))
+    state_directory(reference_dir).join(format!("{volume}.{suffix}"))
+}
+
+fn state_directory(reference_dir: &Path) -> PathBuf {
+    reference_dir.join(".database")
 }
 
 fn private_directory(path: &Path) -> std::io::Result<()> {
@@ -96,7 +98,7 @@ pub fn administrator_password(
         Ok(value) if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) => {
             // A concurrent publisher may not have synced the directory yet.
             #[cfg(unix)]
-            std::fs::File::open(path.parent().expect("credential has a parent"))?.sync_all()?;
+            std::fs::File::open(state_directory(reference_dir))?.sync_all()?;
             return Ok(value);
         }
         Ok(_) => {
@@ -107,7 +109,7 @@ pub fn administrator_password(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    let directory = path.parent().expect("state path has a parent");
+    let directory = &state_directory(reference_dir);
     private_directory(directory)?;
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
     let value = format!(
@@ -283,7 +285,7 @@ pub async fn reconcile_identity(
             if previous.is_some() {
                 std::fs::remove_file(&receipt)?;
                 #[cfg(unix)]
-                std::fs::File::open(receipt.parent().expect("receipt has a parent"))?.sync_all()?;
+                std::fs::File::open(state_directory(reference_dir))?.sync_all()?;
             }
             reconcile(podman, &format!("fadogen-{}-db", pod.slug), database)
                 .await
@@ -299,7 +301,7 @@ pub async fn reconcile_identity(
                         "database identity reconciliation failed; retry the project gesture",
                     )
                 })?;
-            let directory = receipt.parent().expect("receipt has a parent");
+            let directory = &state_directory(reference_dir);
             private_directory(directory)?;
             let mut file = tempfile::NamedTempFile::new_in(directory)?;
             file.write_all(expected.as_bytes())?;
@@ -587,8 +589,12 @@ mod tests {
             project_id: "ab123456".into(),
             slug: "app".into(),
             path: test_tree("/tmp/app"),
-            webroot: test_tree("/tmp/app/public"),
-            php_version: "8.4".into(),
+            mount: crate::domain::services::mode::projects::ProjectMount::resolve(
+                crate::domain::services::mode::engine::Platform::current(),
+                &test_tree("/tmp/app"),
+                &test_tree("/tmp/app/public"),
+            )
+            .unwrap(),
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").unwrap(),
             container_port: 18080,
@@ -1119,9 +1125,9 @@ mod image_tests {
         let php_config = crate::domain::services::php::model::PhpConfig::default();
         let spec = catalog::ProjectPodSpec {
             slug: "qualification",
-            path: Path::new("/tmp"),
-            webroot: Path::new("/tmp/public"),
-            php_version: "8.4",
+            path: "/tmp",
+            webroot: "/tmp/public",
+            php_image: catalog::frankenphp_image("8.4").unwrap(),
             php_config,
             container_port: 18080,
             enabled: true,
