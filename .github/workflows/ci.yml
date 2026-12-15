@@ -33,6 +33,7 @@ jobs:
           package-manager-cache: false
       - shell: pwsh
         run: |
+          cd $env:TEMP
           git clone --depth=1 https://github.com/laravel/go starter
           cd starter
           npm ci
@@ -43,8 +44,7 @@ jobs:
           $env:VITE_DEV_SERVER_KEY="$pwd\server.key"
           openssl req -x509 -newkey rsa:2048 -nodes -keyout server.key -out server.crt -subj /CN=localhost
           $dir = Join-Path $env:TEMP 'vite-test'
-          foreach ($dest in @($pwd.Path,$dir)) {
-            if ($dest -eq $dir) { cd .. ; Move-Item starter $dir ; cd $dir }
+          foreach ($dest in @($pwd.Path)) {
             $p=Start-Process cmd.exe -ArgumentList '/c npm run dev:vite' -NoNewWindow -PassThru
             Start-Sleep 10
             Get-Content public/hot
