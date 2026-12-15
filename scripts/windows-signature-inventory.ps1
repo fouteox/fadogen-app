@@ -29,7 +29,7 @@ which may run under emulation.
 The bundled resources to scan. Skipped when the directory does not exist.
 
 .PARAMETER WorkDir
-Where the archives are downloaded and extracted. Emptied first.
+Parent directory for temporary archive folders. Existing files are preserved.
 
 .PARAMETER ReportPath
 Optional Markdown report.
@@ -93,11 +93,6 @@ function Get-Signatures([string] $Root, [string] $Source) {
         }
 }
 
-if (Test-Path -LiteralPath $WorkDir) {
-    Remove-Item -LiteralPath $WorkDir -Recurse -Force
-}
-New-Item -ItemType Directory -Path $WorkDir | Out-Null
-
 $results = [System.Collections.Generic.List[object]]::new()
 
 if (Test-Path -LiteralPath $ResourcesDir) {
@@ -113,48 +108,56 @@ foreach ($name in $MetadataNames) {
     Write-Host "Reading $metadataUrl"
     $metadata = Invoke-RestMethod -Uri $metadataUrl
     foreach ($archive in Get-Archives $metadata) {
-        $archivePath = Join-Path $WorkDir $archive.Filename
-        Write-Host "  $($archive.Filename)"
-        Invoke-WebRequest -Uri "$BinariesBaseUrl/$($archive.Filename)" -OutFile $archivePath
-        $digest = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($digest -ne $archive.Sha256.ToLowerInvariant()) {
-            throw "SHA-256 mismatch for $($archive.Filename): metadata $($archive.Sha256), downloaded $digest"
+        $scratch = Join-Path $WorkDir ([System.IO.Path]::GetRandomFileName())
+        $scratch = (New-Item -ItemType Directory -Path $scratch).FullName
+        try {
+            $archivePath = Join-Path $scratch 'archive.zip'
+            Write-Host "  $($archive.Filename)"
+            Invoke-WebRequest -Uri "$BinariesBaseUrl/$($archive.Filename)" -OutFile $archivePath
+            $digest = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($digest -ne $archive.Sha256.ToLowerInvariant()) {
+                throw "SHA-256 mismatch for $($archive.Filename): metadata $($archive.Sha256), downloaded $digest"
+            }
+            $extracted = Join-Path $scratch 'files'
+            Expand-Archive -LiteralPath $archivePath -DestinationPath $extracted
+            # The digest makes the filename long and says nothing to a reader:
+            # the source column keeps the name and version only.
+            $source = $archive.Filename -replace '-[0-9a-f]{64}-windows-.*$', ''
+            Get-Signatures $extracted $source | ForEach-Object { $results.Add($_) }
+        } finally {
+            Remove-Item -LiteralPath $scratch -Recurse -Force
         }
-        $extracted = Join-Path $WorkDir ([System.IO.Path]::GetFileNameWithoutExtension($archive.Filename))
-        Expand-Archive -LiteralPath $archivePath -DestinationPath $extracted
-        Remove-Item -LiteralPath $archivePath
-        # The digest makes the filename long and says nothing to a reader:
-        # the source column keeps the name and version only.
-        $source = $archive.Filename -replace '-[0-9a-f]{64}-windows-.*$', ''
-        Get-Signatures $extracted $source | ForEach-Object { $results.Add($_) }
-        Remove-Item -LiteralPath $extracted -Recurse -Force
     }
 }
 
-$unsigned = @($results | Where-Object Status -ne 'Valid')
+$notValid = @($results | Where-Object Status -ne 'Valid')
+
+$unsignedCount = @($notValid | Where-Object Status -eq 'NotSigned').Count
+$summary = "$($results.Count) files, $($results.Count - $notValid.Count) validly signed, $unsignedCount unsigned, $($notValid.Count - $unsignedCount) other verification failures."
 
 $results | Format-Table -AutoSize | Out-String -Width 400 | Write-Host
-Write-Host "$($results.Count) files, $($results.Count - $unsigned.Count) validly signed, $($unsigned.Count) not."
+Write-Host $summary
 
 if ($ReportPath) {
     $lines = [System.Collections.Generic.List[string]]::new()
     $lines.Add("## Authenticode inventory, Windows $Arch")
     $lines.Add('')
-    $lines.Add("$($results.Count) files, $($results.Count - $unsigned.Count) validly signed, $($unsigned.Count) not.")
+    $lines.Add($summary)
     $lines.Add('')
-    $lines.Add('| Source | Files | Signed | Not signed | Signers |')
-    $lines.Add('| --- | ---: | ---: | ---: | --- |')
+    $lines.Add('| Source | Files | Valid | Unsigned | Other failures | Signers |')
+    $lines.Add('| --- | ---: | ---: | ---: | ---: | --- |')
     foreach ($group in $results | Group-Object Source) {
         $signed = @($group.Group | Where-Object Status -eq 'Valid')
+        $unsignedCount = @($group.Group | Where-Object Status -eq 'NotSigned').Count
         $signers = ($signed | Select-Object -ExpandProperty Signer -Unique) -join ', '
-        $lines.Add("| $($group.Name) | $($group.Count) | $($signed.Count) | $($group.Count - $signed.Count) | $signers |")
+        $lines.Add("| $($group.Name) | $($group.Count) | $($signed.Count) | $unsignedCount | $($group.Count - $signed.Count - $unsignedCount) | $signers |")
     }
     $lines.Add('')
     $lines.Add('<details><summary>Every file not validly signed</summary>')
     $lines.Add('')
     $lines.Add('| Source | File | Status |')
     $lines.Add('| --- | --- | --- |')
-    foreach ($file in $unsigned) {
+    foreach ($file in $notValid) {
         $lines.Add("| $($file.Source) | ``$($file.File)`` | $($file.Status) |")
     }
     $lines.Add('')
@@ -162,6 +165,6 @@ if ($ReportPath) {
     $lines | Set-Content -LiteralPath $ReportPath -Encoding utf8
 }
 
-if ($Strict -and $unsigned.Count -gt 0) {
+if ($Strict -and $notValid.Count -gt 0) {
     exit 1
 }
