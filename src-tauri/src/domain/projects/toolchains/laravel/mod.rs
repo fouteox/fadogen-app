@@ -90,7 +90,7 @@ pub async fn prepare(update: bool) -> Result<PathBuf> {
         .and_then(|v| semver::Version::parse(v).ok())
         .is_none_or(|v| v < version)
     {
-        install(storage, &release.tag_name).await?;
+        install(&storage, &release.tag_name).await?;
         if installed_version(&managed).await.as_deref() != Some(latest) {
             return Err(InfraError::Download("Unexpected Laravel CLI version".into()).into());
         }
