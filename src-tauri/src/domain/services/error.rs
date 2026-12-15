@@ -7,6 +7,24 @@ pub enum ServiceError {
 
     #[error("Port {port} is already in use by {process_info}")]
     PortInUse { port: u16, process_info: String },
+    #[error(
+        "Port {port} is already in use by {process_info}. To stop the {service} service and disable automatic startup, run `{command}`."
+    )]
+    PortManaged {
+        port: u16,
+        process_info: String,
+        service: &'static str,
+        command: String,
+    },
+    #[error(
+        "Port {port} is already in use by {process_info}. Use `{command}` to find the container and stop it, or quit {service}."
+    )]
+    PortPublished {
+        port: u16,
+        process_info: String,
+        service: &'static str,
+        command: String,
+    },
     /// Under Windows, the System process holds the port, most often for
     /// HTTP.sys, while programs known to serve through HTTP.sys run. Nothing
     /// tells which of them registered this port, so they are named as what

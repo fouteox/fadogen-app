@@ -386,3 +386,43 @@ describe("getErrorMessage on a native Octane server", () => {
     }
   });
 });
+
+describe("managed port conflicts", () => {
+  afterEach(async () => {
+    await i18n.changeLanguage("en");
+  });
+
+  test("shows the command for a versioned Homebrew service in French", async () => {
+    await i18n.changeLanguage("fr");
+    const error: AppError = {
+      kind: "portManaged",
+      message: "",
+      args: {
+        port: 3306,
+        processInfo: "mysqld (PID 812)",
+        service: "Homebrew",
+        command: "brew services stop mysql@8.4",
+      },
+    };
+    expect(getErrorMessage(error, "fallback")).toBe(
+      "Le port 3306 est déjà utilisé par mysqld (PID 812). Pour arrêter le service Homebrew et désactiver son démarrage automatique, exécutez `brew services stop mysql@8.4`.",
+    );
+  });
+
+  test("distinguishes finding the container from stopping it", () => {
+    const error: AppError = {
+      kind: "portPublished",
+      message: "",
+      args: {
+        port: 8080,
+        processInfo: "com.docker.backend (PID 812)",
+        service: "Docker Desktop",
+        command:
+          'docker ps -q | while read -r id; do if docker port "$id" | grep -Eq \'/tcp -> .*:8080$\'; then echo "$id"; fi; done',
+      },
+    };
+    expect(getErrorMessage(error, "fallback")).toContain(
+      'Use `docker ps -q | while read -r id; do if docker port "$id" | grep -Eq \'/tcp -> .*:8080$\'; then echo "$id"; fi; done` to find the container and stop it, or quit Docker Desktop.',
+    );
+  });
+});
