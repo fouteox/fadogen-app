@@ -242,6 +242,25 @@ async fn native_project(state: &AppState, id: &str, server: ProjectServer) -> Re
 
 #[tauri::command]
 #[specta::specta]
+pub async fn prepare_laravel_cli(id: String, state: State<'_, AppState>) -> Result<()> {
+    let project = state.projects.service.get_project(&id).await?;
+    if project.mode != DevMode::Native
+        || !matches!(
+            project.server,
+            ProjectServer::LaravelRust | ProjectServer::LaravelGo
+        )
+    {
+        return Err(ProjectError::InvalidInput(
+            "Expected a native Laravel Rust or Go project".into(),
+        )
+        .into());
+    }
+    toolchains::laravel::prepare(true).await?;
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn prepare_project_go(id: String, state: State<'_, AppState>) -> Result<()> {
     native_project(&state, &id, ProjectServer::LaravelGo).await?;
     toolchains::go::prepare().await?;

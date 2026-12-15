@@ -112,6 +112,10 @@ jobs:
         working-directory: src-tauri
         run: cargo test --workspace --locked
 
+      - name: Verify the Laravel CLI archive for this host
+        working-directory: src-tauri
+        run: cargo test --locked --lib laravel_cli_host_archive -- --ignored --nocapture
+
       - name: Install Go from the official archive and reuse it on PATH
         working-directory: src-tauri
         run: cargo test --locked --lib go_sdk_installation_and_reuse -- --ignored --nocapture
