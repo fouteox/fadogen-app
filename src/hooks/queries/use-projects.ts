@@ -1,3 +1,4 @@
+import type { RustAction } from "@/bindings";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
 import { modeKeys, projectKeys } from "@/lib/query-keys";
@@ -21,6 +22,10 @@ function useUpdateProjectCache() {
     );
     queryClient.setQueryData(projectKeys.detail(updated.id), updated);
   };
+}
+
+export function usePrepareProjectRust(id: string) {
+  return useMutation({ mutationFn: (action: RustAction) => api.prepareProjectRust(id, action) });
 }
 
 export function useDetectProjectServer() {

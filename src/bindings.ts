@@ -314,6 +314,7 @@ export const commands = {
 	/**  Updates a project's PHP version. */
 	updateProject: (id: string, phpVersion: string | null) => typedError<Project, AppError>(__TAURI_INVOKE("update_project", { id, phpVersion })),
 	detectProjectServer: (id: string) => typedError<Project, AppError>(__TAURI_INVOKE("detect_project_server", { id })),
+	prepareProjectRust: (id: string, action: RustAction) => typedError<RustStatus, AppError>(__TAURI_INVOKE("prepare_project_rust", { id, action })),
 	/**
 	 *  Sets the project's Octane opt-in (ADR 0014, ADR 0028): the flag is
 	 *  persisted, then a native project's own Octane server starts or stops and
@@ -1634,6 +1635,10 @@ export type RotationStatus =
 "done" | 
 /**  The automated rotation failed and can be retried (server SSH keys only). */
 "failed";
+
+export type RustAction = "prepare" | "update" | "installDeveloperTools";
+
+export type RustStatus = { status: "ready" } | { status: "missingXcodeTools" } | { status: "missingCc" } | { status: "missingMsvc" } | { status: "updateAvailable"; minimum: string };
 
 /**  Why the secret of a site cannot be published again. */
 export type SecretBlock = 
