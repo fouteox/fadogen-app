@@ -318,6 +318,10 @@ export const commands = {
 	prepareProjectGo: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("prepare_project_go", { id })),
 	projectActivity: () => __TAURI_INVOKE<{ [key in string]: Status }>("project_activity"),
 	projectProcesses: (id: string) => __TAURI_INVOKE<ProcessView[]>("project_processes", { id }),
+	projectProxyNotice: (id: string) => typedError<{
+	path: string,
+	line: string,
+} | null, AppError>(__TAURI_INVOKE("project_proxy_notice", { id })),
 	startProjectProcesses: (id: string, name: string | null) => typedError<null, AppError>(__TAURI_INVOKE("start_project_processes", { id, name })),
 	stopProjectProcesses: (id: string, name: string | null) => typedError<null, AppError>(__TAURI_INVOKE("stop_project_processes", { id, name })),
 	prepareLaravelCli: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("prepare_laravel_cli", { id })),
@@ -1621,6 +1625,11 @@ export type ProvisioningLog = {
 export type ProvisioningProgress = {
 	serverId: string,
 	progress: string,
+};
+
+export type ProxyNotice = {
+	path: string,
+	line: string,
 };
 
 export type QueueBackend = "redis" | "valkey" | "database";

@@ -158,6 +158,14 @@ export function useProjectActivity(enabled: boolean) {
   });
 }
 
+export function useProjectProxyNotice(id: string) {
+  return useQuery({
+    queryKey: projectKeys.proxyNotice(id),
+    queryFn: () => api.projectProxyNotice(id),
+    staleTime: 0,
+  });
+}
+
 export function useProjectProcesses(id: string) {
   return useQuery({
     queryKey: projectKeys.processes(id),
