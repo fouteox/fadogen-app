@@ -2360,6 +2360,7 @@ dependencies = [
  "winreg 0.56.0",
  "winsafe",
  "winwrap",
+ "x509-parser",
  "wmi",
  "yaml-rust2",
  "zip",

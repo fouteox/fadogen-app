@@ -4,6 +4,7 @@
 //! Supports macOS, Windows, and Linux.
 
 mod generator;
+pub(crate) use generator::vite_certificate;
 // Firefox on macOS and Windows imports the roots the system trusts, so only
 // Linux, where Firefox and Chrome read NSS databases alone, needs certutil
 // (ADR 0027).
