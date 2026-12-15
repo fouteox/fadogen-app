@@ -19,5 +19,5 @@ test("a proxy notice names the file and goes away after the developer adds the l
   expect(screen.getByText(/bootstrap\/app.go/)).toBeTruthy();
   configured = true;
   fireEvent.click(screen.getByRole("button", { name: "Check again" }));
-  await waitFor(() => expect(screen.queryByText(hint.line)).toBeNull());
+  await waitFor(() => expect(screen.queryByText(hint.line) === null).toBe(true));
 });
