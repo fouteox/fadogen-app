@@ -462,11 +462,17 @@ fn native_upstream(project: &Project, tunnel: bool) -> Result<Option<String>> {
     if project.mode != DevMode::Native {
         return Ok(None);
     }
+    if project.manual_port.is_some()
+        || matches!(
+            project.server,
+            ProjectServer::LaravelRust | ProjectServer::LaravelGo
+        )
+    {
+        let port = project.manual_port.or(project.process_port);
+        let pages = Pages::project(&project.id, port)?;
+        return Ok(Some(waiting_proxy(&pages, port, tunnel)));
+    }
     Ok(match project.server {
-        ProjectServer::LaravelRust | ProjectServer::LaravelGo => {
-            let pages = Pages::project(&project.id, project.process_port)?;
-            Some(waiting_proxy(&pages, project.process_port, tunnel))
-        }
         ProjectServer::Php | ProjectServer::Custom if project.octane => project
             .octane_port
             .map(|port| format!("reverse_proxy 127.0.0.1:{port}")),
@@ -979,6 +985,7 @@ mod tests {
             octane_port: None,
             octane_admin_port: None,
             process_port: None,
+            manual_port: None,
             server: crate::domain::projects::server::ProjectServer::Php,
             created_at: String::new(),
             updated_at: String::new(),

@@ -322,6 +322,9 @@ export const commands = {
 	path: string,
 	line: string,
 } | null, AppError>(__TAURI_INVOKE("project_proxy_notice", { id })),
+	manualProcesses: (id: string) => typedError<ManualProcess[], AppError>(__TAURI_INVOKE("manual_processes", { id })),
+	saveProjectProcess: (id: string, previous: string | null, process: ManualProcess) => typedError<null, AppError>(__TAURI_INVOKE("save_project_process", { id, previous, process })),
+	removeProjectProcess: (id: string, name: string) => typedError<null, AppError>(__TAURI_INVOKE("remove_project_process", { id, name })),
 	startProjectProcesses: (id: string, name: string | null) => typedError<null, AppError>(__TAURI_INVOKE("start_project_processes", { id, name })),
 	stopProjectProcesses: (id: string, name: string | null) => typedError<null, AppError>(__TAURI_INVOKE("stop_project_processes", { id, name })),
 	prepareLaravelCli: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("prepare_laravel_cli", { id })),
@@ -1204,6 +1207,13 @@ export type MailpitStatusResponse = {
 	uiPort: number,
 };
 
+export type ManualProcess = {
+	name: string,
+	command: string,
+	port: number | null,
+	serves_domain: boolean,
+};
+
 export type MetadataLoaded = null;
 
 /**  Complete status information for the frontend. */
@@ -1515,6 +1525,7 @@ export type Project = {
 	 */
 	octane_admin_port: number | null,
 	process_port: number | null,
+	manual_port: number | null,
 	server: ProjectServer,
 	/**
 	 *  Whether the project was created through Fadogen in Container mode:

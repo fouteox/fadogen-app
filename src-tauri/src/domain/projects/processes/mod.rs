@@ -326,6 +326,15 @@ impl Supervisor {
         self.records.lock().retain(|id, _| living.contains(id));
     }
 
+    pub fn forget(&self, id: &str, name: &str) {
+        let removed = self
+            .records
+            .lock()
+            .get_mut(id)
+            .and_then(|project| project.remove(name));
+        drop(removed);
+    }
+
     pub fn stop(&self, id: &str, name: Option<&str>) {
         let mut records = self.records.lock();
         if let Some(name) = name {

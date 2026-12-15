@@ -1,3 +1,4 @@
+import { ManualProcesses } from "@/components/manual-processes";
 import { createFileRoute, notFound } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/toolbar";
@@ -171,8 +172,13 @@ function ProjectDetailPage() {
             </div>
           </div>
 
+          {project.mode === DEV_MODE.NATIVE && (
+            <div className="space-y-3" key={project.id}>
+              <ProjectProcesses id={project.id} />
+              <ManualProcesses id={project.id} />
+            </div>
+          )}
           {hasProjectProcesses(project) && <ProjectProxyNotice key={project.id} id={project.id} />}
-          {hasProjectProcesses(project) && <ProjectProcesses key={project.id} id={project.id} />}
 
           {/* Versions */}
           <div>

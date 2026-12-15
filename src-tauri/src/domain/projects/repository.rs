@@ -16,7 +16,7 @@ use uuid::Uuid;
 /// SQLite-backed persistence for [`Project`].
 #[derive(Clone)]
 pub struct SqliteProjectRepository {
-    pool: SqlitePool,
+    pub(super) pool: SqlitePool,
 }
 
 impl SqliteProjectRepository {
@@ -148,6 +148,7 @@ impl SqliteProjectRepository {
             octane_port: None,
             octane_admin_port: None,
             process_port: None,
+            manual_port: None,
             created_at: now.clone(),
             updated_at: now,
         })
@@ -345,8 +346,8 @@ impl SqliteProjectRepository {
         let result = sqlx::query(
             "UPDATE projects SET process_port = ?, updated_at = ?
             WHERE id = ? AND process_port IS ?
-            AND NOT EXISTS (SELECT 1 FROM projects
-                WHERE ? IN (container_port, octane_port, octane_admin_port, process_port))",
+            AND NOT EXISTS (SELECT 1 FROM reserved_project_ports
+                WHERE port = ?)",
         )
         .bind(candidate)
         .bind(crate::infra::now_rfc3339())
@@ -368,8 +369,8 @@ impl SqliteProjectRepository {
         let updated = sqlx::query(
             "UPDATE projects SET container_port = ?, updated_at = ? \
              WHERE id = ? AND container_port IS NULL \
-             AND NOT EXISTS (SELECT 1 FROM projects \
-                 WHERE ? IN (container_port, octane_port, octane_admin_port, process_port))",
+             AND NOT EXISTS (SELECT 1 FROM reserved_project_ports \
+                 WHERE port = ?)",
         )
         .bind(port)
         .bind(&now)
@@ -385,8 +386,8 @@ impl SqliteProjectRepository {
     /// Octane server.
     pub async fn is_port_held(&self, port: u16) -> Result<bool> {
         let held: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM projects \
-             WHERE ? IN (container_port, octane_port, octane_admin_port, process_port))",
+            "SELECT EXISTS (SELECT 1 FROM reserved_project_ports \
+             WHERE port = ?)",
         )
         .bind(port)
         .fetch_one(&self.pool)
@@ -411,9 +412,9 @@ impl SqliteProjectRepository {
         let updated = sqlx::query(
             "UPDATE projects SET octane_port = ?, octane_admin_port = ?, updated_at = ? \
              WHERE id = ? AND octane_port IS NULL AND octane_admin_port IS NULL \
-             AND NOT EXISTS (SELECT 1 FROM projects \
-                 WHERE ? IN (container_port, octane_port, octane_admin_port, process_port) \
-                 OR ? IN (container_port, octane_port, octane_admin_port, process_port))",
+             AND NOT EXISTS (SELECT 1 FROM reserved_project_ports \
+                 WHERE port = ? \
+                 OR port = ?)",
         )
         .bind(port)
         .bind(admin_port)
@@ -457,6 +458,60 @@ impl SqliteProjectRepository {
 
 #[cfg(test)]
 mod tests {
+    #[sqlx::test]
+    async fn manual_ports_are_reserved_and_the_domain_follows_edits(pool: SqlitePool) {
+        use crate::domain::projects::manual::ManualProcess;
+        let repo = SqliteProjectRepository::new(pool);
+        let app = create_project(&repo, "manual").await;
+        let other = create_project(&repo, "other").await;
+        let mut process = ManualProcess {
+            name: "web".into(),
+            command: "npm run dev".into(),
+            port: Some(3100),
+            serves_domain: true,
+        };
+        repo.save_process(&app.id, None, &process).await.unwrap();
+        assert_eq!(
+            repo.get_by_id(&app.id).await.unwrap().manual_port,
+            Some(3100)
+        );
+        assert!(
+            !repo
+                .try_claim_container_port(&other.id, 3100)
+                .await
+                .unwrap()
+        );
+        assert!(repo.save_process(&other.id, None, &process).await.is_err());
+        assert!(
+            repo.try_claim_container_port(&other.id, 3200)
+                .await
+                .unwrap()
+        );
+        process.port = Some(3200);
+        assert!(
+            repo.save_process(&app.id, Some("web"), &process)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            repo.get_by_id(&app.id).await.unwrap().manual_port,
+            Some(3100)
+        );
+        process.name = "next".into();
+        process.port = Some(3300);
+        repo.save_process(&app.id, Some("web"), &process)
+            .await
+            .unwrap();
+        assert_eq!(repo.manual_processes(&app.id).await.unwrap(), [process]);
+        assert!(!repo.is_port_held(3100).await.unwrap());
+        assert_eq!(
+            repo.get_by_id(&app.id).await.unwrap().manual_port,
+            Some(3300)
+        );
+        repo.remove_process(&app.id, "next").await.unwrap();
+        assert_eq!(repo.get_by_id(&app.id).await.unwrap().manual_port, None);
+        assert!(!repo.is_port_held(3300).await.unwrap());
+    }
     use super::*;
 
     #[sqlx::test]
