@@ -87,11 +87,7 @@ pub async fn fetch_latest_bun_version() -> Result<String> {
             detail: format!("Failed to fetch latest Bun version: {e}"),
         }
     })?;
-    Ok(release
-        .tag_name
-        .strip_prefix("bun-v")
-        .unwrap_or(&release.tag_name)
-        .to_string())
+    Ok(release.tag_name.trim_prefix("bun-v").to_string())
 }
 
 async fn set_package_manager_field(project_path: &Path, value: &str) -> Result<()> {

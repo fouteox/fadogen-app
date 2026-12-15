@@ -68,7 +68,7 @@ const MAX_ZONE_LEN: usize = 255 - ".token".len();
 /// file, so it carries only letters, digits, hyphens and dots, and leaves room
 /// for the `.token` suffix within the file name limit.
 pub fn normalize_zone(zone: &str) -> Option<String> {
-    let zone = zone.strip_suffix('.').unwrap_or(zone).to_ascii_lowercase();
+    let zone = zone.trim_suffix('.').to_ascii_lowercase();
     let labels: Vec<&str> = zone.split('.').collect();
     let valid_label = |label: &&str| {
         (1..=63).contains(&label.len())

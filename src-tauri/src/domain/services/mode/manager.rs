@@ -1398,7 +1398,7 @@ async fn switch_off_deposited_pod(
         repin_on().await;
         return Err(failure);
     }
-    let stem = file_name.strip_suffix(".pod").unwrap_or(&file_name);
+    let stem = file_name.trim_suffix(".pod");
     if let Err(failure) = units::stop_units(
         podman,
         &[crate::domain::units::model::PodUnit::new(stem).into()],

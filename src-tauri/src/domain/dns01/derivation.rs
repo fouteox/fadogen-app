@@ -81,10 +81,7 @@ pub async fn derive_dns01_provider(
     let zone_not_found = || Dns01Refusal::ZoneNotFound {
         hostname: hostname.to_owned(),
     };
-    let normalized = hostname
-        .strip_suffix('.')
-        .unwrap_or(hostname)
-        .to_ascii_lowercase();
+    let normalized = hostname.trim_suffix('.').to_ascii_lowercase();
     let labels: Vec<&str> = normalized.split('.').collect();
     if labels.iter().any(|label| label.is_empty()) {
         return Err(zone_not_found());

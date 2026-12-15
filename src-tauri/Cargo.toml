@@ -1,6 +1,9 @@
 [workspace]
 members = ["crates/fadogen-shim"]
 
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
@@ -15,6 +18,7 @@ authors = ["Fadogen"]
 license = "MIT"
 repository = "https://github.com/fouteox/fadogen-app"
 edition = "2024"
+rust-version = "1.100"
 publish = false
 default-run = "fadogen"
 
@@ -123,7 +127,6 @@ loro = "1.13"
 
 # Synchronization (non-poisoning RwLock for log buffers shared between sync threads and async)
 parking_lot = "0.13"
-scopeguard = "1.2"
 
 # Utils
 uuid = { version = "1", features = ["v4", "serde"] }
