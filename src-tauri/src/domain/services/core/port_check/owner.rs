@@ -234,7 +234,7 @@ mod tests {
         ));
     }
 
-    #[cfg(unix)]
+    #[cfg_attr(windows, ignore = "requires /bin/sh and grep")]
     #[test]
     fn docker_lookup_matches_only_the_tcp_host_port() {
         let fixture = r#"
