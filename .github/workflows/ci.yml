@@ -275,6 +275,12 @@ jobs:
         working-directory: src-tauri
         run: cargo test --workspace --locked
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: bindings
+          path: src/bindings.ts
+
       - name: Install Rust in a clean home and link a crate
         working-directory: src-tauri
         run: |
