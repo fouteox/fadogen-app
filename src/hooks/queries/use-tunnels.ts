@@ -13,11 +13,19 @@ export function useTunnelState(projectId: string): TunnelState {
   return tunnels?.[projectId] ?? { status: "idle" };
 }
 
-export function useStartTunnel() {
+export function useLocalViteAssets(id: string) {
+  return useQuery({
+    queryKey: tunnelKeys.assets(id),
+    queryFn: () => api.localViteAssets(id),
+    refetchInterval: 5000,
+  });
+}
+
+export function useStartTunnel(build = false) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (projectId: string) => api.startQuickTunnel(projectId),
+    mutationFn: (projectId: string) => api.startQuickTunnel(projectId, build),
     onMutate: (projectId) => {
       queryClient.setQueryData<Record<string, TunnelState>>(tunnelKeys.statuses(), (old) => ({
         ...old,
