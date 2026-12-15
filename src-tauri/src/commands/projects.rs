@@ -230,6 +230,12 @@ pub async fn acknowledge_project_mode_notice(
     Ok(state.projects.service.get_project(&id).await?)
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn detect_project_server(id: String, state: State<'_, AppState>) -> Result<Project> {
+    Ok(state.projects.service.detect_server(&id).await?)
+}
+
 /// Sets the project's Octane opt-in (ADR 0014, ADR 0028): the flag is
 /// persisted, then a native project's own Octane server starts or stops and
 /// the Proxy local follows it, and the recorded pod, if any, in Container
@@ -792,7 +798,7 @@ async fn create_laravel_project_inner(
     let project = state
         .projects
         .service
-        .create_project(CreateProjectRequest {
+        .reserve_php_project(CreateProjectRequest {
             name: request.project_name.clone(),
             path: project_path_str,
             watched_directory_id: Some(request.directory.clone()),
@@ -994,7 +1000,7 @@ async fn create_symfony_project_inner(
     let project = state
         .projects
         .service
-        .create_project(CreateProjectRequest {
+        .reserve_php_project(CreateProjectRequest {
             name: request.project_name.clone(),
             path: project_path_str,
             watched_directory_id: Some(request.directory.clone()),

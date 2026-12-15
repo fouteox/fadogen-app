@@ -13,18 +13,29 @@ export function useProject(id: string) {
   return useQuery(projectQueries.detail(id));
 }
 
+function useUpdateProjectCache() {
+  const queryClient = useQueryClient();
+  return (updated: Project) => {
+    queryClient.setQueryData<Project[]>(projectKeys.list(), (old) =>
+      old?.map((p) => (p.id === updated.id ? updated : p)),
+    );
+    queryClient.setQueryData(projectKeys.detail(updated.id), updated);
+  };
+}
+
+export function useDetectProjectServer() {
+  const updateCache = useUpdateProjectCache();
+  return useMutation({ mutationFn: api.detectProjectServer, onSuccess: updateCache });
+}
+
 export function useUpdateProject() {
+  const updateCache = useUpdateProjectCache();
   const queryClient = useQueryClient();
 
   return useMutation({
     mutationFn: ({ id, phpVersion }: { id: string; phpVersion?: string }) =>
       api.updateProject(id, phpVersion),
-    onSuccess: (updated) => {
-      queryClient.setQueryData<Project[]>(projectKeys.list(), (old) =>
-        old?.map((p) => (p.id === updated.id ? updated : p)),
-      );
-      queryClient.setQueryData(projectKeys.detail(updated.id), updated);
-    },
+    onSuccess: updateCache,
     // A reconciliation failure after the version was persisted still
     // returns an error: the row and .tool-versions have advanced, so
     // refetch instead of keeping the pre-update version in cache.
@@ -40,17 +51,13 @@ export function useUpdateProject() {
  * per-project switch states are refreshed alongside the project caches.
  */
 export function useSetProjectOctane() {
+  const updateCache = useUpdateProjectCache();
   const queryClient = useQueryClient();
 
   return useMutation({
     mutationFn: ({ id, octane }: { id: string; octane: boolean }) =>
       api.setProjectOctane(id, octane),
-    onSuccess: (updated) => {
-      queryClient.setQueryData<Project[]>(projectKeys.list(), (old) =>
-        old?.map((p) => (p.id === updated.id ? updated : p)),
-      );
-      queryClient.setQueryData(projectKeys.detail(updated.id), updated);
-    },
+    onSuccess: updateCache,
     // The flag can be persisted even when the redeposit fails: refetch
     // instead of keeping the pre-update flag in cache.
     onError: () => {

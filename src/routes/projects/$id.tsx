@@ -5,7 +5,7 @@ import { useProject, useUpdateProject, useSetSharingPassword } from "@/hooks/que
 import { usePhpVersions } from "@/hooks/queries/use-php";
 import { projectQueries } from "@/lib/queries/projects";
 import { phpQueries } from "@/lib/queries/php";
-import { isNotFoundError } from "@/types";
+import { DEV_MODE, isNotFoundError } from "@/types";
 import { useTunnelState, useStartTunnel, useStopTunnel } from "@/hooks/queries/use-tunnels";
 import { revealItemInDir, openUrl } from "@tauri-apps/plugin-opener";
 import {
@@ -36,6 +36,7 @@ import { OnAirIndicator } from "@/components/on-air-indicator";
 import { OpenInIdeButton } from "@/components/open-in-ide-button";
 import { ProjectContainerSection } from "@/components/project-container-section";
 import { ProjectOctaneSection } from "@/components/project-octane-section";
+import { ProjectServerRow } from "@/components/project-server-row";
 import { ProjectModeSection } from "@/components/project-mode-section";
 
 export const Route = createFileRoute("/projects/$id")({
@@ -149,6 +150,8 @@ function ProjectDetailPage() {
               </div>
               <ArrowUpRight className="size-4 shrink-0 text-muted-foreground opacity-0 transition-all group-hover:opacity-100" />
             </button>
+
+            {project.mode === DEV_MODE.NATIVE && <ProjectServerRow project={project} />}
 
             <div className="-mx-2 flex items-center justify-between px-2 py-3.5">
               <p className="text-xs text-muted-foreground">{t("Editor")}</p>

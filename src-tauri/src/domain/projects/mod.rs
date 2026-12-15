@@ -8,6 +8,7 @@ pub mod error;
 pub mod generation;
 pub mod model;
 pub mod repository;
+pub mod server;
 pub mod service;
 pub mod versions_file;
 pub mod watcher;

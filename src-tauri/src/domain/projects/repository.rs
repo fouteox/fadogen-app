@@ -3,6 +3,7 @@
 use super::error::ProjectError;
 use super::model::VERSION_DEFAULT;
 use super::model::{CreateProjectRequest, DevMode, Project, WatchedDirectory};
+use super::server::{ProjectServer, detect};
 
 type Result<T> = super::error::Result<T>;
 use sqlx::SqlitePool;
@@ -71,6 +72,19 @@ impl SqliteProjectRepository {
         Ok(exists)
     }
 
+    pub async fn detect_server(&self, id: &str) -> Result<Project> {
+        let project = self.get_by_id(id).await?;
+        let server = detect(project.path.as_ref()).await?;
+        Ok(sqlx::query_as(
+            "UPDATE projects SET server = ?, updated_at = ? WHERE id = ? RETURNING *",
+        )
+        .bind(server)
+        .bind(crate::infra::now_rfc3339())
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Creates a new project.
     pub async fn create(
         &self,
@@ -78,13 +92,28 @@ impl SqliteProjectRepository {
         local_url: &str,
         php_version: &str,
     ) -> Result<Project> {
+        let server = match request.mode {
+            DevMode::Native => detect(request.path.as_ref()).await?,
+            DevMode::Container => ProjectServer::Php,
+        };
+        self.create_with_server(request, local_url, php_version, server)
+            .await
+    }
+
+    pub(super) async fn create_with_server(
+        &self,
+        request: CreateProjectRequest,
+        local_url: &str,
+        php_version: &str,
+        server: ProjectServer,
+    ) -> Result<Project> {
         let id = Uuid::new_v4().to_string();
         let now = crate::infra::now_rfc3339();
 
         sqlx::query(
             r#"INSERT INTO projects
-               (id, path, name, local_url, php_version, watched_directory_id, mode, container_born_on, octane, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
+               (id, path, name, local_url, php_version, watched_directory_id, mode, container_born_on, octane, server, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
         )
         .bind(&id)
         .bind(&request.path)
@@ -95,6 +124,7 @@ impl SqliteProjectRepository {
         .bind(request.mode)
         .bind(request.container_born_on)
         .bind(request.octane)
+        .bind(server)
         .bind(&now)
         .bind(&now)
         .execute(&self.pool)
@@ -111,6 +141,7 @@ impl SqliteProjectRepository {
             mode_notice_acknowledged: false,
             container_born_on: request.container_born_on,
             octane: request.octane,
+            server,
             sharing_password: None,
             sharing_password_hash: None,
             container_port: None,
@@ -446,6 +477,39 @@ mod tests {
         )
         .await
         .expect("create project")
+    }
+
+    #[sqlx::test]
+    async fn detection_is_persisted_until_requested_again(pool: SqlitePool) {
+        let repo = SqliteProjectRepository::new(pool);
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("go.mod");
+        std::fs::write(&manifest, include_bytes!("fixtures/go.mod")).unwrap();
+        let project = repo
+            .create(
+                CreateProjectRequest {
+                    name: "starter".into(),
+                    path: dir.path().to_str().unwrap().into(),
+                    watched_directory_id: None,
+                    mode: DevMode::Native,
+                    container_born_on: false,
+                    octane: false,
+                },
+                "https://starter.dev.localhost",
+                VERSION_DEFAULT,
+            )
+            .await
+            .unwrap();
+        std::fs::remove_file(manifest).unwrap();
+        assert_eq!(
+            repo.get_by_id(&project.id).await.unwrap().server,
+            ProjectServer::LaravelGo
+        );
+        repo.detect_server(&project.id).await.unwrap();
+        assert_eq!(
+            repo.get_by_id(&project.id).await.unwrap().server,
+            ProjectServer::Custom
+        );
     }
 
     #[sqlx::test]
