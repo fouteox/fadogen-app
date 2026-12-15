@@ -1398,9 +1398,9 @@ mod image_tests {
     async fn start_member(bench: &CacheBench, slug: &str, cache: &ProjectCache) {
         let spec = catalog::ProjectPodSpec {
             slug,
-            path: Path::new("/tmp"),
-            webroot: Path::new("/tmp/public"),
-            php_version: "8.4",
+            path: "/tmp",
+            webroot: "/tmp/public",
+            php_image: catalog::frankenphp_image("8.4").unwrap(),
             php_config: crate::domain::services::php::model::PhpConfig::default(),
             container_port: 18080,
             enabled: true,

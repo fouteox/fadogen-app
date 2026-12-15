@@ -589,8 +589,12 @@ mod tests {
             project_id: "ab123456".into(),
             slug: "app".into(),
             path: test_tree("/tmp/app"),
-            webroot: test_tree("/tmp/app/public"),
-            php_version: "8.4".into(),
+            mount: crate::domain::services::mode::projects::ProjectMount::resolve(
+                crate::domain::services::mode::engine::Platform::current(),
+                &test_tree("/tmp/app"),
+                &test_tree("/tmp/app/public"),
+            )
+            .unwrap(),
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").unwrap(),
             container_port: 18080,
@@ -1121,9 +1125,9 @@ mod image_tests {
         let php_config = crate::domain::services::php::model::PhpConfig::default();
         let spec = catalog::ProjectPodSpec {
             slug: "qualification",
-            path: Path::new("/tmp"),
-            webroot: Path::new("/tmp/public"),
-            php_version: "8.4",
+            path: "/tmp",
+            webroot: "/tmp/public",
+            php_image: catalog::frankenphp_image("8.4").unwrap(),
             php_config,
             container_port: 18080,
             enabled: true,

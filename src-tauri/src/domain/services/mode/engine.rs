@@ -139,7 +139,6 @@ impl Platform {
             network: pod_network(channel),
             php_user: php_member_user(channel),
             project_relabel: project_mount_relabel(channel),
-            path_naming: self.path_naming(),
         }
     }
 }
@@ -880,11 +879,11 @@ mod tests {
         // unlabeled mount. The gateway is its own (ADR 0025), and so is the
         // name of the project tree, WSL mounting the drives below `/mnt/`
         // (ADR 0014).
+        assert_eq!(WINDOWS_X64.path_naming(), PathNaming::WslDrives);
         assert_eq!(
             WINDOWS_X64.pod_host(),
             PodHost {
                 gateway: Some("192.168.127.254"),
-                path_naming: PathNaming::WslDrives,
                 ..Platform::MACOS_ARM64.pod_host()
             }
         );

@@ -228,8 +228,12 @@ mod tests {
             project_id: "ab123456".into(),
             slug: "app".into(),
             path: tree.path().to_path_buf(),
-            webroot: tree.path().join("public"),
-            php_version: "8.4".into(),
+            mount: crate::domain::services::mode::projects::ProjectMount::resolve(
+                crate::domain::services::mode::engine::Platform::current(),
+                tree.path(),
+                &tree.path().join("public"),
+            )
+            .unwrap(),
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").unwrap(),
             container_port: 18080,

@@ -137,14 +137,11 @@ fn symfony_database_url(database: Database, ports: &EnvServicePorts, app_url: &s
         ),
         Database::Postgresql => ("postgresql", 5432, DatabaseEngine::PostgreSql, "", "utf8"),
     };
-    let fallback_version = catalog::database_image(engine, catalog::highest_database_major(engine))
-        .expect("the highest pinned major has an image")
-        .tag;
     let port = ports.db_port.unwrap_or(default_port);
     let server_version = ports
         .db_server_version
         .as_deref()
-        .unwrap_or(&fallback_version);
+        .unwrap_or_else(|| catalog::latest_database_tag(engine));
     format!(
         "\"{scheme}://root@127.0.0.1:{port}/{database}?serverVersion={server_version}{version_suffix}&charset={charset}\"",
         database = database_name(app_url),

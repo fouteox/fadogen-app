@@ -5,14 +5,13 @@
 //! Definitions only; depositing and starting them is the orchestration's job.
 
 use super::model::{
-    ContainerUnit, ContainerUser, EnvVar, InstallTarget, MountRelabel, NetworkUnit, PathNaming,
-    PinnedImage, PodNetwork, PodUnit, PodmanSecret, PublishedPort, RestartPolicy, SecretMount,
-    Unit, VolumeMount, VolumeUnit,
+    ContainerUnit, ContainerUser, EnvVar, InstallTarget, MountRelabel, NetworkUnit, PinnedImage,
+    PodNetwork, PodUnit, PodmanSecret, PublishedPort, RestartPolicy, SecretMount, Unit,
+    VolumeMount, VolumeUnit,
 };
 use super::quadlet::Quadlet;
 use crate::domain::services::mailpit::MAILPIT_SMTP_PORT;
 use crate::domain::services::php::model::PhpConfig;
-use std::path::Path;
 
 /// Name of the network Unit every Fadogen container joins.
 pub const FADOGEN_NETWORK_UNIT: &str = "fadogen";
@@ -107,40 +106,60 @@ pub fn garage_image() -> PinnedImage {
     PinnedImage::new(GARAGE_IMAGE_REPOSITORY, GARAGE_IMAGE_TAG)
 }
 
-/// The repository and the pinned majors of a database engine.
-fn database_images(
-    engine: DatabaseEngine,
-) -> (&'static str, &'static [(&'static str, &'static str)]) {
-    match engine {
-        DatabaseEngine::MariaDb => (MARIADB_IMAGE_REPOSITORY, MARIADB_IMAGE_TAGS),
-        DatabaseEngine::MySql => (MYSQL_IMAGE_REPOSITORY, MYSQL_IMAGE_TAGS),
-        DatabaseEngine::PostgreSql => (POSTGRESQL_IMAGE_REPOSITORY, POSTGRESQL_IMAGE_TAGS),
+/// Constructed in const contexts so an empty catalog fails compilation.
+struct ImageSeries {
+    repository: &'static str,
+    tags: &'static [(&'static str, &'static str)],
+    latest: (&'static str, &'static str),
+}
+
+impl ImageSeries {
+    const fn new(repository: &'static str, tags: &'static [(&'static str, &'static str)]) -> Self {
+        assert!(!tags.is_empty(), "each image series needs a pinned version");
+        let latest = tags[tags.len() - 1];
+        Self {
+            repository,
+            tags,
+            latest,
+        }
+    }
+
+    fn image(&self, major: &str) -> Option<PinnedImage> {
+        self.tags
+            .iter()
+            .find(|(pinned, _)| *pinned == major)
+            .map(|(_, tag)| PinnedImage::new(self.repository, *tag))
     }
 }
 
-fn pinned_image(
-    repository: &'static str,
-    tags: &[(&str, &str)],
-    major: &str,
-) -> Option<PinnedImage> {
-    tags.iter()
-        .find(|(pinned, _)| *pinned == major)
-        .map(|(_, tag)| PinnedImage::new(repository, *tag))
+fn database_images(engine: DatabaseEngine) -> ImageSeries {
+    match engine {
+        DatabaseEngine::MariaDb => {
+            const { ImageSeries::new(MARIADB_IMAGE_REPOSITORY, MARIADB_IMAGE_TAGS) }
+        }
+        DatabaseEngine::MySql => {
+            const { ImageSeries::new(MYSQL_IMAGE_REPOSITORY, MYSQL_IMAGE_TAGS) }
+        }
+        DatabaseEngine::PostgreSql => {
+            const { ImageSeries::new(POSTGRESQL_IMAGE_REPOSITORY, POSTGRESQL_IMAGE_TAGS) }
+        }
+    }
 }
 
 /// The image pinned for `major` of `engine`. `None` when the catalog pins
 /// no image for that major: the project that asks for it is refused alone
 /// (ADR 0025).
 pub fn database_image(engine: DatabaseEngine, major: &str) -> Option<PinnedImage> {
-    let (repository, tags) = database_images(engine);
-    pinned_image(repository, tags, major)
+    database_images(engine).image(major)
 }
 
 /// The repository and the pinned majors of a cache engine.
-fn cache_images(engine: CacheEngine) -> (&'static str, &'static [(&'static str, &'static str)]) {
+fn cache_images(engine: CacheEngine) -> ImageSeries {
     match engine {
-        CacheEngine::Redis => (REDIS_IMAGE_REPOSITORY, REDIS_IMAGE_TAGS),
-        CacheEngine::Valkey => (VALKEY_IMAGE_REPOSITORY, VALKEY_IMAGE_TAGS),
+        CacheEngine::Redis => const { ImageSeries::new(REDIS_IMAGE_REPOSITORY, REDIS_IMAGE_TAGS) },
+        CacheEngine::Valkey => {
+            const { ImageSeries::new(VALKEY_IMAGE_REPOSITORY, VALKEY_IMAGE_TAGS) }
+        }
     }
 }
 
@@ -153,30 +172,30 @@ pub fn removal_placeholder_image() -> PinnedImage {
 
 /// [`database_image`] for a cache engine.
 pub fn cache_image(engine: CacheEngine, major: &str) -> Option<PinnedImage> {
-    let (repository, tags) = cache_images(engine);
-    pinned_image(repository, tags, major)
+    cache_images(engine).image(major)
 }
 
 /// The highest major the catalog pins an image for, which a project with no
 /// native instance of its engine takes (ADR 0025). The tables are written in
 /// ascending major order, asserted by the tag lock test.
 pub fn highest_database_major(engine: DatabaseEngine) -> &'static str {
-    highest_major(database_images(engine).1)
+    database_images(engine).latest.0
 }
 
 /// Every major the catalog pins an image for, in ascending order, which a
 /// bench of the real images walks.
 #[cfg(test)]
 pub fn database_majors(engine: DatabaseEngine) -> impl Iterator<Item = &'static str> {
-    database_images(engine).1.iter().map(|(major, _)| *major)
+    database_images(engine).tags.iter().map(|(major, _)| *major)
 }
 
 pub fn highest_cache_major(engine: CacheEngine) -> &'static str {
-    highest_major(cache_images(engine).1)
+    cache_images(engine).latest.0
 }
 
-fn highest_major(tags: &'static [(&'static str, &'static str)]) -> &'static str {
-    tags.last().expect("every engine pins at least one major").0
+/// The server version used when the project has no native instance.
+pub fn latest_database_tag(engine: DatabaseEngine) -> &'static str {
+    database_images(engine).latest.1
 }
 
 /// The major an image tag names: everything before its first dot. Every
@@ -529,11 +548,6 @@ pub struct PodHost {
     /// `None` for a mount left unlabeled. The named volumes of the database
     /// and cache members never carry it.
     pub project_relabel: Option<MountRelabel>,
-    /// How the project tree is named where the Engine runs
-    /// ([`Platform::path_naming`](crate::domain::services::mode::engine::Platform::path_naming)):
-    /// the mount of the PHP member and every path the member is handed
-    /// carry that name.
-    pub path_naming: PathNaming,
 }
 
 /// One project as the dynamic catalog needs it, all fields plain data so the
@@ -544,12 +558,11 @@ pub struct ProjectPodSpec<'a> {
     /// `podman machine ssh`, so it must be lowercase alphanumeric plus
     /// hyphens; the constructors assert it in every build.
     pub slug: &'a str,
-    /// Absolute path of the project tree on the host.
-    pub path: &'a Path,
-    /// Classic-mode document root, already resolved from the host tree.
-    pub webroot: &'a Path,
-    /// Concrete PHP minor version, the `default` sentinel already resolved.
-    pub php_version: &'a str,
+    /// Paths as resolved for the container engine, including WSL drive translation.
+    pub path: &'a str,
+    pub webroot: &'a str,
+    /// The image selected when resolving the project.
+    pub php_image: PinnedImage,
     /// User PHP settings of that version, read from the native php.ini
     /// (issue #56): the container derives its `PHP_*` variables from them,
     /// so a memory_limit raised in native mode survives the switch.
@@ -768,33 +781,21 @@ pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
 /// webroot env var points inside it: caches and symlinks with absolute paths
 /// survive the native/container switch (ADR 0014). The container starts
 /// without any watcher; file watching stays native (ADR 0018).
-///
-/// `None` when no FrankenPHP image exists for the project's PHP version.
-pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
+pub fn project_php(spec: &ProjectPodSpec) -> ContainerUnit {
     assert_shell_safe_slug(spec.slug);
     let pod_name = project_pod_unit_name(spec.slug);
     let name = project_php_container_name(spec.slug);
-    let mut unit = ContainerUnit::new(&name, frankenphp_image(spec.php_version)?);
+    let mut unit = ContainerUnit::new(&name, spec.php_image.clone());
     unit.description = Some(format!("Fadogen project {} PHP", spec.slug));
     unit.container_name = Some(name);
     unit.pod = Some(pod_name);
     unit.user = spec.host.php_user;
-    // Inside the container the tree lives at its mount target, the name the
-    // platform gives it where the Engine runs: every path the member is
-    // handed follows that name. The resolution of the pod already refused
-    // a tree the platform cannot name.
-    let naming = spec.host.path_naming;
-    let named = |tree: &Path| {
-        naming
-            .name(tree)
-            .expect("resolution already checked the platform names the project tree")
-    };
-    let path = named(spec.path);
-    let webroot = named(spec.webroot);
+    let path = spec.path;
+    let webroot = spec.webroot;
     unit.environment = vec![
         // The image is told the app lives outside /var/www/html, as its
         // documentation requires for a different mount point.
-        EnvVar::new("APP_BASE_DIR", &path),
+        EnvVar::new("APP_BASE_DIR", path),
         // The image's Caddyfile substitutes {$CADDY_SERVER_ROOT} textually
         // before tokenizing, so a bare path with spaces splits into several
         // arguments ("root: too many arguments", verified against the real
@@ -948,7 +949,7 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
             EnvVar::new("REDIS_PASSWORD", &cache.password),
         ]);
     }
-    let mut project = VolumeMount::host_path(&path, &path);
+    let mut project = VolumeMount::host_path(path, path);
     project.relabel = spec.host.project_relabel;
     unit.volumes = vec![project];
     // Octane opt-in: Exec= replaces the image's classic-mode CMD with
@@ -971,7 +972,7 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
     }
     unit.restart = Some(RestartPolicy::Always);
     unit.start_timeout_seconds = Some(PROJECT_START_TIMEOUT_SECONDS);
-    Some(unit)
+    unit
 }
 
 /// The `PHP_*` variables of the serversideup image derived from the user's
@@ -1108,13 +1109,13 @@ fn member_volume_keys() -> &'static [String] {
     static KEYS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
         let databases = DATABASE_ENGINES.iter().flat_map(|engine| {
             database_images(*engine)
-                .1
+                .tags
                 .iter()
                 .map(move |(major, _)| volume_engine_key(database_engine_key(*engine), major))
         });
         let caches = CACHE_ENGINES.iter().flat_map(|engine| {
             cache_images(*engine)
-                .1
+                .tags
                 .iter()
                 .map(move |(major, _)| volume_engine_key(cache_engine_key(*engine), major))
         });
@@ -1505,16 +1506,13 @@ pub fn fadogen_units(pod_network: &PodNetwork) -> Vec<Unit> {
 
 /// Every Unit of one project: pod first so its members can reference it,
 /// then each stateful member, its volumes before its container.
-///
-/// `None` when no FrankenPHP image exists for the project's PHP version; the
-/// stateful members are engine-pinned and can never be missing.
-pub fn project_units(spec: &ProjectPodSpec) -> Option<Vec<Unit>> {
-    let mut units = vec![project_pod(spec).into(), project_php(spec)?.into()];
+pub fn project_units(spec: &ProjectPodSpec) -> Vec<Unit> {
+    let mut units = vec![project_pod(spec).into(), project_php(spec).into()];
     for (volumes, container) in project_members(spec) {
         units.extend(volumes.into_iter().map(Unit::from));
         units.push(container.into());
     }
-    Some(units)
+    units
 }
 
 #[cfg(test)]
@@ -1635,9 +1633,9 @@ mod tests {
     fn spec() -> ProjectPodSpec<'static> {
         ProjectPodSpec {
             slug: "myapp",
-            path: Path::new("/Users/dev/My Projects/myapp"),
-            webroot: Path::new("/Users/dev/My Projects/myapp/public"),
-            php_version: "8.4",
+            path: "/Users/dev/My Projects/myapp",
+            webroot: "/Users/dev/My Projects/myapp/public",
+            php_image: frankenphp_image("8.4").unwrap(),
             php_config: PhpConfig::default(),
             container_port: 20001,
             enabled: true,
@@ -1648,7 +1646,6 @@ mod tests {
                 network: PodNetwork::Unit("fadogen".into()),
                 php_user: None,
                 project_relabel: None,
-                path_naming: PathNaming::Identity,
             },
             database: None,
             cache: None,
@@ -1671,7 +1668,6 @@ mod tests {
                 network: PodNetwork::Verbatim("pasta:--map-host-loopback,169.254.1.3".into()),
                 php_user: Some(ContainerUser::ROOT),
                 project_relabel: Some(MountRelabel::Shared),
-                path_naming: PathNaming::Identity,
             },
             ..spec()
         }
@@ -2243,7 +2239,7 @@ TimeoutStartSec=90
         // for systemd's Exec= splitter because the path carries a space.
         let mut spec = spec();
         spec.octane = true;
-        let unit = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
+        let unit = project_php(&spec);
         let rendered = unit.render();
         assert!(
             rendered.contains(
@@ -2270,7 +2266,7 @@ TimeoutStartSec=90
         let secret = php_member_trusted_proxies();
         for octane in [false, true] {
             let spec = ProjectPodSpec { octane, ..spec() };
-            let unit = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
+            let unit = project_php(&spec);
             let rendered = unit.render();
             for line in [
                 "Environment=PHP_OPCACHE_ENABLE=1\n",
@@ -2353,10 +2349,10 @@ TimeoutStartSec=90
     #[test]
     fn php_8_6_runs_in_the_container_mode() {
         let spec = ProjectPodSpec {
-            php_version: "8.6",
+            php_image: frankenphp_image("8.6").unwrap(),
             ..spec()
         };
-        let unit = project_php(&spec).expect("PHP 8.6 has a FrankenPHP image");
+        let unit = project_php(&spec);
         assert_eq!(unit.image.tag, "8.6.0-frankenphp-v5.2.4");
     }
 
@@ -2364,7 +2360,7 @@ TimeoutStartSec=90
     fn classic_php_member_keeps_the_image_cmd() {
         // Without Octane the serversideup image runs its own FrankenPHP in
         // classic mode (ADR 0014): no Exec= override at all.
-        let unit = project_php(&spec()).expect("PHP 8.4 has a FrankenPHP image");
+        let unit = project_php(&spec());
         assert!(!unit.render().contains("Exec="));
     }
 
@@ -2392,7 +2388,7 @@ TimeoutStartSec=90
         };
         spec.database = Some(&database);
         spec.cache = Some(&cache);
-        let unit = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
+        let unit = project_php(&spec);
         let rendered = unit.render();
         for line in [
             "Environment=DB_URL=mariadb://root@127.0.0.1:3307/myapp\n",
@@ -2414,7 +2410,7 @@ TimeoutStartSec=90
         }
 
         // A pod without stateful members pins nothing.
-        let bare = project_php(&self::spec()).expect("PHP 8.4 has a FrankenPHP image");
+        let bare = project_php(&self::spec());
         let rendered = bare.render();
         assert!(!rendered.contains("DB_HOST"));
         assert!(!rendered.contains("REDIS_HOST"));
@@ -2441,7 +2437,7 @@ TimeoutStartSec=90
         };
         spec.database = Some(&database);
         spec.cache = Some(&cache);
-        let unit = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
+        let unit = project_php(&spec);
         let rendered = unit.render();
         assert!(
             rendered.contains(
@@ -2464,7 +2460,7 @@ TimeoutStartSec=90
         doctrine.url_scheme = Some("mysql".to_string());
         doctrine.options = vec![("serverVersion".to_string(), "mariadb-11.8.2".to_string())];
         spec.database = Some(&doctrine);
-        let unit = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
+        let unit = project_php(&spec);
         assert!(
             unit.render().contains(
                 "Environment=DATABASE_URL=mysql://root@127.0.0.1:3307/myapp?serverVersion=mariadb-11.8.2\n"
@@ -2643,7 +2639,7 @@ TimeoutStartSec=90
         let cache = redis();
         spec.database = Some(&database);
         spec.cache = Some(&cache);
-        let units = project_units(&spec).expect("PHP 8.4 has a FrankenPHP image");
+        let units = project_units(&spec);
         let names: Vec<String> = units.iter().map(Quadlet::file_name).collect();
         assert_eq!(
             names,
@@ -2702,7 +2698,7 @@ TimeoutStartSec=90
         // this pins that they can never drift apart.
         let spec = spec();
         let pod = project_pod(&spec);
-        let member = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
+        let member = project_php(&spec);
         assert_eq!(member.pod.as_deref(), Some(pod.name.as_str()));
     }
 
@@ -2712,16 +2708,16 @@ TimeoutStartSec=90
             // Joined as text: a host path never reaches the Engine with a
             // backslash, which `Path::join` would put here on Windows.
             let public = format!("{path}/public");
-            for webroot in [Path::new(path), Path::new(&public)] {
+            for webroot in [path, public.as_str()] {
                 let spec = ProjectPodSpec {
-                    path: Path::new(path),
+                    path,
                     webroot,
                     ..spec()
                 };
-                let rendered = project_php(&spec).unwrap().render();
+                let rendered = project_php(&spec).render();
                 assert!(rendered.contains(&format!(
                     "Environment=\"CADDY_SERVER_ROOT=\\\"{}\\\"\"\n",
-                    webroot.display()
+                    webroot
                 )));
             }
         }
@@ -2734,7 +2730,7 @@ TimeoutStartSec=90
         // Symfony by MAILER_DSN.
         for octane in [false, true] {
             let spec = ProjectPodSpec { octane, ..spec() };
-            let unit = project_php(&spec).unwrap();
+            let unit = project_php(&spec);
             assert!(
                 unit.environment
                     .iter()
@@ -2755,7 +2751,7 @@ TimeoutStartSec=90
             typesense: true,
             ..spec()
         };
-        let unit = project_php(&indexing).unwrap();
+        let unit = project_php(&indexing);
         assert!(
             unit.environment
                 .iter()
@@ -2768,7 +2764,7 @@ TimeoutStartSec=90
                 .any(|env| env.key == "TYPESENSE_PORT")
         );
         // A project that indexes elsewhere keeps its own host.
-        let unit = project_php(&spec()).unwrap();
+        let unit = project_php(&spec());
         assert!(
             !unit
                 .environment
@@ -2791,13 +2787,12 @@ TimeoutStartSec=90
             s3_endpoint: Some(&endpoint),
             ..spec()
         };
-        let unit = project_php(&storing).unwrap();
+        let unit = project_php(&storing);
         assert!(unit.environment.iter().any(|env| {
             env.key == "AWS_ENDPOINT" && env.value == "http://host.containers.internal:3900"
         }));
         assert!(
             !project_php(&spec())
-                .unwrap()
                 .environment
                 .iter()
                 .any(|env| env.key == "AWS_ENDPOINT")
@@ -2942,7 +2937,6 @@ TimeoutStartSec=90
             ..windows_spec()
         };
         let names: Vec<String> = project_units(&spec)
-            .unwrap()
             .iter()
             .map(Quadlet::file_name)
             .collect();
@@ -2991,7 +2985,7 @@ TimeoutStartSec=90
             garage_member: Some(&garage),
             ..windows_spec()
         };
-        let unit = project_php(&spec).unwrap();
+        let unit = project_php(&spec);
         let value = |key: &str| {
             unit.environment
                 .iter()
@@ -3011,7 +3005,7 @@ TimeoutStartSec=90
             },
             ..spec
         };
-        let unit = project_php(&no_gateway).unwrap();
+        let unit = project_php(&no_gateway);
         assert!(
             unit.environment
                 .iter()
@@ -3058,7 +3052,6 @@ TimeoutStartSec=90
     /// Every Unit of `spec`, rendered, each under its file name.
     fn rendered(spec: &ProjectPodSpec) -> String {
         project_units(spec)
-            .unwrap()
             .iter()
             .map(|unit| format!("# {}\n{}", unit.file_name(), unit.render()))
             .collect::<Vec<_>>()
@@ -3146,7 +3139,7 @@ TimeoutStartSec=90
             reverb: Some(&reverb),
             ..spec()
         };
-        let unit = project_php(&broadcasting).unwrap();
+        let unit = project_php(&broadcasting);
         for (key, value) in [
             ("REVERB_HOST", "host.containers.internal"),
             ("REVERB_PORT", "8080"),
@@ -3194,7 +3187,7 @@ TimeoutStartSec=90
             reverb: Some(&reverb),
             ..spec()
         };
-        let unit = project_php(&gatewayless).unwrap();
+        let unit = project_php(&gatewayless);
         assert!(!unit.environment.iter().any(|env| {
             matches!(
                 env.key.as_str(),
@@ -3211,7 +3204,7 @@ TimeoutStartSec=90
 
     #[test]
     fn project_php_container_renders_as_expected() {
-        let unit = project_php(&spec()).expect("PHP 8.4 has a FrankenPHP image");
+        let unit = project_php(&spec());
         assert_eq!(unit.file_name(), "fadogen-myapp-php.container");
         // The project tree is bind mounted at its host path, vendor included,
         // and the webroot env var points inside it (ADR 0014). As a pod
@@ -3257,11 +3250,7 @@ TimeoutStartSec=90
         // container is the host user (ADR 0014). With the relabeled mount of
         // the project and the address of the pasta mapping (ADR 0025), the
         // user is all the platform changes in the member.
-        let render = |spec: &ProjectPodSpec| {
-            project_php(spec)
-                .expect("PHP 8.4 has a FrankenPHP image")
-                .render()
-        };
+        let render = |spec: &ProjectPodSpec| project_php(spec).render();
         let (macos, linux) = (render(&spec()), render(&linux_spec()));
         let added: Vec<&str> = linux
             .lines()
@@ -3286,7 +3275,6 @@ TimeoutStartSec=90
         // virtiofs mount takes no label (ADR 0014).
         let volume = |spec: &ProjectPodSpec| -> Vec<String> {
             project_php(spec)
-                .expect("PHP 8.4 has a FrankenPHP image")
                 .render()
                 .lines()
                 .filter(|line| line.starts_with("Volume="))
@@ -3317,7 +3305,7 @@ TimeoutStartSec=90
                 cache: Some(&cache),
                 ..base
             };
-            units.extend(project_units(&spec).expect("PHP 8.4 has a FrankenPHP image"));
+            units.extend(project_units(&spec));
         }
         for unit in units {
             let rendered = unit.render();
@@ -3353,7 +3341,7 @@ TimeoutStartSec=90
             ..base
         };
         let (macos, linux) = (with_members(spec()), with_members(linux_spec()));
-        for unit in project_units(&linux).expect("PHP 8.4 has a FrankenPHP image") {
+        for unit in project_units(&linux) {
             assert!(!unit.render().contains("UserNS="), "{}", unit.file_name());
         }
         assert_eq!(
@@ -3417,7 +3405,7 @@ TimeoutStartSec=90
             upload_max_filesize: 128,
             memory_limit: 512,
         };
-        let unit = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
+        let unit = project_php(&spec);
         let rendered = unit.render();
         for line in [
             "Environment=PHP_DISPLAY_ERRORS=On\n",
@@ -3509,7 +3497,7 @@ WantedBy=default.target
             reverb: Some(&reverb),
             ..linux_spec()
         };
-        let unit = project_php(&spec).unwrap();
+        let unit = project_php(&spec);
         let value = |key: &str| {
             unit.environment
                 .iter()
@@ -3543,7 +3531,7 @@ WantedBy=default.target
             reverb: Some(&reverb),
             ..windows_spec()
         };
-        let unit = project_php(&spec).unwrap();
+        let unit = project_php(&spec);
         let value = |key: &str| {
             unit.environment
                 .iter()
@@ -3567,11 +3555,7 @@ WantedBy=default.target
             project_pod(&windows_spec()).render(),
             project_pod(&spec()).render()
         );
-        let render = |spec: &ProjectPodSpec| {
-            project_php(spec)
-                .expect("PHP 8.4 has a FrankenPHP image")
-                .render()
-        };
+        let render = |spec: &ProjectPodSpec| project_php(spec).render();
         let (macos, windows) = (render(&spec()), render(&windows_spec()));
         let added: Vec<&str> = windows
             .lines()
@@ -3601,7 +3585,7 @@ WantedBy=default.target
                 cache: Some(&cache),
                 ..base
             };
-            let units = project_units(&spec).expect("PHP 8.4 has a FrankenPHP image");
+            let units = project_units(&spec);
             assert_eq!(units.len(), 6);
             for unit in &units {
                 let rendered = unit.render();
@@ -3617,16 +3601,14 @@ WantedBy=default.target
 
     #[test]
     fn project_units_list_the_pod_before_its_members() {
-        let units = project_units(&spec()).expect("PHP 8.4 has a FrankenPHP image");
+        let units = project_units(&spec());
         let names: Vec<String> = units.iter().map(Quadlet::file_name).collect();
         assert_eq!(names, ["fadogen-myapp.pod", "fadogen-myapp-php.container"]);
     }
 
     #[test]
-    fn project_units_refuse_a_php_version_without_frankenphp_image() {
-        let mut spec = spec();
-        spec.php_version = "8.2";
-        assert_eq!(project_units(&spec), None);
+    fn unpinned_php_cannot_supply_a_project_image() {
+        assert!(frankenphp_image("8.2").is_none());
     }
 
     #[test]
@@ -3855,7 +3837,7 @@ WantedBy=default.target
         spec.database = Some(&database);
         spec.cache = Some(&cache);
         let mut units = fadogen_units(&spec.host.network);
-        units.extend(project_units(&spec).expect("PHP 8.4 has a FrankenPHP image"));
+        units.extend(project_units(&spec));
         for unit in units {
             let rendered = unit.render();
             for line in rendered.lines() {
@@ -3897,7 +3879,7 @@ WantedBy=default.target
                 cache: Some(&cache),
                 ..base
             };
-            for unit in project_units(&spec).expect("PHP 8.4 has a FrankenPHP image") {
+            for unit in project_units(&spec) {
                 assert_podman_5_4_vocabulary(&unit);
             }
         }

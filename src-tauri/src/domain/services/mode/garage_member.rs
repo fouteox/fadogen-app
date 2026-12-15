@@ -234,8 +234,12 @@ mod tests {
             replayed_off: false,
             slug: "myapp".into(),
             path: PathBuf::from("/tmp/myapp"),
-            webroot: PathBuf::from("/tmp/myapp/public"),
-            php_version: "8.4".into(),
+            mount: crate::domain::services::mode::projects::ProjectMount::resolve(
+                crate::domain::services::mode::engine::Platform::MACOS_ARM64,
+                std::path::Path::new("/tmp/myapp"),
+                std::path::Path::new("/tmp/myapp/public"),
+            )
+            .unwrap(),
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),
             container_port: 20001,
