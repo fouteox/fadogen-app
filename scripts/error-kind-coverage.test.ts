@@ -10,7 +10,7 @@ import { describe, expect, test } from "bun:test";
 //
 // Nothing else catches it. An unmapped kind adds no i18n key, so
 // `i18next-cli extract --ci` stays green. `kind` is exported as a bare
-// `string` by tauri-specta (see `ts_proxy::AppError` in error.rs), so `tsc`
+// `string` by tauri-specta (see `wire::AppError` in error.rs), so `tsc`
 // has nothing to check it against. No test exercised the pair.
 // `.opencodereview/rule.json` states the invariant, but a review rule only
 // ever sees a diff, which is why the existing gap went unnoticed for so long.
@@ -1284,7 +1284,7 @@ function rustKinds(): {
 /** Anomalies in the way `impl Serialize for AppError` writes the triple out.
  *
  *  Reading the match is not the whole story. What the frontend receives as
- *  `kind` is whatever `serialize_field("kind", …)` writes: a literal there, or
+ *  `kind` is what the wire payload binds to that field: a literal there, or
  *  the wrong binding, sends every error out under a name no arm can match while
  *  every other check here still agrees with itself. This is the last link of
  *  the chain, between the match this file reads and the JSON the UI parses. */
@@ -1318,23 +1318,20 @@ function wiringOf(at: number): string[] {
   );
   const body = rustSource.slice(bodyOpen, closeOf(rustSource, bodyOpen, true) + 1);
 
-  const bound = /let \((\w+), (\w+), (\w+)\) = match self\s*\{/.exec(body);
-  if (!bound) return ["the match result is no longer bound as `let (kind, message, args)`"];
+  // Pin the derived payload too. Renaming a field through serde or changing
+  // its type can alter the JSON even when the initializer is unchanged.
+  const modules = [...rustWithoutStrings.matchAll(/\bmod\s+wire\s*\{/g)];
+  if (modules.length !== 1) return ["expected one wire module"];
+  const open = rustWithoutStrings.indexOf("{", modules[0].index);
+  const payload = rustSource.slice(open, closeOf(rustSource, open, true) + 1).replace(/\s+/g, " ");
+  const expected =
+    "{ #[derive(serde::Serialize, specta::Type)] pub struct AppError { " +
+    "pub kind: &'static str, pub message: &'static str, pub args: super::ErrorArgs, } }";
+  if (payload !== expected) return [`unexpected AppError wire definition: ${payload}`];
 
-  const written = [...body.matchAll(/serialize_field\(\s*"(\w+)"\s*,\s*&?(\w+)\s*\)/g)].map(
-    (field) => `${field[1]}=${field[2]}`,
-  );
-  const expected = [`kind=${bound[1]}`, `message=${bound[2]}`, `args=${bound[3]}`];
-  if (written.join(" ") !== expected.join(" ")) {
-    return [`fields written as [${written.join(", ")}], expected [${expected.join(", ")}]`];
-  }
-
-  // Those writes being right is not enough: they say nothing about what runs
-  // around them. A branch before the match returning through another
-  // serializer, or an early return after it, still leaves exactly one
-  // `match self` and exactly these three fields, so everything above stays
-  // green while some errors go out another way entirely. The body is pinned
-  // whole, with the arms elided since they are read one by one elsewhere.
+  // Check shorthand field bindings and rule out early returns through a
+  // different serializer. The match arms are checked individually elsewhere.
+  if (!body.includes("match self")) return ["missing AppError match"];
   const matchOpen = body.indexOf("{", body.indexOf("match self"));
   const skeleton = (
     body.slice(0, matchOpen) +
@@ -1345,11 +1342,7 @@ function wiringOf(at: number): string[] {
     .trim();
   const shape =
     "{ let (kind, message, args) = match self {…}; " +
-    'let mut state = serializer.serialize_struct("AppError", 3)?; ' +
-    'state.serialize_field("kind", kind)?; ' +
-    'state.serialize_field("message", message)?; ' +
-    'state.serialize_field("args", &args)?; ' +
-    "state.end() }";
+    "wire::AppError { kind, message, args, } .serialize(serializer) }";
   return skeleton === shape ? [] : [`serialize does more than write the triple: ${skeleton}`];
 }
 
