@@ -1,8 +1,13 @@
 //! Tauri commands for cloudflared tunnel management.
 
 use crate::AppState;
-use crate::domain::projects::Project;
 use crate::domain::projects::repository::SqliteProjectRepository;
+use crate::domain::projects::{
+    Project,
+    error::ProjectError,
+    generation::process::{CommandRunner, SpawningCommands},
+    processes::sharing,
+};
 use crate::domain::services::cloudflared::manager;
 use crate::domain::services::cloudflared::model::{TunnelState, TunnelStatusResponse};
 use crate::domain::services::php::repository as php_repo;
@@ -11,6 +16,7 @@ use crate::shared::constants::events;
 use crate::shared::events as typed_events;
 use log::info;
 use std::collections::HashMap;
+use std::path::Path;
 use tauri::State;
 
 /// Tears down a project's tunnel: stops the running cloudflared process and
@@ -76,18 +82,67 @@ async fn apply_current_tunnel_config(
     Ok(())
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn local_vite_assets(project_id: String, state: State<'_, AppState>) -> Result<bool> {
+    let project = state.projects.service.get_project(&project_id).await?;
+    Ok(sharing::hot(Path::new(&project.path))
+        .await
+        .map_err(ProjectError::from)?
+        .is_some())
+}
+
+async fn build_assets(state: &AppState, project: &Project) -> Result<Option<sharing::Pause>> {
+    let supervisor = &state.projects.processes;
+    let _guard = supervisor.gestures.lock().await;
+    let root = Path::new(&project.path);
+    let marker = sharing::hot(root).await.map_err(ProjectError::from)?;
+    let mut cmd = crate::commands::project_processes::npm();
+    cmd.current_dir(root)
+        .env("APP_URL", &project.local_url)
+        .args(["run", "build"]);
+    SpawningCommands.run(cmd, "npm run build", None).await?;
+    let Some(marker) = marker else {
+        return Ok(None);
+    };
+    let pause = supervisor.pause_vite(&project.id, &marker);
+    if let Some(current) = sharing::hot(root).await.map_err(ProjectError::from)? {
+        if pause.is_none() || current != marker {
+            return Err(ProjectError::InvalidInput(
+                "Assets built. Stop the external Vite server before sharing.".into(),
+            )
+            .into());
+        }
+        // A forced group stop cannot run the plugin's exit hook. Only remove
+        // the unchanged marker for the listener we verified and stopped.
+        tokio::fs::remove_file(root.join("public/hot"))
+            .await
+            .map_err(ProjectError::from)?;
+    }
+    Ok(pause)
+}
+
 /// Starts a Quick Tunnel for a project. Refused for a container project,
 /// whose Caddyfile is a `reverse_proxy` into its pod while a tunnel
 /// Caddyfile is built for PHP-FPM only (ADR 0025). Returns the public tunnel
 /// URL.
 #[tauri::command]
 #[specta::specta]
-pub async fn start_quick_tunnel(project_id: String, state: State<'_, AppState>) -> Result<String> {
+pub async fn start_quick_tunnel(
+    project_id: String,
+    build: bool,
+    state: State<'_, AppState>,
+) -> Result<String> {
     let project = SqliteProjectRepository::new(state.db.clone())
         .get_by_id(&project_id)
         .await?;
     manager::require_tunnels_available(&project)?;
 
+    let pause = if build {
+        build_assets(&state, &project).await?
+    } else {
+        None
+    };
     let emitter = &state.emitter;
     let (url, tunnel_pid, exit_rx) = manager::start_tunnel_internal(
         emitter,
@@ -126,6 +181,7 @@ pub async fn start_quick_tunnel(project_id: String, state: State<'_, AppState>) 
         let supervised_id = project_id.clone();
         tokio::spawn(async move {
             let _ = exit_rx.await;
+            drop(pause);
             if manager::reconcile_exited_tunnel(&emitter, &supervised_id, tunnel_pid, tunnels).await
                 && let Ok(project) = SqliteProjectRepository::new(db.clone())
                     .get_by_id(&supervised_id)
