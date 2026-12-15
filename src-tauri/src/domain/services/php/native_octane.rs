@@ -813,6 +813,9 @@ mod supervision {
 /// leads.
 #[cfg(unix)]
 mod group {
+    use crate::infra::pid::positive_pid;
+    use nix::sys::signal::{Signal, killpg};
+    use nix::unistd::getpgid;
     use std::process::{Child, Command};
 
     /// A server's process group, whose id is the PID of its `php`.
@@ -832,13 +835,9 @@ mod group {
 
         /// Whether the process `pid` belongs to the group.
         pub(super) fn contains(&self, pid: u32) -> bool {
-            let Ok(pid) = libc::pid_t::try_from(pid) else {
-                return false;
-            };
-            // SAFETY: getpgid only reads the group of a process; one that no
-            // longer exists answers -1.
-            let pgid = unsafe { libc::getpgid(pid) };
-            u32::try_from(pgid).is_ok_and(|pgid| pgid == self.0)
+            positive_pid(pid)
+                .and_then(|pid| getpgid(Some(pid)).ok())
+                .is_some_and(|group| Some(group) == positive_pid(self.0))
         }
 
         /// Whether a process of the group still runs.
@@ -848,26 +847,22 @@ mod group {
 
         /// Kills every process of the group.
         pub(super) fn kill(&self) {
-            signal_group(self.0, libc::SIGKILL);
+            signal_group(self.0, Signal::SIGKILL);
         }
 
         /// Sends SIGTERM to the group, which Octane answers by stopping
         /// FrankenPHP. The admin API is not needed for it.
         pub(super) async fn ask_to_stop(&self, _admin_port: u16) -> bool {
-            signal_group(self.0, libc::SIGTERM);
+            signal_group(self.0, Signal::SIGTERM);
             true
         }
     }
 
     /// Sends `signal` to the process group `pgid`, the group a server's
     /// `php` leads.
-    fn signal_group(pgid: u32, signal: libc::c_int) {
-        if let Ok(pgid) = libc::pid_t::try_from(pgid) {
-            // SAFETY: killpg only delivers a signal; a group that no longer
-            // exists answers ESRCH.
-            unsafe {
-                libc::killpg(pgid, signal);
-            }
+    fn signal_group(pgid: u32, signal: Signal) {
+        if let Some(group) = positive_pid(pgid) {
+            let _ = killpg(group, signal);
         }
     }
 
@@ -912,9 +907,7 @@ mod group {
     /// Whether the group `pgid` has a process, as `killpg` without a signal
     /// answers it.
     fn group_exists(pgid: u32) -> bool {
-        // SAFETY: signal 0 delivers nothing; a group without any process
-        // answers ESRCH.
-        libc::pid_t::try_from(pgid).is_ok_and(|pgid| unsafe { libc::killpg(pgid, 0) } == 0)
+        positive_pid(pgid).is_some_and(|group| killpg(group, None).is_ok())
     }
 }
 

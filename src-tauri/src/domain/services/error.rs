@@ -176,26 +176,23 @@ pub enum ServiceError {
     Pki(String),
     /// No `pkexec` to ask for the rights the trust of the local authority
     /// needs: `command` does the same through `sudo`.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg(any(target_os = "linux", test))]
     #[error(
         "pkexec was not found, so Fadogen cannot ask for the rights to trust its local certificate authority; install polkit, or run `{command}` yourself in a terminal"
     )]
     PkexecNotFound { command: String },
-    // The two capability variants are never constructed on non-Linux platforms.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg(any(target_os = "linux", all(unix, test)))]
     #[error("getcap was not found, the port-binding capability of Caddy could not be read")]
     CapabilityToolNotFound,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg(any(target_os = "linux", all(unix, test)))]
     #[error("The port-binding capability of Caddy could not be read: {0}")]
     CapabilityUnreadable(String),
     /// The FrankenPHP of a PHP version could not be read from the catalogue
     /// or downloaded.
-    #[cfg_attr(windows, allow(dead_code))]
     #[error("The FrankenPHP of PHP {version} could not be downloaded: {detail}")]
     FrankenphpDownloadFailed { version: String, detail: String },
     /// The archive downloaded for the FrankenPHP of a PHP version differs
     /// from the digest its catalogue publishes, and was not installed.
-    #[cfg_attr(windows, allow(dead_code))]
     #[error(
         "The FrankenPHP downloaded for PHP {version} does not match the digest of its catalogue, so it was not installed"
     )]
@@ -203,14 +200,12 @@ pub enum ServiceError {
     /// The Caddyfile stub of the project's Octane lacks a line Fadogen
     /// renders around: `{$CADDY_GLOBAL_OPTIONS}`, after which the server is
     /// bound to the loopback, or the global `frankenphp` block (ADR 0028).
-    #[cfg_attr(windows, allow(dead_code))]
     #[error(
         "The Caddyfile of Octane at {path} has no {{$CADDY_GLOBAL_OPTIONS}} line or no frankenphp block, so its server cannot be kept on the loopback"
     )]
     OctaneCaddyfileUnusable { path: String },
     /// The native Octane server of a project exited or stayed silent while
     /// it started, with the last lines it printed.
-    #[cfg_attr(windows, allow(dead_code))]
     #[error("The Octane server of {name} did not start: {detail}")]
     NativeOctaneFailed { name: String, detail: String },
     #[error("Invalid input: {0}")]

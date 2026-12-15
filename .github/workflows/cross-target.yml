@@ -157,6 +157,17 @@ jobs:
           FADOGEN_DISPOSABLE_GARAGE_TESTS: "1"
         run: cargo test --locked --lib native_services_tests -- --ignored --nocapture --test-threads=1
 
+      # What a native project's site lets a browser or a tunnel visitor read:
+      # the pinned Caddy, fetched from its release into src-tauri/.fixtures,
+      # serves the rendered site of a Laravel, a classic PHP and a Rust project
+      # on a loopback port, a fake PHP-FPM telling which script it was asked
+      # to run.
+      - name: Qualify what a native project's site serves
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        timeout-minutes: 10
+        working-directory: src-tauri
+        run: cargo test --locked --lib native_site_tests -- --ignored --nocapture
+
       # The MariaDB builds binaries.fadogen.app publishes for Windows, each
       # initialized and started as the app does and asked for its greeting.
       # On Arm64 they are x64 builds under emulation, which start without TLS;

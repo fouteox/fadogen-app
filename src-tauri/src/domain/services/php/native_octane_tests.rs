@@ -576,15 +576,14 @@ mod supervision {
         // A second start of a running server changes nothing.
         servers.start(launch.clone()).await.expect("idempotent");
 
-        let child: i32 = std::fs::read_to_string(&marker)
+        let child: u32 = std::fs::read_to_string(&marker)
             .unwrap()
             .trim()
             .parse()
             .unwrap();
         servers.stop("project-1").await;
         assert_eq!(servers.state("project-1"), NativeOctaneState::Stopped);
-        // SAFETY: signal 0 only asks whether the process exists.
-        let alive = |pid: i32| unsafe { libc::kill(pid, 0) } == 0;
+        let alive = crate::infra::pid::process_exists;
         for _ in 0..50 {
             if !alive(child) {
                 break;

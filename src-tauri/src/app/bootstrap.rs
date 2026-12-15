@@ -246,15 +246,19 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
 pub fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
     use crate::paths;
 
-    paths::init_app_handle(app.handle()).expect("Failed to initialize app handle");
-    paths::init_app_data_dir(app.handle()).expect("Failed to initialize app data directory");
-    paths::init_resource_dir(app.handle()).expect("Failed to initialize resource directory");
+    paths::init_app_handle(app.handle())
+        .map_err(|error| format!("Failed to initialize app handle: {error}"))?;
+    paths::init_app_data_dir(app.handle())
+        .map_err(|error| format!("Failed to initialize app data directory: {error}"))?;
+    paths::init_resource_dir(app.handle())
+        .map_err(|error| format!("Failed to initialize resource directory: {error}"))?;
 
     // Install the OS credential store as keyring-core's default before any
     // command can read or write a secret. Failures surface here (e.g., DBus
     // unavailable on a headless Linux setup) instead of being deferred to
     // the first credential access.
-    infra::keychain::init().expect("Failed to initialize OS credential store");
+    infra::keychain::init()
+        .map_err(|error| format!("Failed to initialize OS credential store: {error}"))?;
 
     log::info!(
         "[App] Data directory: {}",
@@ -269,12 +273,11 @@ pub fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error
             .unwrap_or_else(|e| format!("ERROR: {}", e))
     );
 
-    let pool =
-        tauri::async_runtime::block_on(infra::db::init()).expect("Failed to initialize database");
+    let pool = tauri::async_runtime::block_on(infra::db::init())
+        .map_err(|error| format!("Failed to initialize database: {error}"))?;
 
     let startup_settings =
-        tauri::async_runtime::block_on(settings::repository::get_settings(&pool))
-            .unwrap_or_default();
+        tauri::async_runtime::block_on(settings::repository::get_settings(&pool))?;
     let minimize_on_startup = startup_settings.minimize_on_startup;
 
     let emitter = tauri_emitter(app.handle());

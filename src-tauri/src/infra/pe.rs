@@ -36,18 +36,33 @@ fn read_all(image: &mut impl Read, buffer: &mut [u8]) -> io::Result<bool> {
     }
 }
 
-/// The native machine of the Windows host, which an x64 build of the app
-/// running emulated on Arm64 does not share: `IsWow64Process2` names it.
+/// Win32_Processor reports the hardware architecture even when Windows
+/// runs the current executable under x64 emulation.
 #[cfg(windows)]
 fn host_machine() -> Option<u16> {
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, IsWow64Process2};
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Processor {
+        architecture: u16,
+    }
 
-    let mut process = 0u16;
-    let mut native = 0u16;
-    // SAFETY: the pseudo handle of the current process needs no closing, and
-    // both out pointers are valid for the call.
-    let answered = unsafe { IsWow64Process2(GetCurrentProcess(), &mut process, &mut native) };
-    (answered != 0).then_some(native)
+    let processors = wmi::WMIConnection::new()
+        .and_then(|connection| {
+            connection.raw_query::<Processor>("SELECT Architecture FROM Win32_Processor")
+        })
+        .inspect_err(|error| log::warn!("[PE] Cannot query processor architecture: {error}"))
+        .ok()?;
+    processor_machine(processors.first()?.architecture)
+}
+
+/// Maps Win32_Processor.Architecture to the PE machine field.
+#[cfg(any(windows, test))]
+fn processor_machine(architecture: u16) -> Option<u16> {
+    match architecture {
+        9 => Some(0x8664),
+        12 => Some(0xAA64),
+        _ => None,
+    }
 }
 
 #[cfg(not(windows))]
@@ -82,6 +97,13 @@ mod tests {
     const AMD64: u16 = 0x8664;
     /// `IMAGE_FILE_MACHINE_ARM64`.
     const ARM64: u16 = 0xAA64;
+
+    #[test]
+    fn processor_architectures_map_to_pe_machine_codes() {
+        assert_eq!(processor_machine(9), Some(AMD64));
+        assert_eq!(processor_machine(12), Some(ARM64));
+        assert_eq!(processor_machine(999), None);
+    }
 
     fn image(machine: u16) -> Vec<u8> {
         let mut bytes = vec![0u8; 0x80];
@@ -135,7 +157,7 @@ mod tests {
         };
         if cfg!(windows) {
             assert_eq!(machine(&me).unwrap(), Some(built_for));
-            let host = host_machine().expect("IsWow64Process2 answers");
+            let host = host_machine().expect("WMI reports a supported processor");
             assert_eq!(runs_emulated(&me), host != built_for);
         } else {
             assert!(!runs_emulated(&me));

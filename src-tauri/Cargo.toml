@@ -165,14 +165,15 @@ tauri-plugin-updater = "2"
 # Unix signal handling
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-nix = { version = "0.32", features = ["poll", "user"] }
+nix = { version = "0.32", features = ["poll", "signal", "user"] }
 
 # macOS
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri = { version = "2", features = ["image-png"] }
 security-framework = "3"
 security-framework-sys = "2"
-core-foundation = "0.10"
+plist = "1"
+sha1 = "0.11"
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
 
 # Linux Secret Service (GNOME Keyring/KWallet)
@@ -183,6 +184,7 @@ dbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] 
 [target.'cfg(target_os = "windows")'.dependencies]
 schannel = "0.1"
 windows-native-keyring-store = "1"
+wmi = "0.18"
 win32job = "2.1"
 process-wrap = { version = "11.1", default-features = false, features = ["std", "creation-flags"] }
 # Windows Registry access for shell integration
@@ -192,7 +194,6 @@ windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_System_Diagnostics_Debug",
-  "Win32_System_Services",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
 ] }

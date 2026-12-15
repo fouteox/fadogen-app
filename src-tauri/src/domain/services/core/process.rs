@@ -727,9 +727,7 @@ mod tests {
     }
 
     fn is_alive(pid: u32) -> bool {
-        let pid = i32::try_from(pid).expect("PID fits an i32");
-        // SAFETY: signal 0 delivers nothing, it only asks whether the PID exists.
-        unsafe { libc::kill(pid, 0) == 0 }
+        crate::infra::pid::process_exists(pid)
     }
 
     fn running_slot() -> RwLock<Option<SpawnedProcess>> {
