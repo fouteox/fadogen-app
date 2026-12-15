@@ -332,7 +332,15 @@ async fn start_on_a_pair(state: &AppState, project: &Project) -> ServiceResult<b
     let pair = (launch.port, launch.admin_port);
     match start_on_its_ports(state, project, launch).await {
         Ok(()) => Ok(drawn),
-        Err(ServiceError::PortInUse { port, process_info }) => {
+        Err(
+            ServiceError::PortInUse { port, process_info }
+            | ServiceError::PortPublished {
+                port, process_info, ..
+            }
+            | ServiceError::PortManaged {
+                port, process_info, ..
+            },
+        ) => {
             log::warn!(
                 "[Octane] Port {port} of {} is held by {process_info}: the server takes another pair",
                 project.name

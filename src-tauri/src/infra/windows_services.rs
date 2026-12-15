@@ -7,15 +7,15 @@ use windows_sys::Win32::System::Services::{
     SC_ENUM_PROCESS_INFO, SC_MANAGER_ENUMERATE_SERVICE, SERVICE_ACTIVE, SERVICE_WIN32,
 };
 
-/// The names of every Win32 service running now, as the Service Control
+/// The PIDs and names of Win32 services running now, as the Service Control
 /// Manager keys them: `W3SVC`, never a display name a locale translates.
-pub fn running_service_names() -> io::Result<Vec<String>> {
-    running_service_names_into(8 * 1024)
+pub fn running_services() -> io::Result<Vec<(u32, String)>> {
+    running_services_into(8 * 1024)
 }
 
-/// [`running_service_names`], read into a buffer of `words` u64 first,
+/// [`running_services`], read into a buffer of `words` u64 first,
 /// grown as the Service Control Manager asks.
-fn running_service_names_into(words: usize) -> io::Result<Vec<String>> {
+fn running_services_into(words: usize) -> io::Result<Vec<(u32, String)>> {
     // SAFETY: both names are null, which asks for the active database of
     // this computer; the handle is closed below whatever the listing gives.
     let manager = unsafe {
@@ -34,7 +34,7 @@ fn running_service_names_into(words: usize) -> io::Result<Vec<String>> {
     names
 }
 
-fn list_running(manager: *mut std::ffi::c_void, words: usize) -> io::Result<Vec<String>> {
+fn list_running(manager: *mut std::ffi::c_void, words: usize) -> io::Result<Vec<(u32, String)>> {
     let entry_size = std::mem::size_of::<ENUM_SERVICE_STATUS_PROCESSW>();
     // u64 keeps the buffer aligned for the entries the call writes at its
     // start, their strings following them.
@@ -79,7 +79,9 @@ fn list_running(manager: *mut std::ffi::c_void, words: usize) -> io::Result<Vec<
         };
         for entry in entries {
             // SAFETY: see above, the name is null-terminated.
-            names.push(unsafe { wide_until_null(entry.lpServiceName) });
+            names.push((entry.ServiceStatusProcess.dwProcessId, unsafe {
+                wide_until_null(entry.lpServiceName)
+            }));
         }
         if done {
             return Ok(names);
@@ -112,20 +114,22 @@ mod tests {
 
     /// RpcSs, the Remote Procedure Call service, runs on every Windows and
     /// cannot be stopped.
-    fn holds_rpcss(names: &[String]) -> bool {
-        names.iter().any(|name| name.eq_ignore_ascii_case("RpcSs"))
+    fn holds_rpcss(names: &[(u32, String)]) -> bool {
+        names
+            .iter()
+            .any(|(pid, name)| *pid != 0 && name.eq_ignore_ascii_case("RpcSs"))
     }
 
     #[test]
     fn the_listing_holds_a_service_every_windows_runs() {
-        let names = running_service_names().expect("the running services");
+        let names = running_services().expect("the running services");
         assert!(holds_rpcss(&names), "{names:?}");
     }
 
     #[test]
     fn a_buffer_too_small_grows_and_still_lists_every_service() {
         // Two words hold no entry: the first call answers ERROR_MORE_DATA.
-        let names = running_service_names_into(2).expect("the running services");
+        let names = running_services_into(2).expect("the running services");
         assert!(holds_rpcss(&names), "{names:?}");
         assert!(names.len() > 20, "{names:?}");
     }
