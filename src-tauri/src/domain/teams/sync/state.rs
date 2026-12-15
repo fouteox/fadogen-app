@@ -5,8 +5,7 @@ use std::sync::Arc;
 
 use iroh::Endpoint;
 use iroh::protocol::Router;
-use iroh_gossip::api::GossipSender;
-use iroh_gossip::net::Gossip;
+use iroh_gossip::{Gossip, GossipSender};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 

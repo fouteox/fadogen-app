@@ -13,7 +13,7 @@ pub mod transport;
 
 use bytes::Bytes;
 use iroh::{Endpoint, EndpointId, Watcher};
-use iroh_gossip::proto::TopicId;
+use iroh_gossip::TopicId;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -344,7 +344,7 @@ pub(super) async fn subscribe_team_gossip(
         .gossip
         .subscribe_with_opts(
             topic_id,
-            iroh_gossip::api::JoinOptions::with_bootstrap(bootstrap),
+            iroh_gossip::JoinOptions::with_bootstrap(bootstrap),
         )
         .await
         .map_err(|e| TeamError::Sync(format!("Failed to subscribe: {}", e)))?;
@@ -546,7 +546,7 @@ impl SyncState {
     fn announcer<'a>(
         &'a self,
         team_id: &'a str,
-        sender: &'a iroh_gossip::api::GossipSender,
+        sender: &'a iroh_gossip::GossipSender,
         signer: &'a ed25519_dalek::SigningKey,
     ) -> blob_transfer::Announcer<'a> {
         blob_transfer::Announcer {
@@ -561,7 +561,7 @@ impl SyncState {
     }
 
     /// The gossip sender of a subscribed team.
-    async fn team_sender(&self, team_id: &str) -> Result<iroh_gossip::api::GossipSender> {
+    async fn team_sender(&self, team_id: &str) -> Result<iroh_gossip::GossipSender> {
         let topics = self.topics.read().await;
         let handle = topics
             .get(team_id)
@@ -690,7 +690,7 @@ impl SyncState {
     ) -> Result<()> {
         let topic_bytes = crate::domain::identity::service::derive_personal_topic_id(secret_key)
             .map_err(|e| TeamError::Identity(e.to_string()))?;
-        let topic_id = iroh_gossip::proto::TopicId::from(topic_bytes);
+        let topic_id = iroh_gossip::TopicId::from(topic_bytes);
 
         let own_node_id = self.endpoint.id().to_string();
 
@@ -734,7 +734,7 @@ impl SyncState {
             .gossip
             .subscribe_with_opts(
                 topic_id,
-                iroh_gossip::api::JoinOptions::with_bootstrap(bootstrap),
+                iroh_gossip::JoinOptions::with_bootstrap(bootstrap),
             )
             .await
             .map_err(|e| TeamError::Sync(format!("Personal topic subscribe failed: {e}")))?;
@@ -823,7 +823,7 @@ impl SyncState {
 
         let wire = serde_json::to_vec(&encrypted)
             .map_err(|e| TeamError::Sync(format!("Serialize personal blob failed: {e}")))?;
-        protocol::ensure_fits_one_frame(&wire)?;
+        protocol::ensure_fits_one_frame(&wire, handle.sender.max_content_size())?;
 
         crate::domain::settings::repository::set_personal_blob_version(pool, new_version).await?;
         *self.known_device_ids.write().await = payload.device_node_ids.clone();

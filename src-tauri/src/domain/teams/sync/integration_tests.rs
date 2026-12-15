@@ -16,7 +16,7 @@ use iroh::{
     endpoint::Connection,
     protocol::{AcceptError, ProtocolHandler, Router},
 };
-use iroh_gossip::{ALPN, api::GossipSender, net::Gossip};
+use iroh_gossip::{ALPN, Gossip, GossipSender};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -103,7 +103,7 @@ async fn topic_peer(
     topic: &str,
     devices: &[&SyncState],
     lookups: &[&MemoryLookup],
-) -> (Router, iroh_gossip::api::GossipTopic) {
+) -> (Router, iroh_gossip::GossipTopic) {
     let (endpoint, lookup) = loopback_endpoint().await;
     for device in devices {
         lookup.add_endpoint_info(device.endpoint.addr());
@@ -142,7 +142,7 @@ async fn wire_observer(
     let recorded = sizes.clone();
     let recorder = tokio::spawn(async move {
         while let Some(Ok(event)) = messages.next().await {
-            if let iroh_gossip::api::Event::Received(message) = event {
+            if let iroh_gossip::Event::Received(message) = event {
                 recorded.lock().unwrap().push(message.content.len());
             }
         }
@@ -330,12 +330,11 @@ async fn an_incident_declared_past_one_gossip_frame_reaches_the_other_device() {
     .await
     .expect("the incident must reach the other device");
 
+    let limit = a.team_sender(&team).await.unwrap().max_content_size();
     let sizes = sizes.lock().unwrap().clone();
     assert!(!sizes.is_empty(), "the observer received no sync message");
     assert!(
-        sizes
-            .iter()
-            .all(|&size| size <= super::protocol::MAX_SYNC_PAYLOAD_BYTES),
+        sizes.iter().all(|&size| size <= limit),
         "a sync message outgrew one gossip frame: {sizes:?}"
     );
     recorder.abort();
@@ -1607,7 +1606,7 @@ async fn announcement_observer(
     let recorded = digests.clone();
     let recorder = tokio::spawn(async move {
         while let Some(Ok(event)) = messages.next().await {
-            if let iroh_gossip::api::Event::Received(message) = event
+            if let iroh_gossip::Event::Received(message) = event
                 && let Ok(announcement) =
                     serde_json::from_slice::<super::protocol::SyncMessage>(&message.content)
             {

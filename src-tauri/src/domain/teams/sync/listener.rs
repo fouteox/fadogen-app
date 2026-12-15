@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use ed25519_dalek::SigningKey;
 use futures_lite::StreamExt;
 use iroh::{Endpoint, EndpointId};
-use iroh_gossip::api::{Event, GossipReceiver, GossipSender};
+use iroh_gossip::{Event, GossipReceiver, GossipSender};
 use tokio::sync::Notify;
 use tokio::sync::RwLock;
 use tokio::task::{AbortHandle, JoinError, JoinSet};
@@ -257,6 +257,7 @@ async fn handle_event(ctx: &HandlerCtx<'_>, fetcher: &mut Fetcher, event: Event)
             push_current_blob(ctx).await;
             ctx.tombstone_rounds.notify_one();
         }
+        _ => {}
     }
 }
 
