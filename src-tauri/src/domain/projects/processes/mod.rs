@@ -1,6 +1,6 @@
-pub(crate) mod waiting;
 #[cfg(unix)]
 mod orphans;
+pub(crate) mod waiting;
 use super::server;
 pub mod plan;
 
@@ -34,13 +34,32 @@ struct Record {
     status: Status,
     output: Output,
     port: Option<u16>,
+    pages: Option<waiting::Pages>,
     started: Instant,
     generation: Arc<()>,
     watcher: Option<(notify::RecommendedWatcher, tokio::task::JoinHandle<()>)>,
 }
 
 impl Record {
+    fn publish(&self, status: Option<&Status>) {
+        let Some(pages) = &self.pages else { return };
+        let lines = if matches!(status, Some(Status::Starting | Status::Exited { .. })) {
+            let output = self.output.lock();
+            output
+                .iter()
+                .skip(output.len().saturating_sub(30))
+                .cloned()
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        if let Err(error) = pages.publish(status, &lines) {
+            log::error!("Failed to publish process status: {error}");
+        }
+    }
+
     fn stop(&mut self) {
+        self.publish(None);
         if let Some(mut process) = self.running.take() {
             process.group.kill();
             let _ = process.child.wait();
@@ -174,7 +193,23 @@ impl Supervisor {
         if project.get(name).is_some_and(|r| r.running.is_some()) {
             return Ok(());
         }
-        let process = Captured::spawn(cmd, format!("[{id}/{name}]"))?;
+        let pages = port
+            .map(|port| waiting::Pages::project(id, Some(port)))
+            .transpose()
+            .map_err(std::io::Error::other)?;
+        if let Some(pages) = &pages {
+            pages.publish(Some(&Status::Starting), &[])?;
+        }
+        let process = Captured::spawn(cmd, format!("[{id}/{name}]")).inspect_err(|error| {
+            if let Some(pages) = &pages {
+                let _ = pages.publish(
+                    Some(&Status::Exited {
+                        reason: error.to_string(),
+                    }),
+                    &[],
+                );
+            }
+        })?;
         let generation = Arc::new(());
         project.insert(
             name.into(),
@@ -182,6 +217,7 @@ impl Supervisor {
                 status: Status::Starting,
                 output: process.output.clone(),
                 port,
+                pages,
                 running: Some(process),
                 started: Instant::now(),
                 generation: generation.clone(),
@@ -194,18 +230,23 @@ impl Supervisor {
             loop {
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 let Some(records) = weak.upgrade() else { break };
-                let mut records = records.lock();
-                let Some(record) = records
-                    .get_mut(&id)
-                    .and_then(|project| project.get_mut(&name))
-                else {
-                    break;
-                };
-                if !Arc::ptr_eq(&record.generation, &generation) {
-                    break;
-                }
-                record.poll();
-                if record.running.is_none() && record.watcher.is_none() {
+                let (id, name, generation) = (id.clone(), name.clone(), generation.clone());
+                let poll = tokio::task::spawn_blocking(move || {
+                    let mut records = records.lock();
+                    let Some(record) = records
+                        .get_mut(&id)
+                        .and_then(|project| project.get_mut(&name))
+                    else {
+                        return false;
+                    };
+                    if !Arc::ptr_eq(&record.generation, &generation) {
+                        return false;
+                    }
+                    record.poll();
+                    record.publish(Some(&record.status));
+                    record.running.is_some() || record.watcher.is_some()
+                });
+                if !matches!(poll.await, Ok(true)) {
                     break;
                 }
             }
