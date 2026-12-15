@@ -3,7 +3,7 @@ mod orphans;
 use super::server;
 pub mod plan;
 
-use crate::domain::services::core::supervised::{Captured, Output, PortHolders, port_holders};
+use crate::domain::services::core::supervised::{Captured, Output, PortHolders};
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::process::Command;
@@ -29,6 +29,8 @@ pub struct ProcessView {
 }
 
 struct Record {
+    #[cfg(unix)]
+    instance: uuid::Uuid,
     running: Option<Captured>,
     status: Status,
     output: Output,
@@ -42,6 +44,10 @@ impl Record {
     fn stop(&mut self) {
         if let Some(mut process) = self.running.take() {
             process.group.kill();
+            #[cfg(unix)]
+            if let Err(error) = orphans::sweep(orphans::INSTANCE, self.instance) {
+                log::warn!("Could not stop nested process groups: {error}");
+            }
             let _ = process.child.wait();
         }
     }
@@ -55,7 +61,21 @@ impl Record {
             Err(error) => error.to_string(),
             Ok(None) => {
                 if let Some(port) = self.port {
-                    match port_holders(&process.group, port) {
+                    // Air puts the application in its own Unix process group.
+                    // Require the per-launch identity for every detached holder.
+                    #[cfg(unix)]
+                    let holders = crate::domain::services::core::supervised::holders_of(
+                        crate::domain::services::core::port_check::listening_socket_holders(port)
+                            .ok()
+                            .flatten(),
+                        |pid| process.group.contains(pid) || orphans::member(pid, self.instance),
+                    );
+                    #[cfg(windows)]
+                    let holders = crate::domain::services::core::supervised::port_holders(
+                        &process.group,
+                        port,
+                    );
+                    match holders {
                         PortHolders::Server => {
                             self.started = Instant::now();
                             self.status = Status::Running;
@@ -173,11 +193,17 @@ impl Supervisor {
         if project.get(name).is_some_and(|r| r.running.is_some()) {
             return Ok(());
         }
+        #[cfg(unix)]
+        let instance = uuid::Uuid::new_v4();
+        #[cfg(unix)]
+        cmd.env(orphans::INSTANCE, instance.to_string());
         let process = Captured::spawn(cmd, format!("[{id}/{name}]"))?;
         let generation = Arc::new(());
         project.insert(
             name.into(),
             Record {
+                #[cfg(unix)]
+                instance,
                 status: Status::Starting,
                 output: process.output.clone(),
                 port,
