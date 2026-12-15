@@ -57,7 +57,10 @@ async function renderSection(
   const client = testQueryClient();
   client.setQueryData(modeKeys.status(), modeStatus(fullProject()));
   client.setQueryData(settingsKeys.all, SETTINGS);
-  return renderWithProviders(<ProjectModeSection project={projectFixture(mode)} />, { language, client });
+  return renderWithProviders(<ProjectModeSection project={projectFixture(mode)} />, {
+    language,
+    client,
+  });
 }
 
 describe("what a project's page says of the Container mode", () => {
