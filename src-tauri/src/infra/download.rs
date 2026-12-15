@@ -171,6 +171,12 @@ async fn install_binary(
     Ok(size)
 }
 
+pub(crate) async fn download_verified(url: &str, dest: &Path, digest: &str) -> Result<()> {
+    let client = super::create_download_client(DOWNLOAD_TIMEOUT)?;
+    download_with_progress(&|_| {}, &client, url, dest, None).await?;
+    verify_sha256(dest, digest).await
+}
+
 /// Verifies that a file matches the expected SHA256 checksum.
 async fn verify_sha256(path: &Path, expected: &str) -> Result<()> {
     let actual = sha256_file(path).await?;

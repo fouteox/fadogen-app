@@ -10,6 +10,7 @@ pub mod model;
 pub mod repository;
 pub mod server;
 pub mod service;
+pub mod toolchains;
 pub mod versions_file;
 pub mod watcher;
 

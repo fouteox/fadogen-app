@@ -1,0 +1,245 @@
+use super::error::{ProjectError, Result};
+use super::generation::process::{CommandRunner, SpawningCommands};
+use crate::infra::{
+    command::silent_cmd, download::download_verified, error::InfraError, http, set_executable,
+};
+use std::env::{self, consts::EXE_SUFFIX};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+#[derive(serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum RustAction {
+    Prepare,
+    Update,
+    InstallDeveloperTools,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, specta::Type)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum RustStatus {
+    Ready,
+    MissingXcodeTools,
+    MissingCc,
+    MissingMsvc,
+    UpdateAvailable { minimum: String },
+}
+
+fn cargo_home() -> Result<PathBuf> {
+    env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| dirs::home_dir().map(|p| p.join(".cargo")))
+        .ok_or_else(|| ProjectError::InvalidInput("Cannot locate Cargo home".into()))
+}
+
+fn find_rustup(home: &Path, path: &OsStr) -> Option<PathBuf> {
+    let paths =
+        std::iter::once(home.join("bin")).chain(env::split_paths(path).filter(|p| p.is_absolute()));
+    which::which_in("rustup", Some(env::join_paths(paths).ok()?), home).ok()
+}
+
+fn parse_digest(text: &str) -> Result<&str> {
+    text.split_whitespace()
+        .next()
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| InfraError::Download("Invalid SHA-256 digest".into()).into())
+}
+
+async fn install_rustup(home: &Path) -> Result<PathBuf> {
+    let filename = format!("rustup-init{EXE_SUFFIX}");
+    let url = format!(
+        "https://static.rust-lang.org/rustup/dist/{}/{filename}",
+        env!("FADOGEN_TARGET")
+    );
+    let client = http::api_client()?;
+    let checksum =
+        http::send_validated(client.get(format!("{url}.sha256")), "rustup-init checksum")
+            .await?
+            .text()
+            .await
+            .map_err(|e| InfraError::Download(e.to_string()))?;
+    let temp = tempfile::tempdir()?;
+    let installer = temp.path().join(filename);
+    download_verified(&url, &installer, parse_digest(&checksum)?).await?;
+    set_executable(&installer)?;
+    let mut cmd = silent_cmd(installer);
+    cmd.current_dir(temp.path()).env("CARGO_HOME", home).args([
+        "-y",
+        "--no-modify-path",
+        "--default-toolchain",
+        "stable",
+    ]);
+    SpawningCommands.run(cmd, "rustup-init", None).await?;
+    Ok(home.join("bin").join(format!("rustup{EXE_SUFFIX}")))
+}
+
+#[cfg(target_os = "linux")]
+async fn missing_linker() -> Option<RustStatus> {
+    let available = crate::infra::command::silent_async_cmd("cc")
+        .arg("--version")
+        .output()
+        .await
+        .is_ok_and(|o| o.status.success());
+    (!available).then_some(RustStatus::MissingCc)
+}
+
+#[cfg(target_os = "macos")]
+async fn missing_linker() -> Option<RustStatus> {
+    let available = crate::infra::command::silent_async_cmd("/usr/bin/xcode-select")
+        .arg("-p")
+        .output()
+        .await
+        .is_ok_and(|o| o.status.success());
+    (!available).then_some(RustStatus::MissingXcodeTools)
+}
+
+#[cfg(windows)]
+async fn missing_linker() -> Option<RustStatus> {
+    let program_files =
+        env::var_os("ProgramFiles(x86)").unwrap_or_else(|| r"C:\Program Files (x86)".into());
+    let vswhere =
+        PathBuf::from(program_files).join(r"Microsoft Visual Studio\Installer\vswhere.exe");
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    };
+    let pattern = format!(r"VC\Tools\MSVC\*\bin\Host*\{arch}\link.exe");
+    let available = crate::infra::command::silent_async_cmd(vswhere)
+        .args(["-products", "*", "-utf8", "-find", &pattern])
+        .output()
+        .await
+        .is_ok_and(|o| {
+            o.status.success()
+                && String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .any(|p| Path::new(p).is_file())
+        });
+    (!available).then_some(RustStatus::MissingMsvc)
+}
+
+pub async fn prepare(root: &Path, action: RustAction) -> Result<RustStatus> {
+    static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = INSTALL.lock().await;
+    #[cfg(target_os = "macos")]
+    if matches!(action, RustAction::InstallDeveloperTools) {
+        let mut cmd = silent_cmd("/usr/bin/xcode-select");
+        cmd.arg("--install");
+        SpawningCommands
+            .run(cmd, "xcode-select --install", None)
+            .await?;
+        return Ok(RustStatus::MissingXcodeTools);
+    }
+    if let Some(status) = missing_linker().await {
+        return Ok(status);
+    }
+    let home = cargo_home()?;
+    let rustup = match find_rustup(&home, &env::var_os("PATH").unwrap_or_default()) {
+        Some(path) => path,
+        None => install_rustup(&home).await?,
+    };
+    let run = async |args: &[&str]| {
+        let mut cmd = silent_cmd(&rustup);
+        cmd.current_dir(root).args(args);
+        SpawningCommands.run(cmd, "rustup", None).await
+    };
+    if matches!(action, RustAction::Update) {
+        run(&["update"]).await?;
+    }
+    run(&["toolchain", "install", "--no-update"]).await?;
+    let text = tokio::fs::read_to_string(root.join("Cargo.toml")).await?;
+    let manifest = text
+        .parse::<toml::Table>()
+        .map_err(|e| ProjectError::InvalidInput(e.to_string()))?;
+    if let Some(minimum) = manifest
+        .get("package")
+        .and_then(|p| p.get("rust-version"))
+        .and_then(toml::Value::as_str)
+    {
+        let compiler = run(&["which", "rustc"]).await?;
+        let mut cmd = silent_cmd(compiler.trim());
+        cmd.arg("--version");
+        let version = SpawningCommands.run(cmd, "rustc --version", None).await?;
+        if let Some(minimum) = versions::required_update(minimum, &version) {
+            return Ok(RustStatus::UpdateAvailable {
+                minimum: minimum.into(),
+            });
+        }
+    }
+    Ok(RustStatus::Ready)
+}
+
+mod versions;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn published_checksum_must_be_a_full_digest() {
+        let hash = "ab".repeat(32);
+        assert_eq!(
+            parse_digest(&format!("{hash}  rustup-init\n")).unwrap(),
+            hash
+        );
+        assert!(parse_digest("bad  rustup-init").is_err());
+        assert!(parse_digest(&"z".repeat(64)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prefers_cargo_home_and_skips_relative_search_paths() {
+        use crate::shared::test_exec::write_executable;
+        let home = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let path = std::env::join_paths([Path::new("."), other.path()]).unwrap();
+        let candidate = other.path().join("rustup");
+        write_executable(&candidate, "#!/bin/sh\nexit 0", 0o755);
+        assert_eq!(find_rustup(home.path(), &path), Some(candidate));
+        let local = home.path().join("bin/rustup");
+        fs::create_dir(home.path().join("bin")).unwrap();
+        write_executable(&local, "#!/bin/sh\nexit 0", 0o755);
+        assert_eq!(find_rustup(home.path(), &path), Some(local));
+    }
+
+    #[tokio::test]
+    #[ignore = "Hosted bench with isolated HOME, CARGO_HOME, RUSTUP_HOME and PATH"]
+    async fn rust_bootstrap_builds_with_the_system_linker() {
+        let home = cargo_home().unwrap();
+        assert!(find_rustup(&home, &std::env::var_os("PATH").unwrap()).is_none());
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname='probe'\nversion='0.1.0'\nedition='2024'\nrust-version='1.85'\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/main.rs"),
+            "fn main() { println!(\"linked\"); }",
+        )
+        .unwrap();
+        fs::write(
+            root.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel='stable'\nprofile='minimal'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            prepare(root, RustAction::Prepare).await.unwrap(),
+            RustStatus::Ready
+        );
+        let mut cargo = silent_cmd(home.join("bin").join(format!("cargo{EXE_SUFFIX}")));
+        cargo.current_dir(root).args(["run", "--offline"]);
+        assert_eq!(
+            SpawningCommands
+                .run(cargo, "cargo run", None)
+                .await
+                .unwrap()
+                .trim(),
+            "linked"
+        );
+    }
+}
