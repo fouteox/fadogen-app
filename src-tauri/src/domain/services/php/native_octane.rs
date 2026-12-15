@@ -918,26 +918,15 @@ mod group {
 #[cfg(windows)]
 mod group {
     use std::io;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::io::{AsHandle, AsRawHandle};
     use std::os::windows::process::CommandExt;
     use std::process::{Child, Command};
     use std::time::Duration;
 
-    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
-    };
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
-        JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-        TerminateJobObject,
-    };
-    use windows_sys::Win32::System::Threading::{
-        CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenProcess, OpenThread,
-        PROCESS_QUERY_LIMITED_INFORMATION, ResumeThread, THREAD_SUSPEND_RESUME,
-    };
+    use parking_lot::Mutex;
+    use process_wrap::std::resume_process;
+    use win32job::{ExtendedLimitInfo, Job};
+    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
     /// How long the admin API of a server is given to take a stop.
     const STOP_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -947,111 +936,54 @@ mod group {
     /// its last handle closes: no server outlives the app, even one killed
     /// without its shutdown.
     pub(super) struct Group {
-        job: OwnedHandle,
+        job: Mutex<Option<Job>>,
     }
 
     impl Group {
-        /// Spawns `command` suspended, assigns it to a new job, then lets it
-        /// run: nothing it starts can run outside the job.
+        /// Assign the suspended process before any of its children can start.
         pub(super) fn spawn(command: &mut Command) -> io::Result<(Child, Group)> {
-            let group = Group::new()?;
+            let mut limits = ExtendedLimitInfo::new();
+            limits.limit_kill_on_job_close();
+            let job = Job::create_with_limit_info(&limits)?;
             command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
             let mut child = command.spawn()?;
-            if let Err(e) = group.adopt(&child) {
+            if let Err(error) = Self::adopt(&job, &child) {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(e);
+                return Err(error);
             }
-            Ok((child, group))
+            Ok((
+                child,
+                Group {
+                    job: Mutex::new(Some(job)),
+                },
+            ))
         }
 
-        fn new() -> io::Result<Group> {
-            // SAFETY: no security attributes and no name, an anonymous job
-            // whose only handle is the one returned.
-            let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-            if raw.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: a handle CreateJobObjectW just returned, owned here
-            // alone.
-            let job = unsafe { OwnedHandle::from_raw_handle(raw) };
-            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            // SAFETY: the structure is the one of the information class, with
-            // its own size.
-            let set = unsafe {
-                SetInformationJobObject(
-                    job.as_raw_handle(),
-                    JobObjectExtendedLimitInformation,
-                    std::ptr::from_ref(&limits).cast(),
-                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                )
-            };
-            if set == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Group { job })
+        fn adopt(job: &Job, child: &Child) -> io::Result<()> {
+            job.assign_process(child.as_raw_handle() as isize)?;
+            resume_process(child.as_handle())
         }
 
-        /// Assigns the suspended `child` to the job, then resumes it.
-        fn adopt(&self, child: &Child) -> io::Result<()> {
-            // SAFETY: both handles stay open for the call.
-            let assigned = unsafe {
-                AssignProcessToJobObject(self.job.as_raw_handle(), child.as_raw_handle())
-            };
-            if assigned == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            resume(child.id())
-        }
-
-        /// Whether the process `pid` belongs to the job.
+        /// Only a confirmed member may receive an admin request.
         pub(super) fn contains(&self, pid: u32) -> bool {
-            // SAFETY: OpenProcess only opens a handle, null when the process
-            // is gone or out of reach.
-            let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-            if raw.is_null() {
-                return false;
-            }
-            // SAFETY: a handle OpenProcess just returned, owned here alone.
-            let process = unsafe { OwnedHandle::from_raw_handle(raw) };
-            let mut inside = 0;
-            // SAFETY: both handles stay open for the call, and `inside` is
-            // written only.
-            let asked = unsafe {
-                IsProcessInJob(
-                    process.as_raw_handle(),
-                    self.job.as_raw_handle(),
-                    &mut inside,
-                )
-            };
-            asked != 0 && inside != 0
+            self.job.lock().as_ref().is_some_and(|job| {
+                job.query_process_id_list()
+                    .is_ok_and(|members| members.contains(&(pid as usize)))
+            })
         }
 
-        /// Whether a process of the job still runs. A job that cannot be
-        /// read counts as running, which leaves its kill to the timeout.
+        /// If accounting fails, wait for the timeout before closing the job.
         pub(super) fn runs(&self) -> bool {
-            let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-            // SAFETY: the structure is the one of the information class, with
-            // its own size, and no length is asked back.
-            let read = unsafe {
-                QueryInformationJobObject(
-                    self.job.as_raw_handle(),
-                    JobObjectBasicAccountingInformation,
-                    std::ptr::from_mut(&mut accounting).cast(),
-                    size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
-                    std::ptr::null_mut(),
-                )
-            };
-            read == 0 || accounting.ActiveProcesses > 0
+            self.job.lock().as_ref().is_some_and(|job| {
+                !job.query_basic_and_io_accounting_info()
+                    .is_ok_and(|info| info.active_processes == 0)
+            })
         }
 
-        /// Kills every process of the job.
+        /// Closing the sole handle terminates all members, including descendants.
         pub(super) fn kill(&self) {
-            // SAFETY: the job handle stays open for the call.
-            unsafe {
-                TerminateJobObject(self.job.as_raw_handle(), 1);
-            }
+            drop(self.job.lock().take());
         }
 
         /// Asks the server's FrankenPHP to stop through its admin API, as
@@ -1083,48 +1015,6 @@ mod group {
                 .await
                 .is_ok_and(|response| response.status().is_success())
         }
-    }
-
-    /// Resumes the only thread of the process `pid`, created suspended. The
-    /// standard library keeps no handle to that thread, so it is found in a
-    /// snapshot of the threads of the system.
-    fn resume(pid: u32) -> io::Result<()> {
-        // SAFETY: a snapshot of every thread, the process id unused for it.
-        let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-        if raw == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: a handle CreateToolhelp32Snapshot just returned, owned here
-        // alone.
-        let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
-        let mut entry = THREADENTRY32 {
-            dwSize: size_of::<THREADENTRY32>() as u32,
-            ..THREADENTRY32::default()
-        };
-        // SAFETY: the snapshot stays open, and the entry carries its size.
-        let mut listed = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) } != 0;
-        while listed {
-            if entry.th32OwnerProcessID == pid {
-                // SAFETY: OpenThread only opens a handle, null on failure.
-                let raw = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
-                if raw.is_null() {
-                    return Err(io::Error::last_os_error());
-                }
-                // SAFETY: a handle OpenThread just returned, owned here alone.
-                let thread = unsafe { OwnedHandle::from_raw_handle(raw) };
-                // SAFETY: the thread handle stays open for the call.
-                if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
-                    return Err(io::Error::last_os_error());
-                }
-                return Ok(());
-            }
-            // SAFETY: as for the first entry.
-            listed = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) } != 0;
-        }
-        Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("no thread of process {pid} to resume"),
-        ))
     }
 }
 
