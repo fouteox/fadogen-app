@@ -275,6 +275,12 @@ jobs:
         working-directory: src-tauri
         run: cargo test --workspace --locked
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: bindings
+          path: src/bindings.ts
+
       - name: Verify the Laravel CLI archive for this host
         working-directory: src-tauri
         run: cargo test --locked --lib laravel_cli_host_archive -- --ignored --nocapture
