@@ -31,6 +31,7 @@ function project(mode: DevMode, octane: boolean): Project {
     container_port: null,
     octane_port: octane ? 49160 : null,
     octane_admin_port: octane ? 49161 : null,
+    process_port: null,
     server: "php",
     container_born_on: false,
     octane,

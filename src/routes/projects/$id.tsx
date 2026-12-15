@@ -37,6 +37,7 @@ import { OpenInIdeButton } from "@/components/open-in-ide-button";
 import { ProjectContainerSection } from "@/components/project-container-section";
 import { ProjectOctaneSection } from "@/components/project-octane-section";
 import { ProjectServerRow } from "@/components/project-server-row";
+import { ProjectProcesses, hasProjectProcesses } from "@/components/project-processes";
 import { ProjectGo } from "@/components/project-go";
 import { ProjectLaravelCli } from "@/components/project-laravel-cli";
 import { ProjectRust } from "@/components/project-rust";
@@ -155,10 +156,7 @@ function ProjectDetailPage() {
             </button>
 
             {project.mode === DEV_MODE.NATIVE && <ProjectServerRow project={project} />}
-            {project.mode === DEV_MODE.NATIVE &&
-              (project.server === "laravel-go" || project.server === "laravel-rust") && (
-                <ProjectLaravelCli key={project.id} id={project.id} />
-              )}
+            {hasProjectProcesses(project) && <ProjectLaravelCli key={project.id} id={project.id} />}
             {project.mode === DEV_MODE.NATIVE && project.server === "laravel-go" && (
               <ProjectGo key={project.id} id={project.id} />
             )}
@@ -171,6 +169,8 @@ function ProjectDetailPage() {
               <OpenInIdeButton projectPath={project.path} />
             </div>
           </div>
+
+          {hasProjectProcesses(project) && <ProjectProcesses key={project.id} id={project.id} />}
 
           {/* Versions */}
           <div>
@@ -209,7 +209,7 @@ function ProjectDetailPage() {
           <ProjectContainerSection projectId={project.id} mode={project.mode} />
 
           {/* Laravel Octane in either mode (ADR 0014, ADR 0028) */}
-          <ProjectOctaneSection project={project} />
+          {!hasProjectProcesses(project) && <ProjectOctaneSection project={project} />}
 
           {/* Sharing */}
           <div>

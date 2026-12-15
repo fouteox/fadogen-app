@@ -16,6 +16,7 @@ pub mod ports;
 pub mod process;
 mod service_id;
 pub(crate) mod singleton_repo;
+pub(crate) mod supervised;
 pub mod version;
 pub(crate) mod version_repo;
 pub mod versioned_runtime;

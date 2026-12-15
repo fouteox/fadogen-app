@@ -310,7 +310,7 @@ async fn start_native_octane(state: &AppState, project: &Project) -> ServiceResu
     match start_on_a_pair(state, project).await {
         Ok(drawn) => {
             if drawn {
-                follow_octane_ports(state, &project.id).await;
+                follow_project_ports(state, &project.id).await;
             }
             Ok(())
         }
@@ -382,7 +382,7 @@ pub(crate) async fn fall_back_to_fpm(state: &AppState, project: &Project) {
             project.name
         );
     }
-    follow_octane_ports(state, &project.id).await;
+    follow_project_ports(state, &project.id).await;
 }
 
 /// Clears a project's pair from its row, when the row still holds it.
@@ -418,12 +418,12 @@ async fn start_on_its_ports(
 /// Renders a project again from the pair its row holds now, on the Proxy
 /// local and on a running tunnel. A failure is logged: the next rendering
 /// of the project reads the same row.
-async fn follow_octane_ports(state: &AppState, project_id: &str) {
+pub(crate) async fn follow_project_ports(state: &AppState, project_id: &str) {
     if let Err(e) =
         caddy::reconcile_and_reload_project(&state.db, project_id, state.caddy.running.clone())
             .await
     {
-        log::warn!("[Octane] The Proxy local did not follow the ports of {project_id}: {e}");
+        log::warn!("[Projects] The Proxy local did not follow the ports of {project_id}: {e}");
     }
     let tunneled = match state.projects.service.get_project(project_id).await {
         Ok(project) => {
@@ -432,7 +432,7 @@ async fn follow_octane_ports(state: &AppState, project_id: &str) {
         Err(e) => Err(e.into()),
     };
     if let Err(e) = tunneled {
-        log::warn!("[Octane] A running tunnel did not follow the ports of {project_id}: {e}");
+        log::warn!("[Projects] A running tunnel did not follow the ports of {project_id}: {e}");
     }
 }
 
@@ -575,7 +575,7 @@ pub(crate) async fn launch_native_octane(state: &AppState, project: &Project, fa
                 .await
         {
             log::warn!(
-                "[Octane] The Proxy local did not follow {}: {e}",
+                "[Projects] The Proxy local did not follow {}: {e}",
                 project.name
             );
         }

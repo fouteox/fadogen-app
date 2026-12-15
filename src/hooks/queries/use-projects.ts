@@ -148,3 +148,29 @@ export function useSetSharingPassword() {
     },
   });
 }
+
+export function useProjectActivity(enabled: boolean) {
+  return useQuery({
+    queryKey: projectKeys.activity(),
+    queryFn: api.projectActivity,
+    enabled,
+    refetchInterval: 2000,
+  });
+}
+
+export function useProjectProcesses(id: string) {
+  return useQuery({
+    queryKey: projectKeys.processes(id),
+    queryFn: () => api.projectProcesses(id),
+    refetchInterval: 2000,
+  });
+}
+
+export function useProcessAction(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ start, name }: { start: boolean; name: string | null }) =>
+      api.changeProcess(id, start, name),
+    onSettled: () => client.invalidateQueries({ queryKey: projectKeys.processes(id) }),
+  });
+}

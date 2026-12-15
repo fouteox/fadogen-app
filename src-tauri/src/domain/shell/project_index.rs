@@ -106,6 +106,7 @@ mod tests {
             container_port: None,
             octane_port: None,
             octane_admin_port: None,
+            process_port: None,
             server: crate::domain::projects::server::ProjectServer::Php,
             container_born_on: false,
             octane: false,

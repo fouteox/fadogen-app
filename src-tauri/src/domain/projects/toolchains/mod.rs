@@ -28,7 +28,7 @@ pub enum RustStatus {
     SelectionRequired { minimum: String },
 }
 
-fn cargo_home() -> Result<PathBuf> {
+pub(crate) fn cargo_home() -> Result<PathBuf> {
     env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())

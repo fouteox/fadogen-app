@@ -136,6 +136,11 @@ pub async fn list_watched_directories(state: State<'_, AppState>) -> Result<Vec<
     Ok(state.projects.service.list_watched_directories().await?)
 }
 
+async fn stop_native_project(state: &AppState, project: &Project) {
+    state.projects.processes.stop(&project.id, None);
+    crate::commands::services::native_octane::stop_native_octane(state, project).await;
+}
+
 /// Removes a watched directory and its projects.
 #[tauri::command]
 #[specta::specta]
@@ -161,7 +166,7 @@ pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) ->
             .iter()
             .filter(|project| project.watched_directory_id.as_deref() == Some(id.as_str()))
         {
-            crate::commands::services::native_octane::stop_native_octane(&state, project).await;
+            stop_native_project(&state, project).await;
         }
         let deleted_projects = state.projects.service.delete_watched_directory(&id).await?;
         for project in &deleted_projects {
@@ -176,7 +181,7 @@ pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) ->
                 .write()
                 .await
                 .remove(&project.id);
-            crate::commands::services::native_octane::stop_native_octane(&state, project).await;
+            stop_native_project(&state, project).await;
         }
         deleted_projects
     };
@@ -281,7 +286,17 @@ pub async fn prepare_project_rust(
 #[tauri::command]
 #[specta::specta]
 pub async fn detect_project_server(id: String, state: State<'_, AppState>) -> Result<Project> {
-    Ok(state.projects.service.detect_server(&id).await?)
+    let _mode = state.mode_switch_lock.lock().await;
+    let previous = state.projects.service.get_project(&id).await?;
+    if previous.mode != DevMode::Native {
+        return Err(ProjectError::InvalidInput("Expected a native project".into()).into());
+    }
+    let project = state.projects.service.detect_server(&id).await?;
+    if previous.server != project.server {
+        state.projects.processes.stop(&id, None);
+        super::services::native_octane::follow_project_ports(&state, &id).await;
+    }
+    Ok(project)
 }
 
 /// Sets the project's Octane opt-in (ADR 0014, ADR 0028): the flag is
@@ -646,9 +661,12 @@ pub async fn delete_project(id: String, state: State<'_, AppState>) -> Result<()
         // the pair a launch after a crash frees a leftover server from.
         match &project {
             Some(project) => {
-                crate::commands::services::native_octane::stop_native_octane(&state, project).await;
+                stop_native_project(&state, project).await;
             }
-            None => state.projects.native_octane.stop(&id).await,
+            None => {
+                state.projects.processes.stop(&id, None);
+                state.projects.native_octane.stop(&id).await
+            }
         }
         state.projects.service.delete_project(&id).await?;
         // The deleted project's Octane watcher dies with its row: it must
