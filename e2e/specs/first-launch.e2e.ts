@@ -1,4 +1,7 @@
 import path from "node:path";
+import { mkdtempSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 
 import { $, browser, expect } from "@wdio/globals";
 
@@ -167,4 +170,65 @@ describe("first launch", () => {
       await screenshot(title.toLowerCase());
     });
   }
+
+  it("adds a domain process on the project page and persists its port", async () => {
+    // The native directory picker is outside WebDriver. Seed only the project
+    // in the disposable debug profile, then use the real form and commands.
+    const data =
+      process.platform === "win32"
+        ? process.env.LOCALAPPDATA
+        : process.platform === "darwin"
+          ? path.join(homedir(), "Library", "Application Support")
+          : process.env.XDG_DATA_HOME || path.join(homedir(), ".local", "share");
+    if (!data) throw new Error("Missing local data directory");
+    const db = new DatabaseSync(path.join(data, "app.fadogen.app.dev", "data", "fadogen.db"), {
+      timeout: 5000,
+    });
+    try {
+      const now = new Date().toISOString();
+      db.prepare(
+        "INSERT INTO projects (id, name, path, local_url, server, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      ).run(
+        "manual-app",
+        "manual-app",
+        mkdtempSync(path.join(tmpdir(), "manual-app-")),
+        "https://manual-app.dev.localhost",
+        "custom",
+        now,
+        now,
+      );
+      await $('[data-sidebar="menu-button"][href="/projects"]').click();
+      await settle("Projects");
+      // A folder registration also announces the new row. Use the actual
+      // project returned by the backend and keep the first-launch session.
+      await browser.execute(async () => {
+        const { __TAURI_INTERNALS__: tauri } = globalThis as unknown as {
+          __TAURI_INTERNALS__: {
+            invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>;
+          };
+        };
+        const project = await tauri.invoke("get_project", { id: "manual-app" });
+        await tauri.invoke("plugin:event|emit", { event: "project:created", payload: { project } });
+      });
+      await showsContent("Projects", ["manual-app"]);
+      await $('a[href="/projects/manual-app"]').click();
+      await $("button=Add process").waitForDisplayed();
+      await screenshot("project");
+      await $("button=Add process").click();
+      await $('input[name="name"]').setValue("web");
+      await $('input[name="command"]').setValue("npm run dev");
+      await $('input[name="port"]').setValue("3123");
+      await $('input[name="domain"]').click();
+      await screenshot("project-process");
+      await $("form").$("button=Save").click();
+      await $('button[aria-label="Edit web"]').waitForDisplayed();
+      const saved = db.prepare("SELECT manual_port FROM projects WHERE id = ?").get("manual-app");
+      await expect(saved?.manual_port).toBe(3123);
+      await $('button[aria-label="Remove web"]').click();
+      await $("button=Confirm removal").click();
+      await $('button[aria-label="Edit web"]').waitForExist({ reverse: true });
+    } finally {
+      db.close();
+    }
+  });
 });

@@ -519,6 +519,7 @@ mod tests {
             octane_port: None,
             octane_admin_port: None,
             process_port: None,
+            manual_port: None,
             server: crate::domain::projects::server::ProjectServer::Php,
             created_at: String::new(),
             updated_at: String::new(),

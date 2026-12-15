@@ -6,6 +6,7 @@
 pub mod container_port;
 pub mod error;
 pub mod generation;
+pub mod manual;
 pub mod model;
 pub mod processes;
 pub mod repository;
