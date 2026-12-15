@@ -2308,6 +2308,7 @@ dependencies = [
  "libc",
  "log",
  "loro",
+ "lzma-rust2",
  "netstat2",
  "nix 0.32.0",
  "notify",
