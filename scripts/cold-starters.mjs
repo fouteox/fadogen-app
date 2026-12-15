@@ -38,10 +38,8 @@ for (const [kind, commit] of Object.entries({
     [
       "APP_ENV=local",
       `APP_KEY=base64:${randomBytes(32).toString("base64")}`,
-      "SESSION_DRIVER=cookie",
-      "CACHE_STORE=array",
-      "DB_CONNECTION=sqlite",
-      "DB_DATABASE=:memory:",
+      "SESSION_DRIVER=memory",
+      "CACHE_STORE=memory",
       "QUEUE_CONNECTION=sync",
       "",
     ].join("\n"),
@@ -77,25 +75,34 @@ for (const key of Object.keys(env)) {
   )
     delete env[key];
 }
-execFileSync(
-  binary,
-  [
-    "--ignored",
-    "--exact",
-    "domain::services::caddy::cold_starters::cold_laravel_starters",
-    "--nocapture",
-  ],
-  {
-    stdio: "inherit",
-    env: {
-      ...env,
-      PATH: path,
-      HOME: home,
-      USERPROFILE: home,
-      CARGO_HOME: join(home, ".cargo"),
-      RUSTUP_HOME: join(home, ".rustup"),
-      FADOGEN_STARTERS: home,
-      LARAVEL_BYPASS_ENV_CHECK: "1",
-    },
-  },
-);
+const failures = [];
+for (const kind of ["go", "rust"]) {
+  const profile = mkdtempSync(join(home, kind + "-home-"));
+  try {
+    execFileSync(
+      binary,
+      [
+        "--ignored",
+        "--exact",
+        "domain::services::caddy::cold_starters::cold_laravel_starters",
+        "--nocapture",
+      ],
+      {
+        stdio: "inherit",
+        env: {
+          ...env,
+          PATH: path,
+          HOME: profile,
+          USERPROFILE: profile,
+          CARGO_HOME: join(profile, ".cargo"),
+          RUSTUP_HOME: join(profile, ".rustup"),
+          FADOGEN_STARTER: join(home, kind),
+          LARAVEL_BYPASS_ENV_CHECK: "1",
+        },
+      },
+    );
+  } catch (error) {
+    failures.push(error);
+  }
+}
+if (failures.length) throw new AggregateError(failures, "Laravel starter qualification failed");
