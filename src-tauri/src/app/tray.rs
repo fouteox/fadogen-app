@@ -15,7 +15,7 @@ pub fn build_tray_icon(
     #[cfg(not(target_os = "macos"))]
     let icon = app
         .default_window_icon()
-        .expect("Default window icon must be set in tauri.conf.json")
+        .ok_or("Default window icon must be set in tauri.conf.json")?
         .clone();
 
     TrayIconBuilder::with_id("main")

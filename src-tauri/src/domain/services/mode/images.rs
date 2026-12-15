@@ -194,9 +194,10 @@ mod tests {
         }
     }
 
+    type RecordedEvents = Arc<Mutex<Vec<(String, serde_json::Value)>>>;
+
     /// Event emitter recording every (name, payload) pair it receives.
-    #[expect(clippy::type_complexity, reason = "test-local recording sink")]
-    fn recording_emitter() -> (EventEmitter, Arc<Mutex<Vec<(String, serde_json::Value)>>>) {
+    fn recording_emitter() -> (EventEmitter, RecordedEvents) {
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = events.clone();
         let emitter: EventEmitter = Arc::new(move |event: &str, payload: serde_json::Value| {

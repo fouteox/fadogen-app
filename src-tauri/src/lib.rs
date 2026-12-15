@@ -20,6 +20,6 @@ pub(crate) fn tauri_emitter(app: &tauri::AppHandle) -> shared::event_emitter::Ev
     })
 }
 
-pub fn run() {
-    app::run();
+pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    app::run()
 }

@@ -2,25 +2,15 @@
 
 use super::{CA_NAME, pem_to_der};
 use crate::domain::services::error::{Result, ServiceError};
-use core_foundation::array::{CFArray, CFArrayRef};
-use core_foundation::base::{CFType, TCFType};
 use security_framework::certificate::SecCertificate;
 use security_framework::item::{
     AddRef, ItemAddOptions, ItemAddValue, ItemClass, ItemSearchOptions, Location, Reference,
     SearchResult,
 };
 use security_framework::os::macos::keychain::SecKeychain;
-use security_framework::trust_settings::Domain;
-use security_framework_sys::base::{errSecDuplicateItem, errSecItemNotFound, errSecSuccess};
-use security_framework_sys::trust_settings::SecTrustSettingsCopyTrustSettings;
-// The trust write is left out of the webdriver build, which cannot answer its
-// prompt on a hosted runner, so its symbols would be unused there.
-#[cfg(not(feature = "webdriver"))]
-use security_framework_sys::trust_settings::{
-    SecTrustSettingsSetTrustSettings, kSecTrustSettingsDomainUser,
-};
+use security_framework::trust_settings::{Domain, TrustSettings};
+use security_framework_sys::base::{errSecDuplicateItem, errSecItemNotFound};
 use std::path::Path;
-use std::ptr;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RootTrustSettings {
@@ -46,37 +36,62 @@ fn trust_state_is_ready(is_in_login_keychain: bool, user: Option<RootTrustSettin
     is_in_login_keychain && is_unconstrained_root(user)
 }
 
-fn trust_setting(cert: &SecCertificate, domain: Domain) -> Result<Option<RootTrustSettings>> {
-    let mut settings_ref: CFArrayRef = ptr::null();
-    let status = unsafe {
-        SecTrustSettingsCopyTrustSettings(
-            cert.as_concrete_TypeRef(),
-            domain.into(),
-            &mut settings_ref,
-        )
-    };
+/// The TLS aggregate cannot distinguish an unrestricted root from a root
+/// trusted for a single policy. Read the user domain in Apple's export format.
+fn trust_setting(cert: &SecCertificate) -> Result<Option<RootTrustSettings>> {
+    use sha1::{Digest, Sha1};
+    use std::os::unix::fs::PermissionsExt;
 
-    if status == errSecItemNotFound {
+    let der = cert.to_der();
+    let mut roots = TrustSettings::new(Domain::User)
+        .iter()
+        .map_err(|error| pki_error("Cannot list user trust settings", error))?;
+    if !roots.any(|candidate| candidate.to_der() == der) {
         return Ok(None);
     }
-    if status != errSecSuccess {
-        return Err(pki_error(
-            "Cannot read macOS trust settings",
-            security_framework::base::Error::from_code(status),
-        ));
-    }
-    if settings_ref.is_null() {
-        return Err(ServiceError::Pki(
-            "macOS returned an empty trust settings reference".to_string(),
-        ));
-    }
 
-    let settings = unsafe { CFArray::<CFType>::wrap_under_create_rule(settings_ref) };
-    Ok(Some(if settings.is_empty() {
-        RootTrustSettings::Unconstrained
-    } else {
-        RootTrustSettings::Constrained
-    }))
+    let directory = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()?;
+    let path = directory.path().join("trust.plist");
+    let output = std::process::Command::new("/usr/bin/security")
+        .arg("trust-settings-export")
+        .arg(&path)
+        .output()?;
+    if !output.status.success() {
+        return Err(pki_error(
+            "Cannot export user trust settings",
+            output.status,
+        ));
+    }
+    let export = plist::Value::from_file(path)
+        .map_err(|error| pki_error("Cannot decode user trust settings", error))?;
+    // TrustSettingsSchema.h keys records by uppercase SHA-1. Identity was
+    // checked above using the entire certificate, independent of this index.
+    let key = hex::encode_upper(Sha1::digest(&der));
+    exported_setting(&export, &key)
+}
+
+fn exported_setting(export: &plist::Value, key: &str) -> Result<Option<RootTrustSettings>> {
+    let invalid = || ServiceError::Pki("Invalid macOS user trust settings".to_owned());
+    let root = export.as_dictionary().ok_or_else(invalid)?;
+    let records = root
+        .get("trustList")
+        .and_then(plist::Value::as_dictionary)
+        .ok_or_else(invalid)?;
+    let Some(record) = records.get(key) else {
+        return Ok(None);
+    };
+    let record = record.as_dictionary().ok_or_else(invalid)?;
+    // Apple defines an omitted or empty array as trust for every use.
+    match record.get("trustSettings") {
+        None => Ok(Some(RootTrustSettings::Unconstrained)),
+        Some(plist::Value::Array(settings)) if settings.is_empty() => {
+            Ok(Some(RootTrustSettings::Unconstrained))
+        }
+        Some(plist::Value::Array(_)) => Ok(Some(RootTrustSettings::Constrained)),
+        Some(_) => Err(invalid()),
+    }
 }
 
 fn find_certificate_in_keychain(
@@ -152,32 +167,15 @@ fn ensure_in_login_keychain(cert: &SecCertificate) -> Result<()> {
 pub fn is_trusted(path: &Path) -> Result<bool> {
     let cert = load_cert(path)?;
     let is_in_login_keychain = is_in_login_keychain(&cert)?;
-    let user = trust_setting(&cert, Domain::User)?;
+    let user = trust_setting(&cert)?;
     Ok(trust_state_is_ready(is_in_login_keychain, user))
 }
 
 #[cfg(not(feature = "webdriver"))]
 fn install_unconstrained_user_trust(cert: &SecCertificate) -> Result<()> {
-    // SAFETY: `cert` remains valid for the duration of the call. Apple defines
-    // a null trust-settings value as an empty array that always trusts a root.
-    // Security.framework performs native user authorization and replaces this
-    // certificate's User-domain trust settings atomically.
-    let status = unsafe {
-        SecTrustSettingsSetTrustSettings(
-            cert.as_concrete_TypeRef(),
-            kSecTrustSettingsDomainUser,
-            ptr::null(),
-        )
-    };
-
-    if status != errSecSuccess {
-        return Err(pki_error(
-            "Cannot configure macOS root trust",
-            security_framework::base::Error::from_code(status),
-        ));
-    }
-
-    Ok(())
+    TrustSettings::new(Domain::User)
+        .set_trust_settings_always(cert)
+        .map_err(|error| pki_error("Cannot configure macOS root trust", error))
 }
 
 /// Stores the root in the login keychain, then trusts it in the User domain.
@@ -190,7 +188,7 @@ pub fn install(path: &Path) -> Result<()> {
 
 #[cfg(not(feature = "webdriver"))]
 fn trust_in_user_domain(cert: &SecCertificate, path: &Path) -> Result<()> {
-    let user = trust_setting(cert, Domain::User)?;
+    let user = trust_setting(cert)?;
     if !is_unconstrained_root(user) {
         install_unconstrained_user_trust(cert)?;
     }
@@ -229,6 +227,33 @@ fn trust_in_user_domain(_cert: &SecCertificate, _path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{RootTrustSettings, is_unconstrained_root, trust_state_is_ready};
+
+    #[test]
+    fn user_export_distinguishes_missing_empty_constrained_and_invalid_records() {
+        use plist::{Dictionary, Value};
+        let classify = |settings: Option<Value>| {
+            let mut record = Dictionary::new();
+            if let Some(value) = settings {
+                record.insert("trustSettings".into(), value);
+            }
+            let mut records = Dictionary::new();
+            records.insert("ABC".into(), Value::Dictionary(record));
+            let mut root = Dictionary::new();
+            root.insert("trustList".into(), Value::Dictionary(records));
+            let export = Value::Dictionary(root);
+            assert_eq!(super::exported_setting(&export, "DEF").unwrap(), None);
+            super::exported_setting(&export, "ABC")
+        };
+        let unrestricted = Some(RootTrustSettings::Unconstrained);
+        assert_eq!(classify(None).unwrap(), unrestricted);
+        assert_eq!(classify(Some(Value::Array(vec![]))).unwrap(), unrestricted);
+        let policy = Value::Dictionary(Dictionary::new());
+        assert_eq!(
+            classify(Some(Value::Array(vec![policy]))).unwrap(),
+            Some(RootTrustSettings::Constrained)
+        );
+        assert!(classify(Some(Value::Boolean(true))).is_err());
+    }
 
     #[test]
     fn accepts_unconstrained_root_trust() {
