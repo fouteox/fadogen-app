@@ -157,3 +157,20 @@ pub async fn start_project_processes(
     }
     Ok(())
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn project_proxy_notice(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<crate::domain::projects::trusted_proxy::ProxyNotice>> {
+    let project = state.projects.service.get_project(&id).await?;
+    if project.mode != DevMode::Native {
+        return Ok(None);
+    }
+    Ok(
+        crate::domain::projects::trusted_proxy::notice(project.server, Path::new(&project.path))
+            .await
+            .map_err(ProjectError::from)?,
+    )
+}
