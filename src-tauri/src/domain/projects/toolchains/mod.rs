@@ -74,28 +74,24 @@ async fn install_rustup(home: &Path) -> Result<PathBuf> {
     Ok(home.join("bin").join(format!("rustup{EXE_SUFFIX}")))
 }
 
-#[cfg(target_os = "linux")]
 async fn missing_linker() -> Option<RustStatus> {
-    let available = crate::infra::command::silent_async_cmd("cc")
-        .arg("--version")
+    if cfg!(windows) {
+        return (!has_msvc_linker().await).then_some(RustStatus::MissingMsvc);
+    }
+    let (program, argument, missing) = if cfg!(target_os = "macos") {
+        ("/usr/bin/xcode-select", "-p", RustStatus::MissingXcodeTools)
+    } else {
+        ("cc", "--version", RustStatus::MissingCc)
+    };
+    let available = crate::infra::command::silent_async_cmd(program)
+        .arg(argument)
         .output()
         .await
         .is_ok_and(|o| o.status.success());
-    (!available).then_some(RustStatus::MissingCc)
+    (!available).then_some(missing)
 }
 
-#[cfg(target_os = "macos")]
-async fn missing_linker() -> Option<RustStatus> {
-    let available = crate::infra::command::silent_async_cmd("/usr/bin/xcode-select")
-        .arg("-p")
-        .output()
-        .await
-        .is_ok_and(|o| o.status.success());
-    (!available).then_some(RustStatus::MissingXcodeTools)
-}
-
-#[cfg(windows)]
-async fn missing_linker() -> Option<RustStatus> {
+async fn has_msvc_linker() -> bool {
     let program_files =
         env::var_os("ProgramFiles(x86)").unwrap_or_else(|| r"C:\Program Files (x86)".into());
     let vswhere =
@@ -106,7 +102,7 @@ async fn missing_linker() -> Option<RustStatus> {
         "x64"
     };
     let pattern = format!(r"VC\Tools\MSVC\*\bin\Host*\{arch}\link.exe");
-    let available = crate::infra::command::silent_async_cmd(vswhere)
+    crate::infra::command::silent_async_cmd(vswhere)
         .args(["-products", "*", "-utf8", "-find", &pattern])
         .output()
         .await
@@ -115,8 +111,7 @@ async fn missing_linker() -> Option<RustStatus> {
                 && String::from_utf8_lossy(&o.stdout)
                     .lines()
                     .any(|p| Path::new(p).is_file())
-        });
-    (!available).then_some(RustStatus::MissingMsvc)
+        })
 }
 
 pub async fn prepare(root: &Path, action: RustAction) -> Result<RustStatus> {
@@ -139,15 +134,24 @@ pub async fn prepare(root: &Path, action: RustAction) -> Result<RustStatus> {
         Some(path) => path,
         None => install_rustup(&home).await?,
     };
+    prepare_toolchain(root, &rustup, action, &SpawningCommands).await
+}
+
+async fn prepare_toolchain(
+    root: &Path,
+    rustup: &Path,
+    action: RustAction,
+    runner: &impl CommandRunner,
+) -> Result<RustStatus> {
     let run = async |args: &[&str]| {
-        let mut cmd = silent_cmd(&rustup);
+        let mut cmd = silent_cmd(rustup);
         cmd.current_dir(root).args(args);
-        SpawningCommands.run(cmd, "rustup", None).await
+        runner.run(cmd, "rustup", None).await
     };
     if matches!(action, RustAction::Update) {
         run(&["update"]).await?;
     }
-    run(&["toolchain", "install", "--no-update"]).await?;
+    run(&["toolchain", "install", "--no-update", "--no-self-update"]).await?;
     let text = tokio::fs::read_to_string(root.join("Cargo.toml")).await?;
     let manifest = text
         .parse::<toml::Table>()
@@ -160,7 +164,7 @@ pub async fn prepare(root: &Path, action: RustAction) -> Result<RustStatus> {
         let compiler = run(&["which", "rustc"]).await?;
         let mut cmd = silent_cmd(compiler.trim());
         cmd.arg("--version");
-        let version = SpawningCommands.run(cmd, "rustc --version", None).await?;
+        let version = runner.run(cmd, "rustc --version", None).await?;
         if let Some(minimum) = versions::required_update(minimum, &version) {
             return Ok(RustStatus::UpdateAvailable {
                 minimum: minimum.into(),
@@ -176,6 +180,44 @@ mod versions;
 mod tests {
     use super::*;
     use std::fs;
+
+    #[tokio::test]
+    async fn applies_the_project_override_before_checking_the_active_compiler() {
+        use crate::domain::projects::generation::scripted_commands::ScriptedCommands;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nrust-version='1.100'",
+        )
+        .unwrap();
+        let runner = ScriptedCommands::new()
+            .ok("")
+            .ok("/tools/rustc\n")
+            .ok("rustc 1.99.0 (abc)");
+        let status = prepare_toolchain(
+            dir.path(),
+            Path::new("/tools/rustup"),
+            RustAction::Prepare,
+            &runner,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            status,
+            RustStatus::UpdateAvailable {
+                minimum: "1.100".into()
+            }
+        );
+        let calls = runner.calls();
+        assert_eq!(calls[0].current_dir.as_deref(), Some(dir.path()));
+        assert_eq!(
+            calls[0].args,
+            ["toolchain", "install", "--no-update", "--no-self-update"]
+        );
+        assert_eq!(calls[1].args, ["which", "rustc"]);
+        assert_eq!(calls[2].program, "/tools/rustc");
+        assert_eq!(calls[2].args, ["--version"]);
+    }
 
     #[test]
     fn published_checksum_must_be_a_full_digest() {

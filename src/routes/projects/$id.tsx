@@ -37,6 +37,7 @@ import { OpenInIdeButton } from "@/components/open-in-ide-button";
 import { ProjectContainerSection } from "@/components/project-container-section";
 import { ProjectOctaneSection } from "@/components/project-octane-section";
 import { ProjectServerRow } from "@/components/project-server-row";
+import { ProjectRust } from "@/components/project-rust";
 import { ProjectModeSection } from "@/components/project-mode-section";
 
 export const Route = createFileRoute("/projects/$id")({
@@ -152,6 +153,9 @@ function ProjectDetailPage() {
             </button>
 
             {project.mode === DEV_MODE.NATIVE && <ProjectServerRow project={project} />}
+            {project.mode === DEV_MODE.NATIVE && project.server === "laravel-rust" && (
+              <ProjectRust key={project.id} id={project.id} />
+            )}
 
             <div className="-mx-2 flex items-center justify-between px-2 py-3.5">
               <p className="text-xs text-muted-foreground">{t("Editor")}</p>
