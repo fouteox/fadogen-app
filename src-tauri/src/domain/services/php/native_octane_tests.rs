@@ -936,46 +936,83 @@ mod job {
         // The job listens on the IPv4 loopback of the admin port, another
         // program on its IPv6 loopback: a request to `localhost` could
         // reach either, so the stop goes to neither.
-        let foreign = std::net::TcpListener::bind("[::1]:0").expect("an IPv6 loopback port");
-        foreign.set_nonblocking(true).expect("nonblocking");
-        let port = foreign.local_addr().expect("its address").port();
+        use std::io::{BufRead, BufReader, Write};
+
+        // Keep IPv4 bound while the parent claims the same port on IPv6.
+        // If another test already holds IPv6, ask for a new pair.
         let mut command =
             Command::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
         command
             .args([
                 "-NoProfile",
+                "-NonInteractive",
                 "-Command",
-                &format!(
-                    "$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, {port}); $l.Start(); Start-Sleep -Seconds 120"
-                ),
+                r#"
+                $ErrorActionPreference = 'Stop'
+                do {
+                    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+                    $listener.Start()
+                    [Console]::WriteLine($listener.LocalEndpoint.Port)
+                    $reply = [Console]::ReadLine()
+                    $pending = $listener.Pending()
+                    $listener.Stop()
+                } while ($reply -eq 'retry')
+                if ($pending) { exit 1 }
+            "#,
             ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
         let (mut child, group) = Group::spawn(&mut command).expect("spawned in its job");
-        let mut shared = false;
-        for _ in 0..200 {
-            shared = crate::domain::services::core::port_check::listening_socket_pids(port)
-                .is_ok_and(|pids| {
-                    pids.is_some_and(|pids| {
-                        pids.iter().any(|&pid| group.contains(pid))
-                            && pids.iter().any(|&pid| !group.contains(pid))
-                    })
-                });
-            if shared {
-                break;
+        let mut input = child.stdin.take().expect("piped input");
+        let output = child.stdout.take().expect("piped output");
+        let bind = tokio::task::spawn_blocking(move || {
+            for line in BufReader::new(output).lines() {
+                let port: u16 = line.expect("listener output").parse().expect("IPv4 port");
+                match std::net::TcpListener::bind(("::1", port)) {
+                    Ok(listener) => return (listener, port, input),
+                    Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                        writeln!(input, "retry").expect("request another IPv4 port");
+                    }
+                    Err(error) => panic!("cannot bind IPv6 port {port}: {error}"),
+                }
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        assert!(shared, "the job never listened beside the other program");
+            panic!("the job exited before announcing a shared port");
+        });
+        let (foreign, port, input) = tokio::time::timeout(Duration::from_secs(20), bind)
+            .await
+            .expect("listener startup timed out")
+            .expect("listener setup");
+        foreign.set_nonblocking(true).expect("nonblocking");
+        let owners = crate::domain::services::core::port_check::listening_socket_pids(port)
+            .expect("list socket owners")
+            .expect("both sockets are listening");
+        assert!(
+            owners.contains(&child.id()),
+            "missing job listener: {owners:?}"
+        );
+        assert!(
+            owners.contains(&std::process::id()),
+            "missing foreign listener: {owners:?}"
+        );
+        assert!(group.contains(child.id()));
         assert!(!group.ask_to_stop(port).await);
         assert_eq!(
             foreign.accept().map(|_| ()).map_err(|e| e.kind()),
             Err(std::io::ErrorKind::WouldBlock),
             "the stop reached a listener of another program"
         );
-        group.kill();
-        child.wait().expect("killed");
+        drop(input);
+        let wait = tokio::task::spawn_blocking(move || child.wait());
+        let status = tokio::time::timeout(Duration::from_secs(10), wait)
+            .await
+            .expect("listener shutdown timed out")
+            .expect("wait for the listener")
+            .expect("listener exit status");
+        assert!(
+            status.success(),
+            "the job listener received a connection or failed: {status}"
+        );
     }
 }
 
