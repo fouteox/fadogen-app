@@ -1100,6 +1100,7 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
     }
 
     async fn stop_native_octane(&mut self) {
+        self.state.projects.processes.stop(self.project_id, None);
         match self
             .state
             .projects

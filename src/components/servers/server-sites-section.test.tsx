@@ -67,6 +67,7 @@ const project: Project = {
   container_port: null,
   octane_port: null,
   octane_admin_port: null,
+    process_port: null,
   server: "php",
   container_born_on: false,
   octane: false,
