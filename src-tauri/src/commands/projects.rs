@@ -232,6 +232,22 @@ pub async fn acknowledge_project_mode_notice(
     Ok(state.projects.service.get_project(&id).await?)
 }
 
+async fn native_project(state: &AppState, id: &str, server: ProjectServer) -> Result<Project> {
+    let project = state.projects.service.get_project(id).await?;
+    if project.mode != DevMode::Native || project.server != server {
+        return Err(ProjectError::InvalidInput("The project server has changed".into()).into());
+    }
+    Ok(project)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn prepare_project_go(id: String, state: State<'_, AppState>) -> Result<()> {
+    native_project(&state, &id, ProjectServer::LaravelGo).await?;
+    toolchains::go::prepare().await?;
+    Ok(())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn prepare_project_rust(
@@ -239,12 +255,7 @@ pub async fn prepare_project_rust(
     action: RustAction,
     state: State<'_, AppState>,
 ) -> Result<RustStatus> {
-    let project = state.projects.service.get_project(&id).await?;
-    if project.mode != DevMode::Native || project.server != ProjectServer::LaravelRust {
-        return Err(
-            ProjectError::InvalidInput("Expected a native Laravel Rust project".into()).into(),
-        );
-    }
+    let project = native_project(&state, &id, ProjectServer::LaravelRust).await?;
     Ok(toolchains::prepare(project.path.as_ref(), action).await?)
 }
 

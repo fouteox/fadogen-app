@@ -275,6 +275,10 @@ jobs:
         working-directory: src-tauri
         run: cargo test --workspace --locked
 
+      - name: Install Go from the official archive and reuse it on PATH
+        working-directory: src-tauri
+        run: cargo test --locked --lib go_sdk_installation_and_reuse -- --ignored --nocapture
+
       - name: Install Rust in a clean home and link a crate
         working-directory: src-tauri
         run: |
