@@ -17,9 +17,9 @@ fn owns<'a>(environment: impl IntoIterator<Item = &'a OsStr>, session: Uuid) -> 
         .any(|entry| entry == OsStr::new(&marker))
 }
 
-fn sweep(session: Uuid) {
+fn sweep(session: Uuid) -> Result<()> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    let mut system = System::new();
+    let mut system = System::new().map_err(std::io::Error::other)?;
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
@@ -34,6 +34,7 @@ fn sweep(session: Uuid) {
             log::warn!("Failed to stop orphan process {}", process.pid());
         }
     }
+    Ok(())
 }
 
 pub fn begin() -> Result<Uuid> {
@@ -41,7 +42,7 @@ pub fn begin() -> Result<Uuid> {
     match std::fs::read_to_string(&path) {
         Ok(previous) => {
             if let Ok(session) = Uuid::parse_str(&previous) {
-                sweep(session);
+                sweep(session)?;
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

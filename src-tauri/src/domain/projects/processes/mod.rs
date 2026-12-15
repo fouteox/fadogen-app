@@ -57,6 +57,7 @@ impl Record {
                 if let Some(port) = self.port {
                     match port_holders(&process.group, port) {
                         PortHolders::Server => {
+                            self.started = Instant::now();
                             self.status = Status::Running;
                             return;
                         }
