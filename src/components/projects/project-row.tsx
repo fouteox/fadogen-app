@@ -1,3 +1,4 @@
+import { ProjectActivity, hasProjectProcesses } from "@/components/project-processes";
 import { Link } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import type { Project } from "@/types";
@@ -18,6 +19,7 @@ export function ProjectRow({ project }: ProjectRowProps) {
       <div className="relative flex items-center gap-3 px-4 py-2">
         <span className="text-sm font-medium truncate">{project.name}</span>
         <span className="flex-1" />
+        {hasProjectProcesses(project) && <ProjectActivity id={project.id} />}
         <ChevronRight className="size-4 text-foreground/30" />
       </div>
     </Link>

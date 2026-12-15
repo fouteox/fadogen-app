@@ -316,6 +316,9 @@ export const commands = {
 	detectProjectServer: (id: string) => typedError<Project, AppError>(__TAURI_INVOKE("detect_project_server", { id })),
 	prepareProjectRust: (id: string, action: RustAction) => typedError<RustStatus, AppError>(__TAURI_INVOKE("prepare_project_rust", { id, action })),
 	prepareProjectGo: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("prepare_project_go", { id })),
+	projectProcesses: (id: string) => __TAURI_INVOKE<ProcessView[]>("project_processes", { id }),
+	startProjectProcesses: (id: string, name: string | null) => typedError<null, AppError>(__TAURI_INVOKE("start_project_processes", { id, name })),
+	stopProjectProcesses: (id: string, name: string | null) => typedError<null, AppError>(__TAURI_INVOKE("stop_project_processes", { id, name })),
 	prepareLaravelCli: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("prepare_laravel_cli", { id })),
 	/**
 	 *  Sets the project's Octane opt-in (ADR 0014, ADR 0028): the flag is
@@ -1451,6 +1454,12 @@ export type PortValidation =
 /**  Port is assigned to another installed service. */
 { status: "in_use_by_service"; serviceId: string };
 
+export type ProcessView = {
+	name: string,
+	status: Status,
+	output: string[],
+};
+
 /**
  *  A local development project.
  * 
@@ -1500,6 +1509,7 @@ export type Project = {
 	 *  native Octane server, allocated and kept with [`Project::octane_port`].
 	 */
 	octane_admin_port: number | null,
+	process_port: number | null,
 	server: ProjectServer,
 	/**
 	 *  Whether the project was created through Fadogen in Container mode:
@@ -2171,6 +2181,8 @@ export type StarterKit = "none" | "react" | "vue" | "livewire" | "custom";
  *  is identical to the inner map.
  */
 export type StartupErrorMap = { [key in string]: AppError };
+
+export type Status = { state: "starting" } | { state: "running" } | { state: "exited"; reason: string };
 
 /**
  *  Where Homebrew's retirement of a published major stands on a given day.

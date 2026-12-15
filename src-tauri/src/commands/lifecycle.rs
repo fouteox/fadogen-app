@@ -52,6 +52,10 @@ async fn handle_startup_error(
 ///
 /// Errors are logged but don't crash the application.
 pub async fn auto_start_services(state: &AppState) {
+    #[cfg(unix)]
+    if let Err(error) = state.projects.processes.session().await {
+        log::warn!("Could not recover project processes: {error}");
+    }
     // A relaunch after a half-committed PHP default change or removal
     // lost the in-memory debt: the marker and the pinned rows are derived
     // back from the persisted state, in every mode, before anything
