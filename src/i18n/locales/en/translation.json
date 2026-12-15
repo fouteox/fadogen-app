@@ -358,6 +358,7 @@
   "JS Package Manager": "JS Package Manager",
   "Keyring error: {{detail}}": "Keyring error: {{detail}}",
   "Language": "Language",
+  "Laravel may generate HTTP links behind the local proxy. To trust the loopback addresses, add this line to the middleware configuration in {{path}}.": "Laravel may generate HTTP links behind the local proxy. To trust the loopback addresses, add this line to the middleware configuration in {{path}}.",
   "Laravel Octane": "Laravel Octane",
   "Laravel queue worker": "Laravel queue worker",
   "Laravel Reverb": "Laravel Reverb",
