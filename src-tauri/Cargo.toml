@@ -165,7 +165,7 @@ tauri-plugin-updater = "2"
 # Unix signal handling
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-nix = { version = "0.32", features = ["poll", "user"] }
+nix = { version = "0.32", features = ["poll", "signal", "user"] }
 
 # macOS
 [target.'cfg(target_os = "macos")'.dependencies]

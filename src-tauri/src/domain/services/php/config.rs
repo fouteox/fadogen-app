@@ -769,8 +769,7 @@ mod tests {
 
     #[cfg(unix)]
     fn nix_is_root() -> bool {
-        // SAFETY: geteuid has no preconditions and never fails.
-        unsafe { libc::geteuid() == 0 }
+        nix::unistd::Uid::effective().is_root()
     }
 
     #[test]
