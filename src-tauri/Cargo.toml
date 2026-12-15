@@ -184,6 +184,8 @@ dbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] 
 schannel = "0.1"
 windows-native-keyring-store = "1"
 wmi = "0.18"
+win32job = "2.1"
+process-wrap = { version = "11.1", default-features = false, features = ["std", "creation-flags"] }
 # Windows Registry access for shell integration
 winreg = "0.56"
 windows-sys = { version = "0.61", features = [
@@ -191,8 +193,6 @@ windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_System_Diagnostics_Debug",
-  "Win32_System_Diagnostics_ToolHelp",
-  "Win32_System_JobObjects",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
 ] }

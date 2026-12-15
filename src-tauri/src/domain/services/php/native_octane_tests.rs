@@ -816,8 +816,8 @@ mod job {
 
     const PING: &str = r"C:\Windows\System32\PING.EXE";
 
-    /// The PIDs of the `PING.EXE` processes the job holds.
-    fn pings_in(group: &Group) -> Vec<u32> {
+    /// The PIDs of all live `PING.EXE` processes.
+    fn ping_pids() -> Vec<u32> {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
         let mut sys = System::new().expect("process table");
         sys.refresh_processes_specifics(
@@ -829,7 +829,6 @@ mod job {
             .iter()
             .filter(|(_, process)| process.name().eq_ignore_ascii_case("PING.EXE"))
             .map(|(pid, _)| pid.as_u32())
-            .filter(|&pid| group.contains(pid))
             .collect()
     }
 
@@ -855,21 +854,21 @@ mod job {
         // The process was resumed once in the job: it ran and exited.
         assert!(child.wait().expect("cmd exits").success());
         assert!(group.runs(), "the job lost what cmd started");
-        let pings = pings_in(&group);
+        let pings: Vec<_> = ping_pids()
+            .into_iter()
+            .filter(|&pid| group.contains(pid))
+            .collect();
         assert_eq!(pings.len(), 1, "{pings:?}");
 
         group.kill();
-        // The job stops counting a killed process before the kernel tears it
-        // down, and until then IsProcessInJob still places it in the job: the
-        // wait covers both, as Windows on Arm's x64 emulation showed.
+        // Check the OS independently because the job handle is now closed.
         for _ in 0..50 {
-            if !group.runs() && pings_in(&group).is_empty() {
-                break;
+            if !ping_pids().contains(&pings[0]) {
+                return;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        assert!(!group.runs(), "the kill left a process of the job");
-        assert!(pings_in(&group).is_empty());
+        panic!("the child of the job is still running");
     }
 
     #[test]
