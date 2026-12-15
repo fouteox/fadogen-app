@@ -182,11 +182,12 @@ dbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] 
 # Windows Certificate Store
 [target.'cfg(target_os = "windows")'.dependencies]
 schannel = "0.1"
+wininskit = "0.1.4"
+winsafe = { version = "0.0.29", features = ["user"] }
 windows-native-keyring-store = "1"
 # Windows Registry access for shell integration
 winreg = "0.56"
 windows-sys = { version = "0.61", features = [
-  "Win32_UI_WindowsAndMessaging",
   "Win32_Foundation",
   "Win32_Security",
   "Win32_System_Diagnostics_Debug",
