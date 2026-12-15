@@ -32,7 +32,9 @@ test("a manual process keeps its port and can be renamed and removed", async () 
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   fireEvent.click(await screen.findByRole("button", { name: "Remove next" }));
   fireEvent.click(await screen.findByRole("button", { name: "Confirm removal" }));
-  await waitFor(() => expect(screen.queryByRole("button", { name: "Edit next" })).toBeNull());
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Edit next" }) === null).toBe(true),
+  );
   const process = { name: "web", command: "npm run dev", port: 3123, serves_domain: true };
   expect(writes).toEqual([
     { id: "app", previous: null, process },

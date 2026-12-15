@@ -64,6 +64,10 @@ async fn process_path(project: &Project) -> ProjectResult<std::ffi::OsString> {
     if let Some(dir) = toolchains::laravel::prepare(false).await?.parent() {
         dirs.push(dir.to_owned());
     }
+    runtime_path(dirs).await
+}
+
+async fn runtime_path(dirs: Vec<std::path::PathBuf>) -> ProjectResult<std::ffi::OsString> {
     let vp = tokio::task::spawn_blocking(crate::domain::services::vp::service::vp_executable)
         .await
         .map_err(std::io::Error::other)?;
@@ -239,6 +243,11 @@ async fn start_manual(
     manual: &[ManualProcess],
     target: Option<&str>,
 ) -> Result<()> {
+    let path = state
+        .projects
+        .processes
+        .setup(runtime_path(Vec::new()))
+        .await?;
     let _mode = state.mode_switch_lock.lock().await;
     let fresh = state.projects.service.get_project(&project.id).await?;
     if fresh.mode != DevMode::Native || fresh.path != project.path {
@@ -259,6 +268,7 @@ async fn start_manual(
             );
         }
         let mut command = user_command(entry, project);
+        command.env("PATH", &path);
         processes.identify(&mut command).await?;
         processes
             .start(&project.id, &entry.name, &mut command, entry.port)
@@ -338,5 +348,7 @@ mod tests {
         let mut entries = env::split_paths(&path);
         assert_eq!(entries.next().unwrap(), toolchain);
         assert_eq!(entries.next().unwrap(), bin.path());
+        let manual = project_path(Vec::new(), Some(&vp)).unwrap();
+        assert_eq!(env::split_paths(&manual).next().unwrap(), bin.path());
     }
 }
