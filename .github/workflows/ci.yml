@@ -275,6 +275,26 @@ jobs:
         working-directory: src-tauri
         run: cargo test --workspace --locked
 
+      - name: Check the Rust starter Vite URL over HTTPS with WebKit
+        timeout-minutes: 10
+        run: |
+          export VITE_BENCH_PKI=$(mktemp -d)
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib vite_webkit_certificates -- --ignored
+          sudo install -m 0644 "$VITE_BENCH_PKI/root.crt" /usr/local/share/ca-certificates/fadogen-vite.crt
+          sudo update-ca-certificates
+          bench=$(mktemp -d)
+          git -C "$bench" init
+          git -C "$bench" fetch --depth 1 https://github.com/laravel/rust.git fbfe5334914f8dcb3808d6ca4233a80dc5bbc2a2
+          git -C "$bench" checkout --detach FETCH_HEAD
+          cd "$bench"
+          npm ci
+          npm install --no-save playwright@1.66.0
+          ./node_modules/.bin/playwright install --with-deps webkit
+          export APP_URL=https://shop.dev.localhost
+          export VITE_DEV_SERVER_KEY="$VITE_BENCH_PKI/vite/shop/server.key"
+          export VITE_DEV_SERVER_CERT="$VITE_BENCH_PKI/vite/shop/server.crt"
+          node "$GITHUB_WORKSPACE/scripts/vite-https.mjs"
+
       - name: Verify the Laravel CLI archive for this host
         working-directory: src-tauri
         run: cargo test --locked --lib laravel_cli_host_archive -- --ignored --nocapture
