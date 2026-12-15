@@ -66,7 +66,9 @@ export function ProjectProcesses({ id }: { id: string }) {
                 ? t("Running")
                 : status.state === "starting"
                   ? t("Starting")
-                  : status.reason}
+                  : status.state === "paused"
+                    ? t("Paused while sharing")
+                    : status.reason}
             </span>
             <Button
               size="sm"

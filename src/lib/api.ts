@@ -317,8 +317,10 @@ export const getServiceCredentials = (id: string) =>
   commands.getServiceCredentials(id).then(unwrap);
 
 // Cloudflared Tunnel
-export const startQuickTunnel = (projectId: string) =>
-  commands.startQuickTunnel(projectId).then(unwrap);
+export const localViteAssets = (projectId: string) =>
+  commands.localViteAssets(projectId).then(unwrap);
+export const startQuickTunnel = (projectId: string, build: boolean) =>
+  commands.startQuickTunnel(projectId, build).then(unwrap);
 export const stopQuickTunnel = (projectId: string) =>
   commands.stopQuickTunnel(projectId).then(unwrap);
 export const getAllTunnelStatuses = () => commands.getAllTunnelStatuses().then(unwrap);
