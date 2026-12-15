@@ -409,9 +409,7 @@ mod tests {
         assert!(supervisor.activity().is_empty());
         let mut restart = Command::new("/bin/sh");
         restart.args(["-c", "sleep 30"]);
-        supervisor
-            .start("shop", "server", restart, None)
-            .unwrap();
+        supervisor.start("shop", "server", restart, None).unwrap();
         assert!(supervisor.is_running("shop", "server"));
         supervisor.stop_all().await;
         assert!(supervisor.views("shop").is_empty());

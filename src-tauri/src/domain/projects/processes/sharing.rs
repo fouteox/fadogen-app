@@ -5,6 +5,8 @@ use std::io;
 use std::path::Path;
 use std::sync::{Arc, Weak};
 
+const VITE: &str = "dev:vite";
+
 fn local_port(text: &str) -> Option<u16> {
     let url = tauri::Url::parse(text.trim()).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
@@ -33,7 +35,6 @@ pub async fn hot(root: &Path) -> io::Result<Option<String>> {
 pub struct Pause {
     records: Weak<Mutex<Records>>,
     id: String,
-    name: String,
     generation: Arc<()>,
 }
 
@@ -43,12 +44,10 @@ impl Drop for Pause {
             return;
         };
         let mut records = records.lock();
-        if let Some(record) = records
-            .get_mut(&self.id)
-            .and_then(|p| p.get_mut(&self.name))
+        if let Some(record) = records.get_mut(&self.id).and_then(|p| p.get_mut(VITE))
             && Arc::ptr_eq(&record.generation, &self.generation)
             && record.status == Status::Paused
-            && let Err(error) = record.restart(&self.id, &self.name)
+            && let Err(error) = record.restart(&self.id, VITE)
         {
             log::error!("Could not resume Vite: {error}");
         }
@@ -56,35 +55,21 @@ impl Drop for Pause {
 }
 
 impl Supervisor {
-    fn pause(&self, id: &str, name: &str) -> Option<Pause> {
+    pub fn pause_vite(&self, id: &str, text: &str) -> Option<Pause> {
+        let port = local_port(text)?;
         let mut records = self.records.lock();
-        let record = records.get_mut(id)?.get_mut(name)?;
-        record.running.as_ref()?;
+        let record = records.get_mut(id)?.get_mut(VITE)?;
+        let process = record.running.as_ref()?;
+        if port_holders(&process.group, port) != PortHolders::Server {
+            return None;
+        }
         record.stop();
         record.status = Status::Paused;
         Some(Pause {
             records: Arc::downgrade(&self.records),
             id: id.into(),
-            name: name.into(),
             generation: record.generation.clone(),
         })
-    }
-
-    pub fn pause_vite(&self, id: &str, text: &str) -> Option<Pause> {
-        let port = local_port(text)?;
-        let name = self
-            .records
-            .lock()
-            .get(id)?
-            .iter()
-            .find_map(|(name, record)| {
-                if name != "dev:vite" {
-                    return None;
-                }
-                let process = record.running.as_ref()?;
-                (port_holders(&process.group, port) == PortHolders::Server).then(|| name.clone())
-            })?;
-        self.pause(id, &name)
     }
 }
 
@@ -111,18 +96,54 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    #[test]
+    #[ignore = "Child process of the Vite ownership test"]
+    fn vite_listener() {
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        std::fs::write(
+            std::env::var_os("VITE_TEST_ADDRESS").unwrap(),
+            format!("https://{}", socket.local_addr().unwrap()),
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    }
+
+    async fn pause_listener(processes: &Supervisor, marker: &Path) -> Pause {
+        use std::time::Duration;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Ok(url) = std::fs::read_to_string(marker)
+                    && let Some(pause) = processes.pause_vite("site", &url)
+                {
+                    return pause;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("Vite must own the listener before it is paused")
+    }
+
     #[tokio::test]
     async fn pause_resumes_only_the_process_that_was_sharing() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("hot");
         let processes = Supervisor::default();
-        let mut cmd = std::process::Command::new("/bin/sh");
-        cmd.args(["-c", "sleep 30"]);
-        processes.start("site", "dev:vite", cmd, None).unwrap();
-        let guard = processes.pause("site", "dev:vite").unwrap();
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--ignored",
+            "--exact",
+            "domain::projects::processes::sharing::tests::vite_listener",
+        ])
+        .env("VITE_TEST_ADDRESS", &marker);
+        processes.start("site", VITE, cmd, None).unwrap();
+        let foreign = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}", foreign.local_addr().unwrap());
+        assert!(processes.pause_vite("site", &url).is_none());
+        let guard = pause_listener(&processes, &marker).await;
         assert_eq!(processes.views("site")[0].status, Status::Paused);
         drop(guard);
-        assert!(processes.is_running("site", "dev:vite"));
-        let guard = processes.pause("site", "dev:vite").unwrap();
+        let guard = pause_listener(&processes, &marker).await;
         processes.stop("site", None);
         drop(guard);
         assert!(processes.views("site").is_empty());
