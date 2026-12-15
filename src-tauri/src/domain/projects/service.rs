@@ -61,6 +61,10 @@ impl ProjectService {
         self.project_repo.get_by_id(id).await
     }
 
+    pub async fn detect_server(&self, id: &str) -> Result<Project> {
+        self.project_repo.detect_server(id).await
+    }
+
     /// Gets a project by path if it exists.
     pub async fn get_project_by_path(&self, path: &str) -> Result<Option<Project>> {
         self.project_repo.get_by_path(path).await

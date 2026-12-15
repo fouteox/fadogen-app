@@ -134,6 +134,7 @@ pub struct Project {
     /// Loopback port of the admin API of the Caddy inside the project's
     /// native Octane server, allocated and kept with [`Project::octane_port`].
     pub octane_admin_port: Option<u16>,
+    pub server: super::server::ProjectServer,
     /// Whether the project was created through Fadogen in Container mode:
     /// born switched on (ADR 0017). The intent lives in the row, a birth
     /// gesture failing before any reference copy lands must never silently

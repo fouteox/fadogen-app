@@ -230,6 +230,12 @@ pub async fn acknowledge_project_mode_notice(
     Ok(state.projects.service.get_project(&id).await?)
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn detect_project_server(id: String, state: State<'_, AppState>) -> Result<Project> {
+    Ok(state.projects.service.detect_server(&id).await?)
+}
+
 /// Sets the project's Octane opt-in (ADR 0014, ADR 0028): the flag is
 /// persisted, then a native project's own Octane server starts or stops and
 /// the Proxy local follows it, and the recorded pod, if any, in Container

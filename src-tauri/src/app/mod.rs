@@ -157,6 +157,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::projects::list_projects,
             crate::commands::projects::get_project,
             crate::commands::projects::update_project,
+            crate::commands::projects::detect_project_server,
             crate::commands::projects::set_project_octane,
             crate::commands::services::native_octane::get_native_octane_state,
             crate::commands::services::native_octane::restart_native_octane_server,
