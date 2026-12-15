@@ -4,6 +4,7 @@ use super::error::{ProjectError, Result as ProjectResult};
 pub(crate) mod waiting;
 use super::server;
 pub mod plan;
+pub mod sharing;
 
 use crate::domain::services::core::supervised::{Captured, Output, PortHolders};
 use parking_lot::Mutex;
@@ -19,6 +20,7 @@ const BUILD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 pub enum Status {
     Starting,
     Stopped,
+    Paused,
     Running,
     Exited { reason: String },
 }
@@ -33,6 +35,7 @@ pub struct ProcessView {
 struct Record {
     #[cfg(unix)]
     instance: uuid::Uuid,
+    command: Command,
     running: Option<Captured>,
     status: Status,
     output: Output,
@@ -44,6 +47,21 @@ struct Record {
 }
 
 impl Record {
+    fn restart(&mut self, id: &str, name: &str) -> std::io::Result<()> {
+        self.stop();
+        let process =
+            Captured::spawn(&mut self.command, format!("[{id}/{name}]")).inspect_err(|error| {
+                self.status = Status::Exited {
+                    reason: error.to_string(),
+                };
+            })?;
+        self.output = process.output.clone();
+        self.running = Some(process);
+        self.status = Status::Starting;
+        self.started = Instant::now();
+        Ok(())
+    }
+
     fn publish(&self, status: Option<&Status>) {
         let Some(pages) = &self.pages else { return };
         let lines = if matches!(status, Some(Status::Starting | Status::Exited { .. })) {
@@ -253,7 +271,7 @@ impl Supervisor {
         &self,
         id: &str,
         name: &str,
-        cmd: &mut Command,
+        mut cmd: Command,
         port: Option<u16>,
     ) -> std::io::Result<()> {
         let mut records = self.records.lock();
@@ -264,7 +282,10 @@ impl Supervisor {
             ));
         }
         let project = records.entry(id.into()).or_default();
-        if project.get(name).is_some_and(|r| r.running.is_some()) {
+        if project
+            .get(name)
+            .is_some_and(|r| r.running.is_some() || r.status == Status::Paused)
+        {
             return Ok(());
         }
         #[cfg(unix)]
@@ -278,7 +299,7 @@ impl Supervisor {
         if let Some(pages) = &pages {
             pages.publish(Some(&Status::Starting), &[])?;
         }
-        let process = Captured::spawn(cmd, format!("[{id}/{name}]")).inspect_err(|error| {
+        let process = Captured::spawn(&mut cmd, format!("[{id}/{name}]")).inspect_err(|error| {
             if let Some(pages) = &pages {
                 let _ = pages.publish(
                     Some(&Status::Exited {
@@ -294,6 +315,7 @@ impl Supervisor {
             Record {
                 #[cfg(unix)]
                 instance,
+                command: cmd,
                 status: Status::Starting,
                 output: process.output.clone(),
                 port,
@@ -324,7 +346,9 @@ impl Supervisor {
                     }
                     record.poll();
                     record.publish(Some(&record.status));
-                    record.running.is_some() || record.watcher.is_some()
+                    record.running.is_some()
+                        || record.watcher.is_some()
+                        || record.status == Status::Paused
                 });
                 if !matches!(poll.await, Ok(true)) {
                     break;
@@ -339,7 +363,6 @@ impl Supervisor {
         id: &str,
         name: &str,
         root: &std::path::Path,
-        command: Command,
         filter: plan::Command,
     ) -> crate::domain::services::error::Result<()> {
         use crate::domain::services::{error::ServiceError, mode::octane::watch_project};
@@ -352,7 +375,6 @@ impl Supervisor {
         };
         let weak = Arc::downgrade(&self.records);
         let generation = record.generation.clone();
-        let command = Mutex::new(command);
         let (id, name) = (id.to_owned(), name.to_owned());
         let slug = id.clone();
         let reload: crate::domain::services::mode::octane::OctaneReload = Arc::new(move || {
@@ -370,19 +392,9 @@ impl Supervisor {
                 if !Arc::ptr_eq(&record.generation, &generation) {
                     return Ok(());
                 }
-                record.stop();
-                let process = Captured::spawn(&mut command.lock(), format!("[{id}/{name}]"))
-                    .map_err(|error| {
-                        record.status = Status::Exited {
-                            reason: error.to_string(),
-                        };
-                        ServiceError::InitFailed(error.to_string())
-                    })?;
-                record.output = process.output.clone();
-                record.running = Some(process);
-                record.status = Status::Starting;
-                record.started = Instant::now();
-                Ok(())
+                record
+                    .restart(&id, &name)
+                    .map_err(|error| ServiceError::InitFailed(error.to_string()))
             };
             Box::pin(std::future::ready(restart()))
         });
@@ -486,7 +498,7 @@ mod tests {
         ] {
             let mut command = Command::new("/bin/sh");
             command.args(["-c", script]);
-            supervisor.start("shop", name, &mut command, None).unwrap();
+            supervisor.start("shop", name, command, None).unwrap();
         }
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -513,9 +525,7 @@ mod tests {
         assert!(supervisor.activity().is_empty());
         let mut restart = Command::new("/bin/sh");
         restart.args(["-c", "sleep 30"]);
-        supervisor
-            .start("shop", "server", &mut restart, None)
-            .unwrap();
+        supervisor.start("shop", "server", restart, None).unwrap();
         assert!(supervisor.is_running("shop", "server"));
         supervisor.stop_all().await;
         assert!(supervisor.views("shop").is_empty());
