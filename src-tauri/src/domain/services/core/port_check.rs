@@ -2,6 +2,8 @@
 //!
 //! Uses netstat2 for cross-platform port detection (macOS, Linux, Windows).
 
+mod owner;
+
 use crate::domain::services::error::{Result, ServiceError};
 use log::{debug, warn};
 use netstat2::{AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, TcpState, get_sockets_info};
@@ -151,11 +153,40 @@ pub fn require_available(port: u16, service_name: &str) -> Result<()> {
 /// that run, and the command that lists each registration, issue #491.
 pub fn port_in_use(user: &PortUser) -> ServiceError {
     if cfg!(windows) && user.pid == SYSTEM_PID {
-        return held_by_system(user.port, &running_services());
+        let names: Vec<_> = running_services()
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+        return held_by_system(user.port, &names);
     }
-    ServiceError::PortInUse {
-        port: user.port,
-        process_info: format!("{} (PID {})", user.process_name, user.pid),
+    let port = user.port;
+    let process_info = format!("{} (PID {})", user.process_name, user.pid);
+    match owner::identify(user) {
+        Some(owner::Owner::Engine(service)) => ServiceError::PortPublished {
+            port,
+            process_info,
+            service,
+            command: published_port_command(port),
+        },
+        Some(owner::Owner::Service(service, command)) => ServiceError::PortManaged {
+            port,
+            process_info,
+            service,
+            command,
+        },
+        None => ServiceError::PortInUse { port, process_info },
+    }
+}
+
+// Docker's publish filter matches the container port. Each line of docker
+// port ends with the actual host binding, including for IPv6 and port ranges.
+fn published_port_command(port: u16) -> String {
+    if cfg!(windows) {
+        format!("docker ps -q | Where-Object {{ (docker port $_) -match '/tcp -> .*:{port}$' }}")
+    } else {
+        format!(
+            "docker ps -q | while read -r id; do if docker port \"$id\" | grep -Eq '/tcp -> .*:{port}$'; then echo \"$id\"; fi; done"
+        )
     }
 }
 
@@ -165,15 +196,15 @@ const SYSTEM_PID: u32 = 4;
 /// The names of the Windows services running now, none when they cannot be
 /// listed: the error then gives the command that lists the programs.
 #[cfg(windows)]
-fn running_services() -> Vec<String> {
-    crate::infra::windows_services::running_service_names().unwrap_or_else(|e| {
+fn running_services() -> Vec<(u32, String)> {
+    crate::infra::windows_services::running_services().unwrap_or_else(|e| {
         warn!("[PortCheck] The running services of Windows could not be listed: {e}");
         Vec::new()
     })
 }
 
 #[cfg(not(windows))]
-fn running_services() -> Vec<String> {
+fn running_services() -> Vec<(u32, String)> {
     Vec::new()
 }
 

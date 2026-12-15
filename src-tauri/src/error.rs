@@ -72,6 +72,13 @@ pub(crate) enum ErrorArgs {
         #[serde(rename = "processInfo")]
         process_info: String,
     },
+    ManagedPort {
+        port: u16,
+        #[serde(rename = "processInfo")]
+        process_info: String,
+        service: String,
+        command: String,
+    },
     PortPrograms {
         port: u16,
         programs: String,
@@ -244,6 +251,36 @@ impl ErrorInfo for ServiceError {
                 ErrorArgs::PortInUse {
                     port: *port,
                     process_info: process_info.clone(),
+                },
+            ),
+            Self::PortManaged {
+                port,
+                process_info,
+                service,
+                command,
+            } => (
+                "portManaged",
+                "Port {{port}} is already in use by {{processInfo}}. To stop the {{service}} service and disable automatic startup, run `{{command}}`.",
+                ErrorArgs::ManagedPort {
+                    port: *port,
+                    process_info: process_info.clone(),
+                    service: (*service).into(),
+                    command: command.clone(),
+                },
+            ),
+            Self::PortPublished {
+                port,
+                process_info,
+                service,
+                command,
+            } => (
+                "portPublished",
+                "Port {{port}} is already in use by {{processInfo}}. Use `{{command}}` to find the container and stop it, or quit {{service}}.",
+                ErrorArgs::ManagedPort {
+                    port: *port,
+                    process_info: process_info.clone(),
+                    service: (*service).into(),
+                    command: command.clone(),
                 },
             ),
             Self::PortHeldBySystemWithHttpSysClients { port, programs } => (
