@@ -27,27 +27,11 @@ jobs:
   probe:
     runs-on: windows-2025
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
           package-manager-cache: false
-      - shell: pwsh
-        run: |
-          cd $env:TEMP
-          git clone --depth=1 https://github.com/laravel/go starter
-          cd starter
-          npm ci
-          $env:APP_URL='https://site.dev.localhost'
-          $env:LARAVEL_BYPASS_ENV_CHECK='1'
-          $env:DEBUG='vite:resolve,vite:load,vite:transform,vite:time'
-          $env:VITE_DEV_SERVER_CERT="$pwd\server.crt"
-          $env:VITE_DEV_SERVER_KEY="$pwd\server.key"
-          openssl req -x509 -newkey rsa:2048 -nodes -keyout server.key -out server.crt -subj /CN=localhost
-          $dir = Join-Path $env:TEMP 'vite-test'
-          foreach ($dest in @($pwd.Path)) {
-            $p=Start-Process cmd.exe -ArgumentList '/c npm run dev:vite' -NoNewWindow -PassThru
-            Start-Sleep 10
-            Get-Content public/hot
-            curl.exe -ski https://localhost:5173/@vite/client | Select-Object -First 20
-            taskkill /t /f /pid $p.Id
-          }
+      - run: node scripts/cold-starters.mjs

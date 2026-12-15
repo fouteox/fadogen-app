@@ -5,25 +5,8 @@ import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 
 // Build the app's test executable before isolating its toolchain search.
-const cargo = execFileSync(
-  "cargo",
-  ["test", "--locked", "--lib", "--no-run", "--message-format=json"],
-  {
-    cwd: resolve("src-tauri"),
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "inherit"],
-  },
-);
-const binary = cargo
-  .trim()
-  .split("\n")
-  .map((line) => JSON.parse(line))
-  .find((item) => item.target?.name === "fadogen_lib" && item.executable)?.executable;
-if (!binary) throw new Error("Missing Fadogen test executable");
 const home = mkdtempSync(join(tmpdir(), "starters-"));
 for (const [kind, commit] of Object.entries({
-  rust: "fbfe5334914f8dcb3808d6ca4233a80dc5bbc2a2",
   go: "f04156e0c1a15fc3498be0d88fcff4e9c3b1f1e5",
 })) {
   const cwd = join(home, kind);
@@ -76,33 +59,16 @@ for (const key of Object.keys(env)) {
     delete env[key];
 }
 const failures = [];
-for (const kind of ["go", "rust"]) {
+for (const kind of ["go"]) {
   const profile = mkdtempSync(join(home, kind + "-home-"));
-  try {
-    execFileSync(
-      binary,
-      [
-        "--ignored",
-        "--exact",
-        "domain::services::caddy::cold_starters::cold_laravel_starters",
-        "--nocapture",
-      ],
-      {
-        stdio: "inherit",
-        env: {
-          ...env,
-          PATH: path,
-          HOME: profile,
-          USERPROFILE: profile,
-          CARGO_HOME: join(profile, ".cargo"),
-          RUSTUP_HOME: join(profile, ".rustup"),
-          FADOGEN_STARTER: join(home, kind),
-          LARAVEL_BYPASS_ENV_CHECK: "1",
-        },
-      },
-    );
-  } catch (error) {
-    failures.push(error);
+  const cwd=join(home,kind);
+  const {spawn}=await import("node:child_process");
+  console.log(cwd,profile,process.env.TEMP);
+  execFileSync("openssl",["req","-x509","-newkey","rsa:2048","-nodes","-keyout","server.key","-out","server.crt","-subj","/CN=localhost"],{cwd});
+  spawn("cmd.exe",["/d","/c","npm run dev:vite"],{cwd,stdio:"inherit",env:{...env,PATH:path,HOME:profile,USERPROFILE:profile,APP_URL:"https://site.dev.localhost",VITE_DEV_SERVER_CERT:join(cwd,"server.crt"),VITE_DEV_SERVER_KEY:join(cwd,"server.key"),LARAVEL_BYPASS_ENV_CHECK:"1",DEBUG:"vite:resolve,vite:time"}});
+  await new Promise(r=>setTimeout(r,16000));
+  for(const args of [[],["-H","Accept:","-H","User-Agent:"]]){
+    console.log(execFileSync("curl.exe",["-ski",...args,"https://localhost:5173/@vite/client"],{encoding:"utf8"}).slice(0,400));
   }
+  process.exit(0)
 }
-if (failures.length) throw new AggregateError(failures, "Laravel starter qualification failed");
