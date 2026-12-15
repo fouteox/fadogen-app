@@ -26,6 +26,7 @@ export const projectKeys = {
   list: () => [...projectKeys.all, "list"] as const,
   detail: (id: string) => [...projectKeys.all, "detail", id] as const,
   activity: () => [...projectKeys.all, "activity"] as const,
+  proxyNotice: (id: string) => [...projectKeys.all, "proxyNotice", id] as const,
   processes: (id: string) => [...projectKeys.all, "processes", id] as const,
   nativeOctane: (id: string) => [...projectKeys.all, "native-octane", id] as const,
 };
