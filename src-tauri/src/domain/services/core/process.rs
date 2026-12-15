@@ -392,38 +392,6 @@ pub struct SpawnedProcess {
     pub pid: u32,
 }
 
-/// A singleton's child between its spawn and its recording. Dropped with the
-/// child still in it, a start abandoned during the readiness wait, it kills
-/// the child and removes its PID file: the slot is empty, so nothing else
-/// would.
-struct StartingChild {
-    /// `Some` until [`StartingChild::release`], which consumes the guard.
-    child: Option<Child>,
-    service: ServiceId,
-}
-
-impl StartingChild {
-    fn child_mut(&mut self) -> &mut Child {
-        self.child.as_mut().expect("held until release")
-    }
-
-    /// Hands the child over and disarms the guard.
-    fn release(mut self) -> Child {
-        self.child.take().expect("held until release")
-    }
-}
-
-impl Drop for StartingChild {
-    fn drop(&mut self) {
-        let Some(mut child) = self.child.take() else {
-            return;
-        };
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = pid::remove_pid_file(self.service.as_str());
-    }
-}
-
 /// How long a singleton is given to listen on its port.
 pub const SINGLETON_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -489,12 +457,14 @@ pub async fn spawn_singleton<R: Send + Sync>(
     }
 
     let startup_stderr = StartupStderr::default();
-    let mut starting = StartingChild {
-        child: Some(child),
-        service,
-    };
+    // A cancelled readiness wait must reap the unregistered child and its PID file.
+    let mut starting = scopeguard::guard(child, |mut child| {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = pid::remove_pid_file(service.as_str());
+    });
     setup_process_logging(
-        starting.child_mut(),
+        &mut starting,
         &startup_stderr,
         LoggingConfig {
             emitter,
@@ -507,14 +477,14 @@ pub async fn spawn_singleton<R: Send + Sync>(
     );
 
     let outcome = wait_until_ready(
-        starting.child_mut(),
+        &mut starting,
         service.display_name(),
         &startup_stderr,
         ready_timeout,
         || is_ready(pid),
     )
     .await;
-    let mut child = starting.release();
+    let mut child = scopeguard::ScopeGuard::into_inner(starting);
 
     if let Err(e) = outcome {
         let _ = tokio::task::spawn_blocking(move || {

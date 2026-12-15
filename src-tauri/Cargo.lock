@@ -2365,6 +2365,7 @@ dependencies = [
  "russh",
  "russh-sftp",
  "schannel",
+ "scopeguard",
  "security-framework",
  "security-framework-sys",
  "serde",

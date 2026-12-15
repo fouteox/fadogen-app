@@ -34,21 +34,21 @@ use thiserror::Error;
 /// word written into a script is read again by every `trap`, `eval` or
 /// nested `sh -c` that carries it, one more level each time.
 pub(crate) fn shell_quote(value: &str) -> String {
-    String::from_utf8(quote_bytes(value.as_bytes())).expect("quoting keeps UTF-8 intact")
+    format!("'{}'", value.replace('\'', ESCAPED_QUOTE))
 }
 
-fn quote_bytes(value: &[u8]) -> Vec<u8> {
-    let mut quoted = Vec::with_capacity(value.len() + 2);
-    quoted.push(b'\'');
+const ESCAPED_QUOTE: &str = r"'\''";
+
+fn append_quoted(text: &mut Vec<u8>, value: &[u8]) {
+    text.push(b'\'');
     for &byte in value {
         if byte == b'\'' {
-            quoted.extend_from_slice(b"'\\''");
+            text.extend_from_slice(ESCAPED_QUOTE.as_bytes());
         } else {
-            quoted.push(byte);
+            text.push(byte);
         }
     }
-    quoted.push(b'\'');
-    quoted
+    text.push(b'\'');
 }
 
 /// Variables a script may not assign: the shell reads them itself, and a
@@ -153,14 +153,14 @@ impl Script {
         for (name, value) in &self.vars {
             text.extend_from_slice(name.as_bytes());
             text.push(b'=');
-            text.extend_from_slice(&quote_bytes(value));
+            append_quoted(&mut text, value);
             text.push(b'\n');
         }
         if !self.args.is_empty() {
             text.extend_from_slice(b"set --");
             for value in &self.args {
                 text.push(b' ');
-                text.extend_from_slice(&quote_bytes(value));
+                append_quoted(&mut text, value);
             }
             text.push(b'\n');
         }
