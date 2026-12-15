@@ -313,6 +313,7 @@ export const commands = {
 	getProject: (id: string) => typedError<Project, AppError>(__TAURI_INVOKE("get_project", { id })),
 	/**  Updates a project's PHP version. */
 	updateProject: (id: string, phpVersion: string | null) => typedError<Project, AppError>(__TAURI_INVOKE("update_project", { id, phpVersion })),
+	detectProjectServer: (id: string) => typedError<Project, AppError>(__TAURI_INVOKE("detect_project_server", { id })),
 	/**
 	 *  Sets the project's Octane opt-in (ADR 0014, ADR 0028): the flag is
 	 *  persisted, then a native project's own Octane server starts or stops and
@@ -1414,9 +1415,7 @@ export type PhpVersion = {
 	update_available: boolean,
 };
 
-export type PkiStatus = { status: "Ready" } | 
-/**  Variant is never constructed on non-Linux platforms. */
-{ status: "MissingCertutil"; install_command: string } | { status: "NeedsInstallation" };
+export type PkiStatus = { status: "Ready" } | { status: "MissingCertutil"; install_command: string } | { status: "NeedsInstallation" };
 
 /**  State of the Engine as shown on the dashboard. */
 export type PodmanStatus = {
@@ -1498,6 +1497,7 @@ export type Project = {
 	 *  native Octane server, allocated and kept with [`Project::octane_port`].
 	 */
 	octane_admin_port: number | null,
+	server: ProjectServer,
 	/**
 	 *  Whether the project was created through Fadogen in Container mode:
 	 *  born switched on (ADR 0017). The intent lives in the row, a birth
@@ -1568,6 +1568,8 @@ export type ProjectPodState = {
 	 */
 	carriesSchemaDump: boolean,
 };
+
+export type ProjectServer = "php" | "laravel-rust" | "laravel-go" | "custom";
 
 /**  What ties a Unit to the project that deposited it. */
 export type ProjectUnit = {

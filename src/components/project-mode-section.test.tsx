@@ -44,6 +44,7 @@ function project(mode: DevMode): Project {
     container_port: mode === DEV_MODE.CONTAINER ? 49152 : null,
     octane_port: null,
     octane_admin_port: null,
+    server: "php",
     container_born_on: false,
     octane: false,
     created_at: "2026-09-18T00:00:00Z",
