@@ -798,7 +798,7 @@ async fn create_laravel_project_inner(
     let project = state
         .projects
         .service
-        .create_project(CreateProjectRequest {
+        .reserve_php_project(CreateProjectRequest {
             name: request.project_name.clone(),
             path: project_path_str,
             watched_directory_id: Some(request.directory.clone()),
@@ -1000,7 +1000,7 @@ async fn create_symfony_project_inner(
     let project = state
         .projects
         .service
-        .create_project(CreateProjectRequest {
+        .reserve_php_project(CreateProjectRequest {
             name: request.project_name.clone(),
             path: project_path_str,
             watched_directory_id: Some(request.directory.clone()),

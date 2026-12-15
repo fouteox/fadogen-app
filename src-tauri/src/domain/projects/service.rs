@@ -4,6 +4,7 @@ use super::error::ProjectError;
 use super::model::VERSION_DEFAULT;
 use super::model::{CreateProjectRequest, Project, WatchedDirectory};
 use super::repository::{SqliteProjectRepository, SqliteWatchedDirectoryRepository};
+use super::server::ProjectServer;
 use crate::domain::projects::DevMode;
 use crate::domain::services::caddy::{self, RunningCaddy};
 use crate::domain::services::php::{self, RunningFpm};
@@ -99,6 +100,19 @@ impl ProjectService {
 
     /// Creates a new project with a unique hostname.
     pub async fn create_project(&self, request: CreateProjectRequest) -> Result<Project> {
+        self.register(request, None).await
+    }
+
+    /// Laravel and Symfony reserve their hostname before their entry point exists.
+    pub async fn reserve_php_project(&self, request: CreateProjectRequest) -> Result<Project> {
+        self.register(request, Some(ProjectServer::Php)).await
+    }
+
+    async fn register(
+        &self,
+        request: CreateProjectRequest,
+        server: Option<ProjectServer>,
+    ) -> Result<Project> {
         if self
             .project_repo
             .get_by_path(&request.path)
@@ -110,10 +124,18 @@ impl ProjectService {
 
         let local_url = self.unique_local_url(&request.name).await?;
 
-        let project = self
-            .project_repo
-            .create(request, &local_url, VERSION_DEFAULT)
-            .await?;
+        let project = match server {
+            Some(kind) => {
+                self.project_repo
+                    .create_with_server(request, &local_url, VERSION_DEFAULT, kind)
+                    .await?
+            }
+            None => {
+                self.project_repo
+                    .create(request, &local_url, VERSION_DEFAULT)
+                    .await?
+            }
+        };
         // A Native project in the tree of a Container one keeps its
         // terminal on the host from its first run.
         self.rewrite_project_index().await;
@@ -553,6 +575,28 @@ mod tests {
             .await
             .expect("create project");
         slug_from_local_url(&project).expect("a generated local URL")
+    }
+
+    #[sqlx::test]
+    async fn php_generation_reserves_a_php_project_before_scaffolding(pool: SqlitePool) {
+        let service = ProjectService::new(pool);
+        let parent = tempfile::tempdir().unwrap();
+        let project = service
+            .reserve_php_project(CreateProjectRequest {
+                name: "shop".into(),
+                path: parent.path().join("shop").display().to_string(),
+                watched_directory_id: None,
+                mode: DevMode::Native,
+                container_born_on: false,
+                octane: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(project.server, ProjectServer::Php);
+        assert_eq!(
+            service.get_project(&project.id).await.unwrap().server,
+            ProjectServer::Php
+        );
     }
 
     #[sqlx::test]

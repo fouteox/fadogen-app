@@ -96,6 +96,17 @@ impl SqliteProjectRepository {
             DevMode::Native => detect(request.path.as_ref()).await?,
             DevMode::Container => ProjectServer::Php,
         };
+        self.create_with_server(request, local_url, php_version, server)
+            .await
+    }
+
+    pub(super) async fn create_with_server(
+        &self,
+        request: CreateProjectRequest,
+        local_url: &str,
+        php_version: &str,
+        server: ProjectServer,
+    ) -> Result<Project> {
         let id = Uuid::new_v4().to_string();
         let now = crate::infra::now_rfc3339();
 

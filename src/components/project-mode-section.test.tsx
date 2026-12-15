@@ -5,8 +5,9 @@ import type { NativeSwitchPlan, Settings } from "@/bindings";
 import { EMPTY_NATIVE_PLAN } from "@/lib/native-plan";
 import { modeKeys, settingsKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
+import { projectFixture } from "@/test/project";
 import { fullProject, modeStatus } from "@/test/units";
-import { DEV_MODE, type DevMode, type Project } from "@/types";
+import { DEV_MODE, type DevMode } from "@/types";
 import { ProjectModeSection } from "./project-mode-section";
 
 const NOTE = {
@@ -28,29 +29,6 @@ const SETTINGS: Settings = {
   acmeEmail: null,
   modeDataNoticeAcknowledged: false,
 };
-
-function project(mode: DevMode): Project {
-  return {
-    id: "11112222-3333-4444-5555-666677778888",
-    path: "/Users/dev/Sites/app",
-    name: "app",
-    local_url: "https://app.dev.localhost",
-    php_version: "8.4",
-    watched_directory_id: null,
-    mode,
-    mode_notice_acknowledged: true,
-    sharing_password: null,
-    sharing_password_hash: null,
-    container_port: mode === DEV_MODE.CONTAINER ? 49152 : null,
-    octane_port: null,
-    octane_admin_port: null,
-    server: "php",
-    container_born_on: false,
-    octane: false,
-    created_at: "2026-09-18T00:00:00Z",
-    updated_at: "2026-09-18T00:00:00Z",
-  };
-}
 
 afterEach(() => {
   // The mock runtime is global: left standing, it would answer the next
@@ -79,7 +57,7 @@ async function renderSection(
   const client = testQueryClient();
   client.setQueryData(modeKeys.status(), modeStatus(fullProject()));
   client.setQueryData(settingsKeys.all, SETTINGS);
-  return renderWithProviders(<ProjectModeSection project={project(mode)} />, { language, client });
+  return renderWithProviders(<ProjectModeSection project={projectFixture(mode)} />, { language, client });
 }
 
 describe("what a project's page says of the Container mode", () => {
