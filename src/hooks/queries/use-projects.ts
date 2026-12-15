@@ -24,6 +24,10 @@ function useUpdateProjectCache() {
   };
 }
 
+export function usePrepareLaravelCli(id: string) {
+  return useMutation({ mutationFn: () => api.prepareLaravelCli(id) });
+}
+
 export function usePrepareProjectGo(id: string) {
   return useMutation({ mutationFn: () => api.prepareProjectGo(id) });
 }
