@@ -57,17 +57,25 @@ pub(super) fn identify(user: &PortUser) -> Option<Owner> {
     {
         windows_service(path, user.pid, &super::running_services())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        if let Some(owner) = brew(path) {
-            return Some(owner);
+        let formula = formula(path)?;
+        let listing = std::process::Command::new("/bin/launchctl")
+            .arg("list")
+            .output()
+            .ok()?;
+        if !listing.status.success() {
+            return None;
         }
-        #[cfg(target_os = "linux")]
-        if let Ok(groups) = std::fs::read_to_string(format!("/proc/{}/cgroup", user.pid)) {
-            return systemd(&groups);
-        }
-        None
+        launchd_service(formula, user.pid, &String::from_utf8_lossy(&listing.stdout))
     }
+    #[cfg(target_os = "linux")]
+    {
+        let groups = std::fs::read_to_string(format!("/proc/{}/cgroup", user.pid)).ok()?;
+        systemd(path, &groups)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    None
 }
 
 fn forwarder(path: &str) -> Option<&'static str> {
@@ -97,8 +105,8 @@ fn forwarder(path: &str) -> Option<&'static str> {
     }
 }
 
-#[cfg(any(not(windows), test))]
-fn brew(path: &str) -> Option<Owner> {
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn formula(path: &str) -> Option<&str> {
     let (formula, _) = [
         "/opt/homebrew/Cellar/",
         "/usr/local/Cellar/",
@@ -107,16 +115,32 @@ fn brew(path: &str) -> Option<Owner> {
     .iter()
     .find_map(|prefix| path.strip_prefix(prefix))?
     .split_once('/')?;
-    if !safe_name(formula) {
-        return None;
-    }
-    Some(Owner::Service(
-        "Homebrew",
-        format!("brew services stop {formula}"),
-    ))
+    safe_name(formula).then_some(formula)
 }
 
-#[cfg(any(not(windows), test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn brew_service(formula: &str) -> Owner {
+    Owner::Service("Homebrew", format!("brew services stop {formula}"))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn launchd_service(formula: &str, pid: u32, listing: &str) -> Option<Owner> {
+    // launchctl list reports PID, last exit status and label in the caller's domain.
+    let label = format!("sh.brew.{formula}");
+    let legacy = format!("homebrew.mxcl.{formula}");
+    listing
+        .lines()
+        .any(|line| {
+            let mut fields = line.split_whitespace();
+            fields.next().and_then(|value| value.parse::<u32>().ok()) == Some(pid)
+                && fields
+                    .nth(1)
+                    .is_some_and(|job| job == label || job == legacy)
+        })
+        .then(|| brew_service(formula))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn safe_name(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && name
@@ -125,7 +149,7 @@ fn safe_name(name: &str) -> bool {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn systemd(groups: &str) -> Option<Owner> {
+fn systemd(exe: &str, groups: &str) -> Option<Owner> {
     let path = groups.lines().find_map(|line| {
         line.strip_prefix("0::")
             .or_else(|| line.split_once(":name=systemd:").map(|(_, path)| path))
@@ -134,9 +158,16 @@ fn systemd(groups: &str) -> Option<Owner> {
     if !unit.ends_with(".service") || !safe_name(unit) {
         return None;
     }
+    let user_unit = path.starts_with("/user.slice/") && path.contains(".service/");
+    if let Some(formula) = formula(exe) {
+        return (user_unit
+            && (unit == format!("sh.brew.{formula}.service")
+                || unit == format!("homebrew.{formula}.service")))
+        .then(|| brew_service(formula));
+    }
     let command = if path.starts_with("/system.slice/") {
         "sudo systemctl"
-    } else if path.starts_with("/user.slice/") && path.contains(".service/") {
+    } else if user_unit {
         "systemctl --user"
     } else {
         return None;
@@ -186,9 +217,15 @@ mod tests {
             process_name: "com.docker.backend".into(),
             exe_path: Some("/Applications/Docker.app/Contents/MacOS/com.docker.backend".into()),
         };
-        assert!(
-            matches!(port_in_use(&user), ServiceError::PortPublished {service:"Docker Desktop",command,..} if command == "docker ps --filter publish=3306")
-        );
+        let ServiceError::PortPublished {
+            service, command, ..
+        } = port_in_use(&user)
+        else {
+            panic!("expected a published port");
+        };
+        assert_eq!(service, "Docker Desktop");
+        assert!(command.contains("docker port"));
+        assert!(command.contains("/tcp -> .*:3306$"));
         user.pid = 0;
         user.exe_path = None;
         assert!(matches!(
@@ -197,19 +234,78 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn docker_lookup_matches_only_the_tcp_host_port() {
+        let fixture = r#"
+            docker() {
+                case "$1:$2" in
+                    ps:-q) printf '%s\n' web ipv6 reversed udp other ;;
+                    port:web) echo '80/tcp -> 0.0.0.0:8080' ;;
+                    port:ipv6) echo '443/tcp -> [::]:8080' ;;
+                    port:reversed) echo '8080/tcp -> 127.0.0.1:80' ;;
+                    port:udp) echo '80/udp -> 0.0.0.0:8080' ;;
+                    port:other) echo '80/tcp -> 0.0.0.0:18080' ;;
+                esac
+            }
+        "#;
+        let command = super::super::published_port_command(8080);
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &format!("{fixture}\n{command}")])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"web\nipv6\n");
+    }
+
     #[test]
     fn cellar_preserves_the_versioned_formula() {
         for prefix in ["/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew"] {
             assert_eq!(
-                brew(&format!("{prefix}/Cellar/mysql@8.4/8.4.1/bin/mysqld")),
-                Some(Owner::Service(
-                    "Homebrew",
-                    "brew services stop mysql@8.4".into()
-                ))
+                formula(&format!("{prefix}/Cellar/mysql@8.4/8.4.1/bin/mysqld")),
+                Some("mysql@8.4")
             );
         }
-        assert_eq!(brew("/tmp/Cellar/mysql/bin/mysqld"), None);
-        assert_eq!(brew("/usr/local/Cellar/mysql;echo/bin/mysqld"), None);
+        assert_eq!(formula("/tmp/Cellar/mysql/bin/mysqld"), None);
+        assert_eq!(formula("/usr/local/Cellar/mysql;echo/bin/mysqld"), None);
+    }
+
+    #[test]
+    fn launchd_must_match_both_the_listener_and_the_formula() {
+        let listing = "PID Status Label\n812\t0\tsh.brew.php\n913 0 homebrew.mxcl.mysql@8.4\n- 0 sh.brew.redis";
+        assert_eq!(
+            launchd_service("php", 812, listing),
+            Some(brew_service("php"))
+        );
+        assert_eq!(
+            launchd_service("mysql@8.4", 913, listing),
+            Some(Owner::Service(
+                "Homebrew",
+                "brew services stop mysql@8.4".into()
+            ))
+        );
+        assert_eq!(launchd_service("php", 913, listing), None);
+        assert_eq!(launchd_service("php", 123, listing), None);
+        assert_eq!(launchd_service("php", 812, ""), None);
+    }
+
+    #[test]
+    fn linuxbrew_requires_the_matching_user_unit() {
+        let exe = "/home/linuxbrew/.linuxbrew/Cellar/php/8.4/bin/php";
+        let base = "0::/user.slice/user-501.slice/user@501.service/app.slice";
+        for label in ["sh.brew.php", "homebrew.php"] {
+            assert_eq!(
+                systemd(exe, &format!("{base}/{label}.service")),
+                Some(brew_service("php"))
+            );
+        }
+        assert_eq!(systemd(exe, &format!("{base}/terminal.scope")), None);
+        assert_eq!(systemd(exe, ""), None);
+        assert_eq!(
+            systemd(exe, &format!("{base}/sh.brew.php@8.3.service")),
+            None
+        );
+        assert_eq!(systemd(exe, &format!("{base}/terminal.service")), None);
     }
 
     #[test]
@@ -242,24 +338,30 @@ mod tests {
     #[test]
     fn systemd_selects_the_right_manager_and_skips_scopes() {
         assert_eq!(
-            systemd("0::/system.slice/mysql.service\n"),
+            systemd("", "0::/system.slice/mysql.service\n"),
             Some(Owner::Service(
                 "systemd",
                 "sudo systemctl disable --now mysql.service".into()
             ))
         );
         assert_eq!(
-            systemd("0::/user.slice/user-501.slice/user@501.service/app.slice/redis.service"),
+            systemd(
+                "",
+                "0::/user.slice/user-501.slice/user@501.service/app.slice/redis.service"
+            ),
             Some(Owner::Service(
                 "systemd",
                 "systemctl --user disable --now redis.service".into()
             ))
         );
         assert_eq!(
-            systemd("0::/user.slice/user-501.slice/user@501.service/app.slice/terminal.scope"),
+            systemd(
+                "",
+                "0::/user.slice/user-501.slice/user@501.service/app.slice/terminal.scope"
+            ),
             None
         );
-        assert_eq!(systemd("0::/system.slice/--bad.service"), None);
+        assert_eq!(systemd("", "0::/system.slice/--bad.service"), None);
     }
 
     #[test]

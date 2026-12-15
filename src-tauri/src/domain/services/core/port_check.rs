@@ -166,7 +166,7 @@ pub fn port_in_use(user: &PortUser) -> ServiceError {
             port,
             process_info,
             service,
-            command: format!("docker ps --filter publish={port}"),
+            command: published_port_command(port),
         },
         Some(owner::Owner::Service(service, command)) => ServiceError::PortManaged {
             port,
@@ -175,6 +175,18 @@ pub fn port_in_use(user: &PortUser) -> ServiceError {
             command,
         },
         None => ServiceError::PortInUse { port, process_info },
+    }
+}
+
+// Docker's publish filter matches the container port. Each line of docker
+// port ends with the actual host binding, including for IPv6 and port ranges.
+fn published_port_command(port: u16) -> String {
+    if cfg!(windows) {
+        format!("docker ps -q | Where-Object {{ (docker port $_) -match '/tcp -> .*:{port}$' }}")
+    } else {
+        format!(
+            "docker ps -q | while read -r id; do if docker port \"$id\" | grep -Eq '/tcp -> .*:{port}$'; then echo \"$id\"; fi; done"
+        )
     }
 }
 
