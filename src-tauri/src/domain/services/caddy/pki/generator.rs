@@ -220,10 +220,7 @@ fn generate_leaf(
         .map_err(|e| pki_error("Server cert signing", e))?;
 
     write_cert_and_key(cert_path, &cert.pem(), key_path, &key_pair.serialize_pem())?;
-    log::info!(
-        "[PKI] Generated server certificate: {}",
-        cert_path.display()
-    );
+    log::info!("[PKI] Generated server certificate");
 
     Ok(())
 }
@@ -266,7 +263,7 @@ mod tests {
             &std::net::Ipv6Addr::LOCALHOST.octets()
         )));
         assert_eq!(names.len(), 4);
-        assert_ne!(fs::read(key).unwrap(), fs::read(&paths.server_key).unwrap());
+        assert!(fs::read(key).unwrap() != fs::read(&paths.server_key).unwrap());
         assert_eq!(wildcard, fs::read(&paths.server_cert).unwrap());
         assert!(super::vite_certificate_at(&paths, "../unsafe").is_err());
     }
