@@ -24,6 +24,10 @@ function useUpdateProjectCache() {
   };
 }
 
+export function usePrepareProjectGo(id: string) {
+  return useMutation({ mutationFn: () => api.prepareProjectGo(id) });
+}
+
 export function usePrepareProjectRust(id: string) {
   return useMutation({ mutationFn: (action: RustAction) => api.prepareProjectRust(id, action) });
 }
