@@ -761,6 +761,7 @@ pub(crate) fn deleted_project_cleanup(
     let startup_error = state.startup_reconciliation_error.clone();
     let project_errors = state.project_reconciliation_errors.clone();
     let octane_watchers = state.projects.octane_watchers.clone();
+    let processes = state.projects.processes.clone();
     let native_octane = state.projects.native_octane.clone();
     std::sync::Arc::new(move || {
         let pool = pool.clone();
@@ -768,6 +769,7 @@ pub(crate) fn deleted_project_cleanup(
         let startup_error = startup_error.clone();
         let project_errors = project_errors.clone();
         let octane_watchers = octane_watchers.clone();
+        let processes = processes.clone();
         let native_octane = native_octane.clone();
         Box::pin(async move {
             // A deleted project's Octane watcher dies with its row, or it
@@ -780,6 +782,7 @@ pub(crate) fn deleted_project_cleanup(
                 Ok(projects) => {
                     let living: std::collections::HashSet<String> =
                         projects.into_iter().map(|p| p.id).collect();
+                    processes.retain_projects(&living);
                     octane_watchers
                         .write()
                         .await

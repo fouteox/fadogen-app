@@ -1,3 +1,5 @@
+#[cfg(unix)]
+mod orphans;
 use super::server;
 pub mod plan;
 
@@ -90,11 +92,31 @@ type Records = BTreeMap<String, BTreeMap<String, Record>>;
 
 #[derive(Clone, Default)]
 pub struct Supervisor {
+    #[cfg(unix)]
+    session: Arc<tokio::sync::OnceCell<uuid::Uuid>>,
     records: Arc<Mutex<Records>>,
     pub gestures: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Supervisor {
+    #[cfg(unix)]
+    pub async fn session(&self) -> crate::infra::error::Result<uuid::Uuid> {
+        self.session
+            .get_or_try_init(|| async {
+                tokio::task::spawn_blocking(orphans::begin)
+                    .await
+                    .map_err(|error| std::io::Error::other(error.to_string()))?
+            })
+            .await
+            .copied()
+    }
+
+    pub async fn identify(&self, _command: &mut Command) -> crate::infra::error::Result<()> {
+        #[cfg(unix)]
+        _command.env(orphans::OWNER, self.session().await?.to_string());
+        Ok(())
+    }
+
     pub fn is_running(&self, id: &str, name: &str) -> bool {
         self.records
             .lock()
@@ -188,17 +210,29 @@ impl Supervisor {
         let command = Mutex::new(command);
         let (id, name) = (id.to_owned(), name.to_owned());
         let slug = id.clone();
-        let reload = Arc::new(move || -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::domain::services::error::Result<()>> + Send>> {
+        let reload: crate::domain::services::mode::octane::OctaneReload = Arc::new(move || {
             let restart = || {
-                let Some(records) = weak.upgrade() else { return Ok(()) };
+                let Some(records) = weak.upgrade() else {
+                    return Ok(());
+                };
                 let mut records = records.lock();
-                let Some(record) = records.get_mut(&id).and_then(|project| project.get_mut(&name)) else { return Ok(()) };
-                if !Arc::ptr_eq(&record.generation, &generation) { return Ok(()) }
+                let Some(record) = records
+                    .get_mut(&id)
+                    .and_then(|project| project.get_mut(&name))
+                else {
+                    return Ok(());
+                };
+                if !Arc::ptr_eq(&record.generation, &generation) {
+                    return Ok(());
+                }
                 record.stop();
-                let process = Captured::spawn(&mut command.lock(), format!("[{id}/{name}]")).map_err(|error| {
-                    record.status = Status::Exited { reason: error.to_string() };
-                    ServiceError::InitFailed(error.to_string())
-                })?;
+                let process = Captured::spawn(&mut command.lock(), format!("[{id}/{name}]"))
+                    .map_err(|error| {
+                        record.status = Status::Exited {
+                            reason: error.to_string(),
+                        };
+                        ServiceError::InitFailed(error.to_string())
+                    })?;
                 record.output = process.output.clone();
                 record.running = Some(process);
                 record.status = Status::Starting;
@@ -221,6 +255,10 @@ impl Supervisor {
             },
         )?);
         Ok(())
+    }
+
+    pub fn retain_projects(&self, living: &std::collections::HashSet<String>) {
+        self.records.lock().retain(|id, _| living.contains(id));
     }
 
     pub fn stop(&self, id: &str, name: Option<&str>) {

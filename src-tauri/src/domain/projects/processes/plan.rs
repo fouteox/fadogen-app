@@ -52,12 +52,8 @@ pub fn plan(kind: ProjectServer, manifest: Option<&str>) -> serde_json::Result<V
         ProjectServer::LaravelGo => Command::GoRun,
         ProjectServer::Php | ProjectServer::Custom => return Ok(Vec::new()),
     };
-    let package: Package = serde_json::from_str(manifest.unwrap_or("{}"))?;
-    let mut scripts = package
-        .scripts
-        .into_iter()
-        .filter(|(name, body)| name.starts_with("dev:") && !body.trim().is_empty())
-        .collect::<BTreeMap<_, _>>();
+    let Package { mut scripts } = serde_json::from_str(manifest.unwrap_or("{}"))?;
+    scripts.retain(|name, body| name.starts_with("dev:") && !body.trim().is_empty());
     let command = match scripts.remove("dev:server") {
         Some(_) => Command::Npm("dev:server".into()),
         None => fallback,
