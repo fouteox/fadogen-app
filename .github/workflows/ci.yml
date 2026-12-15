@@ -527,3 +527,34 @@ jobs:
         timeout-minutes: 15
         working-directory: tools/go-notices
         run: go run . -root ../.. -out "$RUNNER_TEMP/licenses"
+  starters:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: src-tauri
+          save-if: false
+      - if: runner.os == 'Linux'
+        run: scripts/prerequisites.sh system
+      - if: runner.os != 'Linux'
+        run: bash scripts/prerequisites.sh resources
+      - name: Install native tools and serve both starters with HTTPS assets
+        run: node scripts/cold-starters.mjs
