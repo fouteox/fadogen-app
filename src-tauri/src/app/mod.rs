@@ -307,7 +307,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
+pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let specta_builder = build_specta_builder();
 
     #[cfg(debug_assertions)]
@@ -316,7 +316,7 @@ pub fn run() {
             specta_typescript::Typescript::default(),
             "../src/bindings.ts",
         )
-        .expect("Failed to export typescript bindings");
+        .map_err(|error| format!("Failed to export TypeScript bindings: {error}"))?;
 
     let builder = tauri::Builder::default()
         .plugin(
@@ -405,8 +405,7 @@ pub fn run() {
                 context
             };
             context
-        })
-        .expect("error building tauri application")
+        })?
         .run(|app_handle, event| match &event {
             tauri::RunEvent::ExitRequested { api, code, .. } if code.is_none() => {
                 api.prevent_exit();
@@ -422,4 +421,5 @@ pub fn run() {
             }
             _ => {}
         });
+    Ok(())
 }
