@@ -642,6 +642,7 @@ pub async fn delete_project(id: String, state: State<'_, AppState>) -> Result<()
             Err(ProjectError::NotFound(_)) => None,
             Err(e) => return Err(e.into()),
         };
+        state.projects.processes.stop(&id, None);
         // Its native Octane server stops before the row goes: the row holds
         // the pair a launch after a crash frees a leftover server from.
         match &project {
