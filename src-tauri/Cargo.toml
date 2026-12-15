@@ -196,6 +196,7 @@ dbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] 
 # Windows Certificate Store
 [target.'cfg(target_os = "windows")'.dependencies]
 schannel = "0.1"
+dunce = "1.0.5"
 wininskit = "0.1.4"
 winwrap = "0.1.1"
 winsafe = { version = "0.0.29", features = ["user"] }
