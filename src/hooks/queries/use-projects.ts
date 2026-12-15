@@ -1,4 +1,4 @@
-import type { RustAction } from "@/bindings";
+import type { ManualProcess, RustAction } from "@/bindings";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
 import { modeKeys, projectKeys } from "@/lib/query-keys";
@@ -180,5 +180,22 @@ export function useProcessAction(id: string) {
     mutationFn: ({ start, name }: { start: boolean; name: string | null }) =>
       api.changeProcess(id, start, name),
     onSettled: () => client.invalidateQueries({ queryKey: projectKeys.processes(id) }),
+  });
+}
+
+export function useManualProcesses(id: string) {
+  return useQuery({ queryKey: projectKeys.manual(id), queryFn: () => api.manualProcesses(id) });
+}
+
+type ProcessEdit = { previous: string | null; process: ManualProcess } | { remove: string };
+
+export function useEditProcess(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (edit: ProcessEdit) =>
+      "remove" in edit
+        ? api.removeProjectProcess(id, edit.remove)
+        : api.saveProjectProcess(id, edit.previous, edit.process),
+    onSuccess: () => client.invalidateQueries({ queryKey: projectKeys.all }),
   });
 }

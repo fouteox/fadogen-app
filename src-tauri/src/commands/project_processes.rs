@@ -4,6 +4,7 @@ use crate::domain::projects::{
     DevMode, Project, container_port,
     error::ProjectError,
     error::Result as ProjectResult,
+    manual::ManualProcess,
     processes::{
         ProcessView,
         plan::{self, Command},
@@ -63,6 +64,10 @@ async fn process_path(project: &Project) -> ProjectResult<std::ffi::OsString> {
     if let Some(dir) = toolchains::laravel::prepare(false).await?.parent() {
         dirs.push(dir.to_owned());
     }
+    runtime_path(dirs).await
+}
+
+async fn runtime_path(dirs: Vec<std::path::PathBuf>) -> ProjectResult<std::ffi::OsString> {
     let vp = tokio::task::spawn_blocking(crate::domain::services::vp::service::vp_executable)
         .await
         .map_err(std::io::Error::other)?;
@@ -97,6 +102,17 @@ pub async fn start_project_processes(
     if project.mode != DevMode::Native {
         return Err(ProjectError::InvalidInput("Expected a native project".into()).into());
     }
+    let repo = SqliteProjectRepository::new(state.db.clone());
+    let manual = repo.manual_processes(&id).await?;
+    if !matches!(
+        project.server,
+        ProjectServer::LaravelGo | ProjectServer::LaravelRust
+    ) || name
+        .as_ref()
+        .is_some_and(|target| manual.iter().any(|entry| &entry.name == target))
+    {
+        return start_manual(&state, &project, &manual, name.as_deref()).await;
+    }
     let root = Path::new(&project.path);
     let manifest = match tokio::fs::read_to_string(root.join("package.json")).await {
         Ok(text) => Some(text),
@@ -116,7 +132,6 @@ pub async fn start_project_processes(
     if fresh.mode != project.mode || fresh.server != project.server || fresh.path != project.path {
         return Err(ProjectError::InvalidInput("The project changed during setup".into()).into());
     }
-    let repo = SqliteProjectRepository::new(state.db.clone());
     for process in plan {
         if name.as_ref().is_some_and(|target| target != &process.name)
             || processes.is_running(&id, &process.name)
@@ -141,6 +156,7 @@ pub async fn start_project_processes(
             }
         };
         cmd.current_dir(root)
+            .env("LARAVEL_CLI_UPDATE_ATTEMPTED", "1")
             .env("APP_URL", &project.local_url)
             .env("PATH", &path);
         if process.name == "dev:vite" {
@@ -166,6 +182,10 @@ pub async fn start_project_processes(
         if process.server {
             follow_project_ports(&state, &id).await;
         }
+    }
+    drop(_mode);
+    if name.is_none() {
+        start_manual(&state, &project, &manual, None).await?;
     }
     Ok(())
 }
@@ -195,6 +215,126 @@ pub async fn project_proxy_notice(
     )
 }
 
+fn user_command(entry: &ManualProcess, project: &Project) -> std::process::Command {
+    #[cfg(windows)]
+    let mut command = silent_cmd("cmd.exe");
+    #[cfg(windows)]
+    command.args(["/D", "/S", "/C", &entry.command]);
+    #[cfg(not(windows))]
+    let mut command = silent_cmd("/bin/sh");
+    #[cfg(not(windows))]
+    command.args(["-c", &entry.command]);
+    command
+        .current_dir(&project.path)
+        .env("APP_URL", &project.local_url);
+    if let Some(port) = entry.port {
+        let port = port.to_string();
+        command
+            .env("PORT", &port)
+            .env("SERVER_PORT", port)
+            .env("SERVER_HOST", "127.0.0.1");
+    }
+    command
+}
+
+async fn start_manual(
+    state: &AppState,
+    project: &Project,
+    manual: &[ManualProcess],
+    target: Option<&str>,
+) -> Result<()> {
+    let path = state
+        .projects
+        .processes
+        .setup(runtime_path(Vec::new()))
+        .await?;
+    let _mode = state.mode_switch_lock.lock().await;
+    let fresh = state.projects.service.get_project(&project.id).await?;
+    if fresh.mode != DevMode::Native || fresh.path != project.path {
+        return Err(ProjectError::InvalidInput("The project changed during setup".into()).into());
+    }
+    let processes = &state.projects.processes;
+    for entry in manual {
+        if target.is_some_and(|name| name != entry.name)
+            || processes.is_running(&project.id, &entry.name)
+        {
+            continue;
+        }
+        if let Some(port) = entry.port
+            && !crate::domain::services::core::port_check::is_port_bindable(port)
+        {
+            return Err(
+                ProjectError::InvalidInput(format!("Port {port} is already in use")).into(),
+            );
+        }
+        let mut command = user_command(entry, project);
+        command.env("PATH", &path);
+        processes.identify(&mut command).await?;
+        processes
+            .start(&project.id, &entry.name, &mut command, entry.port)
+            .map_err(ProjectError::from)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn manual_processes(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<ManualProcess>> {
+    Ok(SqliteProjectRepository::new(state.db.clone())
+        .manual_processes(&id)
+        .await?)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_project_process(
+    id: String,
+    previous: Option<String>,
+    process: ManualProcess,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    edit_process(&state, &id, previous.as_deref(), Some(&process)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_project_process(
+    id: String,
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    edit_process(&state, &id, Some(&name), None).await
+}
+
+async fn edit_process(
+    state: &AppState,
+    id: &str,
+    previous: Option<&str>,
+    process: Option<&ManualProcess>,
+) -> Result<()> {
+    let processes = &state.projects.processes;
+    let _guard = processes.gestures.lock().await;
+    let _mode = state.mode_switch_lock.lock().await;
+    let project = state.projects.service.get_project(id).await?;
+    if project.mode != DevMode::Native {
+        return Err(ProjectError::InvalidInput("Expected a native project".into()).into());
+    }
+    let repo = SqliteProjectRepository::new(state.db.clone());
+    if let Some(process) = process {
+        repo.save_process(id, previous, process).await?;
+    } else if let Some(name) = previous {
+        repo.remove_process(id, name).await?;
+    }
+    if let Some(name) = previous {
+        processes.forget(id, name);
+    }
+    follow_project_ports(state, id).await;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,5 +348,7 @@ mod tests {
         let mut entries = env::split_paths(&path);
         assert_eq!(entries.next().unwrap(), toolchain);
         assert_eq!(entries.next().unwrap(), bin.path());
+        let manual = project_path(Vec::new(), Some(&vp)).unwrap();
+        assert_eq!(env::split_paths(&manual).next().unwrap(), bin.path());
     }
 }

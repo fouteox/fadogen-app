@@ -16,6 +16,7 @@ export function projectFixture(mode: DevMode = DEV_MODE.NATIVE): Project {
     octane_port: null,
     octane_admin_port: null,
     process_port: null,
+    manual_port: null,
     server: "php",
     container_born_on: false,
     octane: false,
