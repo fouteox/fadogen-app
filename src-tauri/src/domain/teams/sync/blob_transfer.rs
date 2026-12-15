@@ -24,13 +24,12 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use iroh::endpoint::{Connection, ConnectionError, ReadError, SendStream, VarInt};
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh::{Endpoint, EndpointId};
-use iroh_gossip::api::GossipSender;
+use iroh_gossip::GossipSender;
 use sqlx::SqlitePool;
 
 use super::announcement_sequence::AnnouncementSequence;
 use super::protocol::{
-    AnnouncedBlob, MAX_TEAM_BLOB_BYTES, SyncMessage, TEAM_BLOB_GROWTH_BUDGET_BYTES,
-    ensure_fits_one_frame, peers_fetch,
+    AnnouncedBlob, MAX_TEAM_BLOB_BYTES, SyncMessage, TEAM_BLOB_GROWTH_BUDGET_BYTES, peers_fetch,
 };
 use crate::domain::teams::error::{Result, TeamError};
 use crate::domain::teams::repository::TeamRepository;
@@ -577,9 +576,6 @@ impl Announcer<'_> {
         );
         let wire = serde_json::to_vec(&announcement)
             .map_err(|e| TeamError::Sync(format!("Failed to serialize: {e}")))?;
-        // iroh-gossip queues a message too large for one frame, then silently stops sending
-        // to every neighbor, as iroh-gossip#131 reports. Such a message fails here instead.
-        ensure_fits_one_frame(&wire)?;
         self.sender
             .broadcast(Bytes::from(wire))
             .await

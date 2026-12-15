@@ -9,11 +9,6 @@ use crate::domain::teams::crypto;
 /// Largest gossip frame the transport accepts, framing included.
 pub const MAX_SYNC_MESSAGE_BYTES: usize = 65_536;
 
-/// Largest serialized gossip message that still fits one frame. The margin covers
-/// what iroh-gossip wraps around a payload: message ids, enum tags and length
-/// prefixes.
-pub const MAX_SYNC_PAYLOAD_BYTES: usize = MAX_SYNC_MESSAGE_BYTES - 1_024;
-
 /// Largest team blob a write that adds records to the team may persist. Member
 /// removals, incident declarations and credential rotations are never refused, and the
 /// listener merges offline branches whatever their size, so the blobs peers fetch reach
@@ -32,10 +27,12 @@ pub const fn peers_fetch(len: usize) -> bool {
     len <= MAX_TEAM_BLOB_BYTES
 }
 
-/// Refuses a gossip message too large for one frame before it is queued: iroh-gossip
-/// would accept it, then stop sending to that neighbor on every topic (ADR 0024).
-pub fn ensure_fits_one_frame(wire: &[u8]) -> crate::domain::teams::error::Result<()> {
-    if wire.len() > MAX_SYNC_PAYLOAD_BYTES {
+/// Check the transport limit before persisting a new personal version.
+pub fn ensure_fits_one_frame(
+    wire: &[u8],
+    max_content: usize,
+) -> crate::domain::teams::error::Result<()> {
+    if wire.len() > max_content {
         return Err(crate::domain::teams::error::TeamError::Sync(format!(
             "A {}-byte sync message does not fit one gossip frame",
             wire.len()
@@ -200,9 +197,9 @@ mod tests {
 
     #[test]
     fn a_message_beyond_one_frame_is_refused_before_it_is_queued() {
-        let wire = vec![0u8; MAX_SYNC_PAYLOAD_BYTES + 1];
-        assert!(ensure_fits_one_frame(&wire[..MAX_SYNC_PAYLOAD_BYTES]).is_ok());
-        assert!(ensure_fits_one_frame(&wire).is_err());
+        let wire = [0u8; 5];
+        assert!(ensure_fits_one_frame(&wire[..4], 4).is_ok());
+        assert!(ensure_fits_one_frame(&wire, 4).is_err());
     }
 
     #[test]

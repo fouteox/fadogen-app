@@ -9,9 +9,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures_lite::StreamExt;
-use iroh_gossip::api::{GossipReceiver, GossipSender};
-use iroh_gossip::net::Gossip;
-use iroh_gossip::proto::TopicId;
+use iroh_gossip::{Gossip, GossipReceiver, GossipSender, TopicId};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use tokio::sync::RwLock;
@@ -27,7 +25,7 @@ use crate::shared::events as typed_events;
 
 /// Shared gossip resources needed for team subscription from the personal listener.
 pub struct GossipResources {
-    pub gossip: iroh_gossip::net::Gossip,
+    pub gossip: Gossip,
     pub endpoint: iroh::Endpoint,
     pub published: super::blob_transfer::PublishedBlobs,
     pub fetch_gate: Arc<super::fetch_gate::FetchGate>,
@@ -220,7 +218,7 @@ pub fn spawn_personal_listener(ctx: PersonalListenerContext) {
                 }
                 event = receiver.try_next() => {
                     match event {
-                        Ok(Some(iroh_gossip::api::Event::Received(message))) => {
+                        Ok(Some(iroh_gossip::Event::Received(message))) => {
                             log::info!(
                                 "[Sync] Received personal gossip message ({} bytes)",
                                 message.content.len()
@@ -229,19 +227,20 @@ pub fn spawn_personal_listener(ctx: PersonalListenerContext) {
                                 log::warn!("[Sync] Failed to process personal blob: {}", e);
                             }
                         }
-                        Ok(Some(iroh_gossip::api::Event::NeighborUp(node_id))) => {
+                        Ok(Some(iroh_gossip::Event::NeighborUp(node_id))) => {
                             log::info!("[Sync] Personal peer connected: {}", node_id);
                             if let Err(e) = hctx.personal_peer_repo.upsert(&node_id.to_string()).await {
                                 log::warn!("[Sync] Failed to upsert personal peer: {}", e);
                             }
                             push_current_personal_blob(&hctx).await;
                         }
-                        Ok(Some(iroh_gossip::api::Event::NeighborDown(node_id))) => {
+                        Ok(Some(iroh_gossip::Event::NeighborDown(node_id))) => {
                             log::info!("[Sync] Personal peer disconnected: {}", node_id);
                         }
-                        Ok(Some(iroh_gossip::api::Event::Lagged)) => {
+                        Ok(Some(iroh_gossip::Event::Lagged)) => {
                             log::warn!("[Sync] Personal topic lagged");
                         }
+                        Ok(Some(_)) => {}
                         Ok(None) => {
                             log::info!("[Sync] Personal gossip stream ended");
                             break;
@@ -323,10 +322,6 @@ async fn push_current_personal_blob(ctx: &PersonalHandlerCtx<'_>) {
         }
     };
 
-    if let Err(e) = super::protocol::ensure_fits_one_frame(&wire) {
-        log::warn!("[Sync] Personal re-push refused: {e}");
-        return;
-    }
     let wire_len = wire.len();
     if let Err(e) = ctx.personal_sender.broadcast(Bytes::from(wire)).await {
         log::warn!("[Sync] Personal re-push broadcast failed: {}", e);
@@ -615,7 +610,7 @@ async fn reinject_personal_bootstrap(
     match gossip
         .subscribe_with_opts(
             topic_id,
-            iroh_gossip::api::JoinOptions::with_bootstrap(bootstrap),
+            iroh_gossip::JoinOptions::with_bootstrap(bootstrap),
         )
         .await
     {

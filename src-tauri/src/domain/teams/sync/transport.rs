@@ -6,8 +6,7 @@ use std::time::Duration;
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use iroh::{Endpoint, SecretKey};
-use iroh_gossip::ALPN;
-use iroh_gossip::net::Gossip;
+use iroh_gossip::{ALPN, Gossip};
 
 use super::super::invite::{self, InviteHandler};
 use super::blob_transfer::{BlobServer, TEAM_BLOB_ALPN};
