@@ -138,12 +138,7 @@ pub async fn prepare(root: &Path, action: RustAction) -> Result<RustStatus> {
     prepare_toolchain(root, &rustup, action, &SpawningCommands).await
 }
 
-async fn read_manifest(path: &Path) -> Result<toml::Table> {
-    tokio::fs::read_to_string(path)
-        .await?
-        .parse::<toml::Table>()
-        .map_err(|e| ProjectError::InvalidInput(e.to_string()))
-}
+mod manifest;
 
 async fn prepare_toolchain(
     root: &Path,
@@ -157,34 +152,7 @@ async fn prepare_toolchain(
         runner.run(cmd, "rustup", None).await
     };
     run(&["toolchain", "install", "--no-update", "--no-self-update"]).await?;
-    let manifest = read_manifest(&root.join("Cargo.toml")).await?;
-    let floor = manifest.get("package").and_then(|p| p.get("rust-version"));
-    let workspace;
-    let minimum = if floor
-        .and_then(|v| v.get("workspace"))
-        .and_then(toml::Value::as_bool)
-        == Some(true)
-    {
-        let cargo = run(&["which", "cargo"]).await?;
-        let mut cmd = silent_cmd(cargo.trim());
-        cmd.current_dir(root)
-            .args(["locate-project", "--workspace", "--message-format", "plain"]);
-        let path = runner.run(cmd, "cargo locate-project", None).await?;
-        workspace = read_manifest(Path::new(path.trim())).await?;
-        Some(
-            workspace
-                .get("workspace")
-                .and_then(|w| w.get("package"))
-                .and_then(|p| p.get("rust-version"))
-                .and_then(toml::Value::as_str)
-                .ok_or_else(|| {
-                    ProjectError::InvalidInput("Missing workspace.package.rust-version".into())
-                })?,
-        )
-    } else {
-        floor.and_then(toml::Value::as_str)
-    };
-    if let Some(minimum) = minimum {
+    if let Some(minimum) = manifest::minimum(root).await?.as_deref() {
         let insufficient = async || -> Result<bool> {
             let compiler = run(&["which", "rustc"]).await?;
             let mut cmd = silent_cmd(compiler.trim());
@@ -266,7 +234,7 @@ mod tests {
         let package = dir.path().join("app");
         fs::create_dir(&package).unwrap();
         let workspace = dir.path().join("Cargo.toml");
-        fs::write(&workspace, "[workspace.package]\nrust-version='1.99'").unwrap();
+        fs::write(workspace, "[workspace.package]\nrust-version='1.99'").unwrap();
         fs::write(
             package.join("Cargo.toml"),
             "[package]\nrust-version.workspace=true",
@@ -274,8 +242,6 @@ mod tests {
         .unwrap();
         let runner = ScriptedCommands::new()
             .ok("")
-            .ok("/tools/cargo")
-            .ok(workspace.to_str().unwrap())
             .ok("/tools/rustc")
             .ok("rustc 1.95.0")
             .ok("1.95.0-x86_64-unknown-linux-gnu (default)");
@@ -294,11 +260,7 @@ mod tests {
             }
         );
         let calls = runner.calls();
-        assert_eq!(
-            calls[2].args,
-            ["locate-project", "--workspace", "--message-format", "plain"]
-        );
-        assert_eq!(calls[2].current_dir.as_ref(), Some(&package));
+        assert_eq!(calls[1].args, ["which", "rustc"]);
         assert!(
             !calls
                 .iter()
