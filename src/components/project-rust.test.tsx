@@ -38,3 +38,11 @@ test("macOS offers the system developer tools installer", async () => {
   expect(await screen.findByText("Ready")).toBeTruthy();
   expect(calls[1]).toEqual({ id: "shop", action: "installDeveloperTools" });
 });
+
+test("a pinned compiler requires a selection change instead of a repeated update", async () => {
+  mockIPC((): RustStatus => ({ status: "selectionRequired", minimum: "1.99" }));
+  await renderWithProviders(<ProjectRust id="shop" />, { language: "en" });
+  fireEvent.click(screen.getByRole("button", { name: "Set up Rust" }));
+  expect(await screen.findByText(/Select Rust 1\.99 or later/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Update Rust" })).toBeNull();
+});

@@ -546,6 +546,7 @@ export default interface Resources {
     "Saving...": "Saving...",
     "Scheduled task execution": "Scheduled task execution",
     "Secret Key": "Secret Key",
+    "Select Rust {{minimum}} or later in rust-toolchain.toml or change the active rustup override or default, then check again.": "Select Rust {{minimum}} or later in rust-toolchain.toml or change the active rustup override or default, then check again.",
     "Select a .fadogen file": "Select a .fadogen file",
     "Select a Cloudflare account": "Select a Cloudflare account",
     "Select a directory": "Select a directory",

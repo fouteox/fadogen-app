@@ -37,6 +37,11 @@ export function ProjectRust({ id }: { id: string }) {
             </Button>
           </>
         )}
+        {result?.status === "selectionRequired" &&
+          t(
+            "Select Rust {{minimum}} or later in rust-toolchain.toml or change the active rustup override or default, then check again.",
+            { minimum: result.minimum },
+          )}
         {result?.status === "updateAvailable" && (
           <>
             <p>

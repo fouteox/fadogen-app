@@ -1638,7 +1638,7 @@ export type RotationStatus =
 
 export type RustAction = "prepare" | "update" | "installDeveloperTools";
 
-export type RustStatus = { status: "ready" } | { status: "missingXcodeTools" } | { status: "missingCc" } | { status: "missingMsvc" } | { status: "updateAvailable"; minimum: string };
+export type RustStatus = { status: "ready" } | { status: "missingXcodeTools" } | { status: "missingCc" } | { status: "missingMsvc" } | { status: "updateAvailable"; minimum: string } | { status: "selectionRequired"; minimum: string };
 
 /**  Why the secret of a site cannot be published again. */
 export type SecretBlock = 

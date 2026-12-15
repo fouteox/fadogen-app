@@ -583,6 +583,7 @@
   "Select a size": "Sélectionner une taille",
   "Select a team first to manage integrations.": "Sélectionnez d'abord une équipe pour gérer les intégrations.",
   "Select a team first to manage servers.": "Sélectionnez d'abord une équipe pour gérer les serveurs.",
+  "Select Rust {{minimum}} or later in rust-toolchain.toml or change the active rustup override or default, then check again.": "Sélectionnez Rust {{minimum}} ou une version ultérieure dans rust-toolchain.toml, ou modifiez la version imposée ou par défaut de rustup, puis relancez la vérification.",
   "Select site": "Sélectionner le site",
   "Select the .fadogen file you saved.": "Sélectionnez le fichier .fadogen que vous avez sauvegardé.",
   "Select version": "Sélectionner la version",

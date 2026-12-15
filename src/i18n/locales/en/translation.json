@@ -582,6 +582,7 @@
   "Select a size": "Select a size",
   "Select a team first to manage integrations.": "Select a team first to manage integrations.",
   "Select a team first to manage servers.": "Select a team first to manage servers.",
+  "Select Rust {{minimum}} or later in rust-toolchain.toml or change the active rustup override or default, then check again.": "Select Rust {{minimum}} or later in rust-toolchain.toml or change the active rustup override or default, then check again.",
   "Select site": "Select site",
   "Select the .fadogen file you saved.": "Select the .fadogen file you saved.",
   "Select version": "Select version",
