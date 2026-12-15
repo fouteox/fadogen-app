@@ -1,7 +1,10 @@
 //! Caddy gets two independent documents. Nothing from a child process,
 //! including its exit reason, is ever interpolated into the public one.
 use super::Status;
-use crate::infra::{files::{Mode, install_file}, paths};
+use crate::infra::{
+    files::{Mode, install_file},
+    paths,
+};
 use std::path::PathBuf;
 use std::{fs, io};
 
@@ -14,10 +17,25 @@ impl Pages {
         Self { dir }
     }
 
-    pub fn project(id: &str) -> crate::infra::error::Result<Self> {
+    pub fn project(id: &str, port: Option<u16>) -> crate::infra::error::Result<Self> {
         use sha2::{Digest, Sha256};
-        let key = format!("{:x}", Sha256::digest(id.as_bytes()));
-        Ok(Self::new(paths::caddy_projects_dir()?.join("waiting").join(key)))
+        let key = hex::encode(Sha256::digest(id.as_bytes()));
+        let dir = paths::caddy_projects_dir()?
+            .join("waiting")
+            .join(key)
+            .join(port.unwrap_or_default().to_string());
+        // The first reader or writer of each site after launch disarms any
+        // marker left behind by a crash. Reconciliation must keep live sites.
+        use std::{collections::HashSet, sync::LazyLock};
+        static INITIALIZED: LazyLock<parking_lot::Mutex<HashSet<PathBuf>>> =
+            LazyLock::new(Default::default);
+        let mut initialized = INITIALIZED.lock();
+        let pages = Self::new(dir);
+        if !initialized.contains(&pages.dir) {
+            pages.publish(None, &[])?;
+            initialized.insert(pages.dir.clone());
+        }
+        Ok(pages)
     }
 
     pub fn publish(&self, status: Option<&Status>, output: &[String]) -> io::Result<()> {
@@ -35,16 +53,29 @@ impl Pages {
             Some(Status::Exited { .. }) => "Stopped with an error",
             Some(_) => "Compiling",
         };
-        let page = format!(r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="2"><title>{title} · Fadogen</title><style>body{{color-scheme:light dark;font:1rem system-ui;max-width:60rem;margin:12vh auto;padding:1rem}}pre{{white-space:pre-wrap;overflow-wrap:anywhere}}</style><body>Fadogen<h1>{title}</h1>"#);
-        install_file(&self.dir.join("public.html"), page.as_bytes(), Mode::Regular)?;
+        let page = format!(
+            r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="2"><title>{title} · Fadogen</title><style>body{{color-scheme:light dark;font:1rem system-ui;max-width:60rem;margin:12vh auto;padding:1rem}}pre{{white-space:pre-wrap;overflow-wrap:anywhere}}</style><body>Fadogen<h1>{title}</h1>"#
+        );
+        install_file(
+            &self.dir.join("public.html"),
+            page.as_bytes(),
+            Mode::Regular,
+        )?;
         let mut lines = output.join("\n");
         if let Some(Status::Exited { reason }) = status {
             lines.push('\n');
             lines.push_str(reason);
         }
-        let escaped = lines.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        let escaped = lines
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
         let local = format!("{page}<pre>{escaped}</pre>");
-        install_file(&self.dir.join("local.html"), local.as_bytes(), Mode::Regular)?;
+        install_file(
+            &self.dir.join("local.html"),
+            local.as_bytes(),
+            Mode::Regular,
+        )?;
         Ok(())
     }
 }

@@ -6,6 +6,7 @@ use super::pki::CA_NAME;
 use crate::domain::projects::DevMode;
 use crate::domain::projects::Project;
 use crate::domain::projects::model::{RESERVED_HOSTNAMES, VERSION_DEFAULT};
+use crate::domain::projects::{processes::waiting::Pages, server::ProjectServer};
 use crate::domain::services::core::fallback::get_fallback_html_for_caddy;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mailpit::MAILPIT_UI_PORT;
@@ -403,6 +404,13 @@ https://{hostname}.dev.localhost {{
 /// tier lives in the pod, so no php_fastcgi, no file_server, and no
 /// Vite/HMR handling: HMR never traverses the domain (ADR 0018).
 fn generate_container_project_caddyfile_content(project: &Project, container_port: u16) -> String {
+    proxy_site(
+        project,
+        &format!("reverse_proxy 127.0.0.1:{container_port}"),
+    )
+}
+
+fn proxy_site(project: &Project, upstream: &str) -> String {
     let hostname = project_hostname_slug(project);
 
     format!(
@@ -415,23 +423,55 @@ https://{hostname}.dev.localhost {{
             ca local
         }}
     }}
-    reverse_proxy 127.0.0.1:{container_port}
+    {upstream}
 }}
 "#,
         name = escape_caddy_value(&project.name),
     )
 }
 
-fn native_server_port(project: &Project) -> Option<u16> {
-    use crate::domain::projects::server::ProjectServer;
+pub(super) fn waiting_proxy(pages: &Pages, port: Option<u16>, tunnel: bool) -> String {
+    let root = escape_caddy_value(&pages.dir.to_string_lossy());
+    let file = if tunnel { "public.html" } else { "local.html" };
+    let proxy = port
+        .map(|port| {
+            format!(
+                r#"@ready file /ready
+        handle @ready {{
+            reverse_proxy 127.0.0.1:{port}
+        }}"#
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        r#"route {{
+        root * `{root}`
+        {proxy}
+        error 502
+    }}
+    handle_errors 502 {{
+        header Cache-Control no-store
+        root * `{root}`
+        rewrite * /{file}
+        file_server
+    }}"#
+    )
+}
+
+fn native_upstream(project: &Project, tunnel: bool) -> Result<Option<String>> {
     if project.mode != DevMode::Native {
-        return None;
+        return Ok(None);
     }
-    match project.server {
-        ProjectServer::LaravelRust | ProjectServer::LaravelGo => project.process_port,
-        ProjectServer::Php | ProjectServer::Custom if project.octane => project.octane_port,
+    Ok(match project.server {
+        ProjectServer::LaravelRust | ProjectServer::LaravelGo => {
+            let pages = Pages::project(&project.id, project.process_port)?;
+            Some(waiting_proxy(&pages, project.process_port, tunnel))
+        }
+        ProjectServer::Php | ProjectServer::Custom if project.octane => project
+            .octane_port
+            .map(|port| format!("reverse_proxy 127.0.0.1:{port}")),
         _ => None,
-    }
+    })
 }
 
 /// Everything one reconciliation pass needs to render EVERY project,
@@ -458,8 +498,8 @@ pub fn project_caddyfile_content(
     match project.mode {
         // A native Octane project is served by its own FrankenPHP, on the
         // loopback port it keeps for life (ADR 0028), as a pod is.
-        DevMode::Native => Ok(Some(match native_server_port(project) {
-            Some(port) => generate_container_project_caddyfile_content(project, port),
+        DevMode::Native => Ok(Some(match native_upstream(project, false)? {
+            Some(body) => proxy_site(project, &body),
             None => generate_project_caddyfile_content(project, &targets.default_php_version)?,
         })),
         DevMode::Container => {
@@ -554,8 +594,8 @@ pub(super) fn tunnel_caddyfile_content(
     // The tunnel serves the project the way its own domain does: a native
     // Octane project through its server (ADR 0028), any other through the
     // PHP-FPM of its version.
-    let upstream = match native_server_port(project) {
-        Some(port) => format!("reverse_proxy 127.0.0.1:{port}"),
+    let upstream = match native_upstream(project, true)? {
+        Some(body) => body,
         None => native_php_site_body(
             &project.path,
             &crate::domain::services::php::service::fpm_address(php_version)?,
@@ -770,7 +810,7 @@ mod tests {
 
     #[test]
     fn native_laravel_servers_route_domain_and_tunnel_to_the_same_loopback_port() {
-        use crate::domain::projects::server::ProjectServer;
+        paths::init_test_app_data_dir(tempfile::tempdir().unwrap().keep());
         let (_ref, targets) = targets_with_state(&[]);
         for kind in [ProjectServer::LaravelRust, ProjectServer::LaravelGo] {
             let mut app = project("shop", "/projects/shop", DevMode::Native);
