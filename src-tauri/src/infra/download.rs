@@ -272,8 +272,6 @@ fn progress_events(emitter: &EventEmitter, service_id: &str) -> impl Fn(&Downloa
 
 /// Downloads `url` into `dest` with event-based progress, and nothing else:
 /// the caller verifies and extracts. A failed download leaves no `dest`.
-// Its caller, the FrankenPHP installed on demand, has no Windows build.
-#[cfg_attr(windows, allow(dead_code))]
 pub async fn download_with_events(
     emitter: &EventEmitter,
     service_id: &str,

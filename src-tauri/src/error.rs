@@ -1,5 +1,4 @@
 use serde::Serialize;
-use serde::ser::SerializeStruct;
 use thiserror::Error;
 
 use crate::domain::dns01::binding::Dns01Error;
@@ -538,6 +537,7 @@ impl ErrorInfo for ServiceError {
                 "PKI error: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
+            #[cfg(any(target_os = "linux", test))]
             Self::PkexecNotFound { command } => (
                 "pkexecNotFound",
                 "pkexec was not found, so Fadogen cannot ask for the rights to trust its local certificate authority; install polkit, or run `{{command}}` yourself in a terminal",
@@ -545,11 +545,13 @@ impl ErrorInfo for ServiceError {
                     command: command.clone(),
                 },
             ),
+            #[cfg(any(target_os = "linux", all(unix, test)))]
             Self::CapabilityToolNotFound => (
                 "capabilityToolNotFound",
                 "getcap was not found, the port-binding capability of Caddy could not be read",
                 ErrorArgs::None {},
             ),
+            #[cfg(any(target_os = "linux", all(unix, test)))]
             Self::CapabilityUnreadable(d) => (
                 "capabilityUnreadable",
                 "The port-binding capability of Caddy could not be read: {{detail}}",
@@ -974,36 +976,28 @@ impl Serialize for AppError {
             Self::Dns01(e) => e.error_info(),
         };
 
-        let mut state = serializer.serialize_struct("AppError", 3)?;
-        state.serialize_field("kind", kind)?;
-        state.serialize_field("message", message)?;
-        state.serialize_field("args", &args)?;
-        state.end()
+        wire::AppError {
+            kind,
+            message,
+            args,
+        }
+        .serialize(serializer)
     }
 }
 
-/// TypeScript-only mirror of [`AppError`]'s serialized shape.
-///
-/// The proxy is declared inside a private module so it can keep the name
-/// `AppError` for specta export without colliding with the Rust enum above.
-///
-/// `args` is typed as [`super::ErrorArgs`] (the same untagged enum used at
-/// runtime) rather than `HashMap<String, serde_json::Value>`, which would
-/// trigger an infinite recursion inside `specta-typescript` 0.0.12 when it
-/// tries to inline `serde_json::Value`'s self-referential definition.
-mod ts_proxy {
-    #[derive(specta::Type)]
-    #[allow(dead_code)]
+/// The IPC payload is the single source for serialization and TypeScript export.
+mod wire {
+    #[derive(serde::Serialize, specta::Type)]
     pub struct AppError {
-        pub kind: String,
-        pub message: String,
+        pub kind: &'static str,
+        pub message: &'static str,
         pub args: super::ErrorArgs,
     }
 }
 
 impl specta::Type for AppError {
     fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
-        ts_proxy::AppError::definition(types)
+        wire::AppError::definition(types)
     }
 }
 
