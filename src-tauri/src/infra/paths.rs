@@ -475,12 +475,12 @@ pub fn caddy_binary_path() -> Result<PathBuf> {
     // Production Linux: derive path from Tauri's resource_dir (respects productName casing)
     #[cfg(all(not(debug_assertions), target_os = "linux"))]
     {
-        if let Some(app) = APP_HANDLE.get() {
-            if let Ok(resource_dir) = app.path().resource_dir() {
-                let system_path = resource_dir.join("bin").join(&binary_name);
-                if system_path.exists() {
-                    return Ok(system_path);
-                }
+        if let Some(app) = APP_HANDLE.get()
+            && let Ok(resource_dir) = app.path().resource_dir()
+        {
+            let system_path = resource_dir.join("bin").join(&binary_name);
+            if system_path.exists() {
+                return Ok(system_path);
             }
         }
     }

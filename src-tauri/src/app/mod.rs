@@ -379,16 +379,22 @@ pub fn run() {
             }
         })
         .build({
-            let mut context = tauri::generate_context!();
+            // Each block below takes the context by value and gives it back, so
+            // that a release build for Windows or macOS, where neither applies,
+            // holds no binding that is mutable for nothing.
+            let context = tauri::generate_context!();
             #[cfg(debug_assertions)]
-            {
+            let context = {
+                let mut context = context;
                 let config = context.config_mut();
                 config.identifier = "app.fadogen.app.dev".into();
                 config.product_name = Some("Fadogen Dev".into());
                 config.main_binary_name = Some("fadogen-dev".into());
-            }
+                context
+            };
             #[cfg(target_os = "linux")]
-            {
+            let context = {
+                let mut context = context;
                 let config = context.config_mut();
                 if let Some(win) = config.app.windows.first_mut() {
                     win.transparent = false;
@@ -396,7 +402,8 @@ pub fn run() {
                     win.title_bar_style = tauri::utils::TitleBarStyle::Visible;
                     win.hidden_title = false;
                 }
-            }
+                context
+            };
             context
         })
         .expect("error building tauri application")
