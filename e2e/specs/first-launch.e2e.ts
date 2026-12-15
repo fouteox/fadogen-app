@@ -208,7 +208,7 @@ describe("first launch", () => {
       await $('input[name="port"]').setValue("3123");
       await $('input[name="domain"]').click();
       await screenshot("project-process");
-      await $("form button=Save").click();
+      await $("form").$("button=Save").click();
       await $('button[aria-label="Edit web"]').waitForDisplayed();
       const saved = db.prepare("SELECT manual_port FROM projects WHERE id = ?").get("manual-app");
       await expect(saved?.manual_port).toBe(3123);
