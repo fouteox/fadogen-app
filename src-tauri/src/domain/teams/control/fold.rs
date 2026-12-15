@@ -209,36 +209,11 @@ pub fn resolve(ops: &[ControlOp]) -> Resolution {
         }
     }
 
-    // 2. An op is resolvable iff its ENTIRE ancestry is present. One whose parent
-    //    was never delivered is buffered as `pending`, and so are its descendants.
-    //    Fixpoint over "all parents resolvable" (monotone → terminates).
-    let mut resolvable: BTreeSet<OpHash> = BTreeSet::new();
-    loop {
-        let mut grew = false;
-        for (id, op) in &known {
-            if resolvable.contains(id) {
-                continue;
-            }
-            if op.parents.iter().all(|p| resolvable.contains(p)) {
-                resolvable.insert(*id);
-                grew = true;
-            }
-        }
-        if !grew {
-            break;
-        }
-    }
-    for id in known.keys() {
-        if !resolvable.contains(id) {
-            resolution.pending.push(*id);
-        }
-    }
+    // 2. Order complete histories and retain incomplete ones for later delivery.
+    let (order, pending) = topo_order(&known);
+    resolution.pending = pending;
 
-    // 3. Topologically order the resolvable set (parents before children), ties
-    //    broken by id ascending → output independent of input order.
-    let order = topo_order(&known, &resolvable);
-
-    // 4. Transitive ancestry of each resolvable op, the causal context §5.2
+    // 3. Transitive ancestry of each resolvable op, the causal context §5.2
     //    authorizes against and §5.3's concurrency test is defined on. Parents come
     //    before children in `order`, so each set builds on its parents'.
     let mut ancestry: BTreeMap<OpHash, BTreeSet<OpHash>> = BTreeMap::new();
@@ -251,7 +226,7 @@ pub fn resolve(ops: &[ControlOp]) -> Resolution {
         ancestry.insert(*id, anc);
     }
 
-    // 5. Remove-wins settlement (§5.3), ordered by seniority. Re-run the causal
+    // 4. Remove-wins settlement (§5.3), ordered by seniority. Re-run the causal
     //    pass, then settle ONE removal at a time, the most senior valid removal that
     //    still has un-struck concurrent victims, striking the ops its removed member
     //    authored concurrently with it. Re-evaluating from scratch cascades the strike
@@ -283,7 +258,7 @@ pub fn resolve(ops: &[ControlOp]) -> Resolution {
         .extend(struck.iter().map(|id| (*id, RejectReason::RemovedAuthor)));
     resolution.rejected.extend(pass.rejected);
 
-    // 6. Left-fold the surviving ops in the deterministic order. Authorization was
+    // 5. Left-fold the surviving ops in the deterministic order. Authorization was
     //    causal (step 5); the only check re-evaluated against the RUNNING merged
     //    state is the last-admin guard, so ops that were each safe in their own
     //    causal context can never combine into a zero-admin team.
@@ -311,53 +286,41 @@ pub fn resolve(ops: &[ControlOp]) -> Resolution {
         .retain(|(id, reason)| *reason != RejectReason::BadSignature || !known.contains_key(id));
     resolution.rejected.sort_by_key(|(id, _)| *id);
     resolution.rejected.dedup();
-    resolution.pending.sort_unstable();
     resolution
 }
 
-/// Kahn's algorithm over the resolvable subgraph. The ready frontier is a
-/// `BTreeSet`, so the smallest id is always popped next: a deterministic,
-/// input-order-independent topological order. A cycle is cryptographically infeasible
-/// (a parent's id is fixed before any child can reference it); were one to exist its
-/// ops would never satisfy the resolvable fixpoint in [`resolve`] and would surface
-/// as `pending`, never reaching this function, so every resolvable op is emitted.
-fn topo_order(known: &BTreeMap<OpHash, &ControlOp>, resolvable: &BTreeSet<OpHash>) -> Vec<OpHash> {
-    let mut indegree: BTreeMap<OpHash, usize> = BTreeMap::new();
+/// Kahn's algorithm with the smallest available id first. A missing parent
+/// never enters the ready set, so its children and all their descendants
+/// stay pending. The ordered map also keeps pending ids deterministic.
+fn topo_order(known: &BTreeMap<OpHash, &ControlOp>) -> (Vec<OpHash>, Vec<OpHash>) {
+    let mut remaining = BTreeMap::new();
     let mut children: BTreeMap<OpHash, Vec<OpHash>> = BTreeMap::new();
-    for id in resolvable {
-        let parents: Vec<OpHash> = known[id]
-            .parents
-            .iter()
-            .copied()
-            .filter(|p| resolvable.contains(p))
-            .collect();
-        indegree.insert(*id, parents.len());
-        for parent in parents {
-            children.entry(parent).or_default().push(*id);
+    let mut ready = BTreeSet::new();
+    for (&id, op) in known {
+        if op.parents.is_empty() {
+            ready.insert(id);
+        } else {
+            remaining.insert(id, op.parents.len());
+            for &parent in &op.parents {
+                children.entry(parent).or_default().push(id);
+            }
         }
     }
 
-    let mut ready: BTreeSet<OpHash> = indegree
-        .iter()
-        .filter(|(_, deg)| **deg == 0)
-        .map(|(id, _)| *id)
-        .collect();
-
-    let mut order = Vec::with_capacity(resolvable.len());
-    while let Some(id) = ready.iter().next().copied() {
-        ready.remove(&id);
+    let mut order = Vec::with_capacity(known.len());
+    while let Some(id) = ready.pop_first() {
         order.push(id);
-        if let Some(cs) = children.get(&id) {
-            for child in cs {
-                let deg = indegree.get_mut(child).expect("child indegree tracked");
-                *deg -= 1;
-                if *deg == 0 {
-                    ready.insert(*child);
+        for child in children.remove(&id).unwrap_or_default() {
+            if let Some(count) = remaining.get_mut(&child) {
+                *count -= 1;
+                if *count == 0 {
+                    remaining.remove(&child);
+                    ready.insert(child);
                 }
             }
         }
     }
-    order
+    (order, remaining.into_keys().collect())
 }
 
 /// One causal-authorization pass over the DAG (excluding the `struck` ops).
