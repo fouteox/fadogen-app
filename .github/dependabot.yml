@@ -1,7 +1,8 @@
 version: 2
 
 # Every ecosystem keeps a three-day cooldown, the same window as
-# `minimumReleaseAge` in bunfig.toml and `exclude-newer` in pyproject.toml.
+# `minimumReleaseAge` in bunfig.toml, `exclude-newer` in pyproject.toml and
+# `global-min-publish-age` in .cargo/config.toml.
 # A shorter one would propose versions the package managers then refuse to
 # resolve. Cooldown never delays a security update.
 #

@@ -1,6 +1,9 @@
 [workspace]
 members = ["crates/fadogen-shim"]
 
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
