@@ -1,3 +1,4 @@
+pub(crate) mod waiting;
 #[cfg(unix)]
 mod orphans;
 use super::error::{ProjectError, Result as ProjectResult};
