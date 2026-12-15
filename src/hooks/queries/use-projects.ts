@@ -149,6 +149,15 @@ export function useSetSharingPassword() {
   });
 }
 
+export function useProjectActivity(enabled: boolean) {
+  return useQuery({
+    queryKey: projectKeys.activity(),
+    queryFn: api.projectActivity,
+    enabled,
+    refetchInterval: 2000,
+  });
+}
+
 export function useProjectProcesses(id: string) {
   return useQuery({
     queryKey: projectKeys.processes(id),

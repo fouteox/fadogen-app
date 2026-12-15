@@ -209,7 +209,7 @@ function ProjectDetailPage() {
           <ProjectContainerSection projectId={project.id} mode={project.mode} />
 
           {/* Laravel Octane in either mode (ADR 0014, ADR 0028) */}
-          <ProjectOctaneSection project={project} />
+          {!hasProjectProcesses(project) && <ProjectOctaneSection project={project} />}
 
           {/* Sharing */}
           <div>
