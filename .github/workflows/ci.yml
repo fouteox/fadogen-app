@@ -293,7 +293,8 @@ jobs:
           export APP_URL=https://shop.dev.localhost
           export VITE_DEV_SERVER_KEY="$VITE_BENCH_PKI/vite/shop/server.key"
           export VITE_DEV_SERVER_CERT="$VITE_BENCH_PKI/vite/shop/server.crt"
-          node "$GITHUB_WORKSPACE/scripts/vite-https.mjs"
+          # The Laravel plugin requires an explicit opt-in to run its HMR server in CI.
+          LARAVEL_BYPASS_ENV_CHECK=1 node "$GITHUB_WORKSPACE/scripts/vite-https.mjs"
 
       - name: Verify the Laravel CLI archive for this host
         working-directory: src-tauri
