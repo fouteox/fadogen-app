@@ -195,26 +195,13 @@ fn hand_over(mut cmd: Command) -> std::io::Error {
 /// process of the console, so the shim ignores it and lets PHP decide.
 #[cfg(windows)]
 fn hand_over(mut cmd: Command) -> std::io::Error {
-    ignore_console_interrupts();
+    // A console handler is local to the shim. The child keeps its own handler.
+    if let Err(error) = ctrlc::set_handler(|| {}) {
+        return std::io::Error::other(error);
+    }
     match cmd.status() {
         Ok(status) => exit(status.code().unwrap_or(1)),
         Err(error) => error,
-    }
-}
-
-/// Registers a console control handler that swallows Ctrl+C and Ctrl+Break.
-/// A handler, unlike the `NULL` routine, is not inherited by child processes.
-#[cfg(windows)]
-fn ignore_console_interrupts() {
-    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
-    use windows_sys::core::BOOL;
-
-    unsafe extern "system" fn swallow(_ctrl_type: u32) -> BOOL {
-        1
-    }
-    // SAFETY: registers a static handler that touches no state.
-    unsafe {
-        SetConsoleCtrlHandler(Some(swallow), 1);
     }
 }
 

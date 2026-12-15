@@ -6,7 +6,10 @@ license = "MIT"
 publish = false
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+ctrlc = "3.5"
+
+[lints.rust]
+unsafe_code = "forbid"
 
 [dev-dependencies]
 tempfile = "3"
