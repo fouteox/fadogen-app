@@ -432,9 +432,10 @@ async fn waiting_page_separates_local_output_from_tunnel_and_releases_ready_upst
     use crate::domain::projects::processes::Status;
     use crate::domain::projects::processes::waiting::Pages;
     let dir = tempfile::tempdir().unwrap();
-    let pages = Pages::new(dir.path().join("waiting"));
+    std::fs::create_dir(dir.path().join("projects")).unwrap();
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = upstream.local_addr().unwrap().port();
+    let pages = Pages::project_at(dir.path(), "shop", Some(port)).unwrap();
     let local = free_port();
     let public = free_port();
     let site = |http, tunnel| {
@@ -443,13 +444,12 @@ async fn waiting_page_separates_local_output_from_tunnel_and_releases_ready_upst
             super::caddyfile::waiting_proxy(&pages, Some(port), tunnel)
         )
     };
-    pages.publish(None, &[]).unwrap();
-    let (_, _caddy) = serve_site(
-        dir.path(),
-        local,
-        &(site(local, false) + &site(public, true)),
+    std::fs::write(
+        dir.path().join("projects/shop"),
+        site(local, false) + &site(public, true),
     )
-    .await;
+    .unwrap();
+    let (_, _caddy) = serve_site(dir.path(), local, "import projects/*\n").await;
     let (code, body) = get(local, "/").await;
     assert_eq!(code, 502);
     assert!(body.contains("Not started") && body.contains("refresh"));

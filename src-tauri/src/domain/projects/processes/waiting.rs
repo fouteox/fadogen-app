@@ -13,14 +13,19 @@ pub(crate) struct Pages {
 }
 
 impl Pages {
-    pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+    pub fn project(id: &str, port: Option<u16>) -> crate::infra::error::Result<Self> {
+        Self::project_at(&paths::caddy_config_dir()?, id, port)
     }
 
-    pub fn project(id: &str, port: Option<u16>) -> crate::infra::error::Result<Self> {
+    pub fn project_at(
+        config: &std::path::Path,
+        id: &str,
+        port: Option<u16>,
+    ) -> crate::infra::error::Result<Self> {
         use sha2::{Digest, Sha256};
         let key = hex::encode(Sha256::digest(id.as_bytes()));
-        let dir = paths::caddy_projects_dir()?
+        // Caddy imports projects/* as configuration, including any directory.
+        let dir = config
             .join("waiting")
             .join(key)
             .join(port.unwrap_or_default().to_string());
@@ -30,7 +35,7 @@ impl Pages {
         static INITIALIZED: LazyLock<parking_lot::Mutex<HashSet<PathBuf>>> =
             LazyLock::new(Default::default);
         let mut initialized = INITIALIZED.lock();
-        let pages = Self::new(dir);
+        let pages = Self { dir };
         if !initialized.contains(&pages.dir) {
             pages.publish(None, &[])?;
             initialized.insert(pages.dir.clone());
