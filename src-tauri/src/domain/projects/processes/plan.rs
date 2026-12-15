@@ -53,6 +53,14 @@ pub fn plan(kind: ProjectServer, manifest: Option<&str>) -> serde_json::Result<V
         ProjectServer::Php | ProjectServer::Custom => return Ok(Vec::new()),
     };
     let Package { mut scripts } = serde_json::from_str(manifest.unwrap_or("{}"))?;
+    let vite_only = scripts.get("dev").is_some_and(|script| {
+        let mut words = script.split_whitespace();
+        match words.next() {
+            Some("vite") => !matches!(words.next(), Some("build" | "preview" | "optimize")),
+            Some("vp") => words.next() == Some("dev"),
+            _ => false,
+        }
+    });
     scripts.retain(|name, body| name.starts_with("dev:") && !body.trim().is_empty());
     let command = match scripts.remove("dev:server") {
         Some(_) => Command::Npm("dev:server".into()),
@@ -63,6 +71,13 @@ pub fn plan(kind: ProjectServer, manifest: Option<&str>) -> serde_json::Result<V
         command,
         server: true,
     }];
+    if vite_only && !scripts.contains_key("dev:vite") {
+        processes.push(Process {
+            name: "dev:vite".into(),
+            command: Command::Npm("dev".into()),
+            server: false,
+        });
+    }
     processes.extend(scripts.into_keys().map(|name| Process {
         command: Command::Npm(name.clone()),
         name,
@@ -90,6 +105,14 @@ mod tests {
 
     #[test]
     fn a_vite_only_project_still_has_a_watched_server() {
+        let dev = plan(
+            ProjectServer::LaravelGo,
+            Some(r#"{"scripts":{"dev":"vite --host localhost"}}"#),
+        )
+        .unwrap();
+        assert_eq!(dev.len(), 2);
+        assert_eq!(dev[1].name, "dev:vite");
+        assert_eq!(dev[1].command, Command::Npm("dev".into()));
         let manifest = r#"{"scripts":{"dev":"vite","dev:vite":"vite"}}"#;
         let rust = plan(ProjectServer::LaravelRust, Some(manifest)).unwrap();
         assert_eq!(rust[0].command, Command::CargoRun);
