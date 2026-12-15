@@ -2401,6 +2401,7 @@ dependencies = [
  "wininskit",
  "winreg 0.56.0",
  "winsafe",
+ "winwrap",
  "wmi",
  "yaml-rust2",
  "zip",
@@ -11636,7 +11637,7 @@ version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2962301ec82c95d4dc181bafd2a7365964bf18be901a05657c9fb3ba4d6091e9"
 dependencies = [
- "windows",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
 ]
 
@@ -11674,6 +11675,28 @@ name = "winsafe"
 version = "0.0.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ef0ffc427f045c0cc9ebffd6f4f91153dcd2a1547b5c3c29ee3f541e16e95c6"
+
+[[package]]
+name = "winwrap"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "595923bd2ecaaa9523f0e36b0d1612768297402a0292d2e3801798be380ad305"
+dependencies = [
+ "bitflags 1.3.2",
+ "winapi",
+ "winwrap-derive",
+]
+
+[[package]]
+name = "winwrap-derive"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aceb6c102df2fb6826a5a441e88c9eaff9bb487251b004474eca0b24d2ac84ac"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 1.0.109",
+]
 
 [[package]]
 name = "wit-bindgen"
