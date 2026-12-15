@@ -316,6 +316,7 @@ export const commands = {
 	detectProjectServer: (id: string) => typedError<Project, AppError>(__TAURI_INVOKE("detect_project_server", { id })),
 	prepareProjectRust: (id: string, action: RustAction) => typedError<RustStatus, AppError>(__TAURI_INVOKE("prepare_project_rust", { id, action })),
 	prepareProjectGo: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("prepare_project_go", { id })),
+	prepareLaravelCli: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("prepare_laravel_cli", { id })),
 	/**
 	 *  Sets the project's Octane opt-in (ADR 0014, ADR 0028): the flag is
 	 *  persisted, then a native project's own Octane server starts or stops and

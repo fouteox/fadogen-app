@@ -160,6 +160,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::projects::detect_project_server,
             crate::commands::projects::prepare_project_rust,
             crate::commands::projects::prepare_project_go,
+            crate::commands::projects::prepare_laravel_cli,
             crate::commands::projects::set_project_octane,
             crate::commands::services::native_octane::get_native_octane_state,
             crate::commands::services::native_octane::restart_native_octane_server,
