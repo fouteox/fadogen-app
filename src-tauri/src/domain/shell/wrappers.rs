@@ -57,14 +57,26 @@ pub fn install_all_shims(storage: &Path, shims_dir: &Path) -> Result<()> {
     }
 
     let shim = std::fs::read(&shim_source)?;
-    let target = shims_dir.join(format!("php{EXE_EXT}"));
-    if install_file(&target, &shim, Mode::Executable).map_err(|e| {
+    install_shim(&shim, shims_dir, "php")?;
+    if storage
+        .join("go/bin")
+        .join(format!("go{EXE_EXT}"))
+        .is_file()
+    {
+        install_shim(&shim, shims_dir, "go")?;
+    }
+    install_composer_wrapper(shims_dir)
+}
+
+fn install_shim(shim: &[u8], shims_dir: &Path, name: &str) -> Result<()> {
+    let target = shims_dir.join(format!("{name}{EXE_EXT}"));
+    if install_file(&target, shim, Mode::Executable).map_err(|e| {
         ServiceError::Shell(format!("Failed to install shim {}: {e}", target.display()))
     })? {
         log::debug!("[Shell] Installed shim: {}", target.display());
     }
 
-    install_composer_wrapper(shims_dir)
+    Ok(())
 }
 
 /// Installs the composer wrapper script into `shims_dir`.

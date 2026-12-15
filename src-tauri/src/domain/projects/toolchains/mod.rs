@@ -1,3 +1,4 @@
+pub mod go;
 use super::error::{ProjectError, Result};
 use super::generation::process::{CommandRunner, SpawningCommands};
 use crate::infra::{

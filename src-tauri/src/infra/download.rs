@@ -123,7 +123,7 @@ async fn download_with_progress(
 ///
 /// `on_extract_start` is called before spawning the blocking task,
 /// allowing callers to emit the Extracting phase at the right moment.
-async fn spawn_extract_cleanup(
+pub(crate) async fn spawn_extract_cleanup(
     temp_archive: &Path,
     on_extract_start: impl FnOnce(),
     extract_fn: impl FnOnce(&Path) -> Result<()> + Send + 'static,
