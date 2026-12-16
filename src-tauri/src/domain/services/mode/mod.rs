@@ -8,6 +8,8 @@
 pub mod boot;
 pub mod cache_copy;
 pub mod cache_prefixes;
+#[cfg(test)]
+mod copy_bench;
 pub mod copy_due;
 pub mod copy_witness;
 pub mod data_copy;
@@ -34,6 +36,7 @@ pub mod probe;
 pub mod projects;
 pub mod schema_dump;
 pub mod serving;
+pub mod status;
 pub mod units;
 pub mod user_mode_networking;
 

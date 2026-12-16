@@ -5,12 +5,14 @@
 //! services, run in either mode (ADR 0025); the Container mode adds the
 //! reconciliation of the project pods in the Machine.
 
+mod singletons;
+
 use crate::AppState;
 use crate::domain::projects::DevMode;
 use crate::domain::services::error::ServiceError;
 use crate::domain::services::mode::boot::BootGesture;
 use crate::domain::services::php::repository as php_repo;
-use crate::domain::services::{caddy, datastore, garage, mailpit, mode, php, reverb, typesense};
+use crate::domain::services::{caddy, datastore, mailpit, mode, php};
 use crate::error::AppError;
 use crate::infra::podman::PodmanPort;
 use crate::shared::event_emitter::EventEmitter;
@@ -18,6 +20,8 @@ use log::{error, info};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::RwLock;
+
+mod tasks;
 
 /// Chains a later failure into the rollout accumulator instead of
 /// dropping it: the first failure stays first, the new one is appended so
@@ -171,21 +175,21 @@ pub async fn start_native_services(state: &AppState) {
         let emitter = emitter.clone();
         let pool = state.db.clone();
         let reverb = state.reverb.clone();
-        tokio::spawn(async move { start_reverb_service(emitter, &pool, &reverb).await })
+        tokio::spawn(async move { singletons::start_reverb(emitter, &pool, &reverb).await })
     };
 
     let garage_handle = {
         let emitter = emitter.clone();
         let pool = state.db.clone();
         let garage = state.garage.clone();
-        tokio::spawn(async move { start_garage_service(emitter, &pool, &garage).await })
+        tokio::spawn(async move { singletons::start_garage(emitter, &pool, &garage).await })
     };
 
     let typesense_handle = {
         let emitter = emitter.clone();
         let pool = state.db.clone();
         let typesense = state.typesense.clone();
-        tokio::spawn(async move { start_typesense_service(emitter, &pool, &typesense).await })
+        tokio::spawn(async move { singletons::start_typesense(emitter, &pool, &typesense).await })
     };
 
     let datastore_handle = {
@@ -206,19 +210,19 @@ pub async fn start_native_services(state: &AppState) {
         })
     };
 
-    for (name, handle) in [
-        ("Caddy", caddy_handle),
-        ("PHP-FPM", php_handle),
-        ("Mailpit", mailpit_handle),
-        ("Reverb", reverb_handle),
-        ("Garage", garage_handle),
-        ("Typesense", typesense_handle),
-        ("Datastore", datastore_handle),
-    ] {
-        if let Err(e) = handle.await {
-            error!("[Startup] {} task panicked: {}", name, e);
-        }
-    }
+    tasks::join_startup_tasks(
+        [
+            ("Caddy", caddy_handle),
+            ("PHP-FPM", php_handle),
+            ("Mailpit", mailpit_handle),
+            ("Reverb", reverb_handle),
+            ("Garage", garage_handle),
+            ("Typesense", typesense_handle),
+            ("Datastore", datastore_handle),
+        ],
+        |name, error| error!("[Startup] {name} task failed: {error}"),
+    )
+    .await;
 
     // Add Caddy's intermediate CA to cacert.pem (Caddy generates it on first start)
     // PHP reads cacert.pem on each cURL request, so this works even though PHP-FPM is already running
@@ -1926,18 +1930,21 @@ pub async fn start_php_fpm(
         .map(|version| {
             let v = version.clone();
             let fpm = running_fpm.clone();
-            tokio::spawn(async move {
-                if let Err(e) = php::start_fpm_internal(&v, fpm).await {
-                    error!("[Startup] PHP-FPM {} failed: {}", v, e);
-                }
-            })
+            (
+                version,
+                tokio::spawn(async move {
+                    if let Err(e) = php::start_fpm_internal(&v, fpm).await {
+                        error!("[Startup] PHP-FPM {} failed: {}", v, e);
+                    }
+                }),
+            )
         })
         .collect();
 
-    // Wait for all to complete
-    for handle in handles {
-        let _ = handle.await;
-    }
+    tasks::join_startup_tasks(handles, |name, error| {
+        error!("[Startup] PHP-FPM {name} task failed: {error}")
+    })
+    .await;
 }
 
 /// Starts Mailpit and stores any error for frontend display.
@@ -1963,144 +1970,6 @@ async fn start_mailpit_service(
     if let Err(e) = mailpit::start_mailpit_internal(emitter, running_mailpit, mailpit_logs).await {
         handle_startup_error("Mailpit", e, &mailpit_startup_error).await;
     }
-}
-
-/// Starts a shared service if auto_start is enabled.
-///
-/// If `post_start` is provided, it runs after a successful start (or if the service was
-/// already running). Use `|| async {}` when no post-start action is needed.
-async fn start_singleton_with_auto_check<F, Fut, P, PFut>(
-    service_name: &str,
-    should_auto_start: impl std::future::Future<Output = crate::domain::services::error::Result<bool>>,
-    running: Arc<RwLock<Option<crate::domain::services::singleton::RunningSingleton>>>,
-    startup_error: Arc<RwLock<Option<serde_json::Value>>>,
-    start_fn: F,
-    post_start: P,
-) where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = crate::domain::services::error::Result<()>>,
-    P: FnOnce() -> PFut,
-    PFut: std::future::Future<Output = ()>,
-{
-    *startup_error.write().await = None;
-
-    // The `auto_start` flag alone decides, in either mode: a shared service
-    // never stops for a mode, and a Container-mode project reaches it on
-    // the host gateway (ADR 0025).
-    match should_auto_start.await {
-        Ok(true) => {}
-        Ok(false) => {
-            info!(
-                "[Startup] {} installed but auto_start=false, skipping",
-                service_name
-            );
-            return;
-        }
-        Err(_) => return,
-    }
-
-    // A shared service never stops for a mode (ADR 0025), so a switch back
-    // to the Native mode starts the natives with it already up. Its own
-    // start only checks the port, which itself holds, and would report
-    // `PortInUse`, not `AlreadyRunning`, and park an error on its page.
-    // The manual command of the service page still answers that a running
-    // port is taken: that is a true answer to a user gesture, while this is
-    // the automatic path.
-    let service_running = if running.read().await.is_some() {
-        info!(
-            "[Startup] {} already running, nothing to start",
-            service_name
-        );
-        true
-    } else {
-        match start_fn().await {
-            Ok(()) => true,
-            Err(e) => {
-                let is_already_running = e.is_already_running();
-                handle_startup_error(service_name, e, &startup_error).await;
-                is_already_running
-            }
-        }
-    };
-
-    if service_running {
-        post_start().await;
-    }
-}
-
-/// Starts Reverb if installed and auto_start is enabled.
-async fn start_reverb_service(
-    emitter: EventEmitter,
-    pool: &sqlx::SqlitePool,
-    state: &crate::domain::services::singleton::StandardServiceState,
-) {
-    start_singleton_with_auto_check(
-        "Reverb",
-        reverb::repository::should_auto_start(pool),
-        state.running.clone(),
-        state.startup_error.clone(),
-        || reverb::start_reverb_internal(emitter, pool, state.running.clone(), state.logs.clone()),
-        || async {},
-    )
-    .await;
-}
-
-/// Starts Garage if installed and auto_start is enabled.
-async fn start_garage_service(
-    emitter: EventEmitter,
-    pool: &sqlx::SqlitePool,
-    state: &crate::domain::services::singleton::StandardServiceState,
-) {
-    let startup_error = state.startup_error.clone();
-    start_singleton_with_auto_check(
-        "Garage",
-        garage::repository::should_auto_start(pool),
-        state.running.clone(),
-        state.startup_error.clone(),
-        || garage::start_garage_internal(emitter, pool, state.running.clone(), state.logs.clone()),
-        || async move {
-            let config = match garage::repository::get_config(pool).await {
-                Ok(Some(c)) => c,
-                Ok(None) => return,
-                Err(e) => {
-                    error!("[Startup] Failed to load Garage config: {}", e);
-                    return;
-                }
-            };
-            if !config.is_initialized
-                && let Err(e) = garage::initializer::ensure_initialized(pool).await
-            {
-                error!("[Startup] Garage cluster initialization failed: {}", e);
-                let app_error: AppError = e.into();
-                *startup_error.write().await = serde_json::to_value(&app_error).ok();
-            }
-        },
-    )
-    .await;
-}
-
-/// Starts Typesense if installed and auto_start is enabled.
-async fn start_typesense_service(
-    emitter: EventEmitter,
-    pool: &sqlx::SqlitePool,
-    state: &crate::domain::services::singleton::StandardServiceState,
-) {
-    start_singleton_with_auto_check(
-        "Typesense",
-        typesense::repository::should_auto_start(pool),
-        state.running.clone(),
-        state.startup_error.clone(),
-        || {
-            typesense::start_typesense_internal(
-                emitter,
-                pool,
-                state.running.clone(),
-                state.logs.clone(),
-            )
-        },
-        || async {},
-    )
-    .await;
 }
 
 /// Starts datastore services with auto_start=true.
@@ -2143,28 +2012,31 @@ pub async fn start_datastore_services(
             let running = running_services.clone();
             let logs = service_logs.clone();
             let errors = startup_errors.clone();
-            let service_id = service.id.clone();
-            tokio::spawn(async move {
-                if let Err(e) =
-                    datastore::manager::start_service(&emitter, &pool, &service, running, logs)
-                        .await
-                {
-                    if e.is_already_running() {
-                        info!("[Startup] {} already running, no action needed", service_id);
-                    } else {
-                        error!("[Startup] {} failed: {}", service_id, e);
-                        let app_error: AppError = e.into();
-                        if let Ok(json) = serde_json::to_value(&app_error) {
-                            errors.write().await.insert(service_id, json);
+            (
+                service.id.clone(),
+                tokio::spawn(async move {
+                    let service_id = &service.id;
+                    if let Err(e) =
+                        datastore::manager::start_service(&emitter, &pool, &service, running, logs)
+                            .await
+                    {
+                        if e.is_already_running() {
+                            info!("[Startup] {} already running, no action needed", service_id);
+                        } else {
+                            error!("[Startup] {} failed: {}", service_id, e);
+                            let app_error: AppError = e.into();
+                            if let Ok(json) = serde_json::to_value(&app_error) {
+                                errors.write().await.insert(service.id, json);
+                            }
                         }
                     }
-                }
-            })
+                }),
+            )
         })
         .collect();
 
-    // Wait for all to complete
-    for handle in handles {
-        let _ = handle.await;
-    }
+    tasks::join_startup_tasks(handles, |name, error| {
+        error!("[Startup] Datastore {name} task failed: {error}")
+    })
+    .await;
 }

@@ -1202,127 +1202,19 @@ echo OK
     }
 }
 
+#[cfg(test)]
+mod readiness;
+
 /// The copy against the real pinned images, one container playing the pod's
 /// member and another playing the native instance. Run only on an ephemeral
 /// CI host: it starts servers, and the production transport remains
 /// [`PodmanPort`].
 #[cfg(test)]
 mod image_tests {
-    use std::process::Stdio;
-
-    use tokio::io::AsyncWriteExt;
-
+    use super::super::copy_bench::{CopyBench, MEMBER_START_TIMEOUT, exec_in, silent_emitter};
     use super::*;
     use crate::domain::units::catalog::ProjectCache;
-    use crate::infra::podman::{CommandOutput, Machine};
-
-    /// The start timeout a project member's Unit writes, as a copy into the
-    /// container is handed it.
-    const MEMBER_START_TIMEOUT: Option<std::time::Duration> =
-        Some(std::time::Duration::from_secs(90));
-
-    /// The two servers and the network that joins them, removed whatever
-    /// the test does.
-    struct CacheBench {
-        /// The cache member of the project's pod, where every client runs.
-        member: String,
-        /// The stand-in for the project's native instance: the same engine
-        /// and major, with no authentication at all, exactly as Fadogen
-        /// starts the one it installs.
-        native: String,
-        network: String,
-    }
-
-    impl Drop for CacheBench {
-        fn drop(&mut self) {
-            for name in [&self.member, &self.native] {
-                let _ = std::process::Command::new("podman")
-                    .args(["rm", "--force", "--volumes", name])
-                    .output();
-            }
-            let _ = std::process::Command::new("podman")
-                .args(["network", "rm", "--force", &self.network])
-                .output();
-        }
-    }
-
-    /// Only the member is ever executed in, which is the copy's own rule;
-    /// `is-active` answers for a container that really is running.
-    impl PodmanPort for CacheBench {
-        fn channel(&self) -> crate::infra::podman::Channel {
-            crate::infra::podman::Channel::Machine
-        }
-        async fn client_version(&self) -> crate::infra::podman::Result<Option<String>> {
-            unreachable!()
-        }
-        async fn wsl_status(
-            &self,
-        ) -> crate::infra::podman::Result<Option<crate::infra::podman::WslStatus>> {
-            unreachable!()
-        }
-        async fn default_machine_user_mode_networking(
-            &self,
-        ) -> crate::infra::podman::Result<Option<bool>> {
-            unreachable!()
-        }
-        async fn list_machines(&self) -> crate::infra::podman::Result<Vec<Machine>> {
-            unreachable!()
-        }
-        async fn init_default_machine(&self) -> crate::infra::podman::Result<()> {
-            unreachable!()
-        }
-        async fn start_default_machine(&self) -> crate::infra::podman::Result<()> {
-            unreachable!()
-        }
-        async fn stop_default_machine(&self) -> crate::infra::podman::Result<()> {
-            unreachable!()
-        }
-        async fn ssh(
-            &self,
-            command: &[&str],
-            _: Option<&Script>,
-        ) -> crate::infra::podman::Result<CommandOutput> {
-            assert_eq!(
-                command[..3],
-                ["systemctl", "--user", "is-active"],
-                "the copy drives nothing else outside the member"
-            );
-            Ok(CommandOutput {
-                code: Some(0),
-                stdout: "active\n".into(),
-                stderr: String::new(),
-            })
-        }
-        async fn exec_script(
-            &self,
-            _: &str,
-            script: &Script,
-        ) -> crate::infra::podman::Result<CommandOutput> {
-            Ok(exec_in(&self.member, script).await)
-        }
-    }
-
-    async fn exec_in(container: &str, script: &Script) -> CommandOutput {
-        let mut child = tokio::process::Command::new("podman")
-            .args(["exec", "-i", container, "sh", "-s"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("podman exec");
-        let mut input = child.stdin.take().expect("stdin");
-        input
-            .write_all(&script.render())
-            .await
-            .expect("write stdin");
-        input.shutdown().await.expect("close stdin");
-        drop(input);
-        child.wait_with_output().await.expect("exec output").into()
-    }
-
-    fn silent_emitter() -> EventEmitter {
-        std::sync::Arc::new(|_: &str, _: serde_json::Value| {})
-    }
+    use crate::infra::podman::CommandOutput;
 
     /// One of the bench's two servers, addressed as a client of its own.
     struct Cli<'a> {
@@ -1335,7 +1227,7 @@ mod image_tests {
 
     impl Cli<'_> {
         /// One command, each of its words a positional parameter.
-        async fn run(&self, words: &[&str]) -> String {
+        async fn execute(&self, words: &[&str]) -> CommandOutput {
             let mut script = Script::new();
             script
                 .var("CLI", client_program(self.engine))
@@ -1351,7 +1243,11 @@ mod image_tests {
                 "if [ -n \"$REDIS_PASSWORD\" ]; then REDISCLI_AUTH=$REDIS_PASSWORD \"$CLI\" -h \
                  127.0.0.1 -p \"$PORT\" \"$@\"; else \"$CLI\" -h 127.0.0.1 -p \"$PORT\" \"$@\"; fi",
             );
-            let output = exec_in(self.container, &script).await;
+            exec_in(self.container, &script).await
+        }
+
+        async fn run(&self, words: &[&str]) -> String {
+            let output = self.execute(words).await;
             assert!(
                 output.success(),
                 "{words:?} in {}: {}",
@@ -1364,13 +1260,9 @@ mod image_tests {
         /// Waits for the server to answer, which a container does not the
         /// instant it is started.
         async fn wait_ready(&self) {
-            for _ in 0..60 {
-                if self.run(&["PING"]).await == "PONG" {
-                    return;
-                }
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            }
-            panic!("{} never became ready", self.container);
+            super::readiness::wait_for_pong(async || self.execute(&["PING"]).await)
+                .await
+                .unwrap_or_else(|last| panic!("{} never became ready: {last:?}", self.container));
         }
     }
 
@@ -1395,7 +1287,7 @@ mod image_tests {
     }
 
     /// The member, exactly as the catalog renders it for a project.
-    async fn start_member(bench: &CacheBench, slug: &str, cache: &ProjectCache) {
+    async fn start_member(bench: &CopyBench, slug: &str, cache: &ProjectCache) {
         let spec = catalog::ProjectPodSpec {
             slug,
             path: "/tmp",
@@ -1435,7 +1327,7 @@ mod image_tests {
     /// The stand-in for the project's native instance: same engine and
     /// major, started the way Fadogen starts the one it installs, no
     /// authentication, which is what its `.env` expects there.
-    async fn start_native(bench: &CacheBench, engine: CacheEngine, major: &str, port: u16) {
+    async fn start_native(bench: &CopyBench, engine: CacheEngine, major: &str, port: u16) {
         let mut command = tokio::process::Command::new("podman");
         command.args([
             "run",
@@ -1450,21 +1342,12 @@ mod image_tests {
         assert!(command.output().await.unwrap().status.success());
     }
 
-    fn start_bench(slug: &str, suffix: &str) -> CacheBench {
-        let bench = CacheBench {
-            member: catalog::project_cache_container_name(slug),
-            native: format!("fadogen-native-{suffix}"),
-            network: format!("fadogen-cache-{suffix}"),
-        };
-        assert!(
-            std::process::Command::new("podman")
-                .args(["network", "create", &bench.network])
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
-        bench
+    fn start_bench(slug: &str, suffix: &str) -> CopyBench {
+        CopyBench::start(
+            catalog::project_cache_container_name(slug),
+            suffix,
+            format!("fadogen-cache-{suffix}"),
+        )
     }
 
     #[tokio::test]
