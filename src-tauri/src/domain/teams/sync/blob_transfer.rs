@@ -466,8 +466,7 @@ impl Announcer<'_> {
         ensure_peers_fetch(blob, version)?;
         if blob.len() > TEAM_BLOB_GROWTH_BUDGET_BYTES {
             log::warn!(
-                "[Sync] Team blob v{version} is {} bytes, past the {TEAM_BLOB_GROWTH_BUDGET_BYTES} bytes growth budget",
-                blob.len()
+                "[Sync] Team blob exceeds the growth budget of {TEAM_BLOB_GROWTH_BUDGET_BYTES} bytes"
             );
         }
         let blob_hash = crypto::sha256_hex(blob.as_bytes());

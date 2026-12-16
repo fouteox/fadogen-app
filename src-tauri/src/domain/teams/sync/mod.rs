@@ -499,12 +499,7 @@ impl SyncState {
             return Ok(false);
         }
 
-        log::info!(
-            "[Sync] Announced blob v{} for team {} ({} bytes)",
-            version,
-            team_id,
-            blob_content.len()
-        );
+        log::info!("[Sync] Announced blob for team {team_id}");
 
         Ok(true)
     }
