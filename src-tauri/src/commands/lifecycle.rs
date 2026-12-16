@@ -19,6 +19,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+mod tasks;
+
 /// Chains a later failure into the rollout accumulator instead of
 /// dropping it: the first failure stays first, the new one is appended so
 /// nothing surfaced disappears (review of PR #63).
@@ -206,19 +208,19 @@ pub async fn start_native_services(state: &AppState) {
         })
     };
 
-    for (name, handle) in [
-        ("Caddy", caddy_handle),
-        ("PHP-FPM", php_handle),
-        ("Mailpit", mailpit_handle),
-        ("Reverb", reverb_handle),
-        ("Garage", garage_handle),
-        ("Typesense", typesense_handle),
-        ("Datastore", datastore_handle),
-    ] {
-        if let Err(e) = handle.await {
-            error!("[Startup] {} task panicked: {}", name, e);
-        }
-    }
+    tasks::join_startup_tasks(
+        [
+            ("Caddy", caddy_handle),
+            ("PHP-FPM", php_handle),
+            ("Mailpit", mailpit_handle),
+            ("Reverb", reverb_handle),
+            ("Garage", garage_handle),
+            ("Typesense", typesense_handle),
+            ("Datastore", datastore_handle),
+        ],
+        |name, error| error!("[Startup] {name} task failed: {error}"),
+    )
+    .await;
 
     // Add Caddy's intermediate CA to cacert.pem (Caddy generates it on first start)
     // PHP reads cacert.pem on each cURL request, so this works even though PHP-FPM is already running
@@ -1966,18 +1968,21 @@ pub async fn start_php_fpm(
         .map(|version| {
             let v = version.clone();
             let fpm = running_fpm.clone();
-            tokio::spawn(async move {
-                if let Err(e) = php::start_fpm_internal(&v, fpm).await {
-                    error!("[Startup] PHP-FPM {} failed: {}", v, e);
-                }
-            })
+            (
+                version,
+                tokio::spawn(async move {
+                    if let Err(e) = php::start_fpm_internal(&v, fpm).await {
+                        error!("[Startup] PHP-FPM {} failed: {}", v, e);
+                    }
+                }),
+            )
         })
         .collect();
 
-    // Wait for all to complete
-    for handle in handles {
-        let _ = handle.await;
-    }
+    tasks::join_startup_tasks(handles, |name, error| {
+        error!("[Startup] PHP-FPM {name} task failed: {error}")
+    })
+    .await;
 }
 
 /// Starts Mailpit and stores any error for frontend display.
@@ -2183,28 +2188,31 @@ pub async fn start_datastore_services(
             let running = running_services.clone();
             let logs = service_logs.clone();
             let errors = startup_errors.clone();
-            let service_id = service.id.clone();
-            tokio::spawn(async move {
-                if let Err(e) =
-                    datastore::manager::start_service(&emitter, &pool, &service, running, logs)
-                        .await
-                {
-                    if e.is_already_running() {
-                        info!("[Startup] {} already running, no action needed", service_id);
-                    } else {
-                        error!("[Startup] {} failed: {}", service_id, e);
-                        let app_error: AppError = e.into();
-                        if let Ok(json) = serde_json::to_value(&app_error) {
-                            errors.write().await.insert(service_id, json);
+            (
+                service.id.clone(),
+                tokio::spawn(async move {
+                    let service_id = &service.id;
+                    if let Err(e) =
+                        datastore::manager::start_service(&emitter, &pool, &service, running, logs)
+                            .await
+                    {
+                        if e.is_already_running() {
+                            info!("[Startup] {} already running, no action needed", service_id);
+                        } else {
+                            error!("[Startup] {} failed: {}", service_id, e);
+                            let app_error: AppError = e.into();
+                            if let Ok(json) = serde_json::to_value(&app_error) {
+                                errors.write().await.insert(service.id, json);
+                            }
                         }
                     }
-                }
-            })
+                }),
+            )
         })
         .collect();
 
-    // Wait for all to complete
-    for handle in handles {
-        let _ = handle.await;
-    }
+    tasks::join_startup_tasks(handles, |name, error| {
+        error!("[Startup] Datastore {name} task failed: {error}")
+    })
+    .await;
 }
