@@ -130,14 +130,7 @@ pub async fn purge_old_keys<F>(
 where
     F: FnMut(ProvisioningEvent),
 {
-    let managed_public = server
-        .managed_public_key
-        .as_deref()
-        .ok_or_else(|| ServerError::Validation("server has no managed public key".to_string()))?;
-    let admin_public = server
-        .admin_public_key
-        .as_deref()
-        .ok_or_else(|| ServerError::Validation("server has no admin public key".to_string()))?;
+    let (managed_public, admin_public) = super::service::public_keys(server)?;
 
     on_event(ProvisioningEvent::Progress(
         "Purging the old SSH keys…".to_string(),

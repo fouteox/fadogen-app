@@ -138,3 +138,48 @@ async fn renaming_a_server_only_changes_its_trimmed_name() {
         second
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn custom_creation_separates_the_admin_record_from_the_returned_view() {
+    let (_dir, pool, team_id, secret) = setup().await;
+    let service = ServerService::new(TeamService::with_key(pool, secret));
+    let (view, _) = service
+        .add_custom_server(
+            &team_id,
+            AddCustomServerParams {
+                name: "web".into(),
+                ip: "203.0.113.1".into(),
+                username: None,
+                port: Some(2222),
+                password: Some("initial".into()),
+                sudo_password: Some("become".into()),
+                agent_public_key: None,
+                tunnel: Some(crate::domain::servers::model::TunnelConfigParams {
+                    integration_id: "cf".into(),
+                    zone_id: "zone".into(),
+                    zone_name: "example.com".into(),
+                    ssh_subdomain: "login".into(),
+                }),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(view.port, Some(2222));
+    assert_eq!(view.username.as_deref(), Some("root"));
+    assert!(view.password.is_none() && view.sudo_password.is_none());
+    assert!(view.admin_private_key.is_none() && view.managed_private_key.is_none());
+    let saved = service
+        .get_server_for_admin(&team_id, &view.id, "Inspect server")
+        .await
+        .unwrap();
+    assert_eq!(saved.password.as_deref(), Some("initial"));
+    assert_eq!(saved.sudo_password.as_deref(), Some("become"));
+    assert!(saved.admin_private_key.is_some() && saved.managed_private_key.is_some());
+    assert_ne!(
+        saved.admin_public_key.unwrap(),
+        saved.managed_public_key.unwrap()
+    );
+    let tunnel = saved.tunnel.unwrap();
+    assert_eq!(tunnel.ssh_hostname(), "login.example.com");
+    assert!(tunnel.tunnel_token.is_none() && tunnel.tunnel_id.is_none());
+}
