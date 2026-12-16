@@ -1,4 +1,4 @@
-import i18n from "i18next";
+import i18n from "@/i18n";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { isAppError } from "@/types";
