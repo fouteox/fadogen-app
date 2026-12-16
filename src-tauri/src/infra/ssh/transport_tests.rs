@@ -37,13 +37,33 @@ fn key_config(port: u16, pem: &str) -> SshConfig {
     }
 }
 
-fn tofu_config(port: u16, expected_host_key: Option<String>) -> SshConfig {
-    SshConfig {
-        host: "127.0.0.1".to_string(),
-        port,
-        username: "deploy".to_string(),
-        auth: SshAuth::Password("pw".to_string()),
-        expected_host_key,
+fn random_password() -> String {
+    getrandom::u64().expect("OS randomness").to_string()
+}
+
+struct PasswordServer {
+    port: u16,
+    password: String,
+    fingerprint: String,
+}
+
+impl PasswordServer {
+    async fn start(mut behavior: Behavior) -> Self {
+        let password = random_password();
+        behavior.accept_password = Some(password.clone());
+        let (port, fingerprint) = start_server_pinned_host(behavior).await;
+        Self {
+            port,
+            password,
+            fingerprint,
+        }
+    }
+
+    fn config(&self, expected_host_key: Option<String>) -> SshConfig {
+        SshConfig {
+            expected_host_key,
+            ..password_config(self.port, &self.password)
+        }
     }
 }
 
@@ -54,22 +74,26 @@ async fn connect_fails_when_nothing_is_listening() {
     let port = listener.local_addr().unwrap().port();
     drop(listener);
 
-    let result = within(SshClient::connect(password_config(port, "pw"))).await;
+    let result = within(SshClient::connect(password_config(
+        port,
+        &random_password(),
+    )))
+    .await;
     assert!(result.is_err(), "connecting to a closed port must fail");
 }
 
 #[tokio::test]
 async fn password_auth_rejects_wrong_and_accepts_correct() {
-    let port = start_server(Behavior {
-        accept_password: Some("hunter2".to_string()),
-        ..Default::default()
-    })
-    .await;
+    let server = PasswordServer::start(Behavior::default()).await;
 
-    let wrong = within(SshClient::connect(password_config(port, "wrong"))).await;
+    let wrong = within(SshClient::connect(password_config(
+        server.port,
+        &format!("{}!", server.password),
+    )))
+    .await;
     assert!(wrong.is_err(), "a wrong password must be rejected");
 
-    let ssh = within(SshClient::connect(password_config(port, "hunter2")))
+    let ssh = within(SshClient::connect(server.config(None)))
         .await
         .expect("the correct password authenticates");
     within(ssh.disconnect()).await.expect("disconnect");
@@ -99,15 +123,14 @@ async fn publickey_auth_rejects_other_keys_and_accepts_the_authorized_one() {
 
 #[tokio::test]
 async fn exec_captures_stdout_and_zero_exit_code() {
-    let port = start_server(Behavior {
-        accept_password: Some("pw".to_string()),
+    let server = PasswordServer::start(Behavior {
         exec_stdout: b"deploy\n".to_vec(),
         exec_exit_status: 0,
         ..Default::default()
     })
     .await;
 
-    let ssh = within(SshClient::connect(password_config(port, "pw")))
+    let ssh = within(SshClient::connect(server.config(None)))
         .await
         .unwrap();
     let out = within(ssh.exec(&Script::from_code("id -un")))
@@ -121,14 +144,13 @@ async fn exec_captures_stdout_and_zero_exit_code() {
 
 #[tokio::test]
 async fn exec_propagates_a_nonzero_exit_code() {
-    let port = start_server(Behavior {
-        accept_password: Some("pw".to_string()),
+    let server = PasswordServer::start(Behavior {
         exec_exit_status: 7,
         ..Default::default()
     })
     .await;
 
-    let ssh = within(SshClient::connect(password_config(port, "pw")))
+    let ssh = within(SshClient::connect(server.config(None)))
         .await
         .unwrap();
     let out = within(ssh.exec(&Script::from_code("false")))
@@ -144,15 +166,14 @@ async fn exec_propagates_a_nonzero_exit_code() {
 
 #[tokio::test]
 async fn a_session_opened_ahead_runs_its_command() {
-    let port = start_server(Behavior {
-        accept_password: Some("pw".to_string()),
+    let server = PasswordServer::start(Behavior {
         exec_stdout: b"deploy\n".to_vec(),
         exec_exit_status: 0,
         ..Default::default()
     })
     .await;
 
-    let ssh = within(SshClient::connect(password_config(port, "pw")))
+    let ssh = within(SshClient::connect(server.config(None)))
         .await
         .unwrap();
     let session = within(ssh.open_session()).await.expect("open");
@@ -166,13 +187,12 @@ async fn a_session_opened_ahead_runs_its_command() {
 
 #[tokio::test]
 async fn exec_missing_exit_status_fails_closed() {
-    let port = start_server(Behavior {
-        accept_password: Some("pw".to_string()),
+    let server = PasswordServer::start(Behavior {
         exec_without_status: true,
         ..Default::default()
     })
     .await;
-    let ssh = within(SshClient::connect(password_config(port, "pw")))
+    let ssh = within(SshClient::connect(server.config(None)))
         .await
         .unwrap();
     assert!(
@@ -188,14 +208,13 @@ async fn exec_signaled_command_is_not_reported_as_success() {
     // A remote process killed by a signal (OOM killer, operator kill) sends an
     // exit-signal, not an exit-status. It must surface as a failure so a
     // half-finished ansible-playbook is never treated as a clean success.
-    let port = start_server(Behavior {
-        accept_password: Some("pw".to_string()),
+    let server = PasswordServer::start(Behavior {
         exec_exit_signal: Some(russh::Sig::KILL),
         ..Default::default()
     })
     .await;
 
-    let ssh = within(SshClient::connect(password_config(port, "pw")))
+    let ssh = within(SshClient::connect(server.config(None)))
         .await
         .unwrap();
     let out = within(ssh.exec(&Script::from_code("ansible-playbook site.yml")))
@@ -214,13 +233,12 @@ async fn exec_signaled_command_is_not_reported_as_success() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_script_and_its_input_cross_the_channel_intact() {
-    let port = start_server(Behavior {
-        accept_password: Some("pw".to_string()),
+    let server = PasswordServer::start(Behavior {
         run_locally: true,
         ..Default::default()
     })
     .await;
-    let ssh = within(SshClient::connect(password_config(port, "pw")))
+    let ssh = within(SshClient::connect(server.config(None)))
         .await
         .unwrap();
     let mut script = Script::new();
@@ -256,33 +274,30 @@ async fn a_script_and_its_input_cross_the_channel_intact() {
 
 #[tokio::test]
 async fn host_key_tofu_captures_then_pins() {
-    let (port, host_fp) = start_server_pinned_host(Behavior {
-        accept_password: Some("pw".to_string()),
-        ..Default::default()
-    })
-    .await;
+    let server = PasswordServer::start(Behavior::default()).await;
 
     // First contact: accept any key and capture its fingerprint for pinning.
-    let ssh = within(SshClient::connect(tofu_config(port, None)))
+    let ssh = within(SshClient::connect(server.config(None)))
         .await
         .expect("first contact accepts the host key");
     assert_eq!(
         ssh.host_key_fingerprint().as_deref(),
-        Some(host_fp.as_str())
+        Some(server.fingerprint.as_str())
     );
     within(ssh.disconnect()).await.expect("disconnect");
 
     // Pinned to the same key: accepted.
-    let ssh = within(SshClient::connect(tofu_config(port, Some(host_fp.clone()))))
-        .await
-        .expect("the pinned host key is accepted");
+    let ssh = within(SshClient::connect(
+        server.config(Some(server.fingerprint.clone())),
+    ))
+    .await
+    .expect("the pinned host key is accepted");
     within(ssh.disconnect()).await.expect("disconnect");
 
     // Pinned to a different key: rejected, a changed host key is a possible MITM.
-    let result = within(SshClient::connect(tofu_config(
-        port,
-        Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string()),
-    )))
+    let result = within(SshClient::connect(server.config(Some(
+        "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string(),
+    ))))
     .await;
     assert!(
         result.is_err(),
@@ -293,8 +308,7 @@ async fn host_key_tofu_captures_then_pins() {
 #[tokio::test]
 async fn upload_writes_a_multi_packet_payload_intact() {
     let files = SftpFiles::default();
-    let port = start_server(Behavior {
-        accept_password: Some("pw".to_string()),
+    let server = PasswordServer::start(Behavior {
         sftp_files: files.clone(),
         ..Default::default()
     })
@@ -303,7 +317,7 @@ async fn upload_writes_a_multi_packet_payload_intact() {
     // it into multiple writes that must land at their own offsets.
     let payload: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
 
-    let ssh = within(SshClient::connect(password_config(port, "pw")))
+    let ssh = within(SshClient::connect(server.config(None)))
         .await
         .unwrap();
     within(ssh.upload("/opt/fadogen/bundle.tar", &payload))
@@ -325,14 +339,13 @@ async fn upload_writes_a_multi_packet_payload_intact() {
 #[tokio::test]
 async fn upload_replaces_a_longer_existing_file() {
     let files = SftpFiles::default();
-    let port = start_server(Behavior {
-        accept_password: Some("pw".to_string()),
+    let server = PasswordServer::start(Behavior {
         sftp_files: files.clone(),
         ..Default::default()
     })
     .await;
 
-    let ssh = within(SshClient::connect(password_config(port, "pw")))
+    let ssh = within(SshClient::connect(server.config(None)))
         .await
         .unwrap();
     within(ssh.upload("/etc/fadogen/site.env", b"A=long-previous-value\n"))
