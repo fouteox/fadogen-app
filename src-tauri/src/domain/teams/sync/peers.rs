@@ -70,6 +70,20 @@ impl PersonalPeerRepository {
 
     /// Inserts or updates a personal peer.
     pub async fn upsert(&self, node_id: &str) -> Result<()> {
+        Self::upsert_on(&self.pool, node_id).await
+    }
+
+    /// A snapshot from another device can omit this node. Restore its address
+    /// for the next export without touching discoveries made during publication.
+    pub(super) async fn record_publication(&self, own_node_id: &str, version: u64) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        Self::upsert_on(&mut *tx, own_node_id).await?;
+        crate::domain::settings::repository::set_personal_blob_version(&mut *tx, version).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn upsert_on<'e>(executor: impl sqlx::SqliteExecutor<'e>, node_id: &str) -> Result<()> {
         sqlx::query(
             r#"INSERT INTO personal_peers (node_id, updated_at)
                VALUES (?, ?)
@@ -78,7 +92,7 @@ impl PersonalPeerRepository {
         )
         .bind(node_id)
         .bind(crate::infra::now_rfc3339())
-        .execute(&self.pool)
+        .execute(executor)
         .await?;
         Ok(())
     }

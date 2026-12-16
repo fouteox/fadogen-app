@@ -127,7 +127,9 @@ impl SyncState {
         let own_node_id = self.endpoint.id().to_string();
         let (payload, wire) =
             personal_message(pool, secret_key, &own_node_id, new_version, &handle.sender).await?;
-        crate::domain::settings::repository::set_personal_blob_version(pool, new_version).await?;
+        PersonalPeerRepository::new(pool.clone())
+            .record_publication(&own_node_id, new_version)
+            .await?;
         *version = new_version;
         drop(version);
 

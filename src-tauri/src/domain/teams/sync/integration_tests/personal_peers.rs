@@ -31,6 +31,25 @@ fn publishing_keeps_peers_discovered_since_subscription() {
                     .unwrap(),
                 1
             );
+            // A newer snapshot from another device need not list the exporter.
+            let local = device.endpoint.id().to_string();
+            peers
+                .replace_snapshot(std::slice::from_ref(&neighbor), 2)
+                .await
+                .unwrap();
+            *device.personal_version.write().await = 2;
+            assert!(!peers.node_ids().await.unwrap().contains(&local));
+
+            device.broadcast_personal_blob(&db, &secret).await.unwrap();
+            let persisted = peers.node_ids().await.unwrap();
+            assert!(persisted.contains(&local));
+            assert!(persisted.contains(&neighbor));
+            assert_eq!(
+                crate::domain::settings::repository::get_personal_blob_version(&db)
+                    .await
+                    .unwrap(),
+                3
+            );
             device.stop().await.unwrap();
             other.close().await;
         });
