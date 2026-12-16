@@ -1316,7 +1316,7 @@ mod tests {
             read_until_found(|| async { Read::<u64>::Failed }).await,
             None
         );
-        assert!(started.elapsed() >= READ_RETRY_HORIZON);
+        assert_eq!(started.elapsed(), READ_RETRY_HORIZON);
     }
 
     #[test]
