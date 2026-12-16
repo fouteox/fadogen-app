@@ -224,6 +224,7 @@
   "Editor": "Editor",
   "Email used for Let's Encrypt certificates on provisioned servers (DNS challenge).": "Email used for Let's Encrypt certificates on provisioned servers (DNS challenge).",
   "End of life": "End of life",
+  "Enter a port number between 1 and 65535.": "Enter a port number between 1 and 65535.",
   "Enter the 6-digit code": "Enter the 6-digit code",
   "Enter your 12-word recovery phrase": "Enter your 12-word recovery phrase",
   "Enter your 12-word recovery phrase and import your saved data.": "Enter your 12-word recovery phrase and import your saved data.",

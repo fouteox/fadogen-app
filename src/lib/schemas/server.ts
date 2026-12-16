@@ -27,8 +27,8 @@ type TunnelFields = z.infer<typeof tunnelFields>;
  * produce no tunnel params (or vice versa).
  */
 function isTunnelComplete(v: TunnelFields): boolean {
-  return (
-    v.cfIntegrationId !== "" && v.zoneId !== "" && v.zoneName !== "" && v.sshSubdomain.trim() !== ""
+  return [v.cfIntegrationId, v.zoneId, v.zoneName, v.sshSubdomain].every(
+    (field) => field.trim() !== "",
   );
 }
 
@@ -61,10 +61,16 @@ export function tunnelFromValues(v: TunnelFieldValues): TunnelConfigParams | nul
 
 export const customServerSchema = z
   .object({
-    name: z.string().min(1, "required"),
-    ip: z.string().min(1, "required"),
+    name: z.string().trim().min(1, "required"),
+    ip: z.string().trim().min(1, "required"),
     username: z.string(),
-    port: z.string(),
+    port: z
+      .string()
+      .refine(
+        (value) =>
+          value === "" || (/^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 65535),
+        "sshPortRange",
+      ),
     authMethod: z.enum(["agent", "password"]),
     agentKey: z.string(),
     password: z.string(),
@@ -72,9 +78,13 @@ export const customServerSchema = z
     tunnel: tunnelSchema,
   })
   // SSH-agent auth needs a selected key; password auth leaves it empty.
-  .refine((v) => v.authMethod !== "agent" || v.agentKey !== "", {
+  .refine((v) => v.authMethod !== "agent" || v.agentKey.trim() !== "", {
     message: "required",
     path: ["agentKey"],
+  })
+  .refine((v) => v.authMethod !== "password" || v.password !== "", {
+    message: "required",
+    path: ["password"],
   });
 
 export type CustomServerFormValues = z.infer<typeof customServerSchema>;
@@ -98,10 +108,10 @@ export const customServerFormOpts = formOptions({ defaultValues: customServerDef
 // --- Provider (cloud) server ---
 
 export const providerServerSchema = z.object({
-  name: z.string().min(1, "required"),
-  integrationId: z.string().min(1, "required"),
-  regionSlug: z.string().min(1, "required"),
-  sizeSlug: z.string().min(1, "required"),
+  name: z.string().trim().min(1, "required"),
+  integrationId: z.string().trim().min(1, "required"),
+  regionSlug: z.string().trim().min(1, "required"),
+  sizeSlug: z.string().trim().min(1, "required"),
   tunnel: tunnelSchema,
 });
 
