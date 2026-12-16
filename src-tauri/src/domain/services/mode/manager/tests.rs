@@ -3,7 +3,6 @@ use std::sync::{Arc, Mutex};
 use sqlx::sqlite::SqlitePoolOptions;
 
 use super::*;
-use crate::domain::services::mode::machine::MachineState;
 use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed, script_var};
 use crate::infra::podman::{Channel, Machine};
 use crate::shared::event_emitter::EventEmit;

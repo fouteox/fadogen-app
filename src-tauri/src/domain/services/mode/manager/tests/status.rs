@@ -1,4 +1,8 @@
+use tokio::sync::RwLock;
+
 use super::*;
+use crate::domain::services::mode::machine::MachineState;
+use crate::domain::services::mode::status::{get_mode_status, observable_units};
 
 #[sqlx::test]
 async fn mode_status_reports_the_machine_state_when_the_engine_is_available(pool: SqlitePool) {
@@ -19,8 +23,7 @@ async fn mode_status_reports_the_machine_state_when_the_engine_is_available(pool
         &caddy_running,
         &pool,
     )
-    .await
-    .unwrap();
+    .await;
 
     assert!(status.has_machine);
     assert_eq!(status.machine, Some(MachineState::Stopped));
@@ -59,8 +62,7 @@ async fn mode_status_offers_the_container_mode_on_windows_with_its_machine(pool:
         &caddy_running,
         &pool,
     )
-    .await
-    .unwrap();
+    .await;
 
     assert!(status.podman.platform_supported);
     assert_eq!(status.podman.unavailable_reason, None);
@@ -95,8 +97,7 @@ async fn mode_status_on_a_local_host_says_no_machine_and_observes_the_units(pool
         &caddy_running,
         &pool,
     )
-    .await
-    .unwrap();
+    .await;
 
     assert!(!status.has_machine);
     assert_eq!(status.machine, None);
@@ -115,9 +116,7 @@ async fn mode_status_on_a_local_host_says_no_machine_even_without_an_engine(pool
     let caddy_running = RwLock::new(None);
     let podman = ScriptedPodman::on(Channel::Local).version(None);
 
-    let status = get_mode_status(&podman, Platform::MACOS_ARM64, None, &caddy_running, &pool)
-        .await
-        .unwrap();
+    let status = get_mode_status(&podman, Platform::MACOS_ARM64, None, &caddy_running, &pool).await;
 
     assert!(!status.has_machine);
     assert_eq!(status.machine, None);
@@ -149,8 +148,7 @@ async fn mode_status_reports_the_units_with_a_container_project_on_a_running_mac
         &caddy_running,
         &pool,
     )
-    .await
-    .unwrap();
+    .await;
 
     assert_eq!(status.machine, Some(MachineState::Running));
     assert_eq!(
@@ -199,8 +197,7 @@ async fn mode_status_observes_the_deposited_project_units_too(pool: SqlitePool) 
         &caddy_running,
         &pool,
     )
-    .await
-    .unwrap();
+    .await;
 
     assert_eq!(
         podman.calls()[2],
@@ -382,8 +379,7 @@ async fn mode_status_skips_the_machine_when_the_engine_is_unavailable(pool: Sqli
         &caddy_running,
         &pool,
     )
-    .await
-    .unwrap();
+    .await;
 
     assert_eq!(status.machine, None);
     assert_eq!(podman.calls(), vec![PodmanCall::ClientVersion]);
@@ -404,8 +400,7 @@ async fn mode_status_degrades_a_failed_machine_observation_to_unknown(pool: Sqli
         &caddy_running,
         &pool,
     )
-    .await
-    .unwrap();
+    .await;
 
     assert_eq!(status.machine, None);
     assert!(status.podman.unavailable_reason.is_none());
