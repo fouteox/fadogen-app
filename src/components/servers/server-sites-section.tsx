@@ -1,3 +1,5 @@
+import { deploymentSitesForServer } from "@/lib/deployment-sites";
+import { DeploymentSiteRow } from "./deployment-site-row";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -30,10 +32,6 @@ export function ServerSitesSection({ server }: { server: Server }) {
   const projects = useProjects();
   const team = useCurrentTeam();
   const [selectedId, setSelectedId] = useState("");
-  const sharedSites =
-    team?.deploymentSites.filter((site) => site.serverId === server.id && !site.removed) ?? [];
-  const selectedSite = sharedSites.find((site) => site.id === selectedId);
-  const canDeploy = selectedSite && !selectedSite.removalRequested;
   function selectSite(id: string) {
     setSelectedId(id);
     setWorkflow("");
@@ -74,6 +72,10 @@ export function ServerSitesSection({ server }: { server: Server }) {
     enabled: supported,
     retry: false,
   });
+  const sharedSites = deploymentSitesForServer(server.id, team?.deploymentSites, sites.data);
+  const selected = sharedSites.find(({ site }) => site.id === selectedId);
+  const selectedSite = selected?.site;
+  const canDeploy = selected && !selected.removing;
   const action = useMutation({
     mutationFn: async (
       operation:
@@ -147,70 +149,25 @@ export function ServerSitesSection({ server }: { server: Server }) {
               "First supported path: public GHCR images, no secrets, databases, volumes or migrations. Point the domain to this server before deploying; Caddy obtains HTTPS automatically.",
             )}
           </p>
-          {sharedSites.map((site) => {
-            const observed = sites.data?.find((runtime) => runtime.id === site.id);
-            const removing = site.removalRequested || observed?.active === "removing";
-            return (
-              <div
-                key={site.id}
-                className="flex flex-col items-start justify-between gap-3 rounded-md border p-3 sm:flex-row sm:items-center"
-              >
-                <div className="min-w-0 text-xs">
-                  <p className="font-medium">
-                    {site.configuration.id} · {t("Production")}
-                  </p>
-                  <p>
-                    {site.projectName} · {site.configuration.domain}
-                  </p>
-                  {site.configuration.dns01 && (
-                    <p>
-                      DNS-01 · {site.configuration.dns01.provider} · {site.configuration.dns01.zone}
-                    </p>
-                  )}
-                  <p className="break-all text-muted-foreground">
-                    {removing
-                      ? t("Removal is pending. Retry to finish removing this site.")
-                      : observed?.image ||
-                        (sites.isSuccess
-                          ? t("Not deployed yet.")
-                          : t("Server status unavailable; the shared configuration is saved."))}
-                  </p>
-                </div>
-                <div className="flex shrink-0 flex-wrap gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={action.isPending || removing}
-                    onClick={() => {
-                      action.reset();
-                      selectSite(site.id);
-                    }}
-                  >
-                    {t("Select site")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={action.isPending || removing || !observed?.previousImage}
-                    onClick={() => action.mutate({ rollback: site.id })}
-                  >
-                    {t("Rollback")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="destructive"
-                    disabled={action.isPending}
-                    onClick={() => {
-                      action.reset();
-                      setSiteToRemove(site);
-                    }}
-                  >
-                    {removing ? t("Retry removal") : t("Remove site")}
-                  </Button>
-                </div>
-              </div>
-            );
-          })}
+          {sharedSites.map(({ site, observed, removing }) => (
+            <DeploymentSiteRow
+              key={site.id}
+              site={site}
+              observed={observed}
+              removing={removing}
+              statusAvailable={sites.isSuccess}
+              pending={action.isPending}
+              onSelect={() => {
+                action.reset();
+                selectSite(site.id);
+              }}
+              onRollback={() => action.mutate({ rollback: site.id })}
+              onRemove={() => {
+                action.reset();
+                setSiteToRemove(site);
+              }}
+            />
+          ))}
           <Dialog
             open={siteToRemove !== null}
             onOpenChange={(open) => {
@@ -274,6 +231,7 @@ export function ServerSitesSection({ server }: { server: Server }) {
             className="flex flex-col gap-3"
             onSubmit={(event) => {
               event.preventDefault();
+              if (selectedSite && (!confirmed || !canDeploy)) return;
               action.mutate(selectedSite ? "deploy" : "link");
             }}
           >
