@@ -59,7 +59,7 @@ async fn qualify_starter(root: &Path) {
         let mut cmd = starter_command(&app, entry, &path, assigned).unwrap();
         supervisor.identify(&mut cmd).await.unwrap();
         supervisor
-            .start(&app.id, &entry.name, &mut cmd, assigned)
+            .start(&app.id, &entry.name, cmd, assigned)
             .unwrap();
     }
     let waiting = client.get(&url).send().await.unwrap();

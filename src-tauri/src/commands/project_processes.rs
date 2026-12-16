@@ -67,7 +67,9 @@ pub(crate) async fn process_path(project: &Project) -> ProjectResult<std::ffi::O
     runtime_path(dirs).await
 }
 
-async fn runtime_path(dirs: Vec<std::path::PathBuf>) -> ProjectResult<std::ffi::OsString> {
+pub(crate) async fn runtime_path(
+    dirs: Vec<std::path::PathBuf>,
+) -> ProjectResult<std::ffi::OsString> {
     let vp = tokio::task::spawn_blocking(crate::domain::services::vp::service::vp_executable)
         .await
         .map_err(std::io::Error::other)?;
@@ -85,7 +87,7 @@ fn project_path(
     env::join_paths(dirs).map_err(|e| ProjectError::InvalidInput(e.to_string()))
 }
 
-fn npm() -> std::process::Command {
+pub(super) fn npm() -> std::process::Command {
     silent_cmd(if cfg!(windows) { "npm.cmd" } else { "npm" })
 }
 
@@ -125,7 +127,9 @@ pub async fn start_project_processes(
     if manifest.is_some() && !root.join("node_modules").is_dir() {
         let mut install = npm();
         install.current_dir(root).env("PATH", &path).arg("install");
-        processes.setup(processes.install(install)).await?;
+        processes
+            .setup(processes.run_setup(install, "npm install"))
+            .await?;
     }
     let _mode = state.mode_switch_lock.lock().await;
     let fresh = state.projects.service.get_project(&id).await?;
@@ -146,10 +150,10 @@ pub async fn start_project_processes(
         let mut cmd = starter_command(&project, &process, &path, port)?;
         processes.identify(&mut cmd).await?;
         processes
-            .start(&id, &process.name, &mut cmd, port)
+            .start(&id, &process.name, cmd, port)
             .map_err(ProjectError::from)?;
         if !matches!(process.command, Command::Npm(_)) {
-            processes.watch(&id, &process.name, root, cmd, process.command)?;
+            processes.watch(&id, &process.name, root, process.command)?;
         }
         if process.server {
             follow_project_ports(&state, &id).await;
@@ -243,7 +247,7 @@ async fn start_manual(
         command.env("PATH", &path);
         processes.identify(&mut command).await?;
         processes
-            .start(&project.id, &entry.name, &mut command, entry.port)
+            .start(&project.id, &entry.name, command, entry.port)
             .map_err(ProjectError::from)?;
     }
     Ok(())

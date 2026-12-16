@@ -146,6 +146,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::services::datastore::get_service_credentials,
             // Cloudflared tunnel commands
             crate::commands::services::cloudflared::start_quick_tunnel,
+            crate::commands::services::cloudflared::local_vite_assets,
             crate::commands::services::cloudflared::stop_quick_tunnel,
             crate::commands::services::cloudflared::get_tunnel_status,
             crate::commands::services::cloudflared::get_all_tunnel_statuses,

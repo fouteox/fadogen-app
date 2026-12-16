@@ -1,3 +1,4 @@
+import type { ProcessView } from "@/bindings";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -12,7 +13,7 @@ export function hasProjectProcesses(project: Project) {
   );
 }
 
-function canStart(state: string) {
+function canStart(state: ProcessView["status"]["state"]) {
   return state === "exited" || state === "stopped";
 }
 
@@ -20,6 +21,12 @@ export function ProjectProcesses({ id }: { id: string }) {
   const { t } = useTranslation();
   const { data = [], error } = useProjectProcesses(id);
   const action = useProcessAction(id);
+  const labels = {
+    running: t("Running"),
+    starting: t("Starting"),
+    stopped: t("Stopped"),
+    paused: t("Paused while sharing"),
+  };
   const [selected, select] = useState<string>();
   const failure = error ?? action.error;
   const change = (start: boolean, name: string | null = null) => action.mutate({ start, name });
@@ -53,13 +60,7 @@ export function ProjectProcesses({ id }: { id: string }) {
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium">{name}</span>
             <span className="flex-1 text-xs text-muted-foreground">
-              {status.state === "running"
-                ? t("Running")
-                : status.state === "starting"
-                  ? t("Starting")
-                  : status.state === "stopped"
-                    ? t("Stopped")
-                    : status.reason}
+              {status.state === "exited" ? status.reason : labels[status.state]}
             </span>
             <Button
               size="sm"

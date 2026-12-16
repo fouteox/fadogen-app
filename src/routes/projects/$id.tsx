@@ -37,6 +37,7 @@ import { OnAirIndicator } from "@/components/on-air-indicator";
 import { OpenInIdeButton } from "@/components/open-in-ide-button";
 import { ProjectContainerSection } from "@/components/project-container-section";
 import { ProjectOctaneSection } from "@/components/project-octane-section";
+import { ShareAssets } from "@/components/share-assets";
 import { ProjectServerRow } from "@/components/project-server-row";
 import { ProjectProxyNotice } from "@/components/project-proxy-notice";
 import { ProjectProcesses, hasProjectProcesses } from "@/components/project-processes";
@@ -225,6 +226,12 @@ function ProjectDetailPage() {
               {t("Sharing")}
             </h2>
             <div className="divide-y divide-border">
+              {project.mode === DEV_MODE.NATIVE && (
+                <ShareAssets
+                  id={id}
+                  canStart={tunnelState.status === "idle" || tunnelState.status === "failed"}
+                />
+              )}
               {/* Public URL */}
               <div className="flex items-center justify-between py-3.5">
                 <div className="flex items-center gap-2 min-w-0">
