@@ -1804,4 +1804,13 @@ REVERB_SCHEME=https
             None
         );
     }
+
+    #[test]
+    fn only_a_port_may_follow_a_bracketed_loopback_address() {
+        for suffix in ["", ":9000", ".example.org", "extra:9000", ":bad"] {
+            let env = format!("AWS_ENDPOINT=http://[::1]{suffix}");
+            let endpoint = derive_services(&env,Dialect::Laravel).shared.s3_endpoint;
+            assert_eq!(endpoint.is_some(), matches!(suffix, "" | ":9000"), "{env}");
+        }
+    }
 }
