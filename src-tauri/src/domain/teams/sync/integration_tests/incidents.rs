@@ -237,8 +237,8 @@ async fn expect_incident(
     source: &TeamService,
     receiver: &TeamService,
     team: &str,
-    kind: IncidentKind,
     coverage: IncidentCoverage,
+    kind: IncidentKind,
     limit: Duration,
 ) {
     let declared = source
