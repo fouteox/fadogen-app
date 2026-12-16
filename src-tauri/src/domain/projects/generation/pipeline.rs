@@ -1292,10 +1292,32 @@ mod tests {
         assert_eq!(selected.id, "mariadb-11");
     }
 
+    #[tokio::test]
+    async fn a_directory_created_after_the_name_check_is_left_intact() {
+        let parent = tempfile::tempdir().unwrap();
+        let existing = parent.path().join("test");
+        std::fs::create_dir(&existing).unwrap();
+        let file = existing.join("user.txt");
+        std::fs::write(&file, "keep").unwrap();
+        let pipeline = native_pipeline(ScriptedCommands::new().result(Err(command_failed("scaffold", "not empty"))));
+        let result = pipeline.run(parent.path()).await;
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "keep");
+        assert!(matches!(result, Err(crate::domain::projects::error::ProjectError::AlreadyExists(_))));
+        assert!(pipeline.runner.steps().is_empty());
+    }
+
     #[test]
-    fn test_progress_calculation() {
-        // After 3 of 10 steps: progress = 3/10 * 100 = 30%
-        let progress = f64::from(3u32) / f64::from(10u32) * 100.0;
-        assert!((progress - 30.0).abs() < f64::EPSILON);
+    fn progress_reports_completed_steps_through_the_event_boundary() {
+        let messages=std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let received=messages.clone();
+        let emitter:EventEmitter=std::sync::Arc::new(move |name:&str,value:serde_json::Value| {
+            assert_eq!(name, events::PROJECT_GENERATION_PROGRESS);
+            received.lock().unwrap().push(value);
+        });
+        emit_generation_progress(&emitter,"creatingDatabase",4,10);
+        let events=messages.lock().unwrap();
+        assert_eq!(events.as_slice(),[serde_json::json!({
+            "step":"creatingDatabase","progress":30.0,"currentStep":4,"totalSteps":10
+        })]);
     }
 }
