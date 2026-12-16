@@ -1027,4 +1027,33 @@ mod tests {
             vec![PodmanCall::ListMachines, PodmanCall::StartDefaultMachine]
         );
     }
+    #[tokio::test(start_paused = true)]
+    async fn a_running_state_observed_after_the_deadline_cannot_rescue_the_wait() {
+        let podman = ScriptedPodman::new()
+            .machines(vec![default_machine(false,true)])
+            .machines(vec![default_machine(true,false)]);
+        let (emitter,_)=recording_emitter();
+        let start=tokio::time::Instant::now();
+        let budget=std::time::Duration::from_millis(100);
+        let result=wait_until_running(&podman,&emitter,budget).await;
+        assert!(matches!(result,Err(ServiceError::MachineUnavailable(_))));
+        assert_eq!(start.elapsed(),budget);
+        assert_eq!(podman.calls(),[PodmanCall::ListMachines]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_machine_started_elsewhere_must_answer_before_deposit() {
+        let podman=ScriptedPodman::new()
+            .machines(vec![default_machine(false,true)])
+            .machines(vec![default_machine(true,false)])
+            .ssh_output(refused())
+            .ssh_output(refused())
+            .ssh_output(refused());
+        let (emitter,_)=recording_emitter();
+        let tokens=token_dir();
+        let result=reconcile_for_switch(&podman,&emitter,Some(tokens.path())).await;
+        assert!(matches!(result,Err(ServiceError::MachineUnreachable(_))));
+        assert!(token_present(&tokens));
+        assert_eq!(podman.calls(),[PodmanCall::ListMachines,PodmanCall::ListMachines,ssh_probe(),ssh_probe(),ssh_probe()]);
+    }
 }
