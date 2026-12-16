@@ -734,6 +734,36 @@ mod tests {
             .expect("a non-shallow merge is always complete")
     }
 
+    #[test]
+    fn retired_integrations_survive_stale_writes_and_refuse_changed_providers() {
+        use crate::domain::teams::model::RetiredIntegration;
+        let mut current = payload();
+        current.retired_integrations.push(RetiredIntegration {
+            id: "retired".into(),
+            provider: IntegrationType::Hetzner,
+        });
+        let base = snapshot_from_payload(&current).unwrap();
+        let stale = apply_onto(&base, &payload()).unwrap();
+        let retained = hydrate(&stale).unwrap().retired_integrations;
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].id, "retired");
+        assert_eq!(retained[0].provider, IntegrationType::Hetzner);
+        current.retired_integrations[0].provider = IntegrationType::Vultr;
+        assert!(matches!(apply_onto(&stale, &current),Err(TeamError::Crdt(_))));
+    }
+
+    #[test]
+    fn identical_zones_belong_to_distinct_servers() {
+        let mut team = payload();
+        let mut second=server("s2","Second");
+        second.dns_providers.push(dns01("second.example.org"));
+        team.servers.push(second);
+        let snap=snapshot_from_payload(&team).unwrap();
+        let servers=hydrate(&snap).unwrap().servers;
+        assert_eq!(servers.len(),2);
+        assert_eq!(servers[0].dns_providers,vec![dns01("example.com")]);
+        assert_eq!(servers[1].dns_providers,vec![dns01("example.com"),dns01("second.example.org")]);
+    }
     /// Snapshot → hydrate must reproduce the payload faithfully, secrets and all.
     #[test]
     fn roundtrip_preserves_every_field() {

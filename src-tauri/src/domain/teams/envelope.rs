@@ -803,6 +803,12 @@ mod tests {
         );
         assert!(decrypted.payload.integrations.is_empty());
         assert!(decrypted.payload.servers.is_empty());
+        assert!(decrypted.team_signing_key.is_none());
+        assert!(decrypted.payload.deployment_sites.is_empty());
+        assert!(decrypted.payload.site_secret_emissions.is_empty());
+        assert!(decrypted.payload.site_secret_incidents.is_empty());
+        assert!(decrypted.payload.retired_integrations.is_empty());
+        assert!(open_inner(&tombstone,&removed_secret).admin_envelope.is_empty());
 
         // A non-recipient cannot decrypt the tombstone (it leaks no team data).
         assert!(decrypt_team_blob(&tombstone, &outsider_secret, &anchor).is_err());
