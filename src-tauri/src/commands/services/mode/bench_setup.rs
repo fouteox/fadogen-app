@@ -96,6 +96,7 @@ pub(super) async fn load_project(
 #[sqlx::test]
 async fn reopening_the_same_tree_preserves_the_original_project(pool: sqlx::SqlitePool) {
     let tree = tempfile::tempdir().unwrap();
+    std::fs::write(tree.path().join("artisan"), b"<?php").unwrap();
     let path = tree.path().to_str().unwrap().to_owned();
     let first = load_project(&pool, "alpha".into(), path.clone(), "8.6", true).await;
     let reopened = load_project(&pool, "beta".into(), path, DEFAULT_PHP, false).await;
@@ -105,4 +106,8 @@ async fn reopening_the_same_tree_preserves_the_original_project(pool: sqlx::Sqli
     assert_eq!(reopened.php_version, "8.6");
     assert!(reopened.octane);
     assert_eq!(reopened.mode, DevMode::Native);
+    assert_eq!(
+        reopened.server,
+        crate::domain::projects::server::ProjectServer::Php
+    );
 }
