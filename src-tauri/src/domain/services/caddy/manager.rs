@@ -401,7 +401,9 @@ mod tests {
 
         // An active tunnel file for a live project is absent from expected_files
         // but must NOT be swept as an orphan (regression: it used to be deleted).
-        assert!(!is_orphan_caddyfile("myapp-tunnel.caddy", &expected));
+        assert!(!is_orphan_caddyfile("myapp.tunnel.caddy", &expected));
+        // A project named myapp-tunnel has an ordinary project file.
+        assert!(is_orphan_caddyfile("myapp-tunnel.caddy", &expected));
         // The live project file is kept.
         assert!(!is_orphan_caddyfile("myapp.caddy", &expected));
         // A genuinely stale project file is still an orphan.
