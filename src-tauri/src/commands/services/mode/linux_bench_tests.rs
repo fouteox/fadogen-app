@@ -157,8 +157,7 @@ async fn print_mode_status(state: &AppState) {
         &state.caddy.running,
         &state.db,
     )
-    .await
-    .expect("mode status");
+    .await;
     println!(
         "[bench] status has_container_projects={} has_machine={} machine={:?} podman={:?}",
         status.has_container_projects, status.has_machine, status.machine, status.podman
