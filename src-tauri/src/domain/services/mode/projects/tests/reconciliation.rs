@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn only_this_pods_unverified_files_need_repair() {
     let pod = plain_pod("alpha");
-    let files = |failed| {
+    let files = |failed: Option<&std::collections::HashSet<String>>| {
         pod.unverified_units(failed)
             .iter()
             .map(Quadlet::file_name)
