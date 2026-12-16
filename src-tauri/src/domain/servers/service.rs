@@ -1359,7 +1359,7 @@ mod tunnel_rotation_tests {
         let missing = service
             .register_dns01_credential(&team_id, "srv-2", zone("example.com"))
             .await;
-        assert!(missing.is_err(), "an unknown server is refused");
+        assert!(matches!(missing, Err(ServerError::Team(crate::domain::teams::error::TeamError::InvalidInput(message))) if message == "Server srv-2 not found"));
     }
 
     /// The provider creates a billed server before the blob write that would
@@ -1744,5 +1744,24 @@ mod tunnel_rotation_tests {
             vec!["mat".to_string()],
             "only the unprovisioned materialized-tunnel server is listed"
         );
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn renaming_a_server_only_changes_its_trimmed_name() {
+        let (_dir, pool, team_id, secret) = setup().await;
+        let team = TeamService::with_key(pool, secret);
+        team.mutate_as_admin(&team_id, |payload, _| {
+            payload.servers.push(tunneled_server("first", true, 0, true));
+            payload.servers.push(tunneled_server("second", true, 0, false));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let service = ServerService::new(team);
+        let first = service.get_server(&team_id, "first").await.unwrap();
+        let mut second = service.get_server(&team_id, "second").await.unwrap();
+        service.rename_server(&team_id, "second", "  staging  ".into()).await.unwrap();
+        second.name = "staging".into();
+        assert_eq!(service.get_server(&team_id, "first").await.unwrap(), first);
+        assert_eq!(service.get_server(&team_id, "second").await.unwrap(), second);
     }
 }
