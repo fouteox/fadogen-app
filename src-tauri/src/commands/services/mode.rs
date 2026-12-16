@@ -15,14 +15,14 @@ use crate::domain::services::error::{Result as ServiceResult, ServiceError};
 use crate::domain::services::mode::Platform;
 use crate::domain::services::mode::machine::MachineState;
 use crate::domain::services::mode::manager::{
-    ModeHandles, ProjectSwitch, ProjectTarget, get_mode_status as get_status, observable_units,
-    switch_project,
+    ModeHandles, ProjectSwitch, ProjectTarget, switch_project,
 };
 use crate::domain::services::mode::model::{ModeStatus, ProjectSwitchSteps, UnitPaths};
 use crate::domain::services::mode::native_plan::{
     self, NativeBuilds, NativeSwitchPlan, PhpLine, SharedUse,
 };
 use crate::domain::services::mode::projects::{ProjectPod, ProjectPodState};
+use crate::domain::services::mode::status::{get_mode_status as get_status, observable_units};
 use crate::domain::services::mode::{data_copy, probe, projects, units};
 use crate::domain::services::php;
 use crate::domain::services::php::model::PhpVersionMeta;
@@ -30,23 +30,27 @@ use crate::error::Result;
 use crate::infra::paths;
 use crate::infra::podman::PodmanPort;
 
-/// Gets the current mode status.
-#[tauri::command]
-#[specta::specta]
-pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
+async fn observe_mode(state: &AppState) -> ModeStatus {
     // Unresolvable app paths degrade the Units panel, never the status: the
     // Engine, Machine and Caddy states do not depend on them.
     let unit_paths = app_unit_paths()
         .inspect_err(|e| log::warn!("[Mode] App unit paths unavailable: {e}"))
         .ok();
-    let mut status = get_status(
+    get_status(
         &state.podman,
         Platform::current(),
         unit_paths.as_ref(),
         &state.caddy.running,
         &state.db,
     )
-    .await?;
+    .await
+}
+
+/// Gets the current mode status.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
+    let mut status = observe_mode(&state).await;
     // The drive transport is read again when the Machine is seen coming up,
     // which the repair its warning names does while the app runs.
     state
@@ -1204,6 +1208,18 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
         ) {
             *slot = None;
         }
+    }
+}
+
+#[cfg(test)]
+async fn print_observed_mode(state: &AppState) {
+    let status = observe_mode(state).await;
+    println!(
+        "[bench] status has_container_projects={} has_machine={} machine={:?} podman={:?}",
+        status.has_container_projects, status.has_machine, status.machine, status.podman
+    );
+    for unit in status.units.unwrap_or_default() {
+        println!("[bench] unit {unit:?}");
     }
 }
 
