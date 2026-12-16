@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::services::mode::markers;
 
 /// Steps whose runtime assurance is the real Machine reconciliation, so
 /// the call journal of a whole gesture says what it asked of the Machine.
@@ -76,7 +77,7 @@ async fn enter_the_container_mode(pool: SqlitePool, podman: &ScriptedPodman) -> 
 
     (
         repo.get_by_id(&alpha.id).await.unwrap().mode,
-        projects::machine_boot_pending(&unit_paths.reference_dir).unwrap(),
+        markers::machine_boot_pending(&unit_paths.reference_dir).unwrap(),
     )
 }
 

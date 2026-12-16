@@ -281,7 +281,7 @@ async fn resolve_listed_project(
         ))
     })?;
     let desired = desired_state(reference_dir, &slug, &key)?;
-    let stop_pending = stop_pending(reference_dir, &slug).map_err(|e| {
+    let stop_pending = super::markers::stop_pending(reference_dir, &slug).map_err(|e| {
         ServiceError::InitFailed(format!("unreadable stop-pending token of {slug}: {e}"))
     })?;
 
@@ -1526,46 +1526,6 @@ fn recorded_identity(content: &str) -> Option<&str> {
         .find_map(|line| line.strip_prefix("# FadogenProject="))
 }
 
-/// Host-side token recording that a launch could not read the pre-deposit
-/// Quadlet inventory. The boot-participation information for that launch is
-/// lost for good, the next launch reads a complete, post-deposit inventory
-///, so the pending reconciliation error is re-persisted at every later
-/// launch until a full Container switch clears the token: its explicit
-/// start gestures repair any pod the lost boot left down, without the app
-/// ever restarting a manually stopped pod on its own (ADR 0017, review of
-/// PR #63). The `.marker` extension keeps it out of every Unit-file scan.
-const INVENTORY_UNREAD_MARKER: &str = "inventory-unread.marker";
-
-/// Records that this launch could not read the pre-deposit inventory.
-pub fn mark_inventory_unread(reference_dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(reference_dir)?;
-    std::fs::write(reference_dir.join(INVENTORY_UNREAD_MARKER), "#")
-}
-
-/// Whether a previous launch left the inventory-unread token behind. An
-/// indeterminate read is an error, never "absent": collapsing it would let
-/// the launch report clean while a pod that missed its boot stays down for
-/// good (review of PR #63).
-pub fn inventory_unread(reference_dir: &Path) -> std::io::Result<bool> {
-    match std::fs::metadata(reference_dir.join(INVENTORY_UNREAD_MARKER)) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
-/// Clears the token: a full Container switch ran its start gestures.
-pub fn clear_inventory_unread(reference_dir: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(reference_dir.join(INVENTORY_UNREAD_MARKER)) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        // Surfaced: with the token surviving, every later launch would
-        // re-publish the inventory-unread error and the advertised retry
-        // could never clear the banner (review of PR #63).
-        Err(e) => Err(e),
-    }
-}
-
 /// Whether catalog-shaped files of `slug`'s family exist in the reference
 /// dir with NO identity-bearing `.pod` copy beside them: member or volume
 /// copies left by a failed partial deposit cannot prove their owner, a
@@ -1600,111 +1560,6 @@ fn identityless_family(reference_dir: &Path, slug: &str) -> Result<bool> {
         }
     }
     Ok(false)
-}
-
-/// Host-side token recording that an explicit OFF gesture deposited OFF
-/// but could not stop the pod, and BOTH ON reversions failed too: the copy
-/// and the flag then agree on OFF, so nothing else remembers the missing
-/// stop, the next bulk reconciliation would try-restart the running pod
-/// and mark it applied. The token routes it through the replayed-OFF stop
-/// instead, and is consumed by that successful stop (review of PR #63).
-fn stop_pending_file_name(slug: &str) -> String {
-    format!("fadogen-{slug}.stop-pending")
-}
-
-pub fn mark_stop_pending(reference_dir: &Path, slug: &str) -> std::io::Result<()> {
-    std::fs::create_dir_all(reference_dir)?;
-    std::fs::write(reference_dir.join(stop_pending_file_name(slug)), "#")
-}
-
-/// An indeterminate read is an error, never "absent": collapsing it would
-/// demote a required OFF stop back to try-restart (review of PR #63).
-pub fn stop_pending(reference_dir: &Path, slug: &str) -> std::io::Result<bool> {
-    match std::fs::metadata(reference_dir.join(stop_pending_file_name(slug))) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
-pub fn clear_stop_pending(reference_dir: &Path, slug: &str) -> std::io::Result<()> {
-    match std::fs::remove_file(reference_dir.join(stop_pending_file_name(slug))) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
-/// Settles the durable Machine tokens after a container reconciliation
-/// pass (ADR 0025).
-///
-/// A pass that ended with a failure keeps BOTH: a stale token only
-/// re-schedules idempotent gestures at the next launch, where a consumed
-/// one would strand a pod the failure left down (issue #67). A pass that
-/// settled cleanly consumes the machine-boot token, every owed boot
-/// gesture ran, was legitimately skipped or left its pod visibly pending,
-/// and, when it was the user's own "Reconcile the containers" gesture, the
-/// inventory-unread token too: that gesture is exactly what the token asks
-/// for, where a launch can only publish it.
-///
-/// A machine-boot token that cannot be removed is benign and only logged: a
-/// survivor re-schedules idempotent gestures and publishes no error. A
-/// surviving inventory-unread token is not, and surfaces: left standing, it
-/// would make every later launch publish an error the advertised retry can
-/// never clear (review of PR #63).
-pub fn settle_machine_tokens(
-    reference_dir: &Path,
-    settled: bool,
-    gesture: bool,
-) -> std::io::Result<()> {
-    if !settled {
-        return Ok(());
-    }
-    if let Err(e) = clear_machine_boot_pending(reference_dir) {
-        log::warn!("[Mode] Machine-boot token not cleared: {e}");
-    }
-    if gesture {
-        clear_inventory_unread(reference_dir)?;
-    }
-    Ok(())
-}
-
-/// Host-side token recording that the app booted the Machine (or waited on
-/// a boot in flight) and the boot gestures owed to that boot may not have
-/// run yet: it is written BEFORE the Machine is driven and consumed only
-/// after the startup rollout drove every owed gesture, or by a full
-/// Container switch whose explicit start gestures repair everything. A kill
-/// between the boot and the gestures, a window spanning the whole image
-/// pre-pull, would otherwise leave the next launch a running Machine
-/// (machine_booted false), a complete Quadlet listing and current applied
-/// markers: no gesture is replanned and an enabled pod that missed its boot
-/// stays down for good (issue #67). A launch finding the token treats the
-/// Machine as app-booted; a stale token is benign, `start` is a no-op on a
-/// running pod and the InvocationID arbitration preserves manual stops.
-const MACHINE_BOOT_PENDING: &str = "machine-boot.pending";
-
-pub fn mark_machine_boot_pending(reference_dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(reference_dir)?;
-    std::fs::write(reference_dir.join(MACHINE_BOOT_PENDING), "#")
-}
-
-/// An indeterminate read is reported as such: the caller treats it as a
-/// present token, over-scheduling the benign boot gestures rather than
-/// stranding a pod that missed its boot.
-pub fn machine_boot_pending(reference_dir: &Path) -> std::io::Result<bool> {
-    match std::fs::metadata(reference_dir.join(MACHINE_BOOT_PENDING)) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
-pub fn clear_machine_boot_pending(reference_dir: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(reference_dir.join(MACHINE_BOOT_PENDING)) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    }
 }
 
 /// Whether the reference copy under this slug is pinned to ANOTHER
@@ -2361,7 +2216,7 @@ pub(crate) async fn blind_remove_identity(
     }
     if stop_pod {
         clear_applied_marker(reference_dir, slug)?;
-        clear_stop_pending(reference_dir, slug).map_err(|e| {
+        super::markers::clear_stop_pending(reference_dir, slug).map_err(|e| {
             ServiceError::InitFailed(format!(
                 "the stop-pending token of {slug} could not be removed: {e}"
             ))
@@ -3354,40 +3209,6 @@ mod tests {
             .pods;
         assert_eq!(pods.len(), 1);
         assert_eq!(pods[0].slug, "alive");
-    }
-
-    #[test]
-    fn the_reconciliation_gesture_consumes_both_tokens_only_after_a_success() {
-        // The "Reconcile the containers" action replaces the global switch,
-        // the only gesture that ever cleared the inventory-unread token: it
-        // consumes both durable Machine tokens when the pass settles
-        // without a failure, and keeps both after one, a stale token only
-        // re-schedules idempotent gestures, where a consumed one would
-        // strand a pod the failure left down (issue #67, ADR 0025).
-        let dir = tempfile::tempdir().expect("temp dir");
-        let reference_dir = dir.path();
-        let mark_both = || {
-            mark_inventory_unread(reference_dir).unwrap();
-            mark_machine_boot_pending(reference_dir).unwrap();
-        };
-
-        // A failed pass keeps both.
-        mark_both();
-        settle_machine_tokens(reference_dir, false, true).unwrap();
-        assert!(inventory_unread(reference_dir).unwrap());
-        assert!(machine_boot_pending(reference_dir).unwrap());
-
-        // A launch that settled cleanly consumes the boot token alone: the
-        // inventory-unread token asks for the user's own gesture.
-        settle_machine_tokens(reference_dir, true, false).unwrap();
-        assert!(inventory_unread(reference_dir).unwrap());
-        assert!(!machine_boot_pending(reference_dir).unwrap());
-
-        // The gesture that settled cleanly consumes both.
-        mark_both();
-        settle_machine_tokens(reference_dir, true, true).unwrap();
-        assert!(!inventory_unread(reference_dir).unwrap());
-        assert!(!machine_boot_pending(reference_dir).unwrap());
     }
 
     #[tokio::test]
@@ -5163,27 +4984,6 @@ mod tests {
             1,
             "a cleared marker reads as pending again"
         );
-    }
-
-    #[test]
-    fn the_machine_boot_token_can_be_marked_probed_and_cleared() {
-        // The token records that the app booted (or waited on) the Machine
-        // and the boot gestures owed to that boot may not have run: a kill
-        // between the boot and the gestures, the whole image pre-pull,
-        // would otherwise strand every enabled pod that missed its boot
-        // behind a current applied marker (issue #67). Clearing an absent
-        // token is a no-op; marking creates the reference dir if needed.
-        let dir = tempfile::tempdir().unwrap();
-        let reference_dir = dir.path().join("nested");
-
-        assert!(!machine_boot_pending(&reference_dir).unwrap());
-        clear_machine_boot_pending(&reference_dir).unwrap();
-
-        mark_machine_boot_pending(&reference_dir).unwrap();
-        assert!(machine_boot_pending(&reference_dir).unwrap());
-
-        clear_machine_boot_pending(&reference_dir).unwrap();
-        assert!(!machine_boot_pending(&reference_dir).unwrap());
     }
 
     #[test]

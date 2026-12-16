@@ -615,7 +615,7 @@ pub async fn switch_project(
                                 // the replayed-OFF stop (review of PR #63).
                                 // A token that cannot be written is chained:
                                 // the retry would not survive a relaunch.
-                                let failure = match projects::mark_stop_pending(
+                                let failure = match super::markers::mark_stop_pending(
                                     &unit_paths.reference_dir,
                                     &slug,
                                 ) {
@@ -929,7 +929,9 @@ pub async fn switch_project(
                 // cannot be consumed folds into the failure: left standing,
                 // it would later classify a manually started disabled pod
                 // as a replayed OFF and stop it (review of PR #63).
-                if let Err(e) = projects::clear_stop_pending(&unit_paths.reference_dir, &pod.slug) {
+                if let Err(e) =
+                    super::markers::clear_stop_pending(&unit_paths.reference_dir, &pod.slug)
+                {
                     log::warn!(
                         "[Mode] Stop-pending token of {} not consumed: {e}",
                         pod.slug
@@ -984,7 +986,7 @@ pub async fn switch_project(
                         // replayed-OFF stop (review of PR #63).
                         log::warn!("[Mode] ON copy of {} not restored: {e}", pod.slug);
                         if let Err(e) =
-                            projects::mark_stop_pending(&unit_paths.reference_dir, &pod.slug)
+                            super::markers::mark_stop_pending(&unit_paths.reference_dir, &pod.slug)
                         {
                             // Nothing durable remembers the missing stop
                             // any more: chained, so the caller knows the
@@ -1411,7 +1413,7 @@ async fn switch_off_deposited_pod(
             // the only memory of the missing stop, a failed write chains,
             // the retry not surviving a relaunch otherwise (review of
             // PR #63).
-            if let Err(e) = projects::mark_stop_pending(&unit_paths.reference_dir, slug) {
+            if let Err(e) = super::markers::mark_stop_pending(&unit_paths.reference_dir, slug) {
                 log::warn!("[Mode] Stop-pending token of {slug} not written: {e}");
                 return Err(ServiceError::InitFailed(format!(
                     "{failure}; the stop-pending token of {slug} could not be written: {e}"
@@ -1425,7 +1427,7 @@ async fn switch_off_deposited_pod(
     // would later stop a manually started pod as a still-failed OFF; a
     // consumption failure propagates like the regular path (review of
     // PR #63).
-    projects::clear_stop_pending(&unit_paths.reference_dir, slug).map_err(|e| {
+    super::markers::clear_stop_pending(&unit_paths.reference_dir, slug).map_err(|e| {
         ServiceError::InitFailed(format!(
             "the stop-pending token of {slug} could not be consumed: {e}"
         ))

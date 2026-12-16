@@ -20,6 +20,7 @@ pub mod images;
 pub mod linger;
 pub mod machine;
 pub mod manager;
+pub mod markers;
 pub mod member_owed;
 mod member_wait;
 pub mod model;

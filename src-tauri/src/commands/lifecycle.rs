@@ -756,7 +756,7 @@ mutation; the rollout proceeds"
                     // it below (ADR 0025), where the launch can only
                     // publish it.
                     if driver == ReconcileDriver::Startup {
-                        match mode::projects::inventory_unread(&unit_paths.reference_dir) {
+                        match mode::markers::inventory_unread(&unit_paths.reference_dir) {
                             Ok(true) => {
                                 rollout_failure.get_or_insert(ServiceError::InitFailed(
                                     "the Quadlet inventory could not be read at a previous \
@@ -895,7 +895,7 @@ launch; reconcile the containers from the dashboard"
                                     // retry, whose explicit start gestures
                                     // repair any pod the lost boot left
                                     // down, clears it (review of PR #63).
-                                    if let Err(e) = mode::projects::mark_inventory_unread(
+                                    if let Err(e) = mode::markers::mark_inventory_unread(
                                         &unit_paths.reference_dir,
                                     ) {
                                         // The token IS the durable half of
@@ -1327,7 +1327,7 @@ pulled; its reconciliation is deferred",
                                     // this stop forever while the rollout
                                     // reads clean (review of PR #63).
                                     driven.and_then(|()| {
-                                        mode::projects::clear_stop_pending(
+                                        mode::markers::clear_stop_pending(
                                             &unit_paths.reference_dir,
                                             &pod.slug,
                                         )
@@ -1836,7 +1836,7 @@ invalidated: {e}",
                     // consumed one would strand a pod the failure left down
                     // (issue #67). The clear failure is only logged for the
                     // same reason: the survivor is benign.
-                    if let Err(e) = mode::projects::settle_machine_tokens(
+                    if let Err(e) = mode::markers::settle_machine_tokens(
                         &unit_paths.reference_dir,
                         rollout_failure.is_none(),
                         driver == ReconcileDriver::Gesture,
