@@ -196,6 +196,10 @@ async fn a_newer_gesture_completed_during_the_probe_supersedes_this_one(pool: Sq
     let mut steps = RecordingProjectSteps {
         intent_read_while_asked: Some((&pool, project.id.clone())),
         newer_off_while_asked: true,
+        native_builds: Some(NativeBuilds {
+            garage: false,
+            ..NativeBuilds::all_served()
+        }),
         ..RecordingProjectSteps::default()
     };
 
@@ -222,6 +226,17 @@ async fn a_newer_gesture_completed_during_the_probe_supersedes_this_one(pool: Sq
     assert!(
         !projects::birth_state(&pool, &project.id).await.unwrap().0,
         "the newer OFF stands"
+    );
+    use crate::domain::services::mode::member_owed::{SharedMember, is_owed};
+    assert!(
+        !is_owed(
+            &unit_paths.reference_dir,
+            "overtaken",
+            &projects::volume_key(&project.id).unwrap(),
+            SharedMember::Garage,
+        )
+        .unwrap(),
+        "the stale platform answer must not leave the next switch a Garage token"
     );
 }
 
