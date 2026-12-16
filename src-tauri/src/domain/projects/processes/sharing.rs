@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 const VITE: &str = "dev:vite";
 
 fn local_port(text: &str) -> Option<u16> {
-    let url = tauri::Url::parse(text.trim()).ok()?;
+    let url = url::Url::parse(text.trim()).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
