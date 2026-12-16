@@ -37,7 +37,7 @@ $rows = [System.Collections.Generic.List[string]]::new()
 $invariant = [Globalization.CultureInfo]::InvariantCulture
 $cliImage = 'docker.io/library/php:8.4-cli-alpine'
 $alpineImage = 'docker.io/library/alpine:3.22'
-# The image the catalog renders for PHP 8.4, src-tauri/src/domain/units/catalog.rs.
+# The image the catalog renders for PHP 8.4, src-tauri/src/domain/units/catalog/images.rs.
 $memberImage = 'docker.io/serversideup/php:8.4.28-frankenphp-v5.2.4'
 $distribution = 'podman-machine-default'
 $project = Join-Path $env:USERPROFILE 'bench225\laravel'
