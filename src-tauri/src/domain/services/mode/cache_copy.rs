@@ -1588,3 +1588,20 @@ mod image_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod inventory_tests {
+    use super::CACHE_OPERATIONS;
+    use std::process::Command;
+
+    #[test]
+    fn inventory_failure_is_distinct_from_an_empty_cache() {
+        for operation in ["prune", "clear_project", "migrate_project"] {
+            for (reply, expected) in [("return 1", 21), ("echo '# Keyspace'", 0)] {
+                let script = format!("set -eu\n{CACHE_OPERATIONS}\nclient_stub() {{ {reply}; }}\n{operation} client_stub app 'app*'");
+                let output = Command::new("sh").arg("-c").arg(script).output().unwrap();
+                assert_eq!(output.status.code(), Some(expected), "{operation} {reply}: {output:?}");
+            }
+        }
+    }
+}
