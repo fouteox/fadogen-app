@@ -42,12 +42,19 @@ impl RecordedCommand {
 #[derive(Default)]
 pub struct ScriptedCommands {
     answers: Mutex<VecDeque<Result<String>>>,
+    scaffold: Option<fn(&std::path::Path)>,
     calls: Mutex<Vec<RecordedCommand>>,
 }
 
 impl ScriptedCommands {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Populate the target only when the simulated create-project succeeds.
+    pub fn with_scaffold(mut self, create: fn(&std::path::Path)) -> Self {
+        self.scaffold = Some(create);
+        self
     }
 
     /// Scripts the next answer as a success carrying `stdout`.
@@ -95,11 +102,21 @@ impl CommandRunner for ScriptedCommands {
                 .collect(),
             streamed: emitter.is_some(),
         });
-        self.answers
+        let result = self
+            .answers
             .lock()
             .unwrap()
             .pop_front()
-            .unwrap_or_else(|| panic!("ScriptedCommands: unscripted call to `{step_name}`"))
+            .unwrap_or_else(|| panic!("ScriptedCommands: unscripted call to `{step_name}`"));
+        if result.is_ok()
+            && step_name == "scaffold"
+            && let Some(create) = self.scaffold
+        {
+            let parent = cmd.get_current_dir().expect("composer working directory");
+            let name = cmd.get_args().nth(3).expect("create-project target");
+            create(&parent.join(name));
+        }
+        result
     }
 }
 
