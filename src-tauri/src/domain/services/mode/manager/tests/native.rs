@@ -1,0 +1,291 @@
+use super::*;
+
+#[sqlx::test]
+async fn a_native_gesture_whose_stop_fails_leaves_the_project_in_container_mode(pool: SqlitePool) {
+    // The mode is the LAST thing the gesture writes. A stop that cannot
+    // land leaves the project a container project, reverted to its
+    // recorded ON state: the running pod, the copy and the Proxy local
+    // agree, and the launch reconciliation still reaches it. A native
+    // row with a running pod would be reachable by nothing, no
+    // reconciliation resolves a native project (ADR 0025).
+    let (_unit_dir, unit_paths) = test_unit_paths();
+    let alpha = create_project(&pool, "stuck", "8.4").await;
+    claim_port(&pool, &alpha.id, 20777).await;
+    std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+    std::fs::write(
+        unit_paths.reference_dir.join("fadogen-stuck.pod"),
+        format!(
+            "# FadogenProject={}\n[Pod]\nPodName=fadogen-stuck\n\n[Install]\nWantedBy=default.target\n",
+            projects::volume_key(&alpha.id).unwrap()
+        ),
+    )
+    .unwrap();
+    let podman = ScriptedPodman::new()
+        .ssh_output(ok_ssh()) // batched deposit of the OFF rendering
+        .ssh_output(ok_ssh()) // daemon-reload
+        .ssh_output(crate::infra::podman::CommandOutput {
+            code: Some(1),
+            stderr: "job canceled".into(),
+            ..Default::default()
+        }) // stop fadogen-stuck-pod.service fails
+        .ssh_output(ok_ssh()) // revert: redeposit the ON rendering
+        .ssh_output(ok_ssh()); // revert: daemon-reload
+    let (emitter, _events) = recording_emitter();
+    let lock = tokio::sync::Mutex::new(());
+    let mut steps = RecordingProjectSteps::default();
+
+    switch_project(
+        &ModeHandles {
+            podman: &podman,
+            unit_paths: &unit_paths,
+            pool: &pool,
+            emitter: &emitter,
+            mode_switch_lock: &lock,
+            platform: Platform::MACOS_ARM64,
+        },
+        &alpha.id,
+        ProjectTarget::Native,
+        &mut steps,
+    )
+    .await
+    .expect_err("the failed stop surfaces");
+
+    let repo = crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone());
+    assert_eq!(
+        repo.get_by_id(&alpha.id).await.unwrap().mode,
+        DevMode::Container,
+        "the project stays where the reconciliation can still reach it"
+    );
+    assert!(
+        repo.has_container_projects().await.unwrap(),
+        "the launch still reconciles the Machine for it"
+    );
+    // The copy went back to ON, so the running pod and the record agree.
+    let reference =
+        std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-stuck.pod")).unwrap();
+    assert!(reference.contains("[Install]"));
+    // No FPM was started for a project that never became native.
+    assert!(
+        !steps
+            .steps
+            .iter()
+            .any(|step| matches!(step, PStep::EnsureFpm(_)))
+    );
+}
+
+#[sqlx::test]
+async fn the_return_to_native_touches_no_native_service_but_its_own_fpm(pool: SqlitePool) {
+    // No native service stops for a mode (ADR 0025): the way back only
+    // switches the pod off, its deposited file and its volumes kept,
+    // persists the mode, starts the PHP-FPM of the project's version if
+    // it is not running, and points the Proxy local at it.
+    let (_unit_dir, unit_paths) = test_unit_paths();
+    let alpha = create_project(&pool, "alpha", "8.5").await;
+    claim_port(&pool, &alpha.id, 20777).await;
+    std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+    std::fs::write(
+        unit_paths.reference_dir.join("fadogen-alpha.pod"),
+        format!(
+            "# FadogenProject={}\n[Pod]\nPodName=fadogen-alpha\n\n[Install]\nWantedBy=default.target\n",
+            projects::volume_key(&alpha.id).unwrap()
+        ),
+    )
+    .unwrap();
+    let podman = ScriptedPodman::new()
+        .ssh_output(ok_ssh()) // batched deposit without [Install]
+        .ssh_output(ok_ssh()) // daemon-reload
+        .ssh_output(ok_ssh()); // stop the pod service
+    let (emitter, _events) = recording_emitter();
+    let lock = tokio::sync::Mutex::new(());
+    let mut steps = RecordingProjectSteps::default();
+
+    switch_project(
+        &ModeHandles {
+            podman: &podman,
+            unit_paths: &unit_paths,
+            pool: &pool,
+            emitter: &emitter,
+            mode_switch_lock: &lock,
+            platform: Platform::MACOS_ARM64,
+        },
+        &alpha.id,
+        ProjectTarget::Native,
+        &mut steps,
+    )
+    .await
+    .expect("the gesture succeeds");
+
+    assert_eq!(
+        steps.steps,
+        vec![PStep::EnsureFpm("8.5".into()), PStep::ApplyProxy]
+    );
+    let calls = podman.calls();
+    assert_eq!(
+        calls.last(),
+        Some(&PodmanCall::ssh(&[
+            "systemctl",
+            "--user",
+            "stop",
+            "fadogen-alpha-pod.service"
+        ]))
+    );
+    // The pod's file stays deposited: coming back is a gesture that
+    // switches it on again, not a redeposit from nothing (ADR 0025).
+    let reference =
+        std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-alpha.pod")).unwrap();
+    assert!(!reference.contains("[Install]"));
+    assert!(
+        !calls
+            .iter()
+            .any(|call| format!("{call:?}").contains("podman machine stop")),
+        "the Machine is never stopped for a mode: {calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_entry_stops_the_native_octane_server_before_the_pod_starts() {
+    // One server for one project (ADR 0028): the native Octane server
+    // holds the project's code and its admin port, so it goes down
+    // before the pod is deposited and started.
+    let (_dir, pool) = test_pool().await;
+    let (_unit_dir, unit_paths) = test_unit_paths();
+    let project = create_project(&pool, "octane-entry", "8.4").await;
+    claim_port(&pool, &project.id, 20777).await;
+    let repo = crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone());
+    repo.set_mode(&project.id, DevMode::Native).await.unwrap();
+    repo.set_octane(&project.id, true).await.unwrap();
+    let podman = ScriptedPodman::new()
+        .ssh_output(ok_ssh()) // image exists php: present
+        .ssh_output(ok_ssh()) // batched deposit
+        .ssh_output(ok_ssh()) // daemon-reload
+        .ssh_output(ok_ssh()); // restart the pod service
+    let (emitter, _events) = recording_emitter();
+    let lock = tokio::sync::Mutex::new(());
+    let mut steps = RecordingProjectSteps {
+        podman: Some(&podman),
+        ..RecordingProjectSteps::default()
+    };
+
+    switch_project(
+        &ModeHandles {
+            podman: &podman,
+            unit_paths: &unit_paths,
+            pool: &pool,
+            emitter: &emitter,
+            mode_switch_lock: &lock,
+            platform: Platform::MACOS_ARM64,
+        },
+        &project.id,
+        ProjectTarget::Container(true),
+        &mut steps,
+    )
+    .await
+    .expect("the gesture succeeds");
+
+    assert!(!steps.steps.contains(&PStep::StartNativeOctane));
+    let stops = steps
+        .steps
+        .iter()
+        .filter(|step| **step == PStep::StopNativeOctane)
+        .count();
+    assert_eq!(stops, 1, "{:?}", steps.steps);
+    let calls = podman.calls();
+    let restart = calls
+        .iter()
+        .position(|call| format!("{call:?}").contains("restart"))
+        .expect("the pod is started");
+    assert_eq!(steps.calls_at_native_octane.len(), 1);
+    assert!(
+        steps.calls_at_native_octane[0] <= restart,
+        "the native server stopped after the pod started: {calls:?}"
+    );
+}
+
+/// A Container-mode project with Octane `octane` coming back to Native,
+/// its pod deposited ON: the steps and the Podman calls made when the
+/// native Octane server moved.
+async fn octane_return(octane: bool) -> (Vec<PStep>, Vec<usize>, Vec<PodmanCall>) {
+    let (_dir, pool) = test_pool().await;
+    let (_unit_dir, unit_paths) = test_unit_paths();
+    let project = create_project(&pool, "octane-return", "8.5").await;
+    claim_port(&pool, &project.id, 20777).await;
+    crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone())
+        .set_octane(&project.id, octane)
+        .await
+        .unwrap();
+    std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+    std::fs::write(
+        unit_paths.reference_dir.join("fadogen-octane-return.pod"),
+        format!(
+            "# FadogenProject={}\n[Pod]\nPodName=fadogen-octane-return\n\n[Install]\nWantedBy=default.target\n",
+            projects::volume_key(&project.id).unwrap()
+        ),
+    )
+    .unwrap();
+    let podman = ScriptedPodman::new()
+        .ssh_output(ok_ssh()) // batched deposit without [Install]
+        .ssh_output(ok_ssh()) // daemon-reload
+        .ssh_output(ok_ssh()); // stop the pod service
+    let (emitter, _events) = recording_emitter();
+    let lock = tokio::sync::Mutex::new(());
+    let mut steps = RecordingProjectSteps {
+        podman: Some(&podman),
+        ..RecordingProjectSteps::default()
+    };
+
+    switch_project(
+        &ModeHandles {
+            podman: &podman,
+            unit_paths: &unit_paths,
+            pool: &pool,
+            emitter: &emitter,
+            mode_switch_lock: &lock,
+            platform: Platform::MACOS_ARM64,
+        },
+        &project.id,
+        ProjectTarget::Native,
+        &mut steps,
+    )
+    .await
+    .expect("the gesture succeeds");
+
+    (steps.steps, steps.calls_at_native_octane, podman.calls())
+}
+
+#[tokio::test]
+async fn a_return_starts_the_native_octane_server_once_the_pod_is_off() {
+    // The pod's server holds the project until its stop lands: the
+    // native one starts after it, then the proxy renders the project to
+    // the native server (ADR 0028).
+    let (steps, moved_at, calls) = octane_return(true).await;
+
+    assert_eq!(
+        steps,
+        vec![
+            PStep::EnsureFpm("8.5".into()),
+            PStep::StartNativeOctane,
+            PStep::ApplyProxy
+        ]
+    );
+    assert_eq!(moved_at, vec![calls.len()]);
+    assert_eq!(
+        calls.last(),
+        Some(&PodmanCall::ssh(&[
+            "systemctl",
+            "--user",
+            "stop",
+            "fadogen-octane-return-pod.service"
+        ]))
+    );
+}
+
+#[tokio::test]
+async fn a_return_without_octane_starts_no_native_server() {
+    let (steps, moved_at, _) = octane_return(false).await;
+
+    assert_eq!(
+        steps,
+        vec![PStep::EnsureFpm("8.5".into()), PStep::ApplyProxy]
+    );
+    assert!(moved_at.is_empty());
+}
