@@ -458,7 +458,7 @@ pub(super) fn waiting_proxy(pages: &Pages, port: Option<u16>, tunnel: bool) -> S
     )
 }
 
-fn native_upstream(project: &Project, tunnel: bool) -> Result<Option<String>> {
+pub(super) fn native_upstream(project: &Project, tunnel: bool) -> Result<Option<String>> {
     if project.mode != DevMode::Native {
         return Ok(None);
     }
