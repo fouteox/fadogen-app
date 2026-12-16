@@ -1,7 +1,8 @@
 //! Directory watching for auto-discovery of projects.
 
+use super::discovery::{confirmed_missing, discovered};
 use super::error::ProjectError;
-use super::model::{CreateProjectRequest, Project};
+use super::model::Project;
 use super::service::{ProjectService, on_project_registered, on_projects_registered_batch};
 use crate::domain::services::caddy::RunningCaddy;
 use crate::domain::services::php::RunningFpm;
@@ -116,210 +117,78 @@ async fn record_failed_watcher_deletion(
     }
 }
 
-/// Handles filesystem events from the watcher.
+/// A removal can arrive after a directory was recreated. Only a confirmed
+/// absence may delete the project, even for an explicit remove event.
 async fn handle_fs_event(wiring: &WatcherWiring, watched_dir_id: &str, event: Event) {
-    let WatcherWiring {
-        emitter,
-        service,
-        pool,
-        running_fpm,
-        caddy_running,
-        deleted_cleanup,
-        project_errors: _,
-    } = wiring;
+    use notify::EventKind;
+    let (discover, remove) = match event.kind {
+        EventKind::Create(_) => (true, false),
+        EventKind::Remove(_) => (false, true),
+        EventKind::Modify(ModifyKind::Name(_)) => (true, true),
+        _ => return,
+    };
     debug!("[Watcher] Event: {:?} for {:?}", event.kind, event.paths);
-
-    match event.kind {
-        notify::EventKind::Create(_) => {
-            for path in event.paths {
-                if path.is_dir() {
-                    let name = match path.file_name().and_then(|n| n.to_str()) {
-                        Some(n) => n.to_string(),
-                        None => continue,
-                    };
-
-                    // Skip hidden directories
-                    if name.starts_with('.') {
-                        continue;
-                    }
-
-                    let path_str = path.display().to_string();
-
-                    // Skip if already exists
-                    match service.get_project_by_path(&path_str).await {
-                        Ok(Some(_)) => continue,
-                        Err(e) => {
-                            warn!("[Watcher] Failed to check existing project: {}", e);
-                            continue;
-                        }
-                        Ok(None) => {}
-                    }
-
-                    // Create project
-                    let request = CreateProjectRequest {
-                        name: name.clone(),
-                        path: path_str,
-                        watched_directory_id: Some(watched_dir_id.to_string()),
-                        // A project the watcher discovers is born native:
-                        // the Container mode is always a deliberate gesture
-                        // (ADR 0025).
-                        mode: crate::domain::projects::DevMode::Native,
-                        container_born_on: false,
-                        octane: false,
-                    };
-
-                    match service.create_project(request).await {
-                        Ok(project) => {
-                            on_project_registered(
-                                pool,
-                                &project,
-                                running_fpm.clone(),
-                                caddy_running.clone(),
-                                emitter,
-                            )
-                            .await;
-                        }
-                        Err(e) => {
-                            warn!("[Watcher] Failed to create project '{}': {}", name, e);
-                        }
-                    }
+    for path in event.paths {
+        let Some(key) = path.to_str() else { continue };
+        match wiring.service.get_project_by_path(key).await {
+            Ok(Some(project)) if remove => {
+                if delete_missing(wiring, &project).await {
+                    (wiring.deleted_cleanup)().await;
                 }
             }
+            Ok(None) if discover => register_directory(wiring, watched_dir_id, &path).await,
+            Ok(_) => {}
+            Err(e) => warn!("[Watcher] Failed to look up project by path '{key}': {e}"),
         }
-        notify::EventKind::Remove(_) => {
-            for path in event.paths {
-                let path_str = path.display().to_string();
+    }
+}
 
-                let project = match service.get_project_by_path(&path_str).await {
-                    Ok(Some(p)) => p,
-                    Ok(None) => continue,
-                    Err(e) => {
-                        warn!(
-                            "[Watcher] Failed to find project by path '{}': {}",
-                            path_str, e
-                        );
-                        continue;
-                    }
-                };
-
-                match service.delete_project(&project.id).await {
-                    Ok(()) => {}
-                    // Already gone: an explicit or bootstrap deletion won
-                    // the race, completion, not failure (review of
-                    // PR #63).
-                    Err(ProjectError::NotFound(_)) => continue,
-                    Err(e) => {
-                        error!(
-                            "[Watcher] Failed to delete project '{}': {}",
-                            project.name, e
-                        );
-                        record_failed_watcher_deletion(wiring, &project, &e).await;
-                        continue;
-                    }
-                }
-
-                emitter.emit_serialized(
-                    events::PROJECT_DELETED,
-                    &typed_events::ProjectDeleted {
-                        project_id: project.id.clone(),
-                    },
-                );
-
-                // In Container mode the deleted project's Units go now, or
-                // its pod would keep running, hold its port and come back
-                // at every Machine boot (review of PR #63).
-                deleted_cleanup().await;
-            }
+async fn register_directory(wiring: &WatcherWiring, watched_dir_id: &str, path: &Path) {
+    let Some(request) = discovered(path, watched_dir_id) else {
+        return;
+    };
+    match wiring.service.create_project(request).await {
+        Ok(project) => {
+            on_project_registered(
+                &wiring.pool,
+                &project,
+                wiring.running_fpm.clone(),
+                wiring.caddy_running.clone(),
+                &wiring.emitter,
+            )
+            .await
         }
-        notify::EventKind::Modify(ModifyKind::Name(_)) => {
-            // Rename events report both old and new paths; check filesystem state to determine action
-            for path in event.paths {
-                let path_str = path.display().to_string();
+        Err(e) => warn!(
+            "[Watcher] Failed to create project '{}': {e}",
+            path.display()
+        ),
+    }
+}
 
-                match service.get_project_by_path(&path_str).await {
-                    Ok(Some(project)) => {
-                        // Project exists at this path but path no longer exists: renamed away
-                        if !path.exists() {
-                            match service.delete_project(&project.id).await {
-                                Ok(()) => {}
-                                // Completion by a racing deletion (review
-                                // of PR #63).
-                                Err(ProjectError::NotFound(_)) => continue,
-                                Err(e) => {
-                                    error!(
-                                        "[Watcher] Failed to delete renamed project '{}': {}",
-                                        project.name, e
-                                    );
-                                    record_failed_watcher_deletion(wiring, &project, &e).await;
-                                    continue;
-                                }
-                            }
-                            emitter.emit_serialized(
-                                events::PROJECT_DELETED,
-                                &typed_events::ProjectDeleted {
-                                    project_id: project.id.clone(),
-                                },
-                            );
-                            // Same cleanup as a plain removal: the renamed
-                            // project's pod must not survive its row.
-                            deleted_cleanup().await;
-                            debug!(
-                                "[Watcher] Deleted project '{}' (renamed away)",
-                                project.name
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        // A lookup failure must not be misread as "no project here"
-                        // and turned into a spurious create.
-                        warn!("[Watcher] Failed to look up project by path '{path_str}': {e}");
-                        continue;
-                    }
-                    Ok(None) => {
-                        if path.is_dir() {
-                            // Directory exists but no project: renamed here
-                            let name = match path.file_name().and_then(|n| n.to_str()) {
-                                Some(n) if !n.starts_with('.') => n.to_string(),
-                                _ => continue,
-                            };
-
-                            let request = CreateProjectRequest {
-                                name: name.clone(),
-                                path: path_str,
-                                watched_directory_id: Some(watched_dir_id.to_string()),
-                                // A project the watcher discovers is born
-                                // native: the Container mode is always a
-                                // deliberate gesture (ADR 0025).
-                                mode: crate::domain::projects::DevMode::Native,
-                                container_born_on: false,
-                                octane: false,
-                            };
-
-                            match service.create_project(request).await {
-                                Ok(project) => {
-                                    on_project_registered(
-                                        pool,
-                                        &project,
-                                        running_fpm.clone(),
-                                        caddy_running.clone(),
-                                        emitter,
-                                    )
-                                    .await;
-                                    debug!(
-                                        "[Watcher] Created project '{}' (renamed here)",
-                                        project.name
-                                    );
-                                }
-                                Err(e) => {
-                                    warn!("[Watcher] Failed to create project '{}': {}", name, e)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+async fn delete_missing(wiring: &WatcherWiring, project: &Project) -> bool {
+    if !confirmed_missing(Path::new(&project.path)) {
+        return false;
+    }
+    match wiring.service.delete_project(&project.id).await {
+        Ok(()) => {
+            wiring.emitter.emit_serialized(
+                events::PROJECT_DELETED,
+                &typed_events::ProjectDeleted {
+                    project_id: project.id.clone(),
+                },
+            );
+            true
         }
-        _ => {}
+        // A concurrent deletion already owns the event and cleanup.
+        Err(ProjectError::NotFound(_)) => false,
+        Err(e) => {
+            error!(
+                "[Watcher] Failed to delete vanished project '{}': {e}",
+                project.name
+            );
+            record_failed_watcher_deletion(wiring, project, &e).await;
+            false
+        }
     }
 }
 
@@ -359,7 +228,6 @@ pub async fn restore_watchers_on_startup(
         }
     }
 
-    // Scan for projects created while app was closed
     // Catch-up for deletions the watcher missed, the app was closed, or a
     // past deletion was refused (a tombstone that could not be written) and
     // its one-shot event is gone: a watched row whose directory no longer
@@ -378,47 +246,7 @@ pub async fn restore_watchers_on_startup(
             }
         };
         for project in projects {
-            // Only a CONFIRMED NotFound deletes: a transient metadata
-            // failure (permissions, I/O) also makes `exists()` read false,
-            // and deleting on it would destroy a living project's row
-            // (review of PR #63).
-            match std::fs::metadata(&project.path) {
-                Ok(_) => continue,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    warn!(
-                        "[Watcher] Path of '{}' unreadable, deletion skipped: {e}",
-                        project.name
-                    );
-                    continue;
-                }
-            }
-            match wiring.service.delete_project(&project.id).await {
-                Ok(()) => {
-                    wiring.emitter.emit_serialized(
-                        events::PROJECT_DELETED,
-                        &typed_events::ProjectDeleted {
-                            project_id: project.id.clone(),
-                        },
-                    );
-                    caught_up_deletion = true;
-                    info!(
-                        "[Watcher] Deleted project '{}' (directory gone while closed)",
-                        project.name
-                    );
-                }
-                // Already gone: the bootstrap's own missing-project pass
-                // runs concurrently and can win the race, completion, not
-                // failure (review of PR #63).
-                Err(crate::domain::projects::error::ProjectError::NotFound(_)) => {}
-                Err(e) => {
-                    error!(
-                        "[Watcher] Failed to delete vanished project '{}': {}",
-                        project.name, e
-                    );
-                    record_failed_watcher_deletion(&wiring, &project, &e).await;
-                }
-            }
+            caught_up_deletion |= delete_missing(&wiring, &project).await;
         }
     }
     if caught_up_deletion {
@@ -440,3 +268,6 @@ pub async fn restore_watchers_on_startup(
         Err(e) => error!("[Watcher] Failed to scan on startup: {}", e),
     }
 }
+
+#[cfg(test)]
+mod tests;
