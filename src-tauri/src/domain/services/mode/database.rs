@@ -633,6 +633,32 @@ mod tests {
     }
 
     #[test]
+    fn reading_an_absent_credential_creates_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let recorded =
+            recorded_administrator_password(dir.path(), "app", "a123", DatabaseEngine::MySql, "8")
+                .unwrap();
+        assert_eq!(recorded, None);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn damaged_credentials_are_never_replaced_or_returned() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = DatabaseEngine::MySql;
+        let provision = || administrator_password(dir.path(), "app", "a123", engine, "8");
+        let read = || recorded_administrator_password(dir.path(), "app", "a123", engine, "8");
+        let published = provision().unwrap();
+        assert_eq!(read().unwrap(), Some(published));
+        let path = state_path(dir.path(), "app", "a123", engine, "8", "credential");
+        for invalid in ["a".repeat(63), "g".repeat(64)] {
+            std::fs::write(&path, &invalid).unwrap();
+            assert!(matches!(read(), Err(ServiceError::InitFailed(_))));
+            assert!(matches!(provision(), Err(ServiceError::InitFailed(_))));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+        }
+    }
+    #[test]
     fn administrator_survives_engine_switches_and_is_private() {
         let dir = tempfile::tempdir().unwrap();
         let a =
