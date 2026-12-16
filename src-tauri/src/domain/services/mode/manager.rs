@@ -860,23 +860,8 @@ pub async fn switch_project(
             }
         }
     }
-    let fully_deposited = deposit_failed_files.as_ref().is_some_and(|failed| {
-        pod.units()
-            .iter()
-            .all(|unit| !failed.contains(&unit.file_name()))
-    });
-    // The Unit files whose rendering did NOT verifiably reach both the
-    // Machine and the host copy under THIS gesture (a broken boundary means
-    // none did): the recorded state must win over a half-landed one, so no
-    // service gesture runs while any of them stands (review of PR #63).
-    let failed_units: Vec<crate::domain::units::model::Unit> = match &deposit_failed_files {
-        Some(failed) => pod
-            .units()
-            .into_iter()
-            .filter(|unit| failed.contains(&unit.file_name()))
-            .collect(),
-        None => pod.units(),
-    };
+    let failed_units = pod.unverified_units(deposit_failed_files.as_ref());
+    let fully_deposited = failed_units.is_empty();
 
     // Whether THIS gesture's `.pod` rendering (the desired state itself)
     // verifiably reached both sides.
@@ -907,7 +892,7 @@ pub async fn switch_project(
             "[Mode] Pod {}'s deposit did not fully land: repaired, no service gesture",
             pod.slug
         );
-        repair_unrecorded_units(podman, unit_paths, &failed_units).await
+        super::deposit::repair_unrecorded_units(podman, unit_paths, &failed_units).await
     } else if !pod.enabled {
         // The OFF state IS recorded (the `.pod` advanced): a member whose
         // copy failed is repaired first, and the stop still runs,
@@ -916,7 +901,8 @@ pub async fn switch_project(
         // (review of PR #63).
         let mut off_failure: Option<ServiceError> = None;
         if !failed_units.is_empty()
-            && let Err(failure) = repair_unrecorded_units(podman, unit_paths, &failed_units).await
+            && let Err(failure) =
+                super::deposit::repair_unrecorded_units(podman, unit_paths, &failed_units).await
         {
             off_failure.get_or_insert(failure);
         }
@@ -1200,52 +1186,6 @@ written: {e}",
     }
 
     first_failure.map_or(Ok(ProjectSwitch::Applied), Err)
-}
-
-/// Repairs the Unit files of a pod whose rendering did not verifiably land
-/// under the current gesture: each one is re-pinned to its surviving host
-/// copy (the recorded state wins), or removed from the Machine when no copy
-/// exists, a failed first deposit must not leave an untracked runnable
-/// Quadlet behind, invisible to the stop inventory, the stale-member
-/// removal and the orphan sweep (review of PR #63). Every file is
-/// attempted; the first failure surfaces.
-pub(crate) async fn repair_unrecorded_units(
-    podman: &impl PodmanPort,
-    unit_paths: &UnitPaths,
-    failed_units: &[crate::domain::units::model::Unit],
-) -> Result<()> {
-    let mut first_failure: Option<ServiceError> = None;
-    let mut to_remove: Vec<crate::domain::units::model::Unit> = Vec::new();
-    for unit in failed_units {
-        let file_name = unit.file_name();
-        match std::fs::read_to_string(unit_paths.reference_dir.join(&file_name)) {
-            Ok(surviving_copy) => {
-                if let Err(failure) = units::redeposit_raw_file(
-                    podman,
-                    &file_name,
-                    &surviving_copy,
-                    &unit_paths.reference_dir,
-                )
-                .await
-                {
-                    first_failure.get_or_insert(failure);
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => to_remove.push(unit.clone()),
-            Err(e) => {
-                first_failure.get_or_insert(ServiceError::InitFailed(format!(
-                    "unreadable pod reference copy {file_name}: {e}"
-                )));
-            }
-        }
-    }
-    if !to_remove.is_empty()
-        && let Err(failure) =
-            units::remove_units(podman, &to_remove, &unit_paths.reference_dir).await
-    {
-        first_failure.get_or_insert(failure);
-    }
-    first_failure.map_or(Ok(()), Err)
 }
 
 /// Writes the copy-due token of every member the resolved pod carries the

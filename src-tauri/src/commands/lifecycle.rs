@@ -1108,48 +1108,23 @@ launch; reconcile the containers from the dashboard"
                             rollout_failure.get_or_insert(e);
                         }
                     }
-                    // The pods whose deposit did not fully land are
-                    // repaired exactly like the mode-switch paths: each
-                    // failed file is re-pinned to its surviving host copy,
-                    // or removed remotely when no copy exists, a remote
-                    // member written while its copy failed would otherwise
-                    // stay untracked, invisible to stale_member_units and
-                    // the orphan sweep for good (review of PR #63). A
-                    // boundary failure (`failed_files` still `None`) means
-                    // nothing verifiably landed: EVERY resolved pod Unit is
-                    // treated as unverified and repaired, or a member
-                    // written remotely before the boundary broke would slip
-                    // through the `Some`-only path (review of PR #63). The
-                    // gestures below already skip these pods.
-                    {
-                        for pod in &resolved {
-                            let failed_units: Vec<crate::domain::units::model::Unit> = pod
-                                .units()
-                                .into_iter()
-                                .filter(|unit| {
-                                    use crate::domain::units::quadlet::Quadlet;
-                                    failed_files
-                                        .as_ref()
-                                        .is_none_or(|failed| failed.contains(&unit.file_name()))
-                                })
-                                .collect();
-                            if failed_units.is_empty() {
-                                continue;
-                            }
-                            error!(
-                                "[Startup] Pod {}'s deposit did not fully land: repaired",
-                                pod.slug
-                            );
-                            if let Err(e) = mode::manager::repair_unrecorded_units(
-                                &state.podman,
-                                &unit_paths,
-                                &failed_units,
-                            )
-                            .await
-                            {
-                                error!("[Startup] Repair of {} failed: {e}", pod.slug);
-                                rollout_failure.get_or_insert(e);
-                            }
+                    let mut deposited = std::collections::HashSet::new();
+                    for pod in &resolved {
+                        let failed_units = pod.unverified_units(failed_files.as_ref());
+                        if failed_units.is_empty() {
+                            deposited.insert(pod.project_id.as_str());
+                            continue;
+                        }
+                        error!("[Startup] Repairing incomplete deposit for {}", pod.slug);
+                        if let Err(e) = mode::deposit::repair_unrecorded_units(
+                            &state.podman,
+                            &unit_paths,
+                            &failed_units,
+                        )
+                        .await
+                        {
+                            error!("[Startup] Repair of {} failed: {e}", pod.slug);
+                            rollout_failure.get_or_insert(e);
                         }
                     }
                     // Whether the shared network's rendering verifiably
@@ -1273,12 +1248,7 @@ launch; reconcile the containers from the dashboard"
                                 );
                                 continue;
                             }
-                            let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
-                                pod.units().iter().all(|unit| {
-                                    use crate::domain::units::quadlet::Quadlet;
-                                    !failed.contains(&unit.file_name())
-                                })
-                            });
+                            let fully_deposited = deposited.contains(pod.project_id.as_str());
                             if let Some(gesture) = mode::projects::stale_gesture(pod, &pod_state) {
                                 if !(fully_deposited && shared_network_deposited) {
                                     // Restarting onto incomplete or mixed
@@ -1607,12 +1577,7 @@ be consumed: {e}",
                             }
                             continue;
                         }
-                        let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
-                            pod.units().iter().all(|unit| {
-                                use crate::domain::units::quadlet::Quadlet;
-                                !failed.contains(&unit.file_name())
-                            })
-                        });
+                        let fully_deposited = deposited.contains(pod.project_id.as_str());
                         if !(fully_deposited && shared_network_deposited) {
                             // A restart here would stop the surviving
                             // deployment and bring it back without its
@@ -1774,12 +1739,7 @@ invalidated: {e}",
                             && !ghost_blocked.contains(&pod.slug)
                             && !stale_blocked.contains(&pod.slug)
                     }) {
-                        let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
-                            pod.units().iter().all(|unit| {
-                                use crate::domain::units::quadlet::Quadlet;
-                                !failed.contains(&unit.file_name())
-                            })
-                        });
+                        let fully_deposited = deposited.contains(pod.project_id.as_str());
                         if !(fully_deposited && shared_network_deposited) {
                             continue;
                         }

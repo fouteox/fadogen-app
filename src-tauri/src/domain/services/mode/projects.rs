@@ -4664,6 +4664,25 @@ mod tests {
     }
 
     #[test]
+    fn only_this_pods_unverified_files_need_repair() {
+        let pod = plain_pod("alpha");
+        let files = |failed| {
+            pod.unverified_units(failed)
+                .iter()
+                .map(Quadlet::file_name)
+                .collect::<Vec<_>>()
+        };
+        let mut failures = std::collections::HashSet::from(["fadogen-beta.pod".to_owned()]);
+        assert!(files(Some(&failures)).is_empty());
+        failures.insert("fadogen-alpha-php.container".to_owned());
+        assert_eq!(files(Some(&failures)), ["fadogen-alpha-php.container"]);
+        assert_eq!(
+            files(None),
+            ["fadogen-alpha.pod", "fadogen-alpha-php.container"]
+        );
+    }
+
+    #[test]
     fn the_platform_decides_the_user_of_the_php_member() {
         // The member takes its user from the source the write probe reads,
         // keyed by the channel of the platform: root of the container on a
