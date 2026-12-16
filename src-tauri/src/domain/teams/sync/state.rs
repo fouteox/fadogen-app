@@ -66,8 +66,6 @@ pub struct SyncState {
     pub(super) personal_topic: Arc<RwLock<Option<PersonalTopicHandle>>>,
     /// In-memory personal blob version counter.
     pub(super) personal_version: Arc<RwLock<u64>>,
-    /// Known device NodeIds for personal topic bootstrap.
-    pub(super) known_device_ids: Arc<RwLock<Vec<String>>>,
 }
 
 impl SyncState {

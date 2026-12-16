@@ -16,7 +16,7 @@ use iroh::{
     endpoint::Connection,
     protocol::{AcceptError, ProtocolHandler, Router},
 };
-use iroh_gossip::{ALPN, Gossip, GossipSender};
+use iroh_gossip::{ALPN, Gossip, GossipSender, TopicId};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -71,7 +71,6 @@ async fn replica_serving<H: ProtocolHandler>(
             cancel: CancellationToken::new(),
             personal_topic: Arc::new(RwLock::new(None)),
             personal_version: Arc::new(RwLock::new(0)),
-            known_device_ids: Arc::new(RwLock::new(Vec::new())),
         },
         lookup,
     )
@@ -254,6 +253,7 @@ mod eviction;
 mod fairness;
 mod incidents;
 mod messages;
+mod personal_peers;
 mod providers;
 mod publication;
 mod rejection;

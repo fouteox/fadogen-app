@@ -116,10 +116,13 @@ pub fn next_personal_version(current: u64) -> Result<u64> {
 }
 
 /// Sets the personal blob version counter.
-pub async fn set_personal_blob_version(pool: &SqlitePool, version: u64) -> Result<()> {
+pub async fn set_personal_blob_version<'e>(
+    executor: impl sqlx::SqliteExecutor<'e>,
+    version: u64,
+) -> Result<()> {
     sqlx::query("UPDATE settings SET personal_blob_version = ? WHERE id = 1")
         .bind(i64::try_from(version).map_err(|error| sqlx::Error::Encode(error.into()))?)
-        .execute(pool)
+        .execute(executor)
         .await?;
     Ok(())
 }
