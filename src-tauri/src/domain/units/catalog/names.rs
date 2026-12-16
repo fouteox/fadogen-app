@@ -105,21 +105,19 @@ pub fn project_slug_of_file(file_name: &str) -> Option<&str> {
                 .filter(|slug| !slug.is_empty())
         });
     }
-    if let Some(identity) = rest.strip_suffix("-data.volume") {
-        return member_volume_keys().iter().find_map(|engine| {
-            identity
-                .strip_suffix(engine.as_str())
-                .and_then(|s| s.strip_suffix('-'))
-                .and_then(|s| s.rsplit_once('-'))
-                .filter(|(slug, key)| {
-                    !slug.is_empty()
-                        && !key.is_empty()
-                        && key.chars().all(|c| c.is_ascii_alphanumeric())
-                })
-                .map(|(slug, _)| slug)
-        });
+    project_volume_owner(file_name.strip_suffix(".volume")?).map(|(slug, _)| slug)
+}
+
+/// The project slug and persistent identity embedded in a catalog volume name.
+pub(crate) fn project_volume_owner(volume: &str) -> Option<(&str, &str)> {
+    let identity = volume.strip_prefix("fadogen-")?.strip_suffix("-data")?;
+    let (owner, engine) = identity.rsplit_once('-')?;
+    if !member_volume_keys().iter().any(|key| key == engine) {
+        return None;
     }
-    None
+    let (slug, key) = owner.rsplit_once('-')?;
+    (!slug.is_empty() && !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric()))
+        .then_some((slug, key))
 }
 
 pub fn file_belongs_to_project(slug: &str, file_name: &str) -> bool {
@@ -138,14 +136,8 @@ pub fn file_belongs_to_project(slug: &str, file_name: &str) -> bool {
             if let Some(role) = tail.strip_suffix(".container") {
                 return MEMBER_CONTAINER_ROLES.contains(&role);
             }
-            if let Some(identity) = tail.strip_suffix("-data.volume") {
-                // `<volume_key>-<engine>`: the key is bare alphanumeric
-                // (see `volume_key`), the engine one this catalog pins.
-                return identity.split_once('-').is_some_and(|(key, engine)| {
-                    !key.is_empty()
-                        && key.chars().all(|c| c.is_ascii_alphanumeric())
-                        && member_volume_keys().iter().any(|pinned| pinned == engine)
-                });
+            if let Some(volume) = file_name.strip_suffix(".volume") {
+                return project_volume_owner(volume).is_some_and(|(owner, _)| owner == slug);
             }
             false
         }
