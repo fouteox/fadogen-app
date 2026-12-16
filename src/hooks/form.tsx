@@ -33,6 +33,8 @@ function translateErrorCode(t: TFunction, code: string): string | undefined {
       return t("Repository is required for custom starter kit.");
     case "projectNameTaken":
       return t("A project with this name already exists in the selected directory.");
+    case "sshPortRange":
+      return t("Enter a port number between 1 and 65535.");
     case "phpLimitRange":
       return t("Value must be between 1 and 8192 MB");
     default:
@@ -205,14 +207,17 @@ function FeatureCardField({
   );
 }
 
-function SubmitButton({
+function DialogActions({
+  onCancel,
   label,
   loadingLabel,
 }: {
+  onCancel: () => void;
   label: string;
   loadingLabel: string;
 }): React.ReactElement {
   const form = useFormContext();
+  const { t } = useTranslation();
   return (
     <form.Subscribe
       selector={(s: { canSubmit: boolean; isSubmitting: boolean }): [boolean, boolean] => [
@@ -220,9 +225,14 @@ function SubmitButton({
         s.isSubmitting,
       ]}
       children={([canSubmit, isSubmitting]: [boolean, boolean]) => (
-        <Button size="sm" disabled={!canSubmit || isSubmitting} onClick={() => form.handleSubmit()}>
-          {isSubmitting ? loadingLabel : label}
-        </Button>
+        <>
+          <Button type="button" variant="outline" onClick={onCancel} disabled={isSubmitting}>
+            {t("Cancel")}
+          </Button>
+          <Button type="submit" disabled={!canSubmit || isSubmitting}>
+            {isSubmitting ? loadingLabel : label}
+          </Button>
+        </>
       )}
     />
   );
@@ -230,7 +240,7 @@ function SubmitButton({
 
 export const { useAppForm, withForm, withFieldGroup } = createFormHook({
   fieldComponents: { SelectField, SwitchField, TextField, OptionCardGroupField, FeatureCardField },
-  formComponents: { SubmitButton },
+  formComponents: { DialogActions },
   fieldContext,
   formContext,
 });
