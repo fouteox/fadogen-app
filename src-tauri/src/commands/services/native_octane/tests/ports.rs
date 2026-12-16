@@ -239,7 +239,7 @@ async fn changing_php_after_selection_keeps_the_new_servers_ports(pool: SqlitePo
     let project = project_on_a_fake_php(&repo, "moved", "9.89", "exit 3").await;
     repo.update_php_version(&project.id, "9.88").await.unwrap();
     let candidates = native_octane_on_version(&state, "9.88").await.unwrap();
-    assert_eq!(candidates, [project.id.clone()]);
+    assert_eq!(candidates, std::slice::from_ref(&project.id));
 
     // The project moved to another installed line after the update selected it.
     repo.update_php_version(&project.id, "9.89").await.unwrap();
