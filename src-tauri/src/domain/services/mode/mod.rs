@@ -11,6 +11,7 @@ pub mod cache_prefixes;
 #[cfg(test)]
 mod copy_bench;
 pub mod copy_due;
+mod copy_files;
 pub mod copy_witness;
 pub mod data_copy;
 pub mod database;
