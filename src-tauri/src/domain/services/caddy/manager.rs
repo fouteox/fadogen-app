@@ -257,21 +257,10 @@ fn reconcile_single_project(
     project: &crate::domain::projects::Project,
     targets: &ProjectProxyTargets,
 ) -> Result<bool> {
-    let path = std::path::Path::new(&project.path);
-
-    if path.exists() {
+    if std::path::Path::new(&project.path).try_exists()? {
         write_project_caddyfile(project, targets)
     } else {
-        let hostname = super::caddyfile::project_hostname_slug(project);
-        let projects_dir = paths::caddy_projects_dir()?;
-        let caddyfile_path = projects_dir.join(format!("{}.caddy", hostname));
-
-        if caddyfile_path.exists() {
-            std::fs::remove_file(&caddyfile_path)?;
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+        super::caddyfile::remove_project_caddyfile(project)
     }
 }
 
@@ -289,12 +278,12 @@ pub async fn reconcile_project_internal(pool: &SqlitePool, project_id: &str) -> 
 /// Returns true if a project-directory entry should be deleted as an orphan.
 ///
 /// Only stale `*.caddy` project files qualify. Tunnel Caddyfiles
-/// (`*-tunnel.caddy`) have their own lifecycle (write/remove_tunnel_caddyfile)
+/// (`*.tunnel.caddy`) have their own lifecycle (write/remove_tunnel_caddyfile)
 /// and are never in `expected_files`, so they must be excluded here or an active
 /// tunnel would be deleted.
 fn is_orphan_caddyfile(filename: &str, expected_files: &std::collections::HashSet<String>) -> bool {
     filename.ends_with(".caddy")
-        && !filename.ends_with("-tunnel.caddy")
+        && !super::caddyfile::is_tunnel_file(filename)
         && !expected_files.contains(filename)
 }
 
@@ -317,8 +306,7 @@ async fn reconcile_all_projects_with(
     let mut expected_files = std::collections::HashSet::new();
 
     for project in &projects {
-        let hostname = super::caddyfile::project_hostname_slug(project);
-        expected_files.insert(format!("{}.caddy", hostname));
+        expected_files.insert(super::caddyfile::project_file_name(project));
 
         if reconcile_single_project(project, targets)? {
             has_changes = true;

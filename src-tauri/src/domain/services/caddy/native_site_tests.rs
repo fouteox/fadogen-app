@@ -403,6 +403,7 @@ async fn a_classic_php_project_serves_its_root_but_no_dotfile() {
     let root = dir.path().join("blog");
     plant_secrets(&root);
     write(&root, "index.php", "<?php");
+    write(&root, "admin/index.php", "<?php");
     write(&root, "style.css", "p{}");
     write(&root, ".well-known/security.txt", "Contact: a@b.c");
     write(&root, ".well-known/.env", "planted-secret");
@@ -411,6 +412,9 @@ async fn a_classic_php_project_serves_its_root_but_no_dotfile() {
 
     let front = format!("php:{}", root.join("index.php").display());
     assert_eq!(get(port, "/").await, (200, front.clone()));
+    // Caddy 2.11.9 restores PHP directory indexes for trailing-slash URLs.
+    let admin = format!("php:{}", root.join("admin").join("index.php").display());
+    assert_eq!(get(port, "/admin/").await, (200, admin));
     assert_eq!(get(port, "/style.css").await, (200, "p{}".into()));
     assert_eq!(
         get(port, "/.well-known/security.txt").await,
