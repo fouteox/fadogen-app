@@ -25,3 +25,15 @@ test("a missing or ambiguous child cannot silently drop its errors", () => {
     ).toThrow("domain");
   }
 });
+
+test("a child of an inline module is resolved within that module", () => {
+  const files = new Map([
+    ["root.rs", "mod nested { mod domain; }"],
+    ["root/nested/domain/mod.rs", "mod kinds;"],
+    ["root/nested/domain/kinds.rs", "impl ErrorInfo for Live {}"],
+    ["root/domain.rs", "impl ErrorInfo for Different {}"],
+  ]);
+  const { source } = readErrorModule("root.rs", (path) => files.get(path));
+  expect(source).toContain("impl ErrorInfo for Live");
+  expect(source).not.toContain("Different");
+});

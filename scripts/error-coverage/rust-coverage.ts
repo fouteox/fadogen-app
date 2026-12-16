@@ -1,3 +1,4 @@
+import { enclosingModules, modulePaths } from "./rust-source";
 import { existsSync, readFileSync } from "node:fs";
 import { type ImplSpan } from "./rust-arms";
 import { attributeStack, gatedToTests, insideTestModule } from "./rust-cfg";
@@ -111,10 +112,6 @@ export function unreadErrorInfo(spans: ImplSpan[]): string[] {
   // root; any other `foo.rs` owns a `foo/` of its own. Both layouts Rust
   // accepts for the child are recorded, since only one of them exists.
   const childrenOf = (parent: string, wantGated: boolean): string[] => {
-    const stem = parent.slice(parent.lastIndexOf("/") + 1, -".rs".length);
-    const base = ["lib", "main", "mod"].includes(stem)
-      ? parent.slice(0, parent.lastIndexOf("/"))
-      : parent.slice(0, -".rs".length);
     const code = withoutComments(readFileSync(parent, "utf8"), true, true);
     // The declaration's own attribute stack, read where it sits: a pattern
     // matching a bare `mod x;` at the start of a line would also match the one
@@ -127,16 +124,12 @@ export function unreadErrorInfo(spans: ImplSpan[]): string[] {
         // declaration as a direct child would build the wrong path and scan a
         // test-only fixture as shipped code. Their gates are inherited too, an
         // item being test-only as soon as anything above it is.
-        const enclosing: string[] = [];
-        let gated = gatedToTests(attributeStack(code, at));
-        for (const inline of code.matchAll(/((?:#\[[^\]]*\]\s*)*)mod\s+(\w+)\s*\{/g)) {
-          const open = inline.index + inline[0].length - 1;
-          if (at <= open || at >= closeOf(code, open, true)) continue;
-          enclosing.push(inline[2]);
-          gated ||= gatedToTests(inline[1]);
-        }
-        const directory = [base, ...enclosing].join("/");
-        return { gated, paths: [`${directory}/${found[1]}.rs`, `${directory}/${found[1]}/mod.rs`] };
+        const gated =
+          gatedToTests(attributeStack(code, at)) ||
+          enclosingModules(code, at).some((module) =>
+            gatedToTests(attributeStack(code, module.index)),
+          );
+        return { gated, paths: modulePaths(parent, code, at, found[1]) };
       })
       .filter((found) => found.gated === wantGated)
       .flatMap((found) => found.paths);

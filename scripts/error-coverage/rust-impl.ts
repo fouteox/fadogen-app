@@ -1,7 +1,5 @@
-import { closeOf } from "./scan";
+import { enclosingModules } from "./rust-source";
 import { rustWithoutStrings } from "./sources";
-
-export const foreignImplementations: number[] = [];
 
 /** The `impl ErrorInfo for …` and `impl Serialize for AppError` headers, read
  *  through the alias table rather than by their spelling. `use serde::Serialize
@@ -9,18 +7,12 @@ export const foreignImplementations: number[] = [];
  *  serializer, and a literal scan would collect none of its arms while
  *  reporting the implementation missing: an import tidied up would block the
  *  suite. Only the last path segment names a trait, here as for the owner. */
-export function implementationHeaders(): {
-  trait: string;
-  owner: string;
-  index: number;
-  open: number;
-}[] {
+function scanImplementations() {
   const headers: { trait: string; owner: string; index: number; open: number }[] = [];
   // Opening braces of `impl`s this file deliberately walks past, another
   // crate's `ErrorInfo` among them. Their methods are somebody else's and must
   // not be reported as an `error_info` no implementation covers.
-  const foreign = foreignImplementations;
-  foreign.length = 0;
+  const foreign: number[] = [];
   for (const found of rustWithoutStrings.matchAll(
     /\bimpl\s*(?:<[^<>]*(?:<[^<>]*>)?[^<>]*>)?\s*([\p{ID_Continue}:]+)\s*(?:<[^<>]*>)?\s+for\s+([\p{ID_Continue}:]+)\s*(?:<[^<>]*>)?\s*(?:where[\s\S]*?)?\{/gu,
   )) {
@@ -58,7 +50,7 @@ export function implementationHeaders(): {
     if (trait !== "ErrorInfo" && trait !== "Serialize") continue;
     headers.push({ trait, owner, index: found.index, open: found.index + found[0].length - 1 });
   }
-  return headers;
+  return { implementationHeaders: headers, foreignImplementations: foreign };
 }
 
 /** The names this file binds to `serde::Serialize`.
@@ -167,10 +159,9 @@ export function resolveAliasAll(name: string, source: string = rustWithoutString
  *  paths would otherwise be identical, which this file reads as one type under
  *  mutually exclusive `cfg` attributes. */
 export function modulePathAt(offset: number): string {
-  const path: string[] = [];
-  for (const found of rustWithoutStrings.matchAll(/\bmod\s+([\p{ID_Continue}]+)\s*\{/gu)) {
-    const open = found.index + found[0].length - 1;
-    if (offset > open && offset < closeOf(rustWithoutStrings, open, true)) path.push(found[1]);
-  }
-  return path.join("::");
+  return enclosingModules(rustWithoutStrings, offset)
+    .map((m) => m.name)
+    .join("::");
 }
+
+export const { implementationHeaders, foreignImplementations } = scanImplementations();

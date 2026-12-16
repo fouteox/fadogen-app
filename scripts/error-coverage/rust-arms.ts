@@ -58,7 +58,7 @@ export function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
   // Owner and payload paths may be qualified on both sides: `impl ErrorInfo for
   // crate::infra::error::InfraError` implements exactly the same trait for
   // exactly the same type. Only the last segment names it.
-  for (const impl of implementationHeaders()) {
+  for (const impl of implementationHeaders) {
     // A `#[cfg(test)]` implementation ships with no build: its kinds never reach
     // a user, and demanding a frontend arm for them, or reporting it
     // unreachable, would fail the suite over a fixture. Platform conditions are

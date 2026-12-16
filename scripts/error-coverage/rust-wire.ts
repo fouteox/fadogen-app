@@ -19,7 +19,7 @@ export function serializationWiring(): string[] {
   // snapshot string instead of the triple, which is valid where it lives and
   // reaches no frontend; holding it to the production shape would block it,
   // and reading it would describe a wire format nobody receives.
-  const impls = implementationHeaders().filter(
+  const impls = implementationHeaders.filter(
     (impl) =>
       impl.trait === "Serialize" &&
       !gatedToTests(attributeStack(rustWithoutStrings, impl.index)) &&
