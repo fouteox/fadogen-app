@@ -4,6 +4,7 @@
 //! Projects are PHP/JS projects detected from watched directories.
 
 pub mod container_port;
+mod discovery;
 pub mod error;
 pub mod generation;
 pub mod manual;
