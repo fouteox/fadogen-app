@@ -1307,12 +1307,7 @@ pub fn slug_from_local_url(project: &Project) -> Result<String> {
         .strip_prefix("https://")
         .and_then(|rest| rest.split('/').next())
         .and_then(|host| host.strip_suffix(".dev.localhost"))
-        .filter(|slug| {
-            !slug.is_empty()
-                && slug
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        })
+        .filter(|slug| catalog::valid_project_slug(slug))
         .ok_or_else(|| {
             ServiceError::InvalidInput(format!(
                 "project {} has an unusable local URL: {}",
@@ -1615,12 +1610,7 @@ fn desired_state(reference_dir: &Path, slug: &str, volume_key: &str) -> Result<O
 /// remote shell: Fadogen only ever writes lowercase alphanumeric plus hyphens,
 /// and service names derived from a stem end up unquoted on `systemctl`
 /// command lines, a foreign file must be ignored, never forwarded.
-fn is_shell_safe_stem(stem: &str) -> bool {
-    !stem.is_empty()
-        && stem
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
+use catalog::valid_project_slug as is_shell_safe_stem;
 
 /// What the reference copies hold for projects no longer in the database:
 /// the Unit files to remove, and the host-side applied markers to clean.
@@ -1950,6 +1940,12 @@ pub fn write_deletion_tombstone(
     slug: &str,
     volume_key: &str,
 ) -> std::io::Result<()> {
+    if !catalog::valid_project_slug(slug) || !catalog::valid_volume_key(volume_key) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid project deletion identity",
+        ));
+    }
     let _guard = TOMBSTONE_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

@@ -82,14 +82,18 @@ pub(crate) fn member_volume_name(slug: &str, volume_key: &str, engine_key: &str)
     )
 }
 
+pub(crate) fn valid_volume_key(volume_key: &str) -> bool {
+    !volume_key.is_empty()
+        && volume_key
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
 /// Asserts the volume key is shell-safe, like the slug: it lands in Unit
 /// names that reach remote shell command lines.
 pub(super) fn assert_shell_safe_volume_key(volume_key: &str) {
     assert!(
-        !volume_key.is_empty()
-            && volume_key
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+        valid_volume_key(volume_key),
         "volume key {volume_key:?} is not shell-safe ([a-z0-9] only)"
     );
 }

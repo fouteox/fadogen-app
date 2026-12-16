@@ -22,16 +22,20 @@ pub fn project_database_container_name(slug: &str) -> String {
     format!("{}-db", project_pod_unit_name(slug))
 }
 
+pub(crate) fn valid_project_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
 /// Asserts that a project slug is shell-safe: lowercase alphanumeric plus
 /// hyphens, never empty. Always on, release builds included: the only slug
 /// producer is `caddy::sanitize_hostname`, so a violation is a programming
 /// error upstream, and the names reach remote shell command lines.
 pub(super) fn assert_shell_safe_slug(slug: &str) {
     assert!(
-        !slug.is_empty()
-            && slug
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+        valid_project_slug(slug),
         "project slug {slug:?} is not shell-safe ([a-z0-9-] only)"
     );
 }
