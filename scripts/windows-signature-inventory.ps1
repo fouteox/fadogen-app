@@ -34,21 +34,74 @@ Parent directory for temporary archive folders. Existing files are preserved.
 .PARAMETER ReportPath
 Optional Markdown report.
 
+.PARAMETER CsvPath
+Optional CSV of every listed file, with its architecture and the SHA-256 of
+its content, for -Combine.
+
 .PARAMETER Strict
 Exit with code 1 when any listed file is not validly signed.
+
+.PARAMETER Combine
+CSV files written by -CsvPath, one per architecture. Nothing is downloaded or
+scanned: the report counts the distinct contents that are not validly signed
+across all of them. A signature is bought and made per content, so this is
+the number of files a certificate would sign once. This mode runs on any
+system.
 #>
+[CmdletBinding(DefaultParameterSetName = 'Scan')]
 param(
+    [Parameter(ParameterSetName = 'Scan')]
     [ValidateSet('arm64', 'x86_64')]
     [string] $Arch = $(if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') { 'arm64' } else { 'x86_64' }),
+    [Parameter(ParameterSetName = 'Scan')]
     [string] $ResourcesDir = 'src-tauri/resources',
+    [Parameter(ParameterSetName = 'Scan')]
     [string] $WorkDir = (Join-Path ([System.IO.Path]::GetTempPath()) 'fadogen-signature-inventory'),
-    [string] $ReportPath,
-    [switch] $Strict
+    [Parameter(ParameterSetName = 'Scan')]
+    [string] $CsvPath,
+    [Parameter(ParameterSetName = 'Scan')]
+    [switch] $Strict,
+    [Parameter(ParameterSetName = 'Combine', Mandatory)]
+    [string[]] $Combine,
+    [string] $ReportPath
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+
+# The signing workload: one signature per distinct content not validly
+# signed, whatever the number of archives, versions or architectures that
+# carry it.
+function Get-SigningWorkload($files) {
+    $toSign = @($files | Where-Object Status -ne 'Valid')
+    [PSCustomObject]@{
+        Files    = $toSign.Count
+        Contents = @($toSign | Select-Object -ExpandProperty Sha256 -Unique).Count
+    }
+}
+
+if ($PSCmdlet.ParameterSetName -eq 'Combine') {
+    $files = @($Combine | ForEach-Object { Import-Csv -LiteralPath $_ })
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add('## Signing workload, all architectures')
+    $lines.Add('')
+    $lines.Add('A file is counted once per distinct content: a DLL shared by several archives, versions or architectures is signed once.')
+    $lines.Add('')
+    $lines.Add('| Scope | Files not validly signed | Distinct contents |')
+    $lines.Add('| --- | ---: | ---: |')
+    foreach ($group in $files | Group-Object Arch | Sort-Object Name) {
+        $workload = Get-SigningWorkload $group.Group
+        $lines.Add("| $($group.Name) | $($workload.Files) | $($workload.Contents) |")
+    }
+    $workload = Get-SigningWorkload $files
+    $lines.Add("| all | $($workload.Files) | $($workload.Contents) |")
+    $lines | Write-Host
+    if ($ReportPath) {
+        $lines | Set-Content -LiteralPath $ReportPath -Encoding utf8
+    }
+    exit 0
+}
 
 if (-not $IsWindows) {
     throw 'Get-AuthenticodeSignature only exists on Windows.'
@@ -85,10 +138,12 @@ function Get-Signatures([string] $Root, [string] $Source) {
                 $signature.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
             } else { '' }
             [PSCustomObject]@{
+                Arch   = $Arch
                 Source = $Source
                 File   = [System.IO.Path]::GetRelativePath($Root, $_.FullName)
                 Status = [string] $signature.Status
                 Signer = $signer
+                Sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             }
         }
 }
@@ -133,10 +188,15 @@ foreach ($name in $MetadataNames) {
 $notValid = @($results | Where-Object Status -ne 'Valid')
 
 $unsignedCount = @($notValid | Where-Object Status -eq 'NotSigned').Count
-$summary = "$($results.Count) files, $($results.Count - $notValid.Count) validly signed, $unsignedCount unsigned, $($notValid.Count - $unsignedCount) other verification failures."
+$workload = Get-SigningWorkload $results
+$summary = "$($results.Count) files, $($results.Count - $notValid.Count) validly signed, $unsignedCount unsigned, $($notValid.Count - $unsignedCount) other verification failures. The $($notValid.Count) files not validly signed hold $($workload.Contents) distinct contents."
 
-$results | Format-Table -AutoSize | Out-String -Width 400 | Write-Host
+$results | Format-Table -AutoSize -Property Source, File, Status, Signer | Out-String -Width 400 | Write-Host
 Write-Host $summary
+
+if ($CsvPath) {
+    $results | Export-Csv -LiteralPath $CsvPath -NoTypeInformation -Encoding utf8
+}
 
 if ($ReportPath) {
     $lines = [System.Collections.Generic.List[string]]::new()
@@ -144,13 +204,14 @@ if ($ReportPath) {
     $lines.Add('')
     $lines.Add($summary)
     $lines.Add('')
-    $lines.Add('| Source | Files | Valid | Unsigned | Other failures | Signers |')
-    $lines.Add('| --- | ---: | ---: | ---: | ---: | --- |')
+    $lines.Add('| Source | Files | Valid | Unsigned | Other failures | Distinct contents to sign | Signers |')
+    $lines.Add('| --- | ---: | ---: | ---: | ---: | ---: | --- |')
     foreach ($group in $results | Group-Object Source) {
         $signed = @($group.Group | Where-Object Status -eq 'Valid')
         $unsignedCount = @($group.Group | Where-Object Status -eq 'NotSigned').Count
         $signers = ($signed | Select-Object -ExpandProperty Signer -Unique) -join ', '
-        $lines.Add("| $($group.Name) | $($group.Count) | $($signed.Count) | $unsignedCount | $($group.Count - $signed.Count - $unsignedCount) | $signers |")
+        $contents = (Get-SigningWorkload $group.Group).Contents
+        $lines.Add("| $($group.Name) | $($group.Count) | $($signed.Count) | $unsignedCount | $($group.Count - $signed.Count - $unsignedCount) | $contents | $signers |")
     }
     $lines.Add('')
     $lines.Add('<details><summary>Every file not validly signed</summary>')
