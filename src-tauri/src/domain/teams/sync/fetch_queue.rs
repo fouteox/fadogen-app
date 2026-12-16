@@ -1623,4 +1623,20 @@ mod tests {
         queue.offer(tombstone, false, offer(2, "blob", &[1]), now);
         assert_eq!(one(queue.start(now)).ticket.origin, tombstone);
     }
+    #[test]
+    fn promoting_known_tombstones_respects_the_member_history_limit() {
+        let mut queue = FetchQueue::default();
+        let now = Instant::now();
+        for seed in 0..PROVIDERS_PER_LANE as u8 {
+            let member = origin(MEMBER, Kind::Tombstone, seed);
+            queue.offer(member, true, offer(1, "known", &[seed]), now);
+        }
+        let promoted = origin(MEMBER, Kind::Tombstone, 42);
+        queue.offer(promoted, false, offer(1, "new", &[42]), now);
+        let later = now + Duration::from_secs(30);
+        queue.offer(promoted, true, offer(2, "new", &[42]), later);
+        assert_eq!(queue.first_seen.len(), PROVIDERS_PER_LANE);
+        assert_eq!(queue.horizon_start(promoted,true,"new",later),now);
+        assert!(!queue.shared_first_seen.contains_key(&promoted));
+    }
 }
