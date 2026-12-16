@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { AppError, DeploymentSite, Project, Team } from "@/bindings";
+import type { AppError, DeploymentSite, Project, SiteDeployment, Team } from "@/bindings";
 // The translator `main.tsx` initializes, which the error messages read
 // outside the React tree.
 import i18n from "@/i18n";
 import { ServerSitesSection } from "@/components/servers/server-sites-section";
+import { deploymentSitesForServer } from "@/lib/deployment-sites";
 import { projectKeys, teamKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import type { Server } from "@/types";
@@ -104,19 +105,19 @@ afterEach(async () => {
  */
 async function renderSection(link: () => unknown, language = "en") {
   const calls: Record<string, unknown>[] = [];
-  const linked: DeploymentSite[] = [];
+  const linkedSites: DeploymentSite[] = [];
   mockIPC((cmd, args) => {
     switch (cmd) {
       case "link_http_site": {
         calls.push(args as Record<string, unknown>);
         const site = link() as DeploymentSite | null;
-        if (site) linked.push(site);
+        if (site) linkedSites.push(site);
         return site;
       }
       case "list_http_sites":
         return [];
       case "resolve_current_team":
-        return { ...team, deploymentSites: linked };
+        return { ...team, deploymentSites: linkedSites };
       case "list_projects":
         return [project];
       default:
@@ -131,7 +132,7 @@ async function renderSection(link: () => unknown, language = "en") {
     client,
     language,
   });
-  return { calls, container };
+  return { calls, container, client };
 }
 
 /** Fills the link form by its fields, whatever the language of the app. */
@@ -146,7 +147,38 @@ function fillSite(container: HTMLElement, dns01: boolean) {
   fireEvent.submit(container.querySelector("form")!);
 }
 
+const linked: DeploymentSite = {
+  id: "site",
+  serverId: server.id,
+  environment: "production",
+  projectName: "app",
+  configuration: {
+    id: "my-app",
+    projectId: project.id,
+    domain: "app.example.com",
+    repository: "ghcr.io/acme/app",
+    containerPort: 8080,
+    bluePort: 18080,
+    greenPort: 18081,
+    healthPath: "/ready",
+    dns01: { provider: "cloudflare", zone: "example.com", acmeEmail: "ops@example.com" },
+  },
+  removalRequested: false,
+  removed: false,
+  createdAt: "2026-09-27T00:00:00Z",
+};
+
 const OPT_IN = "Issue the certificate through DNS-01, before the domain points to this server";
+
+test("keeps pending removals visible without a server response and excludes unrelated sites", () => {
+  const pending = { ...linked, removalRequested: true };
+  const sites = deploymentSitesForServer(server.id, [
+    pending,
+    { ...linked, id: "removed", removed: true },
+    { ...linked, id: "other", serverId: "another-server" },
+  ]);
+  expect(sites).toEqual([{ site: pending, removing: true, observed: undefined }]);
+});
 
 describe("ServerSitesSection", () => {
   test("links a site without DNS-01 unless it is chosen", async () => {
@@ -195,31 +227,31 @@ describe("ServerSitesSection", () => {
   });
 
   test("shows the DNS-01 binding of a linked site", async () => {
-    const linked: DeploymentSite = {
-      id: "site",
-      serverId: server.id,
-      environment: "production",
-      projectName: "app",
-      configuration: {
-        id: "my-app",
-        projectId: project.id,
-        domain: "app.example.com",
-        repository: "ghcr.io/acme/app",
-        containerPort: 8080,
-        bluePort: 18080,
-        greenPort: 18081,
-        healthPath: "/ready",
-        dns01: { provider: "cloudflare", zone: "example.com", acmeEmail: "ops@example.com" },
-      },
-      removalRequested: false,
-      removed: false,
-      createdAt: "2026-09-27T00:00:00Z",
-    };
     const { container } = await renderSection(() => linked);
     fillSite(container, true);
 
     await waitFor(() =>
       expect(screen.queryByText("DNS-01 · cloudflare · example.com") !== null).toBe(true),
     );
+  });
+
+  test("blocks deployment when the server starts removing the selected site", async () => {
+    const { container, client } = await renderSection(() => linked);
+    fillSite(container, true);
+    const deploy = await screen.findByRole("button", { name: "Deploy image" });
+    fireEvent.click(container.querySelector('form input[type="checkbox"]')!);
+    await waitFor(() => expect(deploy.hasAttribute("disabled")).toBe(false));
+
+    const removing: SiteDeployment = {
+      id: linked.id,
+      domain: linked.configuration.domain,
+      active: "removing",
+      image: "ghcr.io/acme/app:old",
+      previousImage: null,
+    };
+    client.setQueryData(["http-sites", team.id, server.id], [removing]);
+    await screen.findByText("Retry removal");
+    expect(deploy.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText("Generate workflow").hasAttribute("disabled")).toBe(true);
   });
 });
