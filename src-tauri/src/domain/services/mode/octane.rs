@@ -286,9 +286,24 @@ pub fn start_octane_watcher(
     // notify reports every event under the path given to `watch`, symlinks
     // left unresolved, so the filter compares against that same path.
     // Only the most recent change matters, even while a reload is in flight.
-    let config_path = project_path.join("config/octane.php");
-    let filter_root = project_path.to_owned();
-    let (watcher, task) = watch_project(reload, slug, project_path, debounce, move |event| {
+    let matches = octane_filter(project_path, entries);
+    let (watcher, task) = watch_project(reload, slug, project_path, debounce, matches)?;
+
+    Ok(OctaneWatcherHandle {
+        _watcher: watcher,
+        task,
+        server: OctaneServer::Pod,
+        watch_entries,
+    })
+}
+
+fn octane_filter(
+    root: &Path,
+    entries: Arc<parking_lot::RwLock<Vec<String>>>,
+) -> impl Fn(&notify::Event) -> bool + use<> {
+    let filter_root = root.to_owned();
+    let config_path = root.join("config/octane.php");
+    move |event| {
         if event.paths.contains(&config_path) {
             *entries.write() = octane_watch_paths(&filter_root);
         }
@@ -297,14 +312,7 @@ pub fn start_octane_watcher(
             path.strip_prefix(&filter_root)
                 .is_ok_and(|relative| is_watched(&current, relative))
         })
-    })?;
-
-    Ok(OctaneWatcherHandle {
-        _watcher: watcher,
-        task,
-        server: OctaneServer::Pod,
-        watch_entries,
-    })
+    }
 }
 
 pub(crate) fn watch_project(
@@ -315,8 +323,26 @@ pub(crate) fn watch_project(
     matches: impl Fn(&notify::Event) -> bool + Send + 'static,
 ) -> Result<(RecommendedWatcher, tokio::task::JoinHandle<()>)> {
     let (tx, rx) = watch::channel(());
+    let callback = project_events(project_path, matches, tx);
+    let config = Config::default().with_event_kinds(EventKindMask::CORE);
+    let mut watcher = RecommendedWatcher::new(callback, config)
+        .map_err(|e| ServiceError::InitFailed(format!("project watcher of {slug}: {e}")))?;
+    watcher
+        .watch(project_path, RecursiveMode::Recursive)
+        .map_err(|e| ServiceError::InitFailed(format!("project watcher of {slug}: {e}")))?;
+
+    let task = tokio::spawn(run_reload_loop(reload, slug, rx, debounce));
+
+    Ok((watcher, task))
+}
+
+fn project_events<F: Fn(&notify::Event) -> bool + Send + 'static>(
+    project_path: &Path,
+    matches: F,
+    tx: watch::Sender<()>,
+) -> impl Fn(notify::Result<notify::Event>) + use<F> {
     let filter_root = project_path.to_path_buf();
-    let callback = move |result: notify::Result<notify::Event>| {
+    move |result: notify::Result<notify::Event>| {
         let event = match result {
             Ok(event) => event,
             Err(error) => {
@@ -331,17 +357,7 @@ pub(crate) fn watch_project(
             // The receiver closes when the watcher is dropped.
             let _ = tx.send(());
         }
-    };
-    let config = Config::default().with_event_kinds(EventKindMask::CORE);
-    let mut watcher = RecommendedWatcher::new(callback, config)
-        .map_err(|e| ServiceError::InitFailed(format!("project watcher of {slug}: {e}")))?;
-    watcher
-        .watch(project_path, RecursiveMode::Recursive)
-        .map_err(|e| ServiceError::InitFailed(format!("project watcher of {slug}: {e}")))?;
-
-    let task = tokio::spawn(run_reload_loop(reload, slug, rx, debounce));
-
-    Ok((watcher, task))
+    }
 }
 
 async fn run_reload_loop(
@@ -752,23 +768,6 @@ return [
         assert!(!watched("application/kernel.php"));
     }
 
-    /// Polls the scripted double until `expected` reload calls are recorded,
-    /// or panics after five seconds: FSEvents delivery plus the debounce
-    /// window make fixed sleeps flaky in both directions.
-    async fn wait_for_calls(podman: &ScriptedPodman, expected: usize) {
-        for _ in 0..100 {
-            if podman.calls().len() >= expected {
-                assert_eq!(podman.calls().len(), expected);
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!(
-            "expected {expected} reload calls, saw {} in time",
-            podman.calls().len()
-        );
-    }
-
     #[tokio::test(flavor = "multi_thread")]
     async fn an_edit_to_an_existing_file_reloads() {
         // Saving a file that already exists changes no directory entry, so
@@ -823,68 +822,53 @@ return [
                 "an edit to {file} drives a reload"
             );
         }
+        let task = handle.task.abort_handle();
         drop(handle);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !task.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("dropping the watcher stops the reload task");
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(start_paused = true)]
     async fn a_burst_of_saves_drives_one_reload_and_unwatched_writes_none() {
-        // The issue's criterion: one reload per burst of saves, no watcher
-        // activity outside the watched paths. Scripted with more outputs
-        // than legitimate reloads so an excess exec panics the loop and
-        // shows up as an extra recorded call.
-        let dir = tempfile::tempdir().expect("temp dir");
-        std::fs::create_dir(dir.path().join("app")).expect("mkdir app");
-        std::fs::create_dir_all(dir.path().join("storage/logs")).expect("mkdir storage");
-
-        let podman = Arc::new(
-            ScriptedPodman::new()
-                .ssh_output(ok())
-                .ssh_output(ok())
-                .ssh_output(ok()),
-        );
-        let reload: OctaneReload = {
-            let podman = podman.clone();
-            let root = dir.path().to_path_buf();
-            Arc::new(move || {
-                let podman = podman.clone();
-                let root = root.clone();
-                Box::pin(async move {
-                    reload_octane(&*podman, Platform::MACOS_ARM64, "myapp", &root).await
-                })
-            })
+        // FSEvents can deliver adjacent writes in separate batches several
+        // hundred milliseconds apart. Control delivery time at the filter.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let entries = Arc::new(parking_lot::RwLock::new(octane_watch_paths(root)));
+        let matches = octane_filter(root, entries);
+        let (tx, rx) = watch::channel(());
+        let callback = project_events(root, matches, tx);
+        let deliver = |path: &str| {
+            let event = notify::Event::new(notify::EventKind::Any).add_path(root.join(path));
+            callback(Ok(event));
         };
-        let handle = start_octane_watcher(
-            reload,
-            "myapp".into(),
-            dir.path(),
-            Duration::from_millis(200),
-        )
-        .expect("watcher starts");
-
-        // A burst of saves within the debounce window: ONE reload.
-        for i in 0..3 {
-            std::fs::write(dir.path().join(format!("app/File{i}.php")), "<?php\n")
-                .expect("write watched file");
+        let (sent, mut calls) = tokio::sync::mpsc::unbounded_channel();
+        let reload: OctaneReload = Arc::new(move || {
+            sent.send(()).unwrap();
+            Box::pin(async { Ok(()) })
+        });
+        let window = Duration::from_millis(200);
+        let task = tokio::spawn(run_reload_loop(reload, "myapp".into(), rx, window));
+        for file in ["app/First.php", "app/Second.php", "app/Third.php"] {
+            deliver(file);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(calls.is_empty());
         }
-        wait_for_calls(&podman, 1).await;
-        // The window closes with no further write: still one.
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        assert_eq!(podman.calls().len(), 1);
-
-        // An unwatched write drives nothing.
-        std::fs::write(dir.path().join("storage/logs/laravel.log"), "line\n")
-            .expect("write unwatched file");
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        assert_eq!(podman.calls().len(), 1);
-
-        // A later save is its own burst: a second reload.
-        std::fs::write(dir.path().join("app/Later.php"), "<?php\n").expect("write watched file");
-        wait_for_calls(&podman, 2).await;
-
-        // Dropping the handle stops the watcher: no activity after it.
-        drop(handle);
-        std::fs::write(dir.path().join("app/AfterDrop.php"), "<?php\n").expect("write after drop");
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        assert_eq!(podman.calls().len(), 2);
+        tokio::time::sleep(window).await;
+        assert_eq!(calls.try_recv(), Ok(()));
+        deliver("storage/logs/laravel.log");
+        tokio::time::sleep(window * 2).await;
+        assert!(calls.is_empty());
+        deliver("app/Later.php");
+        tokio::time::sleep(window * 2).await;
+        assert_eq!(calls.try_recv(), Ok(()));
+        assert!(calls.is_empty());
+        drop(callback);
+        task.await.unwrap();
     }
 }
