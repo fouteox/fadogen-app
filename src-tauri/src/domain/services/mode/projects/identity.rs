@@ -140,13 +140,16 @@ pub(super) fn project_key(project: &Project) -> Result<String> {
     })
 }
 
-pub(super) fn required_key(project_id: &str) -> Result<String> {
+pub(in crate::domain::services::mode) fn required_key(project_id: &str) -> Result<String> {
     volume_key(project_id).ok_or_else(|| {
         ServiceError::InvalidInput(format!("project {project_id} has an unusable id"))
     })
 }
 
-pub(super) async fn load_project(pool: &SqlitePool, project_id: &str) -> Result<Project> {
+pub(in crate::domain::services::mode) async fn load_project(
+    pool: &SqlitePool,
+    project_id: &str,
+) -> Result<Project> {
     SqliteProjectRepository::new(pool.clone())
         .get_by_id(project_id)
         .await
