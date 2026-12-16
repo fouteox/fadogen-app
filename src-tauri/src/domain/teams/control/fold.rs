@@ -618,7 +618,6 @@ fn apply(op: &ControlOp, state: &mut ControlState) {
 mod tests {
     use super::*;
     use crate::domain::teams::crypto;
-    use crate::domain::teams::envelope::TeamPayload;
     use crate::domain::teams::model::TeamMember;
 
     /// A deterministic signing identity from a seed byte, stands in for the
@@ -725,19 +724,6 @@ mod tests {
             team_member("age-m1", TeamRole::Member, &m1_id),
             team_member("age-m2", TeamRole::Admin, &m2_id),
         ];
-        let payload = TeamPayload {
-            deployment_sites: vec![],
-            site_secret_emissions: vec![],
-            site_secret_incidents: vec![],
-            retired_integrations: vec![],
-            name: "Team".to_string(),
-            description: None,
-            topic_id: None,
-            integrations: vec![],
-            servers: vec![],
-            members: members.clone(),
-            rotation_generation: 0,
-        };
 
         // Founder admin authors every membership op (the only admin at first).
         let g = genesis(&f_sk, &f_id, "age-f");
@@ -745,7 +731,7 @@ mod tests {
         let a2 = add(&f_sk, vec![a1.id()], "age-m2", &m2_id, TeamRole::Admin);
 
         let r = resolve(&[g, a1, a2]);
-        assert_parity(&r.state, &payload.members);
+        assert_parity(&r.state, &members);
     }
 
     /// DETERMINISM, the fold depends only on the SET of ops. A shuffled input
@@ -1016,6 +1002,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_valid_pending_twin_survives_corruption_in_either_delivery_order() {
+        let (founder, identity) = identity(1);
+        let root = genesis(&founder, &identity, "age-founder");
+        let valid = rotate(&founder, vec![root.id()], "new-key");
+        let mut corrupt = valid.clone();
+        corrupt.signature.clear();
+
+        for pair in [[&valid, &corrupt], [&corrupt, &valid]] {
+            let ops = pair.map(Clone::clone);
+            let pending = resolve(&ops);
+            assert_eq!(pending.pending, [valid.id()]);
+            assert!(pending.applied.is_empty());
+            assert!(pending.rejected.is_empty());
+            assert_eq!(pending.state.data_key(), None);
+
+            let complete = resolve(&union(&ops, std::slice::from_ref(&root)));
+            assert_eq!(complete.applied, [root.id(), valid.id()]);
+            assert!(complete.pending.is_empty());
+            assert!(complete.rejected.is_empty());
+            assert_eq!(complete.state.data_key(), Some("new-key"));
+        }
+    }
     /// A valid op and a tampered copy share the same id (the id excludes the
     /// signature), so the fold must keep `applied` and `rejected` disjoint and must
     /// not list the same bad-signature id twice.
