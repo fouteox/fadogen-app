@@ -1652,4 +1652,22 @@ mod tests {
             Err(ServiceError::PhpEndOfLifeNatively { version }) if version == "8.1"
         ));
     }
+    #[test]
+    fn two_new_members_never_claim_the_same_port() {
+        let derived = laravel("DB_CONNECTION=mariadb\nDB_PORT=6379\nCACHE_STORE=redis\nREDIS_PORT=6379\n");
+        let plan = build_plan(&NativePlanInputs {
+            derived: &derived,
+            installed: &[],
+            deposited_database: None,
+            deposited_cache: None,
+            copy_due: CopyDue::default(),
+            metadata: &macos_metadata(),
+            typesense_available: true,
+            garage_available: true,
+            php: PhpLine::Installed,
+        });
+        let ports: Vec<_> = plan.installs.iter().map(|install| install.port).collect();
+        assert_eq!(ports, [6379, 6380]);
+        assert_eq!(plan.env_writes, [EnvWrite {key:"REDIS_PORT".into(),value:"6380".into(),port:6380}]);
+    }
 }
