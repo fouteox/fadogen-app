@@ -188,7 +188,35 @@ describe("ServerSitesSection", () => {
 
     await waitFor(() => expect(calls.length).toBe(1));
     expect(calls[0].dns01).toBe(false);
-    expect((calls[0].site as { dns01?: unknown }).dns01 ?? null).toBeNull();
+    expect(calls[0].site).toEqual({
+      id: "my-app",
+      projectId: project.id,
+      domain: "app.example.com",
+      repository: "ghcr.io/acme/app",
+      containerPort: 8080,
+      bluePort: 18080,
+      greenPort: 18081,
+      healthPath: "/ready",
+    });
+  });
+
+  test("starts a fresh form after linking a site with custom ports and DNS-01", async () => {
+    const { container, calls } = await renderSection(() => linked);
+    for (const [id, value] of [
+      ["port", "9000"],
+      ["blue", "19001"],
+      ["green", "19002"],
+    ]) {
+      fireEvent.change(container.querySelector(`#deploy-${id}`)!, { target: { value } });
+    }
+    fillSite(container, true);
+    const another = await screen.findByRole("button", { name: "Link another site" });
+    expect(calls[0].site).toMatchObject({ containerPort: 9000, bluePort: 19001, greenPort: 19002 });
+    await waitFor(() => expect(another.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(another);
+    expect((screen.getByLabelText("Domain") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText(OPT_IN) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText("Blue host port") as HTMLInputElement).value).toBe("18080");
   });
 
   test("sends the DNS-01 opt-in apart from the site request", async () => {
@@ -224,6 +252,10 @@ describe("ServerSitesSection", () => {
     fillSite(container, true);
 
     await waitFor(() => expect(screen.queryByText(/e-mail ACME/) !== null).toBe(true));
+    expect(container.querySelector<HTMLInputElement>("#deploy-domain")?.value).toBe(
+      "app.example.com",
+    );
+    expect(container.querySelector<HTMLInputElement>("#deploy-dns01")?.checked).toBe(true);
   });
 
   test("shows the DNS-01 binding of a linked site", async () => {
