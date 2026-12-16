@@ -806,10 +806,15 @@ mod tests {
         assert!(leftovers(&dest).is_empty(), "{:?}", leftovers(&dest));
     }
 
-    // A directory that a process works in cannot be renamed on Windows.
+    // Windows allows an open handle to deny directory renames.
     #[cfg(windows)]
     #[test]
-    fn a_windows_version_a_program_outside_the_app_holds_stays_whole() {
+    fn a_windows_version_held_without_delete_sharing_stays_whole() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("bin");
         let installed = dir.path().join("php-8.4.17.zip");
@@ -817,19 +822,19 @@ mod tests {
         extract_archive(&installed, &dest).unwrap();
         let version = dest.join("php84");
         std::fs::write(version.join("php.ini"), b"memory_limit=1G").unwrap();
-        let mut terminal = std::process::Command::new(r"C:\Windows\System32\PING.EXE")
-            .args(["-n", "120", "127.0.0.1"])
-            .current_dir(&version)
-            .stdout(std::process::Stdio::null())
-            .spawn()
+        // Open the directory itself, allowing ordinary reads and writes but
+        // withholding FILE_SHARE_DELETE until the failed update is inspected.
+        let held = File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&version)
             .unwrap();
 
         let update = dir.path().join("php-8.4.18.zip");
         running_package(&update, "8.4.18", b"cli 8.4.18");
         let refused = extract_archive(&update, &dest);
         let left = leftovers(&dest);
-        terminal.kill().unwrap();
-        terminal.wait().unwrap();
 
         assert!(
             matches!(
@@ -851,6 +856,13 @@ mod tests {
             b"memory_limit=1G"
         );
         assert!(left.is_empty(), "{left:?}");
+
+        drop(held);
+        extract_archive(&update, &dest).expect("the same update succeeds after release");
+        assert_eq!(
+            std::fs::read(version.join("php.exe")).unwrap(),
+            b"cli 8.4.18"
+        );
     }
 
     #[test]

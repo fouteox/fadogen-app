@@ -212,6 +212,9 @@ windows-sys = { version = "0.101", features = [
   "Win32_System_Threading",
 ] }
 
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 x509-parser = "0.18"
 tokio = { version = "1", features = ["test-util"] }
