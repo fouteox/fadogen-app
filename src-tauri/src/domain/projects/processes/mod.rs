@@ -164,9 +164,9 @@ pub struct Supervisor {
     pub gestures: Arc<tokio::sync::Mutex<()>>,
 }
 
-struct Installation(Captured);
+struct SetupProcess(Captured);
 
-impl Drop for Installation {
+impl Drop for SetupProcess {
     fn drop(&mut self) {
         self.0.group.kill();
         let _ = self.0.child.wait();
@@ -186,16 +186,16 @@ impl Supervisor {
             })?
     }
 
-    pub async fn install(&self, mut cmd: Command) -> ProjectResult<()> {
+    pub async fn run_setup(&self, mut cmd: Command, label: &str) -> ProjectResult<()> {
         self.identify(&mut cmd).await?;
-        let mut install = Installation(Captured::spawn(&mut cmd, "[npm install]".into())?);
+        let mut install = SetupProcess(Captured::spawn(&mut cmd, format!("[{label}]"))?);
         loop {
             if let Some(status) = install.0.child.try_wait()? {
                 if status.success() {
                     return Ok(());
                 }
                 return Err(ProjectError::CommandFailed {
-                    command: "npm install".into(),
+                    command: label.into(),
                     exit_code: status.code().unwrap_or(-1),
                     stderr: install
                         .0
@@ -466,7 +466,7 @@ mod tests {
             .args(["-c", "echo $$ > pid; exec sleep 60"]);
         let task = tokio::spawn(async move {
             let _guard = setup.gestures.lock().await;
-            setup.setup(setup.install(cmd)).await
+            setup.setup(setup.run_setup(cmd, "npm install")).await
         });
         let pid: u32 = tokio::time::timeout(Duration::from_secs(5), async {
             loop {

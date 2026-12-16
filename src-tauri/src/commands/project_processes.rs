@@ -67,7 +67,9 @@ pub(crate) async fn process_path(project: &Project) -> ProjectResult<std::ffi::O
     runtime_path(dirs).await
 }
 
-async fn runtime_path(dirs: Vec<std::path::PathBuf>) -> ProjectResult<std::ffi::OsString> {
+pub(crate) async fn runtime_path(
+    dirs: Vec<std::path::PathBuf>,
+) -> ProjectResult<std::ffi::OsString> {
     let vp = tokio::task::spawn_blocking(crate::domain::services::vp::service::vp_executable)
         .await
         .map_err(std::io::Error::other)?;
@@ -125,7 +127,9 @@ pub async fn start_project_processes(
     if manifest.is_some() && !root.join("node_modules").is_dir() {
         let mut install = npm();
         install.current_dir(root).env("PATH", &path).arg("install");
-        processes.setup(processes.install(install)).await?;
+        processes
+            .setup(processes.run_setup(install, "npm install"))
+            .await?;
     }
     let _mode = state.mode_switch_lock.lock().await;
     let fresh = state.projects.service.get_project(&id).await?;

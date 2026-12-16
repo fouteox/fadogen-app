@@ -2,12 +2,7 @@
 
 use crate::AppState;
 use crate::domain::projects::repository::SqliteProjectRepository;
-use crate::domain::projects::{
-    Project,
-    error::ProjectError,
-    generation::process::{CommandRunner, SpawningCommands},
-    processes::sharing,
-};
+use crate::domain::projects::{Project, error::ProjectError, processes::sharing};
 use crate::domain::services::cloudflared::manager;
 use crate::domain::services::cloudflared::model::{TunnelState, TunnelStatusResponse};
 use crate::domain::services::php::repository as php_repo;
@@ -98,10 +93,16 @@ async fn build_assets(state: &AppState, project: &Project) -> Result<Option<shar
     let root = Path::new(&project.path);
     let marker = sharing::hot(root).await.map_err(ProjectError::from)?;
     let mut cmd = crate::commands::project_processes::npm();
+    let path = supervisor
+        .setup(crate::commands::project_processes::runtime_path(Vec::new()))
+        .await?;
+    cmd.env("PATH", path);
     cmd.current_dir(root)
         .env("APP_URL", &project.local_url)
         .args(["run", "build"]);
-    SpawningCommands.run(cmd, "npm run build", None).await?;
+    supervisor
+        .setup(supervisor.run_setup(cmd, "npm run build"))
+        .await?;
     let Some(marker) = marker else {
         return Ok(None);
     };
