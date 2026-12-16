@@ -18,28 +18,27 @@ pub(super) const MEMBER_START_TIMEOUT: Option<std::time::Duration> =
 pub(super) struct CopyBench {
     /// The member of the project's pod, where every client runs.
     pub(super) member: String,
-    /// The stand-in for the project's native instance: the same engine,
-    /// with the passwordless superuser Fadogen's installation leaves.
+    /// The passwordless stand-in for the native database or cache.
     pub(super) native: String,
     pub(super) network: String,
 }
 
 impl CopyBench {
     pub(super) fn start(member: String, suffix: &str, network: String) -> Self {
-        let bench = Self {
+        let created = std::process::Command::new("podman")
+            .args(["network", "create", &network])
+            .output()
+            .expect("create isolated copy network");
+        assert!(
+            created.status.success(),
+            "cannot create {network}: {}",
+            String::from_utf8_lossy(&created.stderr)
+        );
+        Self {
             member,
             native: format!("fadogen-native-{suffix}"),
             network,
-        };
-        assert!(
-            std::process::Command::new("podman")
-                .args(["network", "create", &bench.network])
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
-        bench
+        }
     }
 }
 
