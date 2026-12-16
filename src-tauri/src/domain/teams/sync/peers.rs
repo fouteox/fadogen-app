@@ -61,8 +61,8 @@ impl PersonalPeerRepository {
     }
 
     /// Gets all known personal peer NodeIds.
-    pub async fn get_all(&self) -> Result<Vec<PeerInfo>> {
-        let rows = sqlx::query_as::<_, PeerInfo>("SELECT node_id FROM personal_peers")
+    pub async fn node_ids(&self) -> Result<Vec<String>> {
+        let rows = sqlx::query_scalar("SELECT node_id FROM personal_peers ORDER BY node_id")
             .fetch_all(&self.pool)
             .await?;
         Ok(rows)
@@ -83,24 +83,50 @@ impl PersonalPeerRepository {
         Ok(())
     }
 
-    /// Replaces all personal peers with a new set.
-    pub async fn replace_all(&self, node_ids: &[String]) -> Result<()> {
+    /// Same-version snapshots contribute addresses without removing other discoveries.
+    pub(super) async fn merge(&self, node_ids: &[String]) -> Result<u64> {
         let mut tx = self.pool.begin().await?;
+        let added = Self::insert_missing(&mut tx, node_ids).await?;
+        tx.commit().await?;
+        Ok(added)
+    }
 
+    /// The new addresses and their version must become visible together.
+    pub(crate) async fn replace_snapshot(&self, node_ids: &[String], version: u64) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM personal_peers")
             .execute(&mut *tx)
             .await?;
-
-        let now = crate::infra::now_rfc3339();
-        for node_id in node_ids {
-            sqlx::query("INSERT INTO personal_peers (node_id, updated_at) VALUES (?, ?)")
-                .bind(node_id)
-                .bind(&now)
-                .execute(&mut *tx)
-                .await?;
-        }
-
+        Self::insert_missing(&mut tx, node_ids).await?;
+        crate::domain::settings::repository::set_personal_blob_version(&mut *tx, version).await?;
         tx.commit().await?;
         Ok(())
     }
+
+    async fn insert_missing(tx: &mut sqlx::SqliteConnection, node_ids: &[String]) -> Result<u64> {
+        let now = crate::infra::now_rfc3339();
+        let mut added = 0;
+        for node_id in node_ids {
+            added += sqlx::query(
+                "INSERT INTO personal_peers (node_id, updated_at) VALUES (?, ?)
+                 ON CONFLICT (node_id) DO NOTHING",
+            )
+            .bind(node_id)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        }
+        Ok(added)
+    }
+}
+
+/// Only remote, parseable addresses can bootstrap a gossip subscription.
+pub(super) fn bootstrap<'a>(
+    ids: impl Iterator<Item = &'a str>,
+    own: &str,
+) -> Vec<iroh::EndpointId> {
+    ids.filter(|id| *id != own)
+        .filter_map(|id| id.parse().ok())
+        .collect()
 }

@@ -133,17 +133,16 @@ async fn import_and_restore(
             .map_err(|e| IdentityError::Blob(e.to_string()))?;
     }
 
-    if !blob.device_node_ids.is_empty() {
-        let personal_peer_repo =
-            crate::domain::teams::sync::peers::PersonalPeerRepository::new(pool.clone());
-        personal_peer_repo
-            .replace_all(&blob.device_node_ids)
+    crate::domain::teams::sync::personal::reconcile_github_token(&blob.github_token).await?;
+    if blob.device_node_ids.is_empty() {
+        crate::domain::settings::repository::set_personal_blob_version(pool, restored_version)
+            .await?;
+    } else {
+        crate::domain::teams::sync::peers::PersonalPeerRepository::new(pool.clone())
+            .replace_snapshot(&blob.device_node_ids, restored_version)
             .await
             .map_err(|error| IdentityError::Blob(error.to_string()))?;
     }
-
-    crate::domain::teams::sync::personal::reconcile_github_token(&blob.github_token).await?;
-    crate::domain::settings::repository::set_personal_blob_version(pool, restored_version).await?;
 
     Ok(blob)
 }
@@ -173,11 +172,10 @@ pub async fn prepare_export_blob(pool: &SqlitePool) -> Result<String> {
 
     let personal_peer_repo =
         crate::domain::teams::sync::peers::PersonalPeerRepository::new(pool.clone());
-    let personal_peers = personal_peer_repo
-        .get_all()
+    current_blob.device_node_ids = personal_peer_repo
+        .node_ids()
         .await
         .map_err(|e| IdentityError::Blob(e.to_string()))?;
-    current_blob.device_node_ids = personal_peers.into_iter().map(|p| p.node_id).collect();
 
     // Propagate DB errors: silently exporting version 0 on a transient failure
     // would let a later import clobber a higher real version.
