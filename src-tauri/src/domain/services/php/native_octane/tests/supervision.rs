@@ -9,13 +9,12 @@ fn fake_launch(root: &Path, script: &str, from: u16) -> OctaneLaunch {
     let mut launch = launch(root);
     std::fs::create_dir_all(root.join("shop")).unwrap();
     std::fs::create_dir_all(root.join("bin/php85")).unwrap();
-    std::fs::write(&launch.php_binary, format!("#!/bin/sh\n{script}\n")).unwrap();
+    write_script(&launch, script);
     std::fs::set_permissions(&launch.php_binary, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut port = from;
-    let free = |port: u16| TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)).is_ok();
-    while !(free(port) && free(port + 1)) {
-        port += 2;
-    }
+    let port = (from..u16::MAX)
+        .step_by(2)
+        .find(|&port| available(port) && available(port + 1))
+        .expect("an unused pair of ports");
     launch.port = port;
     launch.admin_port = port + 1;
     launch
@@ -64,12 +63,7 @@ async fn a_port_another_program_shares_is_not_the_servers() {
     // another loopback address of it, the IPv6 one where the host has
     // one: the port is shared, and is the server's once the test lets
     // its address go (#515).
-    let foreign = if crate::domain::services::core::port_check::is_ipv6_loopback_bindable() {
-        TcpListener::bind("[::1]:0")
-    } else {
-        TcpListener::bind("127.0.0.2:0")
-    }
-    .expect("another loopback address");
+    let foreign = other_loopback();
     let port = foreign.local_addr().expect("its address").port();
     let root = tempfile::tempdir().unwrap();
     let listen = listen_line(root.path(), &[port], &root.path().join("pid"));
@@ -196,8 +190,11 @@ async fn a_running_server_that_exits_is_shown_exited_and_never_restarted() {
         matches!(state, NativeOctaneState::Exited { .. })
     })
     .await;
-    // Its last line reaches the page, and it stays exited.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    wait_for(&servers, "project-1", |state| {
+        matches!(state, NativeOctaneState::Exited { output, .. }
+            if output.iter().any(|line| line == "Worker crashed"))
+    })
+    .await;
     match servers.state("project-1") {
         NativeOctaneState::Exited { status, .. } => assert!(status.contains('9'), "{status}"),
         other => panic!("{other:?}"),
@@ -294,20 +291,30 @@ async fn a_line_read_after_the_exit_was_seen_still_shows() {
     // the last line a moment after the `php` exited: its reader gets it
     // once the exit was already seen.
     let late = root.path().join("late.py");
+    let print = root.path().join("print");
     std::fs::write(
-            &late,
-            format!(
-                "import os, sys, time\nos.setsid()\nopen('{}', 'w').close()\ntime.sleep(0.5)\nsys.stderr.write('Fatal error: late\\n')\nsys.stderr.flush()\n",
-                detached.display()
-            ),
-        )
-        .unwrap();
+        &late,
+        r#"
+import os, sys, time
+os.setsid()
+open(sys.argv[1], "w").close()
+deadline = time.monotonic() + 15
+while not os.path.exists(sys.argv[2]):
+    if time.monotonic() >= deadline:
+        sys.exit(1)
+    time.sleep(0.01)
+print("Fatal error: late", file=sys.stderr, flush=True)
+"#,
+    )
+    .unwrap();
     write_script(
         &launch,
         &format!(
-            "{listen}; while [ ! -e '{}' ]; do sleep 0.05; done; python3 '{}' & while [ ! -e '{}' ]; do sleep 0.05; done; exit 9",
+            "{listen}; while [ ! -e '{}' ]; do sleep 0.05; done; python3 '{}' '{}' '{}' & while [ ! -e '{}' ]; do sleep 0.05; done; exit 9",
             release.display(),
             late.display(),
+            detached.display(),
+            print.display(),
             detached.display()
         ),
     );
@@ -321,6 +328,7 @@ async fn a_line_read_after_the_exit_was_seen_still_shows() {
         matches!(state, NativeOctaneState::Exited { .. })
     })
     .await;
+    std::fs::write(print, "").unwrap();
     wait_for(&servers, "project-1", |state| {
         matches!(state, NativeOctaneState::Exited { output, .. }
                 if output.iter().any(|line| line == "Fatal error: late"))
@@ -340,13 +348,14 @@ async fn a_port_held_by_another_program_refuses_the_start() {
         let launch = fake_launch(root.path(), "sleep 600", from);
         match TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, launch.port)) {
             Ok(held) => break (launch, held),
-            Err(_) => from = launch.port + 2,
+            Err(_) => from = launch.port.checked_add(2).expect("another candidate port"),
         }
     };
     let servers = NativeOctaneServers::default();
+    let held_port = launch.port;
     let error = servers.start(launch).await.expect_err("the port is taken");
     assert!(
-        !matches!(error, ServiceError::NativeOctaneFailed { .. }),
+        matches!(error, ServiceError::PortInUse {port,..} if port==held_port),
         "refused before anything ran: {error:?}"
     );
     assert_eq!(servers.state("project-1"), NativeOctaneState::Stopped);
@@ -376,4 +385,29 @@ async fn freeing_the_ports_of_a_project_leaves_another_program_alone() {
         TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, launch.admin_port)).is_err(),
         "the port is still held by its program"
     );
+}
+
+fn available(port: u16) -> bool {
+    use crate::domain::services::core::port_check;
+    port_check::is_loopback_port_bindable(port)
+        && match port_check::listening_socket_pids(port) {
+            Ok(pids) => pids.is_none(),
+            Err(_) => panic!("cannot inspect the listeners on {port}"),
+        }
+}
+
+#[test]
+fn the_fixture_skips_a_port_listening_on_another_address() {
+    let foreign = other_loopback();
+    let port = foreign.local_addr().unwrap().port();
+    assert!(!available(port), "another listener already owns {port}");
+}
+
+fn other_loopback() -> TcpListener {
+    if crate::domain::services::core::port_check::is_ipv6_loopback_bindable() {
+        TcpListener::bind("[::1]:0")
+    } else {
+        TcpListener::bind("127.0.0.2:0")
+    }
+    .expect("another loopback address")
 }

@@ -72,7 +72,8 @@ pub(super) fn identify(user: &PortUser) -> Option<Owner> {
     #[cfg(target_os = "linux")]
     {
         let groups = std::fs::read_to_string(format!("/proc/{}/cgroup", user.pid)).ok()?;
-        systemd(path, &groups)
+        let own = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+        systemd_owner(path, &groups, &own)
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     None
@@ -149,11 +150,21 @@ fn safe_name(name: &str) -> bool {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn systemd(exe: &str, groups: &str) -> Option<Owner> {
-    let path = groups.lines().find_map(|line| {
+fn systemd_path(groups: &str) -> Option<&str> {
+    groups.lines().find_map(|line| {
         line.strip_prefix("0::")
             .or_else(|| line.split_once(":name=systemd:").map(|(_, path)| path))
-    })?;
+    })
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn systemd_owner(exe: &str, groups: &str, own: &str) -> Option<Owner> {
+    let path = systemd_path(groups)?;
+    // Disabling the service hosting Fadogen would also stop this application.
+    // A child can inherit the same cgroup, or Fadogen can run in a subgroup.
+    if std::path::Path::new(systemd_path(own)?).starts_with(path) {
+        return None;
+    }
     let unit = path.rsplit('/').next()?;
     if !unit.ends_with(".service") || !safe_name(unit) {
         return None;
@@ -289,6 +300,10 @@ mod tests {
         assert_eq!(launchd_service("php", 812, ""), None);
     }
 
+    fn systemd(exe: &str, groups: &str) -> Option<Owner> {
+        systemd_owner(exe, groups, "0::/user.slice/session.scope")
+    }
+
     #[test]
     fn linuxbrew_requires_the_matching_user_unit() {
         let exe = "/home/linuxbrew/.linuxbrew/Cellar/php/8.4/bin/php";
@@ -333,6 +348,29 @@ mod tests {
         }
         assert_eq!(forwarder("/usr/bin/limactl"), None);
         assert_eq!(forwarder("/tmp/com.docker.backend"), None);
+    }
+
+    #[test]
+    fn a_shared_host_unit_is_not_a_service_to_disable() {
+        let own = "0::/system.slice/desktop-session.service";
+        let sibling = "1:cpu:/other\n0::/system.slice/desktop-session.service";
+        assert_eq!(systemd_owner("/usr/bin/tool", sibling, own), None);
+        assert_eq!(systemd_owner("/usr/bin/tool", own, own), None);
+        assert_eq!(
+            systemd_owner("/usr/bin/tool", own, &format!("{own}/app")),
+            None
+        );
+        assert_eq!(
+            systemd_owner(
+                "/usr/bin/redis-server",
+                "0::/system.slice/redis.service",
+                own
+            ),
+            Some(Owner::Service(
+                "systemd",
+                "sudo systemctl disable --now redis.service".into()
+            ))
+        );
     }
 
     #[test]
