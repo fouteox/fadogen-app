@@ -135,9 +135,7 @@ async fn the_return_to_native_touches_no_native_service_but_its_own_fpm(pool: Sq
         std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-alpha.pod")).unwrap();
     assert!(!reference.contains("[Install]"));
     assert!(
-        !calls
-            .iter()
-            .any(|call| format!("{call:?}").contains("podman machine stop")),
+        !calls.contains(&PodmanCall::StopDefaultMachine),
         "the Machine is never stopped for a mode: {calls:?}"
     );
 }
@@ -192,7 +190,14 @@ async fn an_entry_stops_the_native_octane_server_before_the_pod_starts() {
     let calls = podman.calls();
     let restart = calls
         .iter()
-        .position(|call| format!("{call:?}").contains("restart"))
+        .position(|call| {
+            call == &PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "restart",
+                "fadogen-octane-entry-pod.service",
+            ])
+        })
         .expect("the pod is started");
     assert_eq!(steps.calls_at_native_octane.len(), 1);
     assert!(
