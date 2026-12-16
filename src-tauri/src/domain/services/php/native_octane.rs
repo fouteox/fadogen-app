@@ -394,6 +394,12 @@ use crate::domain::services::core::supervised::holders_of;
 use crate::domain::services::core::supervised::{PortHolders, group, port_holders};
 pub use supervision::NativeOctaneServers;
 
+fn ports_ready(port: u16, admin_port: u16, holders: impl Fn(u16) -> PortHolders) -> bool {
+    [port, admin_port]
+        .into_iter()
+        .all(|port| matches!(holders(port), PortHolders::Server | PortHolders::Unnamed))
+}
+
 mod supervision {
     use std::collections::HashMap;
     use std::process::Child;
@@ -669,13 +675,9 @@ mod supervision {
                 Ok(None) => {}
                 Err(e) => return Err(format!("it could not be watched: {e}")),
             }
-            let listening = |port: u16| {
-                matches!(
-                    super::port_holders(group, port),
-                    super::PortHolders::Server | super::PortHolders::Unnamed
-                )
-            };
-            if listening(launch.port) && listening(launch.admin_port) {
+            if super::ports_ready(launch.port, launch.admin_port, |port| {
+                super::port_holders(group, port)
+            }) {
                 return Ok(());
             }
             if start.elapsed() >= READY_TIMEOUT {
@@ -773,5 +775,4 @@ mod supervision {
 }
 
 #[cfg(test)]
-#[path = "native_octane_tests.rs"]
 mod tests;
