@@ -17,6 +17,40 @@ use crate::infra::error::InfraError;
 use crate::infra::ssh::{SshAuth, SshClient, SshConfig};
 use crate::shared::shell::Script;
 
+mod connection;
+mod plan;
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+use connection::select_auth;
+pub(crate) use connection::verify_admin_via_tunnel;
+pub use connection::verify_custom_server;
+use connection::{connect_initial_with_retry, validate_user, write_become_file};
+#[cfg(test)]
+pub(super) use plan::provisioning_flows;
+use plan::{FirstRunStep, first_run_steps, provisioning_vars, reprovision_playbooks};
+
+/// Keys deployed to the managed and administrative accounts by all playbooks.
+pub(super) fn public_keys(server: &Server) -> Result<(&str, &str)> {
+    let managed_public = server
+        .managed_public_key
+        .as_deref()
+        .ok_or_else(|| ServerError::Validation("server has no managed public key".to_string()))?;
+    let admin_public = server
+        .admin_public_key
+        .as_deref()
+        .ok_or_else(|| ServerError::Validation("server has no admin public key".to_string()))?;
+
+    Ok((managed_public, admin_public))
+}
+
+fn active_tunnel(server: &Server) -> Option<&ServerTunnel> {
+    server
+        .tunnel
+        .as_ref()
+        .filter(|t| t.tunnel_token.is_some() && t.tunnel_id.is_some())
+}
 /// Where the playbook bundle is uploaded on the target. Relative to the
 /// connecting user's home, so creating it needs no elevated permissions.
 pub(crate) const REMOTE_ROOT: &str = ".fadogen/ansible";
@@ -95,18 +129,12 @@ where
 {
     // The managed (deploy) and admin keypairs are generated when the server is
     // added; they are what all connections after provisioning use.
-    let managed_public = server
-        .managed_public_key
-        .as_deref()
-        .ok_or_else(|| ServerError::Validation("server has no managed public key".to_string()))?;
+
+    let (managed_public, admin_public) = public_keys(&server)?;
     let managed_private = server
         .managed_private_key
         .as_deref()
         .ok_or_else(|| ServerError::Validation("server has no managed private key".to_string()))?;
-    let admin_public = server
-        .admin_public_key
-        .as_deref()
-        .ok_or_else(|| ServerError::Validation("server has no admin public key".to_string()))?;
     let admin_private = server
         .admin_private_key
         .as_deref()
@@ -114,10 +142,8 @@ where
 
     // A materialized tunnel (token present) means we provision zero-trust SSH:
     // install the connector, then close the public SSH port.
-    let tunnel = server
-        .tunnel
-        .as_ref()
-        .filter(|t| t.tunnel_token.is_some() && t.tunnel_id.is_some());
+
+    let tunnel = active_tunnel(&server);
 
     let ssh = connect_initial_with_retry(pool, &server, &cancel, &mut on_event).await?;
 
@@ -217,103 +243,6 @@ where
     result.map(|()| MANAGED_USER.to_string())
 }
 
-/// A step in the first-run provisioning sequence, ordered so hardening, which
-/// disables root/password login and, with a tunnel, closes the public SSH port,
-/// only runs after every reachability check has passed. Extracted as data so this
-/// safety-critical ordering is unit-testable without any network I/O.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FirstRunStep {
-    /// Create the `deploy` + `admin` users and deploy their keys.
-    RunPrepare,
-    /// Confirm the `deploy` user is reachable by its managed key.
-    ValidateDeploy,
-    /// Confirm the `admin` user is reachable by its key.
-    ValidateAdmin,
-    /// Install the cloudflared connector (tunnel only).
-    InstallTunnelConnector,
-    /// Confirm admin access works through the tunnel (tunnel only).
-    VerifyTunnel,
-    /// Harden the host; with a tunnel this also closes the public SSH port.
-    Harden,
-}
-
-impl FirstRunStep {
-    /// The playbook this step runs once its checks and progress are done.
-    fn playbook(self) -> Option<&'static str> {
-        match self {
-            // Creates the deploy + admin users and deploys their keys.
-            Self::RunPrepare => Some(PREPARE_SSH_PLAYBOOK),
-            // Installs the token-based cloudflared connector on the target.
-            Self::InstallTunnelConnector => Some(CLOUDFLARE_TUNNEL_PLAYBOOK),
-            // With a tunnel, hardening also closes the public SSH port. The
-            // established session survives, as ESTABLISHED,RELATED is accepted.
-            Self::Harden => Some(PROVISION_PLAYBOOK),
-            Self::ValidateDeploy | Self::ValidateAdmin | Self::VerifyTunnel => None,
-        }
-    }
-}
-
-/// Builds the ordered first-run step sequence. `Harden` is always last, after
-/// both reachability checks and, with a tunnel, after the connector is installed
-/// and verified, so a broken key or tunnel aborts the run before access is ever
-/// restricted, never locking the server out.
-fn first_run_steps(has_tunnel: bool) -> Vec<FirstRunStep> {
-    let mut steps = vec![
-        FirstRunStep::RunPrepare,
-        FirstRunStep::ValidateDeploy,
-        FirstRunStep::ValidateAdmin,
-    ];
-    if has_tunnel {
-        steps.push(FirstRunStep::InstallTunnelConnector);
-        steps.push(FirstRunStep::VerifyTunnel);
-    }
-    steps.push(FirstRunStep::Harden);
-    steps
-}
-
-/// Builds the Ansible extra-vars shared by the provisioning playbooks (managed +
-/// admin users/keys, `ansible_user`, tunnel state). Used by both the first-run
-/// [`provision`] and [`reprovision`].
-fn provisioning_vars(
-    managed_public: &str,
-    admin_public: &str,
-    tunnel: Option<&ServerTunnel>,
-) -> BTreeMap<String, String> {
-    let mut vars = BTreeMap::new();
-    vars.insert("fadogen_target_user".to_string(), MANAGED_USER.to_string());
-    vars.insert(
-        "fadogen_ssh_public_key".to_string(),
-        managed_public.to_string(),
-    );
-    vars.insert("fadogen_admin_user".to_string(), ADMIN_USER.to_string());
-    vars.insert(
-        "fadogen_admin_public_key".to_string(),
-        admin_public.to_string(),
-    );
-    vars.insert(
-        "has_cloudflare_tunnel".to_string(),
-        tunnel.is_some().to_string(),
-    );
-    // Tunnel connector variables (consumed by cloudflare-tunnel.yml; ignored by
-    // the other playbooks). Present only when zero-trust SSH is provisioned.
-    if let Some(t) = tunnel {
-        vars.insert(
-            "tunnel_id".to_string(),
-            t.tunnel_id.clone().unwrap_or_default(),
-        );
-        vars.insert(
-            "tunnel_token".to_string(),
-            t.tunnel_token.clone().unwrap_or_default(),
-        );
-        vars.insert("ssh_hostname".to_string(), t.ssh_hostname());
-        vars.insert(
-            "cloudflared_image_tag".to_string(),
-            CLOUDFLARED_IMAGE_TAG.to_string(),
-        );
-    }
-    vars
-}
-
 /// Re-runs the provisioning playbooks against an already-provisioned `server`,
 /// connecting as the privileged `admin` identity (directly, or through the
 /// Cloudflare tunnel when the public port is closed) instead of the initial
@@ -336,19 +265,8 @@ pub async fn reprovision<F>(
 where
     F: FnMut(ProvisioningEvent),
 {
-    let managed_public = server
-        .managed_public_key
-        .as_deref()
-        .ok_or_else(|| ServerError::Validation("server has no managed public key".to_string()))?;
-    let admin_public = server
-        .admin_public_key
-        .as_deref()
-        .ok_or_else(|| ServerError::Validation("server has no admin public key".to_string()))?;
-
-    let tunnel = server
-        .tunnel
-        .as_ref()
-        .filter(|t| t.tunnel_token.is_some() && t.tunnel_id.is_some());
+    let (managed_public, admin_public) = public_keys(&server)?;
+    let tunnel = active_tunnel(&server);
 
     let mut vars = provisioning_vars(managed_public, admin_public, tunnel);
     if tunnel.is_some() {
@@ -401,529 +319,4 @@ where
             .await?;
     }
     Ok(())
-}
-
-/// Ordered playbooks for re-provisioning. On a tunneled server the connector
-/// playbook is always **last**: it may schedule a detached connector restart
-/// (deferred mode) that severs the tunnel the whole run rides on, so nothing may
-/// run after it. `PROVISION_PLAYBOOK`, which re-closes the public SSH port,
-/// still executes under the established admin session, which survives it
-/// (ESTABLISHED,RELATED), exactly as on the first run. Extracted so the ordering
-/// is unit-testable.
-fn reprovision_playbooks(has_tunnel: bool) -> Vec<&'static str> {
-    let mut playbooks = vec![PREPARE_SSH_PLAYBOOK, PROVISION_PLAYBOOK];
-    if has_tunnel {
-        playbooks.push(CLOUDFLARE_TUNNEL_PLAYBOOK);
-    }
-    playbooks
-}
-
-/// The ordered playbooks of every provisioning flow, first run and
-/// re-provisioning, with and without a tunnel, each named for test messages.
-#[cfg(test)]
-pub(super) fn provisioning_flows() -> Vec<(String, Vec<&'static str>)> {
-    let mut flows = Vec::new();
-    for has_tunnel in [false, true] {
-        let tunnel = if has_tunnel { "with" } else { "without" };
-        flows.push((
-            format!("first run {tunnel} a tunnel"),
-            first_run_steps(has_tunnel)
-                .into_iter()
-                .filter_map(FirstRunStep::playbook)
-                .collect(),
-        ));
-        flows.push((
-            format!("re-provisioning {tunnel} a tunnel"),
-            reprovision_playbooks(has_tunnel),
-        ));
-    }
-    flows
-}
-
-/// Opens the initial connection, retrying while the host refuses or times out:
-/// a freshly created VPS commonly assigns its IP before sshd accepts
-/// connections. Honors `cancel` so the wait can be aborted, and reports
-/// progress so the UI isn't frozen while waiting.
-async fn connect_initial_with_retry<F>(
-    pool: &SqlitePool,
-    server: &Server,
-    cancel: &CancellationToken,
-    on_event: &mut F,
-) -> Result<SshClient>
-where
-    F: FnMut(ProvisioningEvent),
-{
-    on_event(ProvisioningEvent::Progress(
-        "Connecting to the server over SSH…".to_string(),
-    ));
-
-    let deadline = tokio::time::Instant::now() + INITIAL_CONNECT_DEADLINE;
-    let mut attempt: u32 = 0;
-    loop {
-        attempt += 1;
-        match known_hosts::connect_with_tofu(pool, &server.id, initial_config(server)?).await {
-            Ok(ssh) => return Ok(ssh),
-            Err(e) => {
-                if tokio::time::Instant::now() >= deadline {
-                    return Err(e.into());
-                }
-                on_event(ProvisioningEvent::Progress(format!(
-                    "Server not ready yet, retrying SSH connection (attempt {attempt})…"
-                )));
-                tokio::select! {
-                    () = cancel.cancelled() => {
-                        return Err(InfraError::Ssh(
-                            "provisioning cancelled while waiting for the server".to_string(),
-                        )
-                        .into());
-                    }
-                    () = tokio::time::sleep(CONNECT_RETRY_DELAY) => {}
-                }
-            }
-        }
-    }
-}
-
-/// Writes `password` to the 0600 become-password file over SFTP (no argv
-/// exposure), so Ansible can read it via `--become-password-file`.
-async fn write_become_file(ssh: &SshClient, password: &str) -> Result<()> {
-    let path = format!("{REMOTE_ROOT}/{BECOME_FILE}");
-    ssh.upload(&path, password.as_bytes()).await?;
-    let output = ssh.exec(&transfer::make_private(&path)?).await?;
-    if output.success() {
-        Ok(())
-    } else {
-        Err(InfraError::Ssh(format!(
-            "failed to secure become-password file (exit {}): {}",
-            output.exit_code,
-            output.stderr.trim()
-        ))
-        .into())
-    }
-}
-
-/// Opens a short-lived direct connection as `user` with the deployed key and
-/// confirms it lands on that user, validating the key deployment.
-async fn validate_user(
-    pool: &SqlitePool,
-    server: &Server,
-    user: &str,
-    private_key: &str,
-) -> Result<()> {
-    let config = SshConfig {
-        host: server.ip.clone(),
-        port: server.port.unwrap_or(22),
-        username: user.to_string(),
-        auth: SshAuth::PrivateKey {
-            pem: private_key.to_string(),
-            passphrase: None,
-        },
-        expected_host_key: None,
-    };
-    let ssh = known_hosts::connect_with_tofu(pool, &server.id, config)
-        .await
-        .map_err(|e| InfraError::Ssh(format!("user '{user}' not reachable by key: {e}")))?;
-    let output = ssh.exec(&Script::from_code("id -un")).await?;
-    let _ = ssh.disconnect().await;
-
-    if output.success() && output.stdout.trim() == user {
-        Ok(())
-    } else {
-        Err(InfraError::Ssh(format!(
-            "user validation failed (expected '{user}', got '{}')",
-            output.stdout.trim()
-        ))
-        .into())
-    }
-}
-
-/// Confirms privileged access works through the Cloudflare tunnel: connects as
-/// `admin` over `cloudflared access ssh --hostname <ssh_hostname>` and checks it
-/// lands on `admin`. Retried until [`TUNNEL_VERIFY_DEADLINE`] since a freshly
-/// created CNAME + connector takes a moment to register at Cloudflare's edge.
-/// Run *before* the firewall closes the public SSH port, so a broken tunnel
-/// aborts safely instead of locking the server out of all remote management.
-pub(crate) async fn verify_admin_via_tunnel(
-    pool: &SqlitePool,
-    server_id: &str,
-    ssh_hostname: &str,
-    admin_private: &str,
-    cancel: &CancellationToken,
-) -> Result<()> {
-    let program = crate::infra::paths::cloudflared_binary_path()?;
-    if !program.exists() {
-        return Err(InfraError::Ssh(
-            "cloudflared binary not found; cannot verify the tunnel".to_string(),
-        )
-        .into());
-    }
-    let args = [
-        "access".to_string(),
-        "ssh".to_string(),
-        "--hostname".to_string(),
-        ssh_hostname.to_string(),
-    ];
-
-    let deadline = tokio::time::Instant::now() + TUNNEL_VERIFY_DEADLINE;
-    loop {
-        let auth = SshAuth::PrivateKey {
-            pem: admin_private.to_string(),
-            passphrase: None,
-        };
-        let attempt_error = match known_hosts::connect_via_with_tofu(
-            pool, server_id, &program, &args, ADMIN_USER, auth,
-        )
-        .await
-        {
-            Ok(ssh) => {
-                let output = ssh.exec(&Script::from_code("id -un")).await;
-                let _ = ssh.disconnect().await;
-                match output {
-                    Ok(o) if o.success() && o.stdout.trim() == ADMIN_USER => return Ok(()),
-                    Ok(o) => format!("unexpected tunnel user '{}'", o.stdout.trim()),
-                    Err(e) => e.to_string(),
-                }
-            }
-            Err(e) => e.to_string(),
-        };
-
-        if tokio::time::Instant::now() >= deadline {
-            return Err(InfraError::Ssh(format!(
-                "Cloudflare tunnel verification failed: {attempt_error}"
-            ))
-            .into());
-        }
-        tokio::select! {
-            () = cancel.cancelled() => {
-                return Err(InfraError::Ssh(
-                    "provisioning cancelled while verifying the tunnel".to_string(),
-                )
-                .into());
-            }
-            () = tokio::time::sleep(CONNECT_RETRY_DELAY) => {}
-        }
-    }
-}
-
-/// Builds the SSH config for the **initial** (first) connection from the
-/// server's initial credentials.
-fn initial_config(server: &Server) -> Result<SshConfig> {
-    Ok(SshConfig {
-        host: server.ip.clone(),
-        port: server.port.unwrap_or(22),
-        username: server
-            .username
-            .clone()
-            .unwrap_or_else(|| "root".to_string()),
-        auth: select_auth(
-            server.initial_agent_public_key.as_deref(),
-            server.initial_private_key.as_deref(),
-            server.password.as_deref(),
-        )?,
-        expected_host_key: None,
-    })
-}
-
-/// Picks an initial authentication method: an SSH-agent identity (manual
-/// servers) first, then a stored private key (cloud bootstrap), then a password.
-fn select_auth(
-    agent_public_key: Option<&str>,
-    private_key: Option<&str>,
-    password: Option<&str>,
-) -> Result<SshAuth> {
-    match (agent_public_key, private_key, password) {
-        (Some(public_key), _, _) => Ok(SshAuth::Agent {
-            public_key: public_key.to_string(),
-        }),
-        (None, Some(pem), _) => Ok(SshAuth::PrivateKey {
-            pem: pem.to_string(),
-            passphrase: None,
-        }),
-        (None, None, Some(pw)) => Ok(SshAuth::Password(pw.to_string())),
-        (None, None, None) => Err(ServerError::Validation(
-            "no SSH credentials available for server".to_string(),
-        )),
-    }
-}
-
-/// Validates that a custom server is usable **before** it is persisted:
-/// reachable over SSH, the initial credentials authenticate, and root access is
-/// available. Mirrors the legacy app's connection test at add time so a server
-/// with bad credentials never lands in the UI.
-pub async fn verify_custom_server(params: &AddCustomServerParams) -> Result<()> {
-    let auth = match (&params.agent_public_key, &params.password) {
-        (Some(public_key), _) => SshAuth::Agent {
-            public_key: public_key.clone(),
-        },
-        (None, Some(password)) => SshAuth::Password(password.clone()),
-        (None, None) => {
-            return Err(ServerError::Validation(
-                "no SSH credentials provided (select an agent key or a password)".to_string(),
-            ));
-        }
-    };
-
-    let config = SshConfig {
-        host: params.ip.clone(),
-        port: params.port.unwrap_or(22),
-        username: params
-            .username
-            .clone()
-            .unwrap_or_else(|| "root".to_string()),
-        auth,
-        expected_host_key: None,
-    };
-
-    let ssh = SshClient::connect(config).await?;
-    let result = verify_root_access(&ssh, params.sudo_password.as_deref()).await;
-    let _ = ssh.disconnect().await;
-    result
-}
-
-/// Confirms root is reachable: directly, via passwordless sudo, or via the
-/// supplied sudo password (fed through a pipe, never argv nor a file).
-async fn verify_root_access(ssh: &SshClient, sudo_password: Option<&str>) -> Result<()> {
-    if ssh.exec(&Script::from_code("id -un")).await?.stdout.trim() == "root" {
-        return Ok(());
-    }
-
-    let passwordless = ssh.exec(&Script::from_code("sudo -n id -un")).await?;
-    if passwordless.success() && passwordless.stdout.trim() == "root" {
-        return Ok(());
-    }
-
-    let Some(password) = sudo_password else {
-        return Err(ServerError::Validation(
-            "sudo requires a password: provide a sudo password or enable passwordless sudo"
-                .to_string(),
-        ));
-    };
-
-    // The password reaches `sudo -S` through a pipe from the shell's own
-    // `printf`, a builtin: it never appears in an argv nor in a file.
-    let mut check = Script::new();
-    check.var("SUDO_PASSWORD", password)?;
-    check.line("printf '%s\\n' \"$SUDO_PASSWORD\" | sudo -S -k id -un");
-    let output = ssh.exec(&check).await;
-
-    if output?.stdout.trim() == "root" {
-        Ok(())
-    } else {
-        Err(InfraError::Ssh("sudo password was rejected".to_string()).into())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn select_auth_prefers_agent() {
-        let auth = select_auth(Some("ssh-ed25519 AAAA"), Some("KEY"), Some("pw")).unwrap();
-        assert!(matches!(auth, SshAuth::Agent { public_key } if public_key == "ssh-ed25519 AAAA"));
-    }
-
-    #[tokio::test]
-    async fn verify_custom_server_errors_without_credentials() {
-        let params = AddCustomServerParams {
-            name: "x".to_string(),
-            ip: "203.0.113.1".to_string(),
-            username: None,
-            port: None,
-            password: None,
-            sudo_password: None,
-            agent_public_key: None,
-            tunnel: None,
-        };
-        // No agent key and no password → rejected before any network access.
-        assert!(verify_custom_server(&params).await.is_err());
-    }
-
-    #[test]
-    fn select_auth_uses_private_key_over_password() {
-        let auth = select_auth(None, Some("KEY"), Some("pw")).unwrap();
-        assert!(matches!(auth, SshAuth::PrivateKey { pem, .. } if pem == "KEY"));
-    }
-
-    #[test]
-    fn select_auth_falls_back_to_password() {
-        let auth = select_auth(None, None, Some("pw")).unwrap();
-        assert!(matches!(auth, SshAuth::Password(pw) if pw == "pw"));
-    }
-
-    #[test]
-    fn select_auth_errors_without_credentials() {
-        assert!(select_auth(None, None, None).is_err());
-    }
-
-    fn sample_tunnel() -> ServerTunnel {
-        ServerTunnel {
-            integration_id: "int-1".to_string(),
-            zone_id: "zone-1".to_string(),
-            zone_name: "example.com".to_string(),
-            ssh_subdomain: "ssh".to_string(),
-            tunnel_id: Some("tid".to_string()),
-            tunnel_token: Some("ttok".to_string()),
-            dns_record_id: Some("rec".to_string()),
-            previous_tunnel_id: None,
-            previous_tunnel_token: None,
-        }
-    }
-
-    #[test]
-    fn first_run_steps_without_tunnel_validate_users_then_harden() {
-        assert_eq!(
-            first_run_steps(false),
-            vec![
-                FirstRunStep::RunPrepare,
-                FirstRunStep::ValidateDeploy,
-                FirstRunStep::ValidateAdmin,
-                FirstRunStep::Harden,
-            ]
-        );
-    }
-
-    #[test]
-    fn first_run_steps_with_tunnel_insert_install_and_verify_before_harden() {
-        assert_eq!(
-            first_run_steps(true),
-            vec![
-                FirstRunStep::RunPrepare,
-                FirstRunStep::ValidateDeploy,
-                FirstRunStep::ValidateAdmin,
-                FirstRunStep::InstallTunnelConnector,
-                FirstRunStep::VerifyTunnel,
-                FirstRunStep::Harden,
-            ]
-        );
-    }
-
-    #[test]
-    fn first_run_hardening_is_always_last_so_a_failed_check_never_locks_out() {
-        // Safety invariant: hardening disables root/password login and (with a
-        // tunnel) closes the public SSH port. The provisioning loop runs these
-        // steps in order and short-circuits on the first error, so every check
-        // sitting *before* `Harden` is a gate, if it fails, `Harden` is never
-        // reached and the server stays reachable for a retry. Asserting the plan
-        // ordering therefore asserts the anti-lockout guarantee for both shapes.
-        let position = |steps: &[FirstRunStep], target: FirstRunStep| {
-            steps
-                .iter()
-                .position(|s| *s == target)
-                .expect("step present")
-        };
-
-        for has_tunnel in [false, true] {
-            let steps = first_run_steps(has_tunnel);
-            let harden = position(&steps, FirstRunStep::Harden);
-            assert_eq!(harden, steps.len() - 1, "Harden must be the final step");
-
-            assert!(
-                position(&steps, FirstRunStep::ValidateDeploy) < harden,
-                "deploy reachability is verified before hardening"
-            );
-            assert!(
-                position(&steps, FirstRunStep::ValidateAdmin) < harden,
-                "admin reachability is verified before hardening"
-            );
-
-            if has_tunnel {
-                let install = position(&steps, FirstRunStep::InstallTunnelConnector);
-                let verify = position(&steps, FirstRunStep::VerifyTunnel);
-                assert!(
-                    install < verify,
-                    "connector is installed before it is verified"
-                );
-                assert!(
-                    verify < harden,
-                    "the tunnel is proven before the public SSH port is closed"
-                );
-            } else {
-                assert!(!steps.contains(&FirstRunStep::InstallTunnelConnector));
-                assert!(!steps.contains(&FirstRunStep::VerifyTunnel));
-            }
-        }
-    }
-
-    #[test]
-    fn reprovision_runs_the_connector_playbook_last_on_tunneled_servers() {
-        assert_eq!(
-            reprovision_playbooks(false),
-            vec![PREPARE_SSH_PLAYBOOK, PROVISION_PLAYBOOK]
-        );
-        let with_tunnel = reprovision_playbooks(true);
-        assert_eq!(
-            with_tunnel,
-            vec![
-                PREPARE_SSH_PLAYBOOK,
-                PROVISION_PLAYBOOK,
-                CLOUDFLARE_TUNNEL_PLAYBOOK,
-            ]
-        );
-        // A tunneled re-provisioning rides through the connector it manages: an
-        // image-tag update is applied by a detached restart that severs that very
-        // session, so the connector playbook must be the last thing the run does,
-        // any playbook after it would be killed mid-run. The port-closing
-        // PROVISION_PLAYBOOK still runs under the established session (which
-        // survives it via ESTABLISHED,RELATED), as on the first run.
-        assert_eq!(*with_tunnel.last().unwrap(), CLOUDFLARE_TUNNEL_PLAYBOOK);
-    }
-
-    #[test]
-    fn cloudflared_image_tag_is_pinned() {
-        // The connector image is pinned by tag, never floating (ADR 0005): no
-        // `latest`, no AutoUpdate. Updates ship as a deliberate bump of this
-        // constant applied at re-provisioning.
-        assert!(!CLOUDFLARED_IMAGE_TAG.is_empty());
-        assert_ne!(CLOUDFLARED_IMAGE_TAG, "latest");
-        assert!(
-            CLOUDFLARED_IMAGE_TAG
-                .chars()
-                .all(|c| c.is_ascii_digit() || c == '.'),
-            "tag must be a release version, not a channel name"
-        );
-    }
-
-    #[test]
-    fn provisioning_vars_sets_users_and_keys_with_no_tunnel_by_default() {
-        let vars = provisioning_vars("MANAGED_PUB", "ADMIN_PUB", None);
-        assert_eq!(vars.get("fadogen_target_user").unwrap(), MANAGED_USER);
-        assert_eq!(vars.get("fadogen_admin_user").unwrap(), ADMIN_USER);
-        assert_eq!(vars.get("fadogen_ssh_public_key").unwrap(), "MANAGED_PUB");
-        assert_eq!(vars.get("fadogen_admin_public_key").unwrap(), "ADMIN_PUB");
-        assert_eq!(vars.get("has_cloudflare_tunnel").unwrap(), "false");
-        // No tunnel → no connector variables. The Docker-era variables must
-        // never come back: no playbook consumes them anymore.
-        for absent in [
-            "tunnel_id",
-            "tunnel_token",
-            "ssh_hostname",
-            "cloudflared_image_tag",
-            "dns_providers",
-            "acme_email",
-            "is_reprovision",
-            "ansible_user",
-        ] {
-            assert!(!vars.contains_key(absent), "{absent} must be absent");
-        }
-    }
-
-    #[test]
-    fn provisioning_vars_exposes_connector_variables_when_tunnel_present() {
-        let tunnel = sample_tunnel();
-        let vars = provisioning_vars("MP", "AP", Some(&tunnel));
-        assert_eq!(vars.get("has_cloudflare_tunnel").unwrap(), "true");
-        assert_eq!(vars.get("tunnel_id").unwrap(), "tid");
-        assert_eq!(vars.get("tunnel_token").unwrap(), "ttok");
-        assert_eq!(vars.get("ssh_hostname").unwrap(), "ssh.example.com");
-        // The app pilots the connector image: the pinned tag is handed to the
-        // cloudflared role, which templates it into the Quadlet Unit.
-        assert_eq!(
-            vars.get("cloudflared_image_tag").unwrap(),
-            CLOUDFLARED_IMAGE_TAG
-        );
-        // The synchronous start path is the default: the deferred-restart flag is
-        // a re-provisioning concern, added by `reprovision` alone.
-        assert!(!vars.contains_key("cloudflared_deferred_restart"));
-    }
 }
