@@ -147,22 +147,7 @@ fn service_type(name: &str) -> ServiceType {
 /// What the polled status of the mode would carry, read where the command
 /// reads it, with the host warnings the checks left in the state.
 async fn print_mode_status(state: &AppState) {
-    let status = get_status(
-        &state.podman,
-        Platform::current(),
-        app_unit_paths().ok().as_ref(),
-        &state.caddy.running,
-        &state.db,
-    )
-    .await
-    .expect("mode status");
-    println!(
-        "[bench] status has_container_projects={} has_machine={} machine={:?} podman={:?}",
-        status.has_container_projects, status.has_machine, status.machine, status.podman
-    );
-    for unit in status.units.unwrap_or_default() {
-        println!("[bench] unit {unit:?}");
-    }
+    print_observed_mode(state).await;
     println!(
         "[bench] user_mode_networking_warning={:?}",
         state.user_mode_networking_warning.read().await
