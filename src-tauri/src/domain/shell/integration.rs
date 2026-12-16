@@ -1697,6 +1697,14 @@ mod tests {
         }
 
         #[test]
+        fn a_leftover_marker_never_consumes_the_users_next_command() {
+            let content = format!("{FADOGEN_MARKER}\nexport KEEP_ME=yes\n");
+            let updated = with_source_line(&content, LINE).unwrap();
+            assert_eq!(updated, format!("export KEEP_ME=yes\n\n{BLOCK}"));
+            assert_eq!(with_source_line(&updated, LINE), None);
+        }
+
+        #[test]
         fn replaces_the_block_of_another_build() {
             let content = format!("{}alias ll='ls -l'\n", BLOCK.replace("/app/", "/dev/"));
             assert_eq!(
