@@ -1202,6 +1202,9 @@ echo OK
     }
 }
 
+#[cfg(test)]
+mod readiness;
+
 /// The copy against the real pinned images, one container playing the pod's
 /// member and another playing the native instance. Run only on an ephemeral
 /// CI host: it starts servers, and the production transport remains
@@ -1335,7 +1338,7 @@ mod image_tests {
 
     impl Cli<'_> {
         /// One command, each of its words a positional parameter.
-        async fn run(&self, words: &[&str]) -> String {
+        async fn execute(&self, words: &[&str]) -> CommandOutput {
             let mut script = Script::new();
             script
                 .var("CLI", client_program(self.engine))
@@ -1351,7 +1354,11 @@ mod image_tests {
                 "if [ -n \"$REDIS_PASSWORD\" ]; then REDISCLI_AUTH=$REDIS_PASSWORD \"$CLI\" -h \
                  127.0.0.1 -p \"$PORT\" \"$@\"; else \"$CLI\" -h 127.0.0.1 -p \"$PORT\" \"$@\"; fi",
             );
-            let output = exec_in(self.container, &script).await;
+            exec_in(self.container, &script).await
+        }
+
+        async fn run(&self, words: &[&str]) -> String {
+            let output = self.execute(words).await;
             assert!(
                 output.success(),
                 "{words:?} in {}: {}",
@@ -1364,13 +1371,9 @@ mod image_tests {
         /// Waits for the server to answer, which a container does not the
         /// instant it is started.
         async fn wait_ready(&self) {
-            for _ in 0..60 {
-                if self.run(&["PING"]).await == "PONG" {
-                    return;
-                }
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            }
-            panic!("{} never became ready", self.container);
+            super::readiness::wait_for_pong(async || self.execute(&["PING"]).await)
+                .await
+                .unwrap_or_else(|last| panic!("{} never became ready: {last:?}", self.container));
         }
     }
 
