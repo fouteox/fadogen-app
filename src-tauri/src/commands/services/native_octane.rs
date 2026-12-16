@@ -1044,6 +1044,24 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[sqlx::test]
+    async fn changing_php_after_selection_keeps_the_new_servers_ports(pool: SqlitePool) {
+        let state = test_state(pool);
+        let repo = SqliteProjectRepository::new(state.db.clone());
+        let project = project_on_a_fake_php(&repo, "moved", "9.89", "exit 3").await;
+        repo.update_php_version(&project.id, "9.88").await.unwrap();
+        let candidates = native_octane_on_version(&state, "9.88").await.unwrap();
+        assert_eq!(candidates, [project.id.clone()]);
+
+        // The project moved to another installed line after the update selected it.
+        repo.update_php_version(&project.id, "9.89").await.unwrap();
+        let (port, admin) = ensure_octane_ports(&repo, &project.id).await.unwrap();
+        restart_candidates(&state, &candidates, Some("9.88")).await;
+        let current = repo.get_by_id(&project.id).await.unwrap();
+        assert_eq!((current.octane_port,current.octane_admin_port),(Some(port),Some(admin)));
+        assert!(!state.project_reconciliation_errors.read().await.contains_key(&project.id));
+    }
     /// A native project with Octane on, on PHP `version`, whose FrankenPHP
     /// is installed, whose tree holds an Octane stub, and whose `php` is a
     /// shell script running `script`.
