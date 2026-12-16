@@ -13,19 +13,6 @@ struct PendingDeposit {
     unit_index: usize,
 }
 
-/// What a rollout actually applied, so the callers can decide what may be
-/// marked as reconciled.
-#[derive(Debug)]
-pub struct DepositOutcome {
-    /// File names whose remote write failed: their reference copies did not
-    /// advance, and a pod owning any of them must not be marked applied,
-    /// its restart may have recycled the surviving old definition.
-    pub failed_files: std::collections::HashSet<String>,
-    /// First per-Unit failure (a failed write or start), surfaced once the
-    /// rollout completed.
-    pub first_failure: Option<ServiceError>,
-}
-
 /// Deposits `units` in the Machine and starts what the deposit owns:
 /// reference copy in `reference_dir`, every file written in ONE
 /// `podman machine ssh` (a `sh` script of concatenated heredocs on standard

@@ -56,17 +56,6 @@ pub async fn remove_retired_units(podman: &impl PodmanPort, reference_dir: &Path
     Ok(true)
 }
 
-/// What [`remove_diverging_network`] leaves its caller to finish.
-#[derive(Debug, Default)]
-pub struct NetworkReconciliation {
-    /// The pod services this pass took down, or may have: each is owed a
-    /// start once the deposit has run, failure or not, or it would stay
-    /// down for a reason the user never chose.
-    pub pods_to_start: Vec<String>,
-    /// Why the network still holds its old options, when it does.
-    pub failure: Option<ServiceError>,
-}
-
 /// Reconciles the options of the Podman network behind `network` with its
 /// rendering.
 ///

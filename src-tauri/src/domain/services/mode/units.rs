@@ -32,20 +32,21 @@ mod services;
 pub(super) use files::deposit_script;
 pub use files::{redeposit_raw_file, write_reference_copy};
 pub(super) use observation::observe_service_states;
+#[cfg(test)]
+pub use observation::observed;
 pub use observation::{
-    ObservableUnit, observe_unit_states, observe_units, observed, quadlet_dir_listing, unit_logs,
+    ObservableUnit, observe_unit_states, observe_units, quadlet_dir_listing, unit_logs,
 };
 pub use removal::{
-    NetworkReconciliation, reconcile_shared_network, remove_retired_units, remove_units,
-    stop_units, stop_units_tolerant,
+    reconcile_shared_network, remove_retired_units, remove_units, stop_units, stop_units_tolerant,
 };
-pub use rollout::{DepositOutcome, deposit_and_start};
+pub use rollout::deposit_and_start;
 pub use services::{
     restart_services, service_ran_since_boot, start_services, try_restart_services,
 };
 #[cfg(test)]
 use {
-    files::{deposit_files, secrets_script},
+    files::{create_secrets, deposit_files, secrets_script},
     removal::remove_diverging_network,
     services::{drive_services_attributed, drive_services_chunked},
 };
@@ -250,6 +251,30 @@ fn require_success(command: &str, result: podman::Result<CommandOutput>) -> Resu
         ))),
         Err(e) => Err(machine::unavailable(e)),
     }
+}
+
+/// What a rollout actually applied, so the callers can decide what may be
+/// marked as reconciled.
+#[derive(Debug)]
+pub struct DepositOutcome {
+    /// File names whose remote write failed: their reference copies did not
+    /// advance, and a pod owning any of them must not be marked applied,
+    /// its restart may have recycled the surviving old definition.
+    pub failed_files: std::collections::HashSet<String>,
+    /// First per-Unit failure (a failed write or start), surfaced once the
+    /// rollout completed.
+    pub first_failure: Option<ServiceError>,
+}
+
+/// What [`reconcile_shared_network`] leaves its caller to finish.
+#[derive(Debug, Default)]
+pub struct NetworkReconciliation {
+    /// The pod services this pass took down, or may have: each is owed a
+    /// start once the deposit has run, failure or not, or it would stay
+    /// down for a reason the user never chose.
+    pub pods_to_start: Vec<String>,
+    /// Why the network still holds its old options, when it does.
+    pub failure: Option<ServiceError>,
 }
 
 #[cfg(test)]
