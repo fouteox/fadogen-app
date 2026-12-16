@@ -1,4 +1,3 @@
-
 use super::TeamService;
 use crate::domain::identity::service::derive_public_key;
 use crate::domain::integrations::model::IntegrationType;
