@@ -76,7 +76,8 @@ async fn enter_the_container_mode(pool: SqlitePool, podman: &ScriptedPodman) -> 
 
     (
         repo.get_by_id(&alpha.id).await.unwrap().mode,
-        projects::machine_boot_pending(&unit_paths.reference_dir).unwrap(),
+        crate::domain::services::mode::markers::machine_boot_pending(&unit_paths.reference_dir)
+            .unwrap(),
     )
 }
 

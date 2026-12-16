@@ -158,7 +158,7 @@ pub async fn reconcile_for_switch(
 /// behavior.
 fn write_boot_token(boot_token_dir: Option<&std::path::Path>) {
     if let Some(dir) = boot_token_dir
-        && let Err(e) = super::projects::mark_machine_boot_pending(dir)
+        && let Err(e) = super::markers::mark_machine_boot_pending(dir)
     {
         log::warn!("[Machine] Boot token not written, the boot proceeds unprotected: {e}");
     }
@@ -269,7 +269,7 @@ pub async fn boot_owed_at_startup(
         return Ok(false);
     }
     let owed = boot_token_dir.is_some_and(|dir| {
-        super::projects::machine_boot_pending(dir).unwrap_or_else(|e| {
+        super::markers::machine_boot_pending(dir).unwrap_or_else(|e| {
             log::error!("[Machine] Machine-boot token unreadable, honored as present: {e}");
             true
         })
@@ -422,7 +422,7 @@ mod tests {
     }
 
     fn token_present(dir: &tempfile::TempDir) -> bool {
-        super::super::projects::machine_boot_pending(dir.path()).unwrap()
+        super::super::markers::machine_boot_pending(dir.path()).unwrap()
     }
 
     #[tokio::test]
@@ -965,7 +965,7 @@ mod tests {
         let podman = ScriptedPodman::on(Channel::Local);
         let (emitter, _states) = recording_emitter();
         let tokens = token_dir();
-        super::super::projects::mark_machine_boot_pending(tokens.path()).unwrap();
+        super::super::markers::mark_machine_boot_pending(tokens.path()).unwrap();
 
         let owed = boot_owed_at_startup(&podman, &emitter, Some(tokens.path()))
             .await
@@ -982,7 +982,7 @@ mod tests {
             .ssh_output(answered());
         let (emitter, _states) = recording_emitter();
         let tokens = token_dir();
-        super::super::projects::mark_machine_boot_pending(tokens.path()).unwrap();
+        super::super::markers::mark_machine_boot_pending(tokens.path()).unwrap();
 
         let owed = boot_owed_at_startup(&podman, &emitter, Some(tokens.path()))
             .await
