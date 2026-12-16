@@ -62,7 +62,6 @@ pub async fn ghost_held_living_slugs(
 /// Returns whether anything was removed: the caller must then supersede any
 /// in-flight startup snapshot, which may still hold the deleted project
 /// resolved and would redeposit it (review of PR #63).
-
 pub async fn remove_orphan_project_units(
     podman: &impl crate::infra::podman::PodmanPort,
     pool: &SqlitePool,
