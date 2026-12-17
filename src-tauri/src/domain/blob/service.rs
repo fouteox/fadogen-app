@@ -116,8 +116,7 @@ async fn import_and_restore(
     // Import adds a device. Validate the next SQLite version before writing anything.
     let restored_version =
         crate::domain::settings::repository::next_personal_version(blob.personal_blob_version)?;
-    super::recovery::restore(pool, encrypted, private_key, &blob, restored_version).await?;
-    Ok(blob)
+    super::recovery::restore(pool, encrypted, private_key, blob, restored_version).await
 }
 
 /// Prepares the user blob JSON for export (includes local teams backup).

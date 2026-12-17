@@ -12,7 +12,7 @@ use super::error::{IdentityError, Result};
 use crate::infra::keychain as credentials;
 
 /// Keychain key for storing the age private key.
-const AGE_PRIVATE_KEY: &str = "age_private_key";
+pub(crate) const AGE_PRIVATE_KEY: &str = "age_private_key";
 
 /// HKDF salt for deterministic derivation.
 const HKDF_SALT: &[u8] = b"fadogen";

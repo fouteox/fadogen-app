@@ -22,5 +22,10 @@ pub async fn update_settings(
     updates: SettingsUpdate,
     state: State<'_, AppState>,
 ) -> Result<Settings> {
+    let _guard = if updates.onboarding_completed == Some(true) {
+        Some(crate::domain::blob::recovery::begin(&state.db).await?)
+    } else {
+        None
+    };
     Ok(repository::update_settings(&state.db, updates).await?)
 }

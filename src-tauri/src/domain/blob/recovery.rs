@@ -12,41 +12,83 @@ use sqlx::SqlitePool;
 const CANDIDATE: &str = "recovery_candidate";
 static RESTORE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Serialize account creation and recovery through the final keychain write.
+async fn decision(pool: &SqlitePool) -> Result<Option<bool>> {
+    Ok(
+        sqlx::query_scalar("SELECT committed FROM recovery_journal WHERE id = 1")
+            .fetch_optional(pool)
+            .await?,
+    )
+}
+
+/// An unrelated command must never overwrite a profile awaiting its key.
 pub(crate) async fn begin(pool: &SqlitePool) -> Result<tokio::sync::MutexGuard<'static, ()>> {
     let guard = RESTORE.lock().await;
-    finish(pool).await?;
+    match decision(pool).await? {
+        Some(true) => {
+            return Err(IdentityError::Identity(
+                "Finish recovering the existing profile with its recovery phrase and backup first."
+                    .into(),
+            ));
+        }
+        Some(false) => discard_candidate(pool).await?,
+        None => {}
+    }
     Ok(guard)
 }
 
-pub async fn resume(pool: &SqlitePool) -> Result<()> {
-    drop(begin(pool).await?);
+async fn discard_candidate(pool: &SqlitePool) -> Result<()> {
+    keychain::delete_credential_async(CANDIDATE).await?;
+    sqlx::query("DELETE FROM recovery_journal WHERE id = 1 AND committed = 0")
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
-async fn finish(pool: &SqlitePool) -> Result<()> {
-    let committed: Option<bool> =
-        sqlx::query_scalar("SELECT committed FROM recovery_journal WHERE id = 1")
-            .fetch_optional(pool)
-            .await?;
-    let Some(committed) = committed else {
-        return Ok(());
-    };
-    if committed {
-        let encrypted = repository::get_encrypted(pool).await?;
-        // A restart after removing the temporary key can already use the active one.
-        let key: SecretString = match keychain::get_credential_async(CANDIDATE).await? {
-            Some(value) => value.into(),
-            None => service::require_private_key()?.into(),
-        };
-        let blob = decrypt_blob(&encrypted, key.expose_secret())?;
-        service::save_private_key_async(key.expose_secret()).await?;
-        crate::domain::teams::sync::personal::reconcile_github_token(&blob.github_token).await?;
+/// Keep startup and the webview in onboarding until the committed profile is usable.
+pub async fn resume(pool: &SqlitePool) -> Result<()> {
+    let _guard = RESTORE.lock().await;
+    match decision(pool).await? {
+        None => return Ok(()),
+        Some(false) => return discard_candidate(pool).await,
+        Some(true) => {}
     }
+    let encrypted = repository::get_encrypted(pool).await?;
+    if resume_with_stored_key(pool, &encrypted).await.is_err() {
+        log::warn!("[Blob] Recovery is pending. Keeping synchronization disabled.");
+        sqlx::query("UPDATE settings SET onboarding_completed = 0 WHERE id = 1")
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn resume_with_stored_key(pool: &SqlitePool, encrypted: &[u8]) -> Result<()> {
+    for name in [CANDIDATE, service::AGE_PRIVATE_KEY] {
+        let Some(value) = keychain::get_credential_async(name).await? else {
+            continue;
+        };
+        let key = SecretString::from(value);
+        if let Ok(blob) = decrypt_blob(encrypted, key.expose_secret()) {
+            return activate(pool, key.expose_secret(), &blob).await;
+        }
+    }
+    Err(IdentityError::Identity(
+        "No stored key opens the recovered profile".into(),
+    ))
+}
+
+async fn activate(pool: &SqlitePool, key: &str, blob: &UserBlob) -> Result<()> {
+    service::save_private_key_async(key).await?;
+    crate::domain::teams::sync::personal::reconcile_github_token(&blob.github_token).await?;
     keychain::delete_credential_async(CANDIDATE).await?;
-    sqlx::query("DELETE FROM recovery_journal WHERE id = 1")
-        .execute(pool)
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE settings SET onboarding_completed = 1 WHERE id = 1")
+        .execute(&mut *tx)
         .await?;
+    sqlx::query("DELETE FROM recovery_journal WHERE id = 1")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -54,17 +96,32 @@ pub(super) async fn restore(
     pool: &SqlitePool,
     encrypted: &[u8],
     key: &str,
-    blob: &UserBlob,
+    blob: UserBlob,
     version: u64,
-) -> Result<()> {
-    let _guard = begin(pool).await?;
+) -> Result<UserBlob> {
+    let _guard = RESTORE.lock().await;
+    match decision(pool).await? {
+        Some(true) => {
+            // A valid but unrelated backup must not replace the committed snapshot.
+            let saved = repository::get_encrypted(pool).await?;
+            let committed = decrypt_blob(&saved, key)?;
+            activate(pool, key, &committed).await?;
+            return Ok(committed);
+        }
+        Some(false) => discard_candidate(pool).await?,
+        None => {}
+    }
     sqlx::query("INSERT INTO recovery_journal (id, committed) VALUES (1, 0)")
         .execute(pool)
         .await?;
-    let result = write_snapshot(pool, encrypted, key, blob, version).await;
-    // Even a failed COMMIT must be resolved from the durable decision.
-    finish(pool).await?;
-    result
+    if let Err(error) = write_snapshot(pool, encrypted, key, &blob, version).await
+        && decision(pool).await? != Some(true)
+    {
+        discard_candidate(pool).await?;
+        return Err(error);
+    }
+    activate(pool, key, &blob).await?;
+    Ok(blob)
 }
 
 async fn write_snapshot(
@@ -76,20 +133,38 @@ async fn write_snapshot(
 ) -> Result<()> {
     use crate::domain::teams::{service::TeamService, sync::peers::PersonalPeerRepository};
     let now = crate::infra::now_rfc3339();
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    // The active key may be gone. Authenticate the previous local snapshot
+    // with the supplied key before carrying over addresses or a version.
+    let previous: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT encrypted_data FROM user_blob WHERE id = 1")
+            .fetch_optional(&mut *tx)
+            .await?;
+    let same_identity = previous.is_some_and(|bytes| decrypt_blob(&bytes, key).is_ok());
+    let version = if same_identity {
+        let local: i64 =
+            sqlx::query_scalar("SELECT personal_blob_version FROM settings WHERE id = 1")
+                .fetch_one(&mut *tx)
+                .await?;
+        version.max(u64::try_from(local).map_err(|error| sqlx::Error::Decode(error.into()))?)
+    } else {
+        version
+    };
     repository::upsert(&mut *tx, encrypted, &now).await?;
     TeamService::restore_teams(&mut tx, &blob.local_teams)
         .await
         .map_err(|error| IdentityError::Blob(error.to_string()))?;
-    // A restart after COMMIT must not offer to create a new identity over
-    // the recovered profile, even if the webview never got the response.
-    sqlx::query("UPDATE settings SET current_team_id = ?, onboarding_completed = 1 WHERE id = 1")
+    sqlx::query("UPDATE settings SET current_team_id = ?, onboarding_completed = 0 WHERE id = 1")
         .bind(&blob.current_team_id)
         .execute(&mut *tx)
         .await?;
-    PersonalPeerRepository::replace_snapshot_on(&mut tx, &blob.device_node_ids, version)
-        .await
-        .map_err(|error| IdentityError::Blob(error.to_string()))?;
+    if same_identity && blob.device_node_ids.is_empty() {
+        crate::domain::settings::repository::set_personal_blob_version(&mut *tx, version).await?;
+    } else {
+        PersonalPeerRepository::replace_snapshot_on(&mut tx, &blob.device_node_ids, version)
+            .await
+            .map_err(|error| IdentityError::Blob(error.to_string()))?;
+    }
     sqlx::query("UPDATE recovery_journal SET committed = 1 WHERE id = 1")
         .execute(&mut *tx)
         .await?;
@@ -99,74 +174,4 @@ async fn write_snapshot(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::blob::service::{encrypt_blob, get_user_blob};
-
-    #[test]
-    fn startup_replays_only_committed_snapshots_and_can_repeat() {
-        let _guard = keychain::test_support::setup_mock_keychain();
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(check_replay());
-    }
-
-    async fn check_replay() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
-        let original = service::test_keypair();
-        let candidate = service::test_keypair();
-        service::save_private_key_async(&original.private_key)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO recovery_journal VALUES (1, 0)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        keychain::set_credential_async(CANDIDATE, candidate.private_key.clone())
-            .await
-            .unwrap();
-        resume(&pool).await.unwrap();
-        assert!(!keychain::has_credential(CANDIDATE).unwrap());
-        assert_eq!(
-            service::derive_public_key(&service::require_private_key().unwrap()).unwrap(),
-            original.public_key
-        );
-
-        let blob = UserBlob {
-            personal_blob_version: 41,
-            device_node_ids: vec!["peer".into()],
-            ..Default::default()
-        };
-        let encrypted = encrypt_blob(&blob, &candidate.public_key).unwrap();
-        sqlx::query("INSERT INTO recovery_journal VALUES (1, 0)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        write_snapshot(&pool, &encrypted, &candidate.private_key, &blob, 42)
-            .await
-            .unwrap();
-        // Simulate process exit immediately after SQLite commit.
-        assert!(get_user_blob(&pool).await.is_err());
-        resume(&pool).await.unwrap();
-        resume(&pool).await.unwrap();
-        assert_eq!(
-            get_user_blob(&pool).await.unwrap().personal_blob_version,
-            41
-        );
-        assert!(!keychain::has_credential(CANDIDATE).unwrap());
-        let settings: (bool, i64) = sqlx::query_as(
-            "SELECT onboarding_completed, personal_blob_version FROM settings WHERE id = 1",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(settings, (true, 42));
-    }
-}
+mod tests;
