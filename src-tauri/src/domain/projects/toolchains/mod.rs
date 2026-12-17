@@ -79,13 +79,20 @@ async fn system_rust_fits(
         manifest::Selection::Release(release) => Some(release),
         manifest::Selection::Rustup => return Ok(false),
     };
+    let edition = match manifest::edition(root).await? {
+        Some(edition) => match versions::edition_floor(&edition) {
+            Some(floor) => Some(floor.to_owned()),
+            None => return Ok(false),
+        },
+        None => None,
+    };
     let mut cmd = silent_cmd(rustc);
     cmd.current_dir(root).arg("--version");
     // The shim of a version manager that selects no Rust answers an error.
     let Ok(version) = runner.run(cmd, "rustc --version", None).await else {
         return Ok(false);
     };
-    let floors = [manifest::minimum(root).await?, release];
+    let floors = [manifest::minimum(root).await?, edition, release];
     Ok(versions::release(&version).is_some()
         && floors
             .iter()
@@ -357,7 +364,8 @@ mod tests {
     }
 
     /// Asks whether a system Rust answering `version` builds a project that
-    /// declares `rust-version = "1.99"` and holds `files`.
+    /// holds `files` and declares `rust-version = "1.99"` unless they say
+    /// otherwise.
     async fn fits(files: &[(&str, &str)], tools: &[&str], version: Result<String>) -> bool {
         use crate::domain::projects::generation::scripted_commands::ScriptedCommands;
         use crate::shared::test_exec::write_executable;
@@ -408,6 +416,24 @@ mod tests {
         for toolchain in ["1.100\n", "stable\n"] {
             let files = [("rust-toolchain", toolchain)];
             assert!(fits(&files, BOTH, homebrew()).await, "{toolchain}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_edition_sets_a_floor_of_its_own() {
+        for (edition, rustc, expected) in [
+            ("edition='2024'", "1.84.1", false),
+            ("edition='2024'", "1.85.0", true),
+            ("edition='2021'", "1.84.1", true),
+            ("edition='2021'", "1.55.0", false),
+            ("edition='2099'", "1.100.1", false),
+            ("edition.workspace=true", "1.84.1", false),
+            ("", "1.84.1", true),
+        ] {
+            let manifest = format!("[package]\n{edition}\n[workspace.package]\nedition='2024'");
+            let files = [("Cargo.toml", manifest.as_str())];
+            let version = Ok(format!("rustc {rustc} (abc 2026-01-01)"));
+            assert_eq!(fits(&files, BOTH, version).await, expected, "{edition}");
         }
     }
 

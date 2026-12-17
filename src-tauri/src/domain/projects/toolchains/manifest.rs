@@ -10,15 +10,23 @@ async fn read(root: &Path) -> io::Result<toml::Table> {
 // Cargo itself can be too old to parse this package's edition. Follow its
 // workspace discovery rules without invoking it during the compiler check.
 pub async fn minimum(root: &Path) -> io::Result<Option<String>> {
+    package_key(root, "rust-version").await
+}
+
+pub async fn edition(root: &Path) -> io::Result<Option<String>> {
+    package_key(root, "edition").await
+}
+
+async fn package_key(root: &Path, key: &str) -> io::Result<Option<String>> {
     let manifest = read(root).await?;
     let package = manifest.get("package");
-    let floor = package.and_then(|p| p.get("rust-version"));
-    if floor
+    let value = package.and_then(|p| p.get(key));
+    if value
         .and_then(|v| v.get("workspace"))
         .and_then(toml::Value::as_bool)
         != Some(true)
     {
-        return Ok(floor.and_then(toml::Value::as_str).map(str::to_owned));
+        return Ok(value.and_then(toml::Value::as_str).map(str::to_owned));
     }
     let workspace = if let Some(path) = package
         .and_then(|p| p.get("workspace"))
@@ -39,18 +47,18 @@ pub async fn minimum(root: &Path) -> io::Result<Option<String>> {
         }
         current
     };
-    let floor = workspace
+    let value = workspace
         .get("workspace")
         .and_then(|w| w.get("package"))
-        .and_then(|p| p.get("rust-version"))
+        .and_then(|p| p.get(key))
         .and_then(toml::Value::as_str)
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Missing workspace.package.rust-version",
+                format!("Missing workspace.package.{key}"),
             )
         })?;
-    Ok(Some(floor.to_owned()))
+    Ok(Some(value.to_owned()))
 }
 
 /// What the toolchain file of a project asks of a Rust that rustup does not

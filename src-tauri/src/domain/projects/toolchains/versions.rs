@@ -25,6 +25,17 @@ pub fn satisfies(minimum: &str, rustc: &str) -> bool {
         .is_some_and(|(floor, active)| floor.matches(&active))
 }
 
+/// The first release that builds an edition, none for an unknown one.
+pub fn edition_floor(edition: &str) -> Option<&'static str> {
+    match edition {
+        "2015" => Some("1.0"),
+        "2018" => Some("1.31"),
+        "2021" => Some("1.56"),
+        "2024" => Some("1.85"),
+        _ => None,
+    }
+}
+
 pub fn is_rolling(active: &str) -> bool {
     let Some(name) = active.split_whitespace().next() else {
         return false;
