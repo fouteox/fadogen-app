@@ -122,7 +122,9 @@ export function PrerequisiteModal({
                         }
                       }}
                     >
-                      <SelectTrigger>
+                      <SelectTrigger
+                        aria-label={t("Select version") + " " + prereq.latestAvailable.displayName}
+                      >
                         <SelectValue placeholder={t("Select version")} />
                       </SelectTrigger>
                       <SelectContent>
@@ -136,7 +138,7 @@ export function PrerequisiteModal({
                   </div>
                 )}
 
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <Button size="sm" onClick={() => handleDownloadLatest(prereq)}>
                     {t("Download latest")}
                   </Button>

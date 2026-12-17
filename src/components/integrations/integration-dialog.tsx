@@ -2,9 +2,11 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { error as logError } from "@tauri-apps/plugin-log";
+import { toast } from "sonner";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ExternalLink } from "lucide-react";
 import { z } from "zod/v4";
+import { useGuardedDialogClose } from "@/hooks/use-guarded-dialog-close";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
 import { useAppForm, useErrorTranslator } from "@/hooks/form";
 import { useAddIntegration, useUpdateIntegration } from "@/hooks/queries/use-integrations";
@@ -26,7 +28,7 @@ import { DeleteIntegrationDialog } from "./delete-integration-dialog";
 
 // --- Field configuration ---
 
-const REQUIRED_STRING = z.string().min(1, "required");
+const REQUIRED_STRING = z.string().trim().min(1, "required");
 
 interface BaseFieldConfig {
   name: string;
@@ -144,7 +146,11 @@ function CloudflareTokenHelp() {
       <p className="text-muted-foreground">{t("Set Zone Resources to All zones.")}</p>
       <button
         type="button"
-        onClick={() => openUrl(PROVIDER_TOKEN_URLS.cloudflare)}
+        onClick={() =>
+          void openUrl(PROVIDER_TOKEN_URLS.cloudflare).catch(() =>
+            toast.error(t("Failed to open URL")),
+          )
+        }
         className="text-primary inline-flex w-fit items-center gap-1 hover:underline"
       >
         {t("Open Cloudflare dashboard")}
@@ -170,18 +176,14 @@ export function IntegrationDialog({
   integration,
 }: IntegrationDialogProps) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent showCloseButton={false}>
-        <CredentialForm
-          key={provider.type}
-          open={open}
-          onOpenChange={onOpenChange}
-          provider={provider}
-          integration={integration}
-          isEditMode={!!integration}
-        />
-      </DialogContent>
-    </Dialog>
+    <CredentialForm
+      key={integration?.id ?? provider.type}
+      open={open}
+      onOpenChange={onOpenChange}
+      provider={provider}
+      integration={integration}
+      isEditMode={!!integration}
+    />
   );
 }
 
@@ -206,6 +208,8 @@ function CredentialForm(props: FormShellProps) {
   const addIntegration = useAddIntegration();
   const updateIntegration = useUpdateIntegration();
 
+  const busy = addIntegration.isPending || updateIntegration.isPending;
+  const close = useGuardedDialogClose(busy, props.onOpenChange);
   const config = authMethodConfigs(t)[props.provider.authMethod];
   const defaults = buildDefaultValues(config.fields);
 
@@ -242,104 +246,112 @@ function CredentialForm(props: FormShellProps) {
 
   useDialogReset(props.open, () => {
     setShowDelete(false);
+    setServerError(null);
     form.reset(defaults);
   });
 
   return (
-    <>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          form.handleSubmit();
-        }}
-      >
-        <DialogHeader>
-          <DialogTitle>
-            {props.isEditMode
-              ? t("Edit {{provider}}", { provider: props.provider.displayName })
-              : t("{{provider}} Integration", { provider: props.provider.displayName })}
-          </DialogTitle>
-          <DialogDescription>
-            {props.isEditMode
-              ? t("Update your {{provider}} credentials.", { provider: props.provider.displayName })
-              : t("Connect your {{provider}} account.", { provider: props.provider.displayName })}
-          </DialogDescription>
-        </DialogHeader>
+    <Dialog open={props.open} onOpenChange={close}>
+      <DialogContent showCloseButton={false}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!busy) form.handleSubmit();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {props.isEditMode
+                ? t("Edit {{provider}}", { provider: props.provider.displayName })
+                : t("{{provider}} Integration", { provider: props.provider.displayName })}
+            </DialogTitle>
+            <DialogDescription>
+              {props.isEditMode
+                ? t("Update your {{provider}} credentials.", {
+                    provider: props.provider.displayName,
+                  })
+                : t("Connect your {{provider}} account.", { provider: props.provider.displayName })}
+            </DialogDescription>
+          </DialogHeader>
 
-        <div className="flex flex-col gap-4 py-4">
-          {props.provider.type === "cloudflare" && <CloudflareTokenHelp />}
-          {config.fields.map((field) => (
-            <form.AppField
-              key={field.name}
-              name={field.name}
-              validators={{ onSubmit: field.validator }}
-              children={(f) =>
-                field.type === "select" ? (
-                  <f.SelectField
-                    label={field.label}
-                    options={field.options}
-                    translateErrors={translateErrors}
-                  />
-                ) : (
-                  <f.TextField
-                    label={field.label}
-                    type={field.type}
-                    placeholder={field.secret && props.isEditMode ? SECRET_PLACEHOLDER : undefined}
-                    translateErrors={translateErrors}
-                  />
-                )
-              }
-            />
-          ))}
-          <FormError message={serverError} />
-        </div>
+          <fieldset disabled={busy} className="flex min-w-0 flex-col gap-4 py-4">
+            {props.provider.type === "cloudflare" && <CloudflareTokenHelp />}
+            {config.fields.map((field) => (
+              <form.AppField
+                key={field.name}
+                name={field.name}
+                validators={{ onSubmit: field.validator }}
+                children={(f) =>
+                  field.type === "select" ? (
+                    <f.SelectField
+                      label={field.label}
+                      options={field.options}
+                      translateErrors={translateErrors}
+                    />
+                  ) : (
+                    <f.TextField
+                      label={field.label}
+                      type={field.type}
+                      placeholder={
+                        field.secret && props.isEditMode ? SECRET_PLACEHOLDER : undefined
+                      }
+                      translateErrors={translateErrors}
+                    />
+                  )
+                }
+              />
+            ))}
+            <FormError message={serverError} />
+          </fieldset>
 
-        <DialogFooter>
-          {props.isEditMode && (
-            <Button
-              variant="destructive"
-              type="button"
-              className="mr-auto"
-              onClick={() => setShowDelete(true)}
-            >
-              {t("Delete")}
-            </Button>
-          )}
-          <Button variant="outline" type="button" onClick={() => props.onOpenChange(false)}>
-            {t("Cancel")}
-          </Button>
-          <form.Subscribe
-            selector={(s: { canSubmit: boolean; isSubmitting: boolean }): [boolean, boolean] => [
-              s.canSubmit,
-              s.isSubmitting,
-            ]}
-            children={([canSubmit, isSubmitting]: [boolean, boolean]) => (
-              <Button type="submit" disabled={!canSubmit || isSubmitting}>
-                {isSubmitting
-                  ? props.isEditMode
-                    ? t("Saving...")
-                    : t("Connecting...")
-                  : props.isEditMode
-                    ? t("Save")
-                    : t("Connect")}
+          <DialogFooter>
+            {props.isEditMode && (
+              <Button
+                variant="destructive"
+                type="button"
+                disabled={busy}
+                className="mr-auto"
+                onClick={() => setShowDelete(true)}
+              >
+                {t("Delete")}
               </Button>
             )}
-          />
-        </DialogFooter>
-      </form>
+            <Button variant="outline" type="button" disabled={busy} onClick={close}>
+              {t("Cancel")}
+            </Button>
+            <form.Subscribe
+              selector={(s: { canSubmit: boolean; isSubmitting: boolean }): [boolean, boolean] => [
+                s.canSubmit,
+                s.isSubmitting,
+              ]}
+              children={([canSubmit, isSubmitting]: [boolean, boolean]) => (
+                <Button type="submit" disabled={!canSubmit || isSubmitting}>
+                  {isSubmitting
+                    ? props.isEditMode
+                      ? t("Saving...")
+                      : t("Connecting...")
+                    : props.isEditMode
+                      ? t("Save")
+                      : t("Connect")}
+                </Button>
+              )}
+            />
+          </DialogFooter>
+        </form>
 
-      {props.isEditMode && props.integration && (
-        <DeleteIntegrationDialog
-          open={showDelete}
-          onOpenChange={setShowDelete}
-          integrationName={props.provider.displayName}
-          integrationId={props.integration.id}
-          onSuccess={() => {
-            setShowDelete(false);
-            props.onOpenChange(false);
-          }}
-        />
-      )}
-    </>
+        {props.isEditMode && props.integration && (
+          <DeleteIntegrationDialog
+            open={showDelete}
+            onOpenChange={setShowDelete}
+            integrationName={props.provider.displayName}
+            integrationId={props.integration.id}
+            onSuccess={() => {
+              setShowDelete(false);
+              props.onOpenChange(false);
+            }}
+          />
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }

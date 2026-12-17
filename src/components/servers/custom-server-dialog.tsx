@@ -1,3 +1,4 @@
+import { OptionsError } from "./options-error";
 import { useGuardedDialogClose } from "@/hooks/use-guarded-dialog-close";
 import { useEffect, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
@@ -73,16 +74,30 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
   const agentKey = useStore(form.store, (s) => s.values.agentKey);
   const usingAgent = authMethod === "agent";
 
-  const { data: agentIdentities = [], isLoading: loadingIdentities } = useSshAgentIdentities(
-    open && usingAgent,
-  );
+  const agentQuery = useSshAgentIdentities(open && usingAgent);
+  const { data: agentIdentities = [], isLoading: loadingIdentities } = agentQuery;
+
+  const missingKey =
+    usingAgent &&
+    (agentQuery.isFetching ||
+      !agentQuery.isSuccess ||
+      !agentIdentities.some((identity) => identity.publicKey === agentKey));
 
   // Pre-select the first agent identity once they load.
   useEffect(() => {
+    if (
+      usingAgent &&
+      agentKey &&
+      agentQuery.isSuccess &&
+      !agentIdentities.some((identity) => identity.publicKey === agentKey)
+    ) {
+      form.setFieldValue("agentKey", "");
+      return;
+    }
     if (usingAgent && !agentKey && agentIdentities.length > 0) {
       form.setFieldValue("agentKey", agentIdentities[0].publicKey);
     }
-  }, [usingAgent, agentKey, agentIdentities, form]);
+  }, [usingAgent, agentKey, agentIdentities, agentQuery.isSuccess, form]);
 
   const handleClose = useGuardedDialogClose(addServer.isPending, onOpenChange);
   useDialogReset(open, () => {
@@ -100,7 +115,7 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            form.handleSubmit();
+            if (!missingKey && !addServer.isPending) form.handleSubmit();
           }}
           className="flex min-h-0 flex-1 flex-col gap-4"
         >
@@ -153,11 +168,14 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
               name="authMethod"
               children={(field) => (
                 <div className="flex flex-col gap-1.5">
-                  <Label>{t("Authentication")}</Label>
-                  <div className="flex gap-2">
+                  <span id="ssh-method" className="text-sm font-medium">
+                    {t("Authentication")}
+                  </span>
+                  <div role="group" aria-labelledby="ssh-method" className="flex flex-wrap gap-2">
                     <Button
                       type="button"
                       size="sm"
+                      aria-pressed={field.state.value === "agent"}
                       variant={field.state.value === "agent" ? "default" : "outline"}
                       onClick={() => field.handleChange("agent")}
                     >
@@ -166,6 +184,7 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
                     <Button
                       type="button"
                       size="sm"
+                      aria-pressed={field.state.value === "password"}
                       variant={field.state.value === "password" ? "default" : "outline"}
                       onClick={() => field.handleChange("password")}
                     >
@@ -183,10 +202,15 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="server-agent-key">{t("Agent key")}</Label>
                     {loadingIdentities ? (
-                      <div className="text-muted-foreground flex items-center gap-2 text-sm">
+                      <div
+                        role="status"
+                        className="text-muted-foreground flex items-center gap-2 text-sm"
+                      >
                         <Spinner className="size-4" />
                         {t("Loading agent keys...")}
                       </div>
+                    ) : agentQuery.isError ? (
+                      <OptionsError label={t("Agent key")} retry={agentQuery.refetch} />
                     ) : agentIdentities.length === 0 ? (
                       <p className="text-muted-foreground text-xs">
                         {t(
@@ -261,6 +285,7 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
             <form.AppForm>
               <form.DialogActions
                 onCancel={handleClose}
+                submitDisabled={missingKey}
                 label={t("Add server")}
                 loadingLabel={t("Adding...")}
               />

@@ -45,7 +45,7 @@ export function LinkSiteForm({ pending, error, onLink }: Props) {
         <Label htmlFor="deploy-project">{t("Project")}</Label>
         <select
           id="deploy-project"
-          className="h-9 rounded-md border bg-background px-3 text-sm"
+          className="h-9 min-w-0 max-w-full rounded-md border bg-background px-3 text-sm"
           required
           name="projectId"
         >
@@ -67,7 +67,7 @@ export function LinkSiteForm({ pending, error, onLink }: Props) {
           name="repository"
           placeholder="ghcr.io/owner/repository"
         />
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid gap-3 @[28rem]:grid-cols-3">
           <div className="space-y-2">
             <Label htmlFor="deploy-port">{t("Application port")}</Label>
             <Input

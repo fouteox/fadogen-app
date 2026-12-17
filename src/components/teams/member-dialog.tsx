@@ -1,3 +1,4 @@
+import { useGuardedDialogClose } from "@/hooks/use-guarded-dialog-close";
 import { useState } from "react";
 import { error as logError } from "@tauri-apps/plugin-log";
 import { useTranslation } from "react-i18next";
@@ -77,8 +78,10 @@ export function MemberDialog({ open, onOpenChange, member, teamId, onSuccess }: 
     });
   });
 
+  const busy = updateMember.isPending;
+  const close = useGuardedDialogClose(busy, onOpenChange);
   return (
-    <Dialog open={open} onOpenChange={() => onOpenChange(false)}>
+    <Dialog open={open} onOpenChange={close}>
       <DialogContent showCloseButton={false}>
         <form
           onSubmit={(e) => {
@@ -91,7 +94,7 @@ export function MemberDialog({ open, onOpenChange, member, teamId, onSuccess }: 
             <DialogDescription>{t("Edit the member information.")}</DialogDescription>
           </DialogHeader>
 
-          <div className="flex flex-col gap-4 py-4">
+          <fieldset disabled={busy} className="flex min-w-0 flex-col gap-4 py-4">
             <form.AppField
               name="name"
               children={(field) => (
@@ -106,17 +109,21 @@ export function MemberDialog({ open, onOpenChange, member, teamId, onSuccess }: 
             <form.Field
               name="role"
               children={(field) => (
-                <RoleSelector value={field.state.value} onChange={field.handleChange} />
+                <RoleSelector
+                  disabled={busy}
+                  value={field.state.value}
+                  onChange={field.handleChange}
+                />
               )}
             />
 
             <FormError message={serverError} />
-          </div>
+          </fieldset>
 
           <DialogFooter>
             <form.AppForm>
               <form.DialogActions
-                onCancel={() => onOpenChange(false)}
+                onCancel={close}
                 label={t("Save")}
                 loadingLabel={t("Saving...")}
               />

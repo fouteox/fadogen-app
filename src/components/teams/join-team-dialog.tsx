@@ -145,6 +145,7 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
   const isLoading = joinTeamMutation.isPending;
 
   const handleClose = () => {
+    if (isLoading && step === "connecting") return;
     if (joinedTeamId) {
       selectTeam.mutate(joinedTeamId);
     }
@@ -207,6 +208,9 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
             </p>
           )}
 
+          {step === "input" && settings && !userName && (
+            <FormError message={t("A profile name is required to join a team.")} />
+          )}
           <FormError message={error} />
         </div>
 
@@ -223,7 +227,7 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
                 {t("Cancel")}
               </Button>
               {step === "input" && (
-                <Button onClick={handleJoin} disabled={!inviteCode.trim()}>
+                <Button onClick={handleJoin} disabled={!inviteCode.trim() || !userName}>
                   {t("Join")}
                 </Button>
               )}

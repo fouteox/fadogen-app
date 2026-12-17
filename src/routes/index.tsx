@@ -71,7 +71,7 @@ function DashboardPage() {
             ? t("Stop {{service}}", { service: "Caddy" })
             : t("Start {{service}}", { service: "Caddy" })
         }
-        className={isCaddyBusy ? "pointer-events-none opacity-50" : ""}
+        disabled={isCaddyBusy}
       >
         {isCaddyBusy ? (
           <Loader2 className="size-5 animate-spin" />

@@ -1,5 +1,6 @@
+import { withRouter } from "@/test/router";
 import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import type { NativeBuilds, ServiceCredentials } from "@/bindings";
 import { modeKeys, singletonServiceKeys } from "@/lib/query-keys";
@@ -110,7 +111,7 @@ async function renderPage(
   client.setQueryData(singletonServiceKeys.credentials(page.id), CREDENTIALS);
   if (seeded) client.setQueryData(modeKeys.nativeBuilds(), seeded);
   const { Component } = page.page;
-  await renderWithProviders(<Component />, { client, language });
+  await renderWithProviders(withRouter(<Component />), { client, language });
   return client;
 }
 
@@ -251,7 +252,9 @@ describe.each([...PAGES])("the $name page, over facts an earlier read cached", (
     await renderPage(page, "not_installed", reading.promise, { cached: MACOS_BUILDS });
     const dialogOpen = () => screen.queryByRole("dialog") !== null;
 
-    fireEvent.click(screen.getByTitle("Install"));
+    await act(async () => {
+      fireEvent.click(screen.getByTitle("Install"));
+    });
     await waitFor(() => expect(dialogOpen()).toBe(true));
     reading.resolve(WINDOWS_BUILDS);
 
@@ -263,7 +266,9 @@ describe.each([...PAGES])("the $name page, over facts an earlier read cached", (
     await renderPage(page, "stopped", reading.promise, { cached: MACOS_BUILDS });
     const dialogOpen = () => screen.queryByRole("dialog") !== null;
 
-    fireEvent.click(screen.getByTitle("Remove"));
+    await act(async () => {
+      fireEvent.click(screen.getByTitle("Remove"));
+    });
     await waitFor(() => expect(dialogOpen()).toBe(true));
     reading.resolve(WINDOWS_BUILDS);
 

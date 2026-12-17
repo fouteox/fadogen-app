@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { renderWithProviders } from "@/test/render";
 import type { ProcessView } from "@/bindings";
@@ -47,6 +47,7 @@ test("stopping one process leaves a start button targeting only that process", a
   mockIPC((cmd, args) => {
     if (cmd === "project_processes")
       return [
+        { name: "dev:server", status: { state: "running" }, output: [] },
         { name: "dev:queue", status: { state: stopped ? "stopped" : "running" }, output: [] },
       ];
     calls.push([cmd, args]);
@@ -54,9 +55,10 @@ test("stopping one process leaves a start button targeting only that process", a
     return null;
   });
   await renderWithProviders(<ProjectProcesses id="shop" />, { language: "en" });
-  fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Start" }));
-  await screen.findByRole("button", { name: "Stop" });
+  const queue = within(await screen.findByRole("group", { name: "dev:queue" }));
+  fireEvent.click(queue.getByRole("button", { name: "Stop" }));
+  fireEvent.click(await queue.findByRole("button", { name: "Start" }));
+  await queue.findByRole("button", { name: "Stop" });
   expect(calls).toEqual([
     ["stop_project_processes", { id: "shop", name: "dev:queue" }],
     ["start_project_processes", { id: "shop", name: "dev:queue" }],

@@ -1,3 +1,5 @@
+import { ErrorBanner } from "@/components/error-banner";
+import { getErrorMessage } from "@/lib/utils";
 import { useState } from "react";
 import { error as logError } from "@tauri-apps/plugin-log";
 import { createFileRoute, notFound } from "@tanstack/react-router";
@@ -101,7 +103,7 @@ function TeamDetailPage() {
         }
       />
 
-      <div className="flex-1 overflow-y-auto px-2">
+      <div className="flex-1 overflow-y-auto p-4">
         <div className="flex flex-col gap-6">
           <div className="flex items-start gap-4">
             <TeamAvatar size="lg" name={team.name} />
@@ -188,6 +190,12 @@ function TeamDetailPage() {
                   </Button>
                 )}
               </div>
+              {updateMemberRole.error && (
+                <ErrorBanner
+                  error={getErrorMessage(updateMemberRole.error, t("Error updating member"))}
+                  onDismiss={updateMemberRole.reset}
+                />
+              )}
               <MemberList
                 members={team.members}
                 currentUserPublicKey={currentUserPublicKey}
@@ -202,15 +210,19 @@ function TeamDetailPage() {
         </div>
       </div>
 
-      <TeamDialog open={isEditDialogOpen} onOpenChange={setIsEditDialogOpen} team={team} />
+      <TeamDialog
+        open={isAdmin && isEditDialogOpen}
+        onOpenChange={setIsEditDialogOpen}
+        team={team}
+      />
 
       <InviteDialog
-        open={isInviteDialogOpen}
+        open={isAdmin && isInviteDialogOpen}
         onOpenChange={setIsInviteDialogOpen}
         teamId={team.id}
       />
 
-      {memberToEdit && (
+      {isAdmin && memberToEdit && (
         <MemberDialog
           open
           onOpenChange={(open) => !open && setMemberToEdit(null)}
@@ -220,7 +232,7 @@ function TeamDetailPage() {
       )}
 
       <RemoveMemberDialog
-        open={memberToRemove !== null}
+        open={isAdmin && memberToRemove !== null}
         onOpenChange={(open) => !open && setMemberToRemove(null)}
         member={memberToRemove}
         teamId={team.id}

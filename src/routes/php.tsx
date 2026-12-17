@@ -13,7 +13,7 @@ import { ToolVersionRow } from "@/components/tool-version-row";
 import { phpQueries, composerQueries } from "@/lib/queries/php";
 import { usePhpRuntime } from "@/hooks/queries/use-php";
 import { getVersionUpdateInfo } from "@/lib/service-status";
-import { cn } from "@/lib/utils";
+import { getErrorMessage, cn } from "@/lib/utils";
 import type { PhpConfig } from "@/types";
 
 export const Route = createFileRoute("/php")({
@@ -51,10 +51,16 @@ function PhpPage() {
     config: PhpConfig;
   } | null>(null);
 
+  const [configError, setConfigError] = useState<string | null>(null);
   const queryClient = useQueryClient();
   const handleOpenConfig = async (version: string) => {
-    const config = await queryClient.query(phpQueries.config(version));
-    setConfigDialog({ version, config });
+    setConfigError(null);
+    try {
+      const config = await queryClient.query(phpQueries.config(version));
+      setConfigDialog({ version, config });
+    } catch (reason) {
+      setConfigError(getErrorMessage(reason, t("Something went wrong")));
+    }
   };
 
   return (
@@ -71,8 +77,8 @@ function PhpPage() {
           </GlassIconButton>
         }
       />
-      <div className="flex-1 overflow-y-auto px-2">
-        <ErrorBanner error={error} className="mb-4" />
+      <div className="flex-1 overflow-y-auto p-4">
+        <ErrorBanner error={configError ?? error} className="mb-4" />
 
         <div className="space-y-6">
           <ShellWarningsCard />
@@ -103,6 +109,11 @@ function PhpPage() {
           {/* PHP Section */}
           <div className="space-y-2">
             <h2 className="text-sm font-medium text-muted-foreground px-1">PHP</h2>
+            {!versions.length && !error && (
+              <p role="status" className="px-1 text-sm text-muted-foreground">
+                {isRefreshing ? t("Loading...") : t("No PHP versions available.")}
+              </p>
+            )}
             {versions.map((version) => (
               <ToolVersionRow
                 key={version.version}

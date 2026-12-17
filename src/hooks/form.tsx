@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useId } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { createFormHookContexts, createFormHook } from "@tanstack/react-form";
@@ -70,6 +70,7 @@ function SelectField({
   translateErrors?: ErrorTranslator;
 }): React.ReactElement {
   const field = useFieldContext<string>();
+  const errorId = useId();
   const isInvalid = field.state.meta.isTouched && !field.state.meta.isValid;
   const errors = translateErrors
     ? translateErrors(field.state.meta.errors)
@@ -83,7 +84,11 @@ function SelectField({
         onValueChange={(v) => v && field.handleChange(v)}
         items={options}
       >
-        <SelectTrigger id={field.name} aria-invalid={isInvalid}>
+        <SelectTrigger
+          id={field.name}
+          aria-invalid={isInvalid}
+          aria-describedby={isInvalid ? errorId : undefined}
+        >
           <SelectValue placeholder={placeholder} />
         </SelectTrigger>
         <SelectContent>
@@ -94,7 +99,7 @@ function SelectField({
           ))}
         </SelectContent>
       </Select>
-      {isInvalid && <FieldError errors={errors} />}
+      {isInvalid && <FieldError id={errorId} errors={errors} />}
     </Field>
   );
 }
@@ -107,11 +112,13 @@ function SwitchField({
   description?: string;
 }): React.ReactElement {
   const field = useFieldContext<boolean>();
+  const descriptionId = useId();
   return (
     <Field orientation="horizontal">
       <FieldLabel htmlFor={field.name}>{label}</FieldLabel>
-      {description && <FieldDescription>{description}</FieldDescription>}
+      {description && <FieldDescription id={descriptionId}>{description}</FieldDescription>}
       <Switch
+        aria-describedby={description ? descriptionId : undefined}
         id={field.name}
         name={field.name}
         checked={field.state.value}
@@ -137,6 +144,7 @@ function TextField({
   translateErrors?: ErrorTranslator;
 }): React.ReactElement {
   const field = useFieldContext<string>();
+  const errorId = useId();
   const isInvalid = field.state.meta.isTouched && !field.state.meta.isValid;
   const errors = translateErrors
     ? translateErrors(field.state.meta.errors)
@@ -154,9 +162,10 @@ function TextField({
         onChange={(e) => field.handleChange(e.target.value)}
         onBlur={field.handleBlur}
         aria-invalid={isInvalid}
+        aria-describedby={isInvalid ? errorId : undefined}
         placeholder={placeholder}
       />
-      {isInvalid && <FieldError errors={errors} />}
+      {isInvalid && <FieldError id={errorId} errors={errors} />}
     </Field>
   );
 }
@@ -208,10 +217,12 @@ function FeatureCardField({
 }
 
 function DialogActions({
+  submitDisabled = false,
   onCancel,
   label,
   loadingLabel,
 }: {
+  submitDisabled?: boolean;
   onCancel: () => void;
   label: string;
   loadingLabel: string;
@@ -229,7 +240,7 @@ function DialogActions({
           <Button type="button" variant="outline" onClick={onCancel} disabled={isSubmitting}>
             {t("Cancel")}
           </Button>
-          <Button type="submit" disabled={!canSubmit || isSubmitting}>
+          <Button type="submit" disabled={submitDisabled || !canSubmit || isSubmitting}>
             {isSubmitting ? loadingLabel : label}
           </Button>
         </>

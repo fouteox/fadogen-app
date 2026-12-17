@@ -44,7 +44,7 @@ export function MemberList({
           key={member.publicKey}
           member={member}
           isCurrentUser={member.publicKey === currentUserPublicKey}
-          isAdmin={isAdmin}
+          isAdmin={isAdmin && !!currentUserPublicKey}
           onRemove={onRemoveMember}
           onUpdateRole={onUpdateRole}
           onEdit={onEditMember}
@@ -87,7 +87,9 @@ function MemberRow({
 
         <div className="flex flex-col gap-0.5 min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="text-sm font-medium truncate">{member.name}</span>
+            <span title={member.name} className="text-sm font-medium truncate">
+              {member.name}
+            </span>
             {isCurrentUser && (
               <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
                 {t("you")}
@@ -102,6 +104,7 @@ function MemberRow({
         <div className="flex items-center gap-2">
           {canModify && onUpdateRole ? (
             <RoleDropdown
+              memberName={member.name}
               currentRole={member.role}
               onRoleChange={(role) => onUpdateRole(member.publicKey, role)}
               disabled={isLoading}
@@ -118,6 +121,7 @@ function MemberRow({
               onClick={() => onEdit(member)}
               disabled={isLoading}
               title={t("Edit member")}
+              aria-label={t("Edit member") + " " + member.name}
             >
               <Pencil className="size-4" />
             </Button>
@@ -131,6 +135,7 @@ function MemberRow({
               onClick={() => onRemove(member.publicKey)}
               disabled={isLoading}
               title={t("Remove member")}
+              aria-label={t("Remove member") + " " + member.name}
             >
               <UserMinus className="size-4" />
             </Button>
@@ -162,17 +167,23 @@ function RoleBadge({ role }: { role: TeamRole }) {
 }
 
 interface RoleDropdownProps {
+  memberName: string;
   currentRole: TeamRole;
   onRoleChange: (role: TeamRole) => void;
   disabled?: boolean;
 }
 
-function RoleDropdown({ currentRole, onRoleChange, disabled }: RoleDropdownProps) {
+function RoleDropdown({ memberName, currentRole, onRoleChange, disabled }: RoleDropdownProps) {
   const { t } = useTranslation();
 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
+        aria-label={[
+          t("Role"),
+          memberName,
+          currentRole === TEAM_ROLE.ADMIN ? t("Admin") : t("Member"),
+        ].join(", ")}
         disabled={disabled}
         className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-md text-xs font-medium border border-input bg-background shadow-xs h-6 px-2 hover:bg-accent hover:text-accent-foreground disabled:pointer-events-none disabled:opacity-50"
       >
@@ -206,7 +217,7 @@ function RoleDropdown({ currentRole, onRoleChange, disabled }: RoleDropdownProps
         </DropdownMenuItem>
         <p className="border-t mt-1 px-2 pt-2 pb-1 text-xs text-muted-foreground">
           {t(
-            "Roles only gate member management. Every member, Admin or Member, can decrypt all team secrets (server keys, tunnel and cloud tokens). Use a separate team to limit access.",
+            "Roles control management actions. Everyone on the team can decrypt server keys, tunnel tokens and cloud credentials. Use separate teams to restrict access.",
           )}
         </p>
       </DropdownMenuContent>

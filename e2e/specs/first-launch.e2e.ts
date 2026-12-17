@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { $, browser, expect } from "@wdio/globals";
 
-import { SCREENSHOTS } from "../paths.ts";
+import { IDENTITY_TEST, SCREENSHOTS } from "../paths.ts";
 
 // A first launch on a machine that never ran Fadogen, in the order a user
 // meets it: the local certificate authority, the onboarding, then every
@@ -16,7 +16,40 @@ import { SCREENSHOTS } from "../paths.ts";
 
 let shots = 0;
 
+async function webviewCheck(script: string): Promise<boolean> {
+  const result: unknown = await browser.execute(script);
+  if (typeof result !== "boolean") throw new Error("Expected a boolean from the WebView");
+  return result;
+}
+
+// A system prompt may keep the runner's WebView in the background.
+// Deliver focusout explicitly if there is no native focus to move.
+async function leaveField(id: "acme-email" | "port") {
+  const background = await webviewCheck(`
+    const input = document.getElementById('${id}');
+    if (!document.hasFocus()) {
+      input.dispatchEvent(new FocusEvent('focusout', {bubbles:true}));
+      return true;
+    }
+    input.focus();
+    input.blur();
+    return false;
+  `);
+  if (background) console.info("Synthetic focusout for " + id + " in background WebView");
+}
+
 async function screenshot(name: string): Promise<void> {
+  // Avoid capturing a closing menu or a button halfway through a color transition.
+  // Continuous activity indicators need not stop before a screenshot.
+  await browser.waitUntil(
+    () =>
+      webviewCheck(`
+    return !document.getAnimations().some(animation =>
+      animation.playState === 'running' && Number.isFinite(animation.effect?.getComputedTiming().endTime)
+    );
+  `),
+    { timeout: 5000, interval: 100, timeoutMsg: "Unsettled animation before " + name },
+  );
   shots += 1;
   const file = `${String(shots).padStart(2, "0")}-${name}.png`;
   await browser.saveScreenshot(path.join(SCREENSHOTS, file));
@@ -144,17 +177,21 @@ describe("first launch", () => {
     },
   );
 
-  it("creates the user's identity and first team", async () => {
+  it(IDENTITY_TEST, async () => {
     await dialog("Welcome to Fadogen!").waitForDisplayed();
     await screenshot("welcome");
     await $("button*=I'm new").click();
 
     const name = $("#user-name");
     await name.waitForDisplayed();
+    const proceed = $('[role="dialog"]').$("button=Continue");
+    await expect(proceed).toBeDisabled();
     await name.setValue("End to end");
+    await expect(proceed).toBeDisabled();
     await $("#confirm-backup").click();
-    await screenshot("recovery-phrase");
-    await dialog("Your recovery phrase").$("button=Continue").click();
+    // Keep recovery words out of the public workflow artifacts.
+    await expect(proceed).toBeEnabled();
+    await proceed.click();
     await waitForDialogToClose("Your recovery phrase", 60_000);
   });
 
@@ -170,6 +207,211 @@ describe("first launch", () => {
       await screenshot(title.toLowerCase());
     });
   }
+
+  it("persists French and English through the native settings command", async () => {
+    for (const [label, option, title, language] of [
+      ["Language", "Français", "Paramètres", "fr"],
+      ["Langue", "English", "Settings", "en"],
+    ] as const) {
+      const trigger = $(`[role="combobox"][aria-label="${label}"]`);
+      await trigger.waitForEnabled();
+      await trigger.click();
+      const choice = $(`[role="option"]*=${option}`);
+      await choice.waitForDisplayed();
+      await choice.click();
+      await settle(title);
+      const saved = await browser.execute(async () => {
+        const { __TAURI_INTERNALS__: tauri } = globalThis as unknown as {
+          __TAURI_INTERNALS__: {
+            invoke: (command: string) => Promise<{ language: string | null }>;
+          };
+        };
+        return (await tauri.invoke("get_settings")).language;
+      });
+      expect(saved).toBe(language);
+      // A repository with no published update manifest cannot answer the
+      // updater check. When that happens the alert must follow the UI locale.
+      const updateTitle = language === "fr" ? "Mises à jour" : "App Updates";
+      const error: unknown = await browser.execute(`
+        const card = [...document.querySelectorAll('main [data-slot="card"]')].find(
+          item => item.querySelector('[data-slot="card-title"]')?.textContent.trim() === '${updateTitle}'
+        );
+        if (!card) throw new Error('Missing update card');
+        return card.querySelector('[role="alert"]')?.textContent.trim() ?? null;
+      `);
+      if (error !== null) {
+        expect(error).toBe(
+          language === "fr"
+            ? "Impossible de vérifier les mises à jour. Réessayez plus tard."
+            : "Could not check for updates. Please try again later.",
+        );
+        console.info("Verified localized update alert: " + language);
+      }
+      await screenshot("settings-" + language);
+    }
+  });
+
+  it("rejects a malformed ACME email before saving it in the disposable profile", async () => {
+    const email = $("#acme-email");
+    await browser.execute("document.getElementById('acme-email').scrollIntoView({block:'center'})");
+    await email.setValue("invalid");
+    await leaveField("acme-email");
+    await $("#acme-email-error").waitForDisplayed();
+    expect(await email.getAttribute("aria-describedby")).toBe("acme-email-error");
+    const savedEmail = async (): Promise<unknown> =>
+      browser.execute(async () => {
+        const { __TAURI_INTERNALS__: tauri } = globalThis as unknown as {
+          __TAURI_INTERNALS__: {
+            invoke: (command: string) => Promise<{ acmeEmail: string | null }>;
+          };
+        };
+        return (await tauri.invoke("get_settings")).acmeEmail;
+      });
+    expect(await savedEmail()).toBe(null);
+    const address = "native-test@example.com";
+    await email.setValue(address);
+    await leaveField("acme-email");
+    await browser.waitUntil(async () => (await savedEmail()) === address);
+    await $("#acme-email-error").waitForExist({ reverse: true });
+    await screenshot("settings-acme");
+  });
+
+  it("focuses the first error when creating an empty project", async () => {
+    await $('[data-sidebar="menu-button"][href="/projects"]').click();
+    await settle("Projects");
+    await $('a[href="/projects/new"]').click();
+    const create = $('button[form="new-project"]');
+    await create.waitForDisplayed();
+    await create.waitForEnabled();
+    await create.click();
+    await $("#project-name-error").waitForDisplayed();
+    // A native system prompt can own the window focus. Check where the
+    // app put focus inside its document independently from CSS :focus.
+    const foreground = await webviewCheck("return document.hasFocus()");
+    console.info("Project form WebView foreground: " + foreground);
+    await browser.waitUntil(
+      () =>
+        webviewCheck(`
+      const first = document.querySelector('#new-project [aria-invalid="true"]');
+      const message = document.getElementById(first?.getAttribute('aria-describedby'));
+      return !!first && first === document.activeElement && !!message?.textContent.trim();
+    `),
+      { timeout: 10000, timeoutMsg: "First invalid field is not active or lacks a description" },
+    );
+    await screenshot("project-validation");
+  });
+
+  it("rejects an invalid port and scrolls both ways in a constrained database list", async () => {
+    await $('[data-sidebar="menu-button"][href="/databases"]').click();
+    await settle("Databases");
+    await $("button=Add Database").click();
+    const trigger = $("#service-version");
+    await trigger.waitForDisplayed();
+    const port = $("#service-port");
+    await browser.waitUntil(async () => Number(await port.getValue()) > 0);
+    await port.setValue("65536");
+    await $('#service-port[aria-invalid="true"]').waitForExist();
+    await $('#service-port-error [role="alert"]').waitForDisplayed();
+    await expect($('[role="dialog"] button[type="submit"]')).toBeDisabled();
+    await screenshot("invalid-port");
+
+    // Constrain the real list before the popup measures it. Keep the options,
+    // layout engine, scroll offsets and Base UI handlers intact.
+    await browser.execute(`
+      const style = document.createElement('style');
+      style.id = 'e2e-list-height';
+      style.textContent = '[data-slot="select-content"], [data-slot="select-content"] [role="listbox"] {max-height: 120px !important; overflow-y: auto !important;}';
+      document.head.append(style);
+    `);
+    try {
+      await trigger.click();
+      await $('[role="listbox"]').waitForDisplayed();
+      const last = await browser.execute<string, []>(`
+        const list = document.querySelector('[role="listbox"]');
+        if (list.scrollHeight <= list.clientHeight) throw new Error('Database list does not overflow');
+        return [...list.querySelectorAll('[role="option"]')].at(-1).textContent.trim();
+      `);
+      for (const direction of ["down", "up"]) {
+        const arrow = `[data-slot="select-scroll-${direction}-button"]`;
+        await $(arrow).waitForDisplayed();
+        await screenshot("database-scroll-" + direction);
+        // The embedded driver does not provide a physical pointer. Dispatch
+        // motion inside the WebView and observe scrolling without setting it.
+        await browser.execute(`
+          const arrow = document.querySelector('${arrow}');
+          const move = new MouseEvent('mousemove', {bubbles:true});
+          Object.defineProperty(move, 'movementY', {value: ${direction === "up" ? -1 : 1}});
+          arrow.dispatchEvent(move);
+        `);
+        await browser.waitUntil(
+          async () =>
+            webviewCheck(`
+          const list = document.querySelector('[role="listbox"]');
+          return list !== null && Math.abs(list.scrollTop - (${direction === "up" ? "0" : "list.scrollHeight - list.clientHeight"})) <= 1;
+        `),
+          { timeout: 10000, timeoutMsg: "List never scrolled " + direction },
+        );
+        await $(arrow).waitForDisplayed({ reverse: true });
+      }
+      await browser.execute(`
+        const list = document.querySelector('[role="listbox"]');
+        list.querySelector('[role="option"]').focus();
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'End',code:'End',bubbles:true,cancelable:true}));
+      `);
+      await browser.waitUntil(
+        async () =>
+          webviewCheck(`
+        return document.activeElement === [...document.querySelectorAll('[role="listbox"] [role="option"]')].at(-1);
+      `),
+        { timeout: 5000, timeoutMsg: "End did not focus the last option" },
+      );
+      await browser.execute(`
+        const item = document.activeElement;
+        for (const type of ['keydown', 'keyup']) item.dispatchEvent(new KeyboardEvent(type, {key:'Enter',code:'Enter',bubbles:true,cancelable:true}));
+      `);
+      // A closed popup can still have a mounted list. Check the user-facing state.
+      await $('#service-version[aria-expanded="false"]').waitForExist({ timeout: 5000 });
+      await $('[data-slot="select-content"] [role="listbox"]').waitForDisplayed({
+        reverse: true,
+        timeout: 5000,
+      });
+      // The trigger also contains the decorative arrow, hidden from assistive technology.
+      const selected = $('#service-version [data-slot="select-value"]');
+      expect((await selected.getText()).trim()).toBe(last);
+      await screenshot("database-selected");
+    } finally {
+      await browser.execute("document.getElementById('e2e-list-height')?.remove()");
+    }
+    await $("button=Cancel").click();
+    await $('[role="dialog"]').waitForExist({ reverse: true });
+    await $("button=Add Database").waitForDisplayed();
+  });
+
+  it("switches SSH authentication and cancels without contacting a server", async () => {
+    await $('[data-sidebar="menu-button"][href="/servers"]').click();
+    await settle("Servers");
+    await $("button=Add server").click();
+    const custom = $("button*=Custom SSH");
+    await custom.waitForDisplayed();
+    await expect($("button*=Cloud provider")).toBeDisabled();
+    await custom.click();
+    const password = $("button=Password");
+    await password.waitForDisplayed();
+    await password.click();
+    await $('input[name="password"][type="password"]').waitForExist();
+    await $('input[name="sudoPassword"][type="password"]').waitForExist();
+    expect(await password.getAttribute("aria-pressed")).toBe("true");
+    const port = $('input[name="port"]');
+    await port.setValue("65536");
+    await leaveField("port");
+    await $('input[name="port"][aria-invalid="true"]').waitForExist();
+    await screenshot("ssh-invalid-port");
+    await $("button=SSH agent").click();
+    await $('input[name="password"]').waitForExist({ reverse: true });
+    await $("button=Cancel").click();
+    await $('[role="dialog"]').waitForExist({ reverse: true });
+    await showsContent("Servers", ["No servers"]);
+  });
 
   it("adds a domain process on the project page and persists its port", async () => {
     // The native directory picker is outside WebDriver. Seed only the project
@@ -217,8 +459,10 @@ describe("first launch", () => {
       await $("button=Add process").click();
       await $('input[name="name"]').setValue("web");
       await $('input[name="command"]').setValue("npm run dev");
-      await $('input[name="port"]').setValue("3123");
       await $('input[name="domain"]').click();
+      await $("form").$("button=Save").click();
+      await $('input[name="port"][aria-invalid="true"]').waitForExist();
+      await $('input[name="port"]').setValue("3123");
       await screenshot("project-process");
       await $("form").$("button=Save").click();
       await $('button[aria-label="Edit web"]').waitForDisplayed();

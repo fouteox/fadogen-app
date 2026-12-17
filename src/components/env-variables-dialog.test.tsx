@@ -1,3 +1,4 @@
+import "@/i18n";
 import { afterEach, describe, expect, test } from "bun:test";
 import { getDefaultNormalizer, screen, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";

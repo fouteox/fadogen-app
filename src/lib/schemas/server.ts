@@ -1,3 +1,4 @@
+import { parsePort } from "@/lib/port-input";
 import { z } from "zod/v4";
 import { formOptions } from "@tanstack/react-form";
 import type { TunnelConfigParams } from "@/types";
@@ -64,13 +65,7 @@ export const customServerSchema = z
     name: z.string().trim().min(1, "required"),
     ip: z.string().trim().min(1, "required"),
     username: z.string(),
-    port: z
-      .string()
-      .refine(
-        (value) =>
-          value === "" || (/^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 65535),
-        "sshPortRange",
-      ),
+    port: z.string().refine((value) => value === "" || parsePort(value) !== null, "sshPortRange"),
     authMethod: z.enum(["agent", "password"]),
     agentKey: z.string(),
     password: z.string(),

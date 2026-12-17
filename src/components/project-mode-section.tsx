@@ -124,11 +124,9 @@ export function ProjectModeSection({ project }: { project: Project }) {
 
   return (
     <div>
-      <h2 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-        {t("Mode")}
-      </h2>
+      <h2 className="border-b pb-2 text-sm font-semibold">{t("Mode")}</h2>
       <div className="divide-y divide-border">
-        <div className="flex items-center justify-between py-3.5">
+        <div className="flex items-center justify-between py-2.5">
           <div className="min-w-0">
             <span className="text-sm">{t("Local mode")}</span>
             <p className="text-xs text-muted-foreground">
@@ -143,7 +141,12 @@ export function ProjectModeSection({ project }: { project: Project }) {
           <div className="flex items-center gap-1">
             {isBusy && <Loader2 className="size-3 animate-spin" />}
             <Select value={project.mode} onValueChange={(value) => void handleChange(value)}>
-              <SelectTrigger size="sm" className="w-32" disabled={isBusy}>
+              <SelectTrigger
+                aria-label={t("Local mode")}
+                size="sm"
+                className="w-32"
+                disabled={isBusy}
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -156,12 +159,12 @@ export function ProjectModeSection({ project }: { project: Project }) {
           </div>
         </div>
         {copyPhase !== undefined && (
-          <div className="py-3.5">
+          <div className="py-2.5">
             <p className="text-xs text-muted-foreground">{dataCopyPhaseLabel(t, copyPhase)}</p>
           </div>
         )}
         {unavailable !== null && project.mode === DEV_MODE.NATIVE && (
-          <div className="py-3.5">
+          <div className="py-2.5">
             <p className="text-xs text-muted-foreground">{unavailable}</p>
           </div>
         )}

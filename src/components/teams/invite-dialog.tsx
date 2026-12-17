@@ -45,7 +45,7 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
   const [joinerName, setJoinerName] = useState("");
   const [code, setCode] = useState("");
 
-  const { hasCopied, copy } = useCopyToClipboard();
+  const { hasCopied, copy, reset } = useCopyToClipboard();
   const [deadline, setDeadline] = useState<number | null>(null);
   const { formatted, isExpired } = useCountdown(deadline);
 
@@ -55,6 +55,7 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
   const isLoading = generateMutation.isPending || verifyMutation.isPending;
 
   useDialogReset(open, () => {
+    reset();
     setStep("generate");
     setInviteCode("");
     setInviteId(null);
@@ -67,13 +68,13 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
   });
 
   useEffect(() => {
-    if (!open || !inviteId) return;
+    if (!open || !inviteId || step !== "generate" || isExpired) return;
 
     let cancelled = false;
     let unlisten: UnlistenFn | undefined;
     events.inviteJoinRequestReceived
       .listen((event) => {
-        if (event.payload.inviteId === inviteId) {
+        if (!cancelled && event.payload.inviteId === inviteId) {
           setJoinerName(event.payload.displayName);
           setStep("verify");
           setDeadline(Date.now() + event.payload.timeoutSecs * 1000);
@@ -88,7 +89,7 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
       cancelled = true;
       unlisten?.();
     };
-  }, [open, inviteId]);
+  }, [open, inviteId, step, isExpired]);
 
   function stepDescription(): string {
     switch (step) {
@@ -101,17 +102,31 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
     }
   }
 
+  const cancelPending = (id: string) => {
+    void cancelInvitation(id).catch(() => logError("Failed to cancel pending invitation"));
+  };
+
   const handleClose = () => {
+    if (isLoading) return;
     // Only cancel a still-pending invitation. Once it has been accepted
     // (step "result"), the member is finalized and must not be cancelled,
     // this also covers Escape/overlay dismissals routed through `onOpenChange`.
     if (inviteId && step !== "result") {
-      void cancelInvitation(inviteId);
+      cancelPending(inviteId);
     }
     onOpenChange(false);
   };
 
   const handleGenerate = () => {
+    if (isLoading) return;
+    if (inviteId) cancelPending(inviteId);
+    reset();
+    setInviteCode("");
+    setInviteId(null);
+    setCode("");
+    setJoinerName("");
+    setDeadline(null);
+    setStep("generate");
     setError(null);
     generateMutation.mutate(teamId, {
       onSuccess: (result) => {
@@ -129,7 +144,7 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
 
   const handleVerify = (codeValue?: string) => {
     const finalCode = codeValue ?? code;
-    if (!inviteId || finalCode.length !== 6) return;
+    if (isLoading || isExpired || !inviteId || finalCode.length !== 6) return;
     setError(null);
     verifyMutation.mutate(
       { inviteId, code: finalCode },
@@ -176,34 +191,42 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
             </Button>
           )}
 
-          {step === "generate" && inviteCode && (
+          {step === "generate" && inviteCode && !isExpired && (
             <>
               <div className="flex gap-2">
-                <Input value={inviteCode} readOnly className="font-mono text-xs" />
+                <Input
+                  aria-label={t("Invitation code")}
+                  value={inviteCode}
+                  readOnly
+                  className="font-mono text-xs"
+                />
                 <Button
                   variant="outline"
                   size="icon"
+                  aria-label={hasCopied ? t("Copied!") : t("Copy")}
                   onClick={() => copy(inviteCode)}
                   className="shrink-0"
                 >
                   {hasCopied ? <Check className="size-4" /> : <Copy className="size-4" />}
                 </Button>
               </div>
-              {!isExpired && (
-                <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <Spinner />
-                  {t("Waiting for the invitee to connect...")}
-                  <span className="ml-auto font-mono tabular-nums">{formatted}</span>
-                </div>
-              )}
+              <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                <Spinner />
+                {t("Waiting for the invitee to connect...")}
+                <span className="ml-auto font-mono tabular-nums">{formatted}</span>
+              </div>
             </>
           )}
 
           {step === "verify" && !isExpired && (
             <>
               <div className="flex flex-col items-center gap-2">
-                <Label htmlFor="invite-code">{t("Enter the 6-digit code")}</Label>
+                <Label htmlFor="invite-code" id="invite-code-label">
+                  {t("Enter the 6-digit code")}
+                  <span className="sr-only">{t("Character 1 of 6")}</span>
+                </Label>
                 <InputOTP
+                  aria-labelledby="invite-code-label"
                   length={6}
                   validationType="numeric"
                   value={code}
@@ -211,7 +234,7 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
                   onValueComplete={handleVerify}
                   disabled={isLoading}
                 >
-                  <InputOTPSlot autoFocus aria-label={t("Character 1 of 6")} />
+                  <InputOTPSlot id="invite-code" autoFocus />
                   <InputOTPSlot aria-label={t("Character 2 of 6")} />
                   <InputOTPSlot aria-label={t("Character 3 of 6")} />
                   <InputOTPSlot aria-label={t("Character 4 of 6")} />
@@ -226,13 +249,18 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
           )}
 
           {(step === "generate" || step === "verify") && isExpired && (
-            <p className="text-sm text-destructive">
-              {t("Invitation expired. Please generate a new one.")}
-            </p>
+            <>
+              <p role="alert" className="text-sm text-destructive">
+                {t("Invitation expired. Please generate a new one.")}
+              </p>
+              <Button disabled={isLoading} onClick={handleGenerate}>
+                {t("Generate invitation code")}
+              </Button>
+            </>
           )}
 
           {step === "result" && (
-            <p className="text-sm text-muted-foreground">
+            <p role="status" className="text-sm text-muted-foreground">
               {t("{{name}} has been added as a member.", { name: joinerName })}
             </p>
           )}

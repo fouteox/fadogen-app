@@ -42,3 +42,46 @@ test("a manual process keeps its port and can be renamed and removed", async () 
     { id: "app", name: "next" },
   ]);
 });
+
+test("invalid process values stay editable and never reach the backend", async () => {
+  const writes: unknown[] = [];
+  mockIPC((cmd, args) => {
+    if (cmd === "manual_processes" || cmd === "project_processes") return [];
+    writes.push([cmd, args]);
+    return null;
+  });
+  await renderWithProviders(<ManualProcesses id="app" />, { language: "en" });
+  fireEvent.click(await screen.findByRole("button", { name: "Add process" }));
+  const name = screen.getByLabelText("Process name");
+  const command = screen.getByLabelText("Command");
+  const port = screen.getByLabelText("Port");
+  const save = screen.getByRole("button", { name: "Save" });
+  function rejected(field: HTMLElement, value: string) {
+    fireEvent.change(field, { target: { value } });
+    fireEvent.click(save);
+    expect(document.activeElement === field).toBe(true);
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(field.getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
+  }
+  rejected(name, "  ");
+  rejected(name, " dev:server ");
+  fireEvent.change(name, { target: { value: " web " } });
+  rejected(command, "   ");
+  fireEvent.change(command, { target: { value: " npm run dev " } });
+  fireEvent.click(screen.getByLabelText("Serve on the project domain"));
+  for (const value of ["", "0", "1e3", "80.5", "65536"]) rejected(port, value);
+  expect(writes).toEqual([]);
+  fireEvent.change(port, { target: { value: "65535" } });
+  fireEvent.click(save);
+  await screen.findByRole("button", { name: "Add process" });
+  expect(writes).toEqual([
+    [
+      "save_project_process",
+      {
+        id: "app",
+        previous: null,
+        process: { name: "web", command: "npm run dev", port: 65535, serves_domain: true },
+      },
+    ],
+  ]);
+});

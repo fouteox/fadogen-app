@@ -38,7 +38,9 @@ export function useUpdateSettings() {
     onMutate: async (updates) => {
       await queryClient.cancelQueries({ queryKey: settingsKeys.all });
       const previous = queryClient.getQueryData<Settings>(settingsKeys.all);
-      if (previous) {
+      // Optimistically completing onboarding would unmount the recovery form
+      // before a failed write can be retried.
+      if (previous && !updates.onboardingCompleted) {
         queryClient.setQueryData(settingsKeys.all, { ...previous, ...updates });
       }
       return { previous };
@@ -59,8 +61,8 @@ export function useSetLanguage() {
 
   return useMutation({
     mutationFn: async (language: Language) => {
-      await i18n.changeLanguage(language);
       await updateSettings.mutateAsync({ language });
+      await i18n.changeLanguage(language);
       await updateTrayMenu();
     },
   });

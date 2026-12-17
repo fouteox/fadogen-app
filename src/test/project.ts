@@ -24,3 +24,11 @@ export function projectFixture(mode: DevMode = DEV_MODE.NATIVE): Project {
     updated_at: "2026-09-18T00:00:00Z",
   };
 }
+
+export const project: Project = {
+  ...projectFixture(),
+  id: "project",
+  path: "/work/app",
+  php_version: "default",
+  mode_notice_acknowledged: false,
+};

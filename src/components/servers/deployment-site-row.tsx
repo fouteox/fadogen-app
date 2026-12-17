@@ -5,6 +5,7 @@ import type { DeploymentSite, SiteDeployment } from "@/bindings";
 interface Props {
   site: DeploymentSite;
   observed?: SiteDeployment;
+  selected: boolean;
   removing: boolean;
   statusAvailable: boolean;
   pending: boolean;
@@ -16,6 +17,7 @@ interface Props {
 export function DeploymentSiteRow({
   site,
   observed,
+  selected,
   removing,
   statusAvailable,
   pending,
@@ -25,7 +27,11 @@ export function DeploymentSiteRow({
 }: Props) {
   const { t } = useTranslation();
   return (
-    <div className="flex flex-col items-start justify-between gap-3 rounded-md border p-3 sm:flex-row sm:items-center">
+    <div
+      role="group"
+      aria-label={site.configuration.domain}
+      className="flex flex-col items-start justify-between gap-3 rounded-md border p-3 @[46rem]:flex-row @[46rem]:items-center"
+    >
       <div className="min-w-0 text-xs">
         <p className="font-medium">
           {site.configuration.id} · {t("Production")}
@@ -47,8 +53,14 @@ export function DeploymentSiteRow({
                 : t("Server status unavailable; the shared configuration is saved."))}
         </p>
       </div>
-      <div className="flex shrink-0 flex-wrap gap-2">
-        <Button size="sm" variant="outline" disabled={pending || removing} onClick={onSelect}>
+      <div className="flex max-w-full shrink-0 flex-wrap gap-2">
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={pending || removing}
+          onClick={onSelect}
+          aria-pressed={selected}
+        >
           {t("Select site")}
         </Button>
         <Button
@@ -56,6 +68,7 @@ export function DeploymentSiteRow({
           variant="outline"
           disabled={pending || removing || !observed?.previousImage}
           onClick={onRollback}
+          title={observed?.previousImage || undefined}
         >
           {t("Rollback")}
         </Button>

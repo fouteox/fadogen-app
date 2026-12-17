@@ -32,5 +32,10 @@ export function useCopyToClipboard(timeout = 2000) {
     [timeout],
   );
 
-  return { hasCopied, copy };
+  const reset = useCallback(() => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = null;
+    setHasCopied(false);
+  }, []);
+  return { hasCopied, copy, reset };
 }

@@ -20,7 +20,8 @@ interface OpenInIdeButtonProps {
 
 export function OpenInIdeButton({ projectPath }: OpenInIdeButtonProps) {
   const { t } = useTranslation();
-  const { data: installedIdes = [] } = useInstalledIdes();
+  const editors = useInstalledIdes();
+  const { data: installedIdes = [] } = editors;
   const { data: settings } = useSettings();
   const updateSettings = useUpdateSettings();
 
@@ -32,18 +33,30 @@ export function OpenInIdeButton({ projectPath }: OpenInIdeButtonProps) {
   const handleOpen = async (ide: IdeInfo) => {
     try {
       await openInIde(ide.id, projectPath);
+      return true;
     } catch (error) {
       toast.error(getErrorMessage(error, t("Failed to open editor")));
+      return false;
     }
   };
 
   const handleSelect = async (ide: IdeInfo) => {
-    await handleOpen(ide);
+    if (!(await handleOpen(ide))) return;
     if (preferredIde !== ide.id) {
-      await updateSettings.mutateAsync({ preferredIde: ide.id });
+      updateSettings.mutate(
+        { preferredIde: ide.id },
+        { onError: () => toast.error(t("Failed to save")) },
+      );
     }
   };
 
+  if (editors.isLoading) return <span role="status">{t("Loading...")}</span>;
+  if (editors.isError && !installedIdes.length)
+    return (
+      <Button variant="outline" size="sm" onClick={() => editors.refetch()}>
+        {t("Retry")}
+      </Button>
+    );
   if (installedIdes.length === 0) {
     return <span className="text-sm text-muted-foreground">{t("No editor found")}</span>;
   }
@@ -62,7 +75,12 @@ export function OpenInIdeButton({ projectPath }: OpenInIdeButtonProps) {
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
-              <Button variant="outline" size="sm" className="rounded-l-none border-l-0 px-1.5">
+              <Button
+                aria-label={t("Open in Editor")}
+                variant="outline"
+                size="sm"
+                className="rounded-l-none border-l-0 px-1.5"
+              >
                 <ChevronDown className="size-3.5" />
               </Button>
             }

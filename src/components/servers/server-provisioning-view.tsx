@@ -43,11 +43,11 @@ export function ServerProvisioningView({
 
   if (phase === "waiting-for-ip") {
     return (
-      <div className="flex min-h-0 flex-1 flex-col gap-4 pt-2">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pt-2">
         <SummaryLine server={server} />
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
           <Spinner className="size-6" />
-          <p className="text-muted-foreground text-sm">
+          <p role="status" className="text-muted-foreground text-sm">
             {t("Waiting for the provider to assign an IP address...")}
           </p>
         </div>
@@ -56,13 +56,13 @@ export function ServerProvisioningView({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 pt-2">
+    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pt-2">
       <SummaryLine server={server} />
 
       {/* Live progress is shown only for an actually-active run, never to a
           member idly viewing a not-yet-provisioned server, who has no run. */}
       {canCancel && (
-        <p className="text-muted-foreground truncate text-sm" aria-live="polite">
+        <p className="text-muted-foreground [overflow-wrap:anywhere] text-sm" aria-live="polite">
           {progress || t("Starting...")}
         </p>
       )}

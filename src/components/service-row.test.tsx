@@ -53,11 +53,10 @@ describe("datastore package updates", () => {
   });
 
   test("never grays the update out for a mode", async () => {
-    // A database is pilotable whatever the projects run in (ADR 0025):
-    // `disabled` sits between the title and the class when the button is
-    // grayed out.
-    const html = await renderService();
-    expect(html).toContain('title="Update" class=');
+    const markup = document.createElement("div");
+    markup.innerHTML = await renderService();
+    const update = markup.querySelector<HTMLButtonElement>('button[aria-label="Update"]');
+    expect(update?.disabled).toBe(false);
   });
 });
 

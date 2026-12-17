@@ -21,13 +21,15 @@ export function ProjectRow({ project, activity }: ProjectRowProps) {
 
       <div className="relative flex items-center gap-3 px-4 py-2">
         <span className="text-sm font-medium truncate">{project.name}</span>
-        <span className="flex-1" />
+        <span className="ml-auto max-w-1/2 truncate text-xs text-muted-foreground">
+          {project.local_url}
+        </span>
         {activity && (
-          <span className="text-xs text-muted-foreground">
+          <span className="shrink-0 text-xs text-muted-foreground">
             {activity.state === "running" ? t("Running") : t("Starting")}
           </span>
         )}
-        <ChevronRight className="size-4 text-foreground/30" />
+        <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
       </div>
     </Link>
   );

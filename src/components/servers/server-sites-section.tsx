@@ -56,6 +56,7 @@ export function ServerSitesSection({ server }: { server: Server }) {
   const selected = sharedSites.find(({ site }) => site.id === selectedId);
   const selectedSite = selected?.site;
   const canDeploy = selected && !selected.removing;
+  const deployReady = canDeploy && confirmed && image.trim().length > 0;
   const action = useMutation({
     mutationFn: async (
       operation:
@@ -115,10 +116,10 @@ export function ServerSitesSection({ server }: { server: Server }) {
   // A refused link reads in the form it came from.
   const linkRefused =
     action.isError && typeof action.variables === "object" && "link" in action.variables;
-  const sectionError = (linkRefused ? null : action.error) ?? sites.error;
+  const sectionError = (linkRefused || siteToRemove ? null : action.error) ?? sites.error;
 
   return (
-    <Card className="gap-3 p-4">
+    <Card className="@container gap-3 p-4 [overflow-wrap:anywhere]">
       <CardTitle className="text-sm">{t("Sites")}</CardTitle>
       <CardDescription className="text-xs">
         {t("Deploy an exposed HTTP application, then roll back to its previous image.")}
@@ -138,6 +139,7 @@ export function ServerSitesSection({ server }: { server: Server }) {
             <DeploymentSiteRow
               key={site.id}
               site={site}
+              selected={selectedId === site.id}
               observed={observed}
               removing={removing}
               statusAvailable={sites.isSuccess}
@@ -190,7 +192,9 @@ export function ServerSitesSection({ server }: { server: Server }) {
             </DialogContent>
           </Dialog>
           <details className="rounded-md border p-3 text-sm">
-            <summary>{t("Prepare the production proxy")}</summary>
+            <summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-2">
+              {t("Prepare the production proxy")}
+            </summary>
             <div className="mt-3 flex flex-col gap-2">
               <p className="text-xs text-muted-foreground">
                 {t(
@@ -201,11 +205,12 @@ export function ServerSitesSection({ server }: { server: Server }) {
               <Input
                 id="proxy-image"
                 value={proxyImage}
+                disabled={action.isPending}
                 onChange={(event) => setProxyImage(event.target.value)}
                 placeholder="ghcr.io/owner/fadogen-caddy:sha-…"
               />
               <Button
-                disabled={action.isPending || !proxyImage}
+                disabled={action.isPending || !proxyImage.trim()}
                 onClick={() => action.mutate("prepare")}
               >
                 {t("Prepare proxy")}
@@ -217,11 +222,11 @@ export function ServerSitesSection({ server }: { server: Server }) {
               className="flex flex-col gap-3"
               onSubmit={(event) => {
                 event.preventDefault();
-                if (action.isPending || !confirmed || !canDeploy) return;
+                if (action.isPending || !deployReady) return;
                 action.mutate("deploy");
               }}
             >
-              <div className="space-y-2 rounded-md border p-3 text-xs">
+              <div className="space-y-2 rounded-md border bg-muted/30 p-3 text-xs">
                 <p className="font-medium">
                   {selectedSite.configuration.id} · {t("Production")}
                 </p>
@@ -259,20 +264,25 @@ export function ServerSitesSection({ server }: { server: Server }) {
                 id="deploy-image"
                 required
                 value={image}
-                onChange={(event) => setImage(event.target.value)}
+                disabled={action.isPending}
+                onChange={(event) => {
+                  setImage(event.target.value);
+                  setConfirmed(false);
+                }}
                 placeholder="ghcr.io/owner/repository:…"
               />
               <label className="flex items-start gap-2 text-xs">
                 <input
                   type="checkbox"
                   checked={confirmed}
+                  disabled={action.isPending || !image.trim()}
                   onChange={(event) => setConfirmed(event.target.checked)}
                 />
                 {t(
                   "This image needs no secrets, persistent storage or migrations, and its readiness route returns HTTP 200.",
                 )}
               </label>
-              <Button type="submit" disabled={action.isPending || !confirmed || !canDeploy}>
+              <Button type="submit" disabled={action.isPending || !deployReady}>
                 {action.isPending ? t("Working…") : t("Deploy image")}
               </Button>
             </form>
@@ -284,7 +294,9 @@ export function ServerSitesSection({ server }: { server: Server }) {
             />
           )}
           <details className="rounded-md border p-3 text-sm">
-            <summary>{t("GitHub Actions deployment")}</summary>
+            <summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-2">
+              {t("GitHub Actions deployment")}
+            </summary>
             <div className="mt-3 flex flex-col gap-2">
               <p className="text-xs text-muted-foreground">
                 {t(
@@ -299,7 +311,11 @@ export function ServerSitesSection({ server }: { server: Server }) {
                 {t("Generate workflow")}
               </Button>
               {workflow && canDeploy && (
-                <Button variant="outline" onClick={() => action.mutate("export")}>
+                <Button
+                  variant="outline"
+                  disabled={action.isPending}
+                  onClick={() => action.mutate("export")}
+                >
                   {t("Download workflow")}
                 </Button>
               )}
@@ -315,12 +331,14 @@ export function ServerSitesSection({ server }: { server: Server }) {
               <Input
                 id="deploy-key"
                 value={publicKey}
+                spellCheck={false}
+                disabled={action.isPending}
                 onChange={(event) => setPublicKey(event.target.value)}
                 placeholder="ssh-ed25519 …"
               />
               <Button
                 variant="outline"
-                disabled={action.isPending || !canDeploy || !publicKey}
+                disabled={action.isPending || !canDeploy || !publicKey.trim()}
                 onClick={() => action.mutate("key")}
               >
                 {t("Install restricted deployment key")}

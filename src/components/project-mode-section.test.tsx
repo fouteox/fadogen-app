@@ -93,7 +93,7 @@ describe("what entering the Container mode announces", () => {
     });
     // The popup positions itself in a promise of its own, settled here.
     await act(async () => {
-      fireEvent.click(screen.getByRole("combobox"));
+      fireEvent.click(screen.getByRole("combobox", { name: "Local mode" }));
     });
     // Base UI only commits a mouse click that started on the item itself.
     const option = await screen.findByRole("option", { name: "Container" });

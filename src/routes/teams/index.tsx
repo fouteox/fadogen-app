@@ -39,7 +39,7 @@ function TeamsPage() {
         }
       />
 
-      <div className="flex-1 overflow-y-auto px-2">
+      <div className="flex-1 overflow-y-auto p-4">
         <div className="flex flex-col gap-2">
           {teams.map((team) => (
             <TeamCard key={team.id} team={team} />

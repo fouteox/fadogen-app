@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
@@ -50,7 +51,7 @@ function ServersPage() {
     return (
       <div className="flex flex-1 flex-col">
         <Toolbar title={t("Servers")} />
-        <div className="flex-1 overflow-y-auto px-2 space-y-4">
+        <div className="flex-1 overflow-y-auto p-4 space-y-4">
           <Empty className="border">
             <EmptyHeader>
               <EmptyMedia variant="icon">
@@ -70,8 +71,9 @@ function ServersPage() {
       <Toolbar
         title={t("Servers")}
         actions={
-          isAdmin && (
-            <GlassIconButton onClick={() => setChoiceOpen(true)}>
+          isAdmin &&
+          servers.length > 0 && (
+            <GlassIconButton title={t("Add server")} onClick={() => setChoiceOpen(true)}>
               <Plus className="size-4" />
             </GlassIconButton>
           )
@@ -79,7 +81,7 @@ function ServersPage() {
       />
 
       {servers.length === 0 ? (
-        <div className="flex-1 overflow-y-auto px-2 space-y-4">
+        <div className="flex-1 overflow-y-auto p-4 space-y-4">
           <Empty className="border">
             <EmptyHeader>
               <EmptyMedia variant="icon">
@@ -92,10 +94,16 @@ function ServersPage() {
                   : t("No servers have been added yet.")}
               </EmptyDescription>
             </EmptyHeader>
+            {isAdmin && (
+              <Button onClick={() => setChoiceOpen(true)}>
+                <Plus className="size-4" />
+                {t("Add server")}
+              </Button>
+            )}
           </Empty>
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto px-2 py-2">
+        <div className="flex-1 overflow-y-auto p-4">
           <div className="flex flex-col">
             {servers.map((server) => (
               <ServerRow key={server.id} server={server} isAdmin={isAdmin} />
@@ -105,16 +113,16 @@ function ServersPage() {
       )}
 
       <AddServerChoiceDialog
-        open={choiceOpen}
+        open={isAdmin && choiceOpen}
         onOpenChange={setChoiceOpen}
         hasVpsIntegrations={hasVpsIntegrations}
         onCustom={() => setCustomOpen(true)}
         onProvider={() => setProviderOpen(true)}
       />
 
-      <CustomServerDialog open={customOpen} onOpenChange={setCustomOpen} />
+      <CustomServerDialog open={isAdmin && customOpen} onOpenChange={setCustomOpen} />
 
-      <ProviderServerDialog open={providerOpen} onOpenChange={setProviderOpen} />
+      <ProviderServerDialog open={isAdmin && providerOpen} onOpenChange={setProviderOpen} />
     </div>
   );
 }

@@ -1,0 +1,27 @@
+import type { Server } from "@/types";
+
+export const server: Server = {
+  id: "srv",
+  name: "srv",
+  provider: null,
+  ip: "203.0.113.1",
+  status: "ready",
+  providerServerId: null,
+  integrationId: null,
+  provisioningIntegrationId: null,
+  providerSshKeyId: null,
+  username: null,
+  port: 22,
+  password: null,
+  sudoPassword: null,
+  initialPrivateKey: null,
+  initialAgentPublicKey: null,
+  managedUsername: "deploy",
+  managedPrivateKey: null,
+  managedPublicKey: null,
+  adminPrivateKey: null,
+  adminPublicKey: null,
+  tunnel: null,
+  dnsProviders: [{ provider: "cloudflare", zone: "example.org" }],
+  createdAt: "2026-09-27T00:00:00Z",
+};

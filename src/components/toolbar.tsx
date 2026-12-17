@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { ChevronLeft } from "lucide-react";
 import { useRouter } from "@tanstack/react-router";
 import { GlassIconButton } from "@/components/glass-icon-button";
@@ -11,6 +12,7 @@ interface ToolbarProps {
 }
 
 export function Toolbar({ title, showBack, onBack, center, actions }: ToolbarProps) {
+  const { t } = useTranslation();
   const router = useRouter();
 
   const handleBack = () => {
@@ -22,15 +24,20 @@ export function Toolbar({ title, showBack, onBack, center, actions }: ToolbarPro
   };
 
   return (
-    <div data-tauri-drag-region className="flex h-12 shrink-0 items-center px-2">
+    <div
+      data-tauri-drag-region
+      className="flex h-13 shrink-0 items-center gap-2 border-b border-border/70 px-4"
+    >
       {/* Left: Back + Title */}
-      <div className="flex items-center gap-2 flex-1">
+      <div className="flex items-center gap-2 flex-1 min-w-0">
         {(showBack || onBack) && (
-          <GlassIconButton onClick={handleBack}>
-            <ChevronLeft className="size-6 -ml-0.5" strokeWidth={1.5} />
+          <GlassIconButton title={t("Back")} onClick={handleBack}>
+            <ChevronLeft className="size-5" strokeWidth={1.5} />
           </GlassIconButton>
         )}
-        <h1 className="text-sm font-semibold">{title}</h1>
+        <h1 title={title} className="truncate text-base font-semibold tracking-tight">
+          {title}
+        </h1>
       </div>
 
       {/* Center */}

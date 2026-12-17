@@ -120,7 +120,7 @@ describe("the Octane toggle of a project", () => {
   test("a click turns Octane on for this project", async () => {
     const { commands } = await renderSection({ octane: false, state: { state: "off" } });
 
-    fireEvent.click(screen.getByRole("switch"));
+    fireEvent.click(screen.getByRole("switch", { name: "Laravel Octane" }));
 
     await waitFor(() =>
       expect(

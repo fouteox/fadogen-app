@@ -27,3 +27,6 @@ export const APP_BINARY = path.join(
   "debug",
   process.platform === "win32" ? "fadogen.exe" : "fadogen",
 );
+
+// This step must never attach a screenshot of the generated recovery words.
+export const IDENTITY_TEST = "creates the user's identity and first team";

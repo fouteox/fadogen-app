@@ -1,7 +1,8 @@
+import { ServiceControls } from "@/components/service-controls";
 import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useState } from "react";
-import { Play, Square, Trash2, Pencil, FileCode } from "lucide-react";
+import { Trash2, Pencil, FileCode } from "lucide-react";
 import { ErrorBanner } from "@/components/error-banner";
 import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
@@ -92,7 +93,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
           showBack
           onBack={() => navigate({ to: backRoute })}
         />
-        <div className="flex-1 overflow-y-auto px-2 space-y-6">
+        <div className="flex-1 overflow-y-auto p-4 space-y-6">
           {errorBanner}
           <div className="space-y-4">
             <div className="flex items-center gap-3">
@@ -114,14 +115,6 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
   const toolbarActions = (
     <div className="flex items-center gap-1">
       <GlassIconButton
-        onClick={() => setShowRemoveDialog(true)}
-        disabled={isOperating || service.status === SERVICE_STATUS.RUNNING}
-        title={t("Remove")}
-      >
-        <Trash2 className="size-4" />
-      </GlassIconButton>
-
-      <GlassIconButton
         onClick={() => setShowCredentialsDialog(true)}
         title={t("Environment Variables")}
       >
@@ -136,15 +129,15 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
         <Pencil className="size-4" />
       </GlassIconButton>
 
-      {service.status === SERVICE_STATUS.RUNNING ? (
-        <GlassIconButton onClick={() => stop(id)} disabled={isOperating} title={t("Stop")}>
-          <Square className="size-4" />
+      <div className="ml-1 border-l pl-2">
+        <GlassIconButton
+          onClick={() => setShowRemoveDialog(true)}
+          disabled={isOperating || service.status === SERVICE_STATUS.RUNNING}
+          title={t("Remove")}
+        >
+          <Trash2 className="size-4" />
         </GlassIconButton>
-      ) : (
-        <GlassIconButton onClick={() => start(id)} disabled={isOperating} title={t("Start")}>
-          <Play className="size-4" />
-        </GlassIconButton>
-      )}
+      </div>
     </div>
   );
 
@@ -156,10 +149,15 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
         onBack={() => navigate({ to: backRoute })}
         actions={toolbarActions}
       />
-      <div className="flex flex-1 flex-col min-h-0 overflow-y-auto px-2 space-y-6">
+      <div className="flex flex-1 flex-col min-h-0 overflow-y-auto p-4 space-y-6">
         {errorBanner}
 
-        <div className="flex items-center gap-4 text-sm">
+        <ServiceControls
+          running={service.status === SERVICE_STATUS.RUNNING}
+          busy={isOperating}
+          onStart={() => start(id)}
+          onStop={() => stop(id)}
+        >
           <Badge
             variant={getServiceStatusBadgeVariant(service.status)}
             className={getServiceStatusBadgeClasses(service.status)}
@@ -170,7 +168,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
           <span className="text-muted-foreground">
             {t("Port")} {service.port}
           </span>
-        </div>
+        </ServiceControls>
 
         <SupportNotice support={service.support} />
 
@@ -179,7 +177,10 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
 
       <ConfirmDeleteDialog
         open={showRemoveDialog}
-        onOpenChange={setShowRemoveDialog}
+        onOpenChange={(open) => {
+          if (!open) setDeleteData(false);
+          setShowRemoveDialog(open);
+        }}
         title={t("Remove Service")}
         description={t("Are you sure you want to remove this service?")}
         itemLabel={`${service.displayName} ${service.major}`}

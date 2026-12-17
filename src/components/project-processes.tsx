@@ -32,7 +32,7 @@ export function ProjectProcesses({ id }: { id: string }) {
   const change = (start: boolean, name: string | null = null) => action.mutate({ start, name });
   return (
     <section className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
           {t("Processes")}
         </h2>
@@ -56,8 +56,8 @@ export function ProjectProcesses({ id }: { id: string }) {
         </p>
       )}
       {data.map(({ name, status, output }) => (
-        <div key={name} className="space-y-2 border-t pt-2">
-          <div className="flex items-center gap-2">
+        <div key={name} role="group" aria-label={name} className="space-y-2 border-t pt-2">
+          <div className="flex flex-wrap items-center gap-2 wrap-anywhere">
             <span className="text-sm font-medium">{name}</span>
             <span className="flex-1 text-xs text-muted-foreground">
               {status.state === "exited" ? status.reason : labels[status.state]}

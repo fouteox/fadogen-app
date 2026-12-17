@@ -15,7 +15,7 @@ export function AppUpdateCard() {
   const currentVersion = useUpdaterStore((s) => s.currentVersion);
   const availableVersion = useUpdaterStore((s) => s.availableVersion);
   const progress = useUpdaterStore((s) => s.progress);
-  const error = useUpdaterStore((s) => s.error);
+  const failedStep = useUpdaterStore((s) => s.failedStep);
   const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
   const startDownload = useUpdaterStore((s) => s.startDownload);
   const install = useUpdaterStore((s) => s.install);
@@ -55,8 +55,8 @@ export function AppUpdateCard() {
         )}
 
         {status === "up-to-date" && (
-          <div className="flex items-center gap-3">
-            <span className="flex items-center gap-1.5 text-sm text-success">
+          <div className="flex flex-wrap items-center gap-3">
+            <span role="status" className="flex items-center gap-1.5 text-sm text-success">
               <Check className="size-4" />
               {t("You're up to date!")}
             </span>
@@ -101,9 +101,24 @@ export function AppUpdateCard() {
           </div>
         )}
 
+        {status === "installing" && (
+          <Button disabled>
+            <Loader2 className="mr-2 size-4 animate-spin" />
+            <span role="status">{t("Installing...")}</span>
+          </Button>
+        )}
+
         {status === "error" && (
           <div className="space-y-2">
-            <FormError message={error} />
+            <FormError
+              message={
+                failedStep === "download"
+                  ? t("Could not download the update.")
+                  : failedStep === "install"
+                    ? t("Could not finish installing the update.")
+                    : t("Could not check for updates. Please try again later.")
+              }
+            />
             <Button onClick={checkForUpdates} variant="outline">
               <RefreshCw className="mr-2 size-4" />
               {t("Try again")}
