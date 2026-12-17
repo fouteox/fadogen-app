@@ -19,6 +19,22 @@ async function webviewCheck(script: string): Promise<boolean> {
   return result;
 }
 
+// A system prompt may keep the runner's WebView in the background.
+// Deliver focusout explicitly if there is no native focus to move.
+async function leaveField(id: "acme-email" | "port") {
+  const background = await webviewCheck(`
+    const input = document.getElementById('${id}');
+    if (!document.hasFocus()) {
+      input.dispatchEvent(new FocusEvent('focusout', {bubbles:true}));
+      return true;
+    }
+    input.focus();
+    input.blur();
+    return false;
+  `);
+  if (background) console.info("Synthetic focusout for " + id + " in background WebView");
+}
+
 async function screenshot(name: string): Promise<void> {
   shots += 1;
   const file = `${String(shots).padStart(2, "0")}-${name}.png`;
@@ -207,9 +223,7 @@ describe("first launch", () => {
     const email = $("#acme-email");
     await browser.execute("document.getElementById('acme-email').scrollIntoView({block:'center'})");
     await email.setValue("invalid");
-    await browser.execute(
-      "const input = document.getElementById('acme-email'); input.focus(); input.blur();",
-    );
+    await leaveField("acme-email");
     await $("#acme-email-error").waitForDisplayed();
     expect(await email.getAttribute("aria-describedby")).toBe("acme-email-error");
     const savedEmail = async (): Promise<unknown> =>
@@ -224,9 +238,7 @@ describe("first launch", () => {
     expect(await savedEmail()).toBe(null);
     const address = "native-test@example.com";
     await email.setValue(address);
-    await browser.execute(
-      "const input = document.getElementById('acme-email'); input.focus(); input.blur();",
-    );
+    await leaveField("acme-email");
     await browser.waitUntil(async () => (await savedEmail()) === address);
     await $("#acme-email-error").waitForExist({ reverse: true });
     await screenshot("settings-acme");
@@ -241,14 +253,19 @@ describe("first launch", () => {
     await create.waitForEnabled();
     await create.click();
     await $("#project-name-error").waitForDisplayed();
-    await $('#new-project [aria-invalid="true"]:focus').waitForExist();
-    expect(
-      await browser.execute(`
+    // A native system prompt can own the window focus. Check where the
+    // app put focus inside its document independently from CSS :focus.
+    const foreground = await webviewCheck("return document.hasFocus()");
+    console.info("Project form WebView foreground: " + foreground);
+    await browser.waitUntil(
+      () =>
+        webviewCheck(`
       const first = document.querySelector('#new-project [aria-invalid="true"]');
-      const message = document.getElementById(first.getAttribute('aria-describedby'));
-      return first === document.activeElement && !!message?.textContent.trim();
+      const message = document.getElementById(first?.getAttribute('aria-describedby'));
+      return !!first && first === document.activeElement && !!message?.textContent.trim();
     `),
-    ).toBe(true);
+      { timeout: 10000, timeoutMsg: "First invalid field is not active or lacks a description" },
+    );
     await screenshot("project-validation");
   });
 
@@ -352,9 +369,7 @@ describe("first launch", () => {
     expect(await password.getAttribute("aria-pressed")).toBe("true");
     const port = $('input[name="port"]');
     await port.setValue("65536");
-    await browser.execute(
-      "const input = document.getElementById('port'); input.focus(); input.blur();",
-    );
+    await leaveField("port");
     await $('input[name="port"][aria-invalid="true"]').waitForExist();
     await screenshot("ssh-invalid-port");
     await $("button=SSH agent").click();
