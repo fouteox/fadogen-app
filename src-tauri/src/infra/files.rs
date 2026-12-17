@@ -6,6 +6,23 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
+/// Keep the previous export until the replacement has been fully written.
+/// Never move a user file aside on a failed rename, even on Windows.
+pub fn save_export(target: &Path, contents: &[u8]) -> io::Result<()> {
+    stage_export(target, |file| file.write_all(contents))
+}
+
+fn stage_export(target: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    let dir = target
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing export directory"))?;
+    let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+    write(staged.as_file_mut())?;
+    staged.as_file().sync_all()?;
+    staged.persist(target).map_err(|error| error.error)?;
+    Ok(())
+}
+
 /// Whether an installed file must be runnable.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -198,6 +215,51 @@ fn remove_set_aside(target: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_export_preserves_the_previous_backup_and_removes_partial_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("user.fadogen");
+        std::fs::write(&target, b"previous").unwrap();
+        let error = stage_export(&target, |file| {
+            file.write_all(b"partial")?;
+            Err(io::Error::from(io::ErrorKind::StorageFull))
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        assert_eq!(std::fs::read(&target).unwrap(), b"previous");
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn replacing_an_export_keeps_other_links_intact() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("user.fadogen");
+        let archive = temp.path().join("archive.fadogen");
+        std::fs::write(&target, b"previous").unwrap();
+        std::fs::hard_link(&target, &archive).unwrap();
+        save_export(&target, b"replacement").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"replacement");
+        assert_eq!(std::fs::read(&archive).unwrap(), b"previous");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(target).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn an_export_refused_at_rename_leaves_no_temporary_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("folder");
+        std::fs::create_dir(&target).unwrap();
+        assert!(save_export(&target, b"replacement").is_err());
+        assert!(target.is_dir());
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn writes_a_missing_file_and_its_directory() {

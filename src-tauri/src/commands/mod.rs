@@ -42,8 +42,14 @@ pub(crate) async fn save_text_file(
         let destination = path
             .as_path()
             .ok_or_else(|| InfraError::Path("Invalid save path".into()))?;
-        tokio::fs::write(destination, content).await?;
-        return Ok(Some(destination.display().to_string()));
+        let destination = destination.to_owned();
+        let saved = tokio::task::spawn_blocking(move || {
+            crate::infra::files::save_export(&destination, content.as_bytes())?;
+            Ok::<_, std::io::Error>(destination)
+        })
+        .await
+        .map_err(|error| InfraError::Path(format!("Export task failed: {error}")))??;
+        return Ok(Some(saved.display().to_string()));
     }
     Ok(None)
 }
