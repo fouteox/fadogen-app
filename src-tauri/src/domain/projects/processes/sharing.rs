@@ -1,8 +1,9 @@
 use super::{Records, Status, Supervisor};
-use crate::domain::services::core::supervised::{PortHolders, port_holders};
+use crate::domain::services::core::port_check::listening_socket_holders;
+use crate::domain::services::core::supervised::{PortHolders, holders_of, port_holders};
 use parking_lot::Mutex;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 const VITE: &str = "dev:vite";
@@ -22,11 +23,47 @@ fn local_port(text: &str) -> Option<u16> {
     local.then(|| url.port_or_known_default()).flatten()
 }
 
+/// Where the Laravel Vite plugin writes the address of its server.
+const HOT: &str = "public/hot";
+
 pub async fn hot(root: &Path) -> io::Result<Option<String>> {
-    match tokio::fs::read_to_string(root.join("public/hot")).await {
+    match tokio::fs::read_to_string(root.join(HOT)).await {
         Ok(text) => Ok(local_port(&text).map(|_| text)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
+    }
+}
+
+/// The address in `public/hot` that no server answers once a process has
+/// stopped. A forced stop cannot run the exit hook of the plugin, and a page
+/// that finds the file looks for its assets on a server that is gone.
+pub(super) struct Address {
+    path: PathBuf,
+    text: String,
+}
+
+impl Address {
+    /// The address a project serves its assets from, when the processes that
+    /// answer it all satisfy `stopping`, or when nothing answers it any more.
+    /// The address of a server somebody else runs is not ours to withdraw.
+    pub(super) fn ending_with(root: &Path, stopping: impl Fn(u32) -> bool) -> Option<Self> {
+        let path = root.join(HOT);
+        let text = std::fs::read_to_string(&path).ok()?;
+        let sockets = listening_socket_holders(local_port(&text)?).ok()?;
+        matches!(
+            holders_of(sockets, stopping),
+            PortHolders::Free | PortHolders::Server
+        )
+        .then_some(Self { path, text })
+    }
+
+    /// Removes the address, unless another server wrote its own meanwhile.
+    pub(super) fn withdraw(self) {
+        if std::fs::read_to_string(&self.path).is_ok_and(|text| text == self.text)
+            && let Err(error) = std::fs::remove_file(&self.path)
+        {
+            log::warn!("Could not remove {}: {error}", self.path.display());
+        }
     }
 }
 
@@ -147,5 +184,73 @@ mod tests {
         processes.stop("site", None);
         drop(guard);
         assert!(processes.views("site").is_empty());
+    }
+
+    /// Starts a listener that names its own address in `public/hot`, as the
+    /// Laravel Vite plugin does, and waits for that address.
+    async fn start_vite(processes: &Supervisor, root: &Path) -> std::path::PathBuf {
+        use std::time::Duration;
+        std::fs::create_dir_all(root.join("public")).unwrap();
+        let marker = root.join("public/hot");
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--ignored",
+            "--exact",
+            "domain::projects::processes::sharing::tests::vite_listener",
+        ])
+        .current_dir(root)
+        .env("VITE_TEST_ADDRESS", &marker);
+        processes.start("site", VITE, cmd, None).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !std::fs::read_to_string(&marker).is_ok_and(|url| url.starts_with("https")) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the listener names its address");
+        marker
+    }
+
+    #[tokio::test]
+    async fn a_stopped_vite_leaves_no_address_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let processes = Supervisor::default();
+        let marker = start_vite(&processes, dir.path()).await;
+        processes.stop("site", Some(VITE));
+        assert!(!marker.exists());
+
+        let marker = start_vite(&processes, dir.path()).await;
+        processes.stop("site", None);
+        assert!(!marker.exists());
+    }
+
+    #[tokio::test]
+    async fn an_address_no_server_answers_goes_with_the_next_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let processes = Supervisor::default();
+        let marker = start_vite(&processes, dir.path()).await;
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = closed.local_addr().unwrap();
+        drop(closed);
+        std::fs::write(&marker, format!("https://{address}")).unwrap();
+        processes.stop("site", Some(VITE));
+        assert!(!marker.exists());
+    }
+
+    #[tokio::test]
+    async fn the_address_of_another_server_outlives_the_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let processes = Supervisor::default();
+        let external = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        for address in [
+            format!("https://{}", external.local_addr().unwrap()),
+            "https://vite.example.com".to_owned(),
+        ] {
+            let marker = start_vite(&processes, dir.path()).await;
+            std::fs::write(&marker, &address).unwrap();
+            processes.stop("site", Some(VITE));
+            assert_eq!(std::fs::read_to_string(&marker).unwrap(), address);
+            std::fs::remove_file(&marker).unwrap();
+        }
     }
 }
