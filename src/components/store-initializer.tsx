@@ -57,7 +57,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   const queryClient = useQueryClient();
 
   // TanStack Query for settings
-  const { data: settings, isLoading, error: settingsError } = useSettings();
+  const { data: settings, isPlaceholderData, error: settingsError } = useSettings();
   const updateSettings = useUpdateSettings();
 
   // Activate Tauri → Query bridge for event-based invalidation
@@ -87,7 +87,9 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   };
 
   useEffect(() => {
-    if (!settings || isLoading) return;
+    // The placeholder says onboarding is not completed. Read as the saved
+    // settings, it would make every launch look like the end of onboarding.
+    if (!settings || isPlaceholderData) return;
 
     const initialize = async () => {
       // Coherence check: run once at startup when onboarding is already completed
@@ -132,7 +134,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       void getCurrentWindow().show();
       setIsReady(true);
     });
-  }, [settings, isLoading, isReady, initializeTheme]);
+  }, [settings, isPlaceholderData, isReady, initializeTheme]);
 
   // Show window on settings error so user can see the error message
   useEffect(() => {
