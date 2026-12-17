@@ -1,0 +1,6 @@
+{
+  "productName": "FadogenQA",
+  "mainBinaryName": "fadogen-qa",
+  "identifier": "app.fadogen.qa674",
+  "bundle": { "createUpdaterArtifacts": false }
+}

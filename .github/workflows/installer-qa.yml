@@ -1,0 +1,183 @@
+name: Disposable installer QA
+on:
+  push:
+    branches: [codex/recette-installateurs-674]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            kind: deb
+          - runner: ubuntu-24.04-arm
+            kind: deb
+          - runner: windows-2025
+            kind: nsis
+          - runner: windows-11-arm
+            kind: nsis
+          - runner: macos-26
+            kind: dmg
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 1
+      CARGO_PROFILE_RELEASE_STRIP: debuginfo
+      CARGO_INCREMENTAL: 0
+      RUSTUP_MAX_RETRIES: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the reviewed application tree
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:src)" = "96f31883864f4215703494f5d4978a350827e153"
+          test "$(git rev-parse HEAD:src-tauri)" = "3fcfb9252e15c23c2ab37395afe6099d5668ae47"
+          test "$(git rev-parse HEAD:scripts)" = "816a7c0fb437bacbc17336b09d8fbf7da3a10482"
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          apt=(sudo apt-get -q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
+          packages=(libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libcap2-bin xdg-utils
+            xvfb xauth dbus-daemon gnome-keyring libnss3-tools pkexec polkitd)
+          for attempt in 1 2 3; do
+            if "${apt[@]}" update && "${apt[@]}" install -y --download-only "${packages[@]}"; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            echo "::warning::apt-get could not fetch every package, attempt $attempt of 3"
+            sleep 10
+          done
+          sudo env DEBIAN_FRONTEND=noninteractive "${apt[@]}" install -y "${packages[@]}"
+
+      # Same pin and reasoning as ci.yml: the compiler is whatever stable is on
+      # the day, as for the shipped binaries.
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        timeout-minutes: 10
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          key: qa-installers
+          cache-on-failure: false
+          save-if: 'false'
+
+      # aws-lc-sys assembles its x86_64 Windows sources with NASM and panics
+      # when it finds none: the prebuilt objects it publishes stand in, as in
+      # cross-target.yml.
+      - name: Use the prebuilt NASM objects of aws-lc-sys
+        if: runner.os == 'Windows' && runner.arch == 'X64'
+        run: echo "AWS_LC_SYS_PREBUILT_NASM=1" >> "$GITHUB_ENV"
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - name: Install frontend dependencies
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_WORKSPACE/node_modules/.bin" >> "$GITHUB_PATH"
+          for attempt in 1 2 3; do
+            if bun install --frozen-lockfile; then
+              exit 0
+            fi
+            echo "::warning::bun install failed (attempt ${attempt}/3)"
+            if [ "$attempt" -lt 3 ]; then sleep 10; fi
+          done
+          echo "::error::bun install failed after 3 attempts"
+          exit 1
+
+      # licenses/rust.md in every installer: the license text of each crate
+      # linked into the binary, under the accepted list of about.toml. ci.yml
+      # runs the same generation on every pull request, so a license outside
+      # that list is caught there first. Not `--locked` here: the version patch
+      # above rewrote Cargo.toml, so cargo updates the lock entry of fadogen
+      # itself, and no dependency moves with it.
+      - name: Install cargo-about
+        timeout-minutes: 5
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-about@0.9.3
+
+      - name: Rust license notices
+        timeout-minutes: 10
+        shell: bash
+        working-directory: src-tauri
+        run: |
+          mkdir -p resources/licenses
+          cargo about generate --workspace --fail about.hbs -o resources/licenses/rust.md
+
+      # The bundled binaries, set up before tauri-action so that the notices
+      # below describe the very files it bundles. Its beforeBuildCommand runs
+      # setup:binaries again and finds every resource up to date through the
+      # versions manifest. The token raises the rate limit of the GitHub
+      # releases API, which locates Mailpit and cloudflared.
+      - name: Set up bundled binaries
+        timeout-minutes: 15
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: vp run setup:binaries
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        timeout-minutes: 5
+        with:
+          go-version-file: tools/go-notices/go.mod
+          cache: false
+
+      # licenses/<component>/THIRD_PARTY.md in every installer: the license and
+      # notice files of every Go module linked into Caddy, Mailpit and
+      # cloudflared, read from the build information of the binaries just set
+      # up, so each job describes its own platform, and of the npm packages of
+      # Mailpit's web interface. ci.yml runs the same tool on every pull
+      # request, so a license outside the accepted list of
+      # tools/go-notices/config.json is caught there first.
+      - name: Go license notices
+        timeout-minutes: 15
+        shell: bash
+        working-directory: tools/go-notices
+        run: go run . -root ../..
+      - name: Build an isolated QA package
+        timeout-minutes: 55
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
+        run: |
+          set -euo pipefail
+          vp run tauri build --config "$PWD/.github/package-qa/test.json" --bundles "${{ matrix.kind }}"
+
+      - name: Test installation and profile preservation
+        timeout-minutes: 15
+        env:
+          QA_RUNNER: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            Linux)
+              dbus-run-session -- bash -c '
+                set -euo pipefail
+                printf qa | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+                xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" python3 .github/package-qa/check.py
+              '
+              ;;
+            macOS) python3 .github/package-qa/check.py ;;
+            Windows) python .github/package-qa/check.py ;;
+          esac
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: qa-${{ matrix.runner }}
+          path: qa-output/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
