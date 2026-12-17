@@ -191,8 +191,7 @@ pub async fn detect_project_server(id: String, state: State<'_, AppState>) -> Re
     }
     let project = state.projects.service.detect_server(&id).await?;
     if previous.server != project.server {
-        state.projects.processes.stop(&id, None);
-        super::services::native_octane::follow_project_ports(&state, &id).await;
+        server_changed(&state)(id).await;
     }
     Ok(project)
 }
@@ -272,6 +271,23 @@ pub async fn create_symfony_project(
     .await
 }
 
+/// What follows a project whose server changed, under the mode switch lock.
+fn server_changed(state: &AppState) -> crate::domain::projects::watcher::ServerChanged {
+    let processes = state.projects.processes.clone();
+    let pool = state.db.clone();
+    let caddy = state.caddy.running.clone();
+    let tunnels = state.tunnels.clone();
+    std::sync::Arc::new(move |id| {
+        let (processes, pool) = (processes.clone(), pool.clone());
+        let (caddy, tunnels) = (caddy.clone(), tunnels.clone());
+        Box::pin(async move {
+            processes.stop(&id, None);
+            super::services::native_octane::render_project_again(&pool, &caddy, &tunnels, &id)
+                .await;
+        })
+    })
+}
+
 /// The watcher's wiring, drawn from the live application state.
 pub(crate) fn watcher_wiring(state: &AppState) -> crate::domain::projects::watcher::WatcherWiring {
     crate::domain::projects::watcher::WatcherWiring {
@@ -281,6 +297,8 @@ pub(crate) fn watcher_wiring(state: &AppState) -> crate::domain::projects::watch
         running_fpm: state.php.running_fpm.clone(),
         caddy_running: state.caddy.running.clone(),
         deleted_cleanup: crate::commands::services::mode::deleted_project_cleanup(state),
+        mode_lock: state.mode_switch_lock.clone(),
+        server_changed: server_changed(state),
         project_errors: state.project_reconciliation_errors.clone(),
     }
 }

@@ -82,9 +82,12 @@ pub(crate) async fn apply_project_octane(
             let project = state.projects.service.get_project(id).await?;
             let proxied =
                 reconcile_project_caddyfile(&state.db, id, state.caddy.running.clone()).await;
-            let tunneled =
-                crate::commands::services::cloudflared::refresh_project_tunnel(state, &project)
-                    .await;
+            let tunneled = crate::commands::services::cloudflared::refresh_project_tunnel(
+                &state.db,
+                &state.tunnels,
+                &project,
+            )
+            .await;
             // A server is stopped only once nothing routes to it any more:
             // a failed rendering leaves it serving the old routes.
             if !octane && proxied.is_ok() && tunneled.is_ok() {

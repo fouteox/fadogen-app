@@ -85,6 +85,27 @@ impl SqliteProjectRepository {
         .await?)
     }
 
+    /// Records the server the files of a native project name now, and returns
+    /// the project when that changes it. Processes set by hand keep theirs.
+    pub async fn identify_server(
+        &self,
+        id: &str,
+        server: ProjectServer,
+    ) -> Result<Option<Project>> {
+        Ok(sqlx::query_as(
+            "UPDATE projects SET server = ?1, updated_at = ?2 \
+             WHERE id = ?3 AND server <> ?1 AND mode = ?4 \
+             AND NOT EXISTS (SELECT 1 FROM project_processes WHERE project_id = ?3) \
+             RETURNING *",
+        )
+        .bind(server)
+        .bind(crate::infra::now_rfc3339())
+        .bind(id)
+        .bind(DevMode::Native)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
     /// Creates a new project.
     pub async fn create(
         &self,
