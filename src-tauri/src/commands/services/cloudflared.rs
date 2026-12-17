@@ -107,18 +107,17 @@ async fn build_assets(state: &AppState, project: &Project) -> Result<Option<shar
         return Ok(None);
     };
     let pause = supervisor.pause_vite(&project.id, &marker);
-    if let Some(current) = sharing::hot(root).await.map_err(ProjectError::from)? {
-        if pause.is_none() || current != marker {
-            return Err(ProjectError::InvalidInput(
-                "Assets built. Stop the external Vite server before sharing.".into(),
-            )
-            .into());
-        }
-        // A forced group stop cannot run the plugin's exit hook. Only remove
-        // the unchanged marker for the listener we verified and stopped.
-        tokio::fs::remove_file(root.join("public/hot"))
-            .await
-            .map_err(ProjectError::from)?;
+    // The pause withdraws the address of the Vite it stops, so one that
+    // remains belongs to a server somebody else runs.
+    if sharing::hot(root)
+        .await
+        .map_err(ProjectError::from)?
+        .is_some()
+    {
+        return Err(ProjectError::InvalidInput(
+            "Assets built. Stop the external Vite server before sharing.".into(),
+        )
+        .into());
     }
     Ok(pause)
 }
