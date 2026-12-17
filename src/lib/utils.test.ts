@@ -426,3 +426,30 @@ describe("managed port conflicts", () => {
     );
   });
 });
+
+describe("getErrorMessage on a Rust toolchain that cannot build the project", () => {
+  afterEach(async () => {
+    await i18n.changeLanguage("en");
+  });
+
+  const refusals: AppError[] = [
+    { kind: "rustMissingXcodeTools", message: "untranslated", args: {} },
+    { kind: "rustMissingCc", message: "untranslated", args: {} },
+    { kind: "rustMissingMsvc", message: "untranslated", args: {} },
+    { kind: "rustOutdated", message: "untranslated", args: { minimum: "1.99" } },
+    { kind: "rustSelectionRequired", message: "untranslated", args: { minimum: "1.99" } },
+  ];
+
+  test.each(refusals)("says what to do in both languages for $kind", async (refusal) => {
+    const english = getErrorMessage(refusal, "fallback");
+    await i18n.changeLanguage("fr");
+    const french = getErrorMessage(refusal, "fallback");
+
+    for (const message of [english, french]) {
+      expect(message).not.toBe("untranslated");
+      expect(message).not.toContain("{{");
+      if (refusal.args.minimum) expect(message).toContain("1.99");
+    }
+    expect(french).not.toBe(english);
+  });
+});

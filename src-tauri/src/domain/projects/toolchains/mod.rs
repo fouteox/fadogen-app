@@ -28,6 +28,20 @@ pub enum RustStatus {
     SelectionRequired { minimum: String },
 }
 
+impl RustStatus {
+    /// The error that stops a build this toolchain cannot do.
+    pub(crate) fn ready(self) -> Result<()> {
+        Err(match self {
+            Self::Ready => return Ok(()),
+            Self::MissingXcodeTools => ProjectError::RustMissingXcodeTools,
+            Self::MissingCc => ProjectError::RustMissingCc,
+            Self::MissingMsvc => ProjectError::RustMissingMsvc,
+            Self::UpdateAvailable { minimum } => ProjectError::RustOutdated { minimum },
+            Self::SelectionRequired { minimum } => ProjectError::RustSelectionRequired { minimum },
+        })
+    }
+}
+
 pub(crate) fn cargo_home() -> Result<PathBuf> {
     env::var_os("CARGO_HOME")
         .map(PathBuf::from)

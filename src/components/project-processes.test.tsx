@@ -1,11 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import i18n from "@/i18n";
 import { renderWithProviders } from "@/test/render";
-import type { ProcessView } from "@/bindings";
+import type { AppError, ProcessView } from "@/bindings";
 import { ProjectProcesses } from "./project-processes";
 
-afterEach(() => clearMocks());
+afterEach(async () => {
+  clearMocks();
+  await i18n.changeLanguage("en");
+});
 
 test("a single start runs the stack and keeps process logs separate", async () => {
   const calls: unknown[] = [];
@@ -63,4 +67,23 @@ test("stopping one process leaves a start button targeting only that process", a
     ["stop_project_processes", { id: "shop", name: "dev:queue" }],
     ["start_project_processes", { id: "shop", name: "dev:queue" }],
   ]);
+});
+
+test("an outdated Rust names the version the project needs and where to update it", async () => {
+  mockIPC((cmd) => {
+    if (cmd === "project_processes") return [];
+    throw {
+      kind: "rustOutdated",
+      message:
+        "This project requires Rust {{minimum}} or later. Choose Set up Rust on the project page to update it.",
+      args: { minimum: "1.99" },
+    } satisfies AppError;
+  });
+  // An error is worded by the translator of the app, not by the one of the tree.
+  await i18n.changeLanguage("fr");
+  await renderWithProviders(<ProjectProcesses id="shop" />, { language: "fr" });
+  fireEvent.click(await screen.findByRole("button", { name: "Tout démarrer" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Ce projet nécessite Rust 1.99 ou une version ultérieure. Choisissez Configurer Rust sur la page du projet pour le mettre à jour.",
+  );
 });

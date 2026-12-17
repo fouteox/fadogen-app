@@ -62,6 +62,35 @@ impl ErrorInfo for ProjectError {
                 "Invalid input: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
+            Self::RustMissingXcodeTools => (
+                "rustMissingXcodeTools",
+                "Rust needs the Xcode Command Line Tools. Choose Set up Rust on the project page to install them.",
+                ErrorArgs::None {},
+            ),
+            Self::RustMissingCc => (
+                "rustMissingCc",
+                "A C compiler is required. Install build-essential on Debian or Ubuntu, or gcc on Fedora.",
+                ErrorArgs::None {},
+            ),
+            Self::RustMissingMsvc => (
+                "rustMissingMsvc",
+                "Install Visual Studio Build Tools with the Desktop development with C++ workload.",
+                ErrorArgs::None {},
+            ),
+            Self::RustOutdated { minimum } => (
+                "rustOutdated",
+                "This project requires Rust {{minimum}} or later. Choose Set up Rust on the project page to update it.",
+                ErrorArgs::Minimum {
+                    minimum: minimum.clone(),
+                },
+            ),
+            Self::RustSelectionRequired { minimum } => (
+                "rustSelectionRequired",
+                "Select Rust {{minimum}} or later in rust-toolchain.toml or change the active rustup override or default, then check again.",
+                ErrorArgs::Minimum {
+                    minimum: minimum.clone(),
+                },
+            ),
             Self::ServiceChangeInProgress => (
                 "serviceChangeInProgress",
                 "A database is being updated, reconfigured, stopped or removed; try again when it finishes",

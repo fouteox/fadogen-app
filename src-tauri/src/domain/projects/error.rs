@@ -20,6 +20,17 @@ pub enum ProjectError {
     #[error("Invalid input: {0}")]
     InvalidInput(String),
 
+    #[error("Rust needs the Xcode Command Line Tools")]
+    RustMissingXcodeTools,
+    #[error("Rust needs a C compiler")]
+    RustMissingCc,
+    #[error("Rust needs the Visual Studio Build Tools with the C++ workload")]
+    RustMissingMsvc,
+    #[error("This project requires Rust {minimum} or later")]
+    RustOutdated { minimum: String },
+    #[error("The Rust selected for this project is older than {minimum}")]
+    RustSelectionRequired { minimum: String },
+
     #[error("A database is being updated, reconfigured, stopped or removed")]
     ServiceChangeInProgress,
 
