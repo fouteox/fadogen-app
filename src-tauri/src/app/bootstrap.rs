@@ -253,6 +253,9 @@ pub fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error
     paths::init_resource_dir(app.handle())
         .map_err(|error| format!("Failed to initialize resource directory: {error}"))?;
 
+    // A concurrent startup must never clean up another process's pending restore.
+    app.manage(infra::files::ProfileLock::acquire(paths::app_data_dir()?)?);
+
     // Install the OS credential store as keyring-core's default before any
     // command can read or write a secret. Failures surface here (e.g., DBus
     // unavailable on a headless Linux setup) instead of being deferred to

@@ -6,6 +6,43 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
+/// The credential cache is process-local. Only one running instance may
+/// migrate, recover or change a given profile. The OS releases this lock
+/// even after a hard kill. Never unlink the file while a holder can exist.
+#[derive(Debug)]
+pub struct ProfileLock {
+    _file: File,
+}
+
+impl ProfileLock {
+    pub fn acquire(directory: &Path) -> io::Result<Self> {
+        std::fs::create_dir_all(directory)?;
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join("profile.lock"))?;
+        // A relaunch can briefly overlap the outgoing process.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { _file: file }),
+                Err(std::fs::TryLockError::Error(error)) => return Err(error),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(io::Error::new(
+                            io::ErrorKind::WouldBlock,
+                            "Fadogen is already running with this profile",
+                        ));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        }
+    }
+}
+
 /// Keep the previous export until the replacement has been fully written.
 /// Never move a user file aside on a failed rename, even on Windows.
 pub fn save_export(target: &Path, contents: &[u8]) -> io::Result<()> {
@@ -215,6 +252,20 @@ fn remove_set_aside(target: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_process_can_own_a_profile_until_it_exits() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path().join("first");
+        let guard = ProfileLock::acquire(&profile).unwrap();
+        let _other = ProfileLock::acquire(&temp.path().join("second")).unwrap();
+        assert_eq!(
+            ProfileLock::acquire(&profile).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(guard);
+        let _reopened = ProfileLock::acquire(&profile).unwrap();
+    }
 
     #[test]
     fn failed_export_preserves_the_previous_backup_and_removes_partial_bytes() {
