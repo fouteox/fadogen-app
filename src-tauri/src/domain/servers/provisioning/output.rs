@@ -5,37 +5,70 @@
 //! boundaries, plus pure helpers to turn those lines into progress labels and
 //! failure summaries. Everything here is deterministic and unit-tested.
 
-/// Reassembles complete lines from a byte stream delivered in arbitrary chunks.
+const MAX_LINE_BYTES: usize = 8192;
+const MAX_FAILURES: usize = 16;
+
+/// Stream progress and keep only a bounded summary for a nonzero exit.
 #[derive(Default)]
 pub struct LineAssembler {
     buffer: Vec<u8>,
+    truncated: bool,
+    in_recap: bool,
+    failures: Vec<String>,
 }
 
 impl LineAssembler {
-    /// Creates an empty assembler.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Feeds a chunk, invoking `on_line` once per completed line (trailing
-    /// `\r`/`\n` stripped). Incomplete trailing data is retained until the next
-    /// `push` or a final [`flush`](Self::flush).
     pub fn push<F: FnMut(&str)>(&mut self, bytes: &[u8], mut on_line: F) {
-        self.buffer.extend_from_slice(bytes);
-        while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = self.buffer.drain(..=pos).collect();
-            let text = String::from_utf8_lossy(&line);
-            on_line(text.trim_end_matches(['\r', '\n']));
+        for chunk in bytes.split_inclusive(|&b| b == b'\n') {
+            let line = chunk.strip_suffix(b"\n").unwrap_or(chunk);
+            let take = line.len().min(MAX_LINE_BYTES - self.buffer.len());
+            self.buffer.extend_from_slice(&line[..take]);
+            self.truncated |= take < line.len();
+            if chunk.ends_with(b"\n") {
+                self.emit(&mut on_line);
+            }
         }
     }
 
-    /// Emits any buffered partial line that was not newline-terminated.
     pub fn flush<F: FnMut(&str)>(&mut self, mut on_line: F) {
         if !self.buffer.is_empty() {
-            let text = String::from_utf8_lossy(&self.buffer);
-            on_line(text.trim_end_matches(['\r', '\n']));
-            self.buffer.clear();
+            self.emit(&mut on_line);
         }
+    }
+
+    fn emit(&mut self, on_line: &mut impl FnMut(&str)) {
+        let text = String::from_utf8_lossy(&self.buffer);
+        let line = text.trim_end_matches('\r');
+        if self.truncated {
+            on_line(&format!("{line} [truncated]"));
+        } else {
+            if line.contains("PLAY RECAP") {
+                self.in_recap = true;
+            } else if self.in_recap
+                && self.failures.len() < MAX_FAILURES
+                && !line.contains("***")
+                && let Some(stats) = parse_recap_line(line)
+            {
+                if stats.failed > 0 {
+                    self.failures
+                        .push(format!("{}: {} failed task(s)", stats.host, stats.failed));
+                }
+                if stats.unreachable > 0 && self.failures.len() < MAX_FAILURES {
+                    self.failures.push(format!("{}: unreachable", stats.host));
+                }
+            }
+            on_line(line);
+        }
+        self.buffer.clear();
+        self.truncated = false;
+    }
+
+    pub fn failure_summary(&self) -> Option<String> {
+        (!self.failures.is_empty()).then(|| self.failures.join("\n"))
     }
 }
 
@@ -80,29 +113,6 @@ pub fn parse_recap_line(line: &str) -> Option<RecapStats> {
         failed: stat_count(stats, "failed"),
         unreachable: stat_count(stats, "unreachable"),
     })
-}
-
-/// Summarizes failures found after the `PLAY RECAP` marker, or `None` if the
-/// run reported no failed/unreachable hosts.
-pub fn summarize_failures(lines: &[&str]) -> Option<String> {
-    let recap_idx = lines.iter().position(|l| l.contains("PLAY RECAP"))?;
-
-    let mut failures = Vec::new();
-    for line in &lines[recap_idx + 1..] {
-        if line.contains("***") || line.trim().is_empty() {
-            continue;
-        }
-        if let Some(stats) = parse_recap_line(line) {
-            if stats.failed > 0 {
-                failures.push(format!("{}: {} failed task(s)", stats.host, stats.failed));
-            }
-            if stats.unreachable > 0 {
-                failures.push(format!("{}: unreachable", stats.host));
-            }
-        }
-    }
-
-    (!failures.is_empty()).then(|| failures.join("\n"))
 }
 
 /// Extracts the integer following `key=` in an Ansible stats line.
@@ -171,6 +181,43 @@ mod tests {
             })
         );
         assert_eq!(parse_recap_line("PLAY RECAP *********"), None);
+    }
+
+    fn summarize_failures(lines: &[&str]) -> Option<String> {
+        let mut assembler = LineAssembler::new();
+        assembler.push(lines.join("\n").as_bytes(), |_| {});
+        assembler.flush(|_| {});
+        assembler.failure_summary()
+    }
+
+    #[test]
+    fn oversized_chunks_do_not_hide_the_final_unterminated_recap() {
+        let mut assembler = LineAssembler::new();
+        for _ in 0..64 {
+            assembler.push(&[b'x'; MAX_LINE_BYTES], |_| panic!("still one line"));
+        }
+        assert_eq!(assembler.buffer.len(), MAX_LINE_BYTES);
+        let lines = collect_lines(&mut assembler, b"\nPLAY RECAP ***\nhost : ok=1 failed=1");
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].ends_with("[truncated]"));
+        assembler.flush(|_| {});
+        assert_eq!(
+            assembler.failure_summary().as_deref(),
+            Some("host: 1 failed task(s)")
+        );
+    }
+
+    #[test]
+    fn stats_outside_the_recap_are_ignored_and_failure_storage_is_bounded() {
+        let mut assembler = LineAssembler::new();
+        let stats = b"host : ok=1 failed=1 unreachable=1\n";
+        assembler.push(stats, |_| {});
+        assert!(assembler.failure_summary().is_none());
+        assembler.push(b"PLAY RECAP ***\n", |_| {});
+        for _ in 0..1000 {
+            assembler.push(stats, |_| {});
+        }
+        assert_eq!(assembler.failures.len(), MAX_FAILURES);
     }
 
     #[test]

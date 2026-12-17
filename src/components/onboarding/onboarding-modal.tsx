@@ -54,6 +54,7 @@ export function OnboardingModal() {
 
   const handleComplete = async () => {
     await updateSettings.mutateAsync({ onboardingCompleted: true });
+    setState({ step: "choice", generatedIdentity: null, error: null });
   };
 
   const handleBack = () => {

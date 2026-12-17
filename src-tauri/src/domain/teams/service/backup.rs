@@ -27,16 +27,12 @@ impl TeamService {
                 continue;
             };
 
-            let peers = match peer_repo.get_peers(&row.id).await {
-                Ok(p) => p
-                    .into_iter()
-                    .map(|p| PeerBackup { node_id: p.node_id })
-                    .collect(),
-                Err(e) => {
-                    log::warn!("[Teams] Failed to load peers for team {}: {}", row.id, e);
-                    vec![]
-                }
-            };
+            let peers = peer_repo
+                .get_peers(&row.id)
+                .await?
+                .into_iter()
+                .map(|p| PeerBackup { node_id: p.node_id })
+                .collect();
 
             backups.push(LocalTeamBackup {
                 id: row.id,
@@ -51,56 +47,36 @@ impl TeamService {
         Ok(backups)
     }
 
-    /// Imports teams from the user blob backup.
-    /// Stores the raw encrypted blob as-is; team data is read from it on demand.
-    pub async fn import_local_teams_from_blob(
-        &self,
-        backups: Vec<crate::domain::blob::model::LocalTeamBackup>,
+    /// Insert new teams and their peers in the same transaction as the restored identity.
+    pub(crate) async fn restore_teams(
+        tx: &mut sqlx::SqliteConnection,
+        backups: &[crate::domain::blob::model::LocalTeamBackup],
     ) -> Result<()> {
-        let peer_repo =
-            crate::domain::teams::sync::peers::PeerRepository::new(self.repo.pool().clone());
-
         for backup in backups {
-            if self.repo.exists(&backup.id).await? {
-                log::info!(
-                    "[Teams] Skipping import of team {}: already exists",
-                    backup.id
-                );
+            let inserted = sqlx::query("INSERT INTO teams (id, encrypted_blob, blob_hash, trusted_genesis_hash, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING")
+                .bind(&backup.id)
+                .bind(&backup.encrypted_blob)
+                .bind(crypto::sha256_hex(backup.encrypted_blob.as_bytes()))
+                .bind(&backup.trusted_genesis_hash)
+                .bind(&backup.created_at)
+                .bind(&backup.updated_at)
+                .execute(&mut *tx).await?;
+            if inserted.rows_affected() == 0 {
                 continue;
             }
-
-            // Store the raw blob as-is (preserves topic_id, signing keys, etc.) and pin
-            // the genesis anchor carried in the backup (the user's own trusted data) so
-            // remote-frame authentication works after import on a new device.
-            self.repo
-                .create_with_id(
-                    &backup.id,
-                    &backup.created_at,
-                    &backup.updated_at,
-                    Some(&backup.encrypted_blob),
-                    Some(&backup.trusted_genesis_hash),
-                )
-                .await?;
-
-            // Restore peers for P2P bootstrap
             for peer in &backup.peers {
-                if let Err(e) = peer_repo.upsert_peer(&backup.id, &peer.node_id).await {
-                    log::warn!(
-                        "[Teams] Failed to insert peer {} for team {}: {}",
-                        peer.node_id,
-                        backup.id,
-                        e
-                    );
-                }
+                sqlx::query(
+                    "INSERT INTO team_peers (team_id, node_id, updated_at)
+                     VALUES (?, ?, ?) ON CONFLICT(team_id, node_id) DO NOTHING",
+                )
+                .bind(&backup.id)
+                .bind(&peer.node_id)
+                .bind(crate::infra::now_rfc3339())
+                .execute(&mut *tx)
+                .await?;
             }
-
-            log::info!(
-                "[Teams] Imported team {} with {} peer(s)",
-                backup.id,
-                backup.peers.len()
-            );
         }
-
         Ok(())
     }
 }

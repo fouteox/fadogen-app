@@ -240,6 +240,7 @@ pub type ProvisioningRuns = Arc<parking_lot::Mutex<HashMap<String, ProvisioningR
 
 pub struct AppState {
     pub db: SqlitePool,
+    pub(crate) recovery: Arc<crate::domain::identity::recovery::PendingRecovery>,
     pub emitter: EventEmitter,
     /// The Podman boundary (the only way the app talks to the Engine).
     pub podman: PodmanCli,
@@ -423,6 +424,7 @@ impl AppState {
 
         Self {
             db: pool.clone(),
+            recovery: Arc::default(),
             emitter,
             podman: PodmanCli::for_os(crate::domain::services::mode::Platform::current().os),
             projects: ProjectsState {

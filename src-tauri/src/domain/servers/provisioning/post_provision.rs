@@ -165,14 +165,12 @@ where
         }
         let service = service_script(&home, &root, &unit)?;
         let mut assembler = super::output::LineAssembler::new();
-        let mut transcript = Vec::new();
         let code = {
         let stream = ssh.exec_streaming(&service, |chunk| {
             let bytes = match chunk {
                 crate::infra::ssh::SshChunk::Stdout(bytes) | crate::infra::ssh::SshChunk::Stderr(bytes) => bytes,
             };
             assembler.push(&bytes, |line| {
-                transcript.push(line.to_string());
                 if let Some(label) = super::output::task_label(line) {
                     on_event(ProvisioningEvent::Progress(label));
                 }
@@ -193,9 +191,9 @@ where
             }
         }
         };
+        assembler.flush(|line| on_event(ProvisioningEvent::Log(line.to_string())));
         if code != 0 {
-            let lines: Vec<&str> = transcript.iter().map(String::as_str).collect();
-            return Err(InfraError::Ssh(super::output::summarize_failures(&lines)
+            return Err(InfraError::Ssh(assembler.failure_summary()
                 .unwrap_or_else(|| format!("admin provisioning exited with code {code}"))));
         }
         Ok(())

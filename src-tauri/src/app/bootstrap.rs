@@ -253,6 +253,9 @@ pub fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error
     paths::init_resource_dir(app.handle())
         .map_err(|error| format!("Failed to initialize resource directory: {error}"))?;
 
+    // A concurrent startup must never clean up another process's pending restore.
+    app.manage(infra::files::ProfileLock::acquire(paths::app_data_dir()?)?);
+
     // Install the OS credential store as keyring-core's default before any
     // command can read or write a secret. Failures surface here (e.g., DBus
     // unavailable on a headless Linux setup) instead of being deferred to
@@ -276,6 +279,7 @@ pub fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error
     let pool = tauri::async_runtime::block_on(infra::db::init())
         .map_err(|error| format!("Failed to initialize database: {error}"))?;
 
+    tauri::async_runtime::block_on(crate::domain::blob::recovery::resume(&pool))?;
     let startup_settings =
         tauri::async_runtime::block_on(settings::repository::get_settings(&pool))?;
     let minimize_on_startup = startup_settings.minimize_on_startup;
