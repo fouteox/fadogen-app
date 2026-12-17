@@ -111,11 +111,19 @@ async fn pinned_caddy() -> PathBuf {
 }
 
 pub(super) fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("a loopback port must be bindable")
-        .local_addr()
-        .expect("a bound listener must have an address")
-        .port()
+    loop {
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port must be bindable");
+        let port = listener
+            .local_addr()
+            .expect("a bound listener must have an address")
+            .port();
+        // Caddy serves HTTP/3 on the UDP port of the same number, which
+        // Windows can reserve while the TCP one is free.
+        if std::net::UdpSocket::bind(("0.0.0.0", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 /// Reads one FastCGI record: its type and its content.
