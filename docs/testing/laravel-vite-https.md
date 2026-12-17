@@ -70,32 +70,35 @@ session below does, and has to be played again by hand.
 
 ### Browser session of 2026-12-17
 
-Played on macOS 27.3, on `main` at `ea14dcd5`, with a project the app generated
-from its New project form: native mode, PHP 8.6, React starter kit, Pest, Bun,
-SQLite. It came with Laravel 13.48.0, laravel-vite-plugin 3.2.1 and vite-plus
-1.8.0. Nothing in its configuration was changed, and `vp dev` was started in its
-directory.
+Played on macOS 27.3 with ADR 0030 in place, on three projects the app generated
+from its New project form: native mode, the React, Vue and Livewire starter kits,
+Laravel 13.48.0, laravel-vite-plugin 3.2.1 and vite-plus 1.8.0. They were
+generated just before ADR 0030, so the line the app now writes in `vite.config`,
+`hmr: { host: 'localhost' }`, was added to them by hand. Nothing else in their
+configuration was changed, and `vp dev` was started in each directory.
 
-The home page component was edited to print what the browser measured: the time
-the document was loaded, from `performance.timeOrigin`, an attribute of the Blade
-`<body>`, and how many resources came over HTTPS from Vite's port 5173 and over
-plain HTTP. An HMR update keeps the load time, a reload changes it.
+Safari 27.3 ran with iCloud Private Relay on, driven by the MCP server of its own
+`safaridriver`, which reads the console and the network requests of the page.
+Chrome 159 was the witness, on the React project, driven by Playwright.
 
-| Check                                | Safari 27.3                                | Chrome 159                                 |
-| ------------------------------------ | ------------------------------------------ | ------------------------------------------ |
-| Page and its assets from Vite        | 81 over HTTPS, 0 over HTTP, secure context | 81 over HTTPS, 0 over HTTP, secure context |
-| Certificate or mixed content warning | none                                       | none, and no console error                 |
-| Component edited                     | new text, load time still 16:02:10         | new text, page not reloaded                |
-| `app.blade.php` edited               | new attribute, load time now 16:02:27      | new attribute, page reloaded               |
+| Check                           | Safari, the three kits                              | Chrome, React               |
+| ------------------------------- | --------------------------------------------------- | --------------------------- |
+| Page and its assets from Vite   | all over HTTPS, the assets from `https://localhost` | all over HTTPS              |
+| Console                         | empty                                               | no error and no warning     |
+| Component edited                | new text, page not reloaded                         | new text, page not reloaded |
+| `app.blade.php` edited          | page reloaded                                       | page reloaded               |
+| Open connections cut, then edit | the page reconnects and follows the edit            | not played                  |
 
-Safari was read on screen only, its console was not opened.
+The relay takes a project's hostname as it would any public one, so the
+first visit of a project still goes through it, and Safari can then show "This
+Connection Is Not Private". The notice is about the IP address the relay cannot
+hide from the site, not about the certificate. The site is on the loopback
+interface, so continuing reveals nothing outside the machine. The answer of that
+first visit carries the `Alt-Svc` header of ADR 0030, and no later connection of
+the project to the machine went through the relay. The fonts the starter kits
+load from `fonts.bunny.net` are relayed, as any other site is.
 
-With iCloud Private Relay on, Safari first shows "This Connection Is Not Private"
-for the project's hostname, in French here. Its text is about the IP address the
-relay cannot hide from the site, not about the certificate. The site is on the
-loopback interface, so continuing reveals nothing outside the machine. The page
-then loads as above. Whether the notice comes back for each new project was not
-checked.
+A project in container mode was not played.
 
 The implementation uses the native environment support in
 [Laravel Vite's source](https://github.com/laravel/vite-plugin/blob/92c60c801fd472a183d5efb68223d78654b4590e/src/index.ts),
