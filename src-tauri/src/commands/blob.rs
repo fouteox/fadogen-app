@@ -44,7 +44,12 @@ pub async fn import_user_blob_from_file(
     file_path: String,
     state: State<'_, AppState>,
 ) -> Result<UserBlob> {
-    let blob = service::import_user_blob_from_file(&file_path, &state.db).await?;
+    use age::secrecy::ExposeSecret;
+    let key = state.recovery.take().ok_or_else(|| {
+        IdentityError::Identity("Recovery expired. Submit the recovery phrase again.".into())
+    })?;
+    let blob =
+        service::import_user_blob_from_file(&file_path, key.expose_secret(), &state.db).await?;
 
     log::info!(
         "[Blob] Imported user blob: {} team(s), {} device(s), personal_blob_version={}",

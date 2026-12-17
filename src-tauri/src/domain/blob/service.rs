@@ -78,9 +78,11 @@ async fn save_blob(blob: &UserBlob, pool: &SqlitePool) -> Result<()> {
 /// Imports a blob from a local file path.
 /// Reads the JSON file with Base64-encoded encrypted data, decrypts it,
 /// saves it to the database, and restores local teams.
-pub async fn import_user_blob_from_file(file_path: &str, pool: &SqlitePool) -> Result<UserBlob> {
-    let private_key = identity::service::require_private_key()?;
-
+pub async fn import_user_blob_from_file(
+    file_path: &str,
+    private_key: &str,
+    pool: &SqlitePool,
+) -> Result<UserBlob> {
     let path = std::path::Path::new(file_path);
     if !path.exists() {
         return Err(IdentityError::Blob("Blob file does not exist".into()));
@@ -101,7 +103,7 @@ pub async fn import_user_blob_from_file(file_path: &str, pool: &SqlitePool) -> R
         .decode(&blob_file.data)
         .map_err(|e| IdentityError::Blob(format!("Invalid Base64 data: {}", e)))?;
 
-    import_and_restore(&encrypted, &private_key, pool).await
+    import_and_restore(&encrypted, private_key, pool).await
 }
 
 /// Decrypts an encrypted blob, saves it, and restores local teams.
@@ -115,7 +117,11 @@ async fn import_and_restore(
     let restored_version =
         crate::domain::settings::repository::next_personal_version(blob.personal_blob_version)?;
     let now = crate::infra::now_rfc3339();
-    super::repository::upsert(pool, encrypted, &now).await?;
+    // Reject invalid files and database write failures before changing the keychain.
+    // A refused keychain write drops the transaction without replacing the old blob.
+    let mut tx = pool.begin().await?;
+    super::repository::upsert(&mut *tx, encrypted, &now).await?;
+    identity::service::commit_recovery(private_key, async move { Ok(tx.commit().await?) }).await?;
 
     if !blob.local_teams.is_empty() {
         let team_service = TeamService::with_key(pool.clone(), private_key.to_string());
@@ -208,6 +214,68 @@ pub async fn prepare_export_blob(pool: &SqlitePool) -> Result<String> {
 mod tests {
     use super::*;
     use crate::domain::identity::service as identity_service;
+
+    #[test]
+    fn invalid_recovery_or_a_refused_write_keeps_the_saved_identity() {
+        let _guard = crate::infra::keychain::test_support::setup_mock_keychain();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                    .max_connections(1)
+                    .connect("sqlite::memory:")
+                    .await
+                    .unwrap();
+                let original = identity_service::test_keypair();
+                let candidate = identity_service::test_keypair();
+                identity_service::save_private_key_async(&original.private_key)
+                    .await
+                    .unwrap();
+                let data = encrypt_blob(&UserBlob::new(), &original.public_key).unwrap();
+                assert!(
+                    import_and_restore(&data, &candidate.private_key, &pool)
+                        .await
+                        .is_err()
+                );
+                let check_identity = || {
+                    let key = identity_service::require_private_key().unwrap();
+                    assert_eq!(
+                        identity_service::derive_public_key(&key).unwrap(),
+                        original.public_key
+                    );
+                };
+                check_identity();
+                // The candidate now decrypts the backup but this database has no user_blob table.
+                let data = encrypt_blob(&UserBlob::new(), &candidate.public_key).unwrap();
+                assert!(
+                    import_and_restore(&data, &candidate.private_key, &pool)
+                        .await
+                        .is_err()
+                );
+                check_identity();
+                // A deferred reference fails at COMMIT, after the keychain write.
+                sqlx::query("CREATE TABLE owners (id INTEGER PRIMARY KEY)")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                sqlx::query(
+                    "CREATE TABLE user_blob (
+                    id INTEGER PRIMARY KEY REFERENCES owners(id) DEFERRABLE INITIALLY DEFERRED,
+                    encrypted_data BLOB NOT NULL, created_at TEXT, updated_at TEXT)",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+                assert!(
+                    import_and_restore(&data, &candidate.private_key, &pool)
+                        .await
+                        .is_err()
+                );
+                check_identity();
+            });
+    }
 
     #[test]
     fn test_user_blob_default() {

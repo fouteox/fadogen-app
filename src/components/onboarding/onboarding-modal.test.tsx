@@ -117,6 +117,7 @@ test("recovery keeps the selected file and phrase stable until the full import f
     expect(control.hasAttribute("disabled")).toBe(true);
   await act(async () => key.resolve("example"));
   await screen.findByRole("alert");
+  expect((phrase as HTMLTextAreaElement).value).toBe("");
   expect(calls[3]).toEqual([
     "import_user_blob_from_file",
     { filePath: "C:\\Backups\\sample.fadogen" },

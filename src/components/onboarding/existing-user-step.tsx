@@ -46,7 +46,8 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
   const locked = imported || formState.isSubmitting || picking;
   const isValidMnemonic = validateMnemonicFormat(formState.mnemonic);
   const hasFile = formState.blobFilePath !== null;
-  const canSubmit = isValidMnemonic && hasFile && !formState.isSubmitting && !picking;
+  const canSubmit =
+    (imported || (isValidMnemonic && hasFile)) && !formState.isSubmitting && !picking;
 
   const handleSelectFile = async () => {
     if (locked) return;
@@ -82,6 +83,7 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
       if (!imported && formState.blobFilePath) {
         await importFromMnemonic(formState.mnemonic.trim().toLowerCase());
         await importUserBlobFromFile(formState.blobFilePath);
+        setFormState((s) => ({ ...s, mnemonic: "" }));
         setImported(true);
       }
       await onComplete();
@@ -127,6 +129,8 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
                 ? "mnemonic-error"
                 : undefined
             }
+            autoCapitalize="none"
+            autoCorrect="off"
             spellCheck={false}
             autoComplete="off"
             autoFocus
