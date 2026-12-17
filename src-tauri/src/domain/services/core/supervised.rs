@@ -1,7 +1,9 @@
 //! Process ownership, listener identity and output capture shared by Octane and project processes.
+mod output;
+
 use group::Group;
-use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Read};
+pub(crate) use output::Output;
+use output::collect_output;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
@@ -35,33 +37,6 @@ impl Captured {
             readers,
         })
     }
-}
-
-/// How many lines of its output a server keeps for its project page.
-const OUTPUT_LINES: usize = 40;
-
-pub(crate) type Output = Arc<parking_lot::Mutex<VecDeque<String>>>;
-
-/// Copies the lines of a stream into the app's logs and into the
-/// server's last lines, until the stream ends.
-fn collect_output<R: Read + Send + 'static>(
-    stream: R,
-    prefix: String,
-    output: Output,
-) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        for line in BufReader::new(stream)
-            .lines()
-            .map_while(std::result::Result::ok)
-        {
-            log::info!("{prefix} {line}");
-            let mut lines = output.lock();
-            if lines.len() >= OUTPUT_LINES {
-                lines.pop_front();
-            }
-            lines.push_back(line);
-        }
-    })
 }
 
 /// The processes of a server on macOS and Linux: a process group its `php`
