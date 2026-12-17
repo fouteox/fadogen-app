@@ -5,7 +5,7 @@
 
 use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::paths;
-use crate::shared::constants::pki::{CA_VALIDITY_DAYS, SERVER_VALIDITY_DAYS};
+use crate::shared::constants::pki::{CA_VALIDITY_DAYS, SERVER_RENEWAL_DAYS, SERVER_VALIDITY_DAYS};
 use rcgen::string::Ia5String;
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
@@ -70,7 +70,8 @@ fn write_cert_and_key(
     Ok(())
 }
 
-/// Ensures all PKI certificates exist (CA + server wildcard).
+/// Ensures all PKI certificates exist (CA + server wildcard), and issues the
+/// server one again when [`server_cert_is_current`] refuses it.
 /// Returns true if CA was newly generated (needs trust store installation).
 pub fn ensure_all_certs() -> Result<bool> {
     ensure_all_certs_at(&CertificatePaths::resolve()?)
@@ -78,14 +79,13 @@ pub fn ensure_all_certs() -> Result<bool> {
 
 fn ensure_all_certs_at(paths: &CertificatePaths) -> Result<bool> {
     let ca_exists = paths.ca_cert.exists() && paths.ca_key.exists();
-    let server_exists = paths.server_cert.exists() && paths.server_key.exists();
 
-    if ca_exists && server_exists {
+    if ca_exists && paths.server_key.exists() && server_cert_is_current(&paths.server_cert) {
         return Ok(false);
     }
 
     if ca_exists {
-        log::info!("[PKI] Server certificate incomplete, regenerating it with the existing CA");
+        log::info!("[PKI] Issuing the server certificate with the existing CA");
         let issuer = load_issuer(&paths.ca_cert, &paths.ca_key)?;
         generate_server_cert(&issuer, &paths.server_cert, &paths.server_key)?;
         return Ok(false);
@@ -101,6 +101,34 @@ fn ensure_all_certs_at(paths: &CertificatePaths) -> Result<bool> {
     generate_server_cert(&issuer, &paths.server_cert, &paths.server_key)?;
 
     Ok(true)
+}
+
+/// Whether the server certificate can be served as it is: it covers
+/// `localhost`, and it stays valid for [`SERVER_RENEWAL_DAYS`]. The Proxy local
+/// and Vite both serve it, and nothing else renews it.
+fn server_cert_is_current(path: &Path) -> bool {
+    use x509_parser::prelude::{GeneralName, parse_x509_pem};
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let Ok((_, pem)) = parse_x509_pem(&bytes) else {
+        return false;
+    };
+    let Ok(cert) = pem.parse_x509() else {
+        return false;
+    };
+    let covers_localhost = cert
+        .subject_alternative_name()
+        .ok()
+        .flatten()
+        .is_some_and(|names| {
+            names
+                .value
+                .general_names
+                .contains(&GeneralName::DNSName("localhost"))
+        });
+    let renewal = OffsetDateTime::now_utc() + Duration::days(SERVER_RENEWAL_DAYS);
+    covers_localhost && cert.validity().not_after.to_datetime() > renewal
 }
 
 /// Generates and saves the root CA certificate.
@@ -152,7 +180,12 @@ fn generate_server_cert(
         cert_path,
         key_path,
         "*.dev.localhost",
-        vec![dns_san("*.dev.localhost")?, dns_san("dev.localhost")?],
+        vec![
+            dns_san("*.dev.localhost")?,
+            dns_san("dev.localhost")?,
+            // Vite of a Laravel project publishes its assets on this host.
+            dns_san("localhost")?,
+        ],
     )
 }
 
@@ -266,6 +299,59 @@ mod tests {
         assert!(fs::read(key).unwrap() != fs::read(&paths.server_key).unwrap());
         assert_eq!(wildcard, fs::read(&paths.server_cert).unwrap());
         assert!(super::vite_certificate_at(&paths, "../unsafe").is_err());
+    }
+
+    #[test]
+    fn the_server_certificate_covers_vite_on_localhost() {
+        use x509_parser::prelude::*;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = CertificatePaths::in_dir(dir.path());
+        ensure_all_certs_at(&paths).unwrap();
+        let bytes = fs::read(&paths.server_cert).unwrap();
+        let (_, pem) = parse_x509_pem(&bytes).unwrap();
+        let (_, leaf) = parse_x509_certificate(&pem.contents).unwrap();
+        let names = &leaf
+            .subject_alternative_name()
+            .unwrap()
+            .unwrap()
+            .value
+            .general_names;
+        for name in ["*.dev.localhost", "dev.localhost", "localhost"] {
+            assert!(names.contains(&GeneralName::DNSName(name)), "{name}");
+        }
+    }
+
+    /// A server certificate for `names`, valid for `days`, in place of the one
+    /// of `paths`.
+    fn replace_server_cert(paths: &CertificatePaths, names: &[&str], days: i64) {
+        let issuer = super::load_issuer(&paths.ca_cert, &paths.ca_key).unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+        let mut params = rcgen::CertificateParams::new(names).unwrap();
+        params.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(days);
+        let cert = params.signed_by(&key, &issuer).unwrap();
+        fs::write(&paths.server_cert, cert.pem()).unwrap();
+        fs::write(&paths.server_key, key.serialize_pem()).unwrap();
+    }
+
+    #[test]
+    fn a_server_certificate_that_cannot_serve_every_site_is_issued_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = CertificatePaths::in_dir(dir.path());
+        ensure_all_certs_at(&paths).unwrap();
+        let ca = fs::read(&paths.ca_cert).unwrap();
+        for (names, days, kept) in [
+            (&["*.dev.localhost", "localhost"][..], 31, true),
+            (&["*.dev.localhost", "localhost"][..], 29, false),
+            (&["*.dev.localhost", "dev.localhost"][..], 300, false),
+        ] {
+            replace_server_cert(&paths, names, days);
+            let before = fs::read(&paths.server_cert).unwrap();
+            assert!(!ensure_all_certs_at(&paths).unwrap());
+            let after = fs::read(&paths.server_cert).unwrap();
+            assert_eq!(before == after, kept, "{names:?} {days}");
+        }
+        assert_eq!(ca, fs::read(&paths.ca_cert).unwrap());
     }
 
     #[test]

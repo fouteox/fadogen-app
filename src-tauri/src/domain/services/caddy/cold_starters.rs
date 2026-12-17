@@ -16,6 +16,29 @@ async fn cold_laravel_starters() {
     qualify_starter(&root).await;
 }
 
+#[test]
+fn only_vite_is_told_to_publish_localhost() {
+    use crate::commands::project_processes::starter_command;
+    use crate::domain::projects::processes::plan::{Command, Process};
+    let root = tempfile::tempdir().unwrap();
+    crate::infra::paths::init_test_app_data_dir(tempfile::tempdir().unwrap().keep());
+    super::pki::ensure_certs_generated().unwrap();
+    let app = project(root.path());
+    for (name, expected) in [
+        ("dev:vite", "https://localhost"),
+        ("dev:server", app.local_url.as_str()),
+    ] {
+        let process = Process {
+            name: name.into(),
+            command: Command::Npm(name.into()),
+            server: name == "dev:server",
+        };
+        let cmd = starter_command(&app, &process, "/bin".as_ref(), None).unwrap();
+        let url = cmd.get_envs().find(|(key, _)| *key == "APP_URL").unwrap().1;
+        assert_eq!(url, Some(expected.as_ref()), "{name}");
+    }
+}
+
 async fn qualify_starter(root: &Path) {
     use crate::commands::project_processes::{process_path, starter_command};
     use crate::domain::projects::{
@@ -103,7 +126,7 @@ async fn qualify_starter(root: &Path) {
     let hot = std::fs::read_to_string(root.join("public/hot")).unwrap();
     let asset = format!("{}/@vite/client", hot.trim().trim_end_matches('/'));
     assert!(
-        asset.starts_with("https://") && body.contains(&asset),
+        asset.starts_with("https://localhost:") && body.contains(&asset),
         "{asset} missing from the starter page"
     );
     let script = client

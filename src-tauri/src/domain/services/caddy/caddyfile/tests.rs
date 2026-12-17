@@ -30,6 +30,10 @@ fn leaves_plain_values_untouched() {
 
 const CERT: &str = "/Users/me/fadogen/ca.pem";
 const KEY: &str = "/Users/me/fadogen/ca.key";
+const SERVER: ServerCertificate<'static> = ServerCertificate {
+    cert: "/Users/me/fadogen/server.crt",
+    key: "/Users/me/fadogen/server.key",
+};
 const MAILPIT_BLOCK: &str = "reverse_proxy 127.0.0.1:8025";
 
 fn native_targets() -> NativeTargets<'static> {
@@ -90,7 +94,7 @@ fn main_caddyfile_emits_paths_in_backticks_preserving_backslashes() {
         phpinfo_dir: phpinfo,
         php_address: "127.0.0.1:9000",
     };
-    let content = build_main_caddyfile_content(cert, key, &native, "", ADMIN_SOCKET);
+    let content = build_main_caddyfile_content(cert, key, &SERVER, &native, "", ADMIN_SOCKET);
 
     assert!(content.contains(&format!("cert `{cert}`")));
     assert!(content.contains(&format!("key `{key}`")));
@@ -103,16 +107,43 @@ fn main_caddyfile_emits_paths_in_backticks_preserving_backslashes() {
 fn the_main_caddyfile_imports_projects_and_serves_phpinfo_through_fpm() {
     // The phpinfo block is always rendered: the default PHP-FPM runs
     // whatever the projects' modes are (ADR 0025).
-    let content =
-        build_main_caddyfile_content(CERT, KEY, &native_targets(), &mailpit_block(), ADMIN_SOCKET);
+    let content = build_main_caddyfile_content(
+        CERT,
+        KEY,
+        &SERVER,
+        &native_targets(),
+        &mailpit_block(),
+        ADMIN_SOCKET,
+    );
 
     assert!(content.contains("import projects/*"));
     assert!(content.contains("https://phpinfo.dev.localhost {"));
     assert!(content.contains("php_fastcgi 127.0.0.1:9000"));
     assert!(content.contains(MAILPIT_BLOCK));
-    assert!(content.contains("https://*.dev.localhost {"));
+    assert!(content.contains("https://*.dev.localhost, https://localhost {"));
     assert!(content.contains("HTML 404"));
     assert!(content.contains(&format!("name \"{CA_NAME}\"")));
+}
+
+#[test]
+fn every_local_https_host_is_also_announced_on_localhost() {
+    // Safari never sends `localhost` to iCloud Private Relay, and sends
+    // every other name there, where a local site cannot be reached.
+    let shared = shared_service_blocks(Some(8080), Some(3900), Some(8108));
+    let content =
+        build_main_caddyfile_content(CERT, KEY, &SERVER, &native_targets(), &shared, ADMIN_SOCKET);
+
+    let mut hosts = 0;
+    for block in content.split("\nhttps://").skip(1) {
+        let site = block.split("\n}\n").next().unwrap();
+        assert!(
+            site.contains("\n    header Alt-Svc `h3=\"localhost:443\"; ma=2592000; persist=1`\n"),
+            "{site}"
+        );
+        hosts += 1;
+    }
+    // phpinfo, mail, reverb, s3, typesense and the fallback.
+    assert_eq!(hosts, 6, "{content}");
 }
 
 #[test]
@@ -120,15 +151,21 @@ fn the_main_caddyfile_keeps_the_ca_the_shared_services_and_the_fallback() {
     // Whatever the projects run in, the Proxy local serves the CA, the
     // shared services (Mailpit on its published port), the project
     // imports and the fallback page (ADR 0002, ADR 0025).
-    let content =
-        build_main_caddyfile_content(CERT, KEY, &native_targets(), &mailpit_block(), ADMIN_SOCKET);
+    let content = build_main_caddyfile_content(
+        CERT,
+        KEY,
+        &SERVER,
+        &native_targets(),
+        &mailpit_block(),
+        ADMIN_SOCKET,
+    );
 
     assert!(content.contains("import projects/*"));
     assert!(content.contains(&format!("cert `{CERT}`")));
     assert!(content.contains(&format!("name \"{CA_NAME}\"")));
     assert!(content.contains("https://mail.dev.localhost {"));
     assert!(content.contains(MAILPIT_BLOCK));
-    assert!(content.contains("https://*.dev.localhost {"));
+    assert!(content.contains("https://*.dev.localhost, https://localhost {"));
     assert!(content.contains("HTML 404"));
     assert!(content.contains("http://*.dev.localhost {"));
 }
@@ -152,8 +189,14 @@ fn the_admin_api_listens_on_the_private_socket_only() {
     // forged `Host` header passes the guard of Caddy (issue #313). The
     // admin API listens on a socket file only its owner can open, and on
     // no TCP address at all.
-    let content =
-        build_main_caddyfile_content(CERT, KEY, &native_targets(), &mailpit_block(), ADMIN_SOCKET);
+    let content = build_main_caddyfile_content(
+        CERT,
+        KEY,
+        &SERVER,
+        &native_targets(),
+        &mailpit_block(),
+        ADMIN_SOCKET,
+    );
 
     let global = global_block(&content);
     assert!(
@@ -181,6 +224,7 @@ fn a_windows_socket_path_is_rendered_intact() {
     let content = build_main_caddyfile_content(
         CERT,
         KEY,
+        &SERVER,
         &native_targets(),
         &mailpit_block(),
         WINDOWS_SOCKET,

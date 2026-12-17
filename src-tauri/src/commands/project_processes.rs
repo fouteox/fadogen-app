@@ -334,9 +334,17 @@ pub(crate) fn starter_command(
             cmd
         }
     };
+    // The Laravel plugin publishes the assets on the host of `APP_URL`. Safari
+    // sends any other name than `localhost` to iCloud Private Relay, which
+    // cannot reach Vite.
+    let app_url = if process.name == "dev:vite" {
+        "https://localhost"
+    } else {
+        &project.local_url
+    };
     cmd.current_dir(&project.path)
         .env("LARAVEL_CLI_UPDATE_ATTEMPTED", "1")
-        .env("APP_URL", &project.local_url)
+        .env("APP_URL", app_url)
         .env("PATH", path);
     if process.name == "dev:vite" {
         // Vite resolves modules against long paths and returns 404 for its own

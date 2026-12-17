@@ -493,3 +493,61 @@ async fn waiting_page_separates_local_output_from_tunnel_and_releases_ready_upst
     });
     assert_eq!(get(public, "/").await, (200, "ok".into()));
 }
+
+#[tokio::test]
+#[ignore = "runs a real Caddy"]
+async fn a_browser_reaches_a_site_through_the_localhost_it_announces() {
+    // What Safari sends once a site announced `localhost`: the certificate is
+    // asked for `localhost`, the request names the site.
+    use super::caddyfile::{NativeTargets, ServerCertificate, build_main_caddyfile_content};
+    use crate::infra::http::reqwest;
+    use crate::infra::paths;
+    let dir = tempfile::tempdir().unwrap();
+    paths::init_test_app_data_dir(tempfile::tempdir().unwrap().keep());
+    super::pki::ensure_certs_generated().unwrap();
+    let cert = paths::server_cert_path().unwrap();
+    let key = paths::server_key_path().unwrap();
+    let main = build_main_caddyfile_content(
+        "root.crt",
+        "root.key",
+        &ServerCertificate {
+            cert: &cert.to_string_lossy(),
+            key: &key.to_string_lossy(),
+        },
+        &NativeTargets {
+            phpinfo_dir: "phpinfo",
+            php_address: "127.0.0.1:9",
+        },
+        "",
+        "admin.sock",
+    );
+    let https = free_port();
+    let (_, fallback) = main.split_once("\nhttps://*.dev.localhost").unwrap();
+    let (fallback, _) = fallback.split_once("\n}\n").unwrap();
+    let site = format!(
+        "https://*.dev.localhost{fallback}\n}}\nhttps://shop.dev.localhost {{\n    respond \"the shop\"\n}}\n"
+    )
+    .replace(".localhost,", &format!(".localhost:{https},"))
+    .replace("localhost {", &format!("localhost:{https} {{"));
+    let (_, _caddy) = serve_site(dir.path(), https, &site).await;
+
+    let ca = std::fs::read(paths::ca_cert_path().unwrap()).unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        // Over HTTP/2 this client would name localhost, and not the site.
+        .http1_only()
+        .add_root_certificate(reqwest::Certificate::from_pem(&ca).unwrap())
+        .resolve("localhost", ([127, 0, 0, 1], 0).into())
+        .build()
+        .unwrap();
+    let body = client
+        .get(format!("https://localhost:{https}/"))
+        .header("Host", format!("shop.dev.localhost:{https}"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(body, "the shop");
+}

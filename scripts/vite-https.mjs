@@ -12,7 +12,12 @@ import path from "node:path";
 const { webkit } = createRequire(path.resolve("package.json"))("playwright");
 const key = await readFile(process.env.VITE_DEV_SERVER_KEY);
 const cert = await readFile(process.env.VITE_DEV_SERVER_CERT);
-const vite = spawn("npm", ["run", "dev:vite"], { stdio: "inherit", detached: true });
+const vite = spawn("npm", ["run", "dev:vite"], {
+  stdio: "inherit",
+  detached: true,
+  // What the app gives to Vite, ADR 0030. The page stays on its own host.
+  env: { ...process.env, APP_URL: "https://localhost" },
+});
 let browser;
 let app;
 try {
@@ -29,7 +34,7 @@ try {
   }
   const hot = new URL((await readFile("public/hot", "utf8")).trim());
   assert.equal(hot.protocol, "https:");
-  assert.ok(["localhost", new URL(process.env.APP_URL).hostname].includes(hot.hostname));
+  assert.equal(hot.hostname, "localhost");
   const asset = new URL("/@vite/client", hot);
   console.log("Published Vite client", asset.href);
   app = createServer({ cert, key }, (_request, response) => {
