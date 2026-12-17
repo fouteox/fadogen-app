@@ -74,8 +74,14 @@ def durable_unlink(path):
         os.close(directory)
 
 
-def https_routes(configuration):
-    return configuration.get('apps', {}).get('http', {}).get('servers', {}).get('https', {}).get('routes', [])
+SITE_SERVERS = ('https', 'tunnel')
+
+
+def site_routes(configuration):
+    """The routes of every site, exposed on the HTTPS server or tunneled on the
+    plain HTTP listener the server's Cloudflare connector reaches."""
+    servers = configuration.get('apps', {}).get('http', {}).get('servers', {})
+    return [route for name in SITE_SERVERS for route in servers.get(name, {}).get('routes', [])]
 
 
 class AdminConnection(http.client.HTTPConnection):
@@ -197,7 +203,7 @@ class Deployment:
             return
         def domain(route):
             return route['match'][0]['host'][0]
-        intended_routes, current_routes = https_routes(intended), https_routes(current)
+        intended_routes, current_routes = site_routes(intended), site_routes(current)
         intended_domains = {domain(route) for route in intended_routes}
         if len(intended_domains) != len(intended_routes) or len({domain(route) for route in current_routes}) != len(current_routes):
             raise RuntimeError('Ambiguous proxy routes; refusing to guess the serving site')
@@ -251,7 +257,7 @@ class Deployment:
         if self.fragment.exists():
             raise RuntimeError('An active site cannot be relinked')
         _, current = self.read_configurations()
-        if any(self.site['domain'] in match.get('host', []) for route in https_routes(current) for match in route.get('match', [])):
+        if any(self.site['domain'] in match.get('host', []) for route in site_routes(current) for match in route.get('match', [])):
             raise RuntimeError('The proxy still serves this pending site; retry its existing configuration before changing it')
         for color in self.site['ports']:
             if self.unit(color).exists():
@@ -279,7 +285,7 @@ class Deployment:
         # unready divergent upstreams must never be published by this removal.
         self.reconcile()
         _, current = self.read_configurations()
-        if any(self.site['domain'] in match.get('host', []) for route in https_routes(current) for match in route.get('match', [])):
+        if any(self.site['domain'] in match.get('host', []) for route in site_routes(current) for match in route.get('match', [])):
             raise RuntimeError('The proxy still serves this site; retry removal before stopping its colours')
         for color in self.site['ports']:
             if self.unit(color).exists():
@@ -307,7 +313,7 @@ class Deployment:
         if intended_color is None:
             raise ValueError('No deployment to roll back')
         _, current = self.read_configurations()
-        current_routes = [route for route in https_routes(current) if route.get('match') == [{'host': [self.site['domain']]}]]
+        current_routes = [route for route in site_routes(current) if route.get('match') == [{'host': [self.site['domain']]}]]
         if len(current_routes) > 1:
             raise RuntimeError('Ambiguous running route; refusing recovery')
         if current_routes and current_routes[0] != self.route(intended_color):

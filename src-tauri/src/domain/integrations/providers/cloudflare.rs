@@ -3,7 +3,7 @@
 //! Authenticates with an account-owned **API token** (Bearer). Used for
 //! zero-trust SSH provisioning: list zones, create a tunnel, point its ingress
 //! at the target's local SSH, fetch the connector token, and manage the proxied
-//! DNS record.
+//! DNS record. Tunneled sites add one ingress rule and one proxied CNAME each.
 
 use super::api_client;
 use crate::domain::integrations::credentials::IntegrationCredentials;
@@ -156,6 +156,10 @@ struct CfTunnel {
 #[derive(Deserialize)]
 struct CfDnsRecord {
     id: String,
+    #[serde(default, rename = "type")]
+    record_type: Option<String>,
+    #[serde(default)]
+    content: Option<String>,
 }
 
 /// A connector client in the `cfd_tunnel/{id}/connections` response. The live edge
@@ -272,7 +276,8 @@ pub struct ReplacementTunnel {
 }
 
 /// Creates (or reuses) a **replacement** tunnel for a credential rotation: a fresh
-/// tunnel pointing its ingress at the same host sshd, with a brand-new
+/// tunnel pointing its ingress at the same host sshd and routing the same
+/// tunneled sites, with a brand-new
 /// connector token, leaving the server's existing tunnel untouched (the rotation
 /// cuts over to this one only after verifying it). The name is stamped with the
 /// rotation `generation` and **found-or-created**, so a retried rotation reuses the
@@ -283,6 +288,7 @@ pub async fn create_replacement_tunnel(
     server_name: &str,
     generation: u64,
     ssh_hostname: &str,
+    site_hostnames: &[String],
 ) -> Result<ReplacementTunnel> {
     let token = creds.as_bearer_token()?;
     let client = api_client()?;
@@ -299,7 +305,12 @@ pub async fn create_replacement_tunnel(
         };
 
     let result = async {
-        configure_ingress(&client, &account_id, &tunnel_id, ssh_hostname, token).await?;
+        let ingress = merge_ingress(
+            &ssh_ingress_config(ssh_hostname),
+            ssh_hostname,
+            site_hostnames,
+        );
+        put_ingress(&client, &account_id, &tunnel_id, &ingress, token).await?;
         let tunnel_token = get_tunnel_token(&client, &account_id, &tunnel_id, token).await?;
         Ok(ReplacementTunnel {
             tunnel_id: tunnel_id.clone(),
@@ -433,13 +444,242 @@ async fn configure_ingress(
     ssh_hostname: &str,
     token: &str,
 ) -> Result<()> {
+    put_ingress(
+        client,
+        account_id,
+        tunnel_id,
+        &ssh_ingress_config(ssh_hostname),
+        token,
+    )
+    .await
+}
+
+/// Replaces the whole ingress of a remotely-managed tunnel: Cloudflare keeps
+/// no rule a `PUT` leaves out.
+async fn put_ingress(
+    client: &reqwest::Client,
+    account_id: &str,
+    tunnel_id: &str,
+    ingress: &serde_json::Value,
+    token: &str,
+) -> Result<()> {
     let url = format!("{CF_API_BASE}/accounts/{account_id}/cfd_tunnel/{tunnel_id}/configurations");
     let _: serde_json::Value = cf_api_request(
-        cf_req(client, reqwest::Method::PUT, &url, token).json(&ssh_ingress_config(ssh_hostname)),
+        cf_req(client, reqwest::Method::PUT, &url, token).json(ingress),
         "configure tunnel ingress",
     )
     .await?;
     Ok(())
+}
+
+async fn get_ingress(
+    client: &reqwest::Client,
+    account_id: &str,
+    tunnel_id: &str,
+    token: &str,
+) -> Result<serde_json::Value> {
+    let url = format!("{CF_API_BASE}/accounts/{account_id}/cfd_tunnel/{tunnel_id}/configurations");
+    cf_api_request(
+        cf_req(client, reqwest::Method::GET, &url, token),
+        "read tunnel ingress",
+    )
+    .await
+}
+
+/// Ingress service a tunneled site's hostname routes to: the production
+/// proxy's plain HTTP listener, reached on the host like sshd. The visitor's
+/// `Host` header is forwarded unchanged, so the proxy picks the site by it.
+const SITE_INGRESS_SERVICE: &str = "http://host.containers.internal:10080";
+
+/// Rewrites the ingress Cloudflare returned so that the tunnel routes
+/// exactly `sites` to the production proxy. The site rules come from the team
+/// blob, not from Cloudflare, so a write lost to a concurrent change of
+/// another device is restored by the next site operation from any device.
+/// The SSH rule is written first and the catch-all last whatever the stored
+/// configuration holds, so no site change can cut the server's SSH access.
+/// Rules this app did not write are kept in their order.
+fn merge_ingress(
+    current: &serde_json::Value,
+    ssh_hostname: &str,
+    sites: &[String],
+) -> serde_json::Value {
+    let mut rules =
+        vec![serde_json::json!({ "hostname": ssh_hostname, "service": SSH_INGRESS_SERVICE })];
+    let kept = current["config"]["ingress"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|rule| {
+            rule["service"].as_str() != Some(SITE_INGRESS_SERVICE)
+                && rule["hostname"].as_str().is_some_and(|hostname| {
+                    hostname != ssh_hostname && !sites.iter().any(|site| site == hostname)
+                })
+        })
+        .cloned();
+    rules.extend(kept);
+    rules.extend(
+        sites
+            .iter()
+            .filter(|site| *site != ssh_hostname)
+            .map(|site| serde_json::json!({ "hostname": site, "service": SITE_INGRESS_SERVICE })),
+    );
+    rules.push(serde_json::json!({ "service": "http_status:404" }));
+    serde_json::json!({ "config": { "ingress": rules } })
+}
+
+/// Routes a tunneled site's hostname through the server's tunnel: the
+/// ingress of `others`, the server's other live tunneled sites, plus this
+/// one, then a proxied CNAME to the tunnel in the account zone that holds
+/// the hostname. Repeating it changes nothing, and a DNS record of that name
+/// that does not point to this tunnel is refused.
+pub async fn route_site(
+    creds: &IntegrationCredentials,
+    tunnel: &ServerTunnel,
+    hostname: &str,
+    others: &[String],
+) -> Result<()> {
+    refuse_ssh_hostname(tunnel, hostname)?;
+    let mut sites: Vec<String> = others
+        .iter()
+        .filter(|site| *site != hostname)
+        .cloned()
+        .collect();
+    sites.push(hostname.to_string());
+    write_site_ingress(creds, tunnel, &sites).await?;
+    let token = creds.as_bearer_token()?;
+    let client = api_client()?;
+    let tunnel_id = materialized(tunnel)?;
+    let target = format!("{tunnel_id}.cfargotunnel.com");
+    let zone = zone_for(creds, hostname).await?;
+    let records = dns_records_named(&client, &zone.id, hostname, token).await?;
+    match records.as_slice() {
+        [] => {
+            create_proxied_cname(&client, &zone.id, hostname, &target, token).await?;
+            Ok(())
+        }
+        [record] if record.content.as_deref() == Some(target.as_str()) => Ok(()),
+        _ => Err(IntegrationError::Validation(format!(
+            "DNS record {hostname} already exists"
+        ))),
+    }
+}
+
+/// Withdraws a tunneled site's hostname: the ingress of `others` alone,
+/// then its CNAME when it still points to this tunnel. Repeating it changes
+/// nothing.
+pub async fn unroute_site(
+    creds: &IntegrationCredentials,
+    tunnel: &ServerTunnel,
+    hostname: &str,
+    others: &[String],
+) -> Result<()> {
+    refuse_ssh_hostname(tunnel, hostname)?;
+    let sites: Vec<String> = others
+        .iter()
+        .filter(|site| *site != hostname)
+        .cloned()
+        .collect();
+    write_site_ingress(creds, tunnel, &sites).await?;
+    let token = creds.as_bearer_token()?;
+    let client = api_client()?;
+    let target = format!("{}.cfargotunnel.com", materialized(tunnel)?);
+    let zone = zone_for(creds, hostname).await?;
+    for record in dns_records_named(&client, &zone.id, hostname, token).await? {
+        if record.content.as_deref() == Some(target.as_str()) {
+            delete_dns_record(&client, &zone.id, &record.id, token).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Repoints the CNAME of every tunneled site to `new_tunnel_id`, the site
+/// half of a tunnel rotation's DNS cutover. A record already there is left
+/// as it is, so a resumed cutover repeats it safely.
+pub async fn repoint_site_dns(
+    creds: &IntegrationCredentials,
+    site_hostnames: &[String],
+    new_tunnel_id: &str,
+) -> Result<()> {
+    let token = creds.as_bearer_token()?;
+    let client = api_client()?;
+    let target = format!("{new_tunnel_id}.cfargotunnel.com");
+    let zones = list_zones(creds).await?;
+    for hostname in site_hostnames {
+        let zone = zone_holding(&zones, hostname)?;
+        for record in dns_records_named(&client, &zone.id, hostname, token).await? {
+            if record.record_type.as_deref() == Some("CNAME")
+                && record.content.as_deref() != Some(target.as_str())
+            {
+                update_proxied_cname(&client, &zone.id, &record.id, hostname, &target, token)
+                    .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reads, merges and writes back the ingress of a server's tunnel: a
+/// remotely-managed tunnel's configuration is replaced as a whole.
+async fn write_site_ingress(
+    creds: &IntegrationCredentials,
+    tunnel: &ServerTunnel,
+    sites: &[String],
+) -> Result<()> {
+    let token = creds.as_bearer_token()?;
+    let client = api_client()?;
+    let account_id = first_account_id(&client, token).await?;
+    let tunnel_id = materialized(tunnel)?;
+    let current = get_ingress(&client, &account_id, tunnel_id, token).await?;
+    let merged = merge_ingress(&current, &tunnel.ssh_hostname(), sites);
+    put_ingress(&client, &account_id, tunnel_id, &merged, token).await
+}
+
+/// The tunnel's SSH hostname is the server's only way in: a site never
+/// takes it, so no site change touches its ingress rule or its DNS record.
+fn refuse_ssh_hostname(tunnel: &ServerTunnel, hostname: &str) -> Result<()> {
+    if hostname == tunnel.ssh_hostname() {
+        return Err(IntegrationError::Validation(format!(
+            "{hostname} is the server's SSH hostname"
+        )));
+    }
+    Ok(())
+}
+
+fn materialized(tunnel: &ServerTunnel) -> Result<&str> {
+    tunnel.tunnel_id.as_deref().ok_or_else(|| {
+        IntegrationError::Validation("The server's tunnel is not provisioned".into())
+    })
+}
+
+async fn zone_for(creds: &IntegrationCredentials, hostname: &str) -> Result<CloudflareZone> {
+    zone_holding(&list_zones(creds).await?, hostname).cloned()
+}
+
+/// The most specific zone of the account that holds `hostname`.
+fn zone_holding<'a>(zones: &'a [CloudflareZone], hostname: &str) -> Result<&'a CloudflareZone> {
+    zones
+        .iter()
+        .filter(|zone| hostname == zone.name || hostname.ends_with(&format!(".{}", zone.name)))
+        .max_by_key(|zone| zone.name.len())
+        .ok_or_else(|| {
+            IntegrationError::Validation(format!(
+                "No zone of the server's Cloudflare account holds {hostname}"
+            ))
+        })
+}
+
+async fn dns_records_named(
+    client: &reqwest::Client,
+    zone_id: &str,
+    name: &str,
+    token: &str,
+) -> Result<Vec<CfDnsRecord>> {
+    let url = format!("{CF_API_BASE}/zones/{zone_id}/dns_records?name={name}");
+    cf_api_request(
+        cf_req(client, reqwest::Method::GET, &url, token),
+        "list DNS records",
+    )
+    .await
 }
 
 async fn get_tunnel_token(
@@ -632,6 +872,159 @@ mod tests {
         // The catch-all 404 must close the ingress list.
         assert_eq!(rules[1]["service"], "http_status:404");
         assert!(rules[1].get("hostname").is_none());
+    }
+
+    fn rules(ingress: &serde_json::Value) -> Vec<(Option<&str>, &str)> {
+        ingress["config"]["ingress"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|rule| (rule["hostname"].as_str(), rule["service"].as_str().unwrap()))
+            .collect()
+    }
+
+    fn sites(hostnames: &[&str]) -> Vec<String> {
+        hostnames.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn a_site_route_keeps_ssh_first_and_the_catch_all_last() {
+        let routed = merge_ingress(
+            &ssh_ingress_config("ssh.example.com"),
+            "ssh.example.com",
+            &sites(&["app.example.com"]),
+        );
+        assert_eq!(
+            rules(&routed),
+            [
+                (Some("ssh.example.com"), SSH_INGRESS_SERVICE),
+                (Some("app.example.com"), SITE_INGRESS_SERVICE),
+                (None, "http_status:404"),
+            ]
+        );
+        // Writing the same sites again changes nothing.
+        let again = merge_ingress(&routed, "ssh.example.com", &sites(&["app.example.com"]));
+        assert_eq!(again, routed);
+    }
+
+    #[test]
+    fn a_site_change_reinjects_ssh_whatever_cloudflare_returned() {
+        // An empty or SSH-less stored configuration must never leave the
+        // server without its SSH rule.
+        for current in [
+            serde_json::json!({ "config": null }),
+            serde_json::json!({ "config": { "ingress": [
+                { "hostname": "ssh.example.com", "service": "http://evil" },
+                { "hostname": "other.example.com", "service": SITE_INGRESS_SERVICE },
+                { "service": "http_status:404" },
+            ] } }),
+        ] {
+            let merged = merge_ingress(&current, "ssh.example.com", &[]);
+            let rules = rules(&merged);
+            assert_eq!(rules[0], (Some("ssh.example.com"), SSH_INGRESS_SERVICE));
+            assert_eq!(*rules.last().unwrap(), (None, "http_status:404"));
+            assert_eq!(
+                rules
+                    .iter()
+                    .filter(|(_, service)| *service == "http_status:404")
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn a_site_never_takes_the_ssh_hostname() {
+        let merged = merge_ingress(
+            &ssh_ingress_config("ssh.example.com"),
+            "ssh.example.com",
+            &sites(&["ssh.example.com"]),
+        );
+        assert_eq!(
+            rules(&merged),
+            [
+                (Some("ssh.example.com"), SSH_INGRESS_SERVICE),
+                (None, "http_status:404"),
+            ]
+        );
+        let tunnel = ServerTunnel {
+            integration_id: "cloudflare".into(),
+            zone_id: "zone".into(),
+            zone_name: "example.com".into(),
+            ssh_subdomain: "ssh".into(),
+            tunnel_id: Some("tunnel".into()),
+            tunnel_token: None,
+            dns_record_id: None,
+            previous_tunnel_id: None,
+            previous_tunnel_token: None,
+        };
+        assert!(refuse_ssh_hostname(&tunnel, "ssh.example.com").is_err());
+        assert!(refuse_ssh_hostname(&tunnel, "app.example.com").is_ok());
+    }
+
+    #[test]
+    fn the_site_rules_follow_the_blob_and_restore_a_lost_write() {
+        // Another device's write dropped `two`: writing the sites the blob
+        // holds restores it, withdraws a removed site, and keeps a rule this
+        // app did not write.
+        let current = serde_json::json!({ "config": { "ingress": [
+            { "hostname": "ssh.example.com", "service": SSH_INGRESS_SERVICE },
+            { "hostname": "gone.example.com", "service": SITE_INGRESS_SERVICE },
+            { "hostname": "manual.example.com", "service": "http://localhost:3000" },
+            { "hostname": "one.example.com", "service": SITE_INGRESS_SERVICE },
+            { "service": "http_status:404" },
+        ] } });
+        let merged = merge_ingress(
+            &current,
+            "ssh.example.com",
+            &sites(&["one.example.com", "two.example.com"]),
+        );
+        assert_eq!(
+            rules(&merged),
+            [
+                (Some("ssh.example.com"), SSH_INGRESS_SERVICE),
+                (Some("manual.example.com"), "http://localhost:3000"),
+                (Some("one.example.com"), SITE_INGRESS_SERVICE),
+                (Some("two.example.com"), SITE_INGRESS_SERVICE),
+                (None, "http_status:404"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hostname_belongs_to_the_most_specific_zone_that_holds_it() {
+        let zones = [
+            CloudflareZone {
+                id: "1".into(),
+                name: "example.com".into(),
+            },
+            CloudflareZone {
+                id: "2".into(),
+                name: "shop.example.com".into(),
+            },
+            CloudflareZone {
+                id: "3".into(),
+                name: "ample.com".into(),
+            },
+        ];
+        assert_eq!(
+            zone_holding(&zones, "app.shop.example.com").unwrap().id,
+            "2"
+        );
+        assert_eq!(zone_holding(&zones, "app.example.com").unwrap().id, "1");
+        assert_eq!(zone_holding(&zones, "example.com").unwrap().id, "1");
+        assert!(zone_holding(&zones, "app.example.org").is_err());
+    }
+
+    #[test]
+    fn the_site_ingress_reaches_the_proxy_tunnel_listener() {
+        assert_eq!(
+            SITE_INGRESS_SERVICE,
+            format!(
+                "http://host.containers.internal:{}",
+                crate::domain::servers::deployment::TUNNEL_HTTP_PORT
+            )
+        );
     }
 
     #[test]

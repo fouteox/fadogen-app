@@ -14,8 +14,10 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 fn supported(server: &Server) -> Result<()> {
-    if server.managed_username.as_deref() != Some("deploy") || server.tunnel.is_some() {
-        return Err(ServerError::InvalidInput("This first deployment path requires a provisioned, directly reachable server; tunneled sites are not supported yet".into()));
+    if server.managed_username.as_deref() != Some("deploy") {
+        return Err(ServerError::InvalidInput(
+            "This deployment path requires a provisioned server".into(),
+        ));
     }
     Ok(())
 }
@@ -46,9 +48,15 @@ pub async fn prepare_proxy(
                 .into(),
         ));
     }
+    // The playbook also renders the firewall, which must keep a tunneled
+    // server closed.
     let vars = BTreeMap::from([
         ("fadogen_target_user".into(), "deploy".into()),
         ("fadogen_caddy_image".into(), image.into()),
+        (
+            "has_cloudflare_tunnel".into(),
+            server.tunnel.is_some().to_string(),
+        ),
     ]);
     post_provision::run_playbooks_as_admin(
         pool,

@@ -481,12 +481,7 @@ export const commands = {
 	 *  then reconnects the personal gossip topic so sync uses the new key immediately.
 	 */
 	generateAgeKey: () => typedError<GeneratedIdentity, AppError>(__TAURI_INVOKE("generate_age_key")),
-	/**
-	 *  Imports an identity from a BIP-39 mnemonic phrase.
-	 * 
-	 *  Derives the age keypair, saves the private key to the keychain,
-	 *  and reconnects the personal gossip topic so sync uses the new key immediately.
-	 */
+	/**  Stages a recovery key for the following backup import without changing the saved identity. */
 	importFromMnemonic: (mnemonic: string) => typedError<string, AppError>(__TAURI_INVOKE("import_from_mnemonic", { mnemonic })),
 	/**  Checks if an age private key exists in the keychain. */
 	hasAgeKey: () => typedError<boolean, AppError>(__TAURI_INVOKE("has_age_key")),
@@ -2165,6 +2160,13 @@ export type SiteRequest = {
 	 *  by the request. `None` leaves ACME to Caddy's defaults.
 	 */
 	dns01?: SiteDns01 | null,
+	/**
+	 *  Whether the site is served through the server's Cloudflare tunnel,
+	 *  derived from the server when the site is linked, never supplied by
+	 *  the request. A tunneled site takes no certificate: TLS ends at
+	 *  Cloudflare's edge.
+	 */
+	tunneled?: boolean,
 };
 
 /**  A public-key identity held by the local SSH agent, for selection in the UI. */

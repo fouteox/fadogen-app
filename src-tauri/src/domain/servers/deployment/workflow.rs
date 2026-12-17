@@ -14,6 +14,7 @@ pub fn render(site: &SiteRequest) -> Result<String> {
     Ok(include_str!("workflow.yml")
         .replace("__SITE__", &site.id)
         .replace("__REPOSITORY__", &site.repository)
+        .replace("__TUNNEL__", if site.tunneled { "true" } else { "false" })
         .replace("          __SSH_SCRIPT__\n", &script))
 }
 
@@ -32,6 +33,7 @@ mod tests {
             green_port: 18081,
             health_path: "/ready".into(),
             dns01: None,
+            tunneled: false,
         }
     }
 
@@ -51,6 +53,31 @@ mod tests {
         assert!(!artifact.contains("ssh-keyscan"));
         assert!(!artifact.contains("environment:"));
         assert!(!artifact.contains("APP_KEY"));
+    }
+
+    #[test]
+    fn only_a_tunneled_site_reaches_its_server_through_the_tunnel() {
+        let exposed = render(&site()).unwrap();
+        assert!(exposed.contains("FADOGEN_TUNNEL: \"false\""));
+        let tunneled = render(&SiteRequest {
+            tunneled: true,
+            ..site()
+        })
+        .unwrap();
+        assert!(tunneled.contains("FADOGEN_TUNNEL: \"true\""));
+        assert!(tunneled.contains("ProxyCommand=$ssh_dir/cloudflared access ssh --hostname %h"));
+        assert!(!tunneled.contains("__TUNNEL__"));
+    }
+
+    #[test]
+    fn the_ci_cloudflared_is_the_bundled_release_checked_by_digest() {
+        let versions: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../../bundled-versions.json")).unwrap();
+        let version = versions["cloudflared"].as_str().unwrap();
+        assert!(SSH_SCRIPT.contains(&format!(
+            "https://github.com/cloudflare/cloudflared/releases/download/{version}/cloudflared-linux-amd64"
+        )));
+        assert!(SSH_SCRIPT.contains("sha256sum --check"));
     }
 
     #[test]
@@ -113,6 +140,7 @@ mod tests {
             .env("FADOGEN_PORT", "2222")
             .env("FADOGEN_REPOSITORY", "ghcr.io/acme/app")
             .env("GITHUB_SHA", "a".repeat(40))
+            .env("FADOGEN_TUNNEL", "false")
             .env("FADOGEN_DEPLOY_KEY", "dummy dedicated key")
             .env(
                 "FADOGEN_SSH_KNOWN_HOSTS",

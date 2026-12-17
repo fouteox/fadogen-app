@@ -1,5 +1,5 @@
 ---
-- name: Prepare the production proxy on an already provisioned exposed server
+- name: Prepare the production proxy on an already provisioned server
   hosts: all
   become: true
   gather_facts: false

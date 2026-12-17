@@ -4,7 +4,9 @@
 # Repository secrets: FADOGEN_DEPLOY_KEY (dedicated restricted key),
 # FADOGEN_SSH_KNOWN_HOSTS (verified out of band; include [host]:port for non-22).
 # Repository variables: FADOGEN_HOST, FADOGEN_PORT (defaults to 22).
-# This channel supports exposed, secret-free HTTP applications only.
+# This channel supports secret-free HTTP applications only.
+# A tunneled server opens no port: FADOGEN_HOST is then its SSH hostname, which
+# the known hosts name, and the job reaches it through a pinned cloudflared.
 # Action tags and tool images were verified against their upstreams on 2026-09-07.
 name: Deploy __SITE__
 on:
@@ -60,5 +62,6 @@ jobs:
           FADOGEN_PORT: ${{ vars.FADOGEN_PORT || '22' }}
           FADOGEN_DEPLOY_KEY: ${{ secrets.FADOGEN_DEPLOY_KEY }}
           FADOGEN_SSH_KNOWN_HOSTS: ${{ secrets.FADOGEN_SSH_KNOWN_HOSTS }}
+          FADOGEN_TUNNEL: "__TUNNEL__"
         run: |
           __SSH_SCRIPT__

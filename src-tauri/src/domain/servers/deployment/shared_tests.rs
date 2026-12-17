@@ -80,6 +80,7 @@ pub(crate) fn request() -> SiteRequest {
         green_port: 18081,
         health_path: "/".into(),
         dns01: None,
+        tunneled: false,
     }
 }
 
@@ -381,5 +382,134 @@ async fn a_request_never_supplies_its_own_dns01_binding() {
             "{refused:?}"
         );
     }
+    assert_eq!(linked_sites(&db, &secret, &team).await, 0);
+}
+
+/// Gives the qualification server a Cloudflare tunnel, materialized or not.
+async fn tunnel(db: &SqlitePool, secret: &str, team: &str, tunnel_id: Option<&str>) {
+    use crate::domain::teams::model::ServerTunnel;
+    let tunnel = ServerTunnel {
+        integration_id: "cloudflare".into(),
+        zone_id: "zone".into(),
+        zone_name: "example.com".into(),
+        ssh_subdomain: "ssh".into(),
+        tunnel_id: tunnel_id.map(Into::into),
+        tunnel_token: None,
+        dns_record_id: None,
+        previous_tunnel_id: None,
+        previous_tunnel_token: None,
+    };
+    TeamService::with_key(db.clone(), secret.to_owned())
+        .mutate_as_admin(team, |payload, _| {
+            payload.servers[0].tunnel = Some(tunnel);
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_site_of_a_tunneled_server_is_tunneled_and_routed_by_its_tunnel() {
+    let (db, secret, team, server) = setup().await;
+    tunnel(&db, &secret, &team, Some("tunnel")).await;
+    let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), secret.clone()));
+    let (linked, (blob, _)) = sites
+        .link(&team, &server, request(), "App".into(), None)
+        .await
+        .unwrap();
+    assert!(linked.configuration.tunneled);
+    assert!(
+        sites
+            .get_active(&team, &server, &linked.id)
+            .await
+            .unwrap()
+            .request()
+            .tunneled
+    );
+    let payload = TeamService::with_key(db.clone(), secret.clone())
+        .get_team_payload(&team)
+        .await
+        .unwrap()
+        .payload;
+    assert_eq!(
+        super::shared::tunneled_hostnames(&payload, &server),
+        ["shared.example.com"]
+    );
+    assert!(!blob.is_empty());
+}
+
+#[tokio::test]
+async fn a_site_of_an_exposed_server_is_not_tunneled() {
+    let (db, secret, team, server) = setup().await;
+    let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), secret.clone()));
+    let (linked, _) = sites
+        .link(&team, &server, request(), "App".into(), None)
+        .await
+        .unwrap();
+    assert!(!linked.configuration.tunneled);
+}
+
+#[tokio::test]
+async fn a_tunneled_site_waits_for_its_tunnel_and_takes_no_certificate() {
+    let (db, secret, team, server) = setup().await;
+    tunnel(&db, &secret, &team, None).await;
+    let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), secret.clone()));
+    let refused = sites
+        .link(&team, &server, request(), "App".into(), None)
+        .await;
+    assert!(
+        matches!(refused, Err(SiteLinkError::Team(_))),
+        "{refused:?}"
+    );
+    tunnel(&db, &secret, &team, Some("tunnel")).await;
+    deposit(&db, &secret, &team, &server, "example.com").await;
+    let refused = sites
+        .link(
+            &team,
+            &server,
+            request(),
+            "App".into(),
+            Some(cloudflare("example.com")),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(SiteLinkError::Team(_))),
+        "{refused:?}"
+    );
+    assert_eq!(linked_sites(&db, &secret, &team).await, 0);
+}
+
+#[tokio::test]
+async fn a_request_never_supplies_its_own_tunnel() {
+    let (db, secret, team, server) = setup().await;
+    let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), secret.clone()));
+    let supplied = SiteRequest {
+        tunneled: true,
+        ..request()
+    };
+    let refused = sites
+        .link(&team, &server, supplied, "App".into(), None)
+        .await;
+    assert!(
+        matches!(refused, Err(SiteLinkError::Team(_))),
+        "{refused:?}"
+    );
+    assert_eq!(linked_sites(&db, &secret, &team).await, 0);
+}
+
+#[tokio::test]
+async fn a_tunneled_site_never_takes_the_ssh_hostname() {
+    let (db, secret, team, server) = setup().await;
+    tunnel(&db, &secret, &team, Some("tunnel")).await;
+    let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), secret.clone()));
+    let ssh = SiteRequest {
+        domain: "ssh.example.com".into(),
+        ..request()
+    };
+    let refused = sites.link(&team, &server, ssh, "App".into(), None).await;
+    assert!(
+        matches!(refused, Err(SiteLinkError::Team(_))),
+        "{refused:?}"
+    );
     assert_eq!(linked_sites(&db, &secret, &team).await, 0);
 }

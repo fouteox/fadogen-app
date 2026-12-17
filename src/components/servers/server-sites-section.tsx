@@ -44,7 +44,10 @@ export function ServerSitesSection({ server }: { server: Server }) {
   const [publicKey, setPublicKey] = useState("");
   const [workflow, setWorkflow] = useState("");
   const [siteToRemove, setSiteToRemove] = useState<DeploymentSite | null>(null);
-  const supported = !server.tunnel && server.managedUsername === "deploy";
+  const supported = server.managedUsername === "deploy";
+  // A tunneled server opens no public port: its sites are served through its
+  // Cloudflare tunnel, which ends their TLS.
+  const tunneled = server.tunnel !== null;
   const key = ["http-sites", team?.id, server.id];
   const sites = useQuery({
     queryKey: key,
@@ -122,18 +125,24 @@ export function ServerSitesSection({ server }: { server: Server }) {
     <Card className="@container gap-3 p-4 [overflow-wrap:anywhere]">
       <CardTitle className="text-sm">{t("Sites")}</CardTitle>
       <CardDescription className="text-xs">
-        {t("Deploy an exposed HTTP application, then roll back to its previous image.")}
+        {tunneled
+          ? t(
+              "Deploy an HTTP application through this server's tunnel, then roll back to its previous image.",
+            )
+          : t("Deploy an exposed HTTP application, then roll back to its previous image.")}
       </CardDescription>
       {!supported ? (
-        <p className="text-sm">
-          {t("This deployment path requires a provisioned server without a tunnel.")}
-        </p>
+        <p className="text-sm">{t("This deployment path requires a provisioned server.")}</p>
       ) : (
         <>
           <p className="text-xs text-muted-foreground">
-            {t(
-              "First supported path: public GHCR images, no secrets, databases, volumes or migrations. Point the domain to this server before deploying; Caddy obtains HTTPS automatically.",
-            )}
+            {tunneled
+              ? t(
+                  "First supported path: public GHCR images, no secrets, databases, volumes or migrations. The domain must belong to a zone of the tunnel's Cloudflare account: linking the site creates its DNS record, and Cloudflare serves it in HTTPS.",
+                )
+              : t(
+                  "First supported path: public GHCR images, no secrets, databases, volumes or migrations. Point the domain to this server before deploying; Caddy obtains HTTPS automatically.",
+                )}
           </p>
           {sharedSites.map(({ site, observed, removing }) => (
             <DeploymentSiteRow
@@ -197,9 +206,13 @@ export function ServerSitesSection({ server }: { server: Server }) {
             </summary>
             <div className="mt-3 flex flex-col gap-2">
               <p className="text-xs text-muted-foreground">
-                {t(
-                  "Publish the Fadogen Caddy image from its reviewed build workflow first, then enter its pinned reference. Preparing the proxy opens HTTP and HTTPS on this server.",
-                )}
+                {tunneled
+                  ? t(
+                      "Publish the Fadogen Caddy image from its reviewed build workflow first, then enter its pinned reference. This server keeps every port closed: its sites are reached through its tunnel.",
+                    )
+                  : t(
+                      "Publish the Fadogen Caddy image from its reviewed build workflow first, then enter its pinned reference. Preparing the proxy opens HTTP and HTTPS on this server.",
+                    )}
               </p>
               <Label htmlFor="proxy-image">{t("Fadogen Caddy image")}</Label>
               <Input
@@ -288,6 +301,7 @@ export function ServerSitesSection({ server }: { server: Server }) {
             </form>
           ) : (
             <LinkSiteForm
+              tunneled={tunneled}
               pending={action.isPending}
               error={linkRefused ? getErrorMessage(action.error, t("Operation failed")) : null}
               onLink={action.mutate}

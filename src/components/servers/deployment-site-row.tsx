@@ -39,6 +39,7 @@ export function DeploymentSiteRow({
         <p>
           {site.projectName} · {site.configuration.domain}
         </p>
+        {site.configuration.tunneled && <p>{t("Through the server's tunnel")}</p>}
         {site.configuration.dns01 && (
           <p>
             DNS-01 · {site.configuration.dns01.provider} · {site.configuration.dns01.zone}

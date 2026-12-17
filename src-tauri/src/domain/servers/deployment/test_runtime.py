@@ -7,6 +7,19 @@ spec = importlib.util.spec_from_file_location('runtime', pathlib.Path(__file__).
 runtime = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runtime)
 
+class SiteRoutesTests(unittest.TestCase):
+    def test_site_routes_cover_exposed_and_tunneled_sites(self):
+        exposed = {'match': [{'host': ['a.example.com']}]}
+        tunneled = {'match': [{'host': ['b.example.com']}]}
+        configuration = {'apps': {'http': {'servers': {
+            'http': {'routes': [{'match': [{'host': ['a.example.com']}], 'handle': []}]},
+            'https': {'routes': [exposed]},
+            'tunnel': {'routes': [tunneled]},
+        }}}}
+        self.assertEqual(runtime.site_routes(configuration), [exposed, tunneled])
+        self.assertEqual(runtime.site_routes({}), [])
+
+
 class DeploymentTests(unittest.TestCase):
     def test_rejects_mutable_or_injected_image_before_io(self):
         for image in ['ghcr.io/acme/app:latest', 'ghcr.io/acme/app:abc;id', 'docker.io/acme/app:' + 'a' * 40]:
@@ -476,7 +489,7 @@ class SiteRemovalTests(unittest.TestCase):
         other_route = {'match': [{'host': ['other.example.com']}], 'handle': []}
         def configurations():
             intended, current = read()
-            runtime.https_routes(current).append(other_route)
+            current['apps']['http']['servers']['https']['routes'].append(other_route)
             return intended, current
         self.deploy.read_configurations = configurations
         with self.assertRaisesRegex(RuntimeError, 'Another site'):
@@ -603,7 +616,7 @@ class SiteRemovalTests(unittest.TestCase):
         read = self.deploy.read_configurations
         def configurations():
             intended, current = read()
-            runtime.https_routes(intended).append(route)
+            intended['apps']['http']['servers']['https']['routes'].append(route)
             return intended, current
         self.deploy.read_configurations = configurations
         def fail_other(site, color):

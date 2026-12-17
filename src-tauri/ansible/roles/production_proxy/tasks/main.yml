@@ -1,14 +1,14 @@
 ---
-- name: Require the published Fadogen image and an exposed server
+# A tunneled server takes the same proxy: its firewall keeps the public ports
+# closed, and its sites are served on the tunnel listener the renderer adds.
+- name: Require the published Fadogen image
   ansible.builtin.assert:
     that:
       - fadogen_caddy_image is defined
       - fadogen_caddy_image is match('^ghcr.io/[a-z0-9-]+/fadogen-caddy:sha-[0-9a-f]{40}$')
-      - not (has_cloudflare_tunnel | default(false) | bool)
       - fadogen_target_user == 'deploy'
     fail_msg: >-
       Publish the reviewed Fadogen Caddy image first and supply its sha-commit tag.
-      This first deployment path supports exposed servers only.
 
 - name: Connect rootless boot to the system network target
   ansible.builtin.include_role:
