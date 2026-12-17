@@ -81,12 +81,12 @@ the document was loaded, from `performance.timeOrigin`, an attribute of the Blad
 `<body>`, and how many resources came over HTTPS from Vite's port 5173 and over
 plain HTTP. An HMR update keeps the load time, a reload changes it.
 
-| Check | Safari 27.3 | Chrome 159 |
-| --- | --- | --- |
-| Page and its assets from Vite | 81 over HTTPS, 0 over HTTP, secure context | 81 over HTTPS, 0 over HTTP, secure context |
-| Certificate or mixed content warning | none | none, and no console error |
-| Component edited | new text, load time still 16:02:10 | new text, page not reloaded |
-| `app.blade.php` edited | new attribute, load time now 16:02:27 | new attribute, page reloaded |
+| Check                                | Safari 27.3                                | Chrome 159                                 |
+| ------------------------------------ | ------------------------------------------ | ------------------------------------------ |
+| Page and its assets from Vite        | 81 over HTTPS, 0 over HTTP, secure context | 81 over HTTPS, 0 over HTTP, secure context |
+| Certificate or mixed content warning | none                                       | none, and no console error                 |
+| Component edited                     | new text, load time still 16:02:10         | new text, page not reloaded                |
+| `app.blade.php` edited               | new attribute, load time now 16:02:27      | new attribute, page reloaded               |
 
 Safari was read on screen only, its console was not opened.
 
