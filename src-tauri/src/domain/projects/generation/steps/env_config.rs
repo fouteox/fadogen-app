@@ -109,6 +109,9 @@ pub fn build_symfony_env_values(
             symfony_database_url(request.database, ports, app_url),
         ),
         ("MAILER_DSN", "smtp://127.0.0.1:1025".into()),
+        // The address of the links a command or a worker builds, outside any
+        // request.
+        ("DEFAULT_URI", app_url.to_owned()),
     ]
 }
 
@@ -451,6 +454,13 @@ mod tests {
             .find(|(key, _)| *key == "DATABASE_URL")
             .unwrap()
             .1
+    }
+
+    #[test]
+    fn a_symfony_command_builds_the_urls_of_the_project() {
+        let values =
+            build_symfony_env_values(&base_symfony_request(), &default_ports(), TEST_APP_URL);
+        assert_eq!(env_value(&values, "DEFAULT_URI"), TEST_APP_URL);
     }
 
     #[test]
