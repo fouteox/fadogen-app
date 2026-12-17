@@ -32,6 +32,18 @@ interface UpdaterStoreState {
 }
 
 let pendingUpdate: Update | null = null;
+let checkId = 0;
+
+// Diagnostics and resource cleanup must not prevent a retry or a restart.
+function bestEffort(operation: Promise<void>) {
+  void operation.catch(() => {});
+}
+
+function releaseUpdate() {
+  const update = pendingUpdate;
+  pendingUpdate = null;
+  if (update) bestEffort(update.close());
+}
 
 export const useUpdaterStore = create<UpdaterStoreState>()((set, get) => ({
   status: "idle",
@@ -44,17 +56,23 @@ export const useUpdaterStore = create<UpdaterStoreState>()((set, get) => ({
     const { status } = get();
     if (status === "checking" || status === "downloading" || status === "installing") return;
 
-    set({ status: "checking", failedStep: null });
+    const id = ++checkId;
+    releaseUpdate();
+    set({ status: "checking", failedStep: null, availableVersion: null });
 
     try {
-      const update = await check();
+      const update = await check({ timeout: 30_000 });
+      if (id !== checkId) {
+        if (update) bestEffort(update.close());
+        return;
+      }
 
       if (!update) {
         set({ status: "up-to-date" });
         return;
       }
 
-      await info(`[Updater] Update available: ${update.version}`);
+      bestEffort(info(`[Updater] Update available: ${update.version}`));
       pendingUpdate = update;
       set({
         status: "update-available",
@@ -62,7 +80,8 @@ export const useUpdaterStore = create<UpdaterStoreState>()((set, get) => ({
         availableVersion: update.version,
       });
     } catch (err) {
-      await logError(`[Updater] Failed to check for updates: ${err}`);
+      if (id !== checkId) return;
+      bestEffort(logError(`[Updater] Failed to check for updates: ${err}`));
       set({ status: "error", failedStep: "check" });
     }
   },
@@ -75,21 +94,26 @@ export const useUpdaterStore = create<UpdaterStoreState>()((set, get) => ({
     try {
       let downloaded = 0;
 
-      await pendingUpdate.download((event) => {
-        if (event.event === "Started") {
-          set({ progress: { contentLength: event.data.contentLength ?? null, downloaded: 0 } });
-        } else if (event.event === "Progress") {
-          downloaded += event.data.chunkLength;
-          set((prev) => ({
-            progress: { contentLength: prev.progress?.contentLength ?? null, downloaded },
-          }));
-        }
-      });
+      await pendingUpdate.download(
+        (event) => {
+          if (get().status !== "downloading") return;
+          if (event.event === "Started") {
+            set({ progress: { contentLength: event.data.contentLength ?? null, downloaded: 0 } });
+          } else if (event.event === "Progress") {
+            downloaded += event.data.chunkLength;
+            set((prev) => ({
+              progress: { contentLength: prev.progress?.contentLength ?? null, downloaded },
+            }));
+          }
+        },
+        { timeout: 15 * 60_000 },
+      );
 
-      await info("[Updater] Download complete");
+      bestEffort(info("[Updater] Download complete"));
       set({ status: "ready-to-install", progress: null });
-    } catch (err) {
-      await logError(`[Updater] Download failed: ${err}`);
+    } catch {
+      releaseUpdate();
+      bestEffort(logError("[Updater] Download failed"));
       set({ status: "error", failedStep: "download", progress: null });
     }
   },
@@ -100,19 +124,20 @@ export const useUpdaterStore = create<UpdaterStoreState>()((set, get) => ({
     set({ status: "installing" });
     try {
       await pendingUpdate.install();
-      await info("[Updater] Update installed, relaunching");
+      releaseUpdate();
+      bestEffort(info("[Updater] Update installed, relaunching"));
       await relaunch();
-    } catch (err) {
-      await logError(`[Updater] Install failed: ${err}`);
+    } catch {
+      releaseUpdate();
+      bestEffort(logError("[Updater] Installation or restart failed"));
       set({ status: "error", failedStep: "install" });
     }
   },
 
   dismiss: () => {
-    if (pendingUpdate) {
-      pendingUpdate.close();
-      pendingUpdate = null;
-    }
+    if (get().status === "downloading" || get().status === "installing") return;
+    checkId++;
+    releaseUpdate();
     set({
       status: "idle",
       availableVersion: null,
