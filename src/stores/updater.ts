@@ -81,7 +81,16 @@ export const useUpdaterStore = create<UpdaterStoreState>()((set, get) => ({
       });
     } catch (err) {
       if (id !== checkId) return;
-      bestEffort(logError(`[Updater] Failed to check for updates: ${err}`));
+      // Plugin errors may contain local paths or signed URLs.
+      const manifestError = "Could not fetch a valid release JSON from the remote";
+      const reason = err instanceof Error ? err.message : err;
+      bestEffort(
+        logError(
+          reason === manifestError
+            ? `[Updater] ${manifestError}`
+            : "[Updater] Failed to check for updates",
+        ),
+      );
       set({ status: "error", failedStep: "check" });
     }
   },
@@ -89,15 +98,17 @@ export const useUpdaterStore = create<UpdaterStoreState>()((set, get) => ({
   startDownload: async () => {
     if (!pendingUpdate || get().status !== "update-available") return;
 
+    const update = pendingUpdate;
     set({ status: "downloading", progress: { contentLength: null, downloaded: 0 } });
 
     try {
       let downloaded = 0;
 
-      await pendingUpdate.download(
+      await update.download(
         (event) => {
-          if (get().status !== "downloading") return;
+          if (pendingUpdate !== update || get().status !== "downloading") return;
           if (event.event === "Started") {
+            downloaded = 0;
             set({ progress: { contentLength: event.data.contentLength ?? null, downloaded: 0 } });
           } else if (event.event === "Progress") {
             downloaded += event.data.chunkLength;
