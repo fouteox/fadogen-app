@@ -203,6 +203,35 @@ describe("first launch", () => {
     }
   });
 
+  it("rejects a malformed ACME email before saving it in the disposable profile", async () => {
+    const email = $("#acme-email");
+    await browser.execute("document.getElementById('acme-email').scrollIntoView({block:'center'})");
+    await email.setValue("invalid");
+    await browser.execute(
+      "const input = document.getElementById('acme-email'); input.focus(); input.blur();",
+    );
+    await $("#acme-email-error").waitForDisplayed();
+    expect(await email.getAttribute("aria-describedby")).toBe("acme-email-error");
+    const savedEmail = async (): Promise<unknown> =>
+      browser.execute(async () => {
+        const { __TAURI_INTERNALS__: tauri } = globalThis as unknown as {
+          __TAURI_INTERNALS__: {
+            invoke: (command: string) => Promise<{ acmeEmail: string | null }>;
+          };
+        };
+        return (await tauri.invoke("get_settings")).acmeEmail;
+      });
+    expect(await savedEmail()).toBe(null);
+    const address = "native-test@example.com";
+    await email.setValue(address);
+    await browser.execute(
+      "const input = document.getElementById('acme-email'); input.focus(); input.blur();",
+    );
+    await browser.waitUntil(async () => (await savedEmail()) === address);
+    await $("#acme-email-error").waitForExist({ reverse: true });
+    await screenshot("settings-acme");
+  });
+
   it("focuses the first error when creating an empty project", async () => {
     await $('[data-sidebar="menu-button"][href="/projects"]').click();
     await settle("Projects");
@@ -242,7 +271,7 @@ describe("first launch", () => {
     await browser.execute(`
       const style = document.createElement('style');
       style.id = 'e2e-list-height';
-      style.textContent = '[data-slot="select-content"] [role="listbox"] {max-height: 120px !important; overflow-y: auto !important;}';
+      style.textContent = '[data-slot="select-content"], [data-slot="select-content"] [role="listbox"] {max-height: 120px !important; overflow-y: auto !important;}';
       document.head.append(style);
     `);
     try {
@@ -291,13 +320,47 @@ describe("first launch", () => {
         const item = document.activeElement;
         for (const type of ['keydown', 'keyup']) item.dispatchEvent(new KeyboardEvent(type, {key:'Enter',code:'Enter',bubbles:true,cancelable:true}));
       `);
-      await $('[role="listbox"]').waitForExist({ reverse: true });
+      // A closed popup can still have a mounted list. Check the user-facing state.
+      await $('#service-version[aria-expanded="false"]').waitForExist({ timeout: 5000 });
+      await $('[data-slot="select-content"] [role="listbox"]').waitForDisplayed({
+        reverse: true,
+        timeout: 5000,
+      });
       expect((await trigger.getText()).trim()).toBe(last);
+      await screenshot("database-selected");
     } finally {
       await browser.execute("document.getElementById('e2e-list-height')?.remove()");
     }
     await $("button=Cancel").click();
     await $('[role="dialog"]').waitForExist({ reverse: true });
     await $("button=Add Database").waitForDisplayed();
+  });
+
+  it("switches SSH authentication and cancels without contacting a server", async () => {
+    await $('[data-sidebar="menu-button"][href="/servers"]').click();
+    await settle("Servers");
+    await $("button=Add server").click();
+    const custom = $("button*=Custom SSH");
+    await custom.waitForDisplayed();
+    await expect($("button*=Cloud provider")).toBeDisabled();
+    await custom.click();
+    const password = $("button=Password");
+    await password.waitForDisplayed();
+    await password.click();
+    await $('input[name="password"][type="password"]').waitForExist();
+    await $('input[name="sudoPassword"][type="password"]').waitForExist();
+    expect(await password.getAttribute("aria-pressed")).toBe("true");
+    const port = $('input[name="port"]');
+    await port.setValue("65536");
+    await browser.execute(
+      "const input = document.getElementById('port'); input.focus(); input.blur();",
+    );
+    await $('input[name="port"][aria-invalid="true"]').waitForExist();
+    await screenshot("ssh-invalid-port");
+    await $("button=SSH agent").click();
+    await $('input[name="password"]').waitForExist({ reverse: true });
+    await $("button=Cancel").click();
+    await $('[role="dialog"]').waitForExist({ reverse: true });
+    await showsContent("Servers", ["No servers"]);
   });
 });
