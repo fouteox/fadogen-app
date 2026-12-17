@@ -12,6 +12,7 @@ import { useUpdaterStore } from "@/stores/updater";
 import { useThemeStore } from "@/stores/theme";
 import { renderWithProviders } from "@/test/render";
 import { SETTINGS } from "@/test/settings";
+import { settingsKeys } from "@/lib/query-keys";
 import { ErrorFallback } from "./error-fallback";
 import { StoreInitializer } from "./store-initializer";
 
@@ -90,6 +91,71 @@ test("startup checks certificate trust even if settings report completion", asyn
     fireEvent.click(proceed);
     await waitFor(() => expect(screen.queryByText("Home") !== null).toBe(true));
     expect(requests.filter((cmd) => cmd === "setup_pki")).toHaveLength(1);
+  } finally {
+    initialize.mockRestore();
+    useUpdaterStore.getState().dismiss();
+    await i18n.changeLanguage(previous);
+  }
+});
+
+test("a completed profile starts with its saved settings and never replays the end of onboarding", async () => {
+  mockWindows("main");
+  const previous = i18n.language;
+  const initialize = spyOn(useThemeStore.getState(), "initialize").mockImplementation(() => {});
+  const requests: string[] = [];
+  mockIPC(
+    (cmd) => {
+      requests.push(cmd);
+      if (cmd === "get_settings") return { ...SETTINGS, theme: "dark", language: "fr" };
+      if (cmd === "has_age_key" || cmd === "has_user_blob") return true;
+      if (cmd === "consume_initial_minimize") return false;
+      if (cmd === "get_pki_status") return { status: "Ready" };
+      return null;
+    },
+    { shouldMockEvents: true },
+  );
+  try {
+    await renderWithProviders(<StoreInitializer>Home</StoreInitializer>);
+    await waitFor(() => expect(screen.queryByText("Home") !== null).toBe(true));
+    await waitFor(() => expect(requests.includes("get_pki_status")).toBe(true));
+    // The backend starts the services of a completed profile by itself. A
+    // second start would race its cleanup of the previous run's processes.
+    expect(requests.filter((cmd) => cmd === "post_onboarding_init")).toHaveLength(0);
+    expect(initialize.mock.calls).toEqual([["dark"]]);
+    expect(i18n.language).toBe("fr");
+  } finally {
+    initialize.mockRestore();
+    useUpdaterStore.getState().dismiss();
+    await i18n.changeLanguage(previous);
+  }
+});
+
+test("finishing onboarding starts the backend services once", async () => {
+  mockWindows("main");
+  const previous = i18n.language;
+  const initialize = spyOn(useThemeStore.getState(), "initialize").mockImplementation(() => {});
+  const requests: string[] = [];
+  mockIPC(
+    (cmd) => {
+      requests.push(cmd);
+      if (cmd === "get_settings")
+        return { ...SETTINGS, onboardingCompleted: false, language: "en" };
+      if (cmd === "has_age_key" || cmd === "has_user_blob") return true;
+      if (cmd === "consume_initial_minimize") return false;
+      if (cmd === "get_pki_status") return { status: "Ready" };
+      return null;
+    },
+    { shouldMockEvents: true },
+  );
+  const starts = () => requests.filter((cmd) => cmd === "post_onboarding_init").length;
+  try {
+    const { client } = await renderWithProviders(<StoreInitializer>Home</StoreInitializer>);
+    await waitFor(() => expect(screen.queryByText("Home") !== null).toBe(true));
+    expect(starts()).toBe(0);
+    act(() => {
+      client.setQueryData(settingsKeys.all, { ...SETTINGS, language: "en" });
+    });
+    await waitFor(() => expect(starts()).toBe(1));
   } finally {
     initialize.mockRestore();
     useUpdaterStore.getState().dismiss();
