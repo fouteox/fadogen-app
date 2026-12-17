@@ -410,7 +410,6 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 let mut context = context;
                 let config = context.config_mut();
                 if let Some(win) = config.app.windows.first_mut() {
-                    win.transparent = false;
                     win.visible = true;
                     win.title_bar_style = tauri::utils::TitleBarStyle::Visible;
                     win.hidden_title = false;
