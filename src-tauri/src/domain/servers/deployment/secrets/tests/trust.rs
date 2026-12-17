@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::servers::deployment::shared::DeploymentEnvironment;
 
 #[tokio::test]
 async fn incidents_block_the_affected_scope_and_ssh_rotation_never_settles_recovery() {
@@ -10,6 +11,7 @@ async fn incidents_block_the_affected_scope_and_ssh_rotation_never_settles_recov
             &team,
             &server,
             shared_tests::request(),
+            DeploymentEnvironment::Production,
             "First".into(),
             None,
         )
@@ -22,7 +24,14 @@ async fn incidents_block_the_affected_scope_and_ssh_rotation_never_settles_recov
     request.blue_port += 2;
     request.green_port += 2;
     let (second, _) = sites
-        .link(&team, &server, request, "Second".into(), None)
+        .link(
+            &team,
+            &server,
+            request,
+            DeploymentEnvironment::Production,
+            "Second".into(),
+            None,
+        )
         .await
         .unwrap();
     let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));

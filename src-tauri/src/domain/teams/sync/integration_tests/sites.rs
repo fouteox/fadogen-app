@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::servers::deployment::shared::DeploymentEnvironment;
 
 #[tokio::test]
 async fn shared_site_creation_and_removal_converge_over_real_gossip() {
@@ -20,7 +21,14 @@ async fn shared_site_creation_and_removal_converge_over_real_gossip() {
         .unwrap();
     let a_sites = DeploymentSiteService::new(TeamService::with_key(a_db, secret.clone()));
     let (site, linked) = a_sites
-        .link(&team, &server, shared_tests::request(), "App".into(), None)
+        .link(
+            &team,
+            &server,
+            shared_tests::request(),
+            DeploymentEnvironment::Production,
+            "App".into(),
+            None,
+        )
         .await
         .unwrap();
     a.broadcast_blob(&team, &linked.0, linked.1, &secret)

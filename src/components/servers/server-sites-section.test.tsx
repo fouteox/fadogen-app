@@ -164,7 +164,7 @@ test("keeps pending removals visible without a server response and excludes unre
     { ...linked, id: "removed", removed: true },
     { ...linked, id: "other", serverId: "another-server" },
   ]);
-  expect(sites).toEqual([{ site: pending, removing: true, observed: undefined }]);
+  expect(sites).toEqual([{ site: pending, removing: true, observed: undefined, previews: [] }]);
 });
 
 describe("ServerSitesSection", () => {
@@ -468,4 +468,43 @@ test("a blocked site reports the current cause and disappears after recovery", a
   expect(screen.getByRole("status").textContent).toContain("Two devices");
   rerender(view([]));
   expect(screen.queryByRole("status") === null).toBe(true);
+});
+
+test("links a preview environment without DNS-01 and lists its previews without deploy controls", async () => {
+  const environment: DeploymentSite = {
+    ...linked,
+    environment: "preview",
+    configuration: {
+      ...linked.configuration,
+      domain: "preview.example.com",
+      bluePort: 19000,
+      greenPort: 19019,
+      dns01: undefined,
+    },
+  };
+  const observed: SiteDeployment[] = [
+    {
+      id: "site-pr-7",
+      domain: "pr-7.preview.example.com",
+      active: "blue",
+      image: "ghcr.io/acme/app:" + "a".repeat(40),
+      previousImage: null,
+    },
+  ];
+  const { calls, container } = await renderSection(() => environment, "en", { observed });
+  fireEvent.change(container.querySelector("#deploy-environment")!, {
+    target: { value: "preview" },
+  });
+  expect(container.querySelector("#deploy-dns01")).toBeNull();
+  expect((container.querySelector("#deploy-blue") as HTMLInputElement).value).toBe("19000");
+  fillSite(container, false);
+  await waitFor(() => expect(calls.length).toBe(1));
+  expect(calls[0].environment).toBe("preview");
+  expect(calls[0].dns01).toBe(false);
+  const row = await screen.findByRole("group", { name: "preview.example.com" });
+  expect(within(row).getByRole("list", { name: "Previews" }).textContent).toContain(
+    "#7 · pr-7.preview.example.com",
+  );
+  expect(within(row).queryByRole("button", { name: "Rollback" }) === null).toBe(true);
+  expect(container.querySelector("#deploy-image") === null).toBe(true);
 });

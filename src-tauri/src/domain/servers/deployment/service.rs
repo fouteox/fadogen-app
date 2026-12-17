@@ -130,20 +130,27 @@ pub(super) async fn deploy_configuration(
     image: &str,
 ) -> Result<SiteDeployment> {
     let ssh = connect(pool, server).await?;
-    checked(&ssh, &Script::from_code("test -x .local/bin/fadogen-caddy-render && test -S .config/fadogen/caddy/admin.sock || { echo 'Prepare the production proxy with a published Fadogen Caddy image first' >&2; exit 1; }")).await?;
-    checked(
-        &ssh,
-        &Script::from_code(
-            "mkdir -p .config/fadogen/sites && chmod 700 .config/fadogen .config/fadogen/sites",
-        ),
-    )
-    .await?;
+    require_proxy(&ssh).await?;
     let staged = format!(".config/fadogen/sites/.pending-{}.json", Uuid::new_v4());
     let remove = transfer::remove_file(&staged)?;
     ssh.upload(&staged, configuration.as_bytes()).await?;
     let result = run_script(&ssh, &[site_id, image, &staged]).await;
     let _ = ssh.exec(&remove).await;
     parse(&result?)
+}
+
+/// The site registrations live in directories only `deploy` reads, which
+/// exist once the production proxy is ready.
+async fn require_proxy(ssh: &SshClient) -> Result<()> {
+    checked(ssh, &Script::from_code("test -x .local/bin/fadogen-caddy-render && test -S .config/fadogen/caddy/admin.sock || { echo 'Prepare the production proxy with a published Fadogen Caddy image first' >&2; exit 1; }")).await?;
+    checked(
+        ssh,
+        &Script::from_code(
+            "mkdir -p .config/fadogen/sites .config/fadogen/previews && chmod 700 .config/fadogen .config/fadogen/sites .config/fadogen/previews",
+        ),
+    )
+    .await?;
+    Ok(())
 }
 
 pub async fn rollback(pool: &SqlitePool, server: &Server, site_id: &str) -> Result<SiteDeployment> {
@@ -157,6 +164,14 @@ pub async fn remove(pool: &SqlitePool, server: &Server, site_id: &str) -> Result
     Ok(())
 }
 
+/// What a deployment key reaches: one site, or the previews a preview
+/// environment derives from its template.
+#[derive(Clone, Copy)]
+enum KeyScope {
+    Site,
+    Preview,
+}
+
 /// Installs `key` as the site's bounded deployment key, and the runtime
 /// staged at `staged` as the one its forced command runs.
 ///
@@ -165,10 +180,16 @@ pub async fn remove(pool: &SqlitePool, server: &Server, site_id: &str) -> Result
 /// Its only part that varies is `site_id`, which the caller restricts to
 /// `[a-z0-9-]`, and `key_install.py` refuses any line whose forced command
 /// is not exactly this one, so that shell only ever reads constant words.
-fn key_install_script(site_id: &str, key: &str, staged: &str) -> Result<Script> {
-    let marker = format!("fadogen-site:{site_id}");
+fn key_install_script(scope: KeyScope, site_id: &str, key: &str, staged: &str) -> Result<Script> {
+    let (marker, command) = match scope {
+        KeyScope::Site => (format!("fadogen-site:{site_id}"), site_id.to_owned()),
+        KeyScope::Preview => (
+            format!("fadogen-preview:{site_id}"),
+            format!("--preview {site_id}"),
+        ),
+    };
     let line = format!(
-        "restrict,command=\"/usr/bin/flock -w 300 /home/deploy/.config/fadogen/deployment.lock python3 /home/deploy/.local/bin/fadogen-site-deploy --locked {site_id}\" {key} {marker}"
+        "restrict,command=\"/usr/bin/flock -w 300 /home/deploy/.config/fadogen/deployment.lock python3 /home/deploy/.local/bin/fadogen-site-deploy --locked {command}\" {key} {marker}"
     );
     let mut script = Script::new();
     script.var("PROGRAM", include_str!("key_install.py"))?;
@@ -188,12 +209,7 @@ pub async fn list(pool: &SqlitePool, server: &Server) -> Result<Vec<SiteDeployme
         .map_err(|e| ServerError::Validation(format!("Invalid site status: {e}")))
 }
 
-pub async fn configure_key(
-    pool: &SqlitePool,
-    server: &Server,
-    site_id: &str,
-    public_key: &str,
-) -> Result<()> {
+fn validate_site_id(site_id: &str) -> Result<()> {
     if site_id.is_empty()
         || site_id.len() > 48
         || !site_id
@@ -202,6 +218,11 @@ pub async fn configure_key(
     {
         return Err(ServerError::InvalidInput("Invalid site identifier".into()));
     }
+    Ok(())
+}
+
+/// The OpenSSH form of a dedicated Ed25519 deployment key.
+fn deployment_key(public_key: &str) -> Result<String> {
     let public_key = public_key.trim();
     if public_key.chars().any(char::is_control) {
         return Err(ServerError::InvalidInput("Invalid SSH public key".into()));
@@ -214,17 +235,66 @@ pub async fn configure_key(
             "Use a dedicated Ed25519 deployment key".into(),
         ));
     }
+    Ok(key)
+}
+
+/// Installs `key` once the site or environment it reaches is registered.
+async fn install_key(ssh: &SshClient, scope: KeyScope, site_id: &str, key: &str) -> Result<()> {
     let staged = format!(".local/bin/.fadogen-site-deploy-{}", Uuid::new_v4());
-    let install = key_install_script(site_id, &key, &staged)?;
+    let install = key_install_script(scope, site_id, key, &staged)?;
     let remove = transfer::remove_file(&staged)?;
     let mut registered = Script::new();
     registered.var("SITE_ID", site_id)?;
-    registered.line("test -f \".config/fadogen/sites/$SITE_ID.json\"");
-    let ssh = connect(pool, server).await?;
-    checked(&ssh, &registered).await?;
+    registered.line(match scope {
+        KeyScope::Site => "test -f \".config/fadogen/sites/$SITE_ID.json\"",
+        KeyScope::Preview => "test -f \".config/fadogen/previews/$SITE_ID.json\"",
+    });
+    checked(ssh, &registered).await?;
     ssh.upload(&staged, include_bytes!("runtime.py")).await?;
-    let result = checked(&ssh, &install).await;
+    let result = checked(ssh, &install).await;
     let _ = ssh.exec(&remove).await;
     result?;
+    Ok(())
+}
+
+pub async fn configure_key(
+    pool: &SqlitePool,
+    server: &Server,
+    site_id: &str,
+    public_key: &str,
+) -> Result<()> {
+    validate_site_id(site_id)?;
+    let key = deployment_key(public_key)?;
+    let ssh = connect(pool, server).await?;
+    install_key(&ssh, KeyScope::Site, site_id, &key).await
+}
+
+/// Registers the preview environment's template on the server, then installs
+/// `public_key` as the key its workflow derives and removes previews with.
+pub async fn configure_preview_key(
+    pool: &SqlitePool,
+    server: &Server,
+    site: &SiteRequest,
+    public_key: &str,
+) -> Result<()> {
+    validate_site_id(&site.id)?;
+    let key = deployment_key(public_key)?;
+    let template = site.preview_configuration()?;
+    let ssh = connect(pool, server).await?;
+    require_proxy(&ssh).await?;
+    let staged = format!(".config/fadogen/previews/.pending-{}.json", Uuid::new_v4());
+    let remove = transfer::remove_file(&staged)?;
+    ssh.upload(&staged, template.as_bytes()).await?;
+    let result = run_script(&ssh, &["--preview", &site.id, "register", &staged]).await;
+    let _ = ssh.exec(&remove).await;
+    result?;
+    install_key(&ssh, KeyScope::Preview, &site.id, &key).await
+}
+
+/// Removes a preview environment: its key, every preview and its template.
+pub async fn remove_previews(pool: &SqlitePool, server: &Server, site_id: &str) -> Result<()> {
+    validate_site_id(site_id)?;
+    let ssh = connect(pool, server).await?;
+    run_script(&ssh, &["--preview", site_id, "remove"]).await?;
     Ok(())
 }

@@ -18,6 +18,22 @@ pub fn render(site: &SiteRequest) -> Result<String> {
         .replace("          __SSH_SCRIPT__\n", &script))
 }
 
+/// The workflow of a preview environment: each labeled pull request of the
+/// repository itself is built and deployed through the environment's own
+/// key, and removed once unlabeled or closed.
+pub fn render_preview(site: &SiteRequest) -> Result<String> {
+    site.validate_preview()?;
+    let script = SSH_SCRIPT
+        .lines()
+        .map(|line| format!("          {line}\n"))
+        .collect::<String>();
+    Ok(include_str!("workflow-preview.yml")
+        .replace("__SITE__", &site.id)
+        .replace("__REPOSITORY__", &site.repository)
+        .replace("__DOMAIN__", &site.domain)
+        .replace("          __SSH_SCRIPT__\n", &script))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,6 +132,60 @@ mod tests {
         }
     }
 
+    fn preview() -> SiteRequest {
+        SiteRequest {
+            domain: "preview.example.com".into(),
+            blue_port: 19000,
+            green_port: 19009,
+            ..site()
+        }
+    }
+
+    #[test]
+    fn a_preview_workflow_serves_labeled_pull_requests_of_the_repository_only() {
+        let artifact = render_preview(&preview()).unwrap();
+        for token in ["__SITE__", "__REPOSITORY__", "__DOMAIN__", "__SSH_SCRIPT__"] {
+            assert!(!artifact.contains(token), "{token}");
+        }
+        let (head, jobs) = artifact.split_once("jobs:\n").unwrap();
+        assert!(head.contains(
+            "pull_request:\n    types: [labeled, unlabeled, synchronize, reopened, closed]"
+        ));
+        assert!(!head.contains("pull_request_target"));
+        assert!(
+            head.contains("group: fadogen-preview-demo-${{ github.event.pull_request.number }}")
+        );
+        let (build, rest) = jobs.split_once("  deploy:\n").unwrap();
+        let (deploy, remove) = rest.split_once("  remove:\n").unwrap();
+        for guarded in [build, remove] {
+            assert!(
+                guarded
+                    .contains("github.event.pull_request.head.repo.full_name == github.repository")
+            );
+        }
+        assert!(
+            build.contains("contains(github.event.pull_request.labels.*.name, 'fadogen-preview')")
+        );
+        assert!(build.contains("tags: ghcr.io/acme/app:${{ github.sha }}"));
+        assert!(!build.contains("FADOGEN_PREVIEW_KEY"));
+        assert!(deploy.contains("needs: build"));
+        assert!(deploy.contains("FADOGEN_DEPLOY_KEY: ${{ secrets.FADOGEN_PREVIEW_KEY }}"));
+        assert!(deploy.contains("FADOGEN_PREVIEW_ACTION: deploy"));
+        assert!(deploy.contains("https://pr-$FADOGEN_PREVIEW.preview.example.com"));
+        assert!(remove.contains("github.event.label.name == 'fadogen-preview'"));
+        assert!(remove.contains("FADOGEN_PREVIEW_ACTION: remove"));
+        assert!(!artifact.contains("secrets.FADOGEN_DEPLOY_KEY"));
+        assert!(!artifact.contains("FADOGEN_TUNNEL: \"true\""));
+        assert!(
+            render_preview(&SiteRequest {
+                blue_port: 19009,
+                green_port: 19000,
+                ..preview()
+            })
+            .is_err()
+        );
+    }
+
     #[cfg(unix)]
     fn run_ssh_fixture(overrides: &[(&str, &str)]) -> (tempfile::TempDir, std::process::Output) {
         let directory = tempfile::tempdir().unwrap();
@@ -181,6 +251,51 @@ mod tests {
             2,
             "only the mock and captured arguments survive"
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn workflow_ssh_sends_a_preview_its_number_and_image_or_its_removal() {
+        let image = format!("ghcr.io/acme/app:{}", "a".repeat(40));
+        for (action, expected) in [
+            ("deploy", format!("42 {image}")),
+            ("remove", "42 remove".to_owned()),
+        ] {
+            let (directory, output) = run_ssh_fixture(&[
+                ("FADOGEN_PREVIEW", "42"),
+                ("FADOGEN_PREVIEW_ACTION", action),
+            ]);
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let arguments = std::fs::read_to_string(directory.path().join("arguments")).unwrap();
+            assert_eq!(arguments.lines().last().unwrap(), expected);
+        }
+        for overrides in [
+            [
+                ("FADOGEN_PREVIEW", "0"),
+                ("FADOGEN_PREVIEW_ACTION", "deploy"),
+            ],
+            [
+                ("FADOGEN_PREVIEW", "4 2"),
+                ("FADOGEN_PREVIEW_ACTION", "deploy"),
+            ],
+            [
+                ("FADOGEN_PREVIEW", "1234567"),
+                ("FADOGEN_PREVIEW_ACTION", "remove"),
+            ],
+            [
+                ("FADOGEN_PREVIEW", "42"),
+                ("FADOGEN_PREVIEW_ACTION", "register"),
+            ],
+            [("FADOGEN_PREVIEW", "42"), ("FADOGEN_PREVIEW_ACTION", "")],
+        ] {
+            let (directory, output) = run_ssh_fixture(&overrides);
+            assert!(!output.status.success(), "accepted {overrides:?}");
+            assert!(!directory.path().join("arguments").exists());
+        }
     }
 
     #[test]

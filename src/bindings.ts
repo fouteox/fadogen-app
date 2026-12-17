@@ -390,7 +390,7 @@ export const commands = {
 	 *  provider is derived from the NS records of the domain's zone, and the
 	 *  server must hold that provider's token for the zone.
 	 */
-	linkHttpSite: (serverId: string, site: SiteRequest, dns01: boolean) => typedError<DeploymentSite, AppError>(__TAURI_INVOKE("link_http_site", { serverId, site, dns01 })),
+	linkHttpSite: (serverId: string, site: SiteRequest, environment: DeploymentEnvironment, dns01: boolean) => typedError<DeploymentSite, AppError>(__TAURI_INVOKE("link_http_site", { serverId, site, environment, dns01 })),
 	deployHttpSite: (serverId: string, siteId: string, image: string, statelessConfirmed: boolean) => typedError<SiteDeployment, AppError>(__TAURI_INVOKE("deploy_http_site", { serverId, siteId, image, statelessConfirmed })),
 	rollbackHttpSite: (serverId: string, siteId: string) => typedError<SiteDeployment, AppError>(__TAURI_INVOKE("rollback_http_site", { serverId, siteId })),
 	listHttpSites: (serverId: string) => typedError<SiteDeployment[], AppError>(__TAURI_INVOKE("list_http_sites", { serverId })),
@@ -857,7 +857,12 @@ export type DatastoreSetup = {
 	action: DatastoreAction,
 };
 
-export type DeploymentEnvironment = "production";
+export type DeploymentEnvironment = "production" | 
+/**
+ *  One preview per labeled pull request, each served under the site's
+ *  domain as `pr-<number>.<domain>`.
+ */
+"preview";
 
 export type DeploymentSite = {
 	/**  Permanent deployment identity, distinct from the form's human-readable id. */
@@ -2152,7 +2157,16 @@ export type SiteRequest = {
 	domain: string,
 	repository: string,
 	containerPort: number,
+	/**
+	 *  The blue colour's host port. For a preview environment, the first
+	 *  port of the inclusive range its pull request previews take, two by
+	 *  two.
+	 */
 	bluePort: number,
+	/**
+	 *  The green colour's host port. For a preview environment, the last
+	 *  port of that range.
+	 */
 	greenPort: number,
 	healthPath: string,
 	/**

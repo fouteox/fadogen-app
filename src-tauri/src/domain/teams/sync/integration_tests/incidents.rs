@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::servers::deployment::secrets::IncidentCoverage;
+use crate::domain::servers::deployment::shared::DeploymentEnvironment;
 
 /// Size of every message a plain gossip member of the topic receives, recorded
 /// without the Fadogen listener: the sync message as it actually crosses the wire.
@@ -120,7 +121,14 @@ async fn site_secret_histories_grown_offline_converge_and_carry_a_later_incident
     const OFFLINE_ISSUANCES: usize = 45;
     let (a_db, secret, team, server) = shared_tests::setup().await;
     let (site, _) = DeploymentSiteService::new(TeamService::with_key(a_db.clone(), secret.clone()))
-        .link(&team, &server, shared_tests::request(), "App".into(), None)
+        .link(
+            &team,
+            &server,
+            shared_tests::request(),
+            DeploymentEnvironment::Production,
+            "App".into(),
+            None,
+        )
         .await
         .unwrap();
     let b_db = second_device(&a_db, &team).await;

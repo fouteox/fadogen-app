@@ -109,7 +109,7 @@ Valeur sensible d'un site déployé, portée sur le serveur par un secret Podman
 _Avoid_ : variable d'environnement, `.env` de prod, secret applicatif
 
 **Environnement de déploiement** :
-Cible nommée d'un site déployé, production ou preview, portant son propre jeu complet de secrets de site ; c'est un concept Fadogen, jamais un environment GitHub.
+Cible nommée d'un site déployé, production ou preview ; c'est un concept Fadogen, jamais un environment GitHub. La production porte son propre jeu complet de secrets de site. Un environnement de preview n'en reçoit aucun : il sert chaque pull request portant le label `fadogen-preview` sur `pr-<numéro>.<domaine>`, depuis une plage de ports hôte qui lui appartient, sur un serveur exposé seulement, selon l'ADR 0030.
 _Avoid_ : environnement GitHub, stage, target
 
 **Clé de déploiement** :

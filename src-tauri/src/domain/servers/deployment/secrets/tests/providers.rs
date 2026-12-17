@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::servers::deployment::shared::DeploymentEnvironment;
 
 #[tokio::test]
 async fn provider_credential_incident_covers_every_site_of_the_team() {
@@ -74,7 +75,14 @@ async fn provider_credential_incident_covers_every_site_of_the_team() {
         request.project_id = format!("site-{index}");
         request.domain = format!("site-{index}.example.com");
         let (site, _) = sites
-            .link(&team, server, request, format!("Site {index}"), None)
+            .link(
+                &team,
+                server,
+                request,
+                DeploymentEnvironment::Production,
+                format!("Site {index}"),
+                None,
+            )
             .await
             .unwrap();
         linked.push((server.clone(), site.id));
@@ -154,7 +162,14 @@ async fn provider_credential_incident_survives_the_deletion_of_its_integration()
         request.project_id = format!("provider-{index}");
         request.domain = format!("provider-{index}.example.com");
         let (site, _) = sites
-            .link(&team, server, request, format!("Provider {index}"), None)
+            .link(
+                &team,
+                server,
+                request,
+                DeploymentEnvironment::Production,
+                format!("Provider {index}"),
+                None,
+            )
             .await
             .unwrap();
         linked.push((server.clone(), site.id));

@@ -59,7 +59,9 @@ export function ServerSitesSection({ server }: { server: Server }) {
   const selected = sharedSites.find(({ site }) => site.id === selectedId);
   const selectedSite = selected?.site;
   const canDeploy = selected && !selected.removing;
-  const deployReady = canDeploy && confirmed && image.trim().length > 0;
+  // A preview environment is deployed by its workflow only.
+  const previewSelected = selectedSite?.environment === "preview";
+  const deployReady = canDeploy && !previewSelected && confirmed && image.trim().length > 0;
   const action = useMutation({
     mutationFn: async (
       operation:
@@ -73,7 +75,12 @@ export function ServerSitesSection({ server }: { server: Server }) {
         | { remove: string },
     ) => {
       if (typeof operation === "object" && "link" in operation) {
-        const linked = await api.linkHttpSite(server.id, operation.link, operation.dns01);
+        const linked = await api.linkHttpSite(
+          server.id,
+          operation.link,
+          operation.environment,
+          operation.dns01,
+        );
         queryClient.setQueryData<Team | null>(teamKeys.currentTeam(), (current) =>
           current && current.id === team?.id
             ? {
@@ -144,12 +151,13 @@ export function ServerSitesSection({ server }: { server: Server }) {
                   "First supported path: public GHCR images, no secrets, databases, volumes or migrations. Point the domain to this server before deploying; Caddy obtains HTTPS automatically.",
                 )}
           </p>
-          {sharedSites.map(({ site, observed, removing }) => (
+          {sharedSites.map(({ site, observed, previews, removing }) => (
             <DeploymentSiteRow
               key={site.id}
               site={site}
               selected={selectedId === site.id}
               observed={observed}
+              previews={previews}
               removing={removing}
               statusAvailable={sites.isSuccess}
               pending={action.isPending}
@@ -174,9 +182,15 @@ export function ServerSitesSection({ server }: { server: Server }) {
               <DialogHeader>
                 <DialogTitle>{t("Remove site")}</DialogTitle>
                 <DialogDescription>
-                  {t("{{domain}} will stop being served and its deployment key will be revoked.", {
-                    domain: siteToRemove?.configuration.domain ?? "",
-                  })}
+                  {siteToRemove?.environment === "preview"
+                    ? t(
+                        "Every preview under {{domain}} will stop being served and the preview key will be revoked.",
+                        { domain: siteToRemove.configuration.domain },
+                      )
+                    : t(
+                        "{{domain}} will stop being served and its deployment key will be revoked.",
+                        { domain: siteToRemove?.configuration.domain ?? "" },
+                      )}
                 </DialogDescription>
               </DialogHeader>
               <FormError
@@ -241,7 +255,8 @@ export function ServerSitesSection({ server }: { server: Server }) {
             >
               <div className="space-y-2 rounded-md border bg-muted/30 p-3 text-xs">
                 <p className="font-medium">
-                  {selectedSite.configuration.id} · {t("Production")}
+                  {selectedSite.configuration.id} ·{" "}
+                  {previewSelected ? t("Pull request previews") : t("Production")}
                 </p>
                 <p>
                   {selectedSite.projectName} · {selectedSite.configuration.domain}
@@ -249,8 +264,10 @@ export function ServerSitesSection({ server }: { server: Server }) {
                 <p className="break-all">{selectedSite.configuration.repository}</p>
                 <p>
                   {t("Application port")}: {selectedSite.configuration.containerPort} ·{" "}
-                  {t("Blue host port")}: {selectedSite.configuration.bluePort} ·{" "}
-                  {t("Green host port")}: {selectedSite.configuration.greenPort}
+                  {previewSelected ? t("First preview host port") : t("Blue host port")}:{" "}
+                  {selectedSite.configuration.bluePort} ·{" "}
+                  {previewSelected ? t("Last preview host port") : t("Green host port")}:{" "}
+                  {selectedSite.configuration.greenPort}
                 </p>
                 <p>
                   {t("Application readiness path")}: {selectedSite.configuration.healthPath}
@@ -272,32 +289,42 @@ export function ServerSitesSection({ server }: { server: Server }) {
                   {t("Link another site")}
                 </Button>
               </div>
-              <Label htmlFor="deploy-image">{t("Image with full commit SHA tag")}</Label>
-              <Input
-                id="deploy-image"
-                required
-                value={image}
-                disabled={action.isPending}
-                onChange={(event) => {
-                  setImage(event.target.value);
-                  setConfirmed(false);
-                }}
-                placeholder="ghcr.io/owner/repository:…"
-              />
-              <label className="flex items-start gap-2 text-xs">
-                <input
-                  type="checkbox"
-                  checked={confirmed}
-                  disabled={action.isPending || !image.trim()}
-                  onChange={(event) => setConfirmed(event.target.checked)}
-                />
-                {t(
-                  "This image needs no secrets, persistent storage or migrations, and its readiness route returns HTTP 200.",
-                )}
-              </label>
-              <Button type="submit" disabled={action.isPending || !deployReady}>
-                {action.isPending ? t("Working…") : t("Deploy image")}
-              </Button>
+              {previewSelected ? (
+                <p className="text-xs text-muted-foreground">
+                  {t(
+                    "Install the preview key below, then add the generated workflow to the repository: each pull request labeled fadogen-preview is deployed, and removed once unlabeled or closed. Pull requests from forks are never previewed.",
+                  )}
+                </p>
+              ) : (
+                <>
+                  <Label htmlFor="deploy-image">{t("Image with full commit SHA tag")}</Label>
+                  <Input
+                    id="deploy-image"
+                    required
+                    value={image}
+                    disabled={action.isPending}
+                    onChange={(event) => {
+                      setImage(event.target.value);
+                      setConfirmed(false);
+                    }}
+                    placeholder="ghcr.io/owner/repository:…"
+                  />
+                  <label className="flex items-start gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={confirmed}
+                      disabled={action.isPending || !image.trim()}
+                      onChange={(event) => setConfirmed(event.target.checked)}
+                    />
+                    {t(
+                      "This image needs no secrets, persistent storage or migrations, and its readiness route returns HTTP 200.",
+                    )}
+                  </label>
+                  <Button type="submit" disabled={action.isPending || !deployReady}>
+                    {action.isPending ? t("Working…") : t("Deploy image")}
+                  </Button>
+                </>
+              )}
             </form>
           ) : (
             <LinkSiteForm
@@ -313,9 +340,13 @@ export function ServerSitesSection({ server }: { server: Server }) {
             </summary>
             <div className="mt-3 flex flex-col gap-2">
               <p className="text-xs text-muted-foreground">
-                {t(
-                  "Select a shared site to generate its workflow. Install a dedicated Ed25519 public key after the first deployment. Never use your Fadogen admin key.",
-                )}
+                {previewSelected
+                  ? t(
+                      "Installing the preview key registers the preview environment on this server. Use an Ed25519 key of its own, saved as FADOGEN_PREVIEW_KEY: any branch of the repository can reach it, so it never deploys production. Never use your Fadogen admin key.",
+                    )
+                  : t(
+                      "Select a shared site to generate its workflow. Install a dedicated Ed25519 public key after the first deployment. Never use your Fadogen admin key.",
+                    )}
               </p>
               <Button
                 variant="outline"
@@ -369,7 +400,9 @@ export function ServerSitesSection({ server }: { server: Server }) {
               {typeof action.variables === "object" && "remove" in action.variables
                 ? t("Site removed.")
                 : typeof action.variables === "object" && "link" in action.variables
-                  ? t("Production site saved and shared with the team.")
+                  ? action.variables.environment === "preview"
+                    ? t("Preview environment saved and shared with the team.")
+                    : t("Production site saved and shared with the team.")
                   : t(
                       "Operation completed. Check the site over HTTPS before considering it qualified.",
                     )}

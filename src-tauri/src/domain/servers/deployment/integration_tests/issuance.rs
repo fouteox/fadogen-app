@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::servers::deployment::shared::DeploymentEnvironment;
 
 /// The issuer of the policy the app rendered, retargeted to the bench's local
 /// authority: Pebble as the CA, the acmeproxy module presenting the TXT record
@@ -88,6 +89,7 @@ async fn dns01_issuance_over_real_ssh() {
             &team,
             &server_id,
             request,
+            DeploymentEnvironment::Production,
             "Early".into(),
             Some(Dns01Request {
                 derivation: Ok(Dns01Derivation {

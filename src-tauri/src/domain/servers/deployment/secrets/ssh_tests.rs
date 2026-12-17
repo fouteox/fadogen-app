@@ -1,5 +1,6 @@
 //! Real Podman secret mounts in the opt-in disposable deployment VM.
 use super::*;
+use crate::domain::servers::deployment::shared::DeploymentEnvironment;
 use crate::domain::servers::deployment::{shared::DeploymentSiteService, shared_tests};
 use crate::infra::ssh::{SshAuth, SshClient, SshConfig};
 use crate::shared::shell::shell_quote;
@@ -106,6 +107,7 @@ async fn site_secrets_over_real_ssh() {
             &team,
             &server,
             shared_tests::request(),
+            DeploymentEnvironment::Production,
             "Secret fixture".into(),
             None,
         )

@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::servers::deployment::shared::DeploymentEnvironment;
 
 fn ci_config(fixture: &Fixture, fingerprint: &str) -> SshConfig {
     SshConfig {
@@ -55,6 +56,7 @@ PY"#).await;
             &team,
             &server_id,
             shared_tests::request(),
+            DeploymentEnvironment::Production,
             "App".into(),
             None,
         )
@@ -66,7 +68,14 @@ PY"#).await;
     other.blue_port = 19080;
     other.green_port = 19081;
     let (retained, _) = sites
-        .link(&team, &server_id, other, "Other app".into(), None)
+        .link(
+            &team,
+            &server_id,
+            other,
+            DeploymentEnvironment::Production,
+            "Other app".into(),
+            None,
+        )
         .await
         .unwrap();
     let image = |letter: char| {
