@@ -15,7 +15,7 @@ export function AppUpdateCard() {
   const currentVersion = useUpdaterStore((s) => s.currentVersion);
   const availableVersion = useUpdaterStore((s) => s.availableVersion);
   const progress = useUpdaterStore((s) => s.progress);
-  const error = useUpdaterStore((s) => s.error);
+  const failedStep = useUpdaterStore((s) => s.failedStep);
   const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
   const startDownload = useUpdaterStore((s) => s.startDownload);
   const install = useUpdaterStore((s) => s.install);
@@ -110,7 +110,15 @@ export function AppUpdateCard() {
 
         {status === "error" && (
           <div className="space-y-2">
-            <FormError message={error} />
+            <FormError
+              message={
+                failedStep === "download"
+                  ? t("Could not download the update.")
+                  : failedStep === "install"
+                    ? t("Could not finish installing the update.")
+                    : t("Could not check for updates. Please try again later.")
+              }
+            />
             <Button onClick={checkForUpdates} variant="outline">
               <RefreshCw className="mr-2 size-4" />
               {t("Try again")}

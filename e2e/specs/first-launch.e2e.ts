@@ -36,6 +36,17 @@ async function leaveField(id: "acme-email" | "port") {
 }
 
 async function screenshot(name: string): Promise<void> {
+  // Avoid capturing a closing menu or a button halfway through a color transition.
+  // Continuous activity indicators need not stop before a screenshot.
+  await browser.waitUntil(
+    () =>
+      webviewCheck(`
+    return !document.getAnimations().some(animation =>
+      animation.playState === 'running' && Number.isFinite(animation.effect?.getComputedTiming().endTime)
+    );
+  `),
+    { timeout: 5000, interval: 100, timeoutMsg: "Unsettled animation before " + name },
+  );
   shots += 1;
   const file = `${String(shots).padStart(2, "0")}-${name}.png`;
   await browser.saveScreenshot(path.join(SCREENSHOTS, file));
@@ -215,6 +226,24 @@ describe("first launch", () => {
         return (await tauri.invoke("get_settings")).language;
       });
       expect(saved).toBe(language);
+      // A repository with no published update manifest cannot answer the
+      // updater check. When that happens the alert must follow the UI locale.
+      const updateTitle = language === "fr" ? "Mises à jour" : "App Updates";
+      const error: unknown = await browser.execute(`
+        const card = [...document.querySelectorAll('main [data-slot="card"]')].find(
+          item => item.querySelector('[data-slot="card-title"]')?.textContent.trim() === '${updateTitle}'
+        );
+        if (!card) throw new Error('Missing update card');
+        return card.querySelector('[role="alert"]')?.textContent.trim() ?? null;
+      `);
+      if (error !== null) {
+        expect(error).toBe(
+          language === "fr"
+            ? "Impossible de vérifier les mises à jour. Réessayez plus tard."
+            : "Could not check for updates. Please try again later.",
+        );
+        console.info("Verified localized update alert: " + language);
+      }
       await screenshot("settings-" + language);
     }
   });

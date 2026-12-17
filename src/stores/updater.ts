@@ -23,7 +23,7 @@ interface UpdaterStoreState {
   currentVersion: string | null;
   availableVersion: string | null;
   progress: UpdaterProgress | null;
-  error: string | null;
+  failedStep: "check" | "download" | "install" | null;
 
   checkForUpdates: () => Promise<void>;
   startDownload: () => Promise<void>;
@@ -38,13 +38,13 @@ export const useUpdaterStore = create<UpdaterStoreState>()((set, get) => ({
   currentVersion: null,
   availableVersion: null,
   progress: null,
-  error: null,
+  failedStep: null,
 
   checkForUpdates: async () => {
     const { status } = get();
     if (status === "checking" || status === "downloading" || status === "installing") return;
 
-    set({ status: "checking", error: null });
+    set({ status: "checking", failedStep: null });
 
     try {
       const update = await check();
@@ -63,7 +63,7 @@ export const useUpdaterStore = create<UpdaterStoreState>()((set, get) => ({
       });
     } catch (err) {
       await logError(`[Updater] Failed to check for updates: ${err}`);
-      set({ status: "error", error: String(err) });
+      set({ status: "error", failedStep: "check" });
     }
   },
 
@@ -90,7 +90,7 @@ export const useUpdaterStore = create<UpdaterStoreState>()((set, get) => ({
       set({ status: "ready-to-install", progress: null });
     } catch (err) {
       await logError(`[Updater] Download failed: ${err}`);
-      set({ status: "error", error: String(err), progress: null });
+      set({ status: "error", failedStep: "download", progress: null });
     }
   },
 
@@ -104,7 +104,7 @@ export const useUpdaterStore = create<UpdaterStoreState>()((set, get) => ({
       await relaunch();
     } catch (err) {
       await logError(`[Updater] Install failed: ${err}`);
-      set({ status: "error", error: String(err) });
+      set({ status: "error", failedStep: "install" });
     }
   },
 
@@ -117,7 +117,7 @@ export const useUpdaterStore = create<UpdaterStoreState>()((set, get) => ({
       status: "idle",
       availableVersion: null,
       progress: null,
-      error: null,
+      failedStep: null,
     });
   },
 }));

@@ -57,7 +57,9 @@ test("the updater recovers, reports download progress, and starts installation o
   await act(async () => checking.resolve(null));
   await screen.findByText("You're up to date!");
   fireEvent.click(button("Check again"));
-  expect((await screen.findByRole("alert")).textContent).toContain("Offline");
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Could not check for updates. Please try again later.",
+  );
   fireEvent.click(button("Try again"));
   fireEvent.click(await ready("Download"));
   const progress = await screen.findByRole("progressbar", { name: "Downloading update..." });
@@ -172,4 +174,46 @@ test("a failed language preference keeps the current language and reports the er
   fireEvent.click(french);
   await screen.findByRole("alert");
   expect(i18n.language).toBe("en");
+});
+
+test("an unavailable release manifest shows translated recovery advice and keeps diagnostics in the log", async () => {
+  const client = testQueryClient();
+  client.setQueryData(appKeys.version(), "1.0.0");
+  const logs: unknown[] = [];
+  const raw = "Could not fetch a valid release JSON from the remote";
+  mockIPC((cmd, args) => {
+    if (cmd === "plugin:updater|check") throw new Error(raw);
+    if (cmd === "plugin:log|log") logs.push(args);
+    return null;
+  });
+  await renderWithProviders(<AppUpdateCard />, { client, language: "fr" });
+  await act(async () => {
+    await useUpdaterStore.getState().checkForUpdates();
+  });
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Impossible de vérifier les mises à jour. Réessayez plus tard.",
+  );
+  expect(document.body.textContent).not.toContain(raw);
+  expect(JSON.stringify(logs)).toContain(raw);
+});
+
+test.each([
+  ["download", "Could not download the update."],
+  ["install", "Could not finish installing the update."],
+])("identifies the failed update step during %s", async (step, message) => {
+  const client = testQueryClient();
+  client.setQueryData(appKeys.version(), "1.0.0");
+  mockIPC((cmd) => {
+    if (cmd === "plugin:updater|check")
+      return { rid: 7, version: "2.0.0", currentVersion: "1.0.0", rawJson: {} };
+    if (cmd === "plugin:updater|" + step) throw new Error("local path");
+    if (cmd === "plugin:updater|download") return 12;
+    return null;
+  });
+  await renderWithProviders(<AppUpdateCard />, { client });
+  fireEvent.click(button("Check for updates"));
+  fireEvent.click(await ready("Download"));
+  if (step === "install") fireEvent.click(await ready("Install & Restart"));
+  expect((await screen.findByRole("alert")).textContent).toBe(message);
+  expect(button("Try again").hasAttribute("disabled")).toBe(false);
 });
