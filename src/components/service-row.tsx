@@ -39,7 +39,7 @@ export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
   return (
     <div
       className={cn(
-        "relative flex items-center justify-between rounded-lg border p-4 h-14 hover:bg-muted/50 transition-colors",
+        "relative flex items-center justify-between gap-3 rounded-lg border px-4 py-2 min-h-14 hover:bg-muted/50 transition-colors",
         isInstalling && "opacity-80",
       )}
     >
@@ -54,8 +54,8 @@ export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
         className="absolute inset-0 cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       />
 
-      <div className="pointer-events-none relative z-10 flex items-center gap-3">
-        <span className="font-mono font-medium">
+      <div className="pointer-events-none relative z-10 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="text-sm font-medium">
           {service.displayName} {service.major}
         </span>
         <Badge
@@ -64,6 +64,9 @@ export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
         >
           {getServiceStatusLabel(service.status)}
         </Badge>
+        <span className="font-mono text-xs text-muted-foreground">
+          {t("Port")} {service.port}
+        </span>
         {supportBadge !== null && (
           <Badge variant="outline" className="border-warning/40 text-warning">
             {supportBadge}
@@ -79,7 +82,8 @@ export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
       <div className="pointer-events-none relative z-10 flex items-center gap-2">
         {isInstalling || isDownloading ? (
           <Progress
-            value={isDownloading ? downloadProgress.percentage : 30}
+            aria-label={isDownloading ? t("Downloading...") : getServiceStatusLabel(service.status)}
+            value={isDownloading ? downloadProgress.percentage : null}
             className={cn(
               "w-32",
               !isDownloading &&

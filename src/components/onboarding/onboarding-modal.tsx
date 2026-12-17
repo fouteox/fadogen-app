@@ -18,7 +18,7 @@ interface OnboardingState {
 }
 
 export function OnboardingModal() {
-  const { data: settings } = useSettings();
+  const { data: settings, isPlaceholderData } = useSettings();
   const updateSettings = useUpdateSettings();
 
   const [state, setState] = useState<OnboardingState>({
@@ -28,7 +28,7 @@ export function OnboardingModal() {
   });
 
   // Skip rendering if onboarding is complete or settings are not loaded
-  if (!settings || settings.onboardingCompleted) {
+  if (isPlaceholderData || !settings || settings.onboardingCompleted) {
     return null;
   }
 
@@ -68,7 +68,11 @@ export function OnboardingModal() {
         )}
 
         {state.step === "new-user" && (
-          <NewUserStep onIdentityGenerated={handleIdentityGenerated} onError={handleError} />
+          <NewUserStep
+            onIdentityGenerated={handleIdentityGenerated}
+            onBack={handleBack}
+            onError={handleError}
+          />
         )}
 
         {state.step === "existing-user" && (

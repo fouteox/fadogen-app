@@ -1,3 +1,4 @@
+import { parsePort } from "@/lib/port-input";
 import { z } from "zod/v4";
 import { formOptions } from "@tanstack/react-form";
 import type { TunnelConfigParams } from "@/types";
@@ -61,10 +62,10 @@ export function tunnelFromValues(v: TunnelFieldValues): TunnelConfigParams | nul
 
 export const customServerSchema = z
   .object({
-    name: z.string().min(1, "required"),
-    ip: z.string().min(1, "required"),
+    name: z.string().trim().min(1, "required"),
+    ip: z.string().trim().min(1, "required"),
     username: z.string(),
-    port: z.string(),
+    port: z.string().refine((value) => value === "" || parsePort(value) !== null, "invalidPort"),
     authMethod: z.enum(["agent", "password"]),
     agentKey: z.string(),
     password: z.string(),
@@ -98,7 +99,7 @@ export const customServerFormOpts = formOptions({ defaultValues: customServerDef
 // --- Provider (cloud) server ---
 
 export const providerServerSchema = z.object({
-  name: z.string().min(1, "required"),
+  name: z.string().trim().min(1, "required"),
   integrationId: z.string().min(1, "required"),
   regionSlug: z.string().min(1, "required"),
   sizeSlug: z.string().min(1, "required"),

@@ -55,8 +55,8 @@ export function AppUpdateCard() {
         )}
 
         {status === "up-to-date" && (
-          <div className="flex items-center gap-3">
-            <span className="flex items-center gap-1.5 text-sm text-success">
+          <div className="flex flex-wrap items-center gap-3">
+            <span role="status" className="flex items-center gap-1.5 text-sm text-success">
               <Check className="size-4" />
               {t("You're up to date!")}
             </span>
@@ -99,6 +99,13 @@ export function AppUpdateCard() {
               {t("Install & Restart")}
             </Button>
           </div>
+        )}
+
+        {status === "installing" && (
+          <Button disabled>
+            <Loader2 className="mr-2 size-4 animate-spin" />
+            <span role="status">{t("Installing...")}</span>
+          </Button>
         )}
 
         {status === "error" && (

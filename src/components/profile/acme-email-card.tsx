@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { FormError } from "@/components/ui/form-error";
+import { useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { ShieldCheck } from "lucide-react";
 
@@ -16,6 +17,7 @@ import { useSettings, useUpdateSettings } from "@/hooks/queries/use-settings";
 export function AcmeEmailCard() {
   const { t } = useTranslation();
   const { data: settings } = useSettings();
+  const [invalid, setInvalid] = useState(false);
   const updateSettings = useUpdateSettings();
 
   const form = useAppForm({
@@ -43,15 +45,7 @@ export function AcmeEmailCard() {
       <CardContent className="space-y-2">
         <form.AppField
           name="acmeEmail"
-          listeners={{
-            onBlur: ({ value }) => {
-              const trimmed = value.trim();
-              const next = trimmed === "" ? null : trimmed;
-              if (next !== (settings.acmeEmail ?? null)) {
-                updateSettings.mutate({ acmeEmail: next });
-              }
-            },
-          }}
+
           children={(field) => (
             <>
               <Label htmlFor="acme-email">{t("ACME email")}</Label>
@@ -60,9 +54,31 @@ export function AcmeEmailCard() {
                 type="email"
                 placeholder="you@example.com"
                 value={field.state.value}
-                onChange={(e) => field.handleChange(e.target.value)}
-                onBlur={field.handleBlur}
+                disabled={updateSettings.isPending}
+                aria-invalid={invalid}
+                aria-describedby={invalid ? "acme-email-error" : undefined}
+                onChange={(e) => {
+                  setInvalid(false);
+                  field.handleChange(e.target.value);
+                }}
+                onBlur={(e) => {
+                  field.handleBlur();
+                  if (!e.currentTarget.validity.valid) {
+                    setInvalid(true);
+                    return;
+                  }
+                  const next = e.currentTarget.value.trim() || null;
+                  if (next !== (settings.acmeEmail ?? null))
+                    updateSettings.mutate({ acmeEmail: next });
+                }}
               />
+              {invalid ? (
+                <p role="alert" id="acme-email-error" className="text-sm text-destructive">
+                  {t("Please enter a valid email address.")}
+                </p>
+              ) : (
+                updateSettings.isError && <FormError message={t("Failed to save")} />
+              )}
             </>
           )}
         />

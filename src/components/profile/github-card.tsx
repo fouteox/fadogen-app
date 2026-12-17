@@ -84,6 +84,9 @@ export function GitHubCard() {
               children={(field) => (
                 <Input
                   type="password"
+                  aria-label={t("Personal access token")}
+                  autoComplete="off"
+                  spellCheck={false}
                   placeholder={t("Personal access token")}
                   value={field.state.value}
                   onChange={(e) => field.handleChange(e.target.value)}

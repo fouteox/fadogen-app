@@ -62,7 +62,7 @@ function MailPage() {
           </div>
         }
       />
-      <div className="flex-1 overflow-y-auto px-2">
+      <div className="flex-1 overflow-y-auto p-4">
         <LogsViewer logs={logs} onClear={clearLogs} />
       </div>
 

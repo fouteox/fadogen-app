@@ -52,11 +52,9 @@ export function ProjectOctaneSection({ project }: { project: Project }) {
 
   return (
     <div>
-      <h2 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-        {t("Octane")}
-      </h2>
+      <h2 className="border-b pb-2 text-sm font-semibold">{t("Octane")}</h2>
       <div className="divide-y divide-border">
-        <div className="flex items-center justify-between gap-3 py-3.5">
+        <div className="flex items-center justify-between gap-3 py-2.5">
           <div className="min-w-0">
             <span className="text-sm">{t("Laravel Octane")}</span>
             <p className="text-xs text-muted-foreground">{description}</p>
@@ -64,6 +62,7 @@ export function ProjectOctaneSection({ project }: { project: Project }) {
           <div className="flex items-center gap-1">
             {octaneMutation.isPending && <Loader2 className="size-3 animate-spin" />}
             <Switch
+              aria-label={t("Laravel Octane")}
               size="sm"
               checked={project.octane}
               disabled={octaneMutation.isPending}
@@ -109,7 +108,7 @@ function NativeOctaneServerRow({
   const output = row.status === "exited" ? row.output : [];
 
   return (
-    <div className="py-3.5">
+    <div className="py-2.5">
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-sm">{t("Server")}</span>

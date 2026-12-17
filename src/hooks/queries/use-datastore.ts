@@ -77,7 +77,7 @@ export function useAllServices() {
 
 export function getServiceDisplayName(services: ServiceVersionInfo[], id: string): string {
   const service = services.find((s) => s.id === id);
-  if (!service) throw new Error(`Service not found: ${id}`);
+  if (!service) return id;
   return `${service.displayName} ${service.major}`;
 }
 

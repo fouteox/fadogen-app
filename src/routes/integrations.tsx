@@ -4,6 +4,9 @@ import { useTranslation } from "react-i18next";
 import { Plug } from "lucide-react";
 import { integrationQueries } from "@/lib/queries/integrations";
 import { useProviders } from "@/hooks/queries/use-integrations";
+import { ErrorBanner } from "@/components/error-banner";
+import { Button } from "@/components/ui/button";
+import { getErrorMessage } from "@/lib/utils";
 import { Toolbar } from "@/components/toolbar";
 import {
   Empty,
@@ -34,8 +37,11 @@ function IntegrationsPage() {
   const currentTeamId = currentTeam?.id ?? null;
   const isAdmin = currentTeam?.role === TEAM_ROLE.ADMIN;
 
-  const { data: integrations = [] } = useIntegrations(!!currentTeamId);
-  const { data: providers = [] } = useProviders();
+  const connections = useIntegrations(!!currentTeamId);
+  const catalog = useProviders();
+  const providers = catalog.data ?? [];
+  const integrations = connections.data ?? [];
+  const error = catalog.error ?? connections.error;
 
   const [selectedProvider, setSelectedProvider] = useState<ProviderInfo | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -69,20 +75,51 @@ function IntegrationsPage() {
   return (
     <div className="flex flex-1 flex-col">
       <Toolbar title={t("Integrations")} />
-      <div className="flex-1 overflow-y-auto p-4">
-        <div className="grid grid-cols-3 gap-3">
-          {providers.map((provider) => (
-            <ProviderCard
-              key={provider.type}
-              provider={provider}
-              integration={getIntegrationForProvider(provider)}
-              onClick={isAdmin ? () => handleCardClick(provider) : undefined}
-            />
-          ))}
-        </div>
+      <div className="@container flex-1 overflow-y-auto p-4">
+        {error ? (
+          <div className="space-y-3">
+            <ErrorBanner error={getErrorMessage(error, t("Something went wrong"))} />
+            <Button
+              variant="outline"
+              onClick={() => {
+                void connections.refetch();
+                void catalog.refetch();
+              }}
+            >
+              {t("Retry")}
+            </Button>
+          </div>
+        ) : providers.length === 0 ? (
+          <Empty className="border">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <Plug />
+              </EmptyMedia>
+              <EmptyTitle>{t("No providers available")}</EmptyTitle>
+            </EmptyHeader>
+            <Button
+              variant="outline"
+              disabled={catalog.isFetching}
+              onClick={() => void catalog.refetch()}
+            >
+              {t("Refresh")}
+            </Button>
+          </Empty>
+        ) : (
+          <div className="grid gap-3 @[26rem]:grid-cols-2 @[41rem]:grid-cols-3 @[64rem]:grid-cols-4">
+            {providers.map((provider) => (
+              <ProviderCard
+                key={provider.type}
+                provider={provider}
+                integration={getIntegrationForProvider(provider)}
+                onClick={isAdmin ? () => handleCardClick(provider) : undefined}
+              />
+            ))}
+          </div>
+        )}
       </div>
 
-      {selectedProvider && (
+      {isAdmin && selectedProvider && (
         <IntegrationDialog
           open={dialogOpen}
           onOpenChange={setDialogOpen}

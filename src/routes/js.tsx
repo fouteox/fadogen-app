@@ -1,3 +1,4 @@
+import { ComponentTabs } from "@/components/component-tabs";
 import { noop } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
@@ -11,12 +12,7 @@ import { ToolVersionRow } from "@/components/tool-version-row";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { vpQueries } from "@/lib/queries/vp";
 import { useJsRuntime, type VpVersionAction, type VpVersionTarget } from "@/hooks/queries/use-vp";
-import {
-  VP_COMPONENT_LABELS,
-  VP_PAGE_COMPONENTS,
-  type VpCatalog,
-  type VpPageComponent,
-} from "@/lib/vp-catalog";
+import { VP_COMPONENT_LABELS, type VpPageComponent } from "@/lib/vp-catalog";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/js")({
@@ -75,7 +71,7 @@ function JsPage() {
           </GlassIconButton>
         }
       />
-      <div className="flex-1 overflow-y-auto px-2">
+      <div className="flex-1 overflow-y-auto p-4">
         <ErrorBanner error={rt.error} className="mb-4" />
 
         <div className="space-y-6">
@@ -114,10 +110,21 @@ function JsPage() {
               <ComponentTabs catalog={rt.catalog} selected={component} onSelect={setComponent} />
               <div
                 role="tabpanel"
-                id={`vp-panel-${component}`}
+                id="vp-panel"
+                tabIndex={0}
                 aria-labelledby={`vp-tab-${component}`}
                 className="overflow-hidden rounded-lg border [&>*+*]:border-t [&>div]:rounded-none [&>div]:border-0"
               >
+                {rt.remoteFailed && (
+                  <p role="alert" className="p-3 text-sm text-destructive">
+                    {t("Could not load the version catalog.")}
+                  </p>
+                )}
+                {!rows.length && !rt.remoteFailed && (
+                  <p role="status" className="p-3 text-sm text-muted-foreground">
+                    {rt.remoteLoading ? t("Loading...") : t("No versions available.")}
+                  </p>
+                )}
                 {rows.map((row) => {
                   const target = { component, version: row.version };
                   const isPendingRow =
@@ -184,54 +191,6 @@ function JsPage() {
           setShowVpRemoveDialog(false);
         }}
       />
-    </div>
-  );
-}
-
-interface ComponentTabsProps {
-  catalog: VpCatalog;
-  selected: VpPageComponent;
-  onSelect: (component: VpPageComponent) => void;
-}
-
-/** One tab per component the page manages, with the count of installed versions. */
-function ComponentTabs({ catalog, selected, onSelect }: ComponentTabsProps) {
-  const { t } = useTranslation();
-
-  return (
-    <div role="tablist" aria-label={t("Component")} className="flex flex-wrap gap-1 px-1">
-      {VP_PAGE_COMPONENTS.map((component) => {
-        const installedCount = catalog[component].filter((row) => row.isInstalled).length;
-        const isSelected = component === selected;
-        return (
-          <button
-            key={component}
-            type="button"
-            role="tab"
-            id={`vp-tab-${component}`}
-            aria-selected={isSelected}
-            aria-controls={`vp-panel-${component}`}
-            onClick={() => onSelect(component)}
-            className={cn(
-              "flex items-center gap-1.5 rounded-md py-1.5 pr-2.5 pl-3 text-sm",
-              isSelected
-                ? "bg-muted text-foreground"
-                : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
-            )}
-          >
-            {VP_COMPONENT_LABELS[component]}
-            <span
-              className={cn(
-                "min-w-5 rounded-full px-1.5 text-center tabular-nums",
-                installedCount === 0 && "invisible",
-                isSelected ? "bg-background" : "bg-muted",
-              )}
-            >
-              {installedCount}
-            </span>
-          </button>
-        );
-      })}
     </div>
   );
 }

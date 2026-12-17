@@ -1,0 +1,984 @@
+import { afterEach, expect, test } from "bun:test";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { createRouter, createMemoryHistory, RouterProvider } from "@tanstack/react-router";
+import { routeTree } from "@/routeTree.gen";
+
+import { renderWithProviders, testQueryClient } from "@/test/render";
+import { project } from "@/test/project";
+import { useServiceOpsStore } from "@/stores/service-operations";
+import { MARIADB, resetServiceOperations } from "@/test/datastore";
+import { server } from "@/test/server";
+import { member, team } from "@/test/team";
+import { SETTINGS } from "@/test/settings";
+import {
+  ideKeys,
+  tunnelKeys,
+  projectKeys,
+  teamKeys,
+  settingsKeys,
+  watchedDirectoryKeys,
+  identityKeys,
+  appKeys,
+  profileKeys,
+  modeKeys,
+  caddyKeys,
+  vpKeys,
+  singletonServiceKeys,
+  datastoreKeys,
+  integrationKeys,
+  serverKeys,
+  phpKeys,
+} from "@/lib/query-keys";
+import { chooseOption } from "@/test/select";
+import { EMPTY_NATIVE_PLAN } from "@/lib/native-plan";
+import type {
+  ShellWarning,
+  PhpConfig,
+  PhpVersion,
+  ProjectPodState,
+  Project,
+  Server,
+  ServiceVersionInfo,
+  ServiceCredentials,
+  IdeInfo,
+  TunnelState,
+  Integration,
+  ProviderInfo,
+  CaddyStatusResponse,
+  VpEnvList,
+  VpEnvListRemote,
+  CompanionToolInfo,
+} from "@/bindings";
+import type { GarageStatusResponse, ReverbStatusResponse, TypesenseStatusResponse } from "@/types";
+import { catalogUnit, fullProject, IDENTITY, modeStatus } from "@/test/units";
+import { MACOS_BUILDS, mockPlatform } from "@/test/platform";
+let restore = () => {};
+afterEach(async () => {
+  cleanup();
+  await new Promise((r) => setTimeout(r, 0));
+  clearMocks();
+  restore();
+  resetServiceOperations();
+});
+async function mount(
+  options: {
+    response?: (command: string, args: unknown) => unknown;
+    hasTeam?: boolean;
+    additionalTeams?: (typeof team)[];
+    onboarding?: boolean;
+  } = {},
+) {
+  const teams = options.hasTeam === false ? [] : [team, ...(options.additionalTeams ?? [])];
+  const settings = { ...SETTINGS, onboardingCompleted: !options.onboarding };
+  restore = mockPlatform("macos");
+  const calls: string[] = [];
+  const mode = modeStatus([]);
+  const caddy: CaddyStatusResponse = { status: "stopped", startupError: null };
+  const empty: GarageStatusResponse & ReverbStatusResponse & TypesenseStatusResponse = {
+    status: "not_installed",
+    startupError: null,
+    config: null,
+    latestVersion: null,
+    updateAvailable: false,
+  };
+  const env: VpEnvList & VpEnvListRemote = {
+    node: [],
+    package_managers: { npm: [], pnpm: [], yarn: [], bun: [] },
+  };
+  const composer: CompanionToolInfo = {
+    version: "2.8",
+    is_installed: true,
+    latest_version: "2.9",
+    update_available: true,
+  };
+  mockIPC(
+    (cmd, args) => {
+      calls.push(cmd);
+      const answer = options.response?.(cmd, args);
+      if (answer !== undefined) return answer;
+      if (cmd === "list_teams") return teams;
+      if (cmd === "resolve_current_team") return team;
+      if (cmd === "get_settings") return settings;
+      if (cmd === "get_mode_status") return mode;
+      if (cmd === "get_native_builds") return MACOS_BUILDS;
+      if (cmd === "get_caddy_status") return caddy;
+      if (cmd === "update_composer") return null;
+      if (cmd === "get_composer_info") return composer;
+      if (cmd === "get_vp_status") return "Missing";
+      if (cmd === "check_vp_update") return { latest_version: null, update_available: false };
+      if (cmd === "vp_env_list_remote" || cmd === "vp_env_list") return env;
+      if (
+        cmd === "get_garage_status" ||
+        cmd === "get_reverb_status" ||
+        cmd === "get_typesense_status"
+      )
+        return empty;
+      if (cmd === "plugin:autostart|is_enabled") return false;
+      return [];
+    },
+    { shouldMockEvents: true },
+  );
+  const client = testQueryClient();
+  client.setQueryData(projectKeys.list(), []);
+  client.setQueryData(watchedDirectoryKeys.list(), []);
+  client.setQueryData(settingsKeys.all, settings);
+  client.setQueryData(teamKeys.list(), teams);
+  client.setQueryData(teamKeys.currentTeam(), teams[0] ?? null);
+  client.setQueryData(teamKeys.detail(team.id), { ...team, members: [member] });
+  client.setQueryData(identityKeys.publicKey(), "self");
+  client.setQueryData(appKeys.version(), "1.0.0");
+  client.setQueryData(profileKeys.githubConnected(), false);
+  client.setQueryData(modeKeys.status(), mode);
+  client.setQueryData(modeKeys.nativeBuilds(), MACOS_BUILDS);
+  client.setQueryData(caddyKeys.status(), caddy);
+  client.setQueryData(vpKeys.status(), "Missing");
+  client.setQueryData(vpKeys.envList(), env);
+  client.setQueryData(vpKeys.envListRemote(), env);
+  for (const id of ["garage", "typesense", "reverb"] as const)
+    client.setQueryData(singletonServiceKeys[id](), empty);
+  for (const key of [
+    datastoreKeys.databases(),
+    datastoreKeys.caches(),
+    datastoreKeys.available(),
+    datastoreKeys.startupErrors(),
+    integrationKeys.list(),
+    integrationKeys.providers(),
+    integrationKeys.vpsProviders(),
+    phpKeys.versions(),
+    serverKeys.list(),
+  ])
+    client.setQueryData(key, []);
+  const router = createRouter({
+    routeTree,
+    history: createMemoryHistory({ initialEntries: ["/projects"] }),
+    context: { queryClient: client },
+    defaultPendingMinMs: 0,
+  });
+  await router.load();
+  await renderWithProviders(<RouterProvider router={router} />, { client });
+  return { router, client, calls };
+}
+test("navigation opens the directory manager from the empty projects page", async () => {
+  const { router } = await mount();
+  await screen.findByText("No Projects");
+  for (const button of screen.getAllByRole("button", { name: "Manage Directories" })) {
+    fireEvent.click(button);
+    await screen.findByText("No watched directories");
+    await closeDialog("Close");
+  }
+  await go("New Project");
+  await act(async () => {
+    fireEvent.click(screen.getByTitle("Back"));
+  });
+  await screen.findByText("No Projects");
+  expect(router.state.location.pathname).toBe("/projects");
+});
+const destinations = [
+  ["Servers", "/servers"],
+  ["Integrations", "/integrations"],
+  ["Databases", "/databases"],
+  ["Caches", "/caches"],
+  ["Reverb", "/reverb"],
+  ["Garage", "/garage"],
+  ["Typesense", "/typesense"],
+  ["Mail", "/mail"],
+  ["Settings", "/settings"],
+  ["PHP", "/php"],
+  ["JavaScript", "/js"],
+  ["Dashboard", "/"],
+  ["Projects", "/projects"],
+] as const;
+test("all sidebar links reach their page title with a single active destination", async () => {
+  const { router } = await mount();
+  for (const label of ["Production", "Development"])
+    expect(screen.getByText(label).textContent).toBe(label);
+  for (const [name, path] of destinations) {
+    const link = screen.getByRole("link", { name });
+    if (name === "PHP" || name === "JavaScript")
+      expect(link.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+    await act(async () => {
+      fireEvent.click(link);
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe(path));
+    await waitFor(() => expect(document.querySelector("h1")?.textContent).toBe(name));
+    expect(link.getAttribute("aria-current")).toBe("page");
+    expect(document.querySelectorAll("[data-slot=sidebar] a[aria-current=page]").length).toBe(1);
+  }
+}, 15000);
+const button = (name: string | RegExp) => screen.getByRole("button", { name });
+async function go(name: string | RegExp, title?: string) {
+  await act(async () => {
+    fireEvent.click(screen.getByRole("link", { name }));
+  });
+  await waitFor(() =>
+    expect(document.querySelector("h1")?.textContent).toBe(title ?? String(name)),
+  );
+}
+async function closeDialog(name = "Cancel") {
+  fireEvent.click(button(name));
+  await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
+}
+test("a server can be reached from its row and all four dialogs cancel back to it or the list", async () => {
+  const { client, router } = await mount();
+  await go("Servers");
+  await screen.findByText("No servers");
+  const vps: Integration = {
+    id: "work",
+    provider: "hetzner",
+    credentials: "",
+    createdAt: server.createdAt,
+  };
+  await act(async () => {
+    client.setQueryData(integrationKeys.list(), [vps]);
+    client.setQueryData(integrationKeys.vpsProviders(), ["hetzner"]);
+  });
+  fireEvent.click(button("Add server"));
+  fireEvent.click(button(/Custom SSH/));
+  await screen.findByText("Add custom server");
+  await closeDialog();
+  await act(async () => {
+    client.setQueryData(serverKeys.list(), [server]);
+  });
+  await screen.findByText("Ready");
+  fireEvent.click(button("Add server"));
+  await act(async () => {
+    fireEvent.click(button(/Cloud provider/));
+  });
+  await screen.findByText("Create cloud server");
+  await closeDialog();
+  await go(/srv/, server.name);
+  expect(router.state.location.pathname).toBe("/servers/srv");
+  await screen.findByText("Server details");
+  for (const label of [
+    "Custom SSH",
+    server.ip!,
+    "Ready",
+    "Direct (port 22)",
+    "cloudflare · example.org",
+    "Added",
+    "Sites",
+  ])
+    expect(screen.getByText(label).textContent).toContain(label);
+  for (const title of ["Rename server", "Delete server"]) {
+    fireEvent.click(button(title));
+    expect((await screen.findByRole("dialog")).textContent).toContain(title);
+    await closeDialog();
+  }
+  await act(async () => {
+    client.setQueryData(teamKeys.currentTeam(), { ...team, role: "member" });
+  });
+  await waitFor(() => expect(screen.queryByTitle("Delete server") === null).toBe(true));
+  expect(screen.queryByTitle("Rename server") === null).toBe(true);
+});
+test("team menu navigates to both choices, the team detail and its named member dialogs", async () => {
+  const changes: unknown[] = [];
+  await mount({
+    response: (cmd, args) => {
+      if (cmd === "update_member_role") {
+        changes.push(args);
+        throw new Error("role refused");
+      }
+    },
+  });
+  fireEvent.keyDown(button(/My team/), { key: "ArrowDown" });
+  const manage = await screen.findByRole("menuitem", { name: "Manage teams" });
+  expect(screen.getByRole("menuitem", { name: /My team/ }).getAttribute("aria-current")).toBe(
+    "true",
+  );
+  await act(async () => {
+    fireEvent.click(manage);
+  });
+  await screen.findByRole("heading", { level: 1, name: "Teams" });
+  for (const choice of [/^Create a team/, /^Join a team/]) {
+    fireEvent.click(button("Create or join a team"));
+    fireEvent.click(button(choice));
+    await screen.findByRole("button", { name: "Cancel" });
+    await closeDialog();
+  }
+  await go(/My team/, team.name);
+  for (const name of ["Admin", "Member"]) {
+    fireEvent.keyDown(button("Role, Camille, Member"), { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("menuitem", { name }));
+    await waitFor(() =>
+      expect(changes.at(-1)).toEqual({
+        teamId: team.id,
+        publicKey: member.publicKey,
+        role: name.toLowerCase(),
+      }),
+    );
+    await screen.findByText("role refused");
+  }
+  for (const title of ["Edit team", "Invite", "Edit member Camille", "Remove member Camille"]) {
+    fireEvent.click(button(title));
+    await screen.findByRole("dialog");
+    await closeDialog();
+  }
+});
+test("the no-team guard allows either path and always returns after cancellation", async () => {
+  await mount({ hasTeam: false });
+  for (const choice of ["Create a team", "Join a team"]) {
+    fireEvent.click(await screen.findByRole("button", { name: choice }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Cancel" }) === null).toBe(true),
+    );
+  }
+  await screen.findByText("No team found");
+});
+test("the dashboard exposes its logs and can retry a Caddy start before stopping", async () => {
+  const start = Promise.withResolvers<never>();
+  let running = false,
+    starts = 0;
+  const { calls } = await mount({
+    response: (cmd) => {
+      if (cmd === "get_caddy_logs") return ["demo caddy"];
+      if (cmd === "start_caddy") {
+        if (++starts === 1) return start.promise;
+        running = true;
+        return null;
+      }
+      if (cmd === "stop_caddy") {
+        running = false;
+        return null;
+      }
+      if (cmd === "get_caddy_status")
+        return { status: running ? "running" : "stopped", startupError: null };
+    },
+  });
+  await go("Dashboard");
+  fireEvent.click(button("Logs"));
+  await screen.findByText("demo caddy");
+  fireEvent.click(button("Logs"));
+  expect(screen.queryByText("demo caddy") === null).toBe(true);
+  fireEvent.click(button("Start Caddy"));
+  await waitFor(() => expect(button("Start Caddy").hasAttribute("disabled")).toBe(true));
+  fireEvent.click(button("Start Caddy"));
+  expect(starts).toBe(1);
+  start.reject(new Error("start failed"));
+  await screen.findByText("start failed");
+  fireEvent.click(button("Start Caddy"));
+  const stop = await screen.findByRole("button", { name: "Stop Caddy" });
+  expect(
+    screen.getByText("Caddy").parentElement?.previousElementSibling?.getAttribute("data-tone"),
+  ).toBe("active");
+  fireEvent.click(stop);
+  await screen.findByRole("button", { name: "Start Caddy" });
+  expect(starts).toBe(2);
+  expect(calls.includes("stop_caddy")).toBe(true);
+});
+test("mail exposes local variables and clears its log without opening an external site", async () => {
+  const urls: unknown[] = [];
+  const { calls } = await mount({
+    response: (cmd, args) => {
+      if (cmd === "get_mailpit_logs") return ["demo mail"];
+      if (cmd === "plugin:opener|open_url") urls.push(args);
+    },
+  });
+  await go("Mail");
+  await screen.findByText("demo mail");
+  fireEvent.click(button("Open Mailpit"));
+  expect(urls[0]).toMatchObject({ url: "https://mail.dev.localhost" });
+  fireEvent.click(button("Environment Variables"));
+  await screen.findByText(/MAIL_PORT=1025/);
+  await closeDialog("Close");
+  fireEvent.click(button("Clear logs"));
+  await waitFor(() => expect(calls.includes("clear_mailpit_logs")).toBe(true));
+});
+test("an empty catalogue can fail on refresh, retry, and open the chosen provider", async () => {
+  let reads = 0;
+  const provider: ProviderInfo = {
+    type: "bunny",
+    displayName: "Bunny",
+    authMethod: "api_key",
+    capabilities: ["dns"],
+  };
+  const { client } = await mount({
+    response: (cmd) => {
+      if (cmd === "get_providers") {
+        if (++reads === 1) throw new Error("offline");
+        return [provider];
+      }
+    },
+  });
+  await go("Integrations");
+  await screen.findByText("No providers available");
+  fireEvent.click(button("Refresh"));
+  await screen.findByText("offline");
+  fireEvent.click(button("Retry"));
+  fireEvent.click(await screen.findByRole("button", { name: "Open Bunny" }));
+  await screen.findByLabelText("API Key");
+  await closeDialog();
+  await act(async () => {
+    client.setQueryData(teamKeys.currentTeam(), null);
+  });
+  await screen.findByText("No team selected");
+  await go("Servers");
+  await screen.findByText("Select a team first to manage servers.");
+});
+test("settings cards and first launch are reachable under the application layout", async () => {
+  const { client } = await mount({
+    response: (cmd) => {
+      if (cmd === "update_settings") throw new Error("offline");
+    },
+  });
+  await go("Settings");
+  await screen.findByRole("switch", { name: "Launch at login" });
+  expect(screen.getByRole("combobox", { name: "Language" }).textContent).toBeTruthy();
+  expect(button("Check for updates").tagName).toBe("BUTTON");
+  expect(screen.getByLabelText("Personal access token").tagName).toBe("INPUT");
+  expect(button("Export").tagName).toBe("BUTTON");
+  const email = screen.getByLabelText("ACME email");
+  fireEvent.change(email, { target: { value: "invalid" } });
+  fireEvent.blur(email);
+  await screen.findByText("Please enter a valid email address.");
+  fireEvent.change(email, { target: { value: "sample@example.org" } });
+  fireEvent.blur(email);
+  await screen.findByText("Failed to save");
+  await act(async () => {
+    client.setQueryData(settingsKeys.all, { ...SETTINGS, onboardingCompleted: false });
+  });
+  fireEvent.click(await screen.findByRole("button", { name: /^Yes/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Back" }));
+  await screen.findByRole("button", { name: /^Yes/ });
+});
+const redis: ServiceVersionInfo = {
+  ...MARIADB,
+  id: "redis-7",
+  serviceType: "redis",
+  category: "cache",
+  displayName: "Redis",
+  major: "7",
+  minor: "7.2",
+  latestMinor: "7.2",
+  port: 6379,
+};
+for (const [title, service] of [
+  ["Databases", MARIADB],
+  ["Caches", redis],
+] as const) {
+  test(
+    title + " routes open service controls and forget the delete-data option after cancellation",
+    async () => {
+      const { client, router, calls } = await mount({
+        response: (cmd) => {
+          if (cmd === "get_service_logs") return ["demo service"];
+        },
+      });
+      await go(title);
+      fireEvent.click(button(title === "Caches" ? "Add Cache" : "Add Database"));
+      await closeDialog("Close");
+      const credentials: ServiceCredentials = { envString: "DEMO=example", envVars: [] };
+      await act(async () => {
+        client.setQueryData(datastoreKeys.credentials(service.id), credentials);
+        client.setQueryData(
+          title === "Caches" ? datastoreKeys.caches() : datastoreKeys.databases(),
+          [service],
+        );
+      });
+      fireEvent.click(await screen.findByRole("button", { name: "Add" }));
+      await closeDialog("Close");
+      const name = service.displayName + " " + service.major;
+      fireEvent.click(button("Open " + name));
+      await screen.findByRole("heading", { level: 1, name });
+      expect(router.state.location.pathname).toBe("/" + title.toLowerCase() + "/" + service.id);
+      await screen.findByText("demo service");
+      fireEvent.click(button("Clear logs"));
+      await waitFor(() => expect(calls.includes("clear_service_logs")).toBe(true));
+      fireEvent.click(button("Environment Variables"));
+      await screen.findByText("DEMO=example");
+      await closeDialog("Close");
+      fireEvent.click(button("Configuration"));
+      await screen.findByDisplayValue(String(service.port));
+      await closeDialog();
+      const toggle = () => screen.getByRole("checkbox", { name: "Also delete all data" });
+      fireEvent.click(button("Remove"));
+      fireEvent.click(toggle());
+      expect(toggle().getAttribute("aria-checked")).toBe("true");
+      await closeDialog();
+      fireEvent.click(button("Remove"));
+      expect(toggle().getAttribute("aria-checked")).toBe("false");
+      await closeDialog();
+      expect(calls.includes("remove_service")).toBe(false);
+    },
+  );
+}
+test("a local project opens from its row and exposes only the current tunnel link", async () => {
+  const requests: Array<[string, unknown]> = [];
+  const { client, router } = await mount({
+    response: (cmd, args) => {
+      requests.push([cmd, args]);
+    },
+  });
+  const editors: IdeInfo[] = [
+    { id: "vscode", displayName: "Code" },
+    { id: "cursor", displayName: "Cursor" },
+  ];
+  const local = { ...project, sharing_password: "fake" };
+  await act(async () => {
+    client.setQueryData(projectKeys.list(), [local]);
+    client.setQueryData(projectKeys.detail(local.id), local);
+    client.setQueryData(ideKeys.installed(), editors);
+    client.setQueryData(tunnelKeys.statuses(), {});
+  });
+  await screen.findByText(local.local_url);
+  await go(/app.dev.localhost/, local.name);
+  expect(router.state.location.pathname).toBe("/projects/project");
+  fireEvent.click(screen.getByTitle(local.path));
+  fireEvent.click(screen.getByTitle(local.local_url));
+  expect(requests).toContainEqual(["plugin:opener|reveal_item_in_dir", { paths: [local.path] }]);
+  expect(requests).toContainEqual([
+    "plugin:opener|open_url",
+    expect.objectContaining({ url: local.local_url }),
+  ]);
+  await checkTooltip(button("Copy password"), "Copy password");
+  await checkTooltip(button("Regenerate"), "Regenerate");
+  fireEvent.click(button("Copy password"));
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Copied!" }) !== null).toBe(true),
+  );
+  expect(await navigator.clipboard.readText()).toBe("fake");
+  fireEvent.click(button("Share"));
+  await waitFor(() => expect(button("Share").hasAttribute("disabled")).toBe(true));
+  const active: TunnelState = { status: "running", url: "https://preview.example.org" };
+  await act(async () => {
+    client.setQueryData(tunnelKeys.statuses(), { [local.id]: active });
+  });
+  await screen.findByTitle(active.url);
+  await screen.findByRole("img", { name: "Shared publicly" });
+  fireEvent.click(screen.getByTitle(active.url));
+  await checkTooltip(button("Copy URL"), "Copy URL");
+  fireEvent.click(button("Copy URL"));
+  await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(active.url));
+  expect(requests).toContainEqual([
+    "plugin:opener|open_url",
+    expect.objectContaining({ url: active.url }),
+  ]);
+  fireEvent.click(button("Stop"));
+  await waitFor(() => expect(button("Stop").hasAttribute("disabled")).toBe(true));
+  expect(screen.queryByTitle(active.url) === null).toBe(true);
+  for (const cmd of ["start_quick_tunnel", "stop_quick_tunnel"])
+    expect(requests).toContainEqual([cmd, { projectId: project.id }]);
+});
+
+test("project preferences, PHP, sharing and mode changes use the project that was opened", async () => {
+  const requests: Array<[string, unknown]> = [];
+  const local = { ...project, sharing_password: "fake" };
+  const { client } = await mount({
+    response: (cmd, args) => {
+      requests.push([cmd, args]);
+      if (cmd === "get_project" || cmd === "acknowledge_project_mode_notice") return local;
+      if (cmd === "set_project_mode") return null;
+      if (cmd === "plan_native_switch") return EMPTY_NATIVE_PLAN;
+      if (cmd === "update_project") return { ...local, php_version: "8.4" };
+      if (cmd === "update_settings") return { ...SETTINGS, preferredIde: "vscode" };
+      if (cmd === "open_in_ide" || cmd === "set_sharing_password") return null;
+    },
+  });
+  const editors: IdeInfo[] = [
+    { id: "vscode", displayName: "Code" },
+    { id: "cursor", displayName: "Cursor" },
+  ];
+  const php: PhpVersion = {
+    version: "8.4",
+    short: "84",
+    is_default: true,
+    is_installed: true,
+    fpm_status: "stopped",
+    installed_patch: "8.4.17",
+    latest_patch: "8.4.17",
+    update_available: false,
+  };
+  await act(async () => {
+    client.setQueryData(projectKeys.list(), [local]);
+    client.setQueryData(projectKeys.detail(local.id), local);
+    client.setQueryData(ideKeys.installed(), editors);
+    client.setQueryData(phpKeys.versions(), [php]);
+    client.setQueryData(tunnelKeys.statuses(), {});
+  });
+  await screen.findByText(local.local_url);
+  await go(/app.dev.localhost/, local.name);
+  await chooseOption("PHP", /8.4/);
+  await chooseOption("PHP", /Default/);
+  expect(requests).toContainEqual(["update_project", { id: local.id, phpVersion: "8.4" }]);
+  expect(requests).toContainEqual(["update_project", { id: local.id, phpVersion: "default" }]);
+  fireEvent.keyDown(button("Open in Editor"), { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Code" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Open in Code" }));
+  await waitFor(() => expect(requests.filter(([cmd]) => cmd === "open_in_ide").length).toBe(2));
+  fireEvent.keyDown(button("Open in Editor"), { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Cursor" }));
+  await waitFor(() =>
+    expect(requests).toContainEqual(["open_in_ide", { ide: "cursor", path: local.path }]),
+  );
+  fireEvent.click(button("Regenerate"));
+  await waitFor(() =>
+    expect(requests).toContainEqual([
+      "set_sharing_password",
+      { projectId: project.id, enabled: true },
+    ]),
+  );
+  const toggle = screen.getByRole("switch", { name: "Password" });
+  await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
+  fireEvent.click(toggle);
+  await waitFor(() =>
+    expect(requests).toContainEqual([
+      "set_sharing_password",
+      { projectId: project.id, enabled: false },
+    ]),
+  );
+  await chooseOption("Local mode", /Container/);
+  const silence = await screen.findByRole("checkbox", {
+    name: "Do not show this again for any project",
+  });
+  fireEvent.click(silence);
+  expect(silence.getAttribute("aria-checked")).toBe("true");
+  await closeDialog();
+  await chooseOption("Local mode", /Container/);
+  expect(
+    screen
+      .getByRole("checkbox", { name: "Do not show this again for any project" })
+      .getAttribute("aria-checked"),
+  ).toBe("false");
+  fireEvent.click(button("Switch to Container mode"));
+  await waitFor(() =>
+    expect(requests).toContainEqual([
+      "set_project_mode",
+      { projectId: project.id, mode: "container", planAccepted: false },
+    ]),
+  );
+  expect(requests.filter(([cmd]) => cmd === "update_settings").length).toBe(2);
+});
+
+test("PHP refresh, shell notice, removal cancellation and configuration keep the intended version", async () => {
+  const php: PhpVersion = {
+    version: "8.4",
+    short: "84",
+    is_default: true,
+    is_installed: true,
+    fpm_status: "stopped",
+    installed_patch: "8.4.17",
+    latest_patch: "8.4.17",
+    update_available: false,
+  };
+  const warning: ShellWarning = {
+    path: null,
+    line: "/demo/bin",
+    reason: { kind: "uncoveredShell", shell: "demo" },
+  };
+  const config: PhpConfig = { uploadMaxFilesize: 32, memoryLimit: 128 };
+  let reads = 0,
+    dismissed = false;
+  const writes: unknown[] = [];
+  const { calls } = await mount({
+    response: (cmd, args) => {
+      if (cmd === "get_shell_warnings") return dismissed ? [] : [warning];
+      if (cmd === "dismiss_uncovered_shell") {
+        dismissed = true;
+        return null;
+      }
+      if (cmd === "list_php_versions") return [php];
+      if (cmd === "get_php_config") {
+        if (++reads === 1) throw new Error("config unavailable");
+        return config;
+      }
+      if (cmd === "update_php_config") {
+        writes.push(args);
+        if (writes.length === 1) throw new Error("write refused");
+        return null;
+      }
+    },
+  });
+  await go("PHP");
+  await screen.findByText("No PHP versions available.");
+  fireEvent.click(await screen.findByRole("button", { name: "Done" }));
+  await waitFor(() => expect(screen.queryByText("/demo/bin") === null).toBe(true));
+  expect(dismissed).toBe(true);
+  fireEvent.click(await screen.findByRole("button", { name: "Update" }));
+  await waitFor(() => expect(calls.includes("update_composer")).toBe(true));
+  fireEvent.click(button("Refresh"));
+  fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+  await screen.findByText("Remove PHP version");
+  await closeDialog();
+  expect(calls.includes("remove_php_version")).toBe(false);
+  fireEvent.click(button("Settings"));
+  await screen.findByText("config unavailable");
+  fireEvent.click(button("Settings"));
+  await screen.findByText("PHP 8.4 Configuration");
+  fireEvent.click(button("Open Config Folder"));
+  await waitFor(() => expect(calls.includes("open_php_config_dir")).toBe(true));
+  await closeDialog();
+  fireEvent.click(button("Settings"));
+  const upload = await screen.findByLabelText("Max Upload Size (MB)");
+  const memory = screen.getByLabelText("Memory Limit (MB)");
+  for (const value of ["0", "8193", "1.5", "1e3"]) {
+    fireEvent.change(upload, { target: { value } });
+    fireEvent.blur(upload);
+    expect(button("Save").hasAttribute("disabled")).toBe(true);
+  }
+  fireEvent.change(upload, { target: { value: "128" } });
+  fireEvent.change(memory, { target: { value: "512" } });
+  fireEvent.click(button("Save"));
+  await screen.findByText("write refused");
+  fireEvent.click(button("Save"));
+  await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
+  const params = { version: "8.4", config: { uploadMaxFilesize: 128, memoryLimit: 512 } };
+  expect(writes).toEqual([params, params]);
+});
+test("JavaScript page handles a missing tool and exposes per-version choices after refresh", async () => {
+  const env: VpEnvList = {
+    node: [
+      { version: "22.1.0", default: true },
+      { version: "20.1.0", default: false },
+    ],
+    package_managers: { npm: [], pnpm: [], bun: [], yarn: [] },
+  };
+  let ready = false;
+  let offline = false;
+  const { client, calls } = await mount({
+    response: (cmd) => {
+      if (cmd === "vp_env_list_remote" && offline) throw new Error("offline");
+      if (cmd === "install_vp") throw new Error("install refused");
+      if (cmd === "get_vp_status" && ready) return { Ready: { version: "1.0.0" } };
+      if (cmd === "vp_env_list") return env;
+    },
+  });
+  await go("JavaScript");
+  await screen.findByText("Vite+ not installed");
+  fireEvent.click(button("Install"));
+  await waitFor(() => expect(calls.includes("install_vp")).toBe(true));
+  await screen.findByText("install refused");
+  ready = true;
+  fireEvent.click(button("Refresh"));
+  await screen.findByText("22.1.0");
+  expect(screen.queryByText("install refused") === null).toBe(true);
+  const remove = screen.getAllByRole("button", { name: "Remove" });
+  fireEvent.click(remove[0]);
+  await screen.findByText("Remove Vite+");
+  await closeDialog();
+  fireEvent.click(remove[1]);
+  await screen.findByText(/Remove Node.* version/);
+  await closeDialog();
+  fireEvent.click(button("Set as default"));
+  await waitFor(() => expect(calls.includes("vp_env_default")).toBe(true));
+  await waitFor(() => expect(button("Clear default").hasAttribute("disabled")).toBe(false));
+  fireEvent.click(button("Clear default"));
+  await waitFor(() => expect(calls.includes("vp_env_unset_default")).toBe(true));
+  fireEvent.click(screen.getByRole("tab", { name: /npm/i }));
+  await screen.findByText("No versions available.");
+  offline = true;
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: vpKeys.envListRemote() });
+  });
+  await screen.findByText("Could not load the version catalog.");
+  expect(client.getQueryData(vpKeys.status())).toEqual({ Ready: { version: "1.0.0" } });
+});
+test("container dashboard and project logs follow their selected unit and a native return needs consent", async () => {
+  const services = [catalogUnit("fadogen-network.service"), ...fullProject()];
+  const status = modeStatus(services);
+  const local: Project = {
+    ...project,
+    mode: "container",
+    container_port: 8080,
+    container_born_on: true,
+  };
+  const pod: ProjectPodState = {
+    identity: IDENTITY,
+    switchedOn: true,
+    copyDue: { database: true, cache: false },
+    carriesSchemaDump: false,
+  };
+  const attempts: unknown[] = [];
+  const { client, calls } = await mount({
+    response: (cmd, args) => {
+      if (cmd === "get_mode_status") return status;
+      if (cmd === "get_project_container_state") return pod;
+      if (cmd === "set_project_container_state") {
+        attempts.push(args);
+        return null;
+      }
+      if (cmd === "plan_native_switch") return { ...EMPTY_NATIVE_PLAN, phpInstall: "8.4" };
+      if (cmd === "get_unit_logs") return ["sample unit"];
+      if (cmd === "reconcile_containers") return null;
+    },
+  });
+  await act(async () => {
+    client.setQueryData(modeKeys.status(), status);
+    client.setQueryData(modeKeys.projectContainerState(local.id), pod);
+    client.setQueryData(projectKeys.list(), [local]);
+    client.setQueryData(projectKeys.detail(local.id), local);
+  });
+  await go("Dashboard");
+  await screen.findByText("Version 6.0.2");
+  for (const name of ["Podman", "fadogen-network"]) {
+    expect(
+      screen.getByText(name).parentElement?.previousElementSibling?.getAttribute("data-tone"),
+    ).toBe("active");
+  }
+  const logs = () => screen.getAllByRole("button", { name: "Logs" });
+  fireEvent.click(logs().at(-1)!);
+  await screen.findByText("fadogen-network Logs");
+  await screen.findByText("sample unit");
+  fireEvent.click(button("Reconcile the containers"));
+  await waitFor(() => expect(calls.includes("reconcile_containers")).toBe(true));
+  await go("Projects");
+  fireEvent.click(button("Manage Directories"));
+  await closeDialog("Close");
+  await go(/app.dev.localhost/, local.name);
+  expect(logs().length).toBe(4);
+  expect(document.querySelectorAll('[data-tone="active"]').length).toBe(4);
+  await checkTooltip(logs()[0], "Logs");
+  fireEvent.click(logs()[0]);
+  await screen.findByText("fadogen-app-pod Logs");
+  fireEvent.click(logs()[1]);
+  await screen.findByText("fadogen-app-php Logs");
+  expect(screen.queryByText("fadogen-app-pod Logs") === null).toBe(true);
+  fireEvent.click(button("Copy now"));
+  await waitFor(() => expect(attempts.length).toBe(1));
+  const toggle = screen.getByRole("switch", { name: "Pod" });
+  await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
+  fireEvent.click(toggle);
+  await waitFor(() =>
+    expect(attempts).toEqual([
+      { projectId: project.id, enabled: true },
+      { projectId: project.id, enabled: false },
+    ]),
+  );
+  await chooseOption("Local mode", /Native/);
+  await screen.findByText("Install and switch");
+  await closeDialog();
+  expect(calls.includes("set_project_mode")).toBe(false);
+});
+test("a server waiting for its IP only displays provisioning information to members", async () => {
+  const waiting: Server = { ...server, managedUsername: null, status: "waiting_for_ip", ip: "" };
+  const { client } = await mount();
+  await act(async () => {
+    client.setQueryData(teamKeys.currentTeam(), { ...team, role: "member" });
+    client.setQueryData(serverKeys.list(), [waiting]);
+  });
+  await go("Servers");
+  await go(/srv/, server.name);
+  await screen.findByText("Waiting for the provider to assign an IP address...");
+  expect(screen.queryByTitle("Delete server") === null).toBe(true);
+});
+test("missing PHP and project name display validation errors and the installation link goes to PHP", async () => {
+  const { router } = await mount();
+  await go("New Project");
+  fireEvent.click(button("Create"));
+  await waitFor(() =>
+    expect(document.getElementById("project-name-error")?.textContent?.length ?? 0).toBeGreaterThan(
+      0,
+    ),
+  );
+  expect(document.getElementById("php-version-error")?.textContent?.length ?? 0).toBeGreaterThan(0);
+  await go("Install PHP", "PHP");
+  expect(router.state.location.pathname).toBe("/php");
+});
+async function checkTooltip(trigger: HTMLElement, label: string) {
+  await act(async () => {
+    fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+    fireEvent.mouseEnter(trigger);
+  });
+  await waitFor(() =>
+    expect(document.querySelector('[data-slot="tooltip-content"]')?.textContent).toBe(label),
+  );
+  await act(async () => {
+    fireEvent.pointerLeave(trigger, { pointerType: "mouse" });
+    fireEvent.mouseLeave(trigger);
+  });
+  await waitFor(() =>
+    expect(document.querySelector('[data-slot="tooltip-content"]') === null).toBe(true),
+  );
+}
+test("a database refresh and update stay on the list, a failed start can be dismissed on its page", async () => {
+  const db: ServiceVersionInfo = {
+    ...MARIADB,
+    support: { state: "deprecated", updatesEndOn: "2027-01-01" },
+  };
+  const { client, calls } = await mount({
+    response: (cmd) => {
+      if (cmd === "list_databases") return [db];
+      if (cmd === "update_service") return db;
+      if (cmd === "start_service") throw new Error("start refused");
+    },
+  });
+  await go("Databases");
+  fireEvent.click(button("Refresh"));
+  await screen.findByText("MariaDB 11");
+  fireEvent.click(button("Update"));
+  await waitFor(() => expect(calls.includes("update_service")).toBe(true));
+  const store = useServiceOpsStore.getState();
+  await act(async () => {
+    client.setQueryData(datastoreKeys.databases(), [{ ...db, status: "downloading" }]);
+    store.setDownloadProgress(db.id, {
+      version: "11",
+      bytesDownloaded: 21,
+      totalBytes: 100,
+      percentage: 21,
+    });
+  });
+  await screen.findByRole("progressbar");
+  fireEvent.click(button("Open MariaDB 11"));
+  await screen.findByText("Installation in Progress");
+  expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("21");
+  await act(async () => {
+    store.clearDownloadProgress(db.id);
+    client.setQueryData(datastoreKeys.databases(), [db]);
+  });
+  await screen.findByRole("note");
+  fireEvent.click(button("Start"));
+  await screen.findByText("start refused");
+  fireEvent.click(button("Close"));
+  await waitFor(() => expect(screen.queryByText("start refused") === null).toBe(true));
+});
+test("editor discovery retries and Octane uses the active project's id", async () => {
+  const response = Promise.withResolvers<never>();
+  let scans = 0;
+  let request: unknown;
+  const { client, calls } = await mount({
+    response: (cmd, args) => {
+      if (cmd === "detect_installed_ides" && ++scans === 1) return response.promise;
+      if (cmd === "set_project_octane") {
+        request = args;
+        return { ...project, octane: true };
+      }
+      if (cmd === "get_project") return project;
+    },
+  });
+  await act(async () => {
+    client.setQueryData(projectKeys.list(), [project]);
+    client.setQueryData(projectKeys.detail(project.id), project);
+  });
+  await screen.findByText(project.local_url);
+  await go(/app.dev.localhost/, project.name);
+  await screen.findByText("Loading...");
+  response.reject(new Error("offline"));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  await screen.findByText("No editor found");
+  expect(scans).toBe(2);
+  fireEvent.click(screen.getByRole("switch", { name: "Laravel Octane" }));
+  await waitFor(() => expect(calls.includes("set_project_octane")).toBe(true));
+  expect(request).toEqual({ id: project.id, octane: true });
+});
+test("a rejected team selection restores the original team", async () => {
+  const pending = Promise.withResolvers<never>();
+  const other = { ...team, id: "b", name: "Other team" };
+  let request: unknown;
+  const { client } = await mount({
+    additionalTeams: [other],
+    response: (cmd, args) => {
+      if (cmd === "select_team") {
+        request = args;
+        return pending.promise;
+      }
+    },
+  });
+
+  fireEvent.keyDown(button(/My team/), { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: /Other team/ }));
+  await screen.findByRole("button", { name: /Other team/ });
+  expect(request).toEqual({ id: other.id });
+  pending.reject(new Error("refused"));
+  await screen.findByRole("button", { name: /My team/ });
+  expect(client.getQueryData(teamKeys.currentTeam())).toEqual(team);
+});

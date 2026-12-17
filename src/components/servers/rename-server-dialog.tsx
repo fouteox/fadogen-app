@@ -1,3 +1,4 @@
+import { useGuardedDialogClose } from "@/hooks/use-guarded-dialog-close";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useRenameServer } from "@/hooks/queries/use-servers";
@@ -45,8 +46,9 @@ export function RenameServerDialog({ open, onOpenChange, server }: RenameServerD
     rename.mutate({ serverId: server.id, name: trimmed }, { onSuccess: () => onOpenChange(false) });
   }
 
+  const close = useGuardedDialogClose(isSaving, onOpenChange);
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={close}>
       <DialogContent showCloseButton={false}>
         <DialogHeader>
           <DialogTitle>{t("Rename server")}</DialogTitle>
@@ -67,12 +69,7 @@ export function RenameServerDialog({ open, onOpenChange, server }: RenameServerD
           <FormError message={error} />
 
           <DialogFooter>
-            <Button
-              variant="outline"
-              type="button"
-              onClick={() => onOpenChange(false)}
-              disabled={isSaving}
-            >
+            <Button variant="outline" type="button" onClick={close} disabled={isSaving}>
               {t("Cancel")}
             </Button>
             <Button type="submit" disabled={isSaving || !canSave}>

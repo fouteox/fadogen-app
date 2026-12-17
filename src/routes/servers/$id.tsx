@@ -72,9 +72,13 @@ function ServerDetailPage() {
         )}
       </div>
 
-      <RenameServerDialog open={renameOpen} onOpenChange={setRenameOpen} server={server} />
+      <RenameServerDialog
+        open={isAdmin && renameOpen}
+        onOpenChange={setRenameOpen}
+        server={server}
+      />
       <DeleteServerDialog
-        open={deleteOpen}
+        open={isAdmin && deleteOpen}
         onOpenChange={setDeleteOpen}
         server={server}
         onSuccess={() => navigate({ to: "/servers" })}

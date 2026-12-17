@@ -1,3 +1,4 @@
+import { withRouter } from "@/test/router";
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   cleanup,
@@ -112,7 +113,7 @@ async function renderGarage(
   const { Component } = garagePage;
   await renderWithProviders(
     <>
-      <Component />
+      {withRouter(<Component />)}
       <Toaster />
     </>,
     { client },

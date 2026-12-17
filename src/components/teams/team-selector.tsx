@@ -33,9 +33,10 @@ export function TeamSelector() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
+        disabled={selectTeam.isPending}
         className={cn(
           "flex w-full items-center gap-2.5 rounded-lg px-2 py-2",
-          "hover:bg-sidebar-accent transition-colors outline-none",
+          "hover:bg-sidebar-accent transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring",
         )}
       >
         <TeamAvatar size="sm" name={currentTeam.name} />
@@ -47,6 +48,7 @@ export function TeamSelector() {
         {teams.map((team) => (
           <DropdownMenuItem
             key={team.id}
+            aria-current={team.id === currentTeam.id ? "true" : undefined}
             onClick={() => selectTeam.mutate(team.id)}
             className="gap-2.5"
           >

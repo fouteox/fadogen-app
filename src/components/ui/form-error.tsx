@@ -8,5 +8,9 @@ export function FormError({
   className?: string;
 }) {
   if (!message) return null;
-  return <p className={cn("text-sm text-destructive", className)}>{message}</p>;
+  return (
+    <p role="alert" className={cn("text-sm text-destructive [overflow-wrap:anywhere]", className)}>
+      {message}
+    </p>
+  );
 }

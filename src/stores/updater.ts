@@ -9,6 +9,7 @@ type UpdaterStatus =
   | "up-to-date"
   | "update-available"
   | "downloading"
+  | "installing"
   | "ready-to-install"
   | "error";
 
@@ -41,7 +42,7 @@ export const useUpdaterStore = create<UpdaterStoreState>()((set, get) => ({
 
   checkForUpdates: async () => {
     const { status } = get();
-    if (status === "checking" || status === "downloading") return;
+    if (status === "checking" || status === "downloading" || status === "installing") return;
 
     set({ status: "checking", error: null });
 
@@ -96,6 +97,7 @@ export const useUpdaterStore = create<UpdaterStoreState>()((set, get) => ({
   install: async () => {
     if (!pendingUpdate || get().status !== "ready-to-install") return;
 
+    set({ status: "installing" });
     try {
       await pendingUpdate.install();
       await info("[Updater] Update installed, relaunching");

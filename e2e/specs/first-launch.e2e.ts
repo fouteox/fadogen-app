@@ -2,7 +2,7 @@ import path from "node:path";
 
 import { $, browser, expect } from "@wdio/globals";
 
-import { SCREENSHOTS } from "../paths.ts";
+import { IDENTITY_TEST, SCREENSHOTS } from "../paths.ts";
 
 // A first launch on a machine that never ran Fadogen, in the order a user
 // meets it: the local certificate authority, the onboarding, then every
@@ -12,6 +12,12 @@ import { SCREENSHOTS } from "../paths.ts";
 // runners' locale selects.
 
 let shots = 0;
+
+async function webviewCheck(script: string): Promise<boolean> {
+  const result: unknown = await browser.execute(script);
+  if (typeof result !== "boolean") throw new Error("Expected a boolean from the WebView");
+  return result;
+}
 
 async function screenshot(name: string): Promise<void> {
   shots += 1;
@@ -141,17 +147,21 @@ describe("first launch", () => {
     },
   );
 
-  it("creates the user's identity and first team", async () => {
+  it(IDENTITY_TEST, async () => {
     await dialog("Welcome to Fadogen!").waitForDisplayed();
     await screenshot("welcome");
     await $("button*=I'm new").click();
 
     const name = $("#user-name");
     await name.waitForDisplayed();
+    const proceed = $('[role="dialog"]').$("button=Continue");
+    await expect(proceed).toBeDisabled();
     await name.setValue("End to end");
+    await expect(proceed).toBeDisabled();
     await $("#confirm-backup").click();
-    await screenshot("recovery-phrase");
-    await dialog("Your recovery phrase").$("button=Continue").click();
+    // Keep recovery words out of the public workflow artifacts.
+    await expect(proceed).toBeEnabled();
+    await proceed.click();
     await waitForDialogToClose("Your recovery phrase", 60_000);
   });
 
@@ -167,4 +177,127 @@ describe("first launch", () => {
       await screenshot(title.toLowerCase());
     });
   }
+
+  it("persists French and English through the native settings command", async () => {
+    for (const [label, option, title, language] of [
+      ["Language", "Français", "Paramètres", "fr"],
+      ["Langue", "English", "Settings", "en"],
+    ] as const) {
+      const trigger = $(`[role="combobox"][aria-label="${label}"]`);
+      await trigger.waitForEnabled();
+      await trigger.click();
+      const choice = $(`[role="option"]*=${option}`);
+      await choice.waitForDisplayed();
+      await choice.click();
+      await settle(title);
+      const saved = await browser.execute(async () => {
+        const { __TAURI_INTERNALS__: tauri } = globalThis as unknown as {
+          __TAURI_INTERNALS__: {
+            invoke: (command: string) => Promise<{ language: string | null }>;
+          };
+        };
+        return (await tauri.invoke("get_settings")).language;
+      });
+      expect(saved).toBe(language);
+      await screenshot("settings-" + language);
+    }
+  });
+
+  it("focuses the first error when creating an empty project", async () => {
+    await $('[data-sidebar="menu-button"][href="/projects"]').click();
+    await settle("Projects");
+    await $('a[href="/projects/new"]').click();
+    const create = $('button[form="new-project"]');
+    await create.waitForDisplayed();
+    await create.waitForEnabled();
+    await create.click();
+    await $("#project-name-error").waitForDisplayed();
+    await $('#new-project [aria-invalid="true"]:focus').waitForExist();
+    expect(
+      await browser.execute(`
+      const first = document.querySelector('#new-project [aria-invalid="true"]');
+      const message = document.getElementById(first.getAttribute('aria-describedby'));
+      return first === document.activeElement && !!message?.textContent.trim();
+    `),
+    ).toBe(true);
+    await screenshot("project-validation");
+  });
+
+  it("rejects an invalid port and scrolls both ways in a constrained database list", async () => {
+    await $('[data-sidebar="menu-button"][href="/databases"]').click();
+    await settle("Databases");
+    await $("button=Add Database").click();
+    const trigger = $("#service-version");
+    await trigger.waitForDisplayed();
+    const port = $("#service-port");
+    await browser.waitUntil(async () => Number(await port.getValue()) > 0);
+    await port.setValue("65536");
+    await $('#service-port[aria-invalid="true"]').waitForExist();
+    await $('#service-port-error [role="alert"]').waitForDisplayed();
+    await expect($('[role="dialog"] button[type="submit"]')).toBeDisabled();
+    await screenshot("invalid-port");
+
+    // Constrain the real list before the popup measures it. Keep the options,
+    // layout engine, scroll offsets and Base UI handlers intact.
+    await browser.execute(`
+      const style = document.createElement('style');
+      style.id = 'e2e-list-height';
+      style.textContent = '[data-slot="select-content"] [role="listbox"] {max-height: 120px !important; overflow-y: auto !important;}';
+      document.head.append(style);
+    `);
+    try {
+      await trigger.click();
+      await $('[role="listbox"]').waitForDisplayed();
+      const last = await browser.execute<string, []>(`
+        const list = document.querySelector('[role="listbox"]');
+        if (list.scrollHeight <= list.clientHeight) throw new Error('Database list does not overflow');
+        return [...list.querySelectorAll('[role="option"]')].at(-1).textContent.trim();
+      `);
+      for (const direction of ["down", "up"]) {
+        const arrow = `[data-slot="select-scroll-${direction}-button"]`;
+        await $(arrow).waitForDisplayed();
+        await screenshot("database-scroll-" + direction);
+        // The embedded driver does not provide a physical pointer. Dispatch
+        // motion inside the WebView and observe scrolling without setting it.
+        await browser.execute(`
+          const arrow = document.querySelector('${arrow}');
+          const move = new MouseEvent('mousemove', {bubbles:true});
+          Object.defineProperty(move, 'movementY', {value: ${direction === "up" ? -1 : 1}});
+          arrow.dispatchEvent(move);
+        `);
+        await browser.waitUntil(
+          async () =>
+            webviewCheck(`
+          const list = document.querySelector('[role="listbox"]');
+          return list !== null && Math.abs(list.scrollTop - (${direction === "up" ? "0" : "list.scrollHeight - list.clientHeight"})) <= 1;
+        `),
+          { timeout: 10000, timeoutMsg: "List never scrolled " + direction },
+        );
+        await $(arrow).waitForDisplayed({ reverse: true });
+      }
+      await browser.execute(`
+        const list = document.querySelector('[role="listbox"]');
+        list.querySelector('[role="option"]').focus();
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'End',code:'End',bubbles:true,cancelable:true}));
+      `);
+      await browser.waitUntil(
+        async () =>
+          webviewCheck(`
+        return document.activeElement === [...document.querySelectorAll('[role="listbox"] [role="option"]')].at(-1);
+      `),
+        { timeout: 5000, timeoutMsg: "End did not focus the last option" },
+      );
+      await browser.execute(`
+        const item = document.activeElement;
+        for (const type of ['keydown', 'keyup']) item.dispatchEvent(new KeyboardEvent(type, {key:'Enter',code:'Enter',bubbles:true,cancelable:true}));
+      `);
+      await $('[role="listbox"]').waitForExist({ reverse: true });
+      expect((await trigger.getText()).trim()).toBe(last);
+    } finally {
+      await browser.execute("document.getElementById('e2e-list-height')?.remove()");
+    }
+    await $("button=Cancel").click();
+    await $('[role="dialog"]').waitForExist({ reverse: true });
+    await $("button=Add Database").waitForDisplayed();
+  });
 });

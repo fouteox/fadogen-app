@@ -25,7 +25,10 @@ export function InstallProgress({
 
   if (installPhase) {
     return (
-      <div className="flex items-center gap-2 rounded-lg border p-4 text-sm text-muted-foreground">
+      <div
+        role="status"
+        className="flex items-center gap-2 rounded-lg border p-4 text-sm text-muted-foreground"
+      >
         <Loader2 className="size-4 animate-spin" />
         <span>{getInstallPhaseLabel(installPhase)}</span>
       </div>
@@ -38,7 +41,10 @@ export function InstallProgress({
 
   if (isOperating && !isInstalled) {
     return (
-      <div className="flex items-center gap-2 rounded-lg border p-4 text-sm text-muted-foreground">
+      <div
+        role="status"
+        className="flex items-center gap-2 rounded-lg border p-4 text-sm text-muted-foreground"
+      >
         <Loader2 className="size-4 animate-spin" />
         <span>{t("Installation in progress...")}</span>
       </div>
@@ -56,7 +62,7 @@ function DownloadProgressCard({ percentage }: { percentage: number }) {
         <span>{t("Downloading...")}</span>
         <span>{percentage}%</span>
       </div>
-      <Progress value={percentage} />
+      <Progress aria-label={t("Downloading...")} value={percentage} />
     </div>
   );
 }

@@ -21,13 +21,15 @@ function SettingsPage() {
   return (
     <div className="flex flex-1 flex-col">
       <Toolbar title={t("Settings")} />
-      <div className="flex-1 space-y-4 overflow-auto px-2">
-        <AppBehaviorCard />
-        <AcmeEmailCard />
-        <GitHubCard />
-        <LanguageSelector />
-        <UserBlobExportCard />
-        <AppUpdateCard />
+      <div className="min-h-0 flex-1 overflow-y-auto p-5">
+        <div className="settings-sections mx-auto max-w-3xl">
+          <AppBehaviorCard />
+          <LanguageSelector />
+          <AppUpdateCard />
+          <AcmeEmailCard />
+          <GitHubCard />
+          <UserBlobExportCard />
+        </div>
       </div>
     </div>
   );

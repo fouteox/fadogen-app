@@ -8,12 +8,12 @@ const teamRoleEnum = z.enum(["admin", "member"]);
 // --- Schemas ---
 
 export const teamSchema = z.object({
-  name: z.string().min(1, "required"),
+  name: z.string().trim().min(1, "required"),
   description: z.string(),
 });
 
 export const memberSchema = z.object({
-  name: z.string().min(1, "required"),
+  name: z.string().trim().min(1, "required"),
   role: teamRoleEnum,
 });
 

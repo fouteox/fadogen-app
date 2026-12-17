@@ -39,10 +39,13 @@ function ProjectsPage() {
       >
         <Folder className="size-5" />
       </GlassIconButton>
-      <Link to="/projects/new">
-        <GlassIconButton title={t("New Project")}>
-          <Plus className="size-5" />
-        </GlassIconButton>
+      <Link
+        to="/projects/new"
+        title={t("New Project")}
+        aria-label={t("New Project")}
+        className="glass-icon-button flex size-9 items-center justify-center rounded-full"
+      >
+        <Plus className="size-5" />
       </Link>
     </>
   );
@@ -85,7 +88,7 @@ function ProjectsPage() {
   return (
     <div className="flex flex-1 flex-col">
       <Toolbar title={t("Projects")} actions={toolbarActions} />
-      <div className="flex-1 overflow-y-auto px-2">
+      <div className="flex-1 overflow-y-auto p-4">
         <ProjectSection title={t("Local Projects")}>
           {projects.map((project) => (
             <ProjectRow key={project.id} project={project} />
@@ -103,7 +106,7 @@ function ProjectsPage() {
 function ProjectSection({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="py-2">
-      <h2 className="py-2 text-xs font-medium uppercase text-muted-foreground">{title}</h2>
+      <h2 className="pb-3 text-sm font-semibold">{title}</h2>
       <div className="flex flex-col">{children}</div>
     </section>
   );

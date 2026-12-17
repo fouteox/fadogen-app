@@ -26,13 +26,17 @@ export function ChoiceStep({ onNewUser, onExistingUser }: ChoiceStepProps) {
           {t("Do you already have a Fadogen key?")}
         </p>
 
-        <div className="flex gap-3">
-          <Button variant="outline" className="flex-1" onClick={onExistingUser}>
+        <div className="grid gap-3 min-[450px]:grid-cols-2">
+          <Button
+            variant="outline"
+            className="h-auto min-h-9 whitespace-normal"
+            onClick={onExistingUser}
+          >
             <KeyRound className="mr-2 size-4" />
             {t("Yes, I have a key")}
           </Button>
 
-          <Button className="flex-1" onClick={onNewUser}>
+          <Button className="h-auto min-h-9 whitespace-normal" onClick={onNewUser}>
             <Sparkles className="mr-2 size-4" />
             {t("No, I'm new")}
           </Button>

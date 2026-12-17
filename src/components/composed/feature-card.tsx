@@ -51,14 +51,10 @@ function FeatureCard({
           {description && (
             <span className="text-muted-foreground text-xs leading-snug">{description}</span>
           )}
-          {warning && (
-            <span className="text-amber-500 dark:text-amber-400 text-xs leading-snug">
-              {warning}
-            </span>
-          )}
+          {warning && <span className="text-warning text-xs leading-snug">{warning}</span>}
         </div>
       </label>
-      {docUrl && <ExternalDocLink url={docUrl} className="self-start" />}
+      {docUrl && <ExternalDocLink label={label} url={docUrl} className="self-start" />}
     </div>
   );
 }

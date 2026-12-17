@@ -1,3 +1,5 @@
+import { useGuardedDialogClose } from "@/hooks/use-guarded-dialog-close";
+import { useDialogReset } from "@/hooks/use-dialog-reset";
 import { useTranslation } from "react-i18next";
 import { useDeleteServer } from "@/hooks/queries/use-servers";
 import { getErrorMessage } from "@/lib/utils";
@@ -30,6 +32,8 @@ export function DeleteServerDialog({
   const deleteMutation = useDeleteServer();
 
   const isDeleting = deleteMutation.isPending;
+  const close = useGuardedDialogClose(isDeleting, onOpenChange);
+  useDialogReset(open, () => deleteMutation.reset());
   const error = deleteMutation.error
     ? getErrorMessage(deleteMutation.error, t("Error deleting server"))
     : null;
@@ -45,7 +49,7 @@ export function DeleteServerDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={close}>
       <DialogContent showCloseButton={false}>
         <DialogHeader>
           <DialogTitle>{t("Delete server")}</DialogTitle>
@@ -55,7 +59,7 @@ export function DeleteServerDialog({
         </DialogHeader>
 
         {isManaged && (
-          <p className="text-sm text-amber-600 dark:text-amber-400">
+          <p className="text-sm text-warning">
             {t("This server is managed by a cloud provider and will also be deleted there.")}
           </p>
         )}
@@ -63,12 +67,7 @@ export function DeleteServerDialog({
         <FormError message={error} />
 
         <DialogFooter>
-          <Button
-            variant="outline"
-            type="button"
-            onClick={() => onOpenChange(false)}
-            disabled={isDeleting}
-          >
+          <Button variant="outline" type="button" onClick={close} disabled={isDeleting}>
             {t("Cancel")}
           </Button>
           <Button variant="destructive" onClick={handleDelete} disabled={isDeleting}>

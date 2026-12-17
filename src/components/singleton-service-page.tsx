@@ -1,3 +1,5 @@
+import { Button } from "@/components/ui/button";
+import { ServiceControls } from "@/components/service-controls";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
@@ -15,17 +17,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty";
-import {
-  ArrowDownCircle,
-  Download,
-  FileCode,
-  Info,
-  Pencil,
-  Play,
-  RefreshCw,
-  Square,
-  Trash2,
-} from "lucide-react";
+import { ArrowDownCircle, Download, FileCode, Info, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { ErrorBanner } from "@/components/error-banner";
 import { InstallProgress } from "@/components/install-progress";
 import type { LucideIcon } from "lucide-react";
@@ -161,13 +153,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
           <ArrowDownCircle className="size-4 text-warning" />
         </GlassIconButton>
       )}
-      <GlassIconButton
-        onClick={() => setShowRemoveDialog(true)}
-        disabled={service.isOperating || isRunning}
-        title={t("Remove")}
-      >
-        <Trash2 className="size-4" />
-      </GlassIconButton>
+
       {isRunning && !service.isOperating && config.runningActions}
       <GlassIconButton onClick={() => setShowEnvDialog(true)} title={t("Environment Variables")}>
         <FileCode className="size-4" />
@@ -179,33 +165,17 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
       >
         <Pencil className="size-4" />
       </GlassIconButton>
-      {isRunning ? (
+      <div className="ml-1 border-l pl-2">
         <GlassIconButton
-          onClick={() => service.stop()}
-          disabled={service.isOperating}
-          title={t("Stop")}
+          onClick={() => setShowRemoveDialog(true)}
+          disabled={service.isOperating || isRunning}
+          title={t("Remove")}
         >
-          <Square className="size-4" />
+          <Trash2 className="size-4" />
         </GlassIconButton>
-      ) : (
-        <GlassIconButton
-          onClick={() => service.start()}
-          disabled={service.isOperating}
-          title={t("Start")}
-        >
-          <Play className="size-4" />
-        </GlassIconButton>
-      )}
+      </div>
     </div>
-  ) : (
-    <GlassIconButton
-      onClick={() => setSettingsDialogMode("install")}
-      disabled={service.isOperating}
-      title={t("Install")}
-    >
-      <Download className="size-4" />
-    </GlassIconButton>
-  );
+  ) : null;
 
   const Icon = config.icon;
 
@@ -213,7 +183,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
     <div className="flex flex-1 flex-col">
       <Toolbar title={config.serviceName} actions={isNative && toolbarActions} />
       <div
-        className={`flex-1 overflow-y-auto px-2 space-y-4 ${isInstalled ? "flex flex-col min-h-0" : ""}`}
+        className={`flex-1 overflow-y-auto p-4 space-y-4 ${isInstalled ? "flex flex-col min-h-0" : ""}`}
       >
         <ErrorBanner error={service.error} onDismiss={service.resetError} />
 
@@ -240,7 +210,12 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
 
         {!isNative ? null : isInstalled ? (
           <>
-            <div className="flex items-center gap-4 text-sm">
+            <ServiceControls
+              running={isRunning}
+              busy={service.isOperating}
+              onStart={() => service.start()}
+              onStop={() => service.stop()}
+            >
               <Badge variant={isRunning ? "default" : "secondary"}>
                 {isRunning ? t("Running") : t("Stopped")}
               </Badge>
@@ -259,7 +234,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
                   {getUpdateLabel(t, service.status.config?.version, service.status.latestVersion)}
                 </span>
               )}
-            </div>
+            </ServiceControls>
             <LogsViewer logs={logs} onClear={clearLogs} />
           </>
         ) : (
@@ -281,6 +256,14 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
                 </a>
               </EmptyDescription>
             </EmptyHeader>
+            <Button
+              onClick={() => setSettingsDialogMode("install")}
+              disabled={service.isOperating}
+              title={t("Install")}
+            >
+              <Download className="size-4" />
+              {t("Install")}
+            </Button>
           </Empty>
         )}
       </div>

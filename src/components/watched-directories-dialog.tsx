@@ -20,7 +20,9 @@ import {
   useAddWatchedDirectory,
   useRemoveWatchedDirectory,
 } from "@/hooks/queries/use-watched-directories";
-import type { WatchedDirectory } from "@/types";
+import { useDialogReset } from "@/hooks/use-dialog-reset";
+import { getErrorMessage } from "@/lib/utils";
+import { isAppError, type WatchedDirectory } from "@/types";
 
 interface WatchedDirectoriesDialogProps {
   open: boolean;
@@ -43,12 +45,28 @@ export function WatchedDirectoriesDialog({
 
   const handleClose = useGuardedDialogClose(isOperating, onOpenChange);
 
+  const [actionError, setActionError] = useState<string | null>(null);
+  useDialogReset(isOpen, () => setActionError(null));
+
   const handleAdd = () => {
-    addDirectory.mutate();
+    setActionError(null);
+    addDirectory.mutate(undefined, {
+      onError: (err) => {
+        // The native picker reports cancellation as a watcher error.
+        if (
+          isAppError(err) &&
+          err.kind === "watcherError" &&
+          err.args?.detail === "No folder selected"
+        )
+          return;
+        setActionError(getErrorMessage(err, t("An error occurred. Please try again.")));
+      },
+    });
   };
 
   const handleRevealInExplorer = (path: string) => {
-    revealItemInDir(path);
+    setActionError(null);
+    void revealItemInDir(path).catch(() => setActionError(t("Failed to open folder")));
   };
 
   const handleConfirmDelete = async () => {
@@ -73,7 +91,12 @@ export function WatchedDirectoriesDialog({
             </DialogDescription>
           </DialogHeader>
 
-          <FormError message={error?.message} />
+          <FormError
+            message={
+              actionError ??
+              (error && getErrorMessage(error, t("An error occurred. Please try again.")))
+            }
+          />
 
           {isLoading ? (
             <div className="flex items-center justify-center py-8">
@@ -96,18 +119,24 @@ export function WatchedDirectoriesDialog({
                       variant="ghost"
                       size="icon"
                       className="size-8 shrink-0 text-muted-foreground hover:text-foreground"
+                      aria-label={t("Open in file explorer") + " " + dir.path}
                       onClick={() => handleRevealInExplorer(dir.path)}
                       title={t("Open in file explorer")}
                     >
                       <Folder className="size-4" />
                     </Button>
-                    <span className="text-sm font-mono truncate flex-1" title={dir.path}>
+                    <span
+                      className="text-sm font-mono truncate-start min-w-0 flex-1"
+                      title={dir.path}
+                    >
                       {dir.path}
                     </span>
                     <Button
                       variant="ghost"
                       size="icon"
                       className="size-8 shrink-0 text-muted-foreground hover:text-destructive"
+                      aria-label={t("Remove Watched Directory") + " " + dir.path}
+                      title={t("Remove Watched Directory")}
                       onClick={() => setDeleteTarget(dir)}
                       disabled={isOperating}
                     >
@@ -124,7 +153,7 @@ export function WatchedDirectoriesDialog({
               {t("Close")}
             </Button>
             <Button onClick={handleAdd} disabled={isOperating}>
-              {isOperating ? t("Adding...") : t("Add Directory")}
+              {addDirectory.isPending ? t("Adding...") : t("Add Directory")}
             </Button>
           </DialogFooter>
         </DialogContent>

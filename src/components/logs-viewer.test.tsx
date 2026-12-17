@@ -1,0 +1,26 @@
+import { afterEach, expect, test } from "bun:test";
+import { fireEvent, screen } from "@testing-library/react";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { renderWithProviders } from "@/test/render";
+import { LogsViewer } from "./logs-viewer";
+
+afterEach(() => clearMocks());
+
+test("a batch of lines follows the bottom until the reader scrolls up", async () => {
+  mockIPC(() => null);
+  const viewer = (logs: string[]) => <LogsViewer logs={logs} onClear={() => {}} />;
+  const { rerender } = await renderWithProviders(viewer([]));
+  const region = screen.getByRole("region", { name: "Logs" });
+  expect(screen.getByTitle("Clear logs").hasAttribute("disabled")).toBe(true);
+  Object.defineProperties(region, {
+    scrollHeight: { value: 400 },
+    clientHeight: { value: 100 },
+  });
+  rerender(viewer(["one", "two"]));
+  expect(region.scrollTop).toBeGreaterThan(0);
+  region.scrollTop = 90;
+  fireEvent.scroll(region);
+  rerender(viewer(["one", "two", "three"]));
+  expect(region.scrollTop).toBe(90);
+  expect(screen.getByTitle("Clear logs").hasAttribute("disabled")).toBe(false);
+});

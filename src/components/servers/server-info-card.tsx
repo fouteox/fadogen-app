@@ -16,7 +16,7 @@ function InfoRow({ label, children }: { label: string; children: ReactNode }) {
   return (
     <>
       <dt className="text-muted-foreground">{label}</dt>
-      <dd className="min-w-0">{children}</dd>
+      <dd className="min-w-0 [overflow-wrap:anywhere]">{children}</dd>
     </>
   );
 }
@@ -60,7 +60,11 @@ export function ServerInfoCard({ server }: ServerInfoCardProps) {
         <InfoRow label={t("DNS providers")}>
           <div className="flex flex-wrap items-center gap-1.5">
             {dnsProviders.map(({ provider, zone }) => (
-              <Badge key={`${provider}/${zone}`} variant="secondary" className="text-[11px]">
+              <Badge
+                key={`${provider}/${zone}`}
+                variant="secondary"
+                className="h-auto max-w-full whitespace-normal text-xs"
+              >
                 {provider} · {zone}
               </Badge>
             ))}

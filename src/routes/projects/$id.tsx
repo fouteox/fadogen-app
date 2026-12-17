@@ -124,33 +124,35 @@ function ProjectDetailPage() {
   return (
     <div className="flex flex-1 flex-col">
       <Toolbar title={project.name} showBack />
-      <div className="flex-1 overflow-y-auto px-6 py-6">
-        <div className="space-y-8">
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+        <div className="mx-auto max-w-3xl space-y-5 @container">
           {/* General */}
-          <div className="space-y-1">
+          <div className="grid gap-1 rounded-xl border bg-muted/30 p-2 @[32rem]:grid-cols-2">
             <button
+              title={project.path}
               onClick={handleOpenPath}
-              className="group -mx-2 flex w-full items-center gap-3 rounded-md px-2 py-3.5 text-left transition-all hover:bg-muted/50"
+              className="group flex min-w-0 w-full items-center gap-3 rounded-md px-2 py-2.5 text-left transition-all hover:bg-muted/50"
             >
               <div className="flex-1 min-w-0">
                 <p className="text-xs text-muted-foreground">{t("Path")}</p>
                 <p className="mt-0.5 truncate text-sm">{project.path}</p>
               </div>
-              <ChevronRight className="size-4 shrink-0 text-muted-foreground opacity-0 transition-all group-hover:opacity-100" />
+              <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
             </button>
 
             <button
+              title={project.local_url}
               onClick={handleOpenUrl}
-              className="group -mx-2 flex w-full items-center gap-3 rounded-md px-2 py-3.5 text-left transition-all hover:bg-muted/50"
+              className="group flex min-w-0 w-full items-center gap-3 rounded-md px-2 py-2.5 text-left transition-all hover:bg-muted/50"
             >
               <div className="flex-1 min-w-0">
                 <p className="text-xs text-muted-foreground">{t("Local URL")}</p>
                 <p className="mt-0.5 truncate text-sm">{project.local_url}</p>
               </div>
-              <ArrowUpRight className="size-4 shrink-0 text-muted-foreground opacity-0 transition-all group-hover:opacity-100" />
+              <ArrowUpRight className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
             </button>
 
-            <div className="-mx-2 flex items-center justify-between px-2 py-3.5">
+            <div className="col-span-full flex items-center justify-between border-t px-2 pt-2">
               <p className="text-xs text-muted-foreground">{t("Editor")}</p>
               <OpenInIdeButton projectPath={project.path} />
             </div>
@@ -158,11 +160,9 @@ function ProjectDetailPage() {
 
           {/* Versions */}
           <div>
-            <h2 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-              {t("Versions")}
-            </h2>
+            <h2 className="border-b pb-2 text-sm font-semibold">{t("Versions")}</h2>
             <div className="divide-y divide-border">
-              <div className="flex items-center justify-between py-3.5">
+              <div className="flex flex-wrap gap-2 items-center justify-between py-2.5">
                 <div className="flex items-center gap-2">
                   <span className="text-sm">PHP</span>
                   {project.php_version === "default" && defaultPhpVersion && (
@@ -170,7 +170,7 @@ function ProjectDetailPage() {
                   )}
                 </div>
                 <Select value={project.php_version} onValueChange={handlePhpVersionChange}>
-                  <SelectTrigger size="sm" className="w-28">
+                  <SelectTrigger aria-label="PHP" size="sm" className="w-32">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -197,12 +197,10 @@ function ProjectDetailPage() {
 
           {/* Sharing */}
           <div>
-            <h2 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-              {t("Sharing")}
-            </h2>
+            <h2 className="border-b pb-2 text-sm font-semibold">{t("Sharing")}</h2>
             <div className="divide-y divide-border">
               {/* Public URL */}
-              <div className="flex items-center justify-between py-3.5">
+              <div className="flex flex-wrap gap-2 items-center justify-between py-2.5">
                 <div className="flex items-center gap-2 min-w-0">
                   {tunnelState.status === "running" && <OnAirIndicator />}
                   <span className="text-sm">
@@ -228,6 +226,7 @@ function ProjectDetailPage() {
                             <Button
                               variant="ghost"
                               size="icon-xs"
+                              aria-label={hasCopiedUrl ? t("Copied!") : t("Copy URL")}
                               onClick={() => copyUrl(tunnelState.url)}
                             >
                               {hasCopiedUrl ? (
@@ -278,11 +277,11 @@ function ProjectDetailPage() {
               </div>
 
               {/* Password */}
-              <div className="flex items-center justify-between py-3.5">
+              <div className="flex flex-wrap gap-2 items-center justify-between py-2.5">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="text-sm">{t("Password")}</span>
                   {project.sharing_password && (
-                    <span className="font-mono text-xs text-muted-foreground">
+                    <span className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
                       user / {project.sharing_password}
                     </span>
                   )}
@@ -296,6 +295,7 @@ function ProjectDetailPage() {
                             <Button
                               variant="ghost"
                               size="icon-xs"
+                              aria-label={hasCopiedPassword ? t("Copied!") : t("Copy password")}
                               onClick={() => copyPassword(project.sharing_password!)}
                             >
                               {hasCopiedPassword ? (
@@ -316,6 +316,7 @@ function ProjectDetailPage() {
                             <Button
                               variant="ghost"
                               size="icon-xs"
+                              aria-label={t("Regenerate")}
                               disabled={sharingPasswordMutation.isPending}
                               onClick={() =>
                                 sharingPasswordMutation.mutate(
@@ -342,6 +343,7 @@ function ProjectDetailPage() {
                     </>
                   )}
                   <Switch
+                    aria-label={t("Password")}
                     size="sm"
                     checked={project.sharing_password !== null}
                     disabled={sharingPasswordMutation.isPending}
@@ -360,7 +362,7 @@ function ProjectDetailPage() {
 
               {/* Error */}
               {tunnelState.status === "failed" && (
-                <div className="py-3.5">
+                <div className="py-2.5">
                   <p className="text-xs text-destructive">{tunnelState.error}</p>
                 </div>
               )}

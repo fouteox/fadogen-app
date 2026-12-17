@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { generateAgeKey } from "@/lib/api";
 import type { GeneratedIdentity } from "@/types";
@@ -9,16 +10,18 @@ import type { GeneratedIdentity } from "@/types";
 interface NewUserStepProps {
   onIdentityGenerated: (identity: GeneratedIdentity) => void;
   onError: (error: string) => void;
+  onBack: () => void;
 }
 
-export function NewUserStep({ onIdentityGenerated, onError }: NewUserStepProps) {
+export function NewUserStep({ onIdentityGenerated, onError, onBack }: NewUserStepProps) {
   const { t } = useTranslation();
   const [isGenerating, setIsGenerating] = useState(true);
-  const hasStarted = useRef(false);
+  const [attempt, setAttempt] = useState(0);
+  const started = useRef(-1);
 
   useEffect(() => {
-    if (hasStarted.current) return;
-    hasStarted.current = true;
+    if (started.current === attempt) return;
+    started.current = attempt;
 
     async function generate() {
       try {
@@ -31,7 +34,7 @@ export function NewUserStep({ onIdentityGenerated, onError }: NewUserStepProps) 
     }
 
     generate();
-  }, [onIdentityGenerated, onError, t]);
+  }, [attempt, onIdentityGenerated, onError, t]);
 
   return (
     <>
@@ -46,10 +49,29 @@ export function NewUserStep({ onIdentityGenerated, onError }: NewUserStepProps) 
         {isGenerating ? (
           <>
             <Loader2 className="size-8 animate-spin text-primary" />
-            <p className="mt-4 text-sm text-muted-foreground">{t("Generating...")}</p>
+            <p role="status" className="mt-4 text-sm text-muted-foreground">
+              {t("Generating...")}
+            </p>
           </>
         ) : (
-          <p className="text-sm text-destructive">{t("An error occurred. Please try again.")}</p>
+          <>
+            <p role="alert" className="text-sm text-destructive">
+              {t("An error occurred. Please try again.")}
+            </p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <Button variant="outline" onClick={onBack}>
+                {t("Back")}
+              </Button>
+              <Button
+                onClick={() => {
+                  setIsGenerating(true);
+                  setAttempt((i) => i + 1);
+                }}
+              >
+                {t("Retry")}
+              </Button>
+            </div>
+          </>
         )}
       </div>
     </>

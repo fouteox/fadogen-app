@@ -1,3 +1,4 @@
+import { parsePort } from "@/lib/port-input";
 import { useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
@@ -42,7 +43,7 @@ interface AddServiceDialogProps {
 
 const addServiceSchema = z.object({
   service: z.string().min(1),
-  port: z.string().refine((s) => parseInt(s, 10) > 0),
+  port: z.string().refine((s) => parsePort(s) !== null),
   autoStart: z.boolean(),
 });
 
@@ -63,18 +64,15 @@ export function AddServiceDialog({
     onSubmit: ({ value }) => {
       const [type, major] = value.service.split(":");
       const service = availableServices.find((s) => s.serviceType === type && s.major === major);
-      if (service) {
-        onInstall(service, parseInt(value.port, 10), value.autoStart);
+      const port = parsePort(value.port);
+      if (service && port !== null) {
+        onInstall(service, port, value.autoStart);
       }
     },
   });
 
   const selectedService = useStore(form.store, (s) => s.values.service);
-  const portNum =
-    parseInt(
-      useStore(form.store, (s) => s.values.port),
-      10,
-    ) || 0;
+  const portNum = parsePort(useStore(form.store, (s) => s.values.port));
 
   const selectedAvailableService = selectedService
     ? availableServices.find((s) => `${s.serviceType}:${s.major}` === selectedService)
@@ -94,7 +92,11 @@ export function AddServiceDialog({
     }
   }, [suggestedPort, selectedService, form]);
 
-  const { portValidation, isValidatingPort, isPortValid } = usePortValidation(portNum, null);
+  const { portValidation, isValidatingPort, isPortValid, failed, retry } = usePortValidation(
+    portNum,
+    null,
+    open,
+  );
 
   const groupedItems = useMemo(() => {
     const filtered = availableServices.filter((s) => {
@@ -179,7 +181,8 @@ export function AddServiceDialog({
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              form.handleSubmit();
+              if (selectedLabel && !isInstalling && isPortValid && !isValidatingPort)
+                form.handleSubmit();
             }}
           >
             <div className="space-y-4">
@@ -187,12 +190,12 @@ export function AddServiceDialog({
                 name="service"
                 children={(field) => (
                   <div className="space-y-2">
-                    <Label>{t("Service")}</Label>
+                    <Label htmlFor="service-version">{t("Service")}</Label>
                     <Select
-                      value={field.state.value}
+                      value={selectedLabel ? field.state.value : null}
                       onValueChange={(value) => value && field.handleChange(value)}
                     >
-                      <SelectTrigger className="w-full">
+                      <SelectTrigger id="service-version" className="w-full">
                         <SelectValue placeholder={t("Select a service")}>
                           {selectedLabel}
                         </SelectValue>
@@ -218,16 +221,26 @@ export function AddServiceDialog({
                 name="port"
                 children={(field) => (
                   <div className="space-y-2">
-                    <Label>{t("Port")}</Label>
+                    <Label htmlFor="service-port">{t("Port")}</Label>
                     <Input
                       type="number"
+                      id="service-port"
+                      aria-invalid={field.state.meta.isTouched && !isPortValid}
+                      aria-describedby="service-port-error"
                       value={field.state.value}
                       onChange={(e) => field.handleChange(e.target.value)}
                       placeholder="3306"
                       min={1}
                       max={65535}
                     />
-                    <PortValidationMessage validation={portValidation} />
+                    <div id="service-port-error">
+                      <PortValidationMessage
+                        validation={portValidation}
+                        invalid={field.state.meta.isTouched && portNum === null}
+                        failed={failed}
+                        retry={retry}
+                      />
+                    </div>
                   </div>
                 )}
               />
@@ -258,7 +271,13 @@ export function AddServiceDialog({
                 children={({ canSubmit }) => (
                   <Button
                     type="submit"
-                    disabled={!canSubmit || isInstalling || !isPortValid || isValidatingPort}
+                    disabled={
+                      !selectedLabel ||
+                      !canSubmit ||
+                      isInstalling ||
+                      !isPortValid ||
+                      isValidatingPort
+                    }
                   >
                     {isInstalling ? t("Installing...") : t("Install")}
                   </Button>

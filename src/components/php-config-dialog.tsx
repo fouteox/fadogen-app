@@ -30,8 +30,8 @@ interface PhpConfigDialogProps {
 }
 
 const phpLimit = z.string().refine((s) => {
-  const n = parseInt(s, 10);
-  return !Number.isNaN(n) && n >= 1 && n <= 8192;
+  const n = Number(s);
+  return /^\d+$/.test(s) && n >= 1 && n <= 8192;
 }, "phpLimitRange");
 
 const phpConfigSchema = z.object({ uploadSize: phpLimit, memoryLimit: phpLimit });
@@ -63,8 +63,8 @@ export function PhpConfigDialog({
     onSubmit: async ({ value }) => {
       try {
         await saveMutation.mutateAsync({
-          uploadMaxFilesize: parseInt(value.uploadSize, 10),
-          memoryLimit: parseInt(value.memoryLimit, 10),
+          uploadMaxFilesize: Number(value.uploadSize),
+          memoryLimit: Number(value.memoryLimit),
         });
       } catch {
         // Surfaced via saveMutation.error below.
@@ -88,15 +88,9 @@ export function PhpConfigDialog({
     });
   };
 
-  const uploadNum = parseInt(
-    useStore(form.store, (s) => s.values.uploadSize),
-    10,
-  );
-  const memoryNum = parseInt(
-    useStore(form.store, (s) => s.values.memoryLimit),
-    10,
-  );
-  const showWarning = !Number.isNaN(uploadNum) && !Number.isNaN(memoryNum) && memoryNum < uploadNum;
+  const uploadNum = Number(useStore(form.store, (s) => s.values.uploadSize));
+  const memoryNum = Number(useStore(form.store, (s) => s.values.memoryLimit));
+  const showWarning = uploadNum > 0 && memoryNum > 0 && memoryNum < uploadNum;
 
   const error = saveMutation.error
     ? getErrorMessage(saveMutation.error, t("Failed to save"))

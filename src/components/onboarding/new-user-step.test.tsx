@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { renderWithProviders } from "@/test/render";
@@ -27,7 +27,7 @@ const REFUSED: AppError = {
  * generation answers only when the test says so: the state the end-to-end
  * suite cannot hold on screen, a real generation taking milliseconds.
  */
-async function renderStep() {
+async function renderStep(onBack = () => {}) {
   let answer: (outcome: GeneratedIdentity | AppError) => void = () => undefined;
   const generated: GeneratedIdentity[] = [];
   const errors: string[] = [];
@@ -44,6 +44,7 @@ async function renderStep() {
       <DialogContent>
         <NewUserStep
           onIdentityGenerated={(identity) => generated.push(identity)}
+          onBack={onBack}
           onError={(message) => errors.push(message)}
         />
       </DialogContent>
@@ -82,6 +83,24 @@ describe("the key generation step", () => {
     expect(step.errors[0]).toBe("Error generating key");
     await waitFor(() => expect(generating()).toBe(false));
     expect(screen.getByText("An error occurred. Please try again.")).toBeTruthy();
-    expect(step.generated).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Back" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(step.calls()).toBe(2));
+    expect(generating()).toBe(true);
+    step.answer(IDENTITY);
+    await waitFor(() => expect(step.generated.length).toBe(1));
+    expect(step.generated[0]).toEqual(IDENTITY);
   });
+});
+
+test("a refused identity can return without retrying", async () => {
+  let backs = 0;
+  const step = await renderStep(() => {
+    backs++;
+  });
+  await waitFor(() => expect(step.calls()).toBe(1));
+  step.answer(REFUSED);
+  fireEvent.click(await screen.findByRole("button", { name: "Back" }));
+  expect(backs).toBe(1);
+  expect(step.calls()).toBe(1);
 });

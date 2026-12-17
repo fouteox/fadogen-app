@@ -1,3 +1,4 @@
+import { FormError } from "@/components/ui/form-error";
 import { Globe } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -32,9 +33,15 @@ export function LanguageSelector() {
         <CardDescription>{t("Choose your preferred language")}</CardDescription>
       </CardHeader>
       <CardContent>
-        <Select value={i18n.language as Language} onValueChange={handleChange}>
-          <SelectTrigger className="w-48">
-            <SelectValue />
+        <Select
+          disabled={setLanguage.isPending}
+          value={i18n.language as Language}
+          onValueChange={handleChange}
+        >
+          <SelectTrigger aria-label={t("Language")} className="w-48 max-w-full">
+            <SelectValue>
+              {isValidLanguage(i18n.language) ? languageLabels[i18n.language] : i18n.language}
+            </SelectValue>
           </SelectTrigger>
           <SelectContent>
             {supportedLanguages.map((lang) => (
@@ -44,6 +51,7 @@ export function LanguageSelector() {
             ))}
           </SelectContent>
         </Select>
+        {setLanguage.isError && <FormError message={t("Failed to save")} />}
       </CardContent>
     </Card>
   );

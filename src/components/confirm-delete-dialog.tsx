@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { useGuardedDialogClose } from "@/hooks/use-guarded-dialog-close";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle } from "lucide-react";
@@ -38,11 +38,12 @@ export function ConfirmDeleteDialog({
 }: ConfirmDeleteDialogProps) {
   const { t } = useTranslation();
 
+  const cancel = useRef<HTMLButtonElement>(null);
   const handleClose = useGuardedDialogClose(isLoading, onOpenChange);
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent showCloseButton={false}>
+      <DialogContent showCloseButton={false} initialFocus={cancel}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <AlertTriangle className="size-5 text-destructive" />
@@ -55,14 +56,14 @@ export function ConfirmDeleteDialog({
 
         {itemLabel && (
           <div className="p-4 rounded-lg bg-muted">
-            <p className="font-mono text-sm">{itemLabel}</p>
+            <p className="font-mono text-sm [overflow-wrap:anywhere]">{itemLabel}</p>
           </div>
         )}
 
         <FormError message={error} />
 
         <DialogFooter>
-          <Button variant="outline" onClick={handleClose} disabled={isLoading}>
+          <Button ref={cancel} variant="outline" onClick={handleClose} disabled={isLoading}>
             {t("Cancel")}
           </Button>
           <Button variant="destructive" onClick={onConfirm} disabled={isLoading}>
