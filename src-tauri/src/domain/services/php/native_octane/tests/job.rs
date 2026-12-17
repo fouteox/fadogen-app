@@ -163,7 +163,9 @@ async fn a_port_shared_with_another_program_never_gets_the_stop() {
         }
         panic!("the job exited before announcing a shared port");
     });
-    let (foreign, port, input) = tokio::time::timeout(Duration::from_secs(20), bind)
+    // PowerShell takes seconds to start on a loaded Arm64 runner, and has
+    // taken more than 20 there. This only bounds a listener that never comes.
+    let (foreign, port, input) = tokio::time::timeout(Duration::from_secs(90), bind)
         .await
         .expect("listener startup timed out")
         .expect("listener setup");
