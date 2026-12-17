@@ -17,25 +17,31 @@ async fn cold_laravel_starters() {
 }
 
 #[test]
-fn only_vite_is_told_to_publish_localhost() {
+fn vite_publishes_localhost_and_keeps_the_url_of_the_project() {
     use crate::commands::project_processes::starter_command;
     use crate::domain::projects::processes::plan::{Command, Process};
     let root = tempfile::tempdir().unwrap();
     crate::infra::paths::init_test_app_data_dir(tempfile::tempdir().unwrap().keep());
     super::pki::ensure_certs_generated().unwrap();
     let app = project(root.path());
-    for (name, expected) in [
-        ("dev:vite", "https://localhost"),
-        ("dev:server", app.local_url.as_str()),
+    for (name, vite) in [
+        ("dev:vite", true),
+        ("dev:vite", false),
+        ("dev:server", false),
     ] {
         let process = Process {
             name: name.into(),
             command: Command::Npm(name.into()),
             server: name == "dev:server",
+            vite,
         };
         let cmd = starter_command(&app, &process, "/bin".as_ref(), None).unwrap();
         let url = cmd.get_envs().find(|(key, _)| *key == "APP_URL").unwrap().1;
-        assert_eq!(url, Some(expected.as_ref()), "{name}");
+        assert_eq!(url, Some(app.local_url.as_ref()), "{name}");
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args.contains(&"--config".as_ref()), vite, "{args:?}");
+        let config = Path::new(args.last().unwrap());
+        assert_eq!(config.is_file(), vite, "{args:?}");
     }
 }
 
