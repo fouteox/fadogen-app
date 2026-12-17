@@ -45,7 +45,7 @@ serde_json = "1"
 
 [dependencies]
 url = "2.5"
-lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz"] }
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz"] }
 semver = "1"
 toml = "1.1.6"
 # The index of the projects in Container mode, shared with the shim that reads it.
