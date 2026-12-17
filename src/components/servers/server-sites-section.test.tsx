@@ -2,7 +2,7 @@ import { SiteSecretsBlockedNotice } from "@/components/teams/site-secrets-blocke
 import { afterEach, describe, expect, test } from "bun:test";
 import { cleanup, fireEvent, screen, within, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import type { AppError, DeploymentSite, Team, SiteDeployment } from "@/bindings";
+import type { AppError, DeploymentSite, ServerTunnel, Team, SiteDeployment } from "@/bindings";
 // The translator `main.tsx` initializes, which the error messages read
 // outside the React tree.
 import i18n from "@/i18n";
@@ -59,8 +59,13 @@ afterEach(async () => {
 async function renderSection(
   link: () => unknown,
   language = "en",
-  options: { observed?: SiteDeployment[]; reject?: (command: string) => boolean } = {},
+  options: {
+    observed?: SiteDeployment[];
+    reject?: (command: string) => boolean;
+    target?: typeof server;
+  } = {},
 ) {
+  const target = options.target ?? server;
   const calls: Record<string, unknown>[] = [];
   const actions: Array<[string, unknown]> = [];
   const linkedSites: DeploymentSite[] = [];
@@ -87,8 +92,8 @@ async function renderSection(
   const client = testQueryClient();
   client.setQueryData(teamKeys.currentTeam(), team);
   client.setQueryData(projectKeys.list(), [project]);
-  client.setQueryData(["http-sites", team.id, server.id], options.observed ?? []);
-  const { container } = await renderWithProviders(<ServerSitesSection server={server} />, {
+  client.setQueryData(["http-sites", team.id, target.id], options.observed ?? []);
+  const { container } = await renderWithProviders(<ServerSitesSection server={target} />, {
     client,
     language,
   });
@@ -129,6 +134,28 @@ const linked: DeploymentSite = {
 };
 
 const OPT_IN = "Issue the certificate through DNS-01, before the domain points to this server";
+
+const tunnel: ServerTunnel = {
+  integrationId: "cloudflare",
+  zoneId: "zone",
+  zoneName: "example.com",
+  sshSubdomain: "ssh",
+  tunnelId: "tunnel",
+  tunnelToken: null,
+  dnsRecordId: "record",
+};
+
+test("a tunneled server links its sites through its tunnel, without DNS-01", async () => {
+  const { calls, container } = await renderSection(() => null, "en", {
+    target: { ...server, tunnel },
+  });
+  expect(screen.queryByText(/requires a provisioned server/) === null).toBe(true);
+  screen.getByText(/linking the site creates its DNS record/);
+  expect(container.querySelector("#deploy-dns01") === null).toBe(true);
+  fillSite(container, false);
+  await waitFor(() => expect(calls.length).toBe(1));
+  expect(calls[0]!.dns01).toBe(false);
+});
 
 test("keeps pending removals visible without a server response and excludes unrelated sites", () => {
   const pending = { ...linked, removalRequested: true };

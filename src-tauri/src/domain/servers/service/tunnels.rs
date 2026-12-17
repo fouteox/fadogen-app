@@ -68,6 +68,26 @@ impl ServerService {
         Self::cloudflare_creds(&decrypted.payload, &tunnel.integration_id)
     }
 
+    /// The hostnames a server's tunnel routes to its tunneled sites, which a
+    /// tunnel rotation carries over to the replacement tunnel.
+    pub async fn tunneled_site_hostnames(
+        &self,
+        team_id: &str,
+        server_id: &str,
+    ) -> Result<Vec<String>> {
+        let decrypted = self
+            .team_service
+            .get_team_payload(team_id)
+            .await
+            .map_err(ServerError::from)?;
+        Ok(
+            crate::domain::servers::deployment::shared::tunneled_hostnames(
+                &decrypted.payload,
+                server_id,
+            ),
+        )
+    }
+
     /// Persists a freshly created replacement tunnel into the blob, the **crash
     /// anchor** of a tunnel-token rotation: the current (old) `tunnel_id`/
     /// `tunnel_token` are captured into `previous_*`, the new ones take their place,

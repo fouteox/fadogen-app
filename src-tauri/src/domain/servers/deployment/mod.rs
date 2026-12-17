@@ -1,4 +1,5 @@
-//! Exposed, secret-free HTTP sites deployed as two rootless colours.
+//! Secret-free HTTP sites deployed as two rootless colours, either exposed
+//! on the server's public ports or served through its Cloudflare tunnel.
 
 use super::error::{Result, ServerError};
 use crate::domain::dns01::binding::{SiteDns01, tls_policy};
@@ -18,6 +19,11 @@ pub(crate) mod shared_tests;
 #[cfg(test)]
 mod integration_tests;
 
+/// The port of the production proxy's plain HTTP listener for tunneled
+/// sites. The firewall never opens it: only the server's own connector,
+/// reaching the host through `host.containers.internal`, gets there.
+pub const TUNNEL_HTTP_PORT: u16 = 10080;
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SiteRequest {
@@ -33,6 +39,12 @@ pub struct SiteRequest {
     /// by the request. `None` leaves ACME to Caddy's defaults.
     #[serde(default)]
     pub dns01: Option<SiteDns01>,
+    /// Whether the site is served through the server's Cloudflare tunnel,
+    /// derived from the server when the site is linked, never supplied by
+    /// the request. A tunneled site takes no certificate: TLS ends at
+    /// Cloudflare's edge.
+    #[serde(default)]
+    pub tunneled: bool,
 }
 
 impl SiteRequest {
@@ -69,6 +81,7 @@ impl SiteRequest {
             || self.blue_port < 1024
             || self.green_port < 1024
             || self.blue_port == self.green_port
+            || [self.blue_port, self.green_port].contains(&TUNNEL_HTTP_PORT)
             || !self.health_path.starts_with('/')
             || self.health_path.starts_with("//")
             || self.health_path.len() > 1024
@@ -78,6 +91,11 @@ impl SiteRequest {
                 .all(|c| c.is_ascii_alphanumeric() || "/-_~.".contains(c))
         {
             return Err(ServerError::InvalidInput("Invalid exposed HTTP site: use a hostname, GHCR owner/repository, distinct unprivileged ports and an application readiness path".into()));
+        }
+        if self.tunneled && self.dns01.is_some() {
+            return Err(ServerError::InvalidInput(
+                "A tunneled site takes no certificate: Cloudflare's edge ends its TLS".into(),
+            ));
         }
         if let Some(dns01) = &self.dns01 {
             let zone = normalize_zone(&dns01.zone).filter(|zone| *zone == dns01.zone);
@@ -141,6 +159,10 @@ impl SiteRequest {
         if let Some(dns01) = &self.dns01 {
             configuration["tls"] = tls_policy(&self.domain, dns01);
         }
+        // The server's renderer routes this site on its tunnel listener.
+        if self.tunneled {
+            configuration["tunneled"] = true.into();
+        }
         Ok(configuration.to_string())
     }
 }
@@ -170,6 +192,7 @@ mod tests {
             green_port: 18081,
             health_path: "/ready".into(),
             dns01: None,
+            tunneled: false,
         }
     }
     #[test]
@@ -189,6 +212,31 @@ mod tests {
         let mut invalid = site();
         invalid.repository = "ghcr.io/acme/app:latest".into();
         assert!(invalid.validate().is_err());
+        let mut invalid = site();
+        invalid.green_port = TUNNEL_HTTP_PORT;
+        assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn a_tunneled_site_is_marked_for_the_tunnel_listener_and_takes_no_certificate() {
+        let tunneled = SiteRequest {
+            tunneled: true,
+            ..site()
+        };
+        let mut configuration: serde_json::Value =
+            serde_json::from_str(&tunneled.configuration().unwrap()).unwrap();
+        assert_eq!(
+            configuration.as_object_mut().unwrap().remove("tunneled"),
+            Some(true.into())
+        );
+        let exposed: serde_json::Value =
+            serde_json::from_str(include_str!("testdata/site-configuration.json")).unwrap();
+        assert_eq!(configuration, exposed);
+        let bound = SiteRequest {
+            tunneled: true,
+            ..bound("example.com")
+        };
+        assert!(bound.validate().is_err());
     }
     #[test]
     fn emitted_colours_have_isolated_loopback_ports_and_no_boot_or_secret_state() {

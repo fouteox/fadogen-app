@@ -1,4 +1,4 @@
-# First exposed HTTP deployment path
+# First HTTP deployment path
 
 This slice connects the server Sites panel to production proxy preparation, a
 team-shared production targets, a project-linked GitHub Actions workflow
@@ -6,17 +6,23 @@ artifact, rootless blue/green deployment and rollback. It contributes to #21 and
 
 ## Supported contract
 
-- Already provisioned Debian 13 server, direct SSH, `deploy` rootless execution
-  and `admin` used only to prepare the production proxy.
+- Already provisioned Debian 13 server, reached by direct SSH or through its
+  Cloudflare tunnel, `deploy` rootless execution and `admin` used only to
+  prepare the production proxy.
 - An existing project with its own reviewed production Dockerfile; the image
   serves HTTP and a readiness endpoint returning exactly HTTP 200 without a
   redirect. It needs no secrets, databases, persistent volumes or migrations.
 - A public `ghcr.io/owner/repository` image with a full commit SHA tag. The
   executor also preserves SHA256 digest references without converting them to
   tags; accepting a digest does not implement incident recovery or authenticate it.
-- A concrete exposed hostname whose DNS already points to the server. Default
-  ACME challenges are handled by the Caddy de prod. DNS-01, wildcard names and
-  tunneled sites remain outside this path.
+- On an exposed server, a concrete hostname whose DNS already points to the
+  server, or, with the DNS-01 opt-in, whose zone token the server holds. Caddy
+  obtains its certificate.
+- On a tunneled server, a concrete hostname in a zone of the tunnel's
+  Cloudflare account. Linking the site creates its tunnel route and its proxied
+  DNS record, and Cloudflare serves it in HTTPS; see the tunneled sites of
+  `docs/deployment/production-proxy.md`. Wildcard names remain outside this
+  path.
 
 The UI and command require explicit acknowledgement of the stateless contract.
 They never infer that an arbitrary Laravel/Symfony image is safe to deploy.
@@ -29,7 +35,8 @@ No secrets are collected, generated, mounted or rotated by this implementation.
    This PR does not publish an image. Enter the resulting pinned
    `ghcr.io/owner/fadogen-caddy:sha-<40-hex>` reference in the server's Sites panel
    and prepare the proxy. This invokes the existing admin Ansible runner and
-   opens HTTP/HTTPS through the managed firewall.
+   opens HTTP/HTTPS through the managed firewall, except on a tunneled server,
+   which keeps every port closed.
 2. Fill the site form: existing project, site name, public GHCR repository,
    hostname, application port, two unused host ports and readiness path. Use
    **Link production site** to persist the target in the encrypted team blob
@@ -49,7 +56,9 @@ No secrets are collected, generated, mounted or rotated by this implementation.
 5. Generate a dedicated Ed25519 SSH key. Install only its public half in the
    panel after the first successful deployment, and configure the generated workflow's
    `FADOGEN_DEPLOY_KEY`, verified `FADOGEN_SSH_KNOWN_HOSTS`, `FADOGEN_HOST` and `FADOGEN_PORT`
-   settings as documented in the workflow. Do not reuse Fadogen's admin or deploy
+   settings as documented in the workflow. For a tunneled server, `FADOGEN_HOST`
+   is its SSH hostname, and the deploy job reaches it through a cloudflared
+   release pinned by version and SHA256. Do not reuse Fadogen's admin or deploy
    identity. The installed public key has `restrict,command=` bound to that
    site; the sole accepted original command is its image reference.
 6. Verify the public HTTPS site. The **Rollback** button redeploys the previous
@@ -70,7 +79,7 @@ its workflow, deploy, roll back or resume removal without that checkout. The
 panel retains configuration when the server is unreachable; runtime status is
 observed separately over SSH. Preview environments remain outside this slice.
 
-Administrators can use **Remove site** to withdraw an exposed HTTP site after
+Administrators can use **Remove site** to withdraw a site after
 confirmation. The app persists and broadcasts the removal request first. The
 executor records a durable removal intent, revokes that
 site's restricted deployment key, removes its Caddy route, then positively
@@ -78,8 +87,10 @@ observes that the proxy no longer serves it before draining and stopping both
 colours. It deletes their Units, the image history and the site registration,
 releasing the hostname and host ports for another site. Completion retains a
 team tombstone and a remote `.removed-<uuid>` marker: a stale client cannot
-recreate that identity. Reusing the target creates a fresh UUID. The shared proxy,
-certificate storage, DNS records and other sites are outside this operation.
+recreate that identity. Reusing the target creates a fresh UUID. A tunneled
+site's ingress rule and DNS record are withdrawn once the server has stopped
+serving it. The shared proxy, certificate storage, an exposed site's DNS
+records and other sites are outside this operation.
 
 An interrupted removal stays visible with **Retry removal**, including an
 interruption after registration cleanup. Until it finishes, deployment,

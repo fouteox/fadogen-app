@@ -75,9 +75,10 @@ POLICY = {'subjects': ['a.example.com'], 'issuers': [{'module': 'acme', 'email':
     'dns': {'provider': {'name': 'cloudflare', 'api_token': '{file./etc/caddy/dns01/cloudflare/example.com.token}'}}}}]}
 
 
-class Dns01PolicyTest(unittest.TestCase):
+class RegisteredSiteTest(unittest.TestCase):
     """The layout of the deployment account: `caddy/` holds the route fragments,
-    `sites/` the registrations, whose TLS policy follows the published route."""
+    `sites/` the registrations, whose TLS policy and tunnel follow the
+    published route."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -95,10 +96,12 @@ class Dns01PolicyTest(unittest.TestCase):
         route = {'match': [{'host': [host]}], 'handle': [{'handler': 'reverse_proxy', 'upstreams': [{'dial': f'127.0.0.1:{port}'}]}], 'terminal': True}
         (self.root / 'caddy/sites' / f'{name}.json').write_text(json.dumps(route))
 
-    def register(self, name, host, tls=None):
+    def register(self, name, host, tls=None, tunneled=False):
         registration = {'id': name, 'domain': host, 'ports': {'blue': 18080, 'green': 18081}}
         if tls is not None:
             registration['tls'] = tls
+        if tunneled:
+            registration['tunneled'] = True
         (self.root / 'sites' / f'{name}.json').write_text(json.dumps(registration))
 
     def publish_both(self):
@@ -149,6 +152,43 @@ class Dns01PolicyTest(unittest.TestCase):
         result = self.run_renderer()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('policy', result.stderr)
+
+    def test_a_tunneled_site_leaves_the_public_ports_and_takes_no_certificate(self):
+        self.publish_both()
+        self.register('a', 'a.example.com', tunneled=True)
+        self.register('z', 'z.example.com')
+        result = self.run_renderer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        servers = json.loads(result.stdout)['apps']['http']['servers']
+        def hosts(routes):
+            return [host for route in routes for matcher in route['match'] for host in matcher['host']]
+        self.assertEqual(hosts(servers['tunnel']['routes']), ['a.example.com'])
+        self.assertEqual(servers['tunnel']['listen'], [':10080'])
+        self.assertEqual(servers['tunnel']['automatic_https'], {'disable': True})
+        self.assertEqual(hosts(servers['https']['routes']), ['z.example.com'])
+        self.assertEqual(hosts(servers['http']['routes']), ['z.example.com'])
+
+    def test_no_tunnel_listener_without_a_tunneled_site(self):
+        self.publish_both()
+        self.register('a', 'a.example.com')
+        result = self.run_renderer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('tunnel', json.loads(result.stdout)['apps']['http']['servers'])
+
+    def test_a_tunneled_site_with_a_certificate_policy_is_refused(self):
+        self.publish_both()
+        self.register('a', 'a.example.com', POLICY, tunneled=True)
+        result = self.run_renderer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('tunneled', result.stderr)
+
+    def test_a_hostname_is_unique_across_exposed_and_tunneled_sites(self):
+        self.publish('a', 'same.example.com', 18080)
+        self.publish('z', 'same.example.com', 18082)
+        self.register('a', 'same.example.com', tunneled=True)
+        result = self.run_renderer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('duplicate', result.stderr)
 
 
 if __name__ == '__main__':

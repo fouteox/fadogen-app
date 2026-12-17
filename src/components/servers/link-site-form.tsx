@@ -10,12 +10,14 @@ import { useProjects } from "@/hooks/queries/use-projects";
 export type LinkSite = { link: SiteRequest; dns01: boolean };
 
 interface Props {
+  /** A tunneled server's sites take no certificate, so no DNS-01 opt-in. */
+  tunneled: boolean;
   pending: boolean;
   error: string | null;
   onLink: (request: LinkSite) => void;
 }
 
-export function LinkSiteForm({ pending, error, onLink }: Props) {
+export function LinkSiteForm({ tunneled, pending, error, onLink }: Props) {
   const { t } = useTranslation();
   const projects = useProjects();
   const [dns01, setDns01] = useState(false);
@@ -27,7 +29,7 @@ export function LinkSiteForm({ pending, error, onLink }: Props) {
         if (pending) return;
         const data = new FormData(event.currentTarget);
         onLink({
-          dns01,
+          dns01: !tunneled && dns01,
           link: {
             id: String(data.get("id")),
             projectId: String(data.get("projectId")),
@@ -107,16 +109,18 @@ export function LinkSiteForm({ pending, error, onLink }: Props) {
         </div>
         <Label htmlFor="deploy-health">{t("Application readiness path")}</Label>
         <Input id="deploy-health" required name="healthPath" defaultValue="/ready" />
-        <label htmlFor="deploy-dns01" className="flex items-start gap-2 text-xs">
-          <input
-            id="deploy-dns01"
-            type="checkbox"
-            checked={dns01}
-            onChange={(event) => setDns01(event.target.checked)}
-          />
-          {t("Issue the certificate through DNS-01, before the domain points to this server")}
-        </label>
-        {dns01 && (
+        {!tunneled && (
+          <label htmlFor="deploy-dns01" className="flex items-start gap-2 text-xs">
+            <input
+              id="deploy-dns01"
+              type="checkbox"
+              checked={dns01}
+              onChange={(event) => setDns01(event.target.checked)}
+            />
+            {t("Issue the certificate through DNS-01, before the domain points to this server")}
+          </label>
+        )}
+        {!tunneled && dns01 && (
           <p className="text-xs text-muted-foreground">
             {t(
               "The DNS host is read from the domain's nameservers. This server must hold a DNS-01 token for its zone, and the ACME email must be set. To change this choice later, remove the site and link it again.",

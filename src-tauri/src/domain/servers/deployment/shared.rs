@@ -69,9 +69,9 @@ impl DeploymentSiteService {
         project_name: String,
         dns01: Option<Dns01Request>,
     ) -> std::result::Result<(DeploymentSite, BlobUpdate), SiteLinkError> {
-        if configuration.dns01.is_some() {
+        if configuration.dns01.is_some() || configuration.tunneled {
             return Err(TeamError::InvalidInput(
-                "A site's DNS-01 binding is derived when the site is linked".into(),
+                "A site's DNS-01 binding and tunnel are derived when the site is linked".into(),
             )
             .into());
         }
@@ -82,8 +82,19 @@ impl DeploymentSiteService {
         let linked = self.teams.mutate_as_admin_within_growth_budget(team_id, |payload, _| {
             let server = payload.servers.iter().find(|s| s.id == server_id)
                 .ok_or_else(|| TeamError::InvalidInput("Server not found".into()))?;
-            if server.managed_username.as_deref() != Some("deploy") || server.tunnel.is_some() {
-                return Err(TeamError::InvalidInput("This deployment path requires a provisioned server without a tunnel".into()));
+            if server.managed_username.as_deref() != Some("deploy") {
+                return Err(TeamError::InvalidInput("This deployment path requires a provisioned server".into()));
+            }
+            // A tunneled server opens no public port, so its sites are served
+            // through its tunnel, and only once that tunnel exists.
+            if let Some(tunnel) = &server.tunnel {
+                if tunnel.tunnel_id.is_none() {
+                    return Err(TeamError::InvalidInput("Provision the server before linking a site to its tunnel".into()));
+                }
+                if dns01.is_some() {
+                    return Err(TeamError::InvalidInput("A tunneled site takes no certificate: Cloudflare's edge ends its TLS".into()));
+                }
+                configuration.tunneled = true;
             }
             let ports = [configuration.blue_port, configuration.green_port];
             if payload.deployment_sites.iter().any(|site| !site.removed && site.server_id == server_id &&
@@ -179,6 +190,17 @@ impl DeploymentSiteService {
             .await?;
         Ok(update)
     }
+}
+
+/// Removal-requested sites keep their route until their removal finishes, so
+/// only a removed site leaves the tunnel.
+pub fn tunneled_hostnames(payload: &TeamPayload, server_id: &str) -> Vec<String> {
+    payload
+        .deployment_sites
+        .iter()
+        .filter(|site| site.server_id == server_id && !site.removed && site.configuration.tunneled)
+        .map(|site| site.configuration.domain.clone())
+        .collect()
 }
 
 fn site_not_found() -> TeamError {

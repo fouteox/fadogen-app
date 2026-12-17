@@ -8,14 +8,33 @@ from pathlib import Path
 import tempfile
 
 
-def tls_policy(registration, hosts, name):
+# Tunneled sites are served in plain HTTP on this port, which the firewall
+# never opens: only the server's own Cloudflare connector reaches it, through
+# the host address `host.containers.internal` maps to. Their TLS ends at
+# Cloudflare's edge, so the connector's forwarded headers carry the visitor's
+# scheme and address, and they are trusted from any source that can connect.
+TUNNEL_SERVER = {
+    'listen': [':10080'],
+    'listen_protocols': [['h1']],
+    'automatic_https': {'disable': True},
+    'trusted_proxies': {'source': 'static', 'ranges': ['0.0.0.0/0', '::/0']},
+    'routes': [],
+}
+
+
+def registration(path):
+    """The site registration of a route fragment, if any."""
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def tls_policy(site, hosts, name):
     """The TLS automation policy a site registration carries, if any. It is
     loaded with the site's published route only, and covers its hostname."""
-    if not registration.exists():
-        return None
-    policy = json.loads(registration.read_text()).get('tls')
+    policy = site.get('tls')
     if policy is not None and policy.get('subjects') != hosts:
         raise ValueError(f'site TLS policy does not cover its hostname only: {name}')
+    if policy is not None and site.get('tunneled'):
+        raise ValueError(f'a tunneled site takes no certificate: {name}')
     return policy
 
 
@@ -23,7 +42,9 @@ def render(directory):
     config = json.loads((directory / 'base.json').read_text())
     servers = config['apps']['http']['servers']
     routes = servers['https']['routes']
+    tunneled = []
     domains = set()
+    exposed = set()
     policies = []
     for path in sorted((directory / 'sites').glob('*.json')):
         route = json.loads(path.read_text())
@@ -34,10 +55,17 @@ def render(directory):
             if host in domains:
                 raise ValueError(f'duplicate hostname: {host}')
             domains.add(host)
+        site = registration(directory.parent / 'sites' / path.name)
+        policy = tls_policy(site, hosts, path.name)
+        if site.get('tunneled'):
+            tunneled.append(route)
+            continue
+        exposed.update(hosts)
         routes.append(route)
-        policy = tls_policy(directory.parent / 'sites' / path.name, hosts, path.name)
         if policy is not None:
             policies.append(policy)
+    if tunneled:
+        servers['tunnel'] = dict(TUNNEL_SERVER, routes=tunneled)
     # Caddy takes the first policy whose subjects match a name, so a site's
     # policy comes before any of the base. Names no policy covers keep Caddy's
     # default automation.
@@ -46,9 +74,9 @@ def render(directory):
         automation['policies'] = policies + automation.get('policies', [])
     # The inherited port-80 socket serves redirects and ACME HTTP-01. Do not
     # ask automatic HTTPS to open another socket on the same port.
-    if domains:
+    if exposed:
         servers['http']['routes'].append({
-            'match': [{'host': sorted(domains)}],
+            'match': [{'host': sorted(exposed)}],
             'handle': [{
                 'handler': 'static_response',
                 'status_code': 308,

@@ -86,6 +86,7 @@ fn deployment_site(id: &str) -> crate::domain::servers::deployment::shared::Depl
             green_port: 18081,
             health_path: "/ready".into(),
             dns01: None,
+            tunneled: false,
         },
     }
 }

@@ -4,7 +4,8 @@ use super::*;
 /// anti-lockout order (see [`crate::domain::servers::provisioning::tunnel_rotation`]):
 /// create a replacement tunnel → persist it (capturing the old as the crash anchor)
 /// → swap the on-target connector (detached) → confirm the new connector is live →
-/// repoint DNS → verify through the new tunnel → delete the old tunnel. The old
+/// repoint DNS, the SSH hostname's then every tunneled site's → verify through
+/// the new tunnel → delete the old tunnel. The old
 /// tunnel is destroyed only after a fresh `connect_via` through the new one
 /// succeeds, so a failure anywhere leaves the server reachable (or resumable).
 ///
@@ -54,6 +55,7 @@ where
     let dns_record_id = tunnel.dns_record_id.clone().ok_or_else(|| {
         ServerError::Validation("tunnel has no DNS record to repoint".to_string())
     })?;
+    let site_hostnames = service.tunneled_site_hostnames(team_id, server_id).await?;
     let run_id = uuid::Uuid::new_v4().to_string();
 
     // RESUME-RECONCILE: a prior cutover was interrupted after the new tunnel was
@@ -75,6 +77,7 @@ where
                 &new_id,
             )
             .await?;
+            cloudflare::repoint_site_dns(&creds, &site_hostnames, &new_id).await?;
             tunnel_rotation::verify_tunnel(&state.db, &server, cancel).await?;
             best_effort_delete_old_tunnel(&creds, &previous_tunnel_id, &new_id).await;
             return Ok(());
@@ -91,6 +94,7 @@ where
                 &previous_tunnel_id,
             )
             .await?;
+            cloudflare::repoint_site_dns(&creds, &site_hostnames, &previous_tunnel_id).await?;
             let new_token = tunnel.tunnel_token.clone().unwrap_or_default();
             let old_token = tunnel.previous_tunnel_token.clone().unwrap_or_default();
             tunnel_rotation::swap_connector_detached(
@@ -106,6 +110,7 @@ where
                 &new_id,
             )
             .await?;
+            cloudflare::repoint_site_dns(&creds, &site_hostnames, &new_id).await?;
             tunnel_rotation::verify_tunnel(&state.db, &server, cancel).await?;
             best_effort_delete_old_tunnel(&creds, &previous_tunnel_id, &new_id).await;
             return Ok(());
@@ -137,6 +142,7 @@ where
                         &server.name,
                         target_generation,
                         &ssh_hostname,
+                        &site_hostnames,
                     )
                     .await?,
                 );
@@ -187,6 +193,7 @@ where
                     &new.tunnel_id,
                 )
                 .await?;
+                cloudflare::repoint_site_dns(&creds, &site_hostnames, &new.tunnel_id).await?;
             }
             Step::VerifyNewTunnel => {
                 // Prove the full new path before destroying anything.

@@ -4,6 +4,7 @@ use crate::domain::dns01::{
     binding::Dns01Request,
     derivation::{Dns01Derivation, Dns01Refusal, NsLookupError, derive_dns01_provider},
 };
+use crate::domain::integrations::providers::cloudflare;
 use crate::domain::projects::service::ProjectService;
 use crate::domain::servers::{
     deployment::{
@@ -72,7 +73,7 @@ pub async fn link_http_site(
     state: State<'_, AppState>,
 ) -> Result<DeploymentSite> {
     let team_id = require_current_team_id(&state).await?;
-    server(&state, &team_id, &server_id).await?;
+    let server = server(&state, &team_id, &server_id).await?;
     let project = ProjectService::new(state.db.clone())
         .get_project(&site.project_id)
         .await?;
@@ -84,6 +85,16 @@ pub async fn link_http_site(
     } else {
         None
     };
+    // The tunnel route comes first: it is idempotent, so a link refused
+    // afterwards leaves a route the next attempt reuses, and a linked site
+    // never lacks its route.
+    if let Some(tunnel) = &server.tunnel {
+        let creds = ServerService::new(service_with_key(&state)?)
+            .cloudflare_creds_for_tunnel(&team_id, &server_id)
+            .await?;
+        site.validate()?;
+        cloudflare::route_site(&creds, tunnel, &site.domain).await?;
+    }
     let (site, update) = sites(&state)?
         .link(&team_id, &server_id, site, project.name, dns01)
         .await?;
@@ -160,6 +171,12 @@ pub async fn remove_http_site(
     let requested = broadcast_and_notify(&state, &team_id, Some(update)).await;
     if !site.removed {
         service::remove(&state.db, &server, &site_id).await?;
+        if let (true, Some(tunnel)) = (site.configuration.tunneled, &server.tunnel) {
+            let creds = ServerService::new(service_with_key(&state)?)
+                .cloudflare_creds_for_tunnel(&team_id, &server_id)
+                .await?;
+            cloudflare::unroute_site(&creds, tunnel, &site.configuration.domain).await?;
+        }
         let update = sites.finish_removal(&team_id, &server_id, &site_id).await?;
         return requested.and(broadcast_and_notify(&state, &team_id, Some(update)).await);
     }

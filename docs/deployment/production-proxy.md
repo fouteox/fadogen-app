@@ -1,12 +1,14 @@
 # First production proxy path
 
 The production proxy is a rootless, socket-activated Caddy container owned by
-`deploy`, on an already provisioned, directly reachable Debian 13 server. It
-implements ADR 0021 for exposed sites with automatic HTTP-01/TLS-ALPN-01 TLS,
-or, for a site linked with the DNS-01 opt-in, a DNS-01 challenge that issues its
-certificate before its domain points to the server. The first site path
-supports public HTTP images without application secrets, volumes, or
-migrations. Tunneled sites and wildcard names remain outside this slice.
+`deploy`, on an already provisioned Debian 13 server. It implements ADR 0021
+for exposed sites with automatic HTTP-01/TLS-ALPN-01 TLS, or, for a site linked
+with the DNS-01 opt-in, a DNS-01 challenge that issues its certificate before
+its domain points to the server. On a server reached through a Cloudflare
+tunnel, its sites are tunneled: Caddy serves them in plain HTTP, and
+Cloudflare's edge ends their TLS. The first site path supports public HTTP
+images without application secrets, volumes, or migrations. Wildcard names
+remain outside this slice.
 
 ## Publish prerequisite
 
@@ -41,7 +43,8 @@ DNS-01 today, a Hetzner token covering a whole project, as ADR 0021 records.
   `fadogen-caddy-data` volume, independent of application releases.
 - Preparation verifies the admin API, records `/etc/fadogen/public-proxy`, then
   atomically updates only nftables' `fadogen` table. Later provisioning preserves
-  80/443 for prepared exposed servers. Tunnel policy still opens no ingress.
+  80/443 for prepared exposed servers. Preparation passes the server's tunnel
+  state to that firewall, so a tunneled server still opens no ingress.
 - Preparation is repeatable with unchanged artifacts. With configured sites,
   changing the proxy image, Unit, sockets, renderer, or base configuration is
   refused before replacement: a live proxy upgrade requires a separate
@@ -71,6 +74,38 @@ DNS-01 today, a Hetzner token covering a whole project, as ADR 0021 records.
   before. Changing the opt-in means removing the site and linking it again.
 - Deployments reach the admin API over its socket and never quote a refused
   answer, whose body carries any token a DNS module rejects.
+
+## Tunneled sites
+
+A site linked to a server that has a Cloudflare tunnel is tunneled, and its
+registration says so with `"tunneled": true`. Nothing else chooses it: a
+tunneled server opens no public port, and a server without a tunnel has none
+to route through.
+
+- The renderer moves a tunneled site's route from the HTTPS server to a
+  `tunnel` server listening in plain HTTP on port 10080, added only while a
+  tunneled site is published. The firewall never opens that port. The
+  connector reaches it as `http://host.containers.internal:10080`, the host
+  address pasta gives the container, like its SSH rule reaches sshd. The
+  listener trusts the forwarded headers of whatever reaches it, so the
+  application sees the visitor's scheme and address.
+- A tunneled site takes no certificate and no HTTP redirect. The renderer
+  refuses a tunneled registration carrying a TLS policy, and the app refuses
+  the DNS-01 opt-in on a tunneled server. A hostname stays unique across
+  exposed and tunneled sites.
+- Linking routes the hostname before it records the site: one ingress rule to
+  that listener, then one proxied CNAME to `<tunnel-id>.cfargotunnel.com` in
+  the account zone that holds the hostname. The ingress of a remotely managed
+  tunnel is replaced as a whole, so every change reads it, merges, and writes
+  it back with the SSH rule first and the `http_status:404` catch-all last,
+  whatever Cloudflare returned. A record of that name pointing elsewhere is
+  refused. Both steps repeat safely, so a link refused afterwards leaves a
+  route the next attempt reuses. Removal withdraws the rule and the record
+  once the server has stopped serving the site.
+- A tunnel rotation creates the replacement tunnel with the same site rules,
+  and its DNS cutover repoints every site's CNAME along with the SSH
+  hostname's.
+- Secret publication still requires an exposed server.
 
 ## Evidence and limits
 
