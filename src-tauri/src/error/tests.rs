@@ -242,3 +242,45 @@ fn typescript_export_terminates() {
         .export(specta_typescript::Typescript::default(), tmp.path())
         .expect("TypeScript export must succeed");
 }
+
+/// Each reason a Rust toolchain cannot build a project is its own kind, so
+/// the interface says which version or tool is missing.
+#[test]
+fn every_rust_refusal_serializes_as_its_own_kind() {
+    use crate::domain::projects::toolchains::RustStatus;
+    let minimum = || "1.99".to_string();
+    let cases = [
+        (
+            RustStatus::MissingXcodeTools,
+            "rustMissingXcodeTools",
+            serde_json::json!({}),
+        ),
+        (
+            RustStatus::MissingCc,
+            "rustMissingCc",
+            serde_json::json!({}),
+        ),
+        (
+            RustStatus::MissingMsvc,
+            "rustMissingMsvc",
+            serde_json::json!({}),
+        ),
+        (
+            RustStatus::UpdateAvailable { minimum: minimum() },
+            "rustOutdated",
+            serde_json::json!({"minimum": "1.99"}),
+        ),
+        (
+            RustStatus::SelectionRequired { minimum: minimum() },
+            "rustSelectionRequired",
+            serde_json::json!({"minimum": "1.99"}),
+        ),
+    ];
+    for (status, kind, args) in cases {
+        let error = super::AppError::from(status.ready().unwrap_err());
+        let value = serde_json::to_value(error).unwrap();
+        assert_eq!(value["kind"], kind);
+        assert_eq!(value["args"], args, "{kind}");
+    }
+    assert!(RustStatus::Ready.ready().is_ok());
+}

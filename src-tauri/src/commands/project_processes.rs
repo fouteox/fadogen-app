@@ -11,7 +11,7 @@ use crate::domain::projects::{
     },
     repository::SqliteProjectRepository,
     server::ProjectServer,
-    toolchains::{self, RustAction, RustStatus},
+    toolchains::{self, RustAction},
 };
 use crate::error::Result;
 use crate::infra::command::silent_cmd;
@@ -43,11 +43,9 @@ pub(crate) async fn process_path(project: &Project) -> ProjectResult<std::ffi::O
     let mut dirs = Vec::new();
     match project.server {
         ProjectServer::LaravelRust => {
-            if toolchains::prepare(root, RustAction::Prepare).await? != RustStatus::Ready {
-                return Err(ProjectError::InvalidInput(
-                    "Check the Rust toolchain on the project page".into(),
-                ));
-            }
+            toolchains::prepare(root, RustAction::Prepare)
+                .await?
+                .ready()?;
             dirs.push(toolchains::cargo_home()?.join("bin"));
         }
         ProjectServer::LaravelGo => {
