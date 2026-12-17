@@ -65,7 +65,37 @@ It consumes the actual generated environment, including a certificate directory
 with spaces and a dollar sign; checks HTTPS material, HMR host and CORS for the
 three starter entry-point forms; and verifies that production configuration
 resolution does not require local certificate files. It does not certify a
-Safari session, live HMR delivery or certificate trust in the browser.
+Safari session, live HMR delivery or certificate trust in the browser: the
+session below does, and has to be played again by hand.
+
+### Browser session of 2026-12-17
+
+Played on macOS 27.3, on `main` at `ea14dcd5`, with a project the app generated
+from its New project form: native mode, PHP 8.6, React starter kit, Pest, Bun,
+SQLite. It came with Laravel 13.48.0, laravel-vite-plugin 3.2.1 and vite-plus
+1.8.0. Nothing in its configuration was changed, and `vp dev` was started in its
+directory.
+
+The home page component was edited to print what the browser measured: the time
+the document was loaded, from `performance.timeOrigin`, an attribute of the Blade
+`<body>`, and how many resources came over HTTPS from Vite's port 5173 and over
+plain HTTP. An HMR update keeps the load time, a reload changes it.
+
+| Check | Safari 27.3 | Chrome 159 |
+| --- | --- | --- |
+| Page and its assets from Vite | 81 over HTTPS, 0 over HTTP, secure context | 81 over HTTPS, 0 over HTTP, secure context |
+| Certificate or mixed content warning | none | none, and no console error |
+| Component edited | new text, load time still 16:02:10 | new text, page not reloaded |
+| `app.blade.php` edited | new attribute, load time now 16:02:27 | new attribute, page reloaded |
+
+Safari was read on screen only, its console was not opened.
+
+With iCloud Private Relay on, Safari first shows "This Connection Is Not Private"
+for the project's hostname, in French here. Its text is about the IP address the
+relay cannot hide from the site, not about the certificate. The site is on the
+loopback interface, so continuing reveals nothing outside the machine. The page
+then loads as above. Whether the notice comes back for each new project was not
+checked.
 
 The implementation uses the native environment support in
 [Laravel Vite's source](https://github.com/laravel/vite-plugin/blob/92c60c801fd472a183d5efb68223d78654b4590e/src/index.ts),
