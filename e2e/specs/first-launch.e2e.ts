@@ -343,7 +343,9 @@ describe("first launch", () => {
         reverse: true,
         timeout: 5000,
       });
-      expect((await trigger.getText()).trim()).toBe(last);
+      // The trigger also contains the decorative arrow, hidden from assistive technology.
+      const selected = $('#service-version [data-slot="select-value"]');
+      expect((await selected.getText()).trim()).toBe(last);
       await screenshot("database-selected");
     } finally {
       await browser.execute("document.getElementById('e2e-list-height')?.remove()");
