@@ -24,5 +24,5 @@ fi
 ssh -F /dev/null -T -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
   -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$ssh_dir/known_hosts" \
   -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=30 \
-  -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "${proxy[@]}" \
+  -o ServerAliveInterval=15 -o ServerAliveCountMax=4 ${proxy[@]+"${proxy[@]}"} \
   -i "$ssh_dir/key" -p "$FADOGEN_PORT" -- "deploy@$FADOGEN_HOST" "$FADOGEN_REPOSITORY:$GITHUB_SHA"

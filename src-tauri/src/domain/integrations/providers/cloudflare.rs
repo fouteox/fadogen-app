@@ -305,11 +305,11 @@ pub async fn create_replacement_tunnel(
         };
 
     let result = async {
-        let ingress = site_hostnames
-            .iter()
-            .fold(ssh_ingress_config(ssh_hostname), |ingress, site| {
-                merge_ingress(&ingress, ssh_hostname, IngressChange::Route(site))
-            });
+        let ingress = merge_ingress(
+            &ssh_ingress_config(ssh_hostname),
+            ssh_hostname,
+            site_hostnames,
+        );
         put_ingress(&client, &account_id, &tunnel_id, &ingress, token).await?;
         let tunnel_token = get_tunnel_token(&client, &account_id, &tunnel_id, token).await?;
         Ok(ReplacementTunnel {
@@ -491,25 +491,18 @@ async fn get_ingress(
 /// `Host` header is forwarded unchanged, so the proxy picks the site by it.
 const SITE_INGRESS_SERVICE: &str = "http://host.containers.internal:10080";
 
-/// A change to a tunnel's ingress.
-#[derive(Clone, Copy)]
-enum IngressChange<'a> {
-    Route(&'a str),
-    Unroute(&'a str),
-}
-
-/// Merges `change` into the ingress Cloudflare returned. The SSH rule is
-/// written first and the catch-all last whatever the stored configuration
-/// holds, so no site change can cut the server's SSH access. Rules for other
-/// hostnames are kept in their order.
+/// Rewrites the ingress Cloudflare returned so that the tunnel routes
+/// exactly `sites` to the production proxy. The site rules come from the team
+/// blob, not from Cloudflare, so a write lost to a concurrent change of
+/// another device is restored by the next site operation from any device.
+/// The SSH rule is written first and the catch-all last whatever the stored
+/// configuration holds, so no site change can cut the server's SSH access.
+/// Rules this app did not write are kept in their order.
 fn merge_ingress(
     current: &serde_json::Value,
     ssh_hostname: &str,
-    change: IngressChange<'_>,
+    sites: &[String],
 ) -> serde_json::Value {
-    let changed = match change {
-        IngressChange::Route(hostname) | IngressChange::Unroute(hostname) => hostname,
-    };
     let mut rules =
         vec![serde_json::json!({ "hostname": ssh_hostname, "service": SSH_INGRESS_SERVICE })];
     let kept = current["config"]["ingress"]
@@ -517,29 +510,40 @@ fn merge_ingress(
         .into_iter()
         .flatten()
         .filter(|rule| {
-            rule["hostname"]
-                .as_str()
-                .is_some_and(|hostname| hostname != ssh_hostname && hostname != changed)
+            rule["service"].as_str() != Some(SITE_INGRESS_SERVICE)
+                && rule["hostname"].as_str().is_some_and(|hostname| {
+                    hostname != ssh_hostname && !sites.iter().any(|site| site == hostname)
+                })
         })
         .cloned();
     rules.extend(kept);
-    if let IngressChange::Route(hostname) = change {
-        rules.push(serde_json::json!({ "hostname": hostname, "service": SITE_INGRESS_SERVICE }));
-    }
+    rules.extend(
+        sites
+            .iter()
+            .map(|site| serde_json::json!({ "hostname": site, "service": SITE_INGRESS_SERVICE })),
+    );
     rules.push(serde_json::json!({ "service": "http_status:404" }));
     serde_json::json!({ "config": { "ingress": rules } })
 }
 
-/// Routes a tunneled site's hostname through the server's tunnel: an ingress
-/// rule to the production proxy, then a proxied CNAME to the tunnel in the
-/// account zone that holds the hostname. Repeating it changes nothing, and a
-/// DNS record of that name that does not point to this tunnel is refused.
+/// Routes a tunneled site's hostname through the server's tunnel: the
+/// ingress of `others`, the server's other live tunneled sites, plus this
+/// one, then a proxied CNAME to the tunnel in the account zone that holds
+/// the hostname. Repeating it changes nothing, and a DNS record of that name
+/// that does not point to this tunnel is refused.
 pub async fn route_site(
     creds: &IntegrationCredentials,
     tunnel: &ServerTunnel,
     hostname: &str,
+    others: &[String],
 ) -> Result<()> {
-    change_site_ingress(creds, tunnel, IngressChange::Route(hostname)).await?;
+    let mut sites: Vec<String> = others
+        .iter()
+        .filter(|site| *site != hostname)
+        .cloned()
+        .collect();
+    sites.push(hostname.to_string());
+    write_site_ingress(creds, tunnel, &sites).await?;
     let token = creds.as_bearer_token()?;
     let client = api_client()?;
     let tunnel_id = materialized(tunnel)?;
@@ -558,14 +562,21 @@ pub async fn route_site(
     }
 }
 
-/// Withdraws a tunneled site's hostname: its ingress rule, then its CNAME
-/// when it still points to this tunnel. Repeating it changes nothing.
+/// Withdraws a tunneled site's hostname: the ingress of `others` alone,
+/// then its CNAME when it still points to this tunnel. Repeating it changes
+/// nothing.
 pub async fn unroute_site(
     creds: &IntegrationCredentials,
     tunnel: &ServerTunnel,
     hostname: &str,
+    others: &[String],
 ) -> Result<()> {
-    change_site_ingress(creds, tunnel, IngressChange::Unroute(hostname)).await?;
+    let sites: Vec<String> = others
+        .iter()
+        .filter(|site| *site != hostname)
+        .cloned()
+        .collect();
+    write_site_ingress(creds, tunnel, &sites).await?;
     let token = creds.as_bearer_token()?;
     let client = api_client()?;
     let target = format!("{}.cfargotunnel.com", materialized(tunnel)?);
@@ -606,17 +617,17 @@ pub async fn repoint_site_dns(
 
 /// Reads, merges and writes back the ingress of a server's tunnel: a
 /// remotely-managed tunnel's configuration is replaced as a whole.
-async fn change_site_ingress(
+async fn write_site_ingress(
     creds: &IntegrationCredentials,
     tunnel: &ServerTunnel,
-    change: IngressChange<'_>,
+    sites: &[String],
 ) -> Result<()> {
     let token = creds.as_bearer_token()?;
     let client = api_client()?;
     let account_id = first_account_id(&client, token).await?;
     let tunnel_id = materialized(tunnel)?;
     let current = get_ingress(&client, &account_id, tunnel_id, token).await?;
-    let merged = merge_ingress(&current, &tunnel.ssh_hostname(), change);
+    let merged = merge_ingress(&current, &tunnel.ssh_hostname(), sites);
     put_ingress(&client, &account_id, tunnel_id, &merged, token).await
 }
 
@@ -858,12 +869,16 @@ mod tests {
             .collect()
     }
 
+    fn sites(hostnames: &[&str]) -> Vec<String> {
+        hostnames.iter().map(ToString::to_string).collect()
+    }
+
     #[test]
     fn a_site_route_keeps_ssh_first_and_the_catch_all_last() {
         let routed = merge_ingress(
             &ssh_ingress_config("ssh.example.com"),
             "ssh.example.com",
-            IngressChange::Route("app.example.com"),
+            &sites(&["app.example.com"]),
         );
         assert_eq!(
             rules(&routed),
@@ -873,12 +888,8 @@ mod tests {
                 (None, "http_status:404"),
             ]
         );
-        // Routing the same hostname again changes nothing.
-        let again = merge_ingress(
-            &routed,
-            "ssh.example.com",
-            IngressChange::Route("app.example.com"),
-        );
+        // Writing the same sites again changes nothing.
+        let again = merge_ingress(&routed, "ssh.example.com", &sites(&["app.example.com"]));
         assert_eq!(again, routed);
     }
 
@@ -894,11 +905,7 @@ mod tests {
                 { "service": "http_status:404" },
             ] } }),
         ] {
-            let merged = merge_ingress(
-                &current,
-                "ssh.example.com",
-                IngressChange::Unroute("app.example.com"),
-            );
+            let merged = merge_ingress(&current, "ssh.example.com", &[]);
             let rules = rules(&merged);
             assert_eq!(rules[0], (Some("ssh.example.com"), SSH_INGRESS_SERVICE));
             assert_eq!(*rules.last().unwrap(), (None, "http_status:404"));
@@ -913,21 +920,28 @@ mod tests {
     }
 
     #[test]
-    fn unrouting_a_site_keeps_the_other_sites() {
-        let current = ["one.example.com", "two.example.com"]
-            .into_iter()
-            .fold(ssh_ingress_config("ssh.example.com"), |ingress, site| {
-                merge_ingress(&ingress, "ssh.example.com", IngressChange::Route(site))
-            });
+    fn the_site_rules_follow_the_blob_and_restore_a_lost_write() {
+        // Another device's write dropped `two`: writing the sites the blob
+        // holds restores it, withdraws a removed site, and keeps a rule this
+        // app did not write.
+        let current = serde_json::json!({ "config": { "ingress": [
+            { "hostname": "ssh.example.com", "service": SSH_INGRESS_SERVICE },
+            { "hostname": "gone.example.com", "service": SITE_INGRESS_SERVICE },
+            { "hostname": "manual.example.com", "service": "http://localhost:3000" },
+            { "hostname": "one.example.com", "service": SITE_INGRESS_SERVICE },
+            { "service": "http_status:404" },
+        ] } });
         let merged = merge_ingress(
             &current,
             "ssh.example.com",
-            IngressChange::Unroute("one.example.com"),
+            &sites(&["one.example.com", "two.example.com"]),
         );
         assert_eq!(
             rules(&merged),
             [
                 (Some("ssh.example.com"), SSH_INGRESS_SERVICE),
+                (Some("manual.example.com"), "http://localhost:3000"),
+                (Some("one.example.com"), SITE_INGRESS_SERVICE),
                 (Some("two.example.com"), SITE_INGRESS_SERVICE),
                 (None, "http_status:404"),
             ]

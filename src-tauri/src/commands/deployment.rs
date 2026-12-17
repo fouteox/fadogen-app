@@ -88,12 +88,19 @@ pub async fn link_http_site(
     // The tunnel route comes first: it is idempotent, so a link refused
     // afterwards leaves a route the next attempt reuses, and a linked site
     // never lacks its route.
+    // The server's guard keeps this device's tunnel writes from racing.
+    let (_run_guard, _cancel) =
+        super::provisioning::ProvisioningGuard::register(&state.provisioning, &server_id)?;
     if let Some(tunnel) = &server.tunnel {
-        let creds = ServerService::new(service_with_key(&state)?)
+        let servers = ServerService::new(service_with_key(&state)?);
+        let creds = servers
             .cloudflare_creds_for_tunnel(&team_id, &server_id)
             .await?;
+        let others = servers
+            .tunneled_site_hostnames(&team_id, &server_id)
+            .await?;
         site.validate()?;
-        cloudflare::route_site(&creds, tunnel, &site.domain).await?;
+        cloudflare::route_site(&creds, tunnel, &site.domain, &others).await?;
     }
     let (site, update) = sites(&state)?
         .link(&team_id, &server_id, site, project.name, dns01)
@@ -172,10 +179,14 @@ pub async fn remove_http_site(
     if !site.removed {
         service::remove(&state.db, &server, &site_id).await?;
         if let (true, Some(tunnel)) = (site.configuration.tunneled, &server.tunnel) {
-            let creds = ServerService::new(service_with_key(&state)?)
+            let servers = ServerService::new(service_with_key(&state)?);
+            let creds = servers
                 .cloudflare_creds_for_tunnel(&team_id, &server_id)
                 .await?;
-            cloudflare::unroute_site(&creds, tunnel, &site.configuration.domain).await?;
+            let others = servers
+                .tunneled_site_hostnames(&team_id, &server_id)
+                .await?;
+            cloudflare::unroute_site(&creds, tunnel, &site.configuration.domain, &others).await?;
         }
         let update = sites.finish_removal(&team_id, &server_id, &site_id).await?;
         return requested.and(broadcast_and_notify(&state, &team_id, Some(update)).await);

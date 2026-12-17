@@ -98,7 +98,11 @@ to route through.
   the account zone that holds the hostname. The ingress of a remotely managed
   tunnel is replaced as a whole, so every change reads it, merges, and writes
   it back with the SSH rule first and the `http_status:404` catch-all last,
-  whatever Cloudflare returned. A record of that name pointing elsewhere is
+  whatever Cloudflare returned. The site rules written are those of the
+  server's live tunneled sites in the team blob, not a merge of one hostname:
+  a write lost to a concurrent change from another device is restored by the
+  next site operation from any device, and a device links under the server's
+  guard so it never races itself. A record of that name pointing elsewhere is
   refused. Both steps repeat safely, so a link refused afterwards leaves a
   route the next attempt reuses. Removal withdraws the rule and the record
   once the server has stopped serving the site.
