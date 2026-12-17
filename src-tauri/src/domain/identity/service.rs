@@ -135,33 +135,6 @@ pub async fn save_private_key_async(key: &str) -> Result<()> {
     Ok(())
 }
 
-/// Restore the previous credential if the prepared database commit fails.
-/// The OS keychain cannot participate in a SQLite transaction.
-pub(crate) async fn commit_recovery(
-    key: &str,
-    commit: impl Future<Output = Result<()>>,
-) -> Result<()> {
-    let previous = credentials::get_credential_async(AGE_PRIVATE_KEY).await?;
-    if previous.as_deref() == Some(key) {
-        return commit.await;
-    }
-    save_private_key_async(key).await?;
-    if let Err(error) = commit.await {
-        if credentials::get_credential_async(AGE_PRIVATE_KEY)
-            .await?
-            .as_deref()
-            == Some(key)
-        {
-            match previous {
-                Some(saved) => credentials::set_credential_async(AGE_PRIVATE_KEY, saved).await?,
-                None => credentials::delete_credential_async(AGE_PRIVATE_KEY).await?,
-            }
-        }
-        return Err(error);
-    }
-    Ok(())
-}
-
 /// Retrieves the private key from the OS keychain.
 pub fn get_private_key() -> Result<Option<String>> {
     Ok(credentials::get_credential(AGE_PRIVATE_KEY)?)

@@ -31,7 +31,7 @@ pub struct PeerBackup {
 }
 
 /// User blob containing local teams backup.
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[derive(Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UserBlob {
     /// Local teams backup.
@@ -51,6 +51,16 @@ pub struct UserBlob {
     pub updated_at: i64,
 }
 
+impl std::fmt::Debug for UserBlob {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("UserBlob")
+            .field("personal_blob_version", &self.personal_blob_version)
+            .field("team_count", &self.local_teams.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for UserBlob {
     fn default() -> Self {
         let now = chrono::Utc::now().timestamp();
@@ -67,6 +77,12 @@ impl Default for UserBlob {
 }
 
 impl UserBlob {
+    /// Only encrypted backups and native sync need the token.
+    pub(crate) fn for_webview(mut self) -> Self {
+        self.github_token = None;
+        self
+    }
+
     /// Creates a new empty blob with current timestamps.
     pub fn new() -> Self {
         Self::default()

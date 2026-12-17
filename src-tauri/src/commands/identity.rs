@@ -24,7 +24,18 @@ async fn reconnect_sync(emitter: &EventEmitter, state: &AppState, secret_key: &s
 #[tauri::command]
 #[specta::specta]
 pub async fn generate_age_key(state: State<'_, AppState>) -> Result<GeneratedIdentity> {
+    let _guard = crate::domain::blob::recovery::begin(&state.db).await?;
     state.recovery.clear();
+    if crate::domain::settings::repository::get_settings(&state.db)
+        .await?
+        .onboarding_completed
+        && crate::domain::blob::service::has_user_blob(&state.db).await?
+    {
+        return Err(crate::domain::identity::error::IdentityError::Identity(
+            "Cannot replace an existing profile during account creation".into(),
+        )
+        .into());
+    }
     let identity = service::generate_identity()?;
     service::save_private_key_async(&identity.private_key).await?;
 

@@ -276,6 +276,7 @@ pub fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error
     let pool = tauri::async_runtime::block_on(infra::db::init())
         .map_err(|error| format!("Failed to initialize database: {error}"))?;
 
+    tauri::async_runtime::block_on(crate::domain::blob::recovery::resume(&pool))?;
     let startup_settings =
         tauri::async_runtime::block_on(settings::repository::get_settings(&pool))?;
     let minimize_on_startup = startup_settings.minimize_on_startup;

@@ -108,12 +108,21 @@ impl PersonalPeerRepository {
     /// The new addresses and their version must become visible together.
     pub(crate) async fn replace_snapshot(&self, node_ids: &[String], version: u64) -> Result<()> {
         let mut tx = self.pool.begin().await?;
+        Self::replace_snapshot_on(&mut tx, node_ids, version).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn replace_snapshot_on(
+        tx: &mut sqlx::SqliteConnection,
+        node_ids: &[String],
+        version: u64,
+    ) -> Result<()> {
         sqlx::query("DELETE FROM personal_peers")
             .execute(&mut *tx)
             .await?;
-        Self::insert_missing(&mut tx, node_ids).await?;
-        crate::domain::settings::repository::set_personal_blob_version(&mut *tx, version).await?;
-        tx.commit().await?;
+        Self::insert_missing(tx, node_ids).await?;
+        crate::domain::settings::repository::set_personal_blob_version(tx, version).await?;
         Ok(())
     }
 
