@@ -1,4 +1,8 @@
 use super::*;
+use crate::domain::services::cloudflared::model::RunningTunnel;
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::sync::RwLock;
 
 /// The launch of a project's server: the paths of its version, and its
 /// ports, allocated at the first native start and kept for life.
@@ -155,18 +159,30 @@ async fn start_on_its_ports(
 }
 
 /// Renders a project again from the pair its row holds now, on the Proxy
-/// local and on a running tunnel. A failure is logged: the next rendering
-/// of the project reads the same row.
+/// local and on a running tunnel.
 pub(crate) async fn follow_project_ports(state: &AppState, project_id: &str) {
+    render_project_again(&state.db, &state.caddy.running, &state.tunnels, project_id).await;
+}
+
+/// A failure is logged: the next rendering of the project reads the same row.
+pub(crate) async fn render_project_again(
+    pool: &sqlx::SqlitePool,
+    caddy_running: &Arc<RwLock<Option<caddy::RunningCaddy>>>,
+    tunnels: &RwLock<HashMap<String, RunningTunnel>>,
+    project_id: &str,
+) {
     if let Err(e) =
-        caddy::reconcile_and_reload_project(&state.db, project_id, state.caddy.running.clone())
-            .await
+        caddy::reconcile_and_reload_project(pool, project_id, caddy_running.clone()).await
     {
         log::warn!("[Projects] The Proxy local did not follow the ports of {project_id}: {e}");
     }
-    let tunneled = match state.projects.service.get_project(project_id).await {
+    let tunneled = match SqliteProjectRepository::new(pool.clone())
+        .get_by_id(project_id)
+        .await
+    {
         Ok(project) => {
-            crate::commands::services::cloudflared::refresh_project_tunnel(state, &project).await
+            crate::commands::services::cloudflared::refresh_project_tunnel(pool, tunnels, &project)
+                .await
         }
         Err(e) => Err(e.into()),
     };

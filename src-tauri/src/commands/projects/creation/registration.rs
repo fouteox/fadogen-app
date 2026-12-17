@@ -47,6 +47,14 @@ pub(super) async fn finish_generation(
 async fn rollback_failed_generation(state: &AppState, project: &Project) {
     match state.projects.service.delete_project(&project.id).await {
         Ok(()) => {
+            // The files of the generation reached the pages that list the
+            // projects, the watcher reading them as they arrived.
+            state.emitter.emit_serialized(
+                crate::shared::constants::events::PROJECT_DELETED,
+                &crate::shared::events::ProjectDeleted {
+                    project_id: project.id.clone(),
+                },
+            );
             if let Err(cleanup) =
                 crate::commands::services::mode::remove_orphan_units_if_machine_running(state).await
             {
