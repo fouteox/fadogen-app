@@ -1001,3 +1001,30 @@ test("a rejected team selection restores the original team", async () => {
   await screen.findByRole("button", { name: /My team/ });
   expect(client.getQueryData(teamKeys.currentTeam())).toEqual(team);
 });
+
+test.each([
+  ["php", null, true],
+  ["custom", null, true],
+  ["custom", 3000, false],
+  ["laravel-go", null, false],
+  ["laravel-rust", null, false],
+] as const)("the PHP version of a %s project on port %p shows: %p", async (kind, port, shown) => {
+  const local: Project = { ...project, server: kind, manual_port: port };
+  const { client } = await mount({
+    response: (cmd) => {
+      if (cmd === "get_project") return local;
+      if (cmd === "list_projects") return [local];
+      if (cmd === "project_proxy_notice") return null;
+    },
+  });
+  await act(async () => {
+    client.setQueryData(projectKeys.list(), [local]);
+    client.setQueryData(projectKeys.detail(local.id), local);
+    client.setQueryData(tunnelKeys.statuses(), {});
+  });
+  await screen.findByText(local.local_url);
+  await go(/app.dev.localhost/, local.name);
+  await screen.findByText("Sharing");
+  expect(screen.queryByRole("combobox", { name: "PHP" }) !== null).toBe(shown);
+  expect(screen.queryByText("Versions") !== null).toBe(shown);
+});

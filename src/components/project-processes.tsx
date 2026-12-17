@@ -13,6 +13,12 @@ export function hasProjectProcesses(project: Project) {
   );
 }
 
+/** Whether PHP answers for the project, as the Proxy local renders it. */
+export function isServedByPhp(project: Project) {
+  const onHandSetPort = project.mode === DEV_MODE.NATIVE && project.manual_port !== null;
+  return !hasProjectProcesses(project) && !onHandSetPort;
+}
+
 function canStart(state: ProcessView["status"]["state"]) {
   return state === "exited" || state === "stopped";
 }
