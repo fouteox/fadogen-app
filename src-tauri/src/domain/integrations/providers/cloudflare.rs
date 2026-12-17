@@ -520,6 +520,7 @@ fn merge_ingress(
     rules.extend(
         sites
             .iter()
+            .filter(|site| *site != ssh_hostname)
             .map(|site| serde_json::json!({ "hostname": site, "service": SITE_INGRESS_SERVICE })),
     );
     rules.push(serde_json::json!({ "service": "http_status:404" }));
@@ -537,6 +538,7 @@ pub async fn route_site(
     hostname: &str,
     others: &[String],
 ) -> Result<()> {
+    refuse_ssh_hostname(tunnel, hostname)?;
     let mut sites: Vec<String> = others
         .iter()
         .filter(|site| *site != hostname)
@@ -571,6 +573,7 @@ pub async fn unroute_site(
     hostname: &str,
     others: &[String],
 ) -> Result<()> {
+    refuse_ssh_hostname(tunnel, hostname)?;
     let sites: Vec<String> = others
         .iter()
         .filter(|site| *site != hostname)
@@ -629,6 +632,17 @@ async fn write_site_ingress(
     let current = get_ingress(&client, &account_id, tunnel_id, token).await?;
     let merged = merge_ingress(&current, &tunnel.ssh_hostname(), sites);
     put_ingress(&client, &account_id, tunnel_id, &merged, token).await
+}
+
+/// The tunnel's SSH hostname is the server's only way in: a site never
+/// takes it, so no site change touches its ingress rule or its DNS record.
+fn refuse_ssh_hostname(tunnel: &ServerTunnel, hostname: &str) -> Result<()> {
+    if hostname == tunnel.ssh_hostname() {
+        return Err(IntegrationError::Validation(format!(
+            "{hostname} is the server's SSH hostname"
+        )));
+    }
+    Ok(())
 }
 
 fn materialized(tunnel: &ServerTunnel) -> Result<&str> {
@@ -917,6 +931,35 @@ mod tests {
                 1
             );
         }
+    }
+
+    #[test]
+    fn a_site_never_takes_the_ssh_hostname() {
+        let merged = merge_ingress(
+            &ssh_ingress_config("ssh.example.com"),
+            "ssh.example.com",
+            &sites(&["ssh.example.com"]),
+        );
+        assert_eq!(
+            rules(&merged),
+            [
+                (Some("ssh.example.com"), SSH_INGRESS_SERVICE),
+                (None, "http_status:404"),
+            ]
+        );
+        let tunnel = ServerTunnel {
+            integration_id: "cloudflare".into(),
+            zone_id: "zone".into(),
+            zone_name: "example.com".into(),
+            ssh_subdomain: "ssh".into(),
+            tunnel_id: Some("tunnel".into()),
+            tunnel_token: None,
+            dns_record_id: None,
+            previous_tunnel_id: None,
+            previous_tunnel_token: None,
+        };
+        assert!(refuse_ssh_hostname(&tunnel, "ssh.example.com").is_err());
+        assert!(refuse_ssh_hostname(&tunnel, "app.example.com").is_ok());
     }
 
     #[test]

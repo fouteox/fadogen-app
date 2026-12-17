@@ -103,7 +103,8 @@ to route through.
   a write lost to a concurrent change from another device is restored by the
   next site operation from any device, and a device links under the server's
   guard so it never races itself. A record of that name pointing elsewhere is
-  refused. Both steps repeat safely, so a link refused afterwards leaves a
+  refused, and a site never takes the tunnel's SSH hostname, whose rule and
+  record no site change touches. Both steps repeat safely, so a link refused afterwards leaves a
   route the next attempt reuses. Removal withdraws the rule and the record
   once the server has stopped serving the site.
 - A tunnel rotation creates the replacement tunnel with the same site rules,

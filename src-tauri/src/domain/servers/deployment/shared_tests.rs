@@ -496,3 +496,20 @@ async fn a_request_never_supplies_its_own_tunnel() {
     );
     assert_eq!(linked_sites(&db, &secret, &team).await, 0);
 }
+
+#[tokio::test]
+async fn a_tunneled_site_never_takes_the_ssh_hostname() {
+    let (db, secret, team, server) = setup().await;
+    tunnel(&db, &secret, &team, Some("tunnel")).await;
+    let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), secret.clone()));
+    let ssh = SiteRequest {
+        domain: "ssh.example.com".into(),
+        ..request()
+    };
+    let refused = sites.link(&team, &server, ssh, "App".into(), None).await;
+    assert!(
+        matches!(refused, Err(SiteLinkError::Team(_))),
+        "{refused:?}"
+    );
+    assert_eq!(linked_sites(&db, &secret, &team).await, 0);
+}

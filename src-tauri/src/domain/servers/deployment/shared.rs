@@ -94,6 +94,9 @@ impl DeploymentSiteService {
                 if dns01.is_some() {
                     return Err(TeamError::InvalidInput("A tunneled site takes no certificate: Cloudflare's edge ends its TLS".into()));
                 }
+                if configuration.domain == tunnel.ssh_hostname() {
+                    return Err(TeamError::InvalidInput("A site never takes the server's SSH hostname".into()));
+                }
                 configuration.tunneled = true;
             }
             let ports = [configuration.blue_port, configuration.green_port];
