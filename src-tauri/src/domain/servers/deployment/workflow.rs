@@ -172,7 +172,9 @@ mod tests {
         assert!(deploy.contains("FADOGEN_DEPLOY_KEY: ${{ secrets.FADOGEN_PREVIEW_KEY }}"));
         assert!(deploy.contains("FADOGEN_PREVIEW_ACTION: deploy"));
         assert!(deploy.contains("https://pr-$FADOGEN_PREVIEW.preview.example.com"));
-        assert!(remove.contains("github.event.label.name == 'fadogen-preview'"));
+        assert!(remove.contains(
+            "(github.event.action == 'closed' ||\n       !contains(github.event.pull_request.labels.*.name, 'fadogen-preview'))"
+        ));
         assert!(remove.contains("FADOGEN_PREVIEW_ACTION: remove"));
         assert!(!artifact.contains("secrets.FADOGEN_DEPLOY_KEY"));
         assert!(!artifact.contains("FADOGEN_TUNNEL: \"true\""));

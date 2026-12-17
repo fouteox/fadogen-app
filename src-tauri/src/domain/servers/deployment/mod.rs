@@ -143,13 +143,12 @@ impl SiteRequest {
     pub fn validate_preview(&self) -> Result<()> {
         self.validate()?;
         let range = self.preview_ports();
-        let previews = self
+        // The range is inclusive: it holds one port more than its span.
+        let ports = self
             .green_port
             .checked_sub(self.blue_port)
-            .map_or(0, |span| span.div_ceil(2));
-        if self.green_port <= self.blue_port
-            || previews == 0
-            || previews > MAX_PREVIEWS
+            .map_or(0, |span| span + 1);
+        if !(2..=MAX_PREVIEWS * 2).contains(&ports)
             || range.contains(&TUNNEL_HTTP_PORT)
             || self.domain.len() + PREVIEW_PREFIX_LENGTH > 253
             || self.dns01.is_some()
@@ -357,10 +356,16 @@ mod tests {
     #[test]
     fn a_preview_range_holds_two_ports_per_preview_and_takes_nothing_else() {
         assert!(preview().validate_preview().is_ok());
+        // The widest range the server accepts: MAX_PREVIEWS pairs, inclusive.
+        let widest = SiteRequest {
+            green_port: 19000 + MAX_PREVIEWS * 2 - 1,
+            ..preview()
+        };
+        assert!(widest.validate_preview().is_ok());
         for (blue, green) in [
             (19000, 19000),
             (19001, 19000),
-            (19000, 19001 + MAX_PREVIEWS * 2),
+            (19000, 19000 + MAX_PREVIEWS * 2),
             (10079, 10090),
         ] {
             let invalid = SiteRequest {
