@@ -40,11 +40,8 @@ import { ProjectOctaneSection } from "@/components/project-octane-section";
 import { ShareAssets } from "@/components/share-assets";
 import { ProjectServerRow } from "@/components/project-server-row";
 import { ProjectProxyNotice } from "@/components/project-proxy-notice";
-import {
-  ProjectProcesses,
-  hasProjectProcesses,
-  isServedByPhp,
-} from "@/components/project-processes";
+import { ProjectProcesses } from "@/components/project-processes";
+import { hasProjectProcesses, isServedByPhp } from "@/lib/project-server";
 import { ProjectGo } from "@/components/project-go";
 import { ProjectLaravelCli } from "@/components/project-laravel-cli";
 import { ProjectRust } from "@/components/project-rust";
