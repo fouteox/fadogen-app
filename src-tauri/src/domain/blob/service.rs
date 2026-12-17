@@ -110,7 +110,12 @@ async fn import_and_restore(
     private_key: &str,
     pool: &SqlitePool,
 ) -> Result<UserBlob> {
-    let blob = import_encrypted_blob(encrypted, private_key, pool).await?;
+    let blob = decrypt_blob(encrypted, private_key)?;
+    // Import adds a device. Validate the next SQLite version before writing anything.
+    let restored_version =
+        crate::domain::settings::repository::next_personal_version(blob.personal_blob_version)?;
+    let now = crate::infra::now_rfc3339();
+    super::repository::upsert(pool, encrypted, &now).await?;
 
     if !blob.local_teams.is_empty() {
         let team_service = TeamService::with_key(pool.clone(), private_key.to_string());
@@ -128,34 +133,15 @@ async fn import_and_restore(
             .map_err(|e| IdentityError::Blob(e.to_string()))?;
     }
 
-    if !blob.device_node_ids.is_empty() {
-        let personal_peer_repo =
-            crate::domain::teams::sync::peers::PersonalPeerRepository::new(pool.clone());
-        if let Err(e) = personal_peer_repo.replace_all(&blob.device_node_ids).await {
-            log::warn!("[Blob] Failed to restore personal peers: {}", e);
-        }
-    }
-
-    // Reconcile the GitHub token to match the imported (authoritative) blob: store
-    // it when present, clear it when absent, so importing a backup that no longer
-    // has a token actually removes a stale local one, instead of only ever adding
-    // (the same Store/Delete logic the device-to-device sync uses).
-    crate::domain::teams::sync::personal::reconcile_github_token(&blob.github_token).await;
-
-    // Restore personal_blob_version + 1: importing adds this device, so the version
-    // must be strictly higher than the exporting device's version. This guarantees
-    // that even an early NeighborUp push (which uses the in-memory version without
-    // incrementing) will be accepted by the other device.
-    let restored_version = blob.personal_blob_version + 1;
-    log::info!(
-        "[Blob] Restoring personal blob version: exported={}, restoring={}",
-        blob.personal_blob_version,
-        restored_version
-    );
-    if let Err(e) =
-        crate::domain::settings::repository::set_personal_blob_version(pool, restored_version).await
-    {
-        log::warn!("[Blob] Failed to restore personal blob version: {}", e);
+    crate::domain::teams::sync::personal::reconcile_github_token(&blob.github_token).await?;
+    if blob.device_node_ids.is_empty() {
+        crate::domain::settings::repository::set_personal_blob_version(pool, restored_version)
+            .await?;
+    } else {
+        crate::domain::teams::sync::peers::PersonalPeerRepository::new(pool.clone())
+            .replace_snapshot(&blob.device_node_ids, restored_version)
+            .await
+            .map_err(|error| IdentityError::Blob(error.to_string()))?;
     }
 
     Ok(blob)
@@ -186,11 +172,10 @@ pub async fn prepare_export_blob(pool: &SqlitePool) -> Result<String> {
 
     let personal_peer_repo =
         crate::domain::teams::sync::peers::PersonalPeerRepository::new(pool.clone());
-    let personal_peers = personal_peer_repo
-        .get_all()
+    current_blob.device_node_ids = personal_peer_repo
+        .node_ids()
         .await
         .map_err(|e| IdentityError::Blob(e.to_string()))?;
-    current_blob.device_node_ids = personal_peers.into_iter().map(|p| p.node_id).collect();
 
     // Propagate DB errors: silently exporting version 0 on a transient failure
     // would let a later import clobber a higher real version.
@@ -199,12 +184,7 @@ pub async fn prepare_export_blob(pool: &SqlitePool) -> Result<String> {
             .await
             .map_err(|e| IdentityError::Blob(e.to_string()))?;
 
-    current_blob.github_token = crate::domain::github::service::get_token()
-        .await
-        .unwrap_or_else(|e| {
-            log::warn!("[Blob] Failed to read GitHub token for export: {}", e);
-            None
-        });
+    current_blob.github_token = crate::domain::github::service::get_token().await?;
 
     log::info!(
         "[Blob] Exporting blob: personal_blob_version={}, {} team(s), {} device(s)",
@@ -222,18 +202,6 @@ pub async fn prepare_export_blob(pool: &SqlitePool) -> Result<String> {
 
     serde_json::to_string_pretty(&export_file)
         .map_err(|e| IdentityError::Blob(format!("Failed to serialize: {}", e)))
-}
-
-/// Internal helper: decrypts an encrypted blob and saves it to the database.
-async fn import_encrypted_blob(
-    encrypted: &[u8],
-    private_key: &str,
-    pool: &SqlitePool,
-) -> Result<UserBlob> {
-    let blob = decrypt_blob(encrypted, private_key)?;
-    let now = crate::infra::now_rfc3339();
-    super::repository::upsert(pool, encrypted, &now).await?;
-    Ok(blob)
 }
 
 #[cfg(test)]

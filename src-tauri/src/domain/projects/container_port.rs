@@ -65,6 +65,42 @@ async fn ensure_container_port_in(
     Err(ProjectError::NoFreePort { start, end })
 }
 
+/// Called on start only, after stopping the previous process group.
+pub async fn process_port(repo: &SqliteProjectRepository, project_id: &str) -> Result<u16> {
+    process_port_in(repo, project_id, CONTAINER_PORT_RANGE).await
+}
+
+// Readiness checks every listener on this port, including IPv6 and
+// non-loopback addresses. Do not allocate a port it would reject.
+fn process_port_available(port: u16) -> bool {
+    port_check::is_port_bindable(port)
+        && matches!(port_check::listening_socket_holders(port), Ok(None))
+}
+
+async fn process_port_in(
+    repo: &SqliteProjectRepository,
+    project_id: &str,
+    range: RangeInclusive<u16>,
+) -> Result<u16> {
+    let previous = repo.get_by_id(project_id).await?.process_port;
+    if let Some(port) = previous
+        && process_port_available(port)
+    {
+        return Ok(port);
+    }
+    let (start, end) = (*range.start(), *range.end());
+    for candidate in range {
+        if process_port_available(candidate)
+            && repo
+                .replace_process_port(project_id, previous, candidate)
+                .await?
+        {
+            return Ok(candidate);
+        }
+    }
+    Err(ProjectError::NoFreePort { start, end })
+}
+
 /// The loopback ports of the project's native Octane server, the server's
 /// and its admin API's, allocated together at its first native Octane start
 /// and kept until another program takes one of them (ADR 0028). They come from the range of the published
@@ -167,6 +203,67 @@ mod tests {
             }
             start += 1;
         }
+    }
+
+    #[sqlx::test]
+    async fn an_ipv6_listener_blocks_both_reuse_and_new_assignment(pool: SqlitePool) {
+        let repo = SqliteProjectRepository::new(pool);
+        let project = create_project(&repo, "server").await;
+        let (first, held) = bind_free_ports(26200, 2);
+        drop(held);
+        let Ok(_listener) = TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, first)) else {
+            return;
+        };
+        assert!(
+            repo.replace_process_port(&project.id, None, first)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            process_port_in(&repo, &project.id, first..=first + 1)
+                .await
+                .unwrap(),
+            first + 1
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_foreign_listener_moves_only_the_native_process_port(pool: SqlitePool) {
+        let repo = SqliteProjectRepository::new(pool);
+        let project = create_project(&repo, "server").await;
+        let other = create_project(&repo, "other").await;
+        let (first, mut held) = bind_free_ports(26100, 3);
+        let range = first..=first + 2;
+        assert!(
+            repo.try_claim_container_port(&other.id, first + 1)
+                .await
+                .unwrap()
+        );
+        assert!(
+            repo.replace_process_port(&project.id, None, first)
+                .await
+                .unwrap()
+        );
+        drop(held.pop());
+        let next = process_port_in(&repo, &project.id, range.clone())
+            .await
+            .unwrap();
+        assert_eq!(next, first + 2);
+        drop(held);
+        assert_eq!(
+            process_port_in(&repo, &project.id, range).await.unwrap(),
+            next
+        );
+        assert!(
+            !repo
+                .try_claim_octane_ports(&other.id, first, next)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            repo.get_by_id(&project.id).await.unwrap().process_port,
+            Some(next)
+        );
     }
 
     #[sqlx::test]

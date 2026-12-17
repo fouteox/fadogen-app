@@ -14,7 +14,7 @@ import {
   EmptyDescription,
 } from "@/components/ui/empty";
 import { WatchedDirectoriesDialog } from "@/components/watched-directories-dialog";
-import { useProjects } from "@/hooks/queries/use-projects";
+import { useProjects, useProjectActivity } from "@/hooks/queries/use-projects";
 import { projectQueries } from "@/lib/queries/projects";
 
 export const Route = createFileRoute("/projects/")({
@@ -30,6 +30,7 @@ function ProjectsPage() {
   const { data: projects = [], error } = useProjects();
 
   const hasNoProjects = projects.length === 0;
+  const { data: activity } = useProjectActivity(!hasNoProjects);
 
   const toolbarActions = (
     <>
@@ -91,7 +92,7 @@ function ProjectsPage() {
       <div className="flex-1 overflow-y-auto p-4">
         <ProjectSection title={t("Local Projects")}>
           {projects.map((project) => (
-            <ProjectRow key={project.id} project={project} />
+            <ProjectRow key={project.id} project={project} activity={activity?.[project.id]} />
           ))}
         </ProjectSection>
       </div>

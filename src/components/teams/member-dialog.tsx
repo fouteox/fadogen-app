@@ -13,7 +13,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
 import { FormError } from "@/components/ui/form-error";
 import { getErrorMessage } from "@/lib/utils";
 import { useUpdateMember } from "@/hooks/queries/use-teams";
@@ -122,17 +121,13 @@ export function MemberDialog({ open, onOpenChange, member, teamId, onSuccess }: 
           </fieldset>
 
           <DialogFooter>
-            <Button variant="outline" type="button" disabled={busy} onClick={close}>
-              {t("Cancel")}
-            </Button>
-            <form.Subscribe
-              selector={(s) => ({ canSubmit: s.canSubmit, isSubmitting: s.isSubmitting })}
-              children={({ canSubmit, isSubmitting }) => (
-                <Button type="submit" disabled={!canSubmit || isSubmitting}>
-                  {isSubmitting ? t("Saving...") : t("Save")}
-                </Button>
-              )}
-            />
+            <form.AppForm>
+              <form.DialogActions
+                onCancel={close}
+                label={t("Save")}
+                loadingLabel={t("Saving...")}
+              />
+            </form.AppForm>
           </DialogFooter>
         </form>
       </DialogContent>

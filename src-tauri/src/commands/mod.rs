@@ -6,6 +6,7 @@ pub mod identity;
 pub mod integrations;
 pub mod lifecycle;
 mod metadata;
+pub mod project_processes;
 pub mod projects;
 pub mod provisioning;
 pub mod servers;

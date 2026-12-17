@@ -348,3 +348,26 @@ fn the_host_override_runs_the_php_of_the_host() {
     assert_eq!(status.code(), Some(7));
     assert!(!install.out.join("podman").exists(), "podman never ran");
 }
+
+#[test]
+fn go_uses_the_installed_sdk_without_php_configuration() {
+    let install = install();
+    let shim = install.php.with_file_name("go");
+    fs::copy(&install.php, &shim).unwrap();
+    let go = install.storage.join("go/bin/go");
+    fs::create_dir_all(go.parent().unwrap()).unwrap();
+    fs::write(
+        &go,
+        "#!/bin/sh\nprintf '%s' \"$1|$GOTOOLCHAIN|$PHP_INI_SCAN_DIR\"\nexit 9\n",
+    )
+    .unwrap();
+    fs::set_permissions(&go, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = Command::new(shim)
+        .arg("a b")
+        .env_remove("PHP_INI_SCAN_DIR")
+        .env("GOTOOLCHAIN", "auto")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(9));
+    assert_eq!(output.stdout, b"a b|auto|");
+}

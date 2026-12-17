@@ -99,15 +99,15 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
     }
   }, [usingAgent, agentKey, agentIdentities, agentQuery.isSuccess, form]);
 
+  const handleClose = useGuardedDialogClose(addServer.isPending, onOpenChange);
   useDialogReset(open, () => {
     setServerError(null);
     form.reset();
     addServer.reset();
   });
 
-  const close = useGuardedDialogClose(addServer.isPending, onOpenChange);
   return (
-    <Dialog open={open} onOpenChange={close}>
+    <Dialog open={open} onOpenChange={handleClose}>
       <DialogContent
         showCloseButton={false}
         className="flex max-h-[calc(100%-2rem)] flex-col gap-0"
@@ -155,10 +155,10 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
                   <field.TextField
                     label={t("Port")}
                     type="number"
+                    placeholder="22"
                     min={1}
                     max={65535}
                     translateErrors={translateErrors}
-                    placeholder="22"
                   />
                 )}
               />
@@ -261,7 +261,7 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
                   <field.TextField
                     label={t("Password")}
                     type="password"
-                    placeholder={t("Optional")}
+                    translateErrors={translateErrors}
                   />
                 )}
               />
@@ -282,17 +282,14 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
           </div>
           <FormError message={serverError} />
           <DialogFooter>
-            <Button variant="outline" type="button" onClick={close} disabled={addServer.isPending}>
-              {t("Cancel")}
-            </Button>
-            <form.Subscribe
-              selector={(s) => ({ canSubmit: s.canSubmit, isSubmitting: s.isSubmitting })}
-              children={({ canSubmit, isSubmitting }) => (
-                <Button type="submit" disabled={!canSubmit || isSubmitting || missingKey}>
-                  {isSubmitting ? t("Adding...") : t("Add server")}
-                </Button>
-              )}
-            />
+            <form.AppForm>
+              <form.DialogActions
+                onCancel={handleClose}
+                submitDisabled={missingKey}
+                label={t("Add server")}
+                loadingLabel={t("Adding...")}
+              />
+            </form.AppForm>
           </DialogFooter>
         </form>
       </DialogContent>

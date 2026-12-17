@@ -60,24 +60,31 @@ test("shared switch and invalid select keep their descriptions through a form su
       },
     });
     return (
-      <form.AppForm>
-        <FieldSet>
-          <FieldGroup>
-            <form.AppField
-              name="choice"
-              validators={{ onSubmit: z.string().min(1, "Choose one") }}
-              children={(field) => (
-                <field.SelectField label="Choice" options={[{ value: "demo", label: "Demo" }]} />
-              )}
-            />
-            <form.AppField
-              name="flag"
-              children={(field) => <field.SwitchField label="Enable" description="Details" />}
-            />
-            <form.SubmitButton label="Submit" loadingLabel="Pending" />
-          </FieldGroup>
-        </FieldSet>
-      </form.AppForm>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void form.handleSubmit();
+        }}
+      >
+        <form.AppForm>
+          <FieldSet>
+            <FieldGroup>
+              <form.AppField
+                name="choice"
+                validators={{ onSubmit: z.string().min(1, "Choose one") }}
+                children={(field) => (
+                  <field.SelectField label="Choice" options={[{ value: "demo", label: "Demo" }]} />
+                )}
+              />
+              <form.AppField
+                name="flag"
+                children={(field) => <field.SwitchField label="Enable" description="Details" />}
+              />
+              <form.DialogActions onCancel={() => {}} label="Submit" loadingLabel="Pending" />
+            </FieldGroup>
+          </FieldSet>
+        </form.AppForm>
+      </form>
     );
   }
   await renderWithProviders(<Sample />);

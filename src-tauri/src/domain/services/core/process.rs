@@ -14,6 +14,7 @@ use crate::shared::event_emitter::EventEmitter;
 use log::{debug, error, info, warn};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
+use std::mem::DropGuard;
 use std::process::{Child, Stdio};
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -392,38 +393,6 @@ pub struct SpawnedProcess {
     pub pid: u32,
 }
 
-/// A singleton's child between its spawn and its recording. Dropped with the
-/// child still in it, a start abandoned during the readiness wait, it kills
-/// the child and removes its PID file: the slot is empty, so nothing else
-/// would.
-struct StartingChild {
-    /// `Some` until [`StartingChild::release`], which consumes the guard.
-    child: Option<Child>,
-    service: ServiceId,
-}
-
-impl StartingChild {
-    fn child_mut(&mut self) -> &mut Child {
-        self.child.as_mut().expect("held until release")
-    }
-
-    /// Hands the child over and disarms the guard.
-    fn release(mut self) -> Child {
-        self.child.take().expect("held until release")
-    }
-}
-
-impl Drop for StartingChild {
-    fn drop(&mut self) {
-        let Some(mut child) = self.child.take() else {
-            return;
-        };
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = pid::remove_pid_file(self.service.as_str());
-    }
-}
-
 /// How long a singleton is given to listen on its port.
 pub const SINGLETON_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -489,12 +458,14 @@ pub async fn spawn_singleton<R: Send + Sync>(
     }
 
     let startup_stderr = StartupStderr::default();
-    let mut starting = StartingChild {
-        child: Some(child),
-        service,
-    };
+    // A cancelled readiness wait must reap the unregistered child and its PID file.
+    let mut starting = DropGuard::new(child, |mut child| {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = pid::remove_pid_file(service.as_str());
+    });
     setup_process_logging(
-        starting.child_mut(),
+        &mut starting,
         &startup_stderr,
         LoggingConfig {
             emitter,
@@ -507,14 +478,14 @@ pub async fn spawn_singleton<R: Send + Sync>(
     );
 
     let outcome = wait_until_ready(
-        starting.child_mut(),
+        &mut starting,
         service.display_name(),
         &startup_stderr,
         ready_timeout,
         || is_ready(pid),
     )
     .await;
-    let mut child = starting.release();
+    let mut child = DropGuard::dismiss(starting);
 
     if let Err(e) = outcome {
         let _ = tokio::task::spawn_blocking(move || {
@@ -727,9 +698,7 @@ mod tests {
     }
 
     fn is_alive(pid: u32) -> bool {
-        let pid = i32::try_from(pid).expect("PID fits an i32");
-        // SAFETY: signal 0 delivers nothing, it only asks whether the PID exists.
-        unsafe { libc::kill(pid, 0) == 0 }
+        crate::infra::pid::process_exists(pid)
     }
 
     fn running_slot() -> RwLock<Option<SpawnedProcess>> {
@@ -904,6 +873,7 @@ mod tests {
         assert!(running.read().await.is_none());
         let pid = seen.lock().expect("the probe was given the PID");
         assert!(!is_alive(pid), "PID {pid} is still alive");
+        assert_ne!(pid::read_pid_file(ServiceId::Garage.as_str()), Some(pid));
     }
 
     /// The readiness wait sits under the slot's write guard, so a second start

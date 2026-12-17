@@ -32,7 +32,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SelectWrapItem } from "@/components/composed/select-wrap-item";
@@ -164,15 +163,15 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
     }
   }, [open, vpsIntegrations, integrationId, form]);
 
+  const handleClose = useGuardedDialogClose(addServer.isPending, onOpenChange);
   useDialogReset(open, () => {
     setServerError(null);
     form.reset();
     addServer.reset();
   });
 
-  const close = useGuardedDialogClose(addServer.isPending, onOpenChange);
   return (
-    <Dialog open={open} onOpenChange={close}>
+    <Dialog open={open} onOpenChange={handleClose}>
       <DialogContent showCloseButton={false} className="flex flex-col">
         <form
           onSubmit={(e) => {
@@ -343,17 +342,14 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
           <FormError message={serverError} />
 
           <DialogFooter>
-            <Button variant="outline" type="button" onClick={close} disabled={addServer.isPending}>
-              {t("Cancel")}
-            </Button>
-            <form.Subscribe
-              selector={(s) => ({ canSubmit: s.canSubmit, isSubmitting: s.isSubmitting })}
-              children={({ canSubmit, isSubmitting }) => (
-                <Button type="submit" disabled={!canSubmit || isSubmitting || !available}>
-                  {isSubmitting ? t("Creating...") : t("Create server")}
-                </Button>
-              )}
-            />
+            <form.AppForm>
+              <form.DialogActions
+                onCancel={handleClose}
+                submitDisabled={!available}
+                label={t("Create server")}
+                loadingLabel={t("Creating...")}
+              />
+            </form.AppForm>
           </DialogFooter>
         </form>
       </DialogContent>

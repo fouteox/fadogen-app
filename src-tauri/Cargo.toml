@@ -1,6 +1,15 @@
 [workspace]
 members = ["crates/fadogen-shim"]
 
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[lints]
+workspace = true
+
 [package]
 name = "fadogen"
 version = "0.1.0"
@@ -9,6 +18,7 @@ authors = ["Fadogen"]
 license = "MIT"
 repository = "https://github.com/fouteox/fadogen-app"
 edition = "2024"
+rust-version = "1.100"
 publish = false
 default-run = "fadogen"
 
@@ -34,6 +44,10 @@ tauri-build = { version = "2", features = [] }
 serde_json = "1"
 
 [dependencies]
+url = "2.5"
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz"] }
+semver = "1"
+toml = "1.1.6"
 # The index of the projects in Container mode, shared with the shim that reads it.
 fadogen-shim = { path = "crates/fadogen-shim" }
 tempfile = "3"
@@ -104,7 +118,7 @@ bech32 = "0.12"
 # release carries a wire-protocol + API stability guarantee, so a plain caret is
 # safe.
 iroh = "1"
-iroh-gossip = "0.101"
+iroh-gossip = "0.103"
 if-addrs = "0.16"
 tokio-util = "0.7"
 futures-lite = "2"
@@ -152,7 +166,7 @@ ctrlc = "3"
 
 # Fix PATH env for GUI apps (macOS/Linux don't inherit shell PATH)
 fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs", rev = "c4c45d503ea115a839aae718d02f79e7c7f0f673" }
-russh = "0.65"
+russh = "0.66"
 russh-sftp = "3"
 include_dir = "0.7.4"
 notify-debouncer-full = "0.8"
@@ -165,13 +179,15 @@ tauri-plugin-updater = "2"
 # Unix signal handling
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-nix = { version = "0.32", features = ["poll", "user"] }
+nix = { version = "0.32", features = ["poll", "signal", "user"] }
 
-# macOS Security Framework (trust store)
+# macOS
 [target.'cfg(target_os = "macos")'.dependencies]
+tauri = { version = "2", features = ["image-png"] }
 security-framework = "3"
 security-framework-sys = "2"
-core-foundation = "0.10"
+plist = "1"
+sha1 = "0.11"
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
 
 # Linux Secret Service (GNOME Keyring/KWallet)
@@ -181,21 +197,25 @@ dbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] 
 # Windows Certificate Store
 [target.'cfg(target_os = "windows")'.dependencies]
 schannel = "0.1"
+dunce = "1.0.5"
+wininskit = "0.1.4"
+winwrap = "0.1.1"
+winsafe = { version = "0.0.29", features = ["user"] }
 windows-native-keyring-store = "1"
+wmi = "0.18"
+win32job = "2.1"
+process-wrap = { version = "11.1", default-features = false, features = ["std", "creation-flags"] }
 # Windows Registry access for shell integration
 winreg = "0.56"
-windows-sys = { version = "0.61", features = [
-  "Win32_UI_WindowsAndMessaging",
-  "Win32_Foundation",
-  "Win32_Security",
+windows-sys = { version = "0.101", features = [
   "Win32_System_Diagnostics_Debug",
-  "Win32_System_Diagnostics_ToolHelp",
-  "Win32_System_JobObjects",
-  "Win32_System_Services",
-  "Win32_System_SystemInformation",
   "Win32_System_Threading",
 ] }
 
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
+x509-parser = "0.18"
 tokio = { version = "1", features = ["test-util"] }
 yaml-rust2 = "0.13"

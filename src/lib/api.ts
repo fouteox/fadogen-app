@@ -1,5 +1,5 @@
 import { commands } from "@/bindings";
-import type { AppError, ServiceType, VpComponent } from "@/bindings";
+import type { AppError, ManualProcess, RustAction, ServiceType, VpComponent } from "@/bindings";
 import type {
   AddCustomServerParams,
   AddProviderServerParams,
@@ -199,6 +199,23 @@ export const listProjects = () => commands.listProjects().then(unwrap);
 export const getProject = (id: string) => commands.getProject(id).then(unwrap);
 export const updateProject = (id: string, phpVersion?: string) =>
   commands.updateProject(id, phpVersion ?? null).then(unwrap);
+export const projectActivity = () => commands.projectActivity();
+export const manualProcesses = (id: string) => commands.manualProcesses(id).then(unwrap);
+export const saveProjectProcess = (id: string, previous: string | null, process: ManualProcess) =>
+  commands.saveProjectProcess(id, previous, process).then(unwrap);
+export const removeProjectProcess = (id: string, name: string) =>
+  commands.removeProjectProcess(id, name).then(unwrap);
+export const projectProxyNotice = (id: string) => commands.projectProxyNotice(id).then(unwrap);
+export const projectProcesses = (id: string) => commands.projectProcesses(id);
+export const changeProcess = (id: string, start: boolean, name: string | null) =>
+  (start ? commands.startProjectProcesses(id, name) : commands.stopProjectProcesses(id, name)).then(
+    unwrap,
+  );
+export const prepareLaravelCli = (id: string) => commands.prepareLaravelCli(id).then(unwrap);
+export const prepareProjectGo = (id: string) => commands.prepareProjectGo(id).then(unwrap);
+export const prepareProjectRust = (id: string, action: RustAction) =>
+  commands.prepareProjectRust(id, action).then(unwrap);
+export const detectProjectServer = (id: string) => commands.detectProjectServer(id).then(unwrap);
 export const setProjectOctane = (id: string, octane: boolean) =>
   commands.setProjectOctane(id, octane).then(unwrap);
 export const getNativeOctaneState = (id: string) => commands.getNativeOctaneState(id).then(unwrap);
@@ -301,8 +318,10 @@ export const getServiceCredentials = (id: string) =>
   commands.getServiceCredentials(id).then(unwrap);
 
 // Cloudflared Tunnel
-export const startQuickTunnel = (projectId: string) =>
-  commands.startQuickTunnel(projectId).then(unwrap);
+export const localViteAssets = (projectId: string) =>
+  commands.localViteAssets(projectId).then(unwrap);
+export const startQuickTunnel = (projectId: string, build: boolean) =>
+  commands.startQuickTunnel(projectId, build).then(unwrap);
 export const stopQuickTunnel = (projectId: string) =>
   commands.stopQuickTunnel(projectId).then(unwrap);
 export const getAllTunnelStatuses = () => commands.getAllTunnelStatuses().then(unwrap);

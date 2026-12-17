@@ -28,6 +28,7 @@ async fn shutdown_processes_async(app_handle: &tauri::AppHandle) {
     tokio::join!(
         php::stop_all_fpm_internal(state.php.running_fpm.clone()),
         state.projects.native_octane.stop_all(),
+        state.projects.processes.stop_all(),
         caddy::stop_caddy_internal(state.caddy.running.clone()),
         stop_service(state.mailpit.running.clone(), mailpit::SERVICE),
         stop_service(state.reverb.running.clone(), reverb::SERVICE),
@@ -41,14 +42,11 @@ async fn shutdown_processes_async(app_handle: &tauri::AppHandle) {
 #[cfg(windows)]
 fn suppress_error_dialogs() {
     use windows_sys::Win32::System::Diagnostics::Debug::{
-        SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
+        SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX,
     };
-    // SAFETY: SetErrorMode is a Windows API that configures error dialog behavior.
-    // Using SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX suppresses error dialogs
-    // during shutdown when spawned processes fail. No memory safety concerns.
-    unsafe {
-        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    }
+    use winwrap::raw::um::errhandlingapi::SetErrorMode;
+
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
 }
 
 pub fn shutdown_processes(app_handle: &tauri::AppHandle) {
@@ -81,10 +79,7 @@ pub fn initiate_quit(app: &tauri::AppHandle) {
 
 #[cfg(windows)]
 pub fn is_windows_session_ending() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
-    // SAFETY: GetSystemMetrics is a read-only Windows API call. SM_SHUTTINGDOWN
-    // returns a boolean metric with no memory safety implications.
-    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
+    winsafe::GetSystemMetrics(winsafe::co::SM::SHUTTINGDOWN) != 0
 }
 
 pub fn setup_ctrlc_handler(handle: &tauri::AppHandle) {

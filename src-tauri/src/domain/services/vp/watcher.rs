@@ -51,7 +51,7 @@ pub fn is_env_change(relative: &Path, kind: &EventKind) -> bool {
         .collect();
     match components.as_slice() {
         ["js_runtime", "node", version] | ["package_manager", _, version] => {
-            let version = version.strip_suffix(".lock").unwrap_or(version);
+            let version = version.trim_suffix(".lock");
             version.starts_with(|c: char| c.is_ascii_digit())
         }
         ["js_runtime"] | ["js_runtime", "node"] | ["package_manager"] | ["package_manager", _] => {

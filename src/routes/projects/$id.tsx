@@ -1,3 +1,4 @@
+import { ManualProcesses } from "@/components/manual-processes";
 import { createFileRoute, notFound } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/toolbar";
@@ -5,7 +6,7 @@ import { useProject, useUpdateProject, useSetSharingPassword } from "@/hooks/que
 import { usePhpVersions } from "@/hooks/queries/use-php";
 import { projectQueries } from "@/lib/queries/projects";
 import { phpQueries } from "@/lib/queries/php";
-import { isNotFoundError } from "@/types";
+import { DEV_MODE, isNotFoundError } from "@/types";
 import { useTunnelState, useStartTunnel, useStopTunnel } from "@/hooks/queries/use-tunnels";
 import { revealItemInDir, openUrl } from "@tauri-apps/plugin-opener";
 import {
@@ -36,6 +37,13 @@ import { OnAirIndicator } from "@/components/on-air-indicator";
 import { OpenInIdeButton } from "@/components/open-in-ide-button";
 import { ProjectContainerSection } from "@/components/project-container-section";
 import { ProjectOctaneSection } from "@/components/project-octane-section";
+import { ShareAssets } from "@/components/share-assets";
+import { ProjectServerRow } from "@/components/project-server-row";
+import { ProjectProxyNotice } from "@/components/project-proxy-notice";
+import { ProjectProcesses, hasProjectProcesses } from "@/components/project-processes";
+import { ProjectGo } from "@/components/project-go";
+import { ProjectLaravelCli } from "@/components/project-laravel-cli";
+import { ProjectRust } from "@/components/project-rust";
 import { ProjectModeSection } from "@/components/project-mode-section";
 
 export const Route = createFileRoute("/projects/$id")({
@@ -152,11 +160,33 @@ function ProjectDetailPage() {
               <ArrowUpRight className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
             </button>
 
+            {project.mode === DEV_MODE.NATIVE && (
+              <div className="col-span-full min-w-0 divide-y border-t px-2">
+                <ProjectServerRow project={project} />
+                {hasProjectProcesses(project) && (
+                  <ProjectLaravelCli key={project.id} id={project.id} />
+                )}
+                {project.mode === DEV_MODE.NATIVE && project.server === "laravel-go" && (
+                  <ProjectGo key={project.id} id={project.id} />
+                )}
+                {project.mode === DEV_MODE.NATIVE && project.server === "laravel-rust" && (
+                  <ProjectRust key={project.id} id={project.id} />
+                )}
+              </div>
+            )}
             <div className="col-span-full flex items-center justify-between border-t px-2 pt-2">
               <p className="text-xs text-muted-foreground">{t("Editor")}</p>
               <OpenInIdeButton projectPath={project.path} />
             </div>
           </div>
+
+          {project.mode === DEV_MODE.NATIVE && (
+            <div className="space-y-3" key={project.id}>
+              <ProjectProcesses id={project.id} />
+              <ManualProcesses id={project.id} />
+            </div>
+          )}
+          {hasProjectProcesses(project) && <ProjectProxyNotice key={project.id} id={project.id} />}
 
           {/* Versions */}
           <div>
@@ -193,12 +223,18 @@ function ProjectDetailPage() {
           <ProjectContainerSection projectId={project.id} mode={project.mode} />
 
           {/* Laravel Octane in either mode (ADR 0014, ADR 0028) */}
-          <ProjectOctaneSection project={project} />
+          {!hasProjectProcesses(project) && <ProjectOctaneSection project={project} />}
 
           {/* Sharing */}
           <div>
             <h2 className="border-b pb-2 text-sm font-semibold">{t("Sharing")}</h2>
             <div className="divide-y divide-border">
+              {project.mode === DEV_MODE.NATIVE && (
+                <ShareAssets
+                  id={id}
+                  canStart={tunnelState.status === "idle" || tunnelState.status === "failed"}
+                />
+              )}
               {/* Public URL */}
               <div className="flex flex-wrap gap-2 items-center justify-between py-2.5">
                 <div className="flex items-center gap-2 min-w-0">

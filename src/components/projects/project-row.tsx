@@ -1,12 +1,16 @@
+import { useTranslation } from "react-i18next";
+import type { ProcessView } from "@/bindings";
 import { Link } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import type { Project } from "@/types";
 
 interface ProjectRowProps {
   project: Project;
+  activity: ProcessView["status"] | undefined;
 }
 
-export function ProjectRow({ project }: ProjectRowProps) {
+export function ProjectRow({ project, activity }: ProjectRowProps) {
+  const { t } = useTranslation();
   return (
     <Link
       to="/projects/$id"
@@ -20,6 +24,11 @@ export function ProjectRow({ project }: ProjectRowProps) {
         <span className="ml-auto max-w-1/2 truncate text-xs text-muted-foreground">
           {project.local_url}
         </span>
+        {activity && (
+          <span className="shrink-0 text-xs text-muted-foreground">
+            {activity.state === "running" ? t("Running") : t("Starting")}
+          </span>
+        )}
         <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
       </div>
     </Link>

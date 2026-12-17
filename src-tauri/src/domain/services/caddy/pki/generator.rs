@@ -147,10 +147,60 @@ fn generate_server_cert(
     cert_path: &Path,
     key_path: &Path,
 ) -> Result<()> {
+    generate_leaf(
+        issuer,
+        cert_path,
+        key_path,
+        "*.dev.localhost",
+        vec![dns_san("*.dev.localhost")?, dns_san("dev.localhost")?],
+    )
+}
+
+pub(crate) fn vite_certificate(
+    project: &crate::domain::projects::Project,
+) -> Result<(PathBuf, PathBuf)> {
+    let slug = super::super::caddyfile::project_hostname_slug(project);
+    vite_certificate_at(&CertificatePaths::resolve()?, &slug)
+}
+
+fn vite_certificate_at(paths: &CertificatePaths, slug: &str) -> Result<(PathBuf, PathBuf)> {
+    if super::super::sanitize_hostname(slug) != slug {
+        return Err(ServiceError::InvalidInput(
+            "Invalid Vite project hostname".into(),
+        ));
+    }
+    let dir = paths.ca_cert.with_file_name("vite").join(slug);
+    fs::create_dir_all(&dir)?;
+    let cert = dir.join("server.crt");
+    let key = dir.join("server.key");
+    let host = format!("{slug}.dev.localhost");
+    let issuer = load_issuer(&paths.ca_cert, &paths.ca_key)?;
+    generate_leaf(
+        &issuer,
+        &cert,
+        &key,
+        &host,
+        vec![
+            dns_san(&host)?,
+            dns_san("localhost")?,
+            SanType::IpAddress(std::net::Ipv4Addr::LOCALHOST.into()),
+            SanType::IpAddress(std::net::Ipv6Addr::LOCALHOST.into()),
+        ],
+    )?;
+    Ok((cert, key))
+}
+
+fn generate_leaf(
+    issuer: &Issuer<'_, rcgen::KeyPair>,
+    cert_path: &Path,
+    key_path: &Path,
+    host: &str,
+    names: Vec<SanType>,
+) -> Result<()> {
     let key_pair = rcgen::KeyPair::generate().map_err(|e| pki_error("Server key generation", e))?;
 
     let mut dn = DistinguishedName::new();
-    dn.push(DnType::CommonName, "*.dev.localhost");
+    dn.push(DnType::CommonName, host);
     dn.push(DnType::OrganizationName, "Fadogen");
 
     let mut params = CertificateParams::default();
@@ -161,7 +211,7 @@ fn generate_server_cert(
         KeyUsagePurpose::KeyEncipherment,
     ];
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    params.subject_alt_names = vec![dns_san("*.dev.localhost")?, dns_san("dev.localhost")?];
+    params.subject_alt_names = names;
     params.not_before = OffsetDateTime::now_utc();
     params.not_after = OffsetDateTime::now_utc() + Duration::days(SERVER_VALIDITY_DAYS);
 
@@ -170,10 +220,7 @@ fn generate_server_cert(
         .map_err(|e| pki_error("Server cert signing", e))?;
 
     write_cert_and_key(cert_path, &cert.pem(), key_path, &key_pair.serialize_pem())?;
-    log::info!(
-        "[PKI] Generated server certificate: {}",
-        cert_path.display()
-    );
+    log::info!("[PKI] Generated server certificate");
 
     Ok(())
 }
@@ -182,6 +229,44 @@ fn generate_server_cert(
 mod tests {
     use super::{CertificatePaths, ensure_all_certs_at};
     use std::fs;
+
+    #[test]
+    #[ignore = "Creates the private test CA and Vite leaf for the hosted WebKit bench"]
+    fn vite_webkit_certificates() {
+        let root = std::env::var_os("VITE_BENCH_PKI").unwrap();
+        let paths = CertificatePaths::in_dir(std::path::Path::new(&root));
+        ensure_all_certs_at(&paths).unwrap();
+        super::vite_certificate_at(&paths, "shop").unwrap();
+    }
+
+    #[test]
+    fn vite_gets_a_dedicated_leaf_covering_the_project_and_both_loopbacks() {
+        use x509_parser::prelude::*;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = CertificatePaths::in_dir(dir.path());
+        ensure_all_certs_at(&paths).unwrap();
+        let wildcard = fs::read(&paths.server_cert).unwrap();
+        let (cert, key) = super::vite_certificate_at(&paths, "shop").unwrap();
+        let bytes = fs::read(cert).unwrap();
+        let (_, pem) = parse_x509_pem(&bytes).unwrap();
+        let (_, leaf) = parse_x509_certificate(&pem.contents).unwrap();
+        let names = &leaf
+            .subject_alternative_name()
+            .unwrap()
+            .unwrap()
+            .value
+            .general_names;
+        assert!(names.contains(&GeneralName::DNSName("shop.dev.localhost")));
+        assert!(names.contains(&GeneralName::DNSName("localhost")));
+        assert!(names.contains(&GeneralName::IPAddress(&[127, 0, 0, 1])));
+        assert!(names.contains(&GeneralName::IPAddress(
+            &std::net::Ipv6Addr::LOCALHOST.octets()
+        )));
+        assert_eq!(names.len(), 4);
+        assert!(fs::read(key).unwrap() != fs::read(&paths.server_key).unwrap());
+        assert_eq!(wildcard, fs::read(&paths.server_cert).unwrap());
+        assert!(super::vite_certificate_at(&paths, "../unsafe").is_err());
+    }
 
     #[test]
     fn restores_missing_server_certificate_without_rotating_ca() {

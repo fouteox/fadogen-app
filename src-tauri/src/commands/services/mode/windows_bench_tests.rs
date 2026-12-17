@@ -13,19 +13,16 @@
 //! would.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Instant;
 
+use super::bench_setup::{DEFAULT_PHP, load_project, open_state, required};
 use super::*;
 use crate::commands::lifecycle::{ReconcileDriver, reconcile_container_workloads};
-use crate::domain::projects::model::CreateProjectRequest;
-use crate::domain::projects::repository::SqliteProjectRepository;
 use crate::domain::services::datastore::model::ServiceType;
 use crate::domain::services::datastore::repository as datastore_repository;
 use crate::domain::services::mode::engine;
 use crate::domain::services::mode::model::HostWarning;
 use crate::infra::podman::Channel;
-use crate::shared::event_emitter::EventEmitter;
 
 /// The opt-in every test of this bench requires.
 const OPT_IN: &str = "FADOGEN_DISPOSABLE_WINDOWS_BENCH";
@@ -41,30 +38,6 @@ const NATIVES: &str = "FADOGEN_WINDOWS_BENCH_NATIVES";
 const RELEASE_FILE: &str = "FADOGEN_WINDOWS_BENCH_RELEASE";
 /// The transport the runner left the drives on, `9p` or `virtiofs`.
 const TRANSPORT: &str = "FADOGEN_WINDOWS_BENCH_TRANSPORT";
-/// The PHP line of the project.
-const PHP_VERSION: &str = "8.4";
-
-/// Prints what the app logs from a warning up, the only place a gesture says
-/// why a step of it failed.
-struct BenchLog;
-
-impl log::Log for BenchLog {
-    fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= log::Level::Warn
-    }
-
-    fn log(&self, record: &log::Record) {
-        if self.enabled(record.metadata()) {
-            println!("[bench] log {} {}", record.level(), record.args());
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-fn required(name: &str) -> String {
-    std::env::var(name).unwrap_or_else(|_| panic!("{name} must be set by the runner"))
-}
 
 /// Refuses any host but a hosted runner its workflow opted in, then builds
 /// the application state over the shared app data directory.
@@ -77,61 +50,18 @@ async fn bench_state() -> AppState {
     );
     assert!(Platform::current().needs_wsl());
     assert_eq!(Platform::current().podman_channel(), Channel::Machine);
-    if log::set_logger(&BenchLog).is_ok() {
-        log::set_max_level(log::LevelFilter::Warn);
-    }
-    let data = PathBuf::from(required(DATA_DIR));
-    std::fs::create_dir_all(&data).expect("app data directory");
-    paths::init_test_app_data_dir(data.clone());
-    paths::ensure_dirs().expect("app directories");
-    // Every launch of the app generates the local CA the main Caddyfile
-    // loads, and Caddy refuses a missing root.
-    crate::domain::services::caddy::pki::ensure_certs_generated().expect("local CA");
-    let url = format!("sqlite:{}?mode=rwc", data.join("bench.sqlite").display());
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(5)
-        .connect(&url)
-        .await
-        .expect("bench database");
-    sqlx::migrate!().run(&pool).await.expect("migrations");
-    // The default PHP the onboarding of the app records: the main Caddyfile
-    // of the Proxy local is rendered from it.
-    crate::domain::services::php::repository::set_default_php_version(&pool, PHP_VERSION)
-        .await
-        .expect("default PHP version");
-    let emitter: EventEmitter = Arc::new(|event: &str, _: serde_json::Value| {
-        println!("[bench] event {event}");
-    });
-    AppState::new(pool, emitter)
+    open_state(PathBuf::from(required(DATA_DIR))).await
 }
 
-/// The project of the bench, created native on its first use, as a project
-/// detected in a watched directory is.
 async fn bench_project(state: &AppState) -> crate::domain::projects::Project {
-    let name = required(PROJECT_NAME);
-    let repository = SqliteProjectRepository::new(state.db.clone());
-    if let Some(project) = repository
-        .get_by_path(&required(PROJECT_PATH))
-        .await
-        .expect("projects")
-    {
-        return project;
-    }
-    repository
-        .create(
-            CreateProjectRequest {
-                name: name.clone(),
-                path: required(PROJECT_PATH),
-                watched_directory_id: None,
-                mode: DevMode::Native,
-                container_born_on: false,
-                octane: false,
-            },
-            &format!("https://{name}.dev.localhost"),
-            PHP_VERSION,
-        )
-        .await
-        .expect("create the bench project")
+    load_project(
+        &state.db,
+        required(PROJECT_NAME),
+        required(PROJECT_PATH),
+        DEFAULT_PHP,
+        false,
+    )
+    .await
 }
 
 fn service_type(name: &str) -> ServiceType {
@@ -147,22 +77,7 @@ fn service_type(name: &str) -> ServiceType {
 /// What the polled status of the mode would carry, read where the command
 /// reads it, with the host warnings the checks left in the state.
 async fn print_mode_status(state: &AppState) {
-    let status = get_status(
-        &state.podman,
-        Platform::current(),
-        app_unit_paths().ok().as_ref(),
-        &state.caddy.running,
-        &state.db,
-    )
-    .await
-    .expect("mode status");
-    println!(
-        "[bench] status has_container_projects={} has_machine={} machine={:?} podman={:?}",
-        status.has_container_projects, status.has_machine, status.machine, status.podman
-    );
-    for unit in status.units.unwrap_or_default() {
-        println!("[bench] unit {unit:?}");
-    }
+    print_observed_mode(state).await;
     println!(
         "[bench] user_mode_networking_warning={:?}",
         state.user_mode_networking_warning.read().await
@@ -224,28 +139,28 @@ async fn windows_bench_holds_the_native_services() {
     // services, then held until the runner releases it: the instances belong
     // to this process, as they belong to the running app.
     let state = bench_state().await;
-    if !crate::domain::services::php::manager::is_version_installed(PHP_VERSION) {
+    if !crate::domain::services::php::manager::is_version_installed(DEFAULT_PHP) {
         let started = Instant::now();
         state
             .php
             .service
-            .download_version(&state.emitter, PHP_VERSION)
+            .download_version(&state.emitter, DEFAULT_PHP)
             .await
-            .unwrap_or_else(|e| panic!("native PHP {PHP_VERSION}: {e}"));
+            .unwrap_or_else(|e| panic!("native PHP {DEFAULT_PHP}: {e}"));
         println!(
-            "[bench] php {PHP_VERSION} installed in {:?}",
+            "[bench] php {DEFAULT_PHP} installed in {:?}",
             started.elapsed()
         );
     }
     println!(
         "[bench] php binary {}",
-        paths::php_binary_path(PHP_VERSION, "cli")
+        paths::php_binary_path(DEFAULT_PHP, "cli")
             .expect("php binary path")
             .display()
     );
     println!(
         "[bench] php config {}",
-        paths::php_config_dir(PHP_VERSION)
+        paths::php_config_dir(DEFAULT_PHP)
             .expect("php config dir")
             .display()
     );

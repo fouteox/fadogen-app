@@ -305,7 +305,11 @@ mod tests {
 
         assert_eq!(op.author, vk_b64, "author is the signer's verifying key");
         assert!(op.verify(), "a freshly signed op verifies");
-        assert_eq!(op.id(), op.id(), "id is deterministic");
+        // Independent v1 vector from OpenSSL Ed25519 and SHA-256 over the binary fields.
+        assert_eq!(
+            op.id().to_hex(),
+            "aa1ecff85e5945a9b3b551bd4d7707a2760843ee1adc18891befa5ff1e3cf52c"
+        );
     }
 
     /// The content id ignores the stored order of `parents` (the preimage sorts

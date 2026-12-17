@@ -233,6 +233,7 @@ fn secret(mount: &SecretMount) -> String {
 fn restart(policy: RestartPolicy) -> &'static str {
     match policy {
         RestartPolicy::Always => "always",
+        #[cfg(test)]
         RestartPolicy::OnFailure => "on-failure",
     }
 }

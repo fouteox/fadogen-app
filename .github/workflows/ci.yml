@@ -275,6 +275,45 @@ jobs:
         working-directory: src-tauri
         run: cargo test --workspace --locked
 
+      - name: Check the Rust starter Vite URL over HTTPS with WebKit
+        timeout-minutes: 10
+        run: |
+          export VITE_BENCH_PKI=$(mktemp -d)
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib vite_webkit_certificates -- --ignored
+          sudo install -m 0644 "$VITE_BENCH_PKI/root.crt" /usr/local/share/ca-certificates/fadogen-vite.crt
+          sudo update-ca-certificates
+          bench=$(mktemp -d)
+          git -C "$bench" init
+          git -C "$bench" fetch --depth 1 https://github.com/laravel/rust.git fbfe5334914f8dcb3808d6ca4233a80dc5bbc2a2
+          git -C "$bench" checkout --detach FETCH_HEAD
+          cd "$bench"
+          npm ci
+          npm install --no-save playwright@1.66.0
+          ./node_modules/.bin/playwright install --with-deps webkit
+          export APP_URL=https://shop.dev.localhost
+          export VITE_DEV_SERVER_KEY="$VITE_BENCH_PKI/vite/shop/server.key"
+          export VITE_DEV_SERVER_CERT="$VITE_BENCH_PKI/vite/shop/server.crt"
+          # The Laravel plugin requires an explicit opt-in to run its HMR server in CI.
+          LARAVEL_BYPASS_ENV_CHECK=1 node "$GITHUB_WORKSPACE/scripts/vite-https.mjs"
+
+      - name: Verify the Laravel CLI archive for this host
+        working-directory: src-tauri
+        run: cargo test --locked --lib laravel_cli_host_archive -- --ignored --nocapture
+
+      - name: Install Go from the official archive and reuse it on PATH
+        working-directory: src-tauri
+        run: cargo test --locked --lib go_sdk_installation_and_reuse -- --ignored --nocapture
+
+      - name: Install Rust in a clean home and link a crate
+        working-directory: src-tauri
+        run: |
+          test_binary=$(cargo test --locked --lib --no-run --message-format=json |
+            jq -r 'select(.executable != null and .target.name == "fadogen_lib") | .executable')
+          home=$(mktemp -d)
+          env HOME="$home" CARGO_HOME="$home/.cargo" RUSTUP_HOME="$home/.rustup" PATH=/usr/bin:/bin \
+            "$test_binary" --ignored --exact domain::projects::toolchains::tests::rust_bootstrap_builds_with_the_system_linker
+          test -x "$home/.cargo/bin/rustup"
+
       # release.yml writes licenses/rust.md into every installer with the same
       # cargo-about command. Running it here makes a dependency bump that
       # brings a license outside the accepted list of about.toml fail on its
@@ -286,7 +325,7 @@ jobs:
         id: cargo-about
         if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' }}
         timeout-minutes: 5
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-about@0.9.3
 
@@ -353,6 +392,17 @@ jobs:
         # Garage racing a Typesense startup can exceed the ten seconds its own
         # readiness wait allows.
         run: cargo test --locked --lib native_services_tests -- --ignored --nocapture --test-threads=1
+
+      # What a native project's site lets a browser or a tunnel visitor read:
+      # the pinned Caddy, fetched from its release into src-tauri/.fixtures,
+      # serves the rendered site of a Laravel, a classic PHP and a Rust project
+      # on a loopback port, a fake PHP-FPM telling which script it was asked
+      # to run.
+      - name: Qualify what a native project's site serves
+        if: ${{ !cancelled() && steps.prerequisites.outcome == 'success' }}
+        timeout-minutes: 10
+        working-directory: src-tauri
+        run: cargo test --locked --lib native_site_tests -- --ignored --nocapture
 
       # The orchestration tests replay scripted answers, so nothing above says
       # whether Composer accepts the scaffold arguments or whether Laravel

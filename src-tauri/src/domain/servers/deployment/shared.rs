@@ -129,13 +129,18 @@ impl DeploymentSiteService {
         if !decrypted.is_admin {
             return Err(TeamError::NotAdmin("Manage deployment sites".into()));
         }
-        let site = find(&decrypted.payload, server_id, id)?;
+        let site = decrypted
+            .payload
+            .deployment_sites
+            .into_iter()
+            .find(|site| site.id == id && site.server_id == server_id)
+            .ok_or_else(site_not_found)?;
         if site.removal_requested || site.removed {
             return Err(TeamError::InvalidInput(
                 "Site removal has been requested; this identity cannot deploy again".into(),
             ));
         }
-        Ok(site.clone())
+        Ok(site)
     }
 
     pub async fn request_removal(
@@ -146,12 +151,7 @@ impl DeploymentSiteService {
     ) -> Result<(DeploymentSite, BlobUpdate)> {
         self.teams
             .mutate_as_admin(team_id, |payload, _| {
-                find(payload, server_id, id)?;
-                let site = payload
-                    .deployment_sites
-                    .iter_mut()
-                    .find(|s| s.id == id)
-                    .expect("site checked");
+                let site = find_mut(payload, server_id, id)?;
                 site.removal_requested = true;
                 Ok(site.clone())
             })
@@ -167,18 +167,13 @@ impl DeploymentSiteService {
         let ((), update) = self
             .teams
             .mutate_as_admin(team_id, |payload, _| {
-                let site = find(payload, server_id, id)?;
+                let site = find_mut(payload, server_id, id)?;
                 if !site.removal_requested {
                     return Err(TeamError::InvalidInput(
                         "Site removal was not requested".into(),
                     ));
                 }
-                payload
-                    .deployment_sites
-                    .iter_mut()
-                    .find(|s| s.id == id)
-                    .expect("site checked")
-                    .removed = true;
+                site.removed = true;
                 Ok(())
             })
             .await?;
@@ -186,10 +181,18 @@ impl DeploymentSiteService {
     }
 }
 
-fn find<'a>(payload: &'a TeamPayload, server_id: &str, id: &str) -> Result<&'a DeploymentSite> {
+fn site_not_found() -> TeamError {
+    TeamError::InvalidInput("Deployment site not found on this server".into())
+}
+
+fn find_mut<'a>(
+    payload: &'a mut TeamPayload,
+    server_id: &str,
+    id: &str,
+) -> Result<&'a mut DeploymentSite> {
     payload
         .deployment_sites
-        .iter()
-        .find(|s| s.id == id && s.server_id == server_id)
-        .ok_or_else(|| TeamError::InvalidInput("Deployment site not found on this server".into()))
+        .iter_mut()
+        .find(|site| site.id == id && site.server_id == server_id)
+        .ok_or_else(site_not_found)
 }

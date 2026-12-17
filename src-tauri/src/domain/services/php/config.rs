@@ -47,8 +47,7 @@ fn loaded_extension(line: &str) -> Option<String> {
         .rsplit(['/', '\\'])
         .next()?
         .to_ascii_lowercase();
-    let stem = file.strip_suffix(".dll").unwrap_or(&file);
-    Some(stem.strip_prefix("php_").unwrap_or(stem).to_string())
+    Some(file.trim_suffix(".dll").trim_prefix("php_").to_string())
 }
 
 /// The lines of an ini file, whatever its encoding: a file saved in a
@@ -636,6 +635,10 @@ mod tests {
             Some("redis")
         );
         assert_eq!(
+            loaded_extension("extension=php_php_redis.dll.dll").as_deref(),
+            Some("php_redis.dll")
+        );
+        assert_eq!(
             loaded_extension("extension=redis ; cache").as_deref(),
             Some("redis")
         );
@@ -769,8 +772,7 @@ mod tests {
 
     #[cfg(unix)]
     fn nix_is_root() -> bool {
-        // SAFETY: geteuid has no preconditions and never fails.
-        unsafe { libc::geteuid() == 0 }
+        nix::unistd::Uid::effective().is_root()
     }
 
     #[test]

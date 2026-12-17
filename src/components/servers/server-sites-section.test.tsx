@@ -7,6 +7,7 @@ import type { AppError, DeploymentSite, Team, SiteDeployment } from "@/bindings"
 // outside the React tree.
 import i18n from "@/i18n";
 import { ServerSitesSection } from "@/components/servers/server-sites-section";
+import { deploymentSitesForServer } from "@/lib/deployment-sites";
 import { projectKeys, teamKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { project } from "@/test/project";
@@ -62,19 +63,19 @@ async function renderSection(
 ) {
   const calls: Record<string, unknown>[] = [];
   const actions: Array<[string, unknown]> = [];
-  const linked: DeploymentSite[] = [];
+  const linkedSites: DeploymentSite[] = [];
   mockIPC((cmd, args) => {
     switch (cmd) {
       case "link_http_site": {
         calls.push(args as Record<string, unknown>);
         const site = link() as DeploymentSite | null;
-        if (site) linked.push(site);
+        if (site) linkedSites.push(site);
         return site;
       }
       case "list_http_sites":
         return options.observed ?? [];
       case "resolve_current_team":
-        return { ...team, deploymentSites: linked };
+        return { ...team, deploymentSites: linkedSites };
       case "list_projects":
         return [project];
       default:
@@ -91,7 +92,7 @@ async function renderSection(
     client,
     language,
   });
-  return { calls, actions, container };
+  return { calls, actions, container, client };
 }
 
 /** Fills the link form by its fields, whatever the language of the app. */
@@ -106,9 +107,7 @@ function fillSite(container: HTMLElement, dns01: boolean) {
   fireEvent.submit(container.querySelector("form")!);
 }
 
-const OPT_IN = "Issue the certificate through DNS-01, before the domain points to this server";
-
-const exampleSite: DeploymentSite = {
+const linked: DeploymentSite = {
   id: "site",
   serverId: server.id,
   environment: "production",
@@ -129,6 +128,18 @@ const exampleSite: DeploymentSite = {
   createdAt: "2026-09-27T00:00:00Z",
 };
 
+const OPT_IN = "Issue the certificate through DNS-01, before the domain points to this server";
+
+test("keeps pending removals visible without a server response and excludes unrelated sites", () => {
+  const pending = { ...linked, removalRequested: true };
+  const sites = deploymentSitesForServer(server.id, [
+    pending,
+    { ...linked, id: "removed", removed: true },
+    { ...linked, id: "other", serverId: "another-server" },
+  ]);
+  expect(sites).toEqual([{ site: pending, removing: true, observed: undefined }]);
+});
+
 describe("ServerSitesSection", () => {
   test("links a site without DNS-01 unless it is chosen", async () => {
     const { calls, container } = await renderSection(() => null);
@@ -137,7 +148,35 @@ describe("ServerSitesSection", () => {
 
     await waitFor(() => expect(calls.length).toBe(1));
     expect(calls[0].dns01).toBe(false);
-    expect((calls[0].site as { dns01?: unknown }).dns01 ?? null).toBeNull();
+    expect(calls[0].site).toEqual({
+      id: "my-app",
+      projectId: project.id,
+      domain: "app.example.com",
+      repository: "ghcr.io/acme/app",
+      containerPort: 8080,
+      bluePort: 18080,
+      greenPort: 18081,
+      healthPath: "/ready",
+    });
+  });
+
+  test("starts a fresh form after linking a site with custom ports and DNS-01", async () => {
+    const { container, calls } = await renderSection(() => linked);
+    for (const [id, value] of [
+      ["port", "9000"],
+      ["blue", "19001"],
+      ["green", "19002"],
+    ]) {
+      fireEvent.change(container.querySelector(`#deploy-${id}`)!, { target: { value } });
+    }
+    fillSite(container, true);
+    const another = await screen.findByRole("button", { name: "Link another site" });
+    expect(calls[0].site).toMatchObject({ containerPort: 9000, bluePort: 19001, greenPort: 19002 });
+    await waitFor(() => expect(another.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(another);
+    expect((screen.getByLabelText("Domain") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText(OPT_IN) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText("Blue host port") as HTMLInputElement).value).toBe("18080");
   });
 
   test("sends the DNS-01 opt-in apart from the site request", async () => {
@@ -173,10 +212,13 @@ describe("ServerSitesSection", () => {
     fillSite(container, true);
 
     await waitFor(() => expect(screen.queryByText(/e-mail ACME/) !== null).toBe(true));
+    expect(container.querySelector<HTMLInputElement>("#deploy-domain")?.value).toBe(
+      "app.example.com",
+    );
+    expect(container.querySelector<HTMLInputElement>("#deploy-dns01")?.checked).toBe(true);
   });
 
   test("shows the DNS-01 binding of a linked site", async () => {
-    const linked = exampleSite;
     const { container } = await renderSection(() => linked);
     fillSite(container, true);
 
@@ -184,10 +226,33 @@ describe("ServerSitesSection", () => {
       expect(screen.queryByText("DNS-01 · cloudflare · example.com") !== null).toBe(true),
     );
   });
+
+  test("blocks deployment when the server starts removing the selected site", async () => {
+    const { container, client } = await renderSection(() => linked);
+    fillSite(container, true);
+    const deploy = await screen.findByRole("button", { name: "Deploy image" });
+    fireEvent.change(screen.getByLabelText("Image with full commit SHA tag"), {
+      target: { value: "ghcr.io/acme/app:" + "a".repeat(40) },
+    });
+    fireEvent.click(container.querySelector('form input[type="checkbox"]')!);
+    await waitFor(() => expect(deploy.hasAttribute("disabled")).toBe(false));
+
+    const removing: SiteDeployment = {
+      id: linked.id,
+      domain: linked.configuration.domain,
+      active: "removing",
+      image: "ghcr.io/acme/app:old",
+      previousImage: null,
+    };
+    client.setQueryData(["http-sites", team.id, server.id], [removing]);
+    await screen.findByText("Retry removal");
+    expect(deploy.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText("Generate workflow").hasAttribute("disabled")).toBe(true);
+  });
 });
 
 test("production confirmation belongs only to the exact image that was reviewed", async () => {
-  const { container } = await renderSection(() => exampleSite);
+  const { container } = await renderSection(() => linked);
   fillSite(container, false);
   const image = await screen.findByLabelText("Image with full commit SHA tag");
   const deploy = screen.getByRole("button", { name: "Deploy image" });
@@ -201,7 +266,7 @@ test("production confirmation belongs only to the exact image that was reviewed"
 });
 
 test("site actions target the linked site and clear its inputs when changing target", async () => {
-  const { container, actions } = await renderSection(() => exampleSite);
+  const { container, actions } = await renderSection(() => linked);
   fillSite(container, false);
   const image = await screen.findByLabelText("Image with full commit SHA tag");
   const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
@@ -209,7 +274,7 @@ test("site actions target the linked site and clear its inputs when changing tar
   fireEvent.change(image, { target: { value: tag } });
   fireEvent.click(screen.getByRole("checkbox"));
   click("Deploy image");
-  const target = { serverId: server.id, siteId: exampleSite.id };
+  const target = { serverId: server.id, siteId: linked.id };
   await waitFor(() =>
     expect(actions).toEqual([
       ["deploy_http_site", { ...target, image: tag, statelessConfirmed: true }],
@@ -253,14 +318,14 @@ test("site actions target the linked site and clear its inputs when changing tar
 });
 
 test("canceling a named removal sends no command and confirming sends one", async () => {
-  const { container, actions } = await renderSection(() => exampleSite);
+  const { container, actions } = await renderSection(() => linked);
   fillSite(container, false);
   const remove = await screen.findByRole("button", { name: "Remove site" });
   await waitFor(() => expect(remove.hasAttribute("disabled")).toBe(false));
   expect(screen.getByRole("button", { name: "Rollback" }).hasAttribute("disabled")).toBe(true);
   fireEvent.click(remove);
   const dialog = await screen.findByRole("dialog");
-  expect(dialog.textContent).toContain(exampleSite.configuration.domain);
+  expect(dialog.textContent).toContain(linked.configuration.domain);
   fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
   expect(actions).toHaveLength(0);
@@ -269,14 +334,12 @@ test("canceling a named removal sends no command and confirming sends one", asyn
     within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove site" }),
   );
   await waitFor(() =>
-    expect(actions).toEqual([
-      ["remove_http_site", { serverId: server.id, siteId: exampleSite.id }],
-    ]),
+    expect(actions).toEqual([["remove_http_site", { serverId: server.id, siteId: linked.id }]]),
   );
 });
 
 test("uses the project, host ports and readiness path entered by label", async () => {
-  const { calls } = await renderSection(() => exampleSite);
+  const { calls } = await renderSection(() => linked);
   const select = screen.getByLabelText<HTMLSelectElement>("Project");
   fireEvent.change(select, { target: { value: project.id } });
   expect(select.checkValidity()).toBe(true);
@@ -311,13 +374,13 @@ test("uses the project, host ports and readiness path entered by label", async (
 });
 test("prepares a proxy, reports failure and allows rollback when an older image exists", async () => {
   const observed: SiteDeployment = {
-    id: exampleSite.id,
-    domain: exampleSite.configuration.domain,
+    id: linked.id,
+    domain: linked.configuration.domain,
     active: "blue",
     image: "new",
     previousImage: "old",
   };
-  const { actions, container } = await renderSection(() => exampleSite, "en", {
+  const { actions, container } = await renderSection(() => linked, "en", {
     observed: [observed],
     reject: (cmd) => cmd === "prepare_production_proxy",
   });
@@ -341,20 +404,15 @@ test("prepares a proxy, reports failure and allows rollback when an older image 
   expect(rollback.title).toBe("old");
   fireEvent.click(rollback);
   await waitFor(() =>
-    expect(actions[1]).toEqual([
-      "rollback_http_site",
-      { serverId: server.id, siteId: exampleSite.id },
-    ]),
+    expect(actions[1]).toEqual(["rollback_http_site", { serverId: server.id, siteId: linked.id }]),
   );
   await screen.findByRole("status");
 });
 test("a failed removal stays in the dialog and retry targets the same site", async () => {
   let attempts = 0;
-  const { container } = await renderSection(
-    () => ({ ...exampleSite, removalRequested: true }),
-    "en",
-    { reject: (cmd) => cmd === "remove_http_site" && ++attempts === 1 },
-  );
+  const { container } = await renderSection(() => ({ ...linked, removalRequested: true }), "en", {
+    reject: (cmd) => cmd === "remove_http_site" && ++attempts === 1,
+  });
   fillSite(container, false);
   const retry = await screen.findByRole("button", { name: "Retry removal" });
   await waitFor(() => expect(retry.hasAttribute("disabled")).toBe(false));
@@ -372,16 +430,14 @@ test("a failed removal stays in the dialog and retry targets the same site", asy
 test("a blocked site reports the current cause and disappears after recovery", async () => {
   mockIPC(() => null);
   const view = (blockedSiteSecrets: Team["blockedSiteSecrets"]) => (
-    <SiteSecretsBlockedNotice
-      team={{ ...team, deploymentSites: [exampleSite], blockedSiteSecrets }}
-    />
+    <SiteSecretsBlockedNotice team={{ ...team, deploymentSites: [linked], blockedSiteSecrets }} />
   );
   const { rerender } = await renderWithProviders(
-    view([{ siteId: exampleSite.id, reason: "recoveryRequired" }]),
+    view([{ siteId: linked.id, reason: "recoveryRequired" }]),
   );
   expect(screen.getByRole("status").textContent).toContain("A member removal");
-  expect(screen.getByRole("status").textContent).toContain(exampleSite.configuration.domain);
-  rerender(view([{ siteId: exampleSite.id, reason: "concurrentIssuances" }]));
+  expect(screen.getByRole("status").textContent).toContain(linked.configuration.domain);
+  rerender(view([{ siteId: linked.id, reason: "concurrentIssuances" }]));
   expect(screen.getByRole("status").textContent).toContain("Two devices");
   rerender(view([]));
   expect(screen.queryByRole("status") === null).toBe(true);

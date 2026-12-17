@@ -123,7 +123,7 @@ async fn download_with_progress(
 ///
 /// `on_extract_start` is called before spawning the blocking task,
 /// allowing callers to emit the Extracting phase at the right moment.
-async fn spawn_extract_cleanup(
+pub(crate) async fn spawn_extract_cleanup(
     temp_archive: &Path,
     on_extract_start: impl FnOnce(),
     extract_fn: impl FnOnce(&Path) -> Result<()> + Send + 'static,
@@ -169,6 +169,12 @@ async fn install_binary(
     }
     spawn_extract_cleanup(params.temp_archive, on_extract_start, extract_fn).await?;
     Ok(size)
+}
+
+pub(crate) async fn download_verified(url: &str, dest: &Path, digest: &str) -> Result<()> {
+    let client = super::create_download_client(DOWNLOAD_TIMEOUT)?;
+    download_with_progress(&|_| {}, &client, url, dest, None).await?;
+    verify_sha256(dest, digest).await
 }
 
 /// Verifies that a file matches the expected SHA256 checksum.
@@ -272,8 +278,6 @@ fn progress_events(emitter: &EventEmitter, service_id: &str) -> impl Fn(&Downloa
 
 /// Downloads `url` into `dest` with event-based progress, and nothing else:
 /// the caller verifies and extracts. A failed download leaves no `dest`.
-// Its caller, the FrankenPHP installed on demand, has no Windows build.
-#[cfg_attr(windows, allow(dead_code))]
 pub async fn download_with_events(
     emitter: &EventEmitter,
     service_id: &str,

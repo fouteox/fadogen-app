@@ -1,3 +1,4 @@
+import type { ManualProcess, RustAction } from "@/bindings";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
 import { modeKeys, projectKeys } from "@/lib/query-keys";
@@ -13,18 +14,41 @@ export function useProject(id: string) {
   return useQuery(projectQueries.detail(id));
 }
 
+function useUpdateProjectCache() {
+  const queryClient = useQueryClient();
+  return (updated: Project) => {
+    queryClient.setQueryData<Project[]>(projectKeys.list(), (old) =>
+      old?.map((p) => (p.id === updated.id ? updated : p)),
+    );
+    queryClient.setQueryData(projectKeys.detail(updated.id), updated);
+  };
+}
+
+export function usePrepareLaravelCli(id: string) {
+  return useMutation({ mutationFn: () => api.prepareLaravelCli(id) });
+}
+
+export function usePrepareProjectGo(id: string) {
+  return useMutation({ mutationFn: () => api.prepareProjectGo(id) });
+}
+
+export function usePrepareProjectRust(id: string) {
+  return useMutation({ mutationFn: (action: RustAction) => api.prepareProjectRust(id, action) });
+}
+
+export function useDetectProjectServer() {
+  const updateCache = useUpdateProjectCache();
+  return useMutation({ mutationFn: api.detectProjectServer, onSuccess: updateCache });
+}
+
 export function useUpdateProject() {
+  const updateCache = useUpdateProjectCache();
   const queryClient = useQueryClient();
 
   return useMutation({
     mutationFn: ({ id, phpVersion }: { id: string; phpVersion?: string }) =>
       api.updateProject(id, phpVersion),
-    onSuccess: (updated) => {
-      queryClient.setQueryData<Project[]>(projectKeys.list(), (old) =>
-        old?.map((p) => (p.id === updated.id ? updated : p)),
-      );
-      queryClient.setQueryData(projectKeys.detail(updated.id), updated);
-    },
+    onSuccess: updateCache,
     // A reconciliation failure after the version was persisted still
     // returns an error: the row and .tool-versions have advanced, so
     // refetch instead of keeping the pre-update version in cache.
@@ -40,17 +64,13 @@ export function useUpdateProject() {
  * per-project switch states are refreshed alongside the project caches.
  */
 export function useSetProjectOctane() {
+  const updateCache = useUpdateProjectCache();
   const queryClient = useQueryClient();
 
   return useMutation({
     mutationFn: ({ id, octane }: { id: string; octane: boolean }) =>
       api.setProjectOctane(id, octane),
-    onSuccess: (updated) => {
-      queryClient.setQueryData<Project[]>(projectKeys.list(), (old) =>
-        old?.map((p) => (p.id === updated.id ? updated : p)),
-      );
-      queryClient.setQueryData(projectKeys.detail(updated.id), updated);
-    },
+    onSuccess: updateCache,
     // The flag can be persisted even when the redeposit fails: refetch
     // instead of keeping the pre-update flag in cache.
     onError: () => {
@@ -126,5 +146,56 @@ export function useSetSharingPassword() {
       queryClient.invalidateQueries({ queryKey: projectKeys.list() });
       queryClient.invalidateQueries({ queryKey: projectKeys.detail(projectId) });
     },
+  });
+}
+
+export function useProjectActivity(enabled: boolean) {
+  return useQuery({
+    queryKey: projectKeys.activity(),
+    queryFn: api.projectActivity,
+    enabled,
+    refetchInterval: 2000,
+  });
+}
+
+export function useProjectProxyNotice(id: string) {
+  return useQuery({
+    queryKey: projectKeys.proxyNotice(id),
+    queryFn: () => api.projectProxyNotice(id),
+    staleTime: 0,
+  });
+}
+
+export function useProjectProcesses(id: string) {
+  return useQuery({
+    queryKey: projectKeys.processes(id),
+    queryFn: () => api.projectProcesses(id),
+    refetchInterval: 2000,
+  });
+}
+
+export function useProcessAction(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ start, name }: { start: boolean; name: string | null }) =>
+      api.changeProcess(id, start, name),
+    onSettled: () => client.invalidateQueries({ queryKey: projectKeys.processes(id) }),
+  });
+}
+
+export function useManualProcesses(id: string) {
+  return useQuery({ queryKey: projectKeys.manual(id), queryFn: () => api.manualProcesses(id) });
+}
+
+type ProcessEdit = { previous: string | null; process: ManualProcess } | { remove: string };
+
+export function useEditProcess(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (edit: ProcessEdit) =>
+      "remove" in edit
+        ? api.removeProjectProcess(id, edit.remove)
+        : api.saveProjectProcess(id, edit.previous, edit.process),
+    onSuccess: () => client.invalidateQueries({ queryKey: projectKeys.all }),
   });
 }

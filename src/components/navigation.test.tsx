@@ -503,6 +503,25 @@ for (const [title, service] of [
     },
   );
 }
+test("the project link keeps its URL as the process starts, runs and stops", async () => {
+  const { client } = await mount();
+  await act(async () => {
+    client.setQueryData(projectKeys.list(), [project]);
+    client.setQueryData(projectKeys.activity(), { [project.id]: { state: "starting" } });
+  });
+  const link = await screen.findByRole("link", { name: /app.dev.localhost.*Starting/ });
+  await act(async () => {
+    client.setQueryData(projectKeys.activity(), { [project.id]: { state: "running" } });
+  });
+  await waitFor(() => expect(link.textContent).toContain("Running"));
+  await act(async () => {
+    client.setQueryData(projectKeys.activity(), {});
+  });
+  await waitFor(() => expect(link.textContent).not.toContain("Running"));
+  expect(link.textContent).toContain(project.local_url);
+  expect(link.getAttribute("href")).toBe(`/projects/${project.id}`);
+});
+
 test("a local project opens from its row and exposes only the current tunnel link", async () => {
   const requests: Array<[string, unknown]> = [];
   const { client, router } = await mount({
@@ -557,8 +576,8 @@ test("a local project opens from its row and exposes only the current tunnel lin
   fireEvent.click(button("Stop"));
   await waitFor(() => expect(button("Stop").hasAttribute("disabled")).toBe(true));
   expect(screen.queryByTitle(active.url) === null).toBe(true);
-  for (const cmd of ["start_quick_tunnel", "stop_quick_tunnel"])
-    expect(requests).toContainEqual([cmd, { projectId: project.id }]);
+  expect(requests).toContainEqual(["start_quick_tunnel", { projectId: project.id, build: false }]);
+  expect(requests).toContainEqual(["stop_quick_tunnel", { projectId: project.id }]);
 });
 
 test("project preferences, PHP, sharing and mode changes use the project that was opened", async () => {

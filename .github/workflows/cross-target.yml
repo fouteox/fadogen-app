@@ -112,6 +112,14 @@ jobs:
         working-directory: src-tauri
         run: cargo test --workspace --locked
 
+      - name: Verify the Laravel CLI archive for this host
+        working-directory: src-tauri
+        run: cargo test --locked --lib laravel_cli_host_archive -- --ignored --nocapture
+
+      - name: Install Go from the official archive and reuse it on PATH
+        working-directory: src-tauri
+        run: cargo test --locked --lib go_sdk_installation_and_reuse -- --ignored --nocapture
+
       # The bench below fetches each service's published build into
       # src-tauri/.fixtures. As in ci.yml, a cache keyed on the digest of the
       # metadata files themselves restores them: a rerun downloads nothing,
@@ -156,6 +164,17 @@ jobs:
           FADOGEN_DISPOSABLE_TYPESENSE_TESTS: "1"
           FADOGEN_DISPOSABLE_GARAGE_TESTS: "1"
         run: cargo test --locked --lib native_services_tests -- --ignored --nocapture --test-threads=1
+
+      # What a native project's site lets a browser or a tunnel visitor read:
+      # the pinned Caddy, fetched from its release into src-tauri/.fixtures,
+      # serves the rendered site of a Laravel, a classic PHP and a Rust project
+      # on a loopback port, a fake PHP-FPM telling which script it was asked
+      # to run.
+      - name: Qualify what a native project's site serves
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        timeout-minutes: 10
+        working-directory: src-tauri
+        run: cargo test --locked --lib native_site_tests -- --ignored --nocapture
 
       # The MariaDB builds binaries.fadogen.app publishes for Windows, each
       # initialized and started as the app does and asked for its greeting.

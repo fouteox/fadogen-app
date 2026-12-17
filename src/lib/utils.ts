@@ -1,4 +1,4 @@
-import i18n from "i18next";
+import i18n from "@/i18n";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { isAppError } from "@/types";
@@ -70,6 +70,26 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
         port: interp(args.port),
         processInfo: interp(args.processInfo),
       });
+    case "portManaged":
+      return i18n.t(
+        "Port {{port}} is already in use by {{processInfo}}. To stop the {{service}} service and disable automatic startup, run `{{command}}`.",
+        {
+          port: interp(args.port),
+          processInfo: interp(args.processInfo),
+          service: interp(args.service),
+          command: interp(args.command),
+        },
+      );
+    case "portPublished":
+      return i18n.t(
+        "Port {{port}} is already in use by {{processInfo}}. Use `{{command}}` to find the container and stop it, or quit {{service}}.",
+        {
+          port: interp(args.port),
+          processInfo: interp(args.processInfo),
+          service: interp(args.service),
+          command: interp(args.command),
+        },
+      );
     case "portHeldBySystemWithHttpSysClients":
       return i18n.t(
         "Port {{port}} is held by Windows itself, the System process. Most often that is HTTP.sys, the HTTP server of Windows, listening for another program; of the programs known to serve through it, this computer runs {{programs}}. `netsh http show servicestate view=requestq` lists the address each program registered with it",

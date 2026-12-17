@@ -2,17 +2,20 @@ use super::{lifecycle::initiate_quit, window::show_main_window};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 #[cfg(target_os = "macos")]
-const MACOS_TRAY_ICON: tauri::image::Image<'_> = tauri::include_image!("icons/tray-icon.png");
+fn macos_tray_icon() -> tauri::Result<tauri::image::Image<'static>> {
+    // include_image! can race when the library and its tests share OUT_DIR.
+    tauri::image::Image::from_bytes(include_bytes!("../../icons/tray-icon.png"))
+}
 
 pub fn build_tray_icon(
     app: &mut tauri::App,
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
-    let icon = MACOS_TRAY_ICON;
+    let icon = macos_tray_icon()?;
     #[cfg(not(target_os = "macos"))]
     let icon = app
         .default_window_icon()
-        .expect("Default window icon must be set in tauri.conf.json")
+        .ok_or("Default window icon must be set in tauri.conf.json")?
         .clone();
 
     TrayIconBuilder::with_id("main")
@@ -42,12 +45,13 @@ pub fn build_tray_icon(
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
-    use super::MACOS_TRAY_ICON;
+    use super::macos_tray_icon;
 
     #[test]
     fn macos_tray_has_retina_resolution_and_template_pixels() {
-        let icon = MACOS_TRAY_ICON;
+        let icon = macos_tray_icon().expect("Valid tray icon PNG");
         assert_eq!((icon.width(), icon.height()), (36, 36));
+        assert_eq!(icon.rgba().len(), 36 * 36 * 4);
         let pixels = icon.rgba().as_chunks::<4>().0;
         assert!(pixels.iter().any(|pixel| pixel[3] == 0));
         assert!(pixels.iter().any(|pixel| pixel[3] == 255));
@@ -60,7 +64,7 @@ mod tests {
 
     #[test]
     fn macos_tray_circle_preserves_edge_coverage() {
-        let icon = MACOS_TRAY_ICON;
+        let icon = macos_tray_icon().expect("Valid tray icon PNG");
         // Sample the unobstructed edge of the 14-point wheel at Retina scale.
         // Low-resolution masking must not erode the antialiased circle boundary.
         for (x, y) in [

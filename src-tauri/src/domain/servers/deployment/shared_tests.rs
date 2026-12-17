@@ -167,6 +167,13 @@ async fn shared_site_reserves_target_until_removal_and_never_reuses_identity() {
             .await
             .is_err()
     );
+    assert!(
+        sites
+            .request_removal(&team, "another-server", &linked.id)
+            .await
+            .is_err()
+    );
+    assert!(sites.get_active(&team, &server, &linked.id).await.is_ok());
     sites
         .request_removal(&team, &server, &linked.id)
         .await

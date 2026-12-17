@@ -168,22 +168,13 @@ export function PhpConfigDialog({
               {t("Open Config Folder")}
             </Button>
             <div className="flex-1" />
-            <Button
-              variant="outline"
-              type="button"
-              onClick={() => handleClose()}
-              disabled={saveMutation.isPending}
-            >
-              {t("Cancel")}
-            </Button>
-            <form.Subscribe
-              selector={(s) => ({ canSubmit: s.canSubmit, isSubmitting: s.isSubmitting })}
-              children={({ canSubmit, isSubmitting }) => (
-                <Button type="submit" disabled={!canSubmit || isSubmitting}>
-                  {isSubmitting ? t("Saving...") : t("Save")}
-                </Button>
-              )}
-            />
+            <form.AppForm>
+              <form.DialogActions
+                onCancel={handleClose}
+                label={t("Save")}
+                loadingLabel={t("Saving...")}
+              />
+            </form.AppForm>
           </DialogFooter>
         </form>
       </DialogContent>

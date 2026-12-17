@@ -13,18 +13,15 @@
 //! would.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Instant;
 
+use super::bench_setup::{DEFAULT_PHP, load_project, open_state, required};
 use super::*;
 use crate::commands::lifecycle::{ReconcileDriver, reconcile_container_workloads};
-use crate::domain::projects::model::CreateProjectRequest;
-use crate::domain::projects::repository::SqliteProjectRepository;
 use crate::domain::services::datastore::model::ServiceType;
 use crate::domain::services::datastore::repository as datastore_repository;
 use crate::domain::services::mode::engine;
 use crate::infra::podman::Channel;
-use crate::shared::event_emitter::EventEmitter;
 
 /// The opt-in every test of this bench requires.
 const OPT_IN: &str = "FADOGEN_DISPOSABLE_LINUX_BENCH";
@@ -48,28 +45,6 @@ const NATIVES: &str = "FADOGEN_LINUX_BENCH_NATIVES";
 /// The file whose appearance releases the test that holds the natives.
 const RELEASE_FILE: &str = "FADOGEN_LINUX_BENCH_RELEASE";
 
-/// Prints what the app logs from a warning up, the only place a gesture says
-/// why a step of it failed.
-struct BenchLog;
-
-impl log::Log for BenchLog {
-    fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= log::Level::Warn
-    }
-
-    fn log(&self, record: &log::Record) {
-        if self.enabled(record.metadata()) {
-            println!("[bench] log {} {}", record.level(), record.args());
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-fn required(name: &str) -> String {
-    std::env::var(name).unwrap_or_else(|_| panic!("{name} must be set by the runner"))
-}
-
 /// Refuses any host but the marked VM, then builds the application state
 /// over the shared app data directory.
 async fn bench_state() -> AppState {
@@ -79,61 +54,18 @@ async fn bench_state() -> AppState {
         "this bench only runs on the VM its runner marked with {VM_MARKER}"
     );
     assert_eq!(Platform::current().podman_channel(), Channel::Local);
-    if log::set_logger(&BenchLog).is_ok() {
-        log::set_max_level(log::LevelFilter::Warn);
-    }
-    let data = PathBuf::from(required(DATA_DIR));
-    std::fs::create_dir_all(&data).expect("app data directory");
-    paths::init_test_app_data_dir(data.clone());
-    paths::ensure_dirs().expect("app directories");
-    // Every launch of the app generates the local CA the main Caddyfile
-    // loads, and Caddy panics on a missing root.
-    crate::domain::services::caddy::pki::ensure_certs_generated().expect("local CA");
-    let url = format!("sqlite:{}?mode=rwc", data.join("bench.sqlite").display());
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(5)
-        .connect(&url)
-        .await
-        .expect("bench database");
-    sqlx::migrate!().run(&pool).await.expect("migrations");
-    // The default PHP the onboarding of the app records: the main Caddyfile
-    // of the Proxy local is rendered from it.
-    crate::domain::services::php::repository::set_default_php_version(&pool, "8.4")
-        .await
-        .expect("default PHP version");
-    let emitter: EventEmitter = Arc::new(|event: &str, _: serde_json::Value| {
-        println!("[bench] event {event}");
-    });
-    AppState::new(pool, emitter)
+    open_state(PathBuf::from(required(DATA_DIR))).await
 }
 
-/// The project of the bench, created native on its first use, as a project
-/// detected in a watched directory is.
 async fn bench_project(state: &AppState) -> crate::domain::projects::Project {
-    let name = required(PROJECT_NAME);
-    let repository = SqliteProjectRepository::new(state.db.clone());
-    if let Some(project) = repository
-        .get_by_path(&required(PROJECT_PATH))
-        .await
-        .expect("projects")
-    {
-        return project;
-    }
-    repository
-        .create(
-            CreateProjectRequest {
-                name: name.clone(),
-                path: required(PROJECT_PATH),
-                watched_directory_id: None,
-                mode: DevMode::Native,
-                container_born_on: false,
-                octane: std::env::var(PROJECT_OCTANE).is_ok_and(|octane| octane == "1"),
-            },
-            &format!("https://{name}.dev.localhost"),
-            &std::env::var(PROJECT_PHP).unwrap_or_else(|_| "8.4".into()),
-        )
-        .await
-        .expect("create the bench project")
+    load_project(
+        &state.db,
+        required(PROJECT_NAME),
+        required(PROJECT_PATH),
+        &std::env::var(PROJECT_PHP).unwrap_or_else(|_| DEFAULT_PHP.into()),
+        std::env::var(PROJECT_OCTANE).is_ok_and(|value| value == "1"),
+    )
+    .await
 }
 
 fn service_type(name: &str) -> ServiceType {
@@ -150,22 +82,7 @@ fn service_type(name: &str) -> ServiceType {
 /// What the polled status of the mode would carry, read where the command
 /// reads it.
 async fn print_mode_status(state: &AppState) {
-    let status = get_status(
-        &state.podman,
-        Platform::current(),
-        app_unit_paths().ok().as_ref(),
-        &state.caddy.running,
-        &state.db,
-    )
-    .await
-    .expect("mode status");
-    println!(
-        "[bench] status has_container_projects={} has_machine={} machine={:?} podman={:?}",
-        status.has_container_projects, status.has_machine, status.machine, status.podman
-    );
-    for unit in status.units.unwrap_or_default() {
-        println!("[bench] unit {unit:?}");
-    }
+    print_observed_mode(state).await;
     println!(
         "[bench] linger_warning={:?}",
         state.linger_warning.read().await

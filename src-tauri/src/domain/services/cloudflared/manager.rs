@@ -257,15 +257,14 @@ pub async fn reconcile_exited_tunnel(
     // gone (stopped deliberately) or carries a different pid (a newer tunnel was
     // started under the same project after a stop), this is a stale supervisor and
     // it must not touch the live tunnel.
-    let mut tunnel = {
-        let mut map = running_tunnels.write().await;
-        if map.get(project_id).is_some_and(|t| t.pid == expected_pid) {
-            map.remove(project_id)
-                .expect("entry was just checked present")
-        } else {
-            return false;
-        }
+    let mut map = running_tunnels.write().await;
+    if map.get(project_id).is_none_or(|t| t.pid != expected_pid) {
+        return false;
+    }
+    let Some(mut tunnel) = map.remove(project_id) else {
+        return false;
     };
+    drop(map);
 
     warn!(
         "[Cloudflared] Tunnel for project {} exited unexpectedly, cleaning up",
@@ -519,6 +518,9 @@ mod tests {
             container_port: None,
             octane_port: None,
             octane_admin_port: None,
+            process_port: None,
+            manual_port: None,
+            server: crate::domain::projects::server::ProjectServer::Php,
             created_at: String::new(),
             updated_at: String::new(),
         };

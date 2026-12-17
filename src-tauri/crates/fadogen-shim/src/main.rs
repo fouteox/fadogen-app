@@ -1,4 +1,4 @@
-//! Fadogen Shim - Version-aware PHP router.
+//! Fadogen Shim - Version-aware PHP router and managed Go launcher.
 //!
 //! This binary is installed as `php` in `<app_data>/shell/bin`, the directory
 //! put on PATH, and runs the PHP the current directory asks for: the PHP
@@ -50,6 +50,18 @@ fn main() {
     let bin_dir = detect_bin_dir();
     debug!("bin_dir={}", bin_dir.display());
     let args: Vec<OsString> = env::args_os().skip(1).collect();
+
+    if env::current_exe().is_ok_and(|shim| shim.file_stem().is_some_and(|name| name == "go")) {
+        let binary = bin_dir.join("go/bin").join(format!("go{EXE_EXT}"));
+        let mut cmd = Command::new(&binary);
+        cmd.args(args);
+        let error = hand_over(cmd);
+        eprintln!(
+            "fadogen-shim: failed to execute {}: {error}",
+            binary.display()
+        );
+        exit(1);
+    }
 
     if env::var_os(projects::HOST_OVERRIDE.0)
         .is_some_and(|value| value == projects::HOST_OVERRIDE.1)
@@ -195,26 +207,13 @@ fn hand_over(mut cmd: Command) -> std::io::Error {
 /// process of the console, so the shim ignores it and lets PHP decide.
 #[cfg(windows)]
 fn hand_over(mut cmd: Command) -> std::io::Error {
-    ignore_console_interrupts();
+    // A console handler is local to the shim. The child keeps its own handler.
+    if let Err(error) = ctrlc::set_handler(|| {}) {
+        return std::io::Error::other(error);
+    }
     match cmd.status() {
         Ok(status) => exit(status.code().unwrap_or(1)),
         Err(error) => error,
-    }
-}
-
-/// Registers a console control handler that swallows Ctrl+C and Ctrl+Break.
-/// A handler, unlike the `NULL` routine, is not inherited by child processes.
-#[cfg(windows)]
-fn ignore_console_interrupts() {
-    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
-    use windows_sys::core::BOOL;
-
-    unsafe extern "system" fn swallow(_ctrl_type: u32) -> BOOL {
-        1
-    }
-    // SAFETY: registers a static handler that touches no state.
-    unsafe {
-        SetConsoleCtrlHandler(Some(swallow), 1);
     }
 }
 
