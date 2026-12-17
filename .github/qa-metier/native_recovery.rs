@@ -154,9 +154,14 @@ async fn phase() {
                 .unwrap();
             assert!(!backup::has_user_blob(&db).await.unwrap() && !id::has_private_key().unwrap());
             assert!(!keychain::has_credential("recovery_candidate").unwrap());
-            for table in ["teams", "team_peers", "personal_peers", "recovery_journal"] {
+            for sql in [
+                "SELECT count(*) FROM teams",
+                "SELECT count(*) FROM team_peers",
+                "SELECT count(*) FROM personal_peers",
+                "SELECT count(*) FROM recovery_journal",
+            ] {
                 assert_eq!(
-                    sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) FROM {table}"))
+                    sqlx::query_scalar::<_, i64>(sql)
                         .fetch_one(&db)
                         .await
                         .unwrap(),
