@@ -1,0 +1,66 @@
+name: Generated Laravel over SSH
+on:
+  push:
+    branches: [codex/recette-laravel-674]
+permissions:
+  contents: read
+jobs:
+  deployment:
+    runs-on: ubuntu-26.04
+    # Each step carries its own bound, so a stalled one is named. The job
+    # leaves room for all of them at once, 155 minutes, and the checkout.
+    timeout-minutes: 165
+    env:
+      RUSTUP_MAX_RETRIES: 10
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The controller compiles and runs the crate's deployment tests on the
+      # runner, against the VM: the system packages and stub resources of the
+      # Rust job of ci.yml, from the same script. The same mirror as Prepare
+      # Incus: about 83 MB, which took nearly ten minutes at 144 kB/s, so the
+      # bound leaves room for a slower one, and a request that stops
+      # answering gives up after 30 seconds.
+      - name: Prerequisites
+        timeout-minutes: 30
+        run: scripts/prerequisites.sh system
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        timeout-minutes: 10
+
+      # About a minute on a healthy mirror. A slow one has served the 117 MB
+      # of Incus and QEMU at 80 kB/s, some 25 minutes, and the bound leaves
+      # room below that: past it, apt's own output shows the rate.
+      - name: Create a Laravel project and verify a local request
+        env:
+          FADOGEN_DISPOSABLE_GENERATION_TESTS: "1"
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:src-tauri)" = 3fcfb9252e15c23c2ab37395afe6099d5668ae47
+          python3 .github/qa-laravel/extend.py
+          export QA_MARKER="QA-$(cat /proc/sys/kernel/random/uuid)"
+          echo "QA_MARKER=$QA_MARKER" >> "$GITHUB_ENV"
+          cargo test --locked --manifest-path src-tauri/Cargo.toml -p fadogen --lib real_generation_tests -- --ignored --nocapture
+          python3 .github/qa-laravel/stage.py
+      - name: Prepare Incus
+        timeout-minutes: 45
+        run: sudo bash scripts/testing/setup-incus-host.sh "$USER"
+
+      # sg applies the incus-admin group the step above gave the runner user.
+      - name: Qualify the deployment path
+        timeout-minutes: 75
+        run: |
+          set -euo pipefail
+          sg incus-admin -c "make test-vm VM_LOGS=$RUNNER_TEMP/deployment"
+          grep -F 'QA Laravel redeployment OK' "$RUNNER_TEMP/deployment/deployment_over_real_ssh_and_acme.log"
+          grep -F 'Boot identity changed' "$RUNNER_TEMP/deployment/reboot.log"
+          echo "QA Laravel row verified after reboot OK"
+      - name: Read only qualification markers
+        if: always()
+        run: |
+          grep -hE '^(QA Laravel|QUALIFIED|test result:|error\[|thread .+ panicked at|assertion .+ failed)' "$RUNNER_TEMP"/deployment/*.log || true
