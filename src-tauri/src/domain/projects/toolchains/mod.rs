@@ -358,7 +358,6 @@ mod tests {
 
     /// Asks whether a system Rust answering `version` builds a project that
     /// declares `rust-version = "1.99"` and holds `files`.
-    #[cfg(unix)]
     async fn fits(files: &[(&str, &str)], tools: &[&str], version: Result<String>) -> bool {
         use crate::domain::projects::generation::scripted_commands::ScriptedCommands;
         use crate::shared::test_exec::write_executable;
@@ -372,28 +371,28 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let system = tempfile::tempdir().unwrap();
         for tool in tools {
-            write_executable(&system.path().join(tool), "#!/bin/sh\nexit 0", 0o755);
+            let program = system.path().join(format!("{tool}{EXE_SUFFIX}"));
+            write_executable(&program, "#!/bin/sh\nexit 0", 0o755);
         }
         let runner = ScriptedCommands::new().result(version);
         let fits = system_rust_fits(root, home.path(), system.path().as_os_str(), &runner)
             .await
             .unwrap();
         for call in runner.calls() {
-            assert_eq!(Path::new(&call.program), system.path().join("rustc"));
+            // Windows completes the name with an extension of `PATHEXT`.
+            let program = Path::new(&call.program).with_extension("");
+            assert_eq!(program, system.path().join("rustc"));
             assert_eq!(call.current_dir.as_deref(), Some(root));
         }
         fits
     }
 
-    #[cfg(unix)]
     const BOTH: &[&str] = &["cargo", "rustc"];
 
-    #[cfg(unix)]
     fn homebrew() -> Result<String> {
         Ok("rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew)\n".into())
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_recent_enough_system_rust_needs_no_rustup() {
         assert!(fits(&[], BOTH, homebrew()).await);
@@ -412,7 +411,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_system_rust_that_cannot_build_the_project_leaves_it_to_rustup() {
         let old = || Ok("rustc 1.85.0 (4d91de4e4 2025-02-17)".into());
