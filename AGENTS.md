@@ -43,7 +43,7 @@ Bun n'est jamais appelé directement : passer par `vp exec bun …` (par exemple
 
 Une seule exception, l'**amorçage des dépendances** : les workflows GitHub Actions, juste après `setup-bun`, et `scripts/prerequisites.sh` appellent `bun install --frozen-lockfile`, parce que `vp` vit dans les dépendances que cette commande installe et n'existe pas encore à ce moment. `bunx vite-plus` ne contourne rien, le package exposant `vp` et `vpr` et non un binaire de son propre nom. Tout ce qui suit l'installation passe par `vp`, et cette exception ne vaut que pour cette étape.
 
-Florian lance lui-même le serveur de développement et les builds. L'agent ne lance jamais `vp dev`, `vp run tauri dev`, `vp run tauri build` ni leurs équivalents.
+L'agent peut lancer le serveur de développement et les builds, `vp dev`, `vp run tauri dev` et `vp run tauri build` compris. Les deux premières ne rendent pas la main tant que l'app tourne : les lancer en arrière-plan.
 
 ## Tests du front
 
