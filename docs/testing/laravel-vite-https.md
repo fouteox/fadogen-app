@@ -65,7 +65,40 @@ It consumes the actual generated environment, including a certificate directory
 with spaces and a dollar sign; checks HTTPS material, HMR host and CORS for the
 three starter entry-point forms; and verifies that production configuration
 resolution does not require local certificate files. It does not certify a
-Safari session, live HMR delivery or certificate trust in the browser.
+Safari session, live HMR delivery or certificate trust in the browser: the
+session below does, and has to be played again by hand.
+
+### Browser session of 2026-12-17
+
+Played on macOS 27.3 with ADR 0030 in place, on three projects the app generated
+from its New project form: native mode, the React, Vue and Livewire starter kits,
+Laravel 13.48.0, laravel-vite-plugin 3.2.1 and vite-plus 1.8.0. They were
+generated just before ADR 0030, so the line the app now writes in `vite.config`,
+`hmr: { host: 'localhost' }`, was added to them by hand. Nothing else in their
+configuration was changed, and `vp dev` was started in each directory.
+
+Safari 27.3 ran with iCloud Private Relay on, driven by the MCP server of its own
+`safaridriver`, which reads the console and the network requests of the page.
+Chrome 159 was the witness, on the React project, driven by Playwright.
+
+| Check                           | Safari, the three kits                              | Chrome, React               |
+| ------------------------------- | --------------------------------------------------- | --------------------------- |
+| Page and its assets from Vite   | all over HTTPS, the assets from `https://localhost` | all over HTTPS              |
+| Console                         | empty                                               | no error and no warning     |
+| Component edited                | new text, page not reloaded                         | new text, page not reloaded |
+| `app.blade.php` edited          | page reloaded                                       | page reloaded               |
+| Open connections cut, then edit | the page reconnects and follows the edit            | not played                  |
+
+The relay takes a project's hostname as it would any public one, so the
+first visit of a project still goes through it, and Safari can then show "This
+Connection Is Not Private". The notice is about the IP address the relay cannot
+hide from the site, not about the certificate. The site is on the loopback
+interface, so continuing reveals nothing outside the machine. The answer of that
+first visit carries the `Alt-Svc` header of ADR 0030, and no later connection of
+the project to the machine went through the relay. The fonts the starter kits
+load from `fonts.bunny.net` are relayed, as any other site is.
+
+A project in container mode was not played.
 
 The implementation uses the native environment support in
 [Laravel Vite's source](https://github.com/laravel/vite-plugin/blob/92c60c801fd472a183d5efb68223d78654b4590e/src/index.ts),
