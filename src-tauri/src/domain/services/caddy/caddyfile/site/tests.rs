@@ -43,6 +43,23 @@ fn native_laravel_servers_route_domain_and_tunnel_to_the_same_loopback_port() {
 }
 
 #[test]
+fn only_the_local_domain_announces_localhost() {
+    // A visitor of the tunnel would look for the site on their own machine.
+    paths::init_test_app_data_dir(tempfile::tempdir().unwrap().keep());
+    let (_ref, targets) = targets_with_state(&[]);
+    let php = project("shop", "/projects/shop", DevMode::Native);
+    let mut rust = project("shop", "/projects/shop", DevMode::Native);
+    rust.server = ProjectServer::LaravelRust;
+    rust.process_port = Some(22451);
+    for app in [php, rust] {
+        let local = project_caddyfile_content(&app, &targets).unwrap().unwrap();
+        assert!(local.contains("Alt-Svc `h3=\"localhost:443\""), "{local}");
+        let tunnel = tunnel_caddyfile_content(&app, "shop.example.com", None, "8.4").unwrap();
+        assert!(!tunnel.contains("Alt-Svc"), "{tunnel}");
+    }
+}
+
+#[test]
 fn a_native_octane_project_is_proxied_to_its_own_server() {
     // ADR 0028: Octane on, in the Native mode, with the ports of a first
     // native start, the project's own FrankenPHP serves it.
@@ -220,6 +237,7 @@ https://my-app.dev.localhost {
             ca local
         }
     }
+    header Alt-Svc `h3=\"localhost:443\"; ma=2592000; persist=1`
     reverse_proxy 127.0.0.1:20001
 }
 ";

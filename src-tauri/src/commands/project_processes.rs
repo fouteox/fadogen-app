@@ -6,7 +6,7 @@ use crate::domain::projects::{
     error::Result as ProjectResult,
     manual::ManualProcess,
     processes::{
-        ProcessView,
+        self, ProcessView,
         plan::{self, Command},
     },
     repository::SqliteProjectRepository,
@@ -321,6 +321,10 @@ pub(crate) fn starter_command(
         Command::Npm(script) => {
             let mut cmd = npm();
             cmd.args(["run", script]);
+            if process.vite {
+                cmd.args(["--", "--config"])
+                    .arg(processes::vite::localhost_config().map_err(ProjectError::from)?);
+            }
             cmd
         }
         Command::CargoRun => {

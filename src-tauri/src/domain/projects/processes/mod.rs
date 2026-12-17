@@ -5,6 +5,7 @@ pub(crate) mod waiting;
 use super::server;
 pub mod plan;
 pub mod sharing;
+pub mod vite;
 
 use crate::domain::services::core::supervised::{Captured, Output, PortHolders};
 use parking_lot::Mutex;
