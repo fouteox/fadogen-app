@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: voiceover-${{ github.ref }}
+  group: parcours-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -36,6 +36,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - platform: linux
+            runner: ubuntu-26.04
+          - platform: windows
+            runner: windows-2025
           - platform: macos
             runner: macos-26
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/edge-readers'
@@ -78,7 +82,7 @@ jobs:
           packages=(libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libcap2-bin xdg-utils
             xvfb xauth dbus-daemon gnome-keyring libnss3-tools pkexec polkitd)
           if [[ "$FADOGEN_E2E_READERS" == 1 ]]; then
-            packages+=(orca at-spi2-core gir1.2-atspi-2.0 python3-gi openbox xdotool)
+            packages+=(orca at-spi2-core gir1.2-atspi-2.0 python3-gi openbox xdotool pulseaudio speech-dispatcher-espeak-ng)
           fi
           for attempt in 1 2 3; do
             if "${apt[@]}" update && "${apt[@]}" install -y --download-only "${packages[@]}"; then
@@ -297,7 +301,7 @@ jobs:
               dbus-run-session -- bash -c '
                 set -euo pipefail
                 printf e2e | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-                xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" bash e2e/readers/display.sh
+                xvfb-run --auto-servernum --server-args="-screen 0 2560x1600x24" env GDK_SCALE=2 bash e2e/readers/display.sh
               '
               ;;
             Windows)

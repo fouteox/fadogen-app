@@ -9,22 +9,46 @@ const TRUNCATED: &str = " [truncated]";
 
 pub(crate) type Output = Arc<parking_lot::Mutex<VecDeque<String>>>;
 
-/// Bound the read itself, including when a child never prints a newline.
-/// Leave room for CRLF and drain the rest of a long line without storing it.
-fn read_line(reader: &mut impl BufRead, bytes: &mut Vec<u8>) -> io::Result<Option<String>> {
+/// Return false for transient progress updates that do not belong in the journal.
+pub(crate) type LineFilter = Arc<dyn Fn(&str, bool) -> bool + Send + Sync>;
+
+/// Cargo rewrites its progress line without a newline. Return on CR immediately,
+/// skipping a possible LF on the next read, even across buffer boundaries.
+/// Other processes retain their original newline framing.
+fn read_line(
+    reader: &mut impl BufRead,
+    bytes: &mut Vec<u8>,
+    progress: bool,
+    after_cr: &mut bool,
+) -> io::Result<Option<String>> {
     bytes.clear();
-    let limit = (LINE_BYTES + 2) as u64;
-    let read = reader.by_ref().take(limit).read_until(b'\n', bytes)?;
-    if read == 0 {
-        return Ok(None);
-    }
-    if bytes.last() == Some(&b'\n') {
-        bytes.pop();
-        if bytes.last() == Some(&b'\r') {
-            bytes.pop();
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+            break;
         }
-    } else if read == LINE_BYTES + 2 {
-        reader.skip_until(b'\n')?;
+        if std::mem::take(after_cr) && chunk[0] == b'\n' {
+            reader.consume(1);
+            continue;
+        }
+        let end = chunk
+            .iter()
+            .position(|&b| b == b'\n' || (progress && b == b'\r'));
+        let length = end.unwrap_or(chunk.len());
+        // Drain even unterminated lines, retaining at most enough space for a trailing CR.
+        bytes.extend_from_slice(&chunk[..length.min(LINE_BYTES + 2 - bytes.len())]);
+        if let Some(i) = end {
+            *after_cr = chunk[i] == b'\r';
+            if !progress && bytes.last() == Some(&b'\r') {
+                bytes.pop();
+            }
+            reader.consume(i + 1);
+            break;
+        }
+        reader.consume(length);
     }
     let text = String::from_utf8_lossy(bytes);
     if text.len() <= LINE_BYTES {
@@ -38,11 +62,19 @@ pub(super) fn collect_output<R: Read + Send + 'static>(
     stream: R,
     prefix: String,
     output: Output,
+    filter: Option<LineFilter>,
+    stderr: bool,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stream);
         let mut bytes = Vec::new();
-        while let Ok(Some(line)) = read_line(&mut reader, &mut bytes) {
+        let mut after_cr = false;
+        while let Ok(Some(line)) =
+            read_line(&mut reader, &mut bytes, filter.is_some(), &mut after_cr)
+        {
+            if filter.as_ref().is_some_and(|accept| !accept(&line, stderr)) {
+                continue;
+            }
             log::info!("{prefix} {line}");
             let mut lines = output.lock();
             if lines.len() >= OUTPUT_LINES {
@@ -59,10 +91,22 @@ mod tests {
 
     fn capture(stream: impl Read + Send + 'static) -> VecDeque<String> {
         let output = Output::default();
-        collect_output(stream, "test".into(), output.clone())
+        collect_output(stream, "test".into(), output.clone(), None, false)
             .join()
             .unwrap();
         output.lock().clone()
+    }
+
+    #[test]
+    fn carriage_returns_publish_immediately_and_crlf_is_one_boundary() {
+        let mut reader = BufReader::with_capacity(1, &b"one\rtwo\r\n\nlast"[..]);
+        let mut after_cr = false;
+        let mut bytes = vec![];
+        let mut next = || read_line(&mut reader, &mut bytes, true, &mut after_cr).unwrap();
+        for line in ["one", "two", "", "last"] {
+            assert_eq!(next().as_deref(), Some(line));
+        }
+        assert_eq!(next(), None);
     }
 
     #[test]

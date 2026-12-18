@@ -19,10 +19,15 @@ func key(_ key: CGKeyCode, _ flags: CGEventFlags) {
 }
 
 let workspace = NSWorkspace.shared
-let action = CommandLine.arguments.last
+let action = CommandLine.arguments[1]
 let readers = workspace.runningApplications.filter { $0.executableURL?.lastPathComponent == "VoiceOver" }
 let active = workspace.isVoiceOverEnabled || !readers.isEmpty
-if action == "begin" {
+if action == "key" {
+    let codes: [String:CGKeyCode] = ["Return":36,"Tab":48,"space":49,"Escape":53]
+    guard let code = codes[CommandLine.arguments.last ?? ""], workspace.frontmostApplication?.executableURL?.lastPathComponent.lowercased() == "fadogen" else {exit(1)}
+    key(code, [])
+    print("sent")
+} else if action == "begin" {
     guard !active else { print("already-on"); exit(0) }
     let launch = Process()
     launch.executableURL = URL(fileURLWithPath: "/usr/bin/open")
@@ -39,8 +44,20 @@ if action == "begin" {
 } else if action == "select" {
     if let front = workspace.frontmostApplication,
        front.bundleIdentifier?.lowercased().contains("voiceover") == true {
-        key(9, [])
-        sleep(2)
+        var elements = [AXUIElementCreateApplication(front.processIdentifier)]
+        var tried = 0
+        while let item = elements.popLast(), tried < 150 {
+            tried += 1
+            var value:CFTypeRef?
+            if AXUIElementCopyAttributeValue(item,kAXTitleAttribute as CFString,&value) == .success, let title = value as? String, ["Use VoiceOver","Turn On VoiceOver","Enable VoiceOver"].contains(title) {
+                AXUIElementPerformAction(item,kAXPressAction as CFString)
+                sleep(2)
+                break
+            }
+            if AXUIElementCopyAttributeValue(item,kAXChildrenAttribute as CFString,&value) == .success, let children = value as? [AXUIElement] {
+                elements += children
+            }
+        }
     }
     guard let app = workspace.runningApplications.first(where: { $0.executableURL?.lastPathComponent.lowercased() == "fadogen" }) else {
         print("no-app")
@@ -73,6 +90,8 @@ if action == "begin" {
         print("no-phrase")
         exit(0)
     }
-    print(phrase.localizedCaseInsensitiveContains("Manage processes") ? "name-present" : "other-speech")
+    let names = ["Invalid port":"Port","Return to manager":"Manage processes"]
+    let target = CommandLine.arguments.last ?? "Manage processes"
+    print(phrase.localizedCaseInsensitiveContains(names[target] ?? target) ? "name-present" : "other-speech")
     board.clearContents()
 }

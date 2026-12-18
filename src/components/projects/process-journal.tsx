@@ -133,7 +133,7 @@ export function useProcessJournal(input: JournalInput, submittedAt?: number) {
     offsets: new Map(),
     snapshots: new Map(),
   }));
-  const next = observeJournal(memory, view.panes, Date.now(), submittedAt);
+  const next = observeJournal(memory, view.panes, Date.now(), submittedAt, input.details.startedAt);
   if (next !== memory) setMemory(next);
   function setSnapshot(name: string, lines?: string[]) {
     setMemory((current) => {

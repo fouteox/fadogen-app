@@ -18,6 +18,7 @@ use crate::domain::projects::server::ProjectServer;
 use crate::domain::projects::service::{
     on_project_registered, on_projects_registered_batch, reconcile_project_caddyfile,
 };
+use crate::domain::projects::toolchains::inventory::{CompilerInfo, CompilerLanguage};
 use crate::domain::projects::toolchains::{self, RustAction, RustStatus};
 use crate::domain::projects::watcher::start_directory_watcher;
 use crate::domain::services::mode::manager::ProjectTarget;
@@ -160,6 +161,12 @@ pub async fn prepare_laravel_cli(id: String, state: State<'_, AppState>) -> Resu
     }
     toolchains::laravel::prepare(true).await?;
     Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_compiler(language: CompilerLanguage) -> Result<Option<CompilerInfo>> {
+    Ok(toolchains::inventory::detect(language).await?)
 }
 
 #[tauri::command]

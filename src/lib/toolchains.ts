@@ -1,7 +1,8 @@
+import type { CompilerLanguage } from "@/bindings";
 import { hasProjectProcesses } from "@/lib/project-server";
 import type { Project } from "@/types";
 
-export type Language = "rust" | "go";
+export type Language = CompilerLanguage;
 
 export function toolchainProjects(projects: Project[], language: Language) {
   return projects

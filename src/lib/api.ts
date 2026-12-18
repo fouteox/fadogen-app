@@ -1,5 +1,12 @@
 import { commands } from "@/bindings";
-import type { AppError, ManualProcess, RustAction, ServiceType, VpComponent } from "@/bindings";
+import type {
+  AppError,
+  CompilerLanguage,
+  ManualProcess,
+  RustAction,
+  ServiceType,
+  VpComponent,
+} from "@/bindings";
 import type {
   AddCustomServerParams,
   AddProviderServerParams,
@@ -212,6 +219,8 @@ export const changeProcess = (id: string, start: boolean, name: string | null) =
     unwrap,
   );
 export const prepareLaravelCli = (id: string) => commands.prepareLaravelCli(id).then(unwrap);
+export const getCompiler = (language: CompilerLanguage) =>
+  commands.getCompiler(language).then(unwrap);
 export const prepareProjectGo = (id: string) => commands.prepareProjectGo(id).then(unwrap);
 export const prepareProjectRust = (id: string, action: RustAction) =>
   commands.prepareProjectRust(id, action).then(unwrap);

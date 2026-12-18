@@ -1,3 +1,4 @@
+import { collectContrast } from "../readers/contrast.ts";
 import path from "node:path";
 import { mkdtempSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -6,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { $, browser, expect } from "@wdio/globals";
 
 import { IDENTITY_TEST, SCREENSHOTS } from "../paths.ts";
+import { checkProcessKeyboard, checkProjectLayout } from "../project-interface.ts";
 
 // A first launch on a machine that never ran Fadogen, in the order a user
 // meets it: the local certificate authority, the onboarding, then every
@@ -459,6 +461,7 @@ describe("first launch", () => {
       const manage = 'button[aria-label="Manage processes"]:not(:disabled)';
       await $(manage).waitForDisplayed();
       await screenshot("project");
+      await collectContrast("project");
       if (process.env.FADOGEN_E2E_READERS === "1") {
         const { probeReaders } = await import("../readers/probe.ts");
         await probeReaders();
@@ -470,11 +473,28 @@ describe("first launch", () => {
       await $('input[name="domain"]').click();
       await $("form").$("button=Save").click();
       await $('input[name="port"][aria-invalid="true"]').waitForExist();
+      await browser.waitUntil(
+        () =>
+          webviewCheck(`
+          const port = document.activeElement;
+          const error = document.getElementById(port.getAttribute('aria-describedby'));
+          return port.matches('input[name="port"]') && port.labels[0]?.textContent.trim() === 'Port'
+            && error?.getAttribute('role') === 'alert' && !!error.textContent.trim();
+        `),
+        { timeout: 5000, timeoutMsg: "Invalid port must receive focus and describe its error" },
+      );
+      await screenshot("project-invalid-port");
+      await collectContrast("project-invalid-port");
       await $('input[name="port"]').setValue("3123");
       await screenshot("project-process");
       await $("form").$("button=Save").click();
       await $('[role="dialog"]').waitForExist({ reverse: true });
-      await $('[role="tab"][title="web"]').waitForDisplayed();
+      await checkProjectLayout(screenshot);
+      await collectContrast("saved");
+      await browser.execute(`document.querySelector('${manage}').focus()`);
+      await $(manage).click();
+      await $('button[aria-label="Edit web"]').waitForDisplayed();
+      await checkProcessKeyboard(screenshot);
       await $(manage).click();
       await $('button[aria-label="Edit web"]').waitForDisplayed();
       const saved = db.prepare("SELECT manual_port FROM projects WHERE id = ?").get("manual-app");

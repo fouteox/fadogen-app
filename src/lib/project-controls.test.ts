@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ProcessView, Project } from "@/bindings";
-import { projectFixture } from "@/test/project";
+import { buildFixture, projectFixture } from "@/test/project";
 import { fullProject, IDENTITY } from "@/test/units";
 import { nativeControls, podJournal, projectIndicator } from "./project-controls";
 import { projectProcesses } from "./project-workspace";
@@ -27,6 +27,7 @@ test("unknown and preparing processes do not expose a second start", () => {
   const watcher: ProcessView = {
     name: "dev:server",
     status: { state: "starting" },
+    build: buildFixture({ errors: 1, problem: { message: "moved value", location: null } }),
     output: ["error[E0382]: moved value"],
   };
   expect(nativeControls(view([watcher]))).toMatchObject({
@@ -42,6 +43,7 @@ test("a compiler error cannot obscure a manual domain server", () => {
       {
         name: "dev:server",
         status: { state: "starting" },
+        build: buildFixture({ errors: 1, problem: { message: "invalid input", location: null } }),
         output: ["error: invalid input", "[nodemon] app crashed"],
       },
       { name: "web", status: { state: "running" }, output: [] },
