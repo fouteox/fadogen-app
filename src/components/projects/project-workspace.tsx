@@ -21,6 +21,8 @@ import { modeQueries } from "@/lib/queries/mode";
 import { membersOwedTheirData } from "@/lib/copy-due";
 import { unitRoleLabel } from "@/lib/units";
 import { cn, getErrorMessage } from "@/lib/utils";
+import { readProjectSpace, saveProjectSpace } from "@/lib/project-space";
+import { isServedByPhp } from "@/lib/project-server";
 import { projectLinks } from "@/lib/project-list";
 import { nativeControls, podJournal, projectIndicator } from "@/lib/project-controls";
 import { projectProcesses, type ProjectSpace } from "@/lib/project-workspace";
@@ -69,11 +71,11 @@ function NativeWorkspace(props: WorkspaceProps) {
   const { rows, live, details } = processesView;
   const octane = useNativeOctaneState(id);
   const restart = useRestartNativeOctane();
-  const versions = usePhpVersions();
+  const versions = usePhpVersions(isServedByPhp(project));
   const { state, phpState, startAction, showStartAll } = nativeControls({
     project,
     processes: processesView,
-    versions: versions.data,
+    versions: versions.isSuccess ? versions.data : undefined,
     octane: octane.data,
     available: processes.isSuccess && (project.manual_port === null || manual.isSuccess),
     preparing,
@@ -234,14 +236,11 @@ function Workspace({
   children: ReactNode;
 }) {
   const { t } = useTranslation();
-  const key = "project-space:" + project.id;
-  const [initial] = useState(() =>
-    localStorage.getItem(key) === "production" ? "production" : "development",
-  );
+  const [initial] = useState(() => readProjectSpace(project.id));
   const active = space ?? initial;
   useEffect(() => {
-    localStorage.setItem(key, active);
-  }, [key, active]);
+    saveProjectSpace(project.id, active);
+  }, [project.id, active]);
   const [sharing, setSharing] = useState(false);
   const [actions, setActions] = useState<HTMLDivElement | null>(null);
   const development = active === "development";

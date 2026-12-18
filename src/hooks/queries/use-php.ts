@@ -6,9 +6,10 @@ import { useRuntimeWithCompanion } from "@/hooks/queries/use-runtime-with-compan
 import { OPERATING_IDS, DOWNLOAD_IDS } from "@/lib/service-ids";
 import type { PhpVersion } from "@/types";
 
-export function usePhpVersions() {
+export function usePhpVersions(enabled = true) {
   return useQuery({
     ...phpQueries.versions(),
+    enabled,
     select: (data: PhpVersion[]) => [...data].sort((a, b) => b.version.localeCompare(a.version)),
   });
 }
