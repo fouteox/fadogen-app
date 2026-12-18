@@ -15,6 +15,49 @@ import { checkProcessKeyboard, checkProjectLayout } from "../project-interface.t
 // running the app. The selectors read the English interface, which the
 // runners' locale selects.
 
+function projectDatabase() {
+  // The native directory picker is outside WebDriver. Seed only the project
+  // in the disposable debug profile, then use the real form and commands.
+  const data =
+    process.platform === "win32"
+      ? process.env.LOCALAPPDATA
+      : process.platform === "darwin"
+        ? path.join(homedir(), "Library", "Application Support")
+        : process.env.XDG_DATA_HOME || path.join(homedir(), ".local", "share");
+  if (!data) throw new Error("Missing local data directory");
+  return new DatabaseSync(path.join(data, "app.fadogen.app.dev", "data", "fadogen.db"), {
+    timeout: 5000,
+  });
+}
+
+async function registerProject(db: DatabaseSync, id: string, server: string) {
+  const now = new Date().toISOString();
+  db.prepare(
+    "INSERT INTO projects (id, name, path, local_url, server, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  ).run(
+    id,
+    id,
+    mkdtempSync(path.join(tmpdir(), `${id}-`)),
+    `https://${id}.dev.localhost`,
+    server,
+    now,
+    now,
+  );
+  await $('[data-sidebar="menu-button"][href="/projects"]').click();
+  await settle("Projects");
+  // A folder registration also announces the new row. Use the actual
+  // project returned by the backend and keep the first-launch session.
+  await browser.execute(async (id: string) => {
+    const { __TAURI_INTERNALS__: tauri } = globalThis as unknown as {
+      __TAURI_INTERNALS__: {
+        invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>;
+      };
+    };
+    const project = await tauri.invoke("get_project", { id });
+    await tauri.invoke("plugin:event|emit", { event: "project:created", payload: { project } });
+  }, id);
+}
+
 let shots = 0;
 
 async function webviewCheck(script: string): Promise<boolean> {
@@ -416,45 +459,54 @@ describe("first launch", () => {
     await showsContent("Servers", ["No servers"]);
   });
 
-  it("adds a domain process on the project page and persists its port", async () => {
-    // The native directory picker is outside WebDriver. Seed only the project
-    // in the disposable debug profile, then use the real form and commands.
-    const data =
-      process.platform === "win32"
-        ? process.env.LOCALAPPDATA
-        : process.platform === "darwin"
-          ? path.join(homedir(), "Library", "Application Support")
-          : process.env.XDG_DATA_HOME || path.join(homedir(), ".local", "share");
-    if (!data) throw new Error("Missing local data directory");
-    const db = new DatabaseSync(path.join(data, "app.fadogen.app.dev", "data", "fadogen.db"), {
-      timeout: 5000,
-    });
-    try {
-      const now = new Date().toISOString();
-      db.prepare(
-        "INSERT INTO projects (id, name, path, local_url, server, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      ).run(
-        "manual-app",
-        "manual-app",
-        mkdtempSync(path.join(tmpdir(), "manual-app-")),
-        "https://manual-app.dev.localhost",
-        "custom",
-        now,
-        now,
-      );
-      await $('[data-sidebar="menu-button"][href="/projects"]').click();
-      await settle("Projects");
-      // A folder registration also announces the new row. Use the actual
-      // project returned by the backend and keep the first-launch session.
-      await browser.execute(async () => {
-        const { __TAURI_INTERNALS__: tauri } = globalThis as unknown as {
-          __TAURI_INTERNALS__: {
-            invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>;
+  for (const language of ["Rust", "Go"]) {
+    it(`keeps the ${language} project and setup action visible at double text size`, async () => {
+      const slug = language.toLowerCase();
+      const db = projectDatabase();
+      try {
+        await registerProject(db, `${slug}-app`, `laravel-${slug}`);
+        await showsContent("Projects", [`${slug}-app`]);
+      } finally {
+        db.close();
+      }
+      await $(`[data-sidebar="menu-button"][href="/${slug}"]`).click();
+      await settle(language);
+      await showsContent(language, [`Prepare ${language}`]);
+      await browser.execute(`
+        const style = document.createElement('style');
+        style.id = 'e2e-toolchain';
+        style.textContent = 'html {font-size: 200% !important}';
+        document.head.append(style);
+        document.querySelector("main li button[aria-describedby]").scrollIntoView({block: "center"});
+      `);
+      try {
+        await screenshot(slug + "-projects-text-200");
+        const readable = await webviewCheck(`
+          const action = document.querySelector('main li button[aria-describedby]');
+          const row = action.closest('li');
+          const link = row.querySelector('a');
+          const label = document.getElementById(action.getAttribute('aria-describedby'));
+          const visible = el => {
+            const box = el.getBoundingClientRect();
+            return box.width >= 24 && box.height >= 24 && box.left >= -1 && box.right <= innerWidth+1 &&
+              el.contains(document.elementFromPoint(box.left + box.width/2, box.top + box.height/2));
           };
-        };
-        const project = await tauri.invoke("get_project", { id: "manual-app" });
-        await tauri.invoke("plugin:event|emit", { event: "project:created", payload: { project } });
-      });
+          return label.textContent === '${slug}-app' && label.scrollWidth <= label.clientWidth + 1
+            && action.textContent.trim() === 'Prepare ${language}' && action.scrollWidth <= action.clientWidth + 1
+            && row.scrollWidth <= row.clientWidth + 1 && visible(link) && visible(action)
+            && link.getBoundingClientRect().bottom <= action.getBoundingClientRect().top + 1;
+        `);
+        expect(readable).toBe(true);
+      } finally {
+        await browser.execute("document.getElementById('e2e-toolchain')?.remove()");
+      }
+    });
+  }
+
+  it("adds a domain process on the project page and persists its port", async () => {
+    const db = projectDatabase();
+    try {
+      await registerProject(db, "manual-app", "custom");
       await showsContent("Projects", ["manual-app"]);
       await $('a[href="/projects/manual-app"]').click();
       const manage = 'button[aria-label="Manage processes"]:not(:disabled)';
