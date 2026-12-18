@@ -296,7 +296,7 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       return i18n.t("Invalid input: {{detail}}", { detail: interp(args.detail) });
     case "rustMissingXcodeTools":
       return i18n.t(
-        "Rust needs the Xcode Command Line Tools. Choose Set up Rust on the project page to install them.",
+        "Rust needs the Xcode Command Line Tools. Open Rust in the sidebar to install them.",
       );
     case "rustMissingCc":
       return i18n.t(
@@ -308,7 +308,7 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       );
     case "rustOutdated":
       return i18n.t(
-        "This project requires Rust {{minimum}} or later. Choose Set up Rust on the project page to update it.",
+        "This project requires Rust {{minimum}} or later. Open Rust in the sidebar to update it.",
         { minimum: interp(args.minimum) },
       );
     case "rustSelectionRequired":

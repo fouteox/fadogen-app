@@ -1,8 +1,15 @@
 import type { ManualProcess, RustAction } from "@/bindings";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useMutationState,
+  useQuery,
+  useQueryClient,
+  type MutationState,
+} from "@tanstack/react-query";
 import * as api from "@/lib/api";
 import { modeKeys, projectKeys } from "@/lib/query-keys";
 import { projectQueries } from "@/lib/queries/projects";
+import { setupKey, type Language } from "@/lib/toolchains";
 import { nativeOctanePollInterval } from "@/lib/native-octane";
 import type { CreateLaravelProjectRequest, CreateSymfonyProjectRequest, Project } from "@/types";
 
@@ -24,16 +31,24 @@ function useUpdateProjectCache() {
   };
 }
 
-export function usePrepareLaravelCli(id: string) {
-  return useMutation({ mutationFn: () => api.prepareLaravelCli(id) });
+// A download can outlive its page. Restore the last setup result when the user returns.
+function useSetup<T, Action = void>(
+  language: Language,
+  id: string,
+  mutationFn: (action: Action) => Promise<T>,
+) {
+  const mutationKey = [...setupKey(language), id];
+  const { mutate } = useMutation({ mutationKey, mutationFn });
+  const latest = useMutationState<MutationState<T>>({ filters: { mutationKey } }).at(-1);
+  return { mutate, status: latest?.status ?? "idle", data: latest?.data, error: latest?.error };
 }
 
 export function usePrepareProjectGo(id: string) {
-  return useMutation({ mutationFn: () => api.prepareProjectGo(id) });
+  return useSetup("go", id, () => api.prepareProjectGo(id));
 }
 
 export function usePrepareProjectRust(id: string) {
-  return useMutation({ mutationFn: (action: RustAction) => api.prepareProjectRust(id, action) });
+  return useSetup("rust", id, (action: RustAction) => api.prepareProjectRust(id, action));
 }
 
 export function useDetectProjectServer() {

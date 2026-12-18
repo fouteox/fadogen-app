@@ -19,6 +19,45 @@ function BrandIcon(props: IconProps) {
   );
 }
 
+export function RustIcon(props: IconProps) {
+  return (
+    <BrandIcon fill="currentColor" {...props}>
+      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2" fill="none" />
+      <circle
+        cx="12"
+        cy="12"
+        r="10.5"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeDasharray="2.06 2.06"
+        fill="none"
+      />
+      <path
+        fillRule="evenodd"
+        d="M5 7h9a3 3 0 0 1 1.8 5.4c1 .4 1.5 1.2 1.5 2.6H19v2h-4c-1.6 0-1.2-3.5-2.6-3.5H10V15h1v2H5v-2h1.7V9H5zm5 2v2.4h3.2a1.2 1.2 0 0 0 0-2.4Z"
+      />
+    </BrandIcon>
+  );
+}
+
+export function GoIcon(props: IconProps) {
+  return (
+    <BrandIcon fill="currentColor" {...props}>
+      <path d="M1 9h5l-1 1H1zm-1 2h4.5l-.4 1H0zm2 2h2v1H2zM14 9l-2.3 1.2A2.8 2.8 0 1 0 11.4 14H9l.6-2.4h5a5.5 5.5 0 1 1-.6-2.6Z" />
+      <ellipse
+        cx="18.5"
+        cy="12"
+        rx="4"
+        ry="4.3"
+        stroke="currentColor"
+        strokeWidth="2.6"
+        fill="none"
+        transform="rotate(35 18.5 12)"
+      />
+    </BrandIcon>
+  );
+}
+
 export function PhpIcon(props: IconProps) {
   return (
     <BrandIcon fill="#777BB4" {...props}>

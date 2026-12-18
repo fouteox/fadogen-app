@@ -1,0 +1,98 @@
+import { Link } from "@tanstack/react-router";
+import { ChevronRight } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { ErrorBanner } from "@/components/error-banner";
+import { GoIcon, RustIcon } from "@/components/icons";
+import { ProjectGo } from "@/components/project-go";
+import { ProjectRust } from "@/components/project-rust";
+import { Toolbar } from "@/components/toolbar";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+import { useProjects } from "@/hooks/queries/use-projects";
+import { toolchainProjects, type Language } from "@/lib/toolchains";
+import { getErrorMessage } from "@/lib/utils";
+
+export function ToolchainPage({ language }: { language: Language }) {
+  const { t } = useTranslation();
+  const projects = useProjects();
+  const rows = toolchainProjects(projects.data ?? [], language);
+  const rust = language === "rust";
+  const Icon = rust ? RustIcon : GoIcon;
+  const ProjectSetup = rust ? ProjectRust : ProjectGo;
+
+  return (
+    <div className="flex flex-1 flex-col">
+      <Toolbar title={rust ? t("Rust") : t("Go")} />
+      <div className="flex-1 space-y-6 overflow-y-auto p-4 text-sm">
+        <section className="divide-y rounded-xl border">
+          <div className="flex items-center gap-4 p-4">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted">
+              <Icon />
+            </div>
+            <div className="space-y-1">
+              <h2 className="text-base font-semibold">
+                {rust ? t("Rust toolchain") : t("Go toolchain")}
+              </h2>
+              <p className="text-muted-foreground">
+                {rust
+                  ? t(
+                      "Fadogen uses rustup or an existing Rust installation. It installs rustup at startup if needed.",
+                    )
+                  : t(
+                      "Fadogen uses your Go installation or downloads Go when you start a project.",
+                    )}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-4 px-4 py-3">
+            <span className="text-muted-foreground">{t("Version files")}</span>
+            <code className="text-[13px]">
+              {rust ? "Cargo.toml · rust-toolchain.toml" : "go.mod"}
+            </code>
+          </div>
+        </section>
+
+        {projects.isPending ? (
+          <p role="status" className="flex items-center gap-2 text-muted-foreground">
+            <Spinner /> {t("Loading...")}
+          </p>
+        ) : projects.isError ? (
+          <div className="space-y-2">
+            <ErrorBanner
+              error={getErrorMessage(projects.error, t("An error occurred. Please try again."))}
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={projects.isFetching}
+              onClick={() => projects.refetch()}
+            >
+              {t("Retry")}
+            </Button>
+          </div>
+        ) : rows.length === 0 ? (
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>{rust ? t("No Rust projects") : t("No Go projects")}</EmptyTitle>
+            </EmptyHeader>
+            <Link to="/projects" className={buttonVariants({ variant: "outline", size: "sm" })}>
+              {t("View projects")} <ChevronRight aria-hidden="true" />
+            </Link>
+          </Empty>
+        ) : (
+          <section className="space-y-2">
+            <h2 className="px-1 font-medium text-muted-foreground">
+              {rust ? t("Rust projects") : t("Go projects")}
+            </h2>
+            <ul className="divide-y rounded-xl border">
+              {rows.map((project) => (
+                <ProjectSetup key={project.id} project={project} />
+              ))}
+            </ul>
+          </section>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -84,6 +84,6 @@ test("an outdated Rust names the version the project needs and where to update i
   await renderWithProviders(<ProjectProcesses id="shop" />, { language: "fr" });
   fireEvent.click(await screen.findByRole("button", { name: "Tout démarrer" }));
   expect((await screen.findByRole("alert")).textContent).toBe(
-    "Ce projet nécessite Rust 1.99 ou une version ultérieure. Choisissez Configurer Rust sur la page du projet pour le mettre à jour.",
+    "Ce projet nécessite Rust 1.99 ou une version ultérieure. Ouvrez Rust dans la barre latérale pour le mettre à jour.",
   );
 });
