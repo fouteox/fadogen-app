@@ -33,7 +33,7 @@ export function ProjectModeSection({ project }: { project: Project }) {
   const status = useModeStatus();
   const modeMutation = useProjectMode(project.id);
   const { data: settings } = useSettings();
-  const updateSettings = useUpdateSettings();
+  const updateSettings = useUpdateSettings({ networkMode: "always" });
   // The pending gesture: which mode it moves to, and the plan the developer
   // decides on. Going Native the plan IS the gesture, going Container it
   // announces what coming back will take (ADR 0025).

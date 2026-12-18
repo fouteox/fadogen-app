@@ -5,6 +5,7 @@ import { ideKeys } from "@/lib/query-keys";
 export const ideQueries = {
   installed: () =>
     queryOptions({
+      networkMode: "always",
       queryKey: ideKeys.installed(),
       queryFn: () => api.detectInstalledIdes(),
     }),

@@ -1,5 +1,5 @@
 import i18n from "i18next";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type NetworkMode, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { enable, disable } from "@tauri-apps/plugin-autostart";
 import * as api from "@/lib/api";
 import { settingsKeys, autostartKeys } from "@/lib/query-keys";
@@ -30,10 +30,11 @@ export function useSettings() {
   });
 }
 
-export function useUpdateSettings() {
+export function useUpdateSettings(options: { networkMode?: NetworkMode } = {}) {
   const queryClient = useQueryClient();
 
   return useMutation({
+    ...options,
     mutationFn: (updates: SettingsUpdate) => api.updateSettings(updates),
     onMutate: async (updates) => {
       await queryClient.cancelQueries({ queryKey: settingsKeys.all });
