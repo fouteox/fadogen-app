@@ -716,6 +716,7 @@ export default interface Resources {
     "Show": "Show",
     "Show logs": "Show logs",
     "Show password": "Show password",
+    "Showing the last known projects. Refresh to use them.": "Showing the last known projects. Refresh to use them.",
     "Signature invalid: {{detail}}": "Signature invalid: {{detail}}",
     "Single-file Livewire components": "Single-file Livewire components",
     "Site details": "Site details",

@@ -17,7 +17,8 @@ import { WatchedDirectoriesDialog } from "@/components/watched-directories-dialo
 import { useProjects, useProjectActivity } from "@/hooks/queries/use-projects";
 import { useCurrentTeam } from "@/hooks/queries/use-teams";
 import { projectLinks, serverActivity } from "@/lib/project-list";
-import { cn } from "@/lib/utils";
+import { useProjectReturn } from "@/components/projects/use-project-return";
+import { cn, getErrorMessage } from "@/lib/utils";
 import { projectQueries } from "@/lib/queries/projects";
 
 export const Route = createFileRoute("/projects/")({
@@ -30,9 +31,10 @@ function ProjectsPage() {
   const { t } = useTranslation();
   const [isDirectoriesDialogOpen, setIsDirectoriesDialogOpen] = useState(false);
 
-  const { data: projects = [], error } = useProjects();
+  const { data: projects = [], error, refetch, isFetching } = useProjects();
 
   const hasNoProjects = projects.length === 0;
+  const restore = useProjectReturn(!error && !hasNoProjects);
   const team = useCurrentTeam();
   const activity = useProjectActivity(!hasNoProjects);
 
@@ -60,11 +62,39 @@ function ProjectsPage() {
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <Toolbar title={t("Projects")} actions={toolbarActions} />
       {error ? (
-        <div className="flex flex-1 items-center justify-center">
-          <p role="alert" className="text-sm text-destructive">
-            {error.message}
-          </p>
-        </div>
+        <>
+          <div className="flex items-center justify-between gap-3 p-4">
+            <div role="alert" className="text-sm">
+              <p className="wrap-anywhere text-destructive">
+                {getErrorMessage(error, t("Operation failed"))}
+              </p>
+              {!hasNoProjects && (
+                <p>{t("Showing the last known projects. Refresh to use them.")}</p>
+              )}
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={isFetching}
+              onClick={() => void refetch()}
+            >
+              {t("Retry")}
+            </Button>
+          </div>
+          {!hasNoProjects && (
+            <ul
+              aria-label={t("Local Projects")}
+              className="min-h-0 flex-1 divide-y overflow-y-auto"
+            >
+              {projects.map(({ id, name, local_url }) => (
+                <li key={id} className="px-4 py-2 text-sm wrap-anywhere">
+                  <strong>{name}</strong>
+                  <p className="text-muted-foreground">{local_url}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
       ) : hasNoProjects ? (
         <Empty>
           <EmptyHeader>
@@ -80,7 +110,7 @@ function ProjectsPage() {
         </Empty>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <ul aria-label={t("Local Projects")} className="divide-y divide-border/70">
+          <ul {...restore} aria-label={t("Local Projects")} className="divide-y divide-border/70">
             {projects.map((project) => (
               <ProjectRow
                 key={project.id}

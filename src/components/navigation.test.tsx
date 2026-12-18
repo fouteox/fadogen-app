@@ -265,6 +265,58 @@ async function closeDialog(name = "Cancel") {
   fireEvent.click(button(name));
   await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
 }
+test("a failed refresh keeps a translated read-only project list and can retry", async () => {
+  let failed = true;
+  const { client } = await mount({
+    response: (cmd) => {
+      if (cmd === "list_projects") {
+        if (failed)
+          throw {
+            kind: "database",
+            message: "Database error: {{detail}}",
+            args: { detail: "locked" },
+          };
+        return [project];
+      }
+    },
+  });
+  client.setQueryData(projectKeys.list(), [project]);
+  await screen.findByText(project.local_url);
+  await client.invalidateQueries({ queryKey: projectKeys.list() });
+  await screen.findByText("Database error: locked");
+  const list = screen.getByRole("list", { name: "Local Projects" });
+  expect(list.textContent).toContain(project.local_url);
+  expect(within(list).queryAllByRole("link")).toHaveLength(0);
+  expect(within(list).queryAllByRole("button")).toHaveLength(0);
+  failed = false;
+  fireEvent.click(button("Retry"));
+  await screen.findByRole("link", { name: /app.dev.localhost/ });
+});
+
+test.each([true, false])(
+  "Back restores the selected project after a list change, still present %p",
+  async (present) => {
+    const { client } = await mount();
+    const other = {
+      ...project,
+      id: "other",
+      name: "Studio",
+      local_url: "https://studio.dev.localhost",
+    };
+    client.setQueryData(projectKeys.list(), [project, other]);
+    client.setQueryData(projectKeys.detail(project.id), project);
+    await screen.findByText(project.local_url);
+    await go(/app · Development/, project.name);
+    client.setQueryData(projectKeys.list(), present ? [other, project] : [other]);
+    fireEvent.click(button("Back"));
+    await screen.findByText(other.local_url);
+    const target = screen.getByRole("link", {
+      name: present ? /app · Development/ : /Studio · Development/,
+    });
+    await waitFor(() => expect(document.activeElement === target).toBe(true));
+  },
+);
+
 test("a server can be reached from its row and all four dialogs cancel back to it or the list", async () => {
   const { client, router } = await mount();
   await go("Servers");
