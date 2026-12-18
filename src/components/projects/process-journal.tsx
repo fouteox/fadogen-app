@@ -80,7 +80,7 @@ function Elapsed({ start }: { start?: number }) {
   );
 }
 
-function ProcessManager({ id, add }: { id: string; add: boolean }) {
+function ProcessManager({ id, add }: { id: string; add: boolean | undefined }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   return (
@@ -90,6 +90,7 @@ function ProcessManager({ id, add }: { id: string; add: boolean }) {
           <Button
             size="icon-sm"
             variant="ghost"
+            disabled={add === undefined}
             title={t("Manage processes")}
             aria-label={t("Manage processes")}
           >
@@ -110,7 +111,7 @@ export interface ProcessPanelProps extends JournalInput {
   error: unknown;
   change: (start: boolean, name?: string) => void;
 
-  add: boolean;
+  add: boolean | undefined;
 
   startedAt?: number;
 }

@@ -1,4 +1,10 @@
-import type { DeploymentEnvironment, DeploymentSite, Server, SiteDeployment } from "@/bindings";
+import type {
+  DeploymentEnvironment,
+  DeploymentSite,
+  Server,
+  SiteDeployment,
+  SiteRequest,
+} from "@/bindings";
 
 /** A pull request's preview, as the server reports it. */
 export type PreviewDeployment = SiteDeployment & { number: number };
@@ -56,14 +62,7 @@ export function siteDefaults(
 ) {
   const taken = deploymentSitesForServer(serverId, sites).map(({ site }) => site);
   const names = new Set(taken.map(({ configuration }) => configuration.id));
-  // A preview environment holds every port of its range.
-  const ports = new Set(
-    taken.flatMap(({ environment, configuration: { bluePort, greenPort } }) =>
-      environment === "preview"
-        ? Array.from({ length: greenPort - bluePort + 1 }, (_, i) => bluePort + i)
-        : [bluePort, greenPort],
-    ),
-  );
+  const ports = heldPorts(taken);
   const preview = environment === "preview";
   const base =
     (
@@ -85,6 +84,40 @@ export function siteDefaults(
   let port = preview ? 19000 : 18080;
   while (!free(port)) port += span;
   return { id, bluePort: port, greenPort: port + span - 1 };
+}
+
+/** The ports a server's sites hold: a preview environment holds every port of its range. */
+function heldPorts(sites: readonly DeploymentSite[]) {
+  return new Set(
+    sites.flatMap(({ environment, configuration: { bluePort, greenPort } }) =>
+      environment === "preview" ? range(bluePort, greenPort) : [bluePort, greenPort],
+    ),
+  );
+}
+
+function range(first: number, last: number) {
+  return Array.from({ length: Math.max(0, last - first + 1) }, (_, i) => first + i);
+}
+
+/** The first field of a site that collides with another site of its server, if any. */
+export function siteConflict(
+  site: SiteRequest,
+  serverId: string,
+  sites: readonly DeploymentSite[],
+  environment: DeploymentEnvironment = "production",
+) {
+  const taken = deploymentSitesForServer(serverId, sites).map(({ site }) => site);
+  if (taken.some(({ configuration: { domain } }) => domain === site.domain)) return "domain";
+  if (taken.some(({ configuration: { id } }) => id === site.id)) return "id";
+  const ports = heldPorts(taken);
+  if (environment === "preview") {
+    if (site.greenPort <= site.bluePort) return "greenPort";
+    const held = range(site.bluePort, site.greenPort).find((port) => ports.has(port));
+    if (held === undefined) return undefined;
+    return held === site.greenPort ? "greenPort" : "bluePort";
+  }
+  if (ports.has(site.bluePort)) return "bluePort";
+  if (ports.has(site.greenPort) || site.bluePort === site.greenPort) return "greenPort";
 }
 
 export function productionState(

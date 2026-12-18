@@ -7,6 +7,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
 import type { DeploymentSite, Server } from "@/bindings";
 import { CopyButton } from "./workspace-controls";
+import { useDeploymentKey, useInstallingDeploymentKey } from "@/hooks/queries/use-deployment-key";
 import * as api from "@/lib/api";
 import { previewsOf, productionState } from "@/lib/deployment-sites";
 import { siteQuery } from "@/lib/queries/deployment";
@@ -58,17 +59,15 @@ function DeployedSite({ site, teamId, server, actions, onLink, workflow }: Props
   );
   const deployed = state === "deployed";
   const removing = state === "removing";
-  const [publicKey, setPublicKey] = useState("");
+  const key = useDeploymentKey(teamId, site.serverId, site.id);
+  const installing = useInstallingDeploymentKey(teamId, site.serverId);
   const [yaml, setYaml] = useState("");
   const operation = useMutation({
-    mutationFn: async (action: "workflow" | "export" | "key") => {
+    mutationFn: async (action: "workflow" | "export") => {
       if (action === "workflow") {
         setYaml(await api.generateSiteWorkflow(site.serverId, site.id));
-      } else if (action === "export") {
-        await api.exportSiteWorkflow(site.serverId, site.id);
       } else {
-        await api.configureSiteDeploymentKey(site.serverId, site.id, publicKey.trim());
-        setPublicKey("");
+        await api.exportSiteWorkflow(site.serverId, site.id);
       }
     },
   });
@@ -181,7 +180,7 @@ function DeployedSite({ site, teamId, server, actions, onLink, workflow }: Props
               teamId={teamId}
               site={site}
               retry={removing}
-              disabled={operation.isPending}
+              disabled={operation.isPending || installing}
             />
           </div>
         )}
@@ -246,26 +245,30 @@ function DeployedSite({ site, teamId, server, actions, onLink, workflow }: Props
                     <Label htmlFor="deploy-key">{t("Dedicated deployment public key")}</Label>
                     <Input
                       id="deploy-key"
-                      value={publicKey}
+                      value={key.publicKey}
                       spellCheck={false}
-                      disabled={operation.isPending}
-                      onChange={(event) => setPublicKey(event.target.value)}
+                      disabled={operation.isPending || installing}
+                      onChange={(event) => key.edit(event.target.value)}
                       placeholder="ssh-ed25519 …"
                     />
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={operation.isPending || !publicKey.trim()}
-                      onClick={() => operation.mutate("key")}
+                      disabled={operation.isPending || installing || !key.publicKey.trim()}
+                      onClick={key.install}
                     >
                       {t("Install restricted deployment key")}
                     </Button>
                   </div>
                 </details>
               )}
-              {operation.isSuccess && operation.variables === "key" && (
+              {installing ? (
+                <p role="status">{t("Installing a deployment key on this server…")}</p>
+              ) : key.result?.status === "success" ? (
                 <p role="status">{t("Deployment key installed.")}</p>
-              )}
+              ) : key.result?.error ? (
+                <FormError message={getErrorMessage(key.result.error, t("Operation failed"))} />
+              ) : null}
               <FormError
                 message={
                   operation.error ? getErrorMessage(operation.error, t("Operation failed")) : null
@@ -296,17 +299,16 @@ function PreviewEnvironment({ site, teamId, server, actions, onLink }: Props) {
   const removing =
     site.removalRequested ||
     runtime.data?.some((entry) => entry.id === site.id && entry.active === "removing");
-  const [publicKey, setPublicKey] = useState("");
+  // Installing the preview key registers the environment, so it needs no deployment first.
+  const key = useDeploymentKey(teamId, site.serverId, site.id);
+  const installing = useInstallingDeploymentKey(teamId, site.serverId);
   const [yaml, setYaml] = useState("");
   const operation = useMutation({
-    mutationFn: async (action: "workflow" | "export" | "key") => {
+    mutationFn: async (action: "workflow" | "export") => {
       if (action === "workflow") {
         setYaml(await api.generateSiteWorkflow(site.serverId, site.id));
-      } else if (action === "export") {
-        await api.exportSiteWorkflow(site.serverId, site.id);
       } else {
-        await api.configureSiteDeploymentKey(site.serverId, site.id, publicKey.trim());
-        setPublicKey("");
+        await api.exportSiteWorkflow(site.serverId, site.id);
       }
     },
   });
@@ -434,7 +436,7 @@ function PreviewEnvironment({ site, teamId, server, actions, onLink }: Props) {
                 teamId={teamId}
                 site={site}
                 retry={!!removing}
-                disabled={operation.isPending}
+                disabled={operation.isPending || installing}
               />
             </div>
           )}
@@ -470,26 +472,30 @@ function PreviewEnvironment({ site, teamId, server, actions, onLink }: Props) {
                 <Label htmlFor="preview-key">{t("Dedicated preview public key")}</Label>
                 <Input
                   id="preview-key"
-                  value={publicKey}
+                  value={key.publicKey}
                   spellCheck={false}
-                  disabled={operation.isPending}
-                  onChange={(event) => setPublicKey(event.target.value)}
+                  disabled={operation.isPending || installing}
+                  onChange={(event) => key.edit(event.target.value)}
                   placeholder="ssh-ed25519 …"
                 />
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={operation.isPending || !publicKey.trim()}
-                  onClick={() => operation.mutate("key")}
+                  disabled={operation.isPending || installing || !key.publicKey.trim()}
+                  onClick={key.install}
                 >
                   {t("Install the preview key")}
                 </Button>
               </div>
             </details>
           )}
-          {operation.isSuccess && operation.variables === "key" && (
+          {installing ? (
+            <p role="status">{t("Installing a deployment key on this server…")}</p>
+          ) : key.result?.status === "success" ? (
             <p role="status">{t("Preview key installed.")}</p>
-          )}
+          ) : key.result?.error ? (
+            <FormError message={getErrorMessage(key.result.error, t("Operation failed"))} />
+          ) : null}
           <FormError
             message={
               operation.error ? getErrorMessage(operation.error, t("Operation failed")) : null
@@ -576,7 +582,7 @@ function UnlinkSite({
             </Button>
             <Button
               variant="destructive"
-              disabled={remove.isPending}
+              disabled={disabled || remove.isPending}
               onClick={() => remove.mutate()}
             >
               {remove.isPending ? t("Working…") : t("Unlink site")}

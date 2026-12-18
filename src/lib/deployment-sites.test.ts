@@ -7,6 +7,7 @@ import {
   productionState,
   projectSites,
   siteDefaults,
+  siteConflict,
 } from "./deployment-sites";
 import { deployed, linked } from "@/test/production";
 import { project } from "@/test/project";
@@ -147,4 +148,57 @@ test("site suggestions step over every port of a preview range", () => {
     bluePort: 18100,
     greenPort: 18101,
   });
+});
+
+test("site conflicts include pending removals and check both host ports across roles", () => {
+  const pending = { ...linked, removalRequested: true };
+  const existing = linked.configuration;
+  const fresh = {
+    ...existing,
+    domain: "fresh.example.com",
+    id: "fresh",
+    bluePort: 19000,
+    greenPort: 19001,
+  };
+  expect(siteConflict(existing, server.id, [pending])).toBe("domain");
+  expect(siteConflict({ ...fresh, id: existing.id }, server.id, [pending])).toBe("id");
+  expect(siteConflict({ ...fresh, bluePort: existing.greenPort }, server.id, [pending])).toBe(
+    "bluePort",
+  );
+  expect(siteConflict({ ...fresh, greenPort: existing.bluePort }, server.id, [pending])).toBe(
+    "greenPort",
+  );
+  expect(siteConflict({ ...fresh, greenPort: fresh.bluePort }, server.id, [])).toBe("greenPort");
+  expect(siteConflict(existing, "another", [pending])).toBeUndefined();
+  expect(siteConflict(existing, server.id, [{ ...linked, removed: true }])).toBeUndefined();
+});
+
+test("a preview range conflicts on any port another site holds, and a range holds them all", () => {
+  const fresh = {
+    ...linked.configuration,
+    domain: "preview.example.com",
+    id: "previews",
+    bluePort: 18070,
+    greenPort: 18089,
+  };
+  expect(siteConflict(fresh, server.id, [linked], "preview")).toBe("bluePort");
+  expect(siteConflict({ ...fresh, greenPort: 18080 }, server.id, [linked], "preview")).toBe(
+    "greenPort",
+  );
+  expect(siteConflict({ ...fresh, greenPort: fresh.bluePort }, server.id, [], "preview")).toBe(
+    "greenPort",
+  );
+  expect(
+    siteConflict({ ...fresh, bluePort: 19000, greenPort: 19019 }, server.id, [linked], "preview"),
+  ).toBeUndefined();
+  const environment = {
+    ...linked,
+    id: "env",
+    environment: "preview" as const,
+    configuration: fresh,
+  };
+  const production = { ...linked.configuration, id: "fresh", domain: "fresh.example.com" };
+  expect(
+    siteConflict({ ...production, bluePort: 18075, greenPort: 18200 }, server.id, [environment]),
+  ).toBe("bluePort");
 });

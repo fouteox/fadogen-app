@@ -3,7 +3,8 @@ import { useTranslation } from "react-i18next";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { DeploymentEnvironment, Project, Server, SiteRequest, Team } from "@/bindings";
 import { linkHttpSite } from "@/lib/api";
-import { siteDefaults } from "@/lib/deployment-sites";
+import { useInstallingDeploymentKey } from "@/hooks/queries/use-deployment-key";
+import { siteConflict, siteDefaults } from "@/lib/deployment-sites";
 import { teamKeys } from "@/lib/query-keys";
 import { getErrorMessage } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -27,6 +28,10 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
   const [environment, setEnvironment] = useState<DeploymentEnvironment>("production");
   // A tunneled server serves no previews: Cloudflare's free certificate covers one level.
   const preview = !!server && !server.tunnel && environment === "preview";
+  const kind = preview ? "preview" : "production";
+  const installing = useInstallingDeploymentKey(team.id, selected);
+  const defaults = siteDefaults(project.name, selected, team.deploymentSites, kind);
+  const [conflict, setConflict] = useState<ReturnType<typeof siteConflict>>();
   const link = useMutation({
     mutationFn: ({
       serverId,
@@ -60,25 +65,39 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
   return (
     <form
       className="space-y-4"
+      onChange={() => {
+        setConflict(undefined);
+        if (link.isError) link.reset();
+      }}
       onSubmit={(event) => {
         event.preventDefault();
-        if (!server || link.isPending) return;
+        if (!server || link.isPending || installing) return;
         const data = new FormData(event.currentTarget);
         const field = (name: string) => String(data.get(name)).trim();
+        const site: SiteRequest = {
+          id: field("id"),
+          projectId: project.id,
+          domain: field("domain").toLowerCase(),
+          repository: field("repository").toLowerCase(),
+          containerPort: Number(field("containerPort")),
+          bluePort: Number(field("bluePort")),
+          greenPort: Number(field("greenPort")),
+          healthPath: field("healthPath"),
+        };
+        const blocked = siteConflict(site, server.id, team.deploymentSites, kind);
+        if (blocked) {
+          setConflict(blocked);
+          const input = event.currentTarget.querySelector<HTMLInputElement>(`[name="${blocked}"]`);
+          const details = input?.closest("details");
+          if (details) details.open = true;
+          input?.focus();
+          return;
+        }
         link.mutate({
           serverId: server.id,
-          environment: preview ? "preview" : "production",
+          site,
+          environment: kind,
           dns01: !server.tunnel && !preview && data.has("dns01"),
-          site: {
-            id: field("id"),
-            projectId: project.id,
-            domain: field("domain").toLowerCase(),
-            repository: field("repository").toLowerCase(),
-            containerPort: Number(field("containerPort")),
-            bluePort: Number(field("bluePort")),
-            greenPort: Number(field("greenPort")),
-            healthPath: field("healthPath"),
-          },
         });
       }}
     >
@@ -113,6 +132,7 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
               autoFocus={servers.length === 1}
               required
               name="domain"
+              {...conflictProps(conflict, "domain")}
               spellCheck={false}
               placeholder={preview ? "preview.example.com" : "app.example.com"}
             />
@@ -125,10 +145,7 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
               id="deploy-environment"
               className="h-9 w-full rounded-md border bg-background px-2 text-sm focus-visible:outline-ring"
               value={environment}
-              onChange={(event) => {
-                link.reset();
-                setEnvironment(event.target.value as DeploymentEnvironment);
-              }}
+              onChange={(event) => setEnvironment(event.target.value as DeploymentEnvironment)}
             >
               <option value="production">{t("Production")}</option>
               <option value="preview">{t("Pull request previews")}</option>
@@ -160,15 +177,11 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
         />
         {server && (
           <SiteOptions
-            key={server.id + ":" + (preview ? "preview" : "production")}
+            key={server.id + ":" + kind}
             server={server}
             preview={preview}
-            initial={siteDefaults(
-              project.name,
-              server.id,
-              team.deploymentSites,
-              preview ? "preview" : "production",
-            )}
+            initial={defaults}
+            conflict={conflict}
           />
         )}
       </fieldset>
@@ -177,12 +190,30 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
           "Linking shares this site with your team. It does not deploy the project or create GitHub secrets.",
         )}
       </p>
+      {installing && <p role="status">{t("Installing a deployment key on this server…")}</p>}
+      {conflict && (
+        <p id="site-conflict" role="alert" className="text-sm text-destructive">
+          {conflict === "domain"
+            ? t("This domain is already linked on this server.")
+            : conflict === "id"
+              ? t("This site name is taken. Try {{name}}.", { name: defaults.id })
+              : preview
+                ? t("Choose a free range of host ports. Try {{first}} to {{last}}.", {
+                    first: defaults.bluePort,
+                    last: defaults.greenPort,
+                  })
+                : t("Choose two different free host ports. Try {{blue}} and {{green}}.", {
+                    blue: defaults.bluePort,
+                    green: defaults.greenPort,
+                  })}
+        </p>
+      )}
       <FormError message={link.error ? getErrorMessage(link.error, t("Operation failed")) : null} />
       <div className="flex justify-end gap-2">
         <Button type="button" variant="outline" disabled={link.isPending} onClick={onCancel}>
           {t("Cancel")}
         </Button>
-        <Button type="submit" disabled={!server || link.isPending}>
+        <Button type="submit" disabled={!server || link.isPending || installing}>
           {link.isPending
             ? t("Linking…")
             : preview
@@ -194,16 +225,29 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
   );
 }
 
+function conflictProps(
+  conflict: ReturnType<typeof siteConflict>,
+  field: NonNullable<ReturnType<typeof siteConflict>>,
+) {
+  return conflict === field ? { "aria-invalid": true, "aria-describedby": "site-conflict" } : {};
+}
+
 function SiteOptions({
   server,
   preview,
   initial,
+  conflict,
 }: {
   server: Server;
   preview: boolean;
   initial: ReturnType<typeof siteDefaults>;
+  conflict: ReturnType<typeof siteConflict>;
 }) {
   const { t } = useTranslation();
+  // Follow fresh suggestions until the user edits each field.
+  const [id, setId] = useState<string>();
+  const [blue, setBlue] = useState<string>();
+  const [green, setGreen] = useState<string>();
   const [dns01, setDns01] = useState(false);
   return (
     <details
@@ -218,7 +262,15 @@ function SiteOptions({
       <div className="mt-4 grid grid-cols-2 gap-3">
         <div className="space-y-2">
           <Label htmlFor="deploy-site">{t("Site name")}</Label>
-          <Input id="deploy-site" required name="id" defaultValue={initial.id} maxLength={48} />
+          <Input
+            id="deploy-site"
+            required
+            name="id"
+            value={id ?? initial.id}
+            onChange={(event) => setId(event.target.value)}
+            {...conflictProps(conflict, "id")}
+            maxLength={48}
+          />
         </div>
         <div className="space-y-2">
           <Label htmlFor="deploy-health">{t("Application readiness path")}</Label>
@@ -248,7 +300,9 @@ function SiteOptions({
               max="65535"
               required
               name="bluePort"
-              defaultValue={initial.bluePort}
+              value={blue ?? initial.bluePort}
+              onChange={(event) => setBlue(event.target.value)}
+              {...conflictProps(conflict, "bluePort")}
             />
           </div>
           <div className="space-y-2">
@@ -262,7 +316,9 @@ function SiteOptions({
               max="65535"
               required
               name="greenPort"
-              defaultValue={initial.greenPort}
+              value={green ?? initial.greenPort}
+              onChange={(event) => setGreen(event.target.value)}
+              {...conflictProps(conflict, "greenPort")}
             />
           </div>
         </div>
