@@ -51,6 +51,7 @@ async function renderSection(
     target?: typeof server;
     sites?: DeploymentSite[];
 
+    install?: Promise<void>;
     member?: boolean;
     noServer?: boolean;
   } = {},
@@ -81,6 +82,7 @@ async function renderSection(
         return [project];
       default:
         actions.push([cmd, args]);
+        if (cmd === "configure_site_deployment_key" && options.install) return options.install;
         if (options.reject?.(cmd)) throw new Error("offline");
         return cmd === "generate_site_workflow" ? "name: demo" : null;
     }
@@ -391,4 +393,107 @@ test("a removal intent published during a failed unlink keeps the confirmation o
   await screen.findByText("Retry removal");
   screen.getByRole("dialog");
   dialog.getByRole("alert");
+});
+
+test("a delayed key installation keeps its server busy across site changes and reports only on its site", async () => {
+  const install = Promise.withResolvers<void>();
+  const other = {
+    ...linked,
+    id: "second",
+    configuration: {
+      ...linked.configuration,
+      id: "second",
+      domain: "second.example.com",
+      bluePort: 18082,
+      greenPort: 18083,
+    },
+  };
+  const { actions } = await renderSection(() => null, "en", {
+    sites: [linked, other],
+    observed: [deployed, { ...deployed, id: other.id, domain: other.configuration.domain }],
+    install: install.promise,
+  });
+  const switchTo = (value: string) =>
+    fireEvent.change(screen.getByLabelText("Select site"), { target: { value } });
+  const key = () => screen.getByLabelText<HTMLInputElement>("Dedicated deployment public key");
+  const submit = "Install restricted deployment key";
+  const busy = "Installing a deployment key on this server…";
+  const done = "Deployment key installed.";
+  key().closest("details")!.open = true;
+  fireEvent.change(key(), { target: { value: "ssh-ed25519 demo" } });
+  click(submit);
+  await screen.findByText(busy);
+  for (const id of [other.id, linked.id]) {
+    switchTo(id);
+    expect(key().disabled).toBe(true);
+    fireEvent.click(screen.getByText("Site details"));
+    expect(button("Unlink site").hasAttribute("disabled")).toBe(true);
+  }
+  switchTo(other.id);
+  install.resolve();
+  await waitFor(() => expect(key().disabled).toBe(false));
+  expect(screen.queryByText(done) === null).toBe(true);
+  switchTo(linked.id);
+  await screen.findByText(done);
+  fireEvent.change(key(), { target: { value: "ssh-ed25519 new" } });
+  expect(screen.queryByText(done) === null).toBe(true);
+  expect(actions).toEqual([
+    ["configure_site_deployment_key", { ...target, publicKey: "ssh-ed25519 demo" }],
+  ]);
+});
+
+const peerSite = {
+  ...linked,
+  configuration: { ...linked.configuration, projectId: "peer", id: "app" },
+};
+
+test("a peer linking a site refreshes untouched defaults without clearing the draft", async () => {
+  const { client, calls, container } = await renderSection(() => linked);
+  const input = (name: string) => screen.getByLabelText<HTMLInputElement>(name);
+  fireEvent.change(input("Domain"), { target: { value: "work.example.com" } });
+  fireEvent.change(input("GHCR repository"), { target: { value: "ghcr.io/acme/app" } });
+  fireEvent.click(input(OPT_IN));
+  client.setQueryData<Team>(teamKeys.currentTeam(), {
+    ...team,
+    servers: [server],
+    deploymentSites: [peerSite],
+  });
+  await waitFor(() => expect(input("Site name").value).toBe("app-2"));
+  expect(input("Blue host port").value).toBe("18082");
+  expect(input("Green host port").value).toBe("18083");
+  fireEvent.submit(container.querySelector("form")!);
+  await waitFor(() => expect(calls.length).toBe(1));
+  expect(calls[0]).toMatchObject({
+    dns01: true,
+    site: {
+      id: "app-2",
+      domain: "work.example.com",
+      repository: "ghcr.io/acme/app",
+      bluePort: 18082,
+      greenPort: 18083,
+    },
+  });
+});
+
+test("a peer claiming a manually entered port reveals the conflict before any IPC", async () => {
+  const { client, calls, container } = await renderSection(() => null);
+  const port = screen.getByLabelText<HTMLInputElement>("Green host port");
+  fireEvent.change(port, { target: { value: "18080" } });
+  const options = port.closest("details")!;
+  options.open = false;
+  client.setQueryData<Team>(teamKeys.currentTeam(), {
+    ...team,
+    servers: [server],
+    deploymentSites: [peerSite],
+  });
+  await waitFor(() =>
+    expect(screen.getByLabelText<HTMLInputElement>("Blue host port").value).toBe("18082"),
+  );
+  fireEvent.submit(container.querySelector("form")!);
+  expect(port.value).toBe("18080");
+  expect(options.open).toBe(true);
+  expect(document.activeElement === port).toBe(true);
+  expect(port.getAttribute("aria-invalid")).toBe("true");
+  expect(screen.getByRole("alert").textContent).toContain("18082 and 18083");
+  expect(calls.length).toBe(0);
 });
