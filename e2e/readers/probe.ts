@@ -351,6 +351,26 @@ export async function probeReaders() {
       via = false;
       await focus(save);
     }
+    if (env.ORCA_VARIANT === "persistent") {
+      await browser.execute(`
+        const form=document.querySelector('[role=dialog] form');
+        const live=document.createElement('p');
+        live.setAttribute('role','alert');
+        live.setAttribute('aria-atomic','true');
+        form.append(live);
+        const observer=new MutationObserver(()=>{
+          const alert=form.querySelector('p[role=alert][id]');
+          if(!alert)return;
+          observer.disconnect();
+          live.className=alert.className;
+          live.id=alert.id;
+          alert.replaceWith(live);
+          live.textContent=alert.textContent;
+        });
+        observer.observe(form,{childList:true});
+        return true;
+      `);
+    }
     await record("Save", save, /\bsave\b/i, via ? "tab" : "dom", offset);
     offset = position();
     via = await nativeKey("Return", save);
@@ -370,6 +390,13 @@ export async function probeReaders() {
       offset,
     );
     offset = position();
+    await delay(4000);
+    const description = spawnSync(
+      "/usr/bin/python3",
+      ["-B", path.join(import.meta.dirname, "description.py")],
+      { timeout: 12000, encoding: "utf8" },
+    );
+    report.description = description.stdout.trim() === "present" ? "present" : "not-confirmed";
     via = await nativeKey("Escape", field("port"));
     if (await browser.execute("return !!document.querySelector('[role=dialog]')")) {
       via = false;
@@ -435,6 +462,23 @@ export async function probeReaders() {
         /65535|between 1|port between/i,
         /manage processes/i,
       ];
+      const tokens = [
+        /invalid/i,
+        /enter a port/i,
+        /between/i,
+        /65[ ,.]?535/i,
+        /sixty.five/i,
+        /required/i,
+        /error/i,
+        /alert/i,
+        /65[ ,.]?536/i,
+      ];
+      report.spokenTokens = JSON.stringify(
+        tokens.map((re) => lines.filter((l) => re.test(l)).length),
+      );
+      report.rangeInDiagnostic = String(
+        /Enter a port between 1 and 65535/i.test(readFileSync(file, "utf8")),
+      );
       let next = 0;
       for (const line of lines) if (sequence[next]?.test(line)) next++;
       report.inOrder = String(next);
