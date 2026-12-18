@@ -132,7 +132,11 @@ export function ProjectModeSection({ project }: { project: Project }) {
             <p className="text-xs text-muted-foreground">
               {project.mode === DEV_MODE.CONTAINER
                 ? t("Served from this project's pod")
-                : t("Served from the PHP-FPM of its version")}
+                : project.manual_port !== null
+                  ? t("Project domain")
+                  : project.octane
+                    ? t("Laravel Octane")
+                    : t("Served from the PHP-FPM of its version")}
             </p>
             {project.mode === DEV_MODE.CONTAINER && (
               <p className="text-xs text-muted-foreground">{containerModeNote(t)}</p>
@@ -147,7 +151,9 @@ export function ProjectModeSection({ project }: { project: Project }) {
                 className="w-32"
                 disabled={isBusy}
               >
-                <SelectValue />
+                <SelectValue>
+                  {project.mode === DEV_MODE.NATIVE ? t("Native") : t("Container")}
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value={DEV_MODE.NATIVE}>{t("Native")}</SelectItem>
