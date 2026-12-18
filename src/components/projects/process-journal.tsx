@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "@tanstack/react-router";
+import { useIsMutating, useQueryClient } from "@tanstack/react-query";
 import { Tabs } from "@base-ui/react/tabs";
 import { Plus, Terminal } from "lucide-react";
 
@@ -14,6 +15,7 @@ import {
   StateIcon,
   type IndicatorState,
 } from "@/components/projects/workspace-controls";
+import { projectKeys } from "@/lib/query-keys";
 import { canStartProcess } from "@/lib/project-workspace";
 import { processJournal, type JournalInput } from "@/lib/process-journal";
 import { cn, getErrorMessage } from "@/lib/utils";
@@ -84,8 +86,18 @@ function Elapsed({ start }: { start?: number }) {
 function ProcessManager({ id, add }: { id: string; add: boolean | undefined }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const client = useQueryClient();
+  const edits = { mutationKey: projectKeys.manual(id) };
+  const writing = useIsMutating(edits) > 0;
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog
+      open={open}
+      onOpenChange={(next, details) => {
+        // Escape can arrive before the first pending render.
+        if (!next && client.isMutating(edits)) details.cancel();
+        else setOpen(next);
+      }}
+    >
       <DialogTrigger
         render={
           <Button
@@ -99,7 +111,7 @@ function ProcessManager({ id, add }: { id: string; add: boolean | undefined }) {
           </Button>
         }
       />
-      <DialogContent>
+      <DialogContent showCloseButton={!writing}>
         <DialogTitle>{t("Manage processes")}</DialogTitle>
         <ManualProcesses id={id} add={add} onDismiss={() => setOpen(false)} />
       </DialogContent>

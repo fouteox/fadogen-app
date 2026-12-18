@@ -224,6 +224,7 @@ type ProcessEdit = { previous: string | null; process: ManualProcess } | { remov
 export function useEditProcess(id: string) {
   const client = useQueryClient();
   return useMutation({
+    mutationKey: projectKeys.manual(id),
     mutationFn: (edit: ProcessEdit) =>
       "remove" in edit
         ? api.removeProjectProcess(id, edit.remove)

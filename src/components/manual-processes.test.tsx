@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { renderWithProviders } from "@/test/render";
+import { projectKeys } from "@/lib/query-keys";
+import { renderWithProviders, testQueryClient } from "@/test/render";
 import { ManualProcesses } from "./manual-processes";
-import type { ManualProcess } from "@/bindings";
+import type { ManualProcess, ProcessView } from "@/bindings";
 
 afterEach(() => clearMocks());
 
@@ -30,7 +31,9 @@ test("a manual process keeps its port and can be renamed and removed", async () 
   fireEvent.click(await screen.findByRole("button", { name: "Edit web" }));
   enter("Process name", "next");
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Remove next" }));
+  const remove = await screen.findByRole("button", { name: "Remove next" });
+  expect(remove.getAttribute("aria-label")).toBe("Remove next");
+  fireEvent.click(remove);
   fireEvent.click(await screen.findByRole("button", { name: "Confirm removal" }));
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Edit next" }) === null).toBe(true),
@@ -84,4 +87,70 @@ test("invalid process values stay editable and never reach the backend", async (
       },
     ],
   ]);
+});
+
+test("the active domain server is protected from a no-op save and a silent stop", async () => {
+  const process: ManualProcess = {
+    name: "web",
+    command: "npm run dev",
+    port: 3000,
+    serves_domain: true,
+  };
+  const writes: unknown[] = [];
+  const client = testQueryClient();
+  client.setQueryData(projectKeys.manual("app"), [process]);
+  client.setQueryData<ProcessView[]>(projectKeys.processes("app"), [
+    { name: "web", status: { state: "running" }, output: ["ready"] },
+  ]);
+  mockIPC((cmd, args) => {
+    if (cmd === "project_processes") return [];
+    if (cmd === "manual_processes") return [process];
+    writes.push(args);
+    return null;
+  });
+  await renderWithProviders(<ManualProcesses id="app" />, { client });
+  fireEvent.click(screen.getByRole("button", { name: "Edit web" }));
+  const save = screen.getByRole("button", { name: "Save" });
+  expect(save.hasAttribute("disabled")).toBe(true);
+  fireEvent.change(screen.getByLabelText("Port"), { target: { value: "03000" } });
+  expect(save.hasAttribute("disabled")).toBe(true);
+  fireEvent.submit(save.closest("form")!);
+  expect(screen.queryByRole("status") === null).toBe(true);
+  fireEvent.change(screen.getByLabelText("Command"), { target: { value: "npm run preview" } });
+  expect(screen.getByRole("status").textContent).toContain("project domain");
+  const stop = screen.getByRole("button", { name: "Save and stop" });
+  expect(stop.hasAttribute("disabled")).toBe(false);
+  expect(writes).toEqual([]);
+  fireEvent.click(stop);
+  await screen.findByRole("button", { name: "Edit web" });
+  expect(writes).toEqual([
+    { id: "app", previous: "web", process: { ...process, command: "npm run preview" } },
+  ]);
+});
+
+test("editing and removing from a long list restores the invoking row on cancel", async () => {
+  const stored: ManualProcess[] = Array.from({ length: 20 }, (_, i) => ({
+    name: `Équipe 日本語 ${i}`,
+    command: "npm run dev",
+    port: 3000 + i,
+    serves_domain: false,
+  }));
+  mockIPC((cmd) => (cmd === "manual_processes" ? stored : []));
+  await renderWithProviders(<ManualProcesses id="app" />, { language: "fr" });
+  for (const index of [0, 19]) {
+    const name = stored[index].name;
+    const edit = await screen.findByRole("button", { name: "Modifier " + name });
+    fireEvent.click(edit);
+    expect(document.activeElement === screen.getByLabelText("Nom du processus")).toBe(true);
+    expect(screen.queryByRole("button", { name: "Ajouter un processus" }) === null).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Annuler" }));
+    expect(document.activeElement === edit).toBe(true);
+    const remove = screen.getByRole("button", { name: "Retirer " + name });
+    fireEvent.click(remove);
+    const cancel = screen.getByRole("button", { name: "Annuler" });
+    expect(document.activeElement === cancel).toBe(true);
+    expect(screen.queryByRole("button", { name: "Démarrer" }) === null).toBe(true);
+    fireEvent.click(cancel);
+    expect(document.activeElement === remove).toBe(true);
+  }
 });

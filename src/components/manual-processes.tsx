@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ManualProcess } from "@/bindings";
 import { Button } from "@/components/ui/button";
@@ -9,10 +9,25 @@ import {
   useProcessAction,
   useProjectProcesses,
 } from "@/hooks/queries/use-projects";
-import { parsePort } from "@/lib/port-input";
+import { manualProcessEdit, type ProcessDraft } from "@/lib/manual-process";
 import { getErrorMessage } from "@/lib/utils";
 
-type Editor = { kind: "form"; original?: ManualProcess } | { kind: "remove"; name: string };
+type Editor =
+  | { kind: "form"; original?: ManualProcess; draft: ProcessDraft }
+  | { kind: "remove"; name: string };
+
+function formEditor(original?: ManualProcess): Editor {
+  return {
+    kind: "form",
+    original,
+    draft: {
+      name: original?.name ?? "",
+      command: original?.command ?? "",
+      port: original?.port?.toString() ?? "",
+      serves_domain: original?.serves_domain ?? false,
+    },
+  };
+}
 
 export function ManualProcesses({
   id,
@@ -30,9 +45,20 @@ export function ManualProcesses({
   const edit = useEditProcess(id);
   // A save can refresh the list before its completion callback dismisses the form.
   const [addingFirst] = useState(add);
-  const [editor, setEditor] = useState<Editor | undefined>(
-    addingFirst ? { kind: "form" } : undefined,
-  );
+  const [editor, setEditor] = useState<Editor | undefined>(addingFirst ? formEditor() : undefined);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const open = (button: HTMLButtonElement, next: Editor) => {
+    trigger.current = button;
+    setEditor(next);
+  };
+  useLayoutEffect(() => {
+    if (!editor && trigger.current) {
+      const target = trigger.current.isConnected ? trigger.current : addButton.current;
+      target?.focus();
+      trigger.current = null;
+    }
+  }, [editor]);
   const errorId = useId();
   const [invalid, setInvalid] = useState<{ field: string; message: string }>();
   const validation = (field: string) =>
@@ -43,92 +69,101 @@ export function ManualProcesses({
     edit.reset();
     if (addingFirst) onDismiss?.();
   };
-  const failure = list.error ?? action.error ?? edit.error;
-  const original = editor?.kind === "form" ? editor.original : undefined;
+  const failure = edit.error ?? list.error ?? action.error;
+  const form =
+    editor?.kind === "form"
+      ? manualProcessEdit(editor.draft, editor.original, views.isSuccess ? views.data : undefined)
+      : undefined;
+  const update = (patch: Partial<ProcessDraft>) => {
+    if (editor?.kind !== "form") return;
+    if (
+      invalid &&
+      (invalid.field in patch || (invalid.field === "port" && "serves_domain" in patch))
+    )
+      setInvalid(undefined);
+    setEditor({ ...editor, draft: { ...editor.draft, ...patch } });
+  };
   return (
     <section className="space-y-3">
-      {list.data?.map((entry) => (
-        <div
-          key={entry.name}
-          role="group"
-          aria-label={entry.name}
-          className="flex flex-wrap items-center gap-2 wrap-anywhere"
-        >
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-medium">
-              {entry.name}{" "}
-              {entry.port && <span className="text-muted-foreground">:{entry.port}</span>}
-            </p>
-            <code className="block truncate text-xs">{entry.command}</code>
-            {entry.serves_domain && (
-              <p className="text-xs text-muted-foreground">{t("Project domain")}</p>
+      <div hidden={!!editor} className="space-y-3">
+        {list.data?.map((entry) => (
+          <div
+            key={entry.name}
+            role="group"
+            aria-label={entry.name}
+            className="flex flex-wrap items-center gap-2 wrap-anywhere"
+          >
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium">
+                {entry.name}{" "}
+                {entry.port && <span className="text-muted-foreground">:{entry.port}</span>}
+              </p>
+              <code className="block truncate text-xs">{entry.command}</code>
+              {entry.serves_domain && (
+                <p className="text-xs text-muted-foreground">{t("Project domain")}</p>
+              )}
+            </div>
+            {!views.data?.some(({ name }) => name === entry.name) && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={action.isPending || edit.isPending}
+                onClick={() => action.mutate({ start: true, name: entry.name })}
+              >
+                {t("Start")}
+              </Button>
             )}
-          </div>
-          {!views.data?.some(({ name }) => name === entry.name) && (
             <Button
               size="sm"
-              variant="outline"
-              disabled={action.isPending || edit.isPending}
-              onClick={() => action.mutate({ start: true, name: entry.name })}
+              variant="ghost"
+              aria-label={t("Edit {{name}}", entry)}
+              onClick={(event) => open(event.currentTarget, formEditor(entry))}
             >
-              {t("Start")}
+              {t("Edit")}
             </Button>
-          )}
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={!!editor}
-            aria-label={t("Edit {{name}}", entry)}
-            onClick={() => setEditor({ kind: "form", original: entry })}
-          >
-            {t("Edit")}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={!!editor}
-            aria-label={t("Remove {{name}}", entry)}
-            onClick={() => setEditor({ kind: "remove", name: entry.name })}
-          >
-            {t("Remove")}
-          </Button>
-        </div>
-      ))}
-      {!editor && (
-        <Button size="sm" variant="outline" onClick={() => setEditor({ kind: "form" })}>
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label={`${t("Remove")} ${entry.name}`}
+              onClick={(event) => open(event.currentTarget, { kind: "remove", name: entry.name })}
+            >
+              {t("Remove")}
+            </Button>
+          </div>
+        ))}
+        <Button
+          ref={addButton}
+          size="sm"
+          variant="outline"
+          onClick={(event) => open(event.currentTarget, formEditor())}
+        >
           {t("Add process")}
         </Button>
-      )}
+      </div>
       {editor?.kind === "remove" && (
         <div className="space-y-2 rounded-md border p-3">
-          <p>{t("Stop and remove {{name}}?", { name: editor.name })}</p>
+          <p className="wrap-anywhere">{t("Stop and remove {{name}}?", { name: editor.name })}</p>
           <Button
             size="sm"
             disabled={edit.isPending}
             variant="destructive"
             onClick={() => edit.mutate({ remove: editor.name }, { onSuccess: close })}
           >
-            {t("Confirm removal")}
+            {edit.isPending ? t("Removing...") : t("Confirm removal")}
           </Button>
-          <Button size="sm" variant="ghost" disabled={edit.isPending} onClick={close}>
+          <Button autoFocus size="sm" variant="ghost" disabled={edit.isPending} onClick={close}>
             {t("Cancel")}
           </Button>
         </div>
       )}
-      {editor?.kind === "form" && (
+      {editor?.kind === "form" && form && (
         <form
           className="space-y-3 rounded-md border p-3 text-sm"
           noValidate
-          onChange={() => setInvalid(undefined)}
           onSubmit={(event) => {
             event.preventDefault();
-            if (edit.isPending) return;
-            const form = new FormData(event.currentTarget);
-            const name = String(form.get("name")).trim();
-            const command = String(form.get("command")).trim();
-            const input = String(form.get("port"));
-            const port = parsePort(input);
-            const serves_domain = form.has("domain");
+            if (edit.isPending || form.unchanged) return;
+            const { name, command } = form.process;
             function reject(field: string, message: string) {
               setInvalid({ field, message });
               event.currentTarget.querySelector<HTMLInputElement>(`[name="${field}"]`)?.focus();
@@ -140,12 +175,11 @@ export function ManualProcesses({
                 t("Use a process name without control characters or the dev: prefix."),
               );
             if (!command) return reject("command", t("This field is required."));
-            if ((input || serves_domain) && port === null)
-              return reject("port", t("Enter a port between 1 and 65535."));
+            if (form.invalidPort) return reject("port", t("Enter a port between 1 and 65535."));
             edit.mutate(
               {
-                previous: original?.name ?? null,
-                process: { name, command, port, serves_domain },
+                previous: editor.original?.name ?? null,
+                process: form.process,
               },
               { onSuccess: close },
             );
@@ -154,7 +188,14 @@ export function ManualProcesses({
           <fieldset disabled={edit.isPending} className="space-y-3">
             <label className="block">
               {t("Process name")}
-              <Input name="name" {...validation("name")} required defaultValue={original?.name} />
+              <Input
+                name="name"
+                autoFocus
+                {...validation("name")}
+                required
+                value={editor.draft.name}
+                onChange={(event) => update({ name: event.target.value })}
+              />
             </label>
             <label className="block">
               {t("Command")}
@@ -162,7 +203,8 @@ export function ManualProcesses({
                 name="command"
                 {...validation("command")}
                 required
-                defaultValue={original?.command}
+                value={editor.draft.command}
+                onChange={(event) => update({ command: event.target.value })}
                 placeholder="npm run dev"
               />
             </label>
@@ -172,11 +214,18 @@ export function ManualProcesses({
                 name="port"
                 inputMode="numeric"
                 {...validation("port")}
-                defaultValue={original?.port ?? ""}
+                value={editor.draft.port}
+                required={editor.draft.serves_domain}
+                onChange={(event) => update({ port: event.target.value })}
               />
             </label>
             <label className="flex items-center gap-2">
-              <input name="domain" type="checkbox" defaultChecked={original?.serves_domain} />
+              <input
+                name="domain"
+                type="checkbox"
+                checked={editor.draft.serves_domain}
+                onChange={(event) => update({ serves_domain: event.target.checked })}
+              />
               {t("Serve on the project domain")}
             </label>
           </fieldset>
@@ -185,8 +234,15 @@ export function ManualProcesses({
               {invalid.message}
             </p>
           )}
-          <Button size="sm" type="submit" disabled={edit.isPending}>
-            {t("Save")}
+          {form.stopsProcess && (
+            <p role="status" className="text-sm text-warning">
+              {editor.original?.serves_domain
+                ? t("Saving stops this server. The project domain may become unavailable.")
+                : t("Saving stops this process. Start it again to apply your changes.")}
+            </p>
+          )}
+          <Button size="sm" type="submit" disabled={edit.isPending || form.unchanged}>
+            {edit.isPending ? t("Saving...") : form.stopsProcess ? t("Save and stop") : t("Save")}
           </Button>
           <Button size="sm" type="button" variant="ghost" disabled={edit.isPending} onClick={close}>
             {t("Cancel")}

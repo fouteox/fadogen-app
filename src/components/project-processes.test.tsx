@@ -16,7 +16,12 @@ afterEach(async () => {
   await i18n.changeLanguage("en");
 });
 const project: Project = { ...projectFixture(), id: "shop", server: "laravel-rust" };
-async function mount(views: ProcessView[], language = "en", failure?: AppError) {
+async function mount(
+  views: ProcessView[],
+  language = "en",
+  failure?: AppError,
+  save?: () => Promise<null>,
+) {
   const calls: unknown[] = [];
   let stored: ManualProcess[] = [];
   const client = testQueryClient();
@@ -30,6 +35,7 @@ async function mount(views: ProcessView[], language = "en", failure?: AppError) 
     if (cmd === "project_processes") return views;
     if (cmd === "manual_processes") return stored;
     if (cmd === "save_project_process") {
+      if (save) return save();
       stored = [(args as { process: ManualProcess }).process];
       return null;
     }
@@ -175,4 +181,40 @@ test("saving the first process closes the form and reopening the manager lists i
   });
   await screen.findByRole("button", { name: "Edit web" });
   screen.getByRole("button", { name: "Remove web" });
+});
+
+test("Escape cannot hide a rejected save and the draft stays editable", async () => {
+  const pending = Promise.withResolvers<null>();
+  await mount([], "en", undefined, () => pending.promise);
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Manage processes" }));
+  });
+  const name = await screen.findByLabelText<HTMLInputElement>("Process name");
+  fireEvent.change(name, { target: { value: "Web 日本語" } });
+  const command = screen.getByLabelText<HTMLInputElement>("Command");
+  fireEvent.change(command, { target: { value: "npm run dev" } });
+  const port = screen.getByLabelText<HTMLInputElement>("Port");
+  fireEvent.change(port, { target: { value: "03000" } });
+  const escape = () =>
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape", code: "Escape" });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    escape();
+  });
+  const saving = await screen.findByRole("button", { name: "Saving..." });
+  expect(saving.hasAttribute("disabled")).toBe(true);
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Close" }) === null).toBe(true));
+  escape();
+  pending.reject(new Error("Port in use"));
+  expect((await screen.findByRole("alert")).textContent).toContain("Port in use");
+  expect(name.value).toBe("Web 日本語");
+  expect(command.value).toBe("npm run dev");
+  expect(port.value).toBe("03000");
+  fireEvent.change(port, { target: { value: "3001" } });
+  expect(port.value).toBe("3001");
+  await screen.findByRole("button", { name: "Close" });
+  await act(async () => {
+    escape();
+  });
+  await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
 });
