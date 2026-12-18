@@ -36,6 +36,23 @@ test("the server always comes first, without inventing Vite or a queue on first 
   expect(custom.rows).toEqual([web]);
   expect(custom.server).toBe(web);
   expect(custom.live).toBe(true);
+
+  const failed: ProcessView = {
+    name: "dev:server",
+    output: ["error: invalid input"],
+    status: { state: "exited", reason: "compiler error" },
+  };
+  const override = projectProcesses(
+    { ...rust, manual_port: 3000 },
+    [failed, web],
+    [{ ...manual, name: "web", port: 3000, serves_domain: true }],
+  );
+  expect(override.server).toBe(web);
+  expect(override.rows).toEqual([web, failed]);
+  expect(override.details.problem?.message).toBe("invalid input");
+  const waiting = projectProcesses({ ...rust, manual_port: 3000 }, [failed], []);
+  expect(waiting.server).toBeUndefined();
+  expect(waiting.rows).toEqual([failed]);
 });
 
 test("real Cargo counts do not pollute the journal or survive a new build", () => {

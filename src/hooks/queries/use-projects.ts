@@ -157,10 +157,11 @@ export function useSetSharingPassword() {
   return useMutation({
     mutationFn: ({ projectId, enabled }: { projectId: string; enabled: boolean }) =>
       api.setSharingPassword(projectId, enabled),
-    onSuccess: (_data, { projectId }) => {
-      queryClient.invalidateQueries({ queryKey: projectKeys.list() });
-      queryClient.invalidateQueries({ queryKey: projectKeys.detail(projectId) });
-    },
+    onSuccess: (_data, { projectId }) =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: projectKeys.list() }),
+        queryClient.invalidateQueries({ queryKey: projectKeys.detail(projectId) }),
+      ]),
   });
 }
 

@@ -3,8 +3,13 @@ import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/re
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { deployed, linked, workflowFixture } from "@/test/production";
+import { project } from "@/test/project";
+import { team } from "@/test/team";
+import { server } from "@/test/server";
+import { teamKeys } from "@/lib/query-keys";
+import { siteQuery } from "@/lib/queries/deployment";
 import type { WorkflowAction, ProductionWorkflow } from "@/lib/production-workflow";
-import { WorkflowPanel } from "./production-workflow";
+import { ProjectProduction } from "./project-production";
 
 afterEach(() => {
   cleanup();
@@ -20,12 +25,18 @@ async function mount(workflow: ProductionWorkflow) {
     return null;
   });
   const client = testQueryClient();
+  client.setQueryData(teamKeys.currentTeam(), {
+    ...team,
+    servers: [server],
+    deploymentSites: [linked],
+  });
+  client.setQueryData(siteQuery(team.id, server.id).queryKey, [deployed]);
   const actions = document.createElement("div");
   actions.id = "workflow-toolbar";
   document.body.append(actions);
   await renderWithProviders(
-    <WorkflowPanel
-      domain={linked.configuration.domain}
+    <ProjectProduction
+      project={project}
       actions={actions}
       workflow={{
         ...workflow,
@@ -33,9 +44,7 @@ async function mount(workflow: ProductionWorkflow) {
           calls.push(action);
         },
       }}
-    >
-      <span>{deployed.image}</span>
-    </WorkflowPanel>,
+    />,
     { client },
   );
   return { calls, commands };
@@ -56,7 +65,7 @@ test("cancel targets the current build and never invokes an SSH deployment", asy
 test("during rollout the current image remains visible and cancellation is explained", async () => {
   await mount({ ...workflowFixture(), canCancel: false });
   screen.getByText("Cancellation is unavailable during rollout.");
-  screen.getByText(deployed.image);
+  screen.getByTitle(deployed.image);
   expect(screen.queryByRole("button", { name: "Cancel" }) === null).toBe(true);
 });
 
@@ -64,7 +73,7 @@ test("a failed workflow offers a precise retry", async () => {
   const { calls } = await mount(workflowFixture("failed"));
   screen.getByText("Deployment failed");
   screen.getByText("Build and publish");
-  screen.getByText(deployed.image);
+  screen.getByText("Still serving");
   screen.getByText("Current version");
   screen.getByText("Duration");
   within(screen.getByText("Build and publish").closest("section")!).getByRole("button", {
@@ -94,6 +103,12 @@ test("restore excludes the active digest and discloses the next push before disp
     expect(calls).toEqual([{ kind: "restore", digest: "sha256:" + "a".repeat(64) }]),
   );
   expect(commands).toHaveLength(0);
+});
+
+test("a workflow from another site never replaces this site's controls", async () => {
+  await mount({ ...workflowFixture(), siteId: "other" });
+  button("Generate workflow");
+  expect(screen.queryByRole("button", { name: "Deploy" }) === null).toBe(true);
 });
 
 test.each([

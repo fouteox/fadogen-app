@@ -24,7 +24,7 @@ export function ProjectRow({ project, activity }: ProjectRowProps) {
         <span className="ml-auto max-w-1/2 truncate text-xs text-muted-foreground">
           {project.local_url}
         </span>
-        {activity && (
+        {(activity?.state === "running" || activity?.state === "starting") && (
           <span className="shrink-0 text-xs text-muted-foreground">
             {activity.state === "running" ? t("Running") : t("Starting")}
           </span>

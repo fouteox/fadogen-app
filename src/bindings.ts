@@ -317,7 +317,7 @@ export const commands = {
 	detectProjectServer: (id: string) => typedError<Project, AppError>(__TAURI_INVOKE("detect_project_server", { id })),
 	prepareProjectRust: (id: string, action: RustAction) => typedError<RustStatus, AppError>(__TAURI_INVOKE("prepare_project_rust", { id, action })),
 	prepareProjectGo: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("prepare_project_go", { id })),
-	projectActivity: () => __TAURI_INVOKE<{ [key in string]: Status }>("project_activity"),
+	projectActivity: () => __TAURI_INVOKE<{ [key in string]: ProjectActivity }>("project_activity"),
 	projectProcesses: (id: string) => __TAURI_INVOKE<ProcessView[]>("project_processes", { id }),
 	projectProxyNotice: (id: string) => typedError<{
 	path: string,
@@ -1547,6 +1547,11 @@ export type Project = {
 	created_at: string,
 	/**  When the project was last updated. */
 	updated_at: string,
+};
+
+export type ProjectActivity = {
+	compiled: Status | null,
+	ports: { [key in number]: Status },
 };
 
 export type ProjectCreated = {

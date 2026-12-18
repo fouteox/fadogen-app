@@ -1,4 +1,12 @@
-import type { DeploymentSite, PhpVersion, Project, Status, UnitStatus } from "@/bindings";
+import { isServedByPhp } from "./project-server";
+import type {
+  ProjectActivity,
+  DeploymentSite,
+  PhpVersion,
+  Project,
+  Status,
+  UnitStatus,
+} from "@/bindings";
 import { projectSites } from "@/lib/deployment-sites";
 import { projectUnitPanel, unitTone } from "@/lib/units";
 
@@ -48,4 +56,13 @@ export function podRowState(units: UnitStatus[] | null, identity?: string): RowS
   const php = members.find((member) => member.role === "php");
   if (!php) return "unknown";
   return php.unit.active ? "running" : "failed";
+}
+
+// Only the process behind this project's local domain can make its Open action available.
+export function serverActivity(project: Project, activity?: ProjectActivity): Status | undefined {
+  if (isServedByPhp(project)) return undefined;
+  // Match native_upstream, including Go or Rust projects with a manual override.
+  return project.manual_port !== null
+    ? activity?.ports[project.manual_port]
+    : (activity?.compiled ?? undefined);
 }
