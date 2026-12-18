@@ -331,7 +331,6 @@ export async function probeReaders(variant: string) {
     for (const [prev, next, label] of [
       ["name", "command", "Command"],
       ["command", "port", "Port"],
-      ["port", "domain", "Serve on the project domain"],
     ] as const) {
       offset = position();
       via = await nativeKey("Tab", field(prev));
@@ -344,24 +343,38 @@ export async function probeReaders(variant: string) {
       if (next === "port") await fill("port", "65536");
     }
 
-    const save = '[role="dialog"] button[type="submit"]';
-    offset = position();
-    via = await nativeKey("Tab", field("domain"));
-    if (!(await matches(save))) {
-      via = false;
-      await focus(save);
+    if (variant !== "direct") {
+      await browser.execute(`
+        const port = document.activeElement;
+        if (!port.matches("input[name=port]")) return false;
+        const holder = port.parentElement;
+        if ("${variant}" === "container") {
+          holder.setAttribute('aria-live', 'assertive');
+          return true;
+        }
+        const message = holder.querySelector("p") || document.createElement('p');
+        message.setAttribute('role','alert');
+        message.setAttribute('aria-atomic','true');
+        if ("${variant}" === "primed") holder.append(message);
+        const observer = new MutationObserver(() => {
+          const error = document.getElementById(port.getAttribute("aria-describedby"));
+          if(!error) return;
+          observer.disconnect();
+          if ("${variant}" === "added") error.setAttribute("role","alert");
+          else {
+            message.className=error.className;
+            message.id=error.id;
+            error.replaceWith(message);
+            message.textContent=error.textContent;
+          }
+        });
+        observer.observe(holder,{childList:true});
+        return true;
+      `);
+      await delay(700);
     }
-    await record("Save", save, /\bsave\b/i, via ? "tab" : "dom", offset);
     offset = position();
-    via = await nativeKey("Return", save);
-    if (
-      !(await browser.execute(
-        `return !!document.querySelector('input[aria-invalid="true"][name="port"]')`,
-      ))
-    ) {
-      via = false;
-      await $(save).click();
-    }
+    via = await nativeKey("Return", field("port"));
     await record(
       "Invalid port",
       'input[name="port"][aria-invalid="true"]',
@@ -431,10 +444,8 @@ export async function probeReaders(variant: string) {
         /manage processes/i,
         /process name/i,
         /command/i,
-        /port/i,
-        /serve on the project domain/i,
-        /save/i,
-        /65[ ,.]*535|between 1|port between/i,
+        /65[ ,.]*535/i,
+        /invalid|whole number/i,
         /manage processes/i,
       ];
       let next = 0;
@@ -442,38 +453,41 @@ export async function probeReaders(variant: string) {
       report.inOrder = String(next);
       report.position = lines
         .filter((l) =>
-          /manage processes|process name|command|port|serve on the project domain|save|invalid|65[ ,.]?535/i.test(
+          /manage processes|process name|command|port|serve on the project domain|save|invalid|whole number|65[ ,.]?535/i.test(
             l,
           ),
         )
         .map((l) =>
           /65[ ,.]?535/i.test(l)
             ? "range"
-            : /invalid/i.test(l)
-              ? "invalid"
-              : /port/i.test(l)
-                ? "port"
-                : /save/i.test(l)
-                  ? "save"
-                  : /manage processes/i.test(l)
-                    ? "manage"
-                    : "field",
+            : /whole number/i.test(l)
+              ? "guidance"
+              : /invalid/i.test(l)
+                ? "invalid"
+                : /port/i.test(l)
+                  ? "port"
+                  : /save/i.test(l)
+                    ? "save"
+                    : /manage processes/i.test(l)
+                      ? "manage"
+                      : "field",
         )
         .join(",");
-      const save = lines.findIndex((line) => /\bsave\b/i.test(line));
+      const save = lines.findIndex((line) => /65[ ,.]*535/i.test(line));
       const afterSave = lines.slice(save + 1);
       report.rangeAfterSave = String(
         afterSave.flatMap((line) => line.match(/65[ ,.]*535/g) ?? []).length,
       );
       report.errorAfterSave = String(
-        afterSave.filter((line) => /port between|between 1|whole number/i.test(line)).length,
+        afterSave.flatMap((line) => line.match(/whole number/gi) ?? []).length,
       );
+      report.inlineConfirm = String(afterSave.filter((line) => /invalid/i.test(line)).length);
       report.names = sequence
         .map((pattern) => (lines.some((l) => pattern.test(l)) ? "yes" : "no"))
         .join(",");
-      report.errorCount = String(lines.filter((l) => sequence[6].test(l)).length);
+      report.errorCount = String(lines.filter((l) => sequence[4].test(l)).length);
       report.rangeCount = String(lines.flatMap((l) => l.match(/65[ ,.]*535/g) ?? []).length);
-      report.errorMessage = lines.some((l) => sequence[6].test(l)) ? "present" : "not-confirmed";
+      report.errorMessage = lines.some((l) => sequence[4].test(l)) ? "present" : "not-confirmed";
     }
     report.variant = variant;
     console.log(

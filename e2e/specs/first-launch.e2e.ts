@@ -464,7 +464,8 @@ describe("first launch", () => {
       await collectContrast("project");
       if (process.env.FADOGEN_E2E_READERS === "1") {
         const { probeReaders } = await import("../readers/probe.ts");
-        await probeReaders("final");
+        for (const variant of ["direct", "primed", "container", "added"])
+          await probeReaders(variant);
       }
       await $(manage).click();
       await $('input[name="name"]').waitForDisplayed();
