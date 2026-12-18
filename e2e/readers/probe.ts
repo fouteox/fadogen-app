@@ -138,7 +138,6 @@ export async function probeReaders(variant: string) {
     throw new Error("Reader diagnostic restricted to manual-app on the disposable audit branch");
   }
 
-  await browser.execute(`document.body.dataset.probe = "${variant}";`);
   // Raw reader logs stay in a private temporary directory outside the uploaded artifacts.
   const dir = mkdtempSync(path.join(tmpdir(), "fadogen-reader-"));
   const file = path.join(dir, "speech.log");
@@ -352,26 +351,6 @@ export async function probeReaders(variant: string) {
       via = false;
       await focus(save);
     }
-    if (variant === "move") {
-      await browser.execute(`
-        const form=document.querySelector('[role=dialog] form');
-        const live=document.createElement('p');
-        live.setAttribute('role','alert');
-        live.setAttribute('aria-atomic','true');
-        form.append(live);
-        const observer=new MutationObserver(()=>{
-          const alert=form.querySelector('p[role=alert][id]');
-          if(!alert)return;
-          observer.disconnect();
-          live.className=alert.className;
-          live.id=alert.id;
-          alert.replaceWith(live);
-          live.textContent=alert.textContent;
-        });
-        observer.observe(form,{childList:true});
-        return true;
-      `);
-    }
     await record("Save", save, /\bsave\b/i, via ? "tab" : "dom", offset);
     offset = position();
     via = await nativeKey("Return", save);
@@ -442,11 +421,11 @@ export async function probeReaders(variant: string) {
     check();
     if (running()) report.status = "shutdown-failed";
 
-    if (linux && existsSync(file)) {
+    if ((linux || windows) && existsSync(file)) {
       await delay(1500);
       const lines = readFileSync(file, "utf8")
         .split(/\r?\n/)
-        .filter((l) => /SPEECH OUTPUT:/i.test(l));
+        .filter((l) => (linux ? /SPEECH OUTPUT:/i.test(l) : /^Speaking \[/.test(l)));
       report.utterances = String(lines.length);
       const sequence = [
         /manage processes/i,
@@ -455,7 +434,7 @@ export async function probeReaders(variant: string) {
         /port/i,
         /serve on the project domain/i,
         /save/i,
-        /65535|between 1|port between/i,
+        /65[ ,.]*535|between 1|port between/i,
         /manage processes/i,
       ];
       let next = 0;
@@ -481,6 +460,14 @@ export async function probeReaders(variant: string) {
                     : "field",
         )
         .join(",");
+      const save = lines.findIndex((line) => /\bsave\b/i.test(line));
+      const afterSave = lines.slice(save + 1);
+      report.rangeAfterSave = String(
+        afterSave.flatMap((line) => line.match(/65[ ,.]*535/g) ?? []).length,
+      );
+      report.errorAfterSave = String(
+        afterSave.filter((line) => /port between|between 1/i.test(line)).length,
+      );
       report.names = sequence
         .map((pattern) => (lines.some((l) => pattern.test(l)) ? "yes" : "no"))
         .join(",");

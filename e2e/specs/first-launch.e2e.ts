@@ -464,19 +464,7 @@ describe("first launch", () => {
       await collectContrast("project");
       if (process.env.FADOGEN_E2E_READERS === "1") {
         const { probeReaders } = await import("../readers/probe.ts");
-        for (const candidate of [
-          "move",
-          "stable",
-          "after",
-          "late",
-          "announce",
-          "nested",
-          "focus",
-        ]) {
-          await probeReaders(candidate);
-          await browser.pause(500);
-        }
-        await browser.execute("delete document.body.dataset.probe");
+        await probeReaders("final");
       }
       await $(manage).click();
       await $('input[name="name"]').waitForDisplayed();
@@ -490,7 +478,7 @@ describe("first launch", () => {
           webviewCheck(`
           const port = document.activeElement;
           const error = document.getElementById(port.getAttribute('aria-describedby'));
-          return port.matches('input[name="port"]') && port.labels[0]?.textContent.trim() === 'Port'
+          return port.matches('input[name="port"]') && port.labels[0]?.textContent.trim() === 'Port · 1-65535'
             && error?.getAttribute('role') === 'alert' && !!error.textContent.trim();
         `),
         { timeout: 5000, timeoutMsg: "Invalid port must receive focus and describe its error" },
