@@ -4,9 +4,9 @@ import {
   deploymentSitesForServer,
   productionState,
   projectSites,
-  siteDefaults,
   selectedSite,
   siteServerLabel,
+  siteDefaults,
   siteConflict,
 } from "./deployment-sites";
 import { deployed, linked } from "@/test/production";

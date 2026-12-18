@@ -295,10 +295,10 @@ function Workspace({
                   }}
                 />
                 <StateIcon state={icon} />
+                {label}
                 {id === "production" && links.pendingDomains && (
                   <span className="sr-only">{links.pendingDomains.join(", ")}</span>
                 )}
-                {label}
               </label>
             ))}
           </div>
