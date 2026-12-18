@@ -19,14 +19,14 @@ function Compiler({ language }: { language: Language }) {
   const info = compiler.data;
   const origins = { system: t("System"), rustup: "rustup", mise: "mise", fadogen: "Fadogen" };
   return (
-    <div className="flex items-center gap-4 px-4 py-3">
-      <div className="min-w-0 flex-1">
+    <div className="flex flex-wrap items-center gap-4 px-4 py-3">
+      <div className="min-w-0 flex-[1_1_12rem]">
         {compiler.isError ? (
           <ErrorBanner
             error={getErrorMessage(compiler.error, t("Could not detect the compiler."))}
           />
         ) : (
-          <div role="status" aria-busy={compiler.isFetching} className="space-y-1">
+          <div role="status" aria-busy={compiler.isFetching} className="space-y-1 wrap-anywhere">
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <span className="text-muted-foreground">{t("On this computer")}</span>
               {compiler.isPending ? (
@@ -48,7 +48,7 @@ function Compiler({ language }: { language: Language }) {
             {info && (
               <code
                 dir="ltr"
-                className="block select-text text-[13px] text-muted-foreground [overflow-wrap:anywhere]"
+                className="block select-text text-[0.8125rem] text-muted-foreground [overflow-wrap:anywhere]"
               >
                 {info.path}
               </code>
@@ -60,6 +60,7 @@ function Compiler({ language }: { language: Language }) {
         size="sm"
         variant="outline"
         disabled={compiler.isFetching}
+        className="ml-auto"
         focusableWhenDisabled
         onClick={() => compiler.refetch()}
       >
@@ -78,7 +79,7 @@ export function ToolchainPage({ language }: { language: Language }) {
   const ProjectSetup = rust ? ProjectRust : ProjectGo;
 
   return (
-    <div className="flex flex-1 flex-col">
+    <div className="flex min-w-0 flex-1 flex-col">
       <Toolbar title={rust ? t("Rust") : t("Go")} />
       <div className="flex-1 space-y-6 overflow-y-auto p-4 text-sm">
         <section className="divide-y rounded-xl border">
@@ -86,7 +87,7 @@ export function ToolchainPage({ language }: { language: Language }) {
             <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted">
               <Icon />
             </div>
-            <div className="space-y-1">
+            <div className="space-y-1 wrap-anywhere">
               <h2 className="text-base font-semibold">
                 {rust ? t("Rust toolchain") : t("Go toolchain")}
               </h2>
@@ -100,7 +101,7 @@ export function ToolchainPage({ language }: { language: Language }) {
           <Compiler language={language} />
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3">
             <span className="text-muted-foreground">{t("Version files")}</span>
-            <code className="text-[13px]">
+            <code className="text-[0.8125rem] wrap-anywhere">
               {rust ? "Cargo.toml · rust-toolchain.toml" : "go.mod"}
             </code>
           </div>
