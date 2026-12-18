@@ -160,6 +160,48 @@ async function mount(
   await renderWithProviders(<RouterProvider router={router} />, { client });
   return { router, client, calls };
 }
+test("only clipped project titles enter the tab order and reveal their full text on focus", async () => {
+  const { router, client } = await mount();
+  const local = { ...project, name: "Shop for professional customers in western Europe" };
+  client.setQueryData(projectKeys.list(), [local]);
+  client.setQueryData(projectKeys.detail(local.id), local);
+  // Supply the layout changes that happy-dom cannot observe.
+  const Original = globalThis.ResizeObserver;
+  let resize: ((width: number) => void) | undefined;
+  globalThis.ResizeObserver = class extends Original {
+    constructor(private callback: ResizeObserverCallback) {
+      super(callback);
+    }
+    override observe(target: Element, options?: ResizeObserverOptions) {
+      if (resize || target.tagName !== "H1") return super.observe(target, options);
+      Object.defineProperty(target, "scrollWidth", { value: 360 });
+      resize = (width) => {
+        Object.defineProperty(target, "clientWidth", { value: width, configurable: true });
+        this.callback([], this);
+      };
+    }
+  };
+  try {
+    await act(async () => {
+      await router.navigate({ to: "/projects/$id", params: { id: local.id } });
+    });
+    const heading = await screen.findByRole("heading", { level: 1, name: local.name });
+    expect(heading.hasAttribute("tabindex")).toBe(false);
+    await act(async () => resize!(150));
+    expect(heading.tabIndex).toBe(0);
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    await act(async () => heading.focus());
+    expect(document.activeElement === heading).toBe(true);
+    const popup = () => document.querySelector('[data-slot="tooltip-content"][data-open]');
+    await waitFor(() => expect(popup()?.textContent).toBe(local.name));
+    await act(async () => heading.blur());
+    await act(async () => resize!(360));
+    expect(heading.hasAttribute("tabindex")).toBe(false);
+    await waitFor(() => expect(popup() === null).toBe(true));
+  } finally {
+    globalThis.ResizeObserver = Original;
+  }
+});
 test("Back from a direct project entry opens the list and focuses its row", async () => {
   const { router, client } = await mount();
   const local = { ...project, path: "C:\\work\\north\\client-app", name: "North client app" };
