@@ -1,10 +1,9 @@
-"""Match only the named Fadogen button on the runner's private display."""
-
+"""Only export role counts and whether the known button matched on the disposable desktop."""
+from collections import Counter
 import gi
-
+import time
 gi.require_version("Atspi", "2.0")
-from gi.repository import Atspi
-
+from gi.repository import Atspi, GLib
 
 def children(node):
     for index in range(node.get_child_count()):
@@ -12,22 +11,33 @@ def children(node):
         if child:
             yield child
 
-
 def check():
-    Atspi.init()
-    apps = [a for a in children(Atspi.get_desktop(0)) if "fadogen" in (a.get_name() or "").lower()]
-    if not apps:
-        return "no-window"
+    apps = list(children(Atspi.get_desktop(0)))
     seen = set()
-    while apps:
+    roles = Counter()
+    match = 'no-match'
+    while apps and len(seen) < 2000:
         node = apps.pop()
         if node in seen:
             continue
         seen.add(node)
-        if node.get_role_name() in ("button", "push button") and node.get_name() == "Manage processes":
-            return "focused" if node.get_state_set().contains(Atspi.StateType.FOCUSED) else "found"
-        apps.extend(children(node))
-    return "no-match"
+        try:
+            role = node.get_role_name()
+            roles[role] += 1
+            if node.get_name() == 'Manage processes':
+                match = 'focused' if node.get_state_set().contains(Atspi.StateType.FOCUSED) else 'found'
+                if role not in ('push button','button'):
+                    match += '-other'
+            apps.extend(children(node))
+        except GLib.Error:
+            roles['exception'] += 1
+    print(dict(roles), file=__import__('sys').stderr)
+    return match
 
-
-print(check())
+Atspi.init()
+for _ in range(3):
+    match = check()
+    if match == "focused":
+        break
+    time.sleep(0.7)
+print(match)

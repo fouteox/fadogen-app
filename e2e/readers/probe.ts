@@ -28,6 +28,7 @@ function nativeButton() {
       ? ["powershell.exe", ...powershell, "-File", script("uia.ps1")]
       : ["swift", script("ax.swift")];
   const result = spawnSync(command, args, { windowsHide: true, timeout: 45_000, encoding: "utf8" });
+  if (linux) console.info("AX role counts", result.stderr?.slice(-500));
   const status = result.stdout?.trim();
   return result.status === 0 &&
     ["focused", "found", "no-match", "no-window", "not-authorized", "no-focused-element"].includes(
@@ -212,6 +213,10 @@ export async function probeReaders() {
         await delay(800);
       }
     }
+    if (linux) {
+      console.info("Before Tab", nativeButton());
+      await delay(2000);
+    }
     let offset = 0;
     report.focus = await moveFocus(() => {
       if (existsSync(file)) offset = readFileSync(file).length;
@@ -222,6 +227,18 @@ export async function probeReaders() {
     if (report.status === "logging" && report.focus !== "no-focus") {
       // Only reader-generated speech after the focus change counts. Never export its contents.
       const speech = readFileSync(file).subarray(offset).toString("utf8");
+      if (linux) {
+        const all = readFileSync(file).toString("utf8");
+        console.info("Orca events", {
+          any: all.length,
+          after: speech.length,
+          includesName: /Manage processes/i.test(speech),
+          speaking: /speak|speech/i.test(speech),
+          dispatcher: /speech.disp/i.test(all),
+          errors: /Traceback/i.test(all),
+          focused: /state-changed:focused/i.test(speech),
+        });
+      }
       const utterance = linux ? /SPEECH OUTPUT:/i : /^Speaking \[/;
       const lines = speech.split(/\r?\n/).filter((line) => utterance.test(line));
       report.speechSequence = lines.some((line) => /\bManage processes\b/i.test(line))
