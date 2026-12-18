@@ -12,6 +12,16 @@ interface Position {
 // Keep one return point per router, scoped to the history entry the reader left.
 const positions = new WeakMap<object, Position>();
 
+export function useProjectBack(id: string) {
+  const router = useRouter();
+  return () => {
+    const { history } = router;
+    if (history.canGoBack()) return history.back();
+    positions.set(history, { id, target: "development", offset: 0, index: 0 });
+    void router.navigate({ to: "/projects", replace: true });
+  };
+}
+
 export function useProjectReturn(available: boolean) {
   const { history } = useRouter();
   const restored = useRef(false);
@@ -43,7 +53,8 @@ export function useProjectReturn(available: boolean) {
     const viewport = list.current?.parentElement;
     if (!saved || !viewport || !list.current) return;
     // Forward can revisit the detail without another click on the list.
-    if (saved.entry !== history.location.state.__TSR_key) return;
+    if (saved.entry !== undefined && saved.entry !== history.location.state.__TSR_key) return;
+    if (saved.entry === undefined) positions.delete(history);
     if (document.activeElement && document.activeElement !== document.body) return;
     const rows = Array.from(list.current.querySelectorAll<HTMLLIElement>("li[data-project]"));
     const row =
