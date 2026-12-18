@@ -1,3 +1,4 @@
+import { serverActivity } from "@/lib/project-list";
 import { useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { FolderPlus, Plus, Folder } from "lucide-react";
@@ -92,7 +93,11 @@ function ProjectsPage() {
       <div className="flex-1 overflow-y-auto p-4">
         <ProjectSection title={t("Local Projects")}>
           {projects.map((project) => (
-            <ProjectRow key={project.id} project={project} activity={activity?.[project.id]} />
+            <ProjectRow
+              key={project.id}
+              project={project}
+              activity={serverActivity(project, activity?.[project.id])}
+            />
           ))}
         </ProjectSection>
       </div>

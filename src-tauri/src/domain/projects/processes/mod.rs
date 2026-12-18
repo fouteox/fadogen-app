@@ -34,6 +34,12 @@ pub struct ProcessView {
     pub output: Vec<String>,
 }
 
+#[derive(serde::Serialize, specta::Type)]
+pub struct ProjectActivity {
+    compiled: Option<Status>,
+    ports: BTreeMap<u16, Status>,
+}
+
 struct Record {
     #[cfg(unix)]
     instance: uuid::Uuid,
@@ -246,18 +252,23 @@ impl Supervisor {
             .is_some_and(|record| record.running.is_some())
     }
     /// One snapshot for the project list, without copying private logs across IPC.
-    pub fn activity(&self) -> BTreeMap<String, Status> {
+    pub fn activity(&self) -> BTreeMap<String, ProjectActivity> {
         self.records
             .lock()
             .iter()
             .filter_map(|(id, records)| {
-                let active = records
-                    .values()
-                    .filter(|record| record.running.is_some())
-                    .max_by_key(|record| {
-                        (record.port.is_some(), record.status == Status::Running)
-                    })?;
-                Some((id.clone(), active.status.clone()))
+                let compiled = records
+                    .get("dev:server")
+                    .map(|record| record.status.clone());
+                let ports: BTreeMap<_, _> = records
+                    .iter()
+                    .filter(|(name, _)| !name.starts_with("dev:"))
+                    .filter_map(|(_, record)| Some((record.port?, record.status.clone())))
+                    .collect();
+                if compiled.is_none() && ports.is_empty() {
+                    return None;
+                }
+                Some((id.clone(), ProjectActivity { compiled, ports }))
             })
             .collect()
     }
@@ -528,7 +539,10 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(supervisor.activity()["shop"], Status::Running);
+        assert!(matches!(
+            supervisor.activity()["shop"].compiled,
+            Some(Status::Exited { .. })
+        ));
         supervisor.stop_all().await;
         assert!(supervisor.compiled_server_states().is_empty());
     }
@@ -561,12 +575,25 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(supervisor.activity()["shop"], Status::Running);
+        assert!(supervisor.activity().is_empty());
         supervisor.stop("shop", Some("server"));
         let stopped = supervisor.views("shop");
         assert_eq!(stopped[0].name, "queue");
         assert_eq!(stopped[1].status, Status::Stopped);
-        assert!(supervisor.activity().is_empty());
+        // The list needs the status of each manual port, even when its process exits.
+        {
+            let mut records = supervisor.records.lock();
+            let project = records.get_mut("shop").unwrap();
+            project.get_mut("queue").unwrap().port = Some(8000);
+            project.get_mut("server").unwrap().port = Some(3000);
+        }
+        let activity = supervisor.activity();
+        assert!(activity["shop"].compiled.is_none());
+        assert_eq!(activity["shop"].ports[&3000], Status::Stopped);
+        assert!(matches!(
+            activity["shop"].ports[&8000],
+            Status::Exited { .. }
+        ));
         let mut restart = Command::new("/bin/sh");
         restart.args(["-c", "sleep 30"]);
         supervisor.start("shop", "server", restart, None).unwrap();

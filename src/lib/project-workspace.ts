@@ -15,10 +15,16 @@ export function projectSearch(search: Record<string, unknown>): {
 
 export function projectProcesses(project: Project, views: ProcessView[], manual: ManualProcess[]) {
   const compiled = hasProjectProcesses(project);
-  const primary = compiled ? "dev:server" : manual.find((entry) => entry.serves_domain)?.name;
+  const primary =
+    project.manual_port !== null
+      ? manual.find((entry) => entry.port === project.manual_port)?.name
+      : compiled
+        ? "dev:server"
+        : undefined;
   const byName = new Map(views.map((view) => [view.name, view]));
   const names = new Set([
     ...(primary ? [primary] : []),
+    ...(compiled ? ["dev:server"] : []),
     ...byName.keys(),
     ...manual.map((entry) => entry.name),
   ]);
@@ -31,7 +37,7 @@ export function projectProcesses(project: Project, views: ProcessView[], manual:
     ({ status }) =>
       status.state === "running" || status.state === "starting" || status.state === "paused",
   );
-  const details = buildDetails(compiled ? (server?.output ?? []) : []);
+  const details = buildDetails(compiled ? (byName.get("dev:server")?.output ?? []) : []);
   return { rows, server, details, live };
 }
 

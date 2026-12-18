@@ -1,9 +1,15 @@
 import { expect, test } from "bun:test";
-import type { PhpVersion } from "@/bindings";
+import type { ProjectActivity, PhpVersion } from "@/bindings";
 import { linked as site } from "@/test/production";
 import { project } from "@/test/project";
 import { fullProject, IDENTITY, projectUnit } from "@/test/units";
-import { phpRowState, podRowState, processRowState, projectLinks } from "./project-list";
+import {
+  serverActivity,
+  phpRowState,
+  podRowState,
+  processRowState,
+  projectLinks,
+} from "./project-list";
 
 test("links distinguish no team data, no link, and a pending removal among several sites", () => {
   expect(projectLinks(project.id).state).toBe("unknown");
@@ -70,4 +76,28 @@ test("the container must own a running pod and PHP member before offering Open s
   ).toBe("failed");
   expect(podRowState([{ ...pod, active: false }], IDENTITY)).toBe("failed");
   expect(podRowState([{ ...pod, active: false, desiredActive: false }], IDENTITY)).toBe("stopped");
+});
+
+test("a running sibling is never evidence that the site can be opened", () => {
+  const activity: ProjectActivity = {
+    compiled: { state: "exited", reason: "compile error" },
+    ports: { 3000: { state: "running" }, 4000: { state: "stopped" } },
+  };
+  const manual = { ...project, manual_port: 3000 };
+  expect(serverActivity({ ...project, server: "laravel-rust" }, activity)?.state).toBe("exited");
+  expect(
+    serverActivity({ ...project, server: "laravel-go" }, { ...activity, compiled: null }),
+  ).toBeUndefined();
+  expect(serverActivity({ ...manual, server: "laravel-rust" }, activity)?.state).toBe("running");
+  expect(
+    serverActivity(
+      { ...manual, server: "laravel-go", manual_port: 4000 },
+      { ...activity, compiled: { state: "running" } },
+    )?.state,
+  ).toBe("stopped");
+  expect(serverActivity(manual, activity)?.state).toBe("running");
+  expect(serverActivity({ ...manual, manual_port: 4000 }, activity)?.state).toBe("stopped");
+  expect(serverActivity({ ...manual, manual_port: 5000 }, activity)).toBeUndefined();
+  expect(serverActivity(project, activity)).toBeUndefined();
+  expect(serverActivity({ ...manual, mode: "container" }, activity)).toBeUndefined();
 });
