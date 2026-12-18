@@ -6,6 +6,7 @@ import { Eye, EyeOff, Globe, LoaderCircle, RefreshCw, Share } from "lucide-react
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
 import type { Project } from "@/bindings";
+import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useProject, useSetSharingPassword } from "@/hooks/queries/use-projects";
@@ -103,14 +104,21 @@ export function ProjectAddress({
     <section aria-label={t("Local URL")} className="space-y-2">
       <div className="flex h-9 items-center gap-1">
         <h2 className="min-w-0 truncate text-xl font-semibold tracking-tight">
-          <button
-            className="block w-full truncate text-left enabled:hover:underline"
-            disabled={!ready}
-            title={url}
-            onClick={open}
-          >
-            {url.replace(/^https?:\/\//, "")}
-          </button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  className="w-full truncate-start aria-[disabled=false]:hover:underline"
+                  aria-disabled={!ready}
+                  title={url}
+                  onClick={ready ? open : undefined}
+                >
+                  {url.replace(/^https?:\/\//, "")}
+                </button>
+              }
+            />
+            <TooltipContent className="wrap-anywhere">{url}</TooltipContent>
+          </Tooltip>
         </h2>
         <CopyButton label={t("Copy address")} text={url} />
         {pending && (

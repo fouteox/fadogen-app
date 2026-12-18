@@ -26,6 +26,7 @@ import { isServedByPhp } from "@/lib/project-server";
 import { projectLinks } from "@/lib/project-list";
 import { nativeControls, podJournal, projectIndicator } from "@/lib/project-controls";
 import { projectProcesses, type ProjectSpace } from "@/lib/project-workspace";
+import { useProjectBack } from "./use-project-return";
 import { Toolbar } from "@/components/toolbar";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogTitle, DialogTrigger, DialogContent } from "@/components/ui/dialog";
@@ -236,6 +237,7 @@ function Workspace({
   children: ReactNode;
 }) {
   const { t } = useTranslation();
+  const back = useProjectBack(project.id);
   const [initial] = useState(() => readProjectSpace(project.id));
   const active = space ?? initial;
   useEffect(() => {
@@ -265,7 +267,7 @@ function Workspace({
     <div className="flex min-w-0 flex-1 flex-col">
       <Toolbar
         title={project.name}
-        showBack
+        onBack={back}
         center={
           <div
             role="radiogroup"

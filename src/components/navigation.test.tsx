@@ -160,6 +160,23 @@ async function mount(
   await renderWithProviders(<RouterProvider router={router} />, { client });
   return { router, client, calls };
 }
+test("Back from a direct project entry opens the list and focuses its row", async () => {
+  const { router, client } = await mount();
+  const local = { ...project, path: "C:\\work\\north\\client-app", name: "North client app" };
+  client.setQueryData(projectKeys.list(), [local]);
+  client.setQueryData(projectKeys.detail(local.id), local);
+  await act(async () => {
+    await router.navigate({ to: "/projects/$id", params: { id: local.id }, replace: true });
+  });
+  expect(router.history.canGoBack()).toBe(false);
+  const reveal = await screen.findByRole("button", { name: "Show folder" });
+  expect(reveal.getAttribute("aria-description")).toBe(local.path);
+  expect(reveal.title).toBe(local.path);
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  const entry = await screen.findByRole("link", { name: /North client app · Development/ });
+  await waitFor(() => expect(document.activeElement === entry).toBe(true));
+  expect(router.state.location.pathname).toBe("/projects");
+});
 test("navigation opens the directory manager from the empty projects page", async () => {
   const { router } = await mount();
   await screen.findByText("No Projects");

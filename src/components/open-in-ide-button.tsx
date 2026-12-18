@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
-import { ChevronDown, Check } from "lucide-react";
+import { ArrowUpRight, ChevronDown, Check } from "lucide-react";
+import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -62,16 +63,26 @@ export function OpenInIdeButton({ projectPath }: OpenInIdeButtonProps) {
   }
 
   if (preferredInstalled) {
+    const label = t("Open in {{editor}}", { editor: preferredInstalled.displayName });
     return (
-      <div className="flex items-center">
-        <Button
-          variant="outline"
-          size="sm"
-          className="rounded-r-none"
-          onClick={() => handleOpen(preferredInstalled)}
-        >
-          {t("Open in {{editor}}", { editor: preferredInstalled.displayName })}
-        </Button>
+      <div className="flex min-w-0 items-center">
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label={label}
+                className="min-w-0 shrink rounded-r-none"
+                onClick={() => handleOpen(preferredInstalled)}
+              >
+                <ArrowUpRight aria-hidden className="size-3.5" />
+                <span className="truncate">{preferredInstalled.displayName}</span>
+              </Button>
+            }
+          />
+          <TooltipContent className="wrap-anywhere">{label}</TooltipContent>
+        </Tooltip>
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
@@ -89,7 +100,7 @@ export function OpenInIdeButton({ projectPath }: OpenInIdeButtonProps) {
             {installedIdes.map((ide) => (
               <DropdownMenuItem key={ide.id} onClick={() => handleSelect(ide)}>
                 {ide.id === preferredIde && <Check className="size-3.5" />}
-                {ide.displayName}
+                <span className="wrap-anywhere">{ide.displayName}</span>
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>
@@ -111,7 +122,7 @@ export function OpenInIdeButton({ projectPath }: OpenInIdeButtonProps) {
       <DropdownMenuContent align="end">
         {installedIdes.map((ide) => (
           <DropdownMenuItem key={ide.id} onClick={() => handleSelect(ide)}>
-            {ide.displayName}
+            <span className="wrap-anywhere">{ide.displayName}</span>
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>
