@@ -141,7 +141,7 @@ export async function probeReaders() {
   const file = path.join(dir, "speech.log");
   const nvda = path.join(dir, "nvda", "nvda.exe");
   const reader = linux ? "Orca" : windows && env.RUNNER_ARCH === "X64" ? "NVDA" : "none";
-  const report = {
+  const report: Record<string, string> = {
     reader,
     status: "native-only",
     focus: "not-tested",
@@ -150,8 +150,26 @@ export async function probeReaders() {
     speechSequence: "not-tested",
   };
 
+  const mac = process.platform === "darwin";
+  const voice = (op: string) =>
+    spawnSync("swift", [path.join(import.meta.dirname, "voice.swift"), op], {
+      timeout: 45000,
+      encoding: "utf8",
+    }).stdout?.trim() || "unavailable";
+  let restore = false;
   let child: ReturnType<typeof spawn> | undefined;
   try {
+    if (mac) {
+      report.reader = "VoiceOver";
+      report.status = voice("begin");
+      restore = report.status === "requested";
+      if (restore) {
+        await delay(5000);
+        const selection = voice("select");
+        await delay(1500);
+        report.status = selection + "/" + voice("check");
+      }
+    }
     if (reader !== "none") {
       report.status = linux ? "ready" : await portableNvda(dir).catch(() => "setup-failed");
       if (report.status === "ready" && (await browser.execute(target + "return true;"))) {
@@ -199,6 +217,7 @@ export async function probeReaders() {
       if (existsSync(file)) offset = readFileSync(file).length;
     });
     await delay(2_000);
+    if (mac && restore) report.speechSequence = voice("copy");
     report.nativeButton = nativeButton();
     if (report.status === "logging" && report.focus !== "no-focus") {
       // Only reader-generated speech after the focus change counts. Never export its contents.
@@ -214,6 +233,11 @@ export async function probeReaders() {
   } catch {
     report.status = "probe-error";
   } finally {
+    if (restore) {
+      voice("end");
+      await delay(3000);
+      if (voice("check") !== "off") report.status = "shutdown-failed";
+    }
     if (child?.pid && child.exitCode === null) {
       if (linux) child.kill("SIGTERM");
       else spawnSync(nvda, ["--quit"], { ...quiet, timeout: 15_000 });

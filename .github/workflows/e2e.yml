@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: orca-${{ github.ref }}
+  group: voiceover-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -36,8 +36,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: linux
-            runner: ubuntu-26.04
+          - platform: macos
+            runner: macos-26
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/edge-readers'
     name: e2e (${{ matrix.platform }})
     # Pinned images rather than -latest, so a new image is a reviewed change.
