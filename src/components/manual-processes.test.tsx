@@ -55,8 +55,18 @@ test("process inputs use separate labels that activate their own controls", asyn
     expect(field.closest("label") === null).toBe(true);
     expect(field.labels?.[0]?.htmlFor).toBe(field.id);
   }
+  const port = screen.getByLabelText<HTMLInputElement>("Port · 1-65535");
+  expect(port.getAttribute("aria-required")).toBe("false");
   fireEvent.click(screen.getByText("Serve on the project domain"));
-  expect(screen.getByLabelText("Port · 1-65535").hasAttribute("required")).toBe(true);
+  for (const field of [
+    screen.getByLabelText<HTMLInputElement>("Process name"),
+    screen.getByLabelText<HTMLInputElement>("Command"),
+    port,
+  ]) {
+    expect(field.getAttribute("aria-required")).toBe("true");
+    expect(field.validity.valid).toBe(true);
+    expect(field.hasAttribute("aria-invalid")).toBe(false);
+  }
 });
 
 test("invalid process values stay editable and never reach the backend", async () => {
