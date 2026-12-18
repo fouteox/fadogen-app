@@ -101,7 +101,7 @@ async function renderSection({
 
 /** The log buttons of the section, in row order: pod first, then members. */
 function logButtons(): HTMLButtonElement[] {
-  return screen.getAllByRole("button", { name: "Logs" }) as HTMLButtonElement[];
+  return screen.getAllByRole("button", { name: / Logs$/ }) as HTMLButtonElement[];
 }
 
 describe("the Units a project's page lists", () => {
@@ -111,6 +111,10 @@ describe("the Units a project's page lists", () => {
   ])("names the pod's members in %s, in order", async (language, expected) => {
     const { container } = await renderSection({ units: fullProject(), language });
     const text = container.textContent ?? "";
+    for (const role of ["Pod", ...expected]) {
+      const name = language === "fr" ? "Journal · " + role : role + " Logs";
+      expect(screen.getByRole("button", { name }).getAttribute("aria-expanded")).toBe("false");
+    }
     const positions = expected.map((label) => text.indexOf(label));
     expect(positions.every((at) => at >= 0)).toBe(true);
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
@@ -165,7 +169,7 @@ describe("how a project's page paints its Units", () => {
       ],
     });
     expect(container.querySelectorAll('[data-tone="failed"]')).toHaveLength(1);
-    expect(screen.getByText("Inactive")).toBeTruthy();
+    expect(screen.getByText("Failed")).toBeTruthy();
   });
 
   test("a pod switched off on purpose, and its members, stay neutral", async () => {
@@ -198,6 +202,7 @@ describe("opening a journal from a project's page", () => {
     fireEvent.click(logButtons()[1]!);
 
     expect(screen.getByRole("heading", { name: "fadogen-app-php Logs" })).toBeTruthy();
+    expect(logButtons()[1]!.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("a php line")).toBeTruthy();
   });
 
