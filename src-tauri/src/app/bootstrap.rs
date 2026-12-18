@@ -291,6 +291,8 @@ pub fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error
     app.manage(AppState::new(pool, emitter));
 
     super::tray::build_tray_icon(app)?;
+    #[cfg(target_os = "linux")]
+    super::window::placement::watch_monitor_removal(app.handle());
     super::lifecycle::setup_ctrlc_handler(app.handle());
 
     #[cfg(desktop)]

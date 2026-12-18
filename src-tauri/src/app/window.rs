@@ -2,6 +2,9 @@ use tauri::Manager;
 
 use crate::AppState;
 
+#[cfg(target_os = "linux")]
+pub(super) mod placement;
+
 pub fn show_main_window(app: &tauri::AppHandle) {
     app.state::<AppState>()
         .initial_minimize_pending
