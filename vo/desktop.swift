@@ -126,13 +126,14 @@ func steps(_ check:(String)->Void){
         guard front(),seek(n) else{return}
         check(n)
         if !v.isEmpty { _=js("fg.fill('\(n)','\(v)')");pump(0.25) }
+        if n=="port" {check("direct");note("direct submit="+js("fg.control('port').ariaInvalid"));break}
         if n=="save"{break}
         guard front() else{return}
         key(48)
         pump(0.17)
     }
     guard front() else{return}
-    _=js("fg.control('save').click();true")
+
     pump(0.11)
     note("invalid="+js("fg.is('port') && fg.visible('port') && fg.control('port').ariaInvalid==='true' && document.getElementById(fg.control('port').getAttribute('aria-describedby'))?.textContent.includes('whole number')"))
     check("invalid")
