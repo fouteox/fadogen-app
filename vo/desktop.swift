@@ -65,10 +65,10 @@ func statusVO()->Bool{ws.isVoiceOverEnabled}
 func display(){
     note("screen \(NSScreen.screens.count) dpr \(win.backingScaleFactor) window \(win.frame) web "+js("[innerWidth,innerHeight,devicePixelRatio].join('x')"))
 }
-let manage="button[aria-label=\"Manage processes\"]"
+let manage="button[aria-label=\"Gérer les processus\"]"
 let script="""
 window.fg = {
-  control: function(n){return document.querySelector(n==='manager'?'button[aria-label="Manage processes"]':(n==='save'?'[role="dialog"] button[type=submit]':'[role="dialog"] input[name="'+n+'"]'))},
+  control: function(n){return document.querySelector(n==='manager'?'button[aria-label="Gérer les processus"]':(n==='save'?'[role="dialog"] button[type=submit]':'[role="dialog"] input[name="'+n+'"]'))},
   focus: function(n){const e=this.control(n);e?.focus();return this.is(n)},
   is: function(n){return document.hasFocus() && document.activeElement===this.control(n)},
   fill: function(n,v){const e=this.control(n);Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,v);e.dispatchEvent(new Event('input',{bubbles:true}));return e.value===v},
@@ -89,7 +89,7 @@ func attach()->Bool{
     view.load(URLRequest(url:origin))
     for _ in 0..<90 {
         pump(0.15)
-        if !view.isLoading && js("!!document.querySelector('button[aria-label=\"Manage processes\"]:not(:disabled)')")=="1"{break}
+        if !view.isLoading && js("!!document.querySelector('button[aria-label=\"Gérer les processus\"]:not(:disabled)')")=="1"{break}
     }
     pump(0.17)
     win.makeKeyAndOrderFront(nil)
@@ -126,16 +126,15 @@ func steps(_ check:(String)->Void){
         guard front(),seek(n) else{return}
         check(n)
         if !v.isEmpty { _=js("fg.fill('\(n)','\(v)')");pump(0.25) }
-        if n=="port" {check("direct");note("direct submit="+js("fg.control('port').ariaInvalid"));break}
         if n=="save"{break}
         guard front() else{return}
         key(48)
         pump(0.17)
     }
     guard front() else{return}
-
+    check("confirm")
     pump(0.11)
-    note("invalid="+js("fg.is('port') && fg.visible('port') && fg.control('port').ariaInvalid==='true' && document.getElementById(fg.control('port').getAttribute('aria-describedby'))?.textContent.includes('whole number')"))
+    note("invalid="+js("fg.is('port') && fg.visible('port') && fg.control('port').ariaInvalid==='true' && document.getElementById(fg.control('port').getAttribute('aria-describedby'))?.textContent.includes('Saisissez un entier')"))
     check("invalid")
     guard front() else{return}
     note("before escape="+js("[document.activeElement.tagName,document.activeElement.name,!!document.querySelector('[role=dialog]'),document.hasFocus()].join(',')"))

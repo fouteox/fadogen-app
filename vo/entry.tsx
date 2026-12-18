@@ -7,5 +7,5 @@ import "@/index.css";
 import {ProcessManager} from "@/components/projects/process-journal";
 mockPlatform("macos");
 mockIPC(()=>[]);
-await i18n.changeLanguage("en");
+await i18n.changeLanguage("fr");
 ReactDOM.createRoot(document.getElementById("root")).render(<QueryClientProvider client={new QueryClient()}><ProcessManager id="test" add /></QueryClientProvider>);

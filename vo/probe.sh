@@ -42,7 +42,7 @@ for i in {1..150};do
     prev=$current
     echo "$current"
     if [ "$current" = esc ];then ./check esc;continue;fi
-    if [ "$current" = direct ];then ./check accept;fi
+    if [ "$current" = confirm ];then ./check accept;fi
     for shot in {1..7};do
        screencapture -x "$dir/$current-$shot.png" || true
        sleep 0.21

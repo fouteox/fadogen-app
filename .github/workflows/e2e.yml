@@ -25,5 +25,5 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: form-${{ matrix.os }}
-          path: /private/tmp/fg-ci/*-[1347].png
+          path: /private/tmp/fg-ci/*.png
           retention-days: 1
