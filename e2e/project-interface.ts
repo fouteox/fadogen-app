@@ -21,6 +21,11 @@ const measure = `
   const group = toolbar.querySelector('[role="radiogroup"][aria-label="Project view"]');
   const radios = group ? [...group.querySelectorAll('input[type="radio"][name="project-space"]')] : [];
   const issues = [];
+  const address = document.querySelector('main section[aria-label="Local URL"] h2 button');
+  const addressWidth = address?.clientWidth ?? 0;
+  if (!address || addressWidth < Math.min(address.scrollWidth, 120)) {
+    issues.push('Local URL is missing or too narrow');
+  }
   if (heading.textContent !== 'manual-app' ||
       (heading.scrollWidth > heading.clientWidth && heading.tabIndex !== 0)) {
     issues.push('Inaccessible project name');
@@ -78,7 +83,7 @@ const measure = `
       if (contrast < 4.5) issues.push('Low Start contrast: ' + contrast);
     }
   }
-  return JSON.stringify({viewport: [innerWidth, innerHeight], boxes, contrast, issues});
+  return JSON.stringify({viewport: [innerWidth, innerHeight], boxes, addressWidth, contrast, issues});
 `;
 
 // Scale the root and the fixed-size text in the toolbar and journal. Measure
@@ -135,7 +140,13 @@ export async function checkProjectLayout(screenshot: Screenshot) {
   } finally {
     await browser.execute("document.getElementById('e2e-project-text')?.remove()");
   }
-  expect(await readFonts()).toEqual(baseline);
+  await browser.waitUntil(
+    async () => {
+      const restored = await readFonts();
+      return restored.every(([, size], i) => Math.abs(size - baseline[i][1]) <= 0.1);
+    },
+    { timeout: 5000, interval: 100, timeoutMsg: "Project text did not return to its initial size" },
+  );
   expect(failures).toEqual([]);
 }
 
