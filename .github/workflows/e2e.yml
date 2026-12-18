@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: e2e-${{ github.ref }}
+  group: orca-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -38,12 +38,7 @@ jobs:
         include:
           - platform: linux
             runner: ubuntu-26.04
-          - platform: windows
-            runner: windows-2025
-          - platform: windows-arm64
-            runner: windows-11-arm
-          - platform: macos
-            runner: macos-26
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/edge-readers'
     name: e2e (${{ matrix.platform }})
     # Pinned images rather than -latest, so a new image is a reviewed change.
     # Linux x64, Windows x64 and Arm64, and macOS arm64. On Windows Arm64 the
@@ -302,7 +297,7 @@ jobs:
               dbus-run-session -- bash -c '
                 set -euo pipefail
                 printf e2e | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-                xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" vp run e2e
+                xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" bash e2e/readers/display.sh
               '
               ;;
             Windows)

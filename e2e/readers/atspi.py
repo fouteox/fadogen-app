@@ -18,8 +18,12 @@ def check():
     apps = [a for a in children(Atspi.get_desktop(0)) if "fadogen" in (a.get_name() or "").lower()]
     if not apps:
         return "no-window"
+    seen = set()
     while apps:
         node = apps.pop()
+        if node in seen:
+            continue
+        seen.add(node)
         if node.get_role_name() in ("button", "push button") and node.get_name() == "Manage processes":
             return "focused" if node.get_state_set().contains(Atspi.StateType.FOCUSED) else "found"
         apps.extend(children(node))

@@ -150,9 +150,6 @@ export async function probeReaders() {
     speechSequence: "not-tested",
   };
 
-  // Xvfb does not supply a window manager. Run one for the duration of this check.
-  const wm = linux ? spawn("openbox", ["--sm-disable"], quiet) : undefined;
-  wm?.on("error", () => console.warn("Window manager unavailable"));
   let child: ReturnType<typeof spawn> | undefined;
   try {
     if (reader !== "none") {
@@ -185,6 +182,18 @@ export async function probeReaders() {
         }
       }
     }
+    if (linux) {
+      const match = spawnSync("xdotool", ["search", "--onlyvisible", "--name", "^Fadogen$"], {
+        encoding: "utf8",
+        timeout: 5000,
+      });
+      const win = match.stdout?.trim().split("\n")[0];
+      if (win && /^\d+$/.test(win)) {
+        spawnSync("xdotool", ["windowactivate", "--sync", win], { ...quiet, timeout: 5000 });
+        spawnSync("xdotool", ["windowfocus", win], { ...quiet, timeout: 5000 });
+        await delay(800);
+      }
+    }
     let offset = 0;
     report.focus = await moveFocus(() => {
       if (existsSync(file)) offset = readFileSync(file).length;
@@ -194,7 +203,7 @@ export async function probeReaders() {
     if (report.status === "logging" && report.focus !== "no-focus") {
       // Only reader-generated speech after the focus change counts. Never export its contents.
       const speech = readFileSync(file).subarray(offset).toString("utf8");
-      const utterance = linux ? /SPEECH OUTPUT: '/ : /^Speaking \[/;
+      const utterance = linux ? /SPEECH OUTPUT:/i : /^Speaking \[/;
       const lines = speech.split(/\r?\n/).filter((line) => utterance.test(line));
       report.speechSequence = lines.some((line) => /\bManage processes\b/i.test(line))
         ? "name-present"
@@ -212,7 +221,7 @@ export async function probeReaders() {
     // Never proceed to the next screen with diagnostic logging still active.
     const running = () => child?.pid && child.exitCode === null && child.signalCode === null;
     for (let i = 0; i < 50 && running(); i++) await delay(200);
-    wm?.kill("SIGTERM");
+
     if (running()) report.status = "shutdown-failed";
     writeFileSync(path.join(OUTPUT, "reader-probe.json"), JSON.stringify(report, null, 2));
     console.info("Manage processes", report);
