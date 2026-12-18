@@ -28,7 +28,7 @@ function nativeButton() {
       ? ["powershell.exe", ...powershell, "-File", script("uia.ps1")]
       : ["swift", script("ax.swift")];
   const result = spawnSync(command, args, { windowsHide: true, timeout: 45_000, encoding: "utf8" });
-  if (linux) console.info("AX role counts", result.stderr?.slice(-500));
+  if (!windows) console.info("AX role counts", result.stderr?.slice(-500));
   const status = result.stdout?.trim();
   if (linux && result.status === 0 && /^(found|focused)(-[a-z ]+)?$/.test(status)) return status;
   return result.status === 0 &&
@@ -228,7 +228,7 @@ export async function probeReaders() {
       if (existsSync(file)) offset = readFileSync(file).length;
     });
     await delay(2_000);
-    if (mac && restore) report.speechSequence = voice("copy");
+    if (mac && restore && report.focus !== "no-focus") report.speechSequence = voice("copy");
     report.nativeButton = nativeButton();
     if (linux && child?.pid && child.exitCode === null) {
       await delay(2000);

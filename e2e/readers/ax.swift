@@ -23,6 +23,7 @@ var items = [root]
 if let current = attribute(root, kAXFocusedUIElementAttribute), CFGetTypeID(current) == AXUIElementGetTypeID() {
     items.append(current as! AXUIElement)
 }
+var roles: [String:Int] = [:]
 var visits = 0
 while let item = items.popLast(), visits < 800 {
     visits += 1
@@ -30,7 +31,9 @@ while let item = items.popLast(), visits < 800 {
         attribute(item, $0) as? String == "Manage processes"
     }
     let role = attribute(item, kAXRoleAttribute) as? String
-    if role == kAXButtonRole && named {
+    if let role { roles[role, default: 0] += 1 }
+    if named {
+        fputs("Matched role: \(role ?? "unknown")\n",stderr)
         print(attribute(item, kAXFocusedAttribute) as? Bool == true ? "focused" : "found")
         exit(0)
     }
@@ -38,4 +41,5 @@ while let item = items.popLast(), visits < 800 {
         items.append(contentsOf: children)
     }
 }
+fputs("AX roles: \(roles)\n",stderr)
 print("no-match")

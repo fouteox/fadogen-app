@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: orca-${{ github.ref }}
+  group: voiceover-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -36,8 +36,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: linux
-            runner: ubuntu-26.04
+          - platform: macos
+            runner: macos-26
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/edge-readers'
     name: e2e (${{ matrix.platform }})
     # Pinned images rather than -latest, so a new image is a reviewed change.
@@ -78,7 +78,7 @@ jobs:
           packages=(libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libcap2-bin xdg-utils
             xvfb xauth dbus-daemon gnome-keyring libnss3-tools pkexec polkitd)
           if [[ "$FADOGEN_E2E_READERS" == 1 ]]; then
-            packages+=(orca at-spi2-core gir1.2-atspi-2.0 python3-gi openbox xdotool pulseaudio speech-dispatcher-espeak-ng)
+            packages+=(orca at-spi2-core gir1.2-atspi-2.0 python3-gi openbox xdotool)
           fi
           for attempt in 1 2 3; do
             if "${apt[@]}" update && "${apt[@]}" install -y --download-only "${packages[@]}"; then

@@ -49,17 +49,25 @@ if action == "begin" {
     let element = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetAttributeValue(element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
     AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-    print("selected")
+    app.activate(options: [.activateAllWindows])
+    sleep(1)
+    print(app.isActive ? "active" : "selected")
 } else if action == "copy" {
-    guard active,
-          workspace.frontmostApplication?.executableURL?.lastPathComponent.lowercased() == "fadogen" else {
-        print("not-active")
+    guard active else { print("reader-off"); exit(0) }
+    guard let app = workspace.runningApplications.first(where: { $0.executableURL?.lastPathComponent.lowercased() == "fadogen" }),
+          app.isActive else {
+        print("no-active-app")
         exit(0)
     }
     let board = NSPasteboard.general
     board.clearContents()
     let count = board.changeCount
-    key(8, [.maskControl, .maskAlternate, .maskShift])
+    for (code, down) in [(59,true),(58,true),(56,true),(8,true),(8,false),(56,false),(58,false),(59,false)] {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: down)
+        if code == 8 { event?.flags = [.maskControl, .maskAlternate, .maskShift] }
+        event?.post(tap: .cghidEventTap)
+        usleep(65000)
+    }
     sleep(1)
     guard board.changeCount != count, let phrase = board.string(forType: .string) else {
         print("no-phrase")
