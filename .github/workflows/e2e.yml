@@ -38,8 +38,8 @@ jobs:
         include:
           - platform: linux
             runner: ubuntu-26.04
-          - platform: linux24
-            runner: ubuntu-24.04
+          - platform: error
+            runner: ubuntu-26.04
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/edge-readers'
     name: e2e (${{ matrix.platform }})
     # Pinned images rather than -latest, so a new image is a reviewed change.
@@ -275,6 +275,15 @@ jobs:
       # at the binary the suite launches. The job token raises the rate limit
       # of the GitHub releases API, which locates Mailpit and cloudflared; the
       # workflow grants it contents: read and nothing else.
+      - name: Select a validation variant for the temporary build
+        run: |
+          if [ "${{ matrix.platform }}" = "error" ]; then
+            sed -i 's/"aria-invalid": true, "aria-describedby": errorId/"aria-invalid": true, "aria-errormessage": errorId, "aria-describedby": errorId/' src/components/manual-processes.tsx
+          else
+            sed -i 's/empty:absolute/empty:mb-0/' src/components/manual-processes.tsx
+          fi
+          git diff -- src/components/manual-processes.tsx
+
       - name: Build the app
         timeout-minutes: 60
         env:
