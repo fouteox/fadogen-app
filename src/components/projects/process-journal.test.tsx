@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
 import { projectFixture } from "@/test/project";
 import { renderWithProviders } from "@/test/render";
@@ -50,4 +50,51 @@ test("a queue stays available while a server is compiling and the tabs keep sepa
   fireEvent.click(screen.getByRole("tab", { name: /Vite/ }));
   expect(screen.getByText("Vite resumes when sharing stops.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Start Vite" })).toBeNull();
+});
+
+test("selection freezes a rolling buffer until the reader returns to the latest logs", async () => {
+  const project = { ...projectFixture(), server: "laravel-rust" as const };
+  mockIPC(() => null);
+  const panel = (output: string[]) => {
+    const { rows, details } = projectProcesses(
+      project,
+      [
+        { name: "dev:server", status: { state: "running" }, output },
+        { name: "dev:queue", status: { state: "running" }, output: ["queue"] },
+      ],
+      [],
+    );
+    return withRouter(
+      <ProjectProcesses
+        project={project}
+        rows={rows}
+        details={details}
+        busy={false}
+        phpState="unknown"
+        add
+        error={null}
+        change={() => {}}
+      />,
+    );
+  };
+  const { rerender } = await renderWithProviders(
+    panel(["before", "request 11", "repeat", "repeat"]),
+  );
+  const line = screen.getByText("request 11");
+  const selection = window.getSelection()!;
+  const range = document.createRange();
+  range.selectNodeContents(line);
+  act(() => {
+    selection.removeAllRanges();
+    selection.addRange(range);
+    fireEvent(document, new Event("selectionchange"));
+  });
+  rerender(panel(["request 11", "repeat", "repeat", "request 16"]));
+  expect(line.isConnected).toBe(true);
+  expect(line.textContent).toBe("request 11");
+  expect(screen.queryByText("request 16")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Show latest logs" }));
+  expect(screen.getByText("request 16")).toBeTruthy();
+  expect(screen.queryByText("before")).toBeNull();
+  expect(document.activeElement === screen.getByRole("region")).toBe(true);
 });

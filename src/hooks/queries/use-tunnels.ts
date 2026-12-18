@@ -1,4 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import i18n from "i18next";
+import { getErrorMessage } from "@/lib/utils";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
 import { tunnelKeys } from "@/lib/query-keys";
 import { tunnelQueries } from "@/lib/queries/tunnels";
@@ -10,6 +12,10 @@ function useTunnelStatuses() {
 
 export function useTunnelState(projectId: string): TunnelState {
   const { data: tunnels } = useTunnelStatuses();
+  // Cloudflared reports the URL before the command has installed the proxy route.
+  // Keep the link private across workspace changes until that command settles.
+  const starting = useIsMutating({ mutationKey: tunnelKeys.start(projectId) }) > 0;
+  if (starting) return { status: "starting" };
   return tunnels?.[projectId] ?? { status: "idle" };
 }
 
@@ -21,24 +27,40 @@ export function useLocalViteAssets(id: string) {
   });
 }
 
-export function useStartTunnel(build = false) {
+export function useStartTunnel(projectId: string) {
   const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: (projectId: string) => api.startQuickTunnel(projectId, build),
-    onMutate: (projectId) => {
-      queryClient.setQueryData<Record<string, TunnelState>>(tunnelKeys.statuses(), (old) => ({
-        ...old,
-        [projectId]: { status: "starting" },
-      }));
+  const mutationKey = tunnelKeys.start(projectId);
+  const setStatus = (next: (current?: TunnelState) => TunnelState | undefined) => {
+    queryClient.setQueryData<Record<string, TunnelState>>(tunnelKeys.statuses(), (old) => {
+      const state = next(old?.[projectId]);
+      return state ? { ...old, [projectId]: state } : old;
+    });
+  };
+  const mutation = useMutation({
+    mutationKey,
+    mutationFn: (build: boolean) => api.startQuickTunnel(projectId, build),
+    onMutate: () => setStatus(() => ({ status: "starting" })),
+    onSuccess: (url) => {
+      // A newer idle event means the tunnel already closed.
+      setStatus((current) =>
+        current?.status === "starting" ? { status: "running", url } : undefined,
+      );
     },
-    onError: (_err, projectId) => {
-      queryClient.setQueryData<Record<string, TunnelState>>(tunnelKeys.statuses(), (old) => ({
-        ...old,
-        [projectId]: { status: "idle" },
-      }));
+    onError: (error) => {
+      setStatus((current) =>
+        current?.status === "failed"
+          ? current
+          : {
+              status: "failed",
+              error: getErrorMessage(error, i18n.t("Operation failed")),
+            },
+      );
     },
   });
+  function start(build: boolean) {
+    if (!queryClient.isMutating({ mutationKey })) mutation.mutate(build);
+  }
+  return { start, building: mutation.isPending && mutation.variables };
 }
 
 export function useStopTunnel() {

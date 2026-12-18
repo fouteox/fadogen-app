@@ -1,18 +1,21 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "@tanstack/react-router";
+import { useIsMutating, useQueryClient } from "@tanstack/react-query";
 import { Tabs } from "@base-ui/react/tabs";
 import { Plus, Terminal } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { ManualProcesses } from "@/components/manual-processes";
+import { useJournalReader } from "./use-journal-reader";
 import { LogsViewer } from "@/components/logs-viewer";
 import {
   CopyButton,
   StateIcon,
   type IndicatorState,
 } from "@/components/projects/workspace-controls";
+import { projectKeys } from "@/lib/query-keys";
 import { canStartProcess } from "@/lib/project-workspace";
 import { processJournal, type JournalInput } from "@/lib/process-journal";
 import { cn, getErrorMessage } from "@/lib/utils";
@@ -45,7 +48,7 @@ export function JournalTabs({
               key={name}
               value={name}
               title={label}
-              className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[13px] text-muted-foreground hover:bg-muted/60 focus-visible:outline-2 focus-visible:-outline-offset-2 data-active:bg-muted data-active:font-medium data-active:text-foreground"
+              className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[13px] text-muted-foreground hover:bg-muted/60 focus-visible:outline-2 focus-visible:-outline-offset-2 data-active:bg-muted data-active:font-medium data-active:text-foreground forced-colors:data-active:underline forced-colors:data-active:decoration-2 forced-colors:data-active:underline-offset-4"
             >
               <StateIcon state={state} />
               <span className="max-w-48 truncate">{label}</span>
@@ -83,8 +86,18 @@ function Elapsed({ start }: { start?: number }) {
 function ProcessManager({ id, add }: { id: string; add: boolean | undefined }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const client = useQueryClient();
+  const edits = { mutationKey: projectKeys.manual(id) };
+  const writing = useIsMutating(edits) > 0;
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog
+      open={open}
+      onOpenChange={(next, details) => {
+        // Escape can arrive before the first pending render.
+        if (!next && client.isMutating(edits)) details.cancel();
+        else setOpen(next);
+      }}
+    >
       <DialogTrigger
         render={
           <Button
@@ -98,7 +111,7 @@ function ProcessManager({ id, add }: { id: string; add: boolean | undefined }) {
           </Button>
         }
       />
-      <DialogContent>
+      <DialogContent showCloseButton={!writing}>
         <DialogTitle>{t("Manage processes")}</DialogTitle>
         <ManualProcesses id={id} add={add} onDismiss={() => setOpen(false)} />
       </DialogContent>
@@ -140,6 +153,8 @@ export function ProjectProcesses({
           : name;
   const { panes, selected, active, server, output, state, progress, problem, working, canControl } =
     processJournal({ project, rows, details, phpState, preparing }, chosen);
+  const [offsets] = useState(() => new Map<string, number>());
+  const reader = useJournalReader(output, active?.name);
   const tabs = panes.map((pane) => ({
     ...pane,
     label: pane.name === "dev:php" ? (project.octane ? "Octane" : "PHP") : label(pane.name),
@@ -196,7 +211,7 @@ export function ProjectProcesses({
               <div className="ml-auto flex items-center gap-1">
                 {working && <Elapsed start={startedAt} />}
                 {output.length > 0 && (
-                  <CopyButton label={t("Copy logs")} text={output.join("\n")} />
+                  <CopyButton label={t("Copy logs")} text={reader.visible.join("\n")} />
                 )}
                 {active && canControl && (
                   <Button
@@ -278,7 +293,9 @@ export function ProjectProcesses({
           </div>
           {active ? (
             <LogsViewer
-              logs={output}
+              logs={reader.visible}
+              region={reader.region}
+              position={{ name: active.name, offsets }}
               embedded
               empty={
                 server && state === "stopped"
@@ -318,6 +335,16 @@ export function ProjectProcesses({
                 </div>
               )}
             </div>
+          )}
+          {reader.resume && (
+            <Button
+              className="self-center text-[13px]"
+              size="sm"
+              variant="outline"
+              onClick={reader.resume}
+            >
+              {t("Show latest logs")}
+            </Button>
           )}
         </JournalTabs>
       ) : (

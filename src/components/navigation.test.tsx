@@ -265,6 +265,103 @@ async function closeDialog(name = "Cancel") {
   fireEvent.click(button(name));
   await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
 }
+test("a failed refresh keeps a translated read-only project list and can retry", async () => {
+  let failed = true;
+  const { client } = await mount({
+    response: (cmd) => {
+      if (cmd === "list_projects") {
+        if (failed)
+          throw {
+            kind: "database",
+            message: "Database error: {{detail}}",
+            args: { detail: "locked" },
+          };
+        return [project];
+      }
+    },
+  });
+  client.setQueryData(projectKeys.list(), [project]);
+  await screen.findByText(project.local_url);
+  await client.invalidateQueries({ queryKey: projectKeys.list() });
+  await screen.findByText("Database error: locked");
+  const list = screen.getByRole("list", { name: "Local Projects" });
+  expect(list.textContent).toContain(project.local_url);
+  expect(within(list).queryAllByRole("link")).toHaveLength(0);
+  expect(within(list).queryAllByRole("button")).toHaveLength(0);
+  failed = false;
+  fireEvent.click(button("Retry"));
+  await screen.findByRole("link", { name: /app.dev.localhost/ });
+});
+
+test.each([true, false])(
+  "Back restores the selected project after a list change, still present %p",
+  async (present) => {
+    const refresh = Promise.withResolvers<Project[]>();
+    const { client, router } = await mount({
+      response: (cmd) => (cmd === "list_projects" ? refresh.promise : undefined),
+    });
+    const others = Array.from({ length: 6 }, (_, i) => ({
+      ...project,
+      id: "p" + i,
+      name: "Studio " + i,
+      local_url: "https://studio" + i + ".localhost",
+    }));
+    client.setQueryData(projectKeys.list(), [...others.slice(0, 3), project, ...others.slice(3)]);
+    client.setQueryData(projectKeys.detail(project.id), project);
+    await screen.findByText(project.local_url);
+    const viewport = () => screen.getByRole("list", { name: "Local Projects" }).parentElement!;
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    // happy-dom has no layout. Model a viewport at y=50 with 64px rows.
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.dataset.project && this.parentElement?.parentElement) {
+        const index = Array.from(this.parentElement.children).indexOf(this);
+        return new DOMRect(
+          0,
+          50 + index * 64 - this.parentElement.parentElement.scrollTop,
+          600,
+          64,
+        );
+      }
+      if (this.firstElementChild?.getAttribute("aria-label") === "Local Projects")
+        return new DOMRect(0, 50, 600, 100);
+      return original.call(this);
+    };
+    try {
+      viewport().scrollTop = 160;
+      await go(/app · Development/, project.name);
+      const updated = present ? [...others.slice(0, 4), project, ...others.slice(4)] : others;
+      client.setQueryDefaults(projectKeys.list(), { staleTime: 0 });
+      async function returnToList(delay = false) {
+        fireEvent.click(button("Back"));
+        await screen.findByText(others[0].local_url);
+        if (delay) {
+          await waitFor(() => expect(client.isFetching({ queryKey: projectKeys.list() })).toBe(1));
+          refresh.resolve(updated);
+          await waitFor(() => expect(client.isFetching({ queryKey: projectKeys.list() })).toBe(0));
+          client.setQueryDefaults(projectKeys.list(), { staleTime: Infinity });
+        }
+        const target = screen.getByRole("link", {
+          name: present ? /app · Development/ : /Studio 3 · Development/,
+        });
+        await waitFor(() => expect(document.activeElement === target).toBe(true));
+        expect(viewport().scrollTop).toBe(present ? 224 : 160);
+        expect(
+          target.closest("li")!.getBoundingClientRect().top -
+            viewport().getBoundingClientRect().top,
+        ).toBe(32);
+      }
+      await returnToList(true);
+      await act(async () => {
+        router.history.forward();
+      });
+      await screen.findByRole("heading", { name: project.name });
+      await returnToList();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = original;
+    }
+  },
+);
+
 test("a server can be reached from its row and all four dialogs cancel back to it or the list", async () => {
   const { client, router } = await mount();
   await go("Servers");
@@ -638,10 +735,12 @@ const servingPhp: PhpVersion = {
   update_available: false,
 };
 test("a local project opens from its row and exposes only the current tunnel link", async () => {
+  const proxy = Promise.withResolvers<string>();
   const requests: Array<[string, unknown]> = [];
   const { client, router } = await mount({
     response: (cmd, args) => {
       requests.push([cmd, args]);
+      if (cmd === "start_quick_tunnel") return proxy.promise;
     },
   });
   const editors: IdeInfo[] = [
@@ -682,6 +781,14 @@ test("a local project opens from its row and exposes only the current tunnel lin
   await act(async () => {
     client.setQueryData(tunnelKeys.statuses(), { [local.id]: active });
   });
+  fireEvent.click(screen.getByRole("radio", { name: /Production/ }));
+  await screen.findByRole("radio", { name: /Production/, checked: true });
+  fireEvent.click(screen.getByRole("radio", { name: /Development/ }));
+  await screen.findByText("Starting tunnel…");
+  expect(screen.queryByTitle(active.url)).toBeNull();
+  expect(screen.queryByText("Copy invitation")).toBeNull();
+  expect(screen.queryByRole("radio", { name: /Shared publicly/ })).toBeNull();
+  proxy.resolve(active.url);
   await screen.findByTitle(active.url);
   await screen.findByRole("radio", { name: /Shared publicly/ });
   fireEvent.click(screen.getByTitle(active.url));

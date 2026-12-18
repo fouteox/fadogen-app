@@ -7,7 +7,7 @@ import {
   productionState,
   projectSites,
   siteDefaults,
-  siteConflict,
+  siteErrors,
 } from "./deployment-sites";
 import { deployed, linked } from "@/test/production";
 import { project } from "@/test/project";
@@ -160,17 +160,58 @@ test("site conflicts include pending removals and check both host ports across r
     bluePort: 19000,
     greenPort: 19001,
   };
-  expect(siteConflict(existing, server.id, [pending])).toBe("domain");
-  expect(siteConflict({ ...fresh, id: existing.id }, server.id, [pending])).toBe("id");
-  expect(siteConflict({ ...fresh, bluePort: existing.greenPort }, server.id, [pending])).toBe(
-    "bluePort",
-  );
-  expect(siteConflict({ ...fresh, greenPort: existing.bluePort }, server.id, [pending])).toBe(
-    "greenPort",
-  );
-  expect(siteConflict({ ...fresh, greenPort: fresh.bluePort }, server.id, [])).toBe("greenPort");
-  expect(siteConflict(existing, "another", [pending])).toBeUndefined();
-  expect(siteConflict(existing, server.id, [{ ...linked, removed: true }])).toBeUndefined();
+  expect(siteErrors(existing, server.id, [pending])).toEqual({
+    domain: "taken",
+    id: "taken",
+    bluePort: "taken",
+    greenPort: "taken",
+  });
+  expect(siteErrors({ ...fresh, bluePort: existing.greenPort }, server.id, [pending])).toEqual({
+    bluePort: "taken",
+  });
+  expect(siteErrors({ ...fresh, greenPort: existing.bluePort }, server.id, [pending])).toEqual({
+    greenPort: "taken",
+  });
+  expect(siteErrors({ ...fresh, greenPort: fresh.bluePort }, server.id, [])).toEqual({
+    bluePort: "duplicate",
+    greenPort: "duplicate",
+  });
+  expect(siteErrors(existing, "another", [pending])).toEqual({});
+  expect(siteErrors(existing, server.id, [{ ...linked, removed: true }])).toEqual({});
+});
+
+test("site input respects the server limits before linking", () => {
+  const check = (values: Partial<typeof linked.configuration>) =>
+    siteErrors({ ...linked.configuration, ...values }, server.id, []);
+  for (const domain of [
+    "localhost",
+    "a..com",
+    "-a.example",
+    "a-.example",
+    "https://demo.com",
+    "x".repeat(64) + ".com",
+    "a.".repeat(127) + "com",
+  ])
+    expect(check({ domain }).domain).toBe("invalid");
+  for (const id of ["", "A", "test site", "a".repeat(49)]) expect(check({ id }).id).toBe("invalid");
+  for (const repository of ["ghcr.io/a", "ghcr.io/a/b/c", "ghcr.io/a/b:tag", "docker.io/a/b"])
+    expect(check({ repository }).repository).toBe("invalid");
+  for (const healthPath of ["", "//ready", "ready", "/api?q", "/" + "a".repeat(1024)])
+    expect(check({ healthPath }).healthPath).toBe("invalid");
+  for (const greenPort of [1023, 10080, 65536, 2000.5])
+    expect(check({ greenPort }).greenPort).toBe("invalid");
+  for (const containerPort of [0, 65536, 1.5])
+    expect(check({ containerPort }).containerPort).toBe("invalid");
+  expect(
+    check({
+      containerPort: 1,
+      bluePort: 1024,
+      greenPort: 65535,
+      domain: "a".repeat(63) + ".com",
+      healthPath: "/A_b/~.-",
+      id: "a".repeat(48),
+    }),
+  ).toEqual({});
 });
 
 test("a preview range conflicts on any port another site holds, and a range holds them all", () => {
@@ -181,16 +222,27 @@ test("a preview range conflicts on any port another site holds, and a range hold
     bluePort: 18070,
     greenPort: 18089,
   };
-  expect(siteConflict(fresh, server.id, [linked], "preview")).toBe("bluePort");
-  expect(siteConflict({ ...fresh, greenPort: 18080 }, server.id, [linked], "preview")).toBe(
-    "greenPort",
-  );
-  expect(siteConflict({ ...fresh, greenPort: fresh.bluePort }, server.id, [], "preview")).toBe(
-    "greenPort",
-  );
+  const check = (site: typeof fresh, sites = [linked]) =>
+    siteErrors(site, server.id, sites, "preview");
+  expect(check(fresh)).toEqual({ bluePort: "taken" });
+  expect(check({ ...fresh, greenPort: 18080 })).toEqual({ greenPort: "taken" });
+  expect(check({ ...fresh, bluePort: 19000, greenPort: 19019 })).toEqual({});
+  // Two to a hundred ports, without the tunnel's HTTP port.
+  expect(check({ ...fresh, greenPort: fresh.bluePort }, [])).toEqual({ greenPort: "invalid" });
+  expect(check({ ...fresh, bluePort: 19000, greenPort: 19100 }, [])).toEqual({
+    greenPort: "invalid",
+  });
+  expect(check({ ...fresh, bluePort: 10070, greenPort: 10089 }, [])).toEqual({
+    greenPort: "invalid",
+  });
+  // The longest preview name, pr-999999.<domain>, stays a valid domain.
+  const long = "a".repeat(60) + "." + "b".repeat(60) + "." + "c".repeat(60) + "." + "d".repeat(63);
   expect(
-    siteConflict({ ...fresh, bluePort: 19000, greenPort: 19019 }, server.id, [linked], "preview"),
-  ).toBeUndefined();
+    siteErrors({ ...fresh, domain: long, bluePort: 19000, greenPort: 19019 }, server.id, []),
+  ).toEqual({});
+  expect(check({ ...fresh, domain: long, bluePort: 19000, greenPort: 19019 }, [])).toEqual({
+    domain: "invalid",
+  });
   const environment = {
     ...linked,
     id: "env",
@@ -199,6 +251,6 @@ test("a preview range conflicts on any port another site holds, and a range hold
   };
   const production = { ...linked.configuration, id: "fresh", domain: "fresh.example.com" };
   expect(
-    siteConflict({ ...production, bluePort: 18075, greenPort: 18200 }, server.id, [environment]),
-  ).toBe("bluePort");
+    siteErrors({ ...production, bluePort: 18075, greenPort: 18200 }, server.id, [environment]),
+  ).toEqual({ bluePort: "taken" });
 });

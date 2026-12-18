@@ -122,6 +122,50 @@ function fillSite(container: HTMLElement, dns01: boolean) {
   fireEvent.submit(container.querySelector("form")!);
 }
 
+test("linking reveals all invalid fields and focuses the first remaining error", async () => {
+  const { calls, container } = await renderSection(() => linked);
+  const input = (name: string) => container.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+  const change = (name: string, value: string) =>
+    fireEvent.change(input(name), { target: { value } });
+  const submit = () => fireEvent.submit(container.querySelector("form")!);
+  const options = container.querySelector("details")!;
+  change("domain", "https://app.example.com");
+  change("repository", "other/app");
+  change("id", "my app");
+  change("healthPath", "ready");
+  change("greenPort", input("bluePort").value);
+  options.open = false;
+  submit();
+  expect(options.open).toBe(true);
+  for (const name of ["domain", "repository", "id", "healthPath", "bluePort", "greenPort"]) {
+    const field = input(name);
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(
+      Boolean(document.getElementById(field.getAttribute("aria-describedby")!)?.textContent),
+    ).toBe(true);
+  }
+  for (const [name, value] of [
+    ["domain", " APP.Example.com "],
+    ["repository", " GHCR.IO/Acme/app "],
+    ["id", "my-app"],
+    ["healthPath", "/ready"],
+  ] as const) {
+    expect(document.activeElement === input(name)).toBe(true);
+    change(name, value);
+    expect(input(name).hasAttribute("aria-invalid")).toBe(false);
+    submit();
+  }
+  expect(calls.length).toBe(0);
+  expect(document.activeElement === input("bluePort")).toBe(true);
+  change("greenPort", "19001");
+  expect(container.querySelectorAll("[aria-invalid=true]").length).toBe(0);
+  submit();
+  await waitFor(() => expect(calls.length).toBe(1));
+  expect(calls[0]).toMatchObject({
+    site: { domain: "app.example.com", repository: "ghcr.io/acme/app", greenPort: 19001 },
+  });
+});
+
 const OPT_IN = "Issue the certificate through DNS-01, before the domain points to this server";
 
 const tunnel: ServerTunnel = {
@@ -541,6 +585,10 @@ test("a peer linking a site refreshes untouched defaults without clearing the dr
 
 test("a peer claiming a manually entered port reveals the conflict before any IPC", async () => {
   const { client, calls, container } = await renderSection(() => null);
+  fireEvent.change(screen.getByLabelText("Domain"), { target: { value: "work.example.com" } });
+  fireEvent.change(screen.getByLabelText("GHCR repository"), {
+    target: { value: "ghcr.io/acme/app" },
+  });
   const port = screen.getByLabelText<HTMLInputElement>("Green host port");
   fireEvent.change(port, { target: { value: "18080" } });
   const options = port.closest("details")!;

@@ -1,21 +1,45 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { Trash2 } from "lucide-react";
 import { GlassIconButton } from "@/components/glass-icon-button";
 
 interface LogsViewerProps {
   logs: string[];
+  position?: { name: string; offsets: Map<string, number> };
+  region?: RefObject<HTMLDivElement | null>;
   onClear?: () => void;
   title?: string;
   embedded?: boolean;
   empty?: string;
 }
 
-export function LogsViewer({ logs, onClear, title, embedded, empty }: LogsViewerProps) {
+export function LogsViewer({
+  logs,
+  onClear,
+  title,
+  embedded,
+  empty,
+  region,
+  position,
+}: LogsViewerProps) {
   const { t } = useTranslation();
-  const containerRef = useRef<HTMLDivElement>(null);
+  const fallback = useRef<HTMLDivElement>(null);
+  const containerRef = region ?? fallback;
 
   const follow = useRef(true);
+  const offsets = position?.offsets;
+  const name = position?.name;
+  const noLogs = logs.length === 0;
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el || !offsets || !name) return;
+    if (noLogs) offsets.delete(name);
+    const top = offsets.get(name);
+    if (top !== undefined) {
+      el.scrollTop = top;
+      follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+    }
+  }, [containerRef, offsets, name, noLogs]);
 
   // Auto-scroll to follow new logs only while the user is already at the bottom.
   // If they have scrolled up to read earlier output, preserve their position.
@@ -30,7 +54,7 @@ export function LogsViewer({ logs, onClear, title, embedded, empty }: LogsViewer
     ) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [logs]);
+  }, [logs, containerRef]);
 
   return (
     <div className="flex min-h-28 flex-1 flex-col">
@@ -57,6 +81,10 @@ export function LogsViewer({ logs, onClear, title, embedded, empty }: LogsViewer
         onScroll={(event) => {
           const el = event.currentTarget;
           follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+          if (offsets && name) {
+            if (follow.current) offsets.delete(name);
+            else offsets.set(name, el.scrollTop);
+          }
         }}
         className={
           embedded

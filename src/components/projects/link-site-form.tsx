@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { type ComponentProps, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { DeploymentEnvironment, Project, Server, SiteRequest, Team } from "@/bindings";
 import { linkHttpSite } from "@/lib/api";
 import { useInstallingDeploymentKey } from "@/hooks/queries/use-deployment-key";
-import { siteConflict, siteDefaults } from "@/lib/deployment-sites";
+import { type SiteErrors, siteErrors, siteDefaults } from "@/lib/deployment-sites";
 import { teamKeys } from "@/lib/query-keys";
 import { getErrorMessage } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -31,7 +31,40 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
   const kind = preview ? "preview" : "production";
   const installing = useInstallingDeploymentKey(team.id, selected);
   const defaults = siteDefaults(project.name, selected, team.deploymentSites, kind);
-  const [conflict, setConflict] = useState<ReturnType<typeof siteConflict>>();
+  const [errors, setErrors] = useState<SiteErrors>({});
+  const messages = {
+    domain:
+      errors.domain === "taken"
+        ? t("This domain is already linked on this server.")
+        : t("Enter a domain such as app.example.com without https:// or a path."),
+    repository: t("Use ghcr.io/owner/repository without a tag."),
+    id:
+      errors.id === "taken"
+        ? t("This site name is taken. Try {{name}}.", { name: defaults.id })
+        : t("Use up to 48 lowercase letters or digits, with hyphens between them."),
+    healthPath: t(
+      "Start with a single slash, for example /ready. Omit spaces and query parameters.",
+    ),
+    containerPort: t("Enter a whole number from 1 to 65535."),
+    hostPort: preview
+      ? t("Enter a range of 2 to 100 host ports from 1024 to 65535, without port 10080.")
+      : t("Enter a whole number from 1024 to 65535. Port 10080 is reserved."),
+    conflict: preview
+      ? t("Choose a free range of host ports. Try {{first}} to {{last}}.", {
+          first: defaults.bluePort,
+          last: defaults.greenPort,
+        })
+      : t("Choose two different free host ports. Try {{blue}} and {{green}}.", {
+          blue: defaults.bluePort,
+          green: defaults.greenPort,
+        }),
+  };
+  function errorFor(name: keyof SiteErrors) {
+    if (!errors[name]) return;
+    if (name === "bluePort" || name === "greenPort")
+      return errors[name] === "invalid" ? messages.hostPort : messages.conflict;
+    return messages[name];
+  }
   const link = useMutation({
     mutationFn: ({
       serverId,
@@ -65,32 +98,36 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
   return (
     <form
       className="space-y-4"
-      onChange={() => {
-        setConflict(undefined);
+      noValidate
+      onChange={(event) => {
+        if (event.target instanceof HTMLSelectElement) setErrors({});
+        else if (server && Object.keys(errors).length) {
+          setErrors(
+            siteErrors(
+              readSite(new FormData(event.currentTarget), project.id),
+              server.id,
+              team.deploymentSites,
+              kind,
+            ),
+          );
+        }
         if (link.isError) link.reset();
       }}
       onSubmit={(event) => {
         event.preventDefault();
         if (!server || link.isPending || installing) return;
         const data = new FormData(event.currentTarget);
-        const field = (name: string) => String(data.get(name)).trim();
-        const site: SiteRequest = {
-          id: field("id"),
-          projectId: project.id,
-          domain: field("domain").toLowerCase(),
-          repository: field("repository").toLowerCase(),
-          containerPort: Number(field("containerPort")),
-          bluePort: Number(field("bluePort")),
-          greenPort: Number(field("greenPort")),
-          healthPath: field("healthPath"),
-        };
-        const blocked = siteConflict(site, server.id, team.deploymentSites, kind);
-        if (blocked) {
-          setConflict(blocked);
-          const input = event.currentTarget.querySelector<HTMLInputElement>(`[name="${blocked}"]`);
-          const details = input?.closest("details");
-          if (details) details.open = true;
-          input?.focus();
+        const site = readSite(data, project.id);
+        const next = siteErrors(site, server.id, team.deploymentSites, kind);
+        setErrors(next);
+        const [first] = Object.keys(next);
+        if (first) {
+          const form = event.currentTarget;
+          if (Object.keys(next).some((field) => field !== "domain" && field !== "repository")) {
+            const details = form.querySelector("details");
+            if (details) details.open = true;
+          }
+          form.querySelector<HTMLInputElement>(`[name="${first}"]`)?.focus();
           return;
         }
         link.mutate({
@@ -127,12 +164,12 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
           </div>
           <div className="space-y-2">
             <Label htmlFor="deploy-domain">{t("Domain")}</Label>
-            <Input
+            <SiteInput
               id="deploy-domain"
               autoFocus={servers.length === 1}
               required
               name="domain"
-              {...conflictProps(conflict, "domain")}
+              error={errorFor("domain")}
               spellCheck={false}
               placeholder={preview ? "preview.example.com" : "app.example.com"}
             />
@@ -168,10 +205,11 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
           </p>
         )}
         <Label htmlFor="deploy-repository">{t("GHCR repository")}</Label>
-        <Input
+        <SiteInput
           id="deploy-repository"
           required
           name="repository"
+          error={errorFor("repository")}
           placeholder="ghcr.io/owner/repository"
           spellCheck={false}
         />
@@ -181,7 +219,7 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
             server={server}
             preview={preview}
             initial={defaults}
-            conflict={conflict}
+            errorFor={errorFor}
           />
         )}
       </fieldset>
@@ -191,23 +229,6 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
         )}
       </p>
       {installing && <p role="status">{t("Installing a deployment key on this server…")}</p>}
-      {conflict && (
-        <p id="site-conflict" role="alert" className="text-sm text-destructive">
-          {conflict === "domain"
-            ? t("This domain is already linked on this server.")
-            : conflict === "id"
-              ? t("This site name is taken. Try {{name}}.", { name: defaults.id })
-              : preview
-                ? t("Choose a free range of host ports. Try {{first}} to {{last}}.", {
-                    first: defaults.bluePort,
-                    last: defaults.greenPort,
-                  })
-                : t("Choose two different free host ports. Try {{blue}} and {{green}}.", {
-                    blue: defaults.bluePort,
-                    green: defaults.greenPort,
-                  })}
-        </p>
-      )}
       <FormError message={link.error ? getErrorMessage(link.error, t("Operation failed")) : null} />
       <div className="flex justify-end gap-2">
         <Button type="button" variant="outline" disabled={link.isPending} onClick={onCancel}>
@@ -225,23 +246,48 @@ export function LinkSiteForm({ project, team, servers, onCancel, onLinked }: Pro
   );
 }
 
-function conflictProps(
-  conflict: ReturnType<typeof siteConflict>,
-  field: NonNullable<ReturnType<typeof siteConflict>>,
-) {
-  return conflict === field ? { "aria-invalid": true, "aria-describedby": "site-conflict" } : {};
+function readSite(data: FormData, projectId: string): SiteRequest {
+  const field = (name: string) => String(data.get(name)).trim();
+  return {
+    id: field("id"),
+    projectId,
+    domain: field("domain").toLowerCase(),
+    repository: field("repository").toLowerCase(),
+    containerPort: Number(field("containerPort")),
+    bluePort: Number(field("bluePort")),
+    greenPort: Number(field("greenPort")),
+    healthPath: field("healthPath"),
+  };
+}
+
+function SiteInput({ error, ...props }: ComponentProps<typeof Input> & { error?: string }) {
+  const description = props.id + "-error";
+  return (
+    <>
+      <Input
+        {...props}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? description : undefined}
+      />
+      {error && (
+        <p id={description} role="alert" className="text-sm text-destructive wrap-anywhere">
+          {error}
+        </p>
+      )}
+    </>
+  );
 }
 
 function SiteOptions({
   server,
   preview,
   initial,
-  conflict,
+  errorFor,
 }: {
   server: Server;
   preview: boolean;
   initial: ReturnType<typeof siteDefaults>;
-  conflict: ReturnType<typeof siteConflict>;
+  errorFor: (field: keyof SiteErrors) => string | undefined;
 }) {
   const { t } = useTranslation();
   // Follow fresh suggestions until the user edits each field.
@@ -250,42 +296,44 @@ function SiteOptions({
   const [green, setGreen] = useState<string>();
   const [dns01, setDns01] = useState(false);
   return (
-    <details
-      className="rounded-lg border p-3 text-sm"
-      onInvalidCapture={(event) => {
-        event.currentTarget.open = true;
-      }}
-    >
+    <details className="rounded-lg border p-3 text-sm">
       <summary className="cursor-pointer rounded-sm font-medium focus-visible:outline-2">
         {t("Site name, ports and HTTPS")}
       </summary>
       <div className="mt-4 grid grid-cols-2 gap-3">
         <div className="space-y-2">
           <Label htmlFor="deploy-site">{t("Site name")}</Label>
-          <Input
+          <SiteInput
             id="deploy-site"
             required
             name="id"
+            error={errorFor("id")}
             value={id ?? initial.id}
             onChange={(event) => setId(event.target.value)}
-            {...conflictProps(conflict, "id")}
             maxLength={48}
           />
         </div>
         <div className="space-y-2">
           <Label htmlFor="deploy-health">{t("Application readiness path")}</Label>
-          <Input id="deploy-health" required name="healthPath" defaultValue="/ready" />
+          <SiteInput
+            id="deploy-health"
+            required
+            name="healthPath"
+            error={errorFor("healthPath")}
+            defaultValue="/ready"
+          />
         </div>
         <div className="col-span-2 grid grid-cols-3 gap-3">
           <div className="space-y-2">
             <Label htmlFor="deploy-port">{t("Application port")}</Label>
-            <Input
+            <SiteInput
               id="deploy-port"
               type="number"
               min="1"
               max="65535"
               required
               name="containerPort"
+              error={errorFor("containerPort")}
               defaultValue="8080"
             />
           </div>
@@ -293,32 +341,32 @@ function SiteOptions({
             <Label htmlFor="deploy-blue">
               {preview ? t("First preview host port") : t("Blue host port")}
             </Label>
-            <Input
+            <SiteInput
               id="deploy-blue"
               type="number"
               min="1024"
               max="65535"
               required
               name="bluePort"
+              error={errorFor("bluePort")}
               value={blue ?? initial.bluePort}
               onChange={(event) => setBlue(event.target.value)}
-              {...conflictProps(conflict, "bluePort")}
             />
           </div>
           <div className="space-y-2">
             <Label htmlFor="deploy-green">
               {preview ? t("Last preview host port") : t("Green host port")}
             </Label>
-            <Input
+            <SiteInput
               id="deploy-green"
               type="number"
               min="1024"
               max="65535"
               required
               name="greenPort"
+              error={errorFor("greenPort")}
               value={green ?? initial.greenPort}
               onChange={(event) => setGreen(event.target.value)}
-              {...conflictProps(conflict, "greenPort")}
             />
           </div>
         </div>

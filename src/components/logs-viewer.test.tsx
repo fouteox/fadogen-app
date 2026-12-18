@@ -24,3 +24,24 @@ test("a batch of lines follows the bottom until the reader scrolls up", async ()
   expect(region.scrollTop).toBe(90);
   expect(screen.getByTitle("Clear logs").hasAttribute("disabled")).toBe(false);
 });
+
+test("returning to a process restores only its own reading offset", async () => {
+  mockIPC(() => null);
+  const offsets = new Map<string, number>();
+  const panel = (name: string, key = name) => (
+    <LogsViewer key={key} position={{ name, offsets }} logs={["one", "two"]} />
+  );
+  const { rerender } = await renderWithProviders(panel("server"));
+  const region = screen.getByRole("region");
+  Object.defineProperties(region, { scrollHeight: { value: 400 }, clientHeight: { value: 100 } });
+  region.scrollTop = 70;
+  fireEvent.scroll(region);
+  rerender(panel("queue"));
+  expect(screen.getByRole("region").scrollTop).toBe(0);
+  Object.defineProperties(screen.getByRole("region"), {
+    scrollHeight: { value: 400 },
+    clientHeight: { value: 100 },
+  });
+  rerender(panel("server", "queue"));
+  expect(screen.getByRole("region").scrollTop).toBe(70);
+});

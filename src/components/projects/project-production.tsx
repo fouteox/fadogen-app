@@ -13,6 +13,7 @@ import type { ProductionWorkflow } from "@/lib/production-workflow";
 import { getErrorMessage } from "@/lib/utils";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { FormError } from "@/components/ui/form-error";
+import { TeamPermissionsError } from "@/components/teams/team-permissions-error";
 import { LinkSiteForm } from "./link-site-form";
 import { ProductionSite } from "./production-site";
 
@@ -31,12 +32,11 @@ export function ProjectProduction(props: Props) {
       aria-label={t("Production")}
       className="min-h-0 flex-1 overflow-y-auto px-6 py-5 text-sm [overflow-wrap:anywhere]"
     >
+      <TeamPermissionsError team={team} />
       {team.isPending ? (
         <p role="status">{t("Loading…")}</p>
-      ) : team.error ? (
-        <FormError message={getErrorMessage(team.error, t("Operation failed"))} />
       ) : !team.data ? (
-        <p>{t("Select a team to manage production sites.")}</p>
+        !team.isError && <p>{t("Select a team to manage production sites.")}</p>
       ) : team.data.role !== TEAM_ROLE.ADMIN ? (
         <ReadOnlySites team={team.data} projectId={props.project.id} />
       ) : (
@@ -44,16 +44,28 @@ export function ProjectProduction(props: Props) {
           key={[team.data.id, props.project.id, props.siteId].join(":")}
           {...props}
           team={team.data}
+          blocked={team.isError}
         />
       )}
     </section>
   );
 }
 
-function TeamProduction({ project, actions, siteId, team, workflow }: Props & { team: Team }) {
+function TeamProduction({
+  project,
+  actions,
+  siteId,
+  team,
+  workflow,
+  blocked,
+}: Props & { team: Team; blocked: boolean }) {
   const [selectedId, setSelected] = useState(siteId);
   const [linking, setLinking] = useState(false);
   const wasLinking = useRef(false);
+  const draftFocus = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (!blocked && document.activeElement === document.body) draftFocus.current?.focus();
+  }, [blocked]);
   useLayoutEffect(() => {
     if (wasLinking.current && !linking) actions?.querySelector<HTMLElement>("button, a")?.focus();
     wasLinking.current = linking;
@@ -63,18 +75,33 @@ function TeamProduction({ project, actions, siteId, team, workflow }: Props & { 
   const servers = availableSiteServers(team.servers);
   if (linking && servers.length)
     return (
-      <LinkSiteForm
-        project={project}
-        team={team}
-        servers={servers}
-        onCancel={() => setLinking(false)}
-        onLinked={(id) => {
-          setSelected(id);
-          setLinking(false);
+      <fieldset
+        className="min-w-0"
+        disabled={blocked}
+        onFocusCapture={(event) => {
+          draftFocus.current = event.target;
         }}
-      />
+        onSubmitCapture={(event) => {
+          if (blocked) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        }}
+      >
+        <LinkSiteForm
+          project={project}
+          team={team}
+          servers={servers}
+          onCancel={() => setLinking(false)}
+          onLinked={(id) => {
+            setSelected(id);
+            setLinking(false);
+          }}
+        />
+      </fieldset>
     );
 
+  if (blocked) return null;
   if (!selected)
     return <ProductionSetup servers={servers} actions={actions} onLink={() => setLinking(true)} />;
   return (

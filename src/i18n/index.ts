@@ -38,4 +38,13 @@ i18n.use(initReactI18next).init({
   },
 });
 
+function syncDocumentLanguage() {
+  if (typeof document !== "undefined")
+    document.documentElement.lang = i18n.resolvedLanguage ?? "en";
+}
+
+syncDocumentLanguage();
+i18n.on("languageChanged", syncDocumentLanguage);
+import.meta.hot?.dispose(() => i18n.off("languageChanged", syncDocumentLanguage));
+
 export default i18n;

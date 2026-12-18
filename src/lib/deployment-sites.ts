@@ -99,25 +99,76 @@ function range(first: number, last: number) {
   return Array.from({ length: Math.max(0, last - first + 1) }, (_, i) => first + i);
 }
 
-/** The first field of a site that collides with another site of its server, if any. */
-export function siteConflict(
+type SiteField =
+  | "domain"
+  | "repository"
+  | "id"
+  | "healthPath"
+  | "containerPort"
+  | "bluePort"
+  | "greenPort";
+export type SiteErrors = Partial<Record<SiteField, "invalid" | "taken" | "duplicate">>;
+
+function validLabel(value: string) {
+  return value.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(value);
+}
+
+function validPort(value: number, min: number) {
+  return Number.isInteger(value) && value >= min && value <= 65535;
+}
+
+/** The HTTP port a tunneled server reserves, which no site may hold. */
+const TUNNEL_HTTP_PORT = 10080;
+/** The longest prefix a preview adds to its environment's domain, `pr-999999.`. */
+const PREVIEW_PREFIX_LENGTH = 10;
+/** At most 50 previews of two ports each, as `SiteRequest::validate_preview` allows. */
+const MAX_PREVIEW_PORTS = 100;
+
+// Mirror SiteRequest::validate and validate_preview, including the HTTP port
+// reserved for the tunnel.
+export function siteErrors(
   site: SiteRequest,
   serverId: string,
   sites: readonly DeploymentSite[],
   environment: DeploymentEnvironment = "production",
-) {
+): SiteErrors {
   const taken = deploymentSitesForServer(serverId, sites).map(({ site }) => site);
-  if (taken.some(({ configuration: { domain } }) => domain === site.domain)) return "domain";
-  if (taken.some(({ configuration: { id } }) => id === site.id)) return "id";
+  const targets = taken.map(({ configuration }) => configuration);
+  const preview = environment === "preview";
+  const errors: SiteErrors = {};
+  if (
+    site.domain.length > (preview ? 253 - PREVIEW_PREFIX_LENGTH : 253) ||
+    !site.domain.includes(".") ||
+    !site.domain.split(".").every(validLabel)
+  )
+    errors.domain = "invalid";
+  else if (targets.some(({ domain }) => domain === site.domain)) errors.domain = "taken";
+  if (!/^ghcr\.io\/[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(site.repository))
+    errors.repository = "invalid";
+  if (site.id.length > 48 || !validLabel(site.id)) errors.id = "invalid";
+  else if (targets.some(({ id }) => id === site.id)) errors.id = "taken";
+  if (site.healthPath.length > 1024 || !/^\/(?!\/)[a-zA-Z0-9_~./-]*$/.test(site.healthPath))
+    errors.healthPath = "invalid";
+  if (!validPort(site.containerPort, 1)) errors.containerPort = "invalid";
   const ports = heldPorts(taken);
-  if (environment === "preview") {
-    if (site.greenPort <= site.bluePort) return "greenPort";
-    const held = range(site.bluePort, site.greenPort).find((port) => ports.has(port));
-    if (held === undefined) return undefined;
-    return held === site.greenPort ? "greenPort" : "bluePort";
+  if (preview) {
+    for (const field of ["bluePort", "greenPort"] as const)
+      if (!validPort(site[field], 1024)) errors[field] = "invalid";
+    if (errors.bluePort || errors.greenPort) return errors;
+    const held = range(site.bluePort, site.greenPort);
+    if (held.length < 2 || held.length > MAX_PREVIEW_PORTS || held.includes(TUNNEL_HTTP_PORT))
+      errors.greenPort = "invalid";
+    else if (held.some((port) => ports.has(port)))
+      errors[ports.has(site.greenPort) ? "greenPort" : "bluePort"] = "taken";
+    return errors;
   }
-  if (ports.has(site.bluePort)) return "bluePort";
-  if (ports.has(site.greenPort) || site.bluePort === site.greenPort) return "greenPort";
+  for (const field of ["bluePort", "greenPort"] as const) {
+    if (!validPort(site[field], 1024) || site[field] === TUNNEL_HTTP_PORT)
+      errors[field] = "invalid";
+    else if (ports.has(site[field])) errors[field] = "taken";
+    else if (site.bluePort === site.greenPort) errors[field] = "duplicate";
+  }
+  return errors;
 }
 
 export function productionState(

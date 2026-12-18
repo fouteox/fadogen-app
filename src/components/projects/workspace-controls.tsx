@@ -1,3 +1,4 @@
+import { useLayoutEffect } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Circle,
@@ -51,7 +52,8 @@ export function CopyButton({
   showLabel?: boolean;
 }) {
   const { t } = useTranslation();
-  const { copy, hasCopied } = useCopyToClipboard();
+  const { copy, hasCopied, reset } = useCopyToClipboard();
+  useLayoutEffect(reset, [reset, text]);
   const Icon = hasCopied ? Check : Copy;
   const title = hasCopied ? t("Copied!") : label;
   return (
