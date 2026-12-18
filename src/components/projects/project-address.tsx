@@ -141,25 +141,27 @@ export function ProjectAddress({
   );
   return (
     <section aria-label={t("Local URL")} className="space-y-2">
-      <div className="flex h-9 items-center gap-1">
-        <h2 className="min-w-0 truncate text-xl font-semibold tracking-tight">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  className="w-full truncate-start aria-[disabled=false]:hover:underline"
-                  aria-disabled={!ready}
-                  title={url}
-                  onClick={ready ? open : undefined}
-                >
-                  {url.replace(/^https?:\/\//, "")}
-                </button>
-              }
-            />
-            <TooltipContent className="wrap-anywhere">{url}</TooltipContent>
-          </Tooltip>
-        </h2>
-        <CopyButton ref={copyAddress} label={t("Copy address")} text={url} />
+      <div className="flex min-h-9 flex-wrap items-center gap-1">
+        <div className="flex min-w-0 max-w-full items-center gap-1">
+          <h2 className="min-w-0 truncate text-xl font-semibold tracking-tight">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    className="w-full truncate-start aria-[disabled=false]:hover:underline"
+                    aria-disabled={!ready}
+                    title={url}
+                    onClick={ready ? open : undefined}
+                  >
+                    {url.replace(/^https?:\/\//, "")}
+                  </button>
+                }
+              />
+              <TooltipContent className="wrap-anywhere">{url}</TooltipContent>
+            </Tooltip>
+          </h2>
+          <CopyButton ref={copyAddress} label={t("Copy address")} text={url} />
+        </div>
         <div
           ref={progress}
           role="status"
@@ -184,7 +186,7 @@ export function ProjectAddress({
               {t("Sharing requires native mode.")}
             </p>
           ) : (
-            <>
+            <div className="flex min-w-0 items-center gap-2">
               <Popover.Root open={setup} onOpenChange={setSetup}>
                 <Popover.Trigger
                   ref={trigger}
@@ -194,7 +196,7 @@ export function ProjectAddress({
                       disabled={!ready}
                       size="sm"
                       variant="outline"
-                      className="ml-1 rounded-full text-[13px]"
+                      className="rounded-full text-[13px]"
                     >
                       <Share className="size-3.5" />
                       {t("Share")}
@@ -235,11 +237,11 @@ export function ProjectAddress({
                 </Popover.Portal>
               </Popover.Root>
               {!ready && (
-                <span className="ml-2 shrink-0 text-[13px] text-muted-foreground">
+                <span className="text-[13px] text-muted-foreground">
                   {t("Available when the server is ready.")}
                 </span>
               )}
-            </>
+            </div>
           ))}
       </div>
       {tunnel.status === "running" && (
