@@ -39,17 +39,53 @@ export function siteDefaults(name: string, serverId: string, sites: readonly Dep
   return { id, bluePort: port, greenPort: port + 1 };
 }
 
-export function siteConflict(
+type SiteField =
+  | "domain"
+  | "repository"
+  | "id"
+  | "healthPath"
+  | "containerPort"
+  | "bluePort"
+  | "greenPort";
+export type SiteErrors = Partial<Record<SiteField, "invalid" | "taken" | "duplicate">>;
+
+function validLabel(value: string) {
+  return value.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(value);
+}
+
+function validPort(value: number, min: number) {
+  return Number.isInteger(value) && value >= min && value <= 65535;
+}
+
+// Mirror SiteRequest::validate, including the HTTP port reserved for the tunnel.
+export function siteErrors(
   site: SiteRequest,
   serverId: string,
   sites: readonly DeploymentSite[],
-) {
+): SiteErrors {
   const targets = deploymentSitesForServer(serverId, sites).map(({ site }) => site.configuration);
-  if (targets.some(({ domain }) => domain === site.domain)) return "domain";
-  if (targets.some(({ id }) => id === site.id)) return "id";
+  const errors: SiteErrors = {};
+  if (
+    site.domain.length > 253 ||
+    !site.domain.includes(".") ||
+    !site.domain.split(".").every(validLabel)
+  )
+    errors.domain = "invalid";
+  else if (targets.some(({ domain }) => domain === site.domain)) errors.domain = "taken";
+  if (!/^ghcr\.io\/[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(site.repository))
+    errors.repository = "invalid";
+  if (site.id.length > 48 || !validLabel(site.id)) errors.id = "invalid";
+  else if (targets.some(({ id }) => id === site.id)) errors.id = "taken";
+  if (site.healthPath.length > 1024 || !/^\/(?!\/)[a-zA-Z0-9_~./-]*$/.test(site.healthPath))
+    errors.healthPath = "invalid";
+  if (!validPort(site.containerPort, 1)) errors.containerPort = "invalid";
   const ports = new Set(targets.flatMap(({ bluePort, greenPort }) => [bluePort, greenPort]));
-  if (ports.has(site.bluePort)) return "bluePort";
-  if (ports.has(site.greenPort) || site.bluePort === site.greenPort) return "greenPort";
+  for (const field of ["bluePort", "greenPort"] as const) {
+    if (!validPort(site[field], 1024) || site[field] === 10080) errors[field] = "invalid";
+    else if (ports.has(site[field])) errors[field] = "taken";
+    else if (site.bluePort === site.greenPort) errors[field] = "duplicate";
+  }
+  return errors;
 }
 
 export function productionState(
