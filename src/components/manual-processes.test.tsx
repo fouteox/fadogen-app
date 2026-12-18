@@ -1,12 +1,18 @@
 import { afterEach, expect, test } from "bun:test";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { mockPlatform } from "@/test/platform";
 import { projectKeys } from "@/lib/query-keys";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { ManualProcesses } from "./manual-processes";
 import type { ManualProcess, ProcessView } from "@/bindings";
 
-afterEach(() => clearMocks());
+let restorePlatform: (() => void) | undefined;
+afterEach(() => {
+  clearMocks();
+  restorePlatform?.();
+  restorePlatform = undefined;
+});
 
 test("a manual process keeps its port and can be renamed and removed", async () => {
   let stored: ManualProcess[] = [];
@@ -25,7 +31,7 @@ test("a manual process keeps its port and can be renamed and removed", async () 
   }
   enter("Process name", "web");
   enter("Command", "npm run dev");
-  enter("Port", "3123");
+  enter("Port · 1-65535", "3123");
   fireEvent.click(screen.getByLabelText("Serve on the project domain"));
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   fireEvent.click(await screen.findByRole("button", { name: "Edit web" }));
@@ -49,17 +55,28 @@ test("a manual process keeps its port and can be renamed and removed", async () 
 test("process inputs use separate labels that activate their own controls", async () => {
   mockIPC(() => []);
   await renderWithProviders(<ManualProcesses id="app" add />, { language: "en" });
-  for (const text of ["Process name", "Command", "Port", "Serve on the project domain"]) {
-    const field = screen.getByLabelText(text);
+  for (const text of ["Process name", "Command", "Port · 1-65535", "Serve on the project domain"]) {
+    const field = screen.getByLabelText<HTMLInputElement>(text);
     expect(field.id.length).toBeGreaterThan(0);
     expect(field.closest("label") === null).toBe(true);
-    expect(screen.getByText(text).getAttribute("for")).toBe(field.id);
+    expect(field.labels?.[0]?.htmlFor).toBe(field.id);
   }
+  const port = screen.getByLabelText<HTMLInputElement>("Port · 1-65535");
+  expect(port.getAttribute("aria-required")).toBe("false");
   fireEvent.click(screen.getByText("Serve on the project domain"));
-  expect(screen.getByLabelText("Port").hasAttribute("required")).toBe(true);
+  for (const field of [
+    screen.getByLabelText<HTMLInputElement>("Process name"),
+    screen.getByLabelText<HTMLInputElement>("Command"),
+    port,
+  ]) {
+    expect(field.getAttribute("aria-required")).toBe("true");
+    expect(field.validity.valid).toBe(true);
+    expect(field.hasAttribute("aria-invalid")).toBe(false);
+  }
 });
 
 test("invalid process values stay editable and never reach the backend", async () => {
+  restorePlatform = mockPlatform("macos");
   const writes: unknown[] = [];
   mockIPC((cmd, args) => {
     if (cmd === "manual_processes" || cmd === "project_processes") return [];
@@ -70,7 +87,7 @@ test("invalid process values stay editable and never reach the backend", async (
   fireEvent.click(await screen.findByRole("button", { name: "Add process" }));
   const name = screen.getByLabelText("Process name");
   const command = screen.getByLabelText("Command");
-  const port = screen.getByLabelText("Port");
+  const port = screen.getByLabelText("Port · 1-65535");
   const save = screen.getByRole("button", { name: "Save" });
   const alert = screen.getByRole("alert");
   expect(alert.textContent).toBe("");
@@ -92,7 +109,14 @@ test("invalid process values stay editable and never reach the backend", async (
     expect(document.activeElement === field).toBe(true);
     expect(field.getAttribute("aria-invalid")).toBe("true");
     expect(screen.getByRole("alert") === alert).toBe(true);
-    expect(field.getAttribute("aria-describedby")).toBe(alert.id);
+    if (field === port) {
+      expect(alert.textContent).toBe("");
+      expect(field.getAttribute("aria-describedby")).toBe(
+        screen.getByText("Enter a whole number in the indicated range.").id,
+      );
+    } else {
+      expect(field.getAttribute("aria-describedby")).toBe(alert.id);
+    }
   }
   rejected(name, "  ");
   fireEvent.change(command, { target: { value: "npm run dev" } });
@@ -125,6 +149,49 @@ test("invalid process values stay editable and never reach the backend", async (
   ]);
 });
 
+for (const os of ["linux", "macos", "windows"] as const) {
+  test(`port validation on ${os} preserves the selection and only requests ATK on Linux`, async () => {
+    restorePlatform = mockPlatform(os);
+    const announcements: unknown[] = [];
+    mockIPC((command, args) => {
+      if (command === "plugin:event|emit") announcements.push(args);
+      return [];
+    });
+    await renderWithProviders(<ManualProcesses id="app" add />, { language: "en" });
+    fireEvent.change(screen.getByLabelText("Process name"), { target: { value: "web" } });
+    fireEvent.change(screen.getByLabelText("Command"), { target: { value: "npm run dev" } });
+    const port = screen.getByLabelText<HTMLInputElement>("Port · 1-65535");
+    fireEvent.change(port, { target: { value: "65536" } });
+    port.focus();
+    port.setSelectionRange(2, 4);
+    fireEvent.submit(port.form!);
+    expect(document.activeElement === port).toBe(true);
+    expect(port.selectionStart).toBe(2);
+    expect(port.selectionEnd).toBe(4);
+    const expected =
+      os === "linux"
+        ? [{ event: "process:invalid-port", payload: "Enter a whole number from 1 to 65535." }]
+        : [];
+    expect(announcements).toEqual(expected);
+    const save = screen.getByRole("button", { name: "Save" });
+    save.focus();
+    fireEvent.click(save);
+    expect(document.activeElement === port).toBe(true);
+    expect(announcements).toEqual([...expected, ...expected]);
+    const association = os === "linux" ? "aria-errormessage" : "aria-describedby";
+    const instruction = document.getElementById(port.getAttribute(association)!);
+    expect(instruction?.textContent).toBe(
+      os === "linux"
+        ? "Enter a whole number from 1 to 65535."
+        : "Enter a whole number in the indicated range.",
+    );
+    expect(port.labels?.[0]?.textContent).toBe(os === "linux" ? "Port" : "Port · 1-65535");
+    fireEvent.change(port, { target: { value: "65535" } });
+    expect(port.hasAttribute(association)).toBe(false);
+    expect(port.labels?.[0]?.textContent).toBe("Port · 1-65535");
+  });
+}
+
 test("the active domain server is protected from a no-op save and a silent stop", async () => {
   const process: ManualProcess = {
     name: "web",
@@ -148,7 +215,7 @@ test("the active domain server is protected from a no-op save and a silent stop"
   fireEvent.click(screen.getByRole("button", { name: "Edit web" }));
   const save = screen.getByRole("button", { name: "Save" });
   expect(save.hasAttribute("disabled")).toBe(true);
-  fireEvent.change(screen.getByLabelText("Port"), { target: { value: "03000" } });
+  fireEvent.change(screen.getByLabelText("Port · 1-65535"), { target: { value: "03000" } });
   expect(save.hasAttribute("disabled")).toBe(true);
   fireEvent.submit(save.closest("form")!);
   expect(screen.queryByRole("status") === null).toBe(true);

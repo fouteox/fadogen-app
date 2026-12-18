@@ -246,6 +246,9 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
 pub fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
     use crate::paths;
 
+    #[cfg(target_os = "linux")]
+    super::window::listen_for_port_errors(app.handle());
+
     paths::init_app_handle(app.handle())
         .map_err(|error| format!("Failed to initialize app handle: {error}"))?;
     paths::init_app_data_dir(app.handle())

@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
+import { emit } from "@tauri-apps/api/event";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { ManualProcess } from "@/bindings";
@@ -11,6 +12,7 @@ import {
   useProjectProcesses,
 } from "@/hooks/queries/use-projects";
 import { manualProcessEdit, manualProcessIssue, type ProcessDraft } from "@/lib/manual-process";
+import { isLinux } from "@/lib/platform";
 import { getErrorMessage } from "@/lib/utils";
 
 type Editor =
@@ -64,6 +66,7 @@ export function ManualProcesses({
   // inspects a nested text field in the process dialog.
   const fieldId = useId();
   const errorId = useId();
+  const portErrorId = useId();
   const editFailure = useRef<HTMLParagraphElement>(null);
   useLayoutEffect(() => {
     // The disabled submit button can lose focus before a write fails.
@@ -82,10 +85,18 @@ export function ManualProcesses({
       ? manualProcessEdit(editor.draft, editor.original, views.isSuccess ? views.data : undefined)
       : undefined;
   const issue = form && manualProcessIssue(form);
-  const validation = (field: string) =>
-    submitted && issue?.field === field
-      ? { "aria-invalid": true, "aria-describedby": errorId }
-      : {};
+  // Orca may skip a changed description, even when focus returns from Save.
+  // On Linux the inline error and ATK share the full instruction.
+  const portError = submitted && issue?.field === "port";
+  const nativePortError = portError && isLinux();
+  const portInstruction = t("Enter a whole number from 1 to 65535.");
+  const validation = (field: string) => {
+    if (!submitted || issue?.field !== field) return {};
+    if (field === "port" && nativePortError) {
+      return { "aria-invalid": true, "aria-errormessage": portErrorId };
+    }
+    return { "aria-invalid": true, "aria-describedby": field === "port" ? portErrorId : errorId };
+  };
   const update = (patch: Partial<ProcessDraft>) => {
     if (editor?.kind !== "form") return;
     setEditor({ ...editor, draft: { ...editor.draft, ...patch } });
@@ -176,6 +187,11 @@ export function ManualProcesses({
               event.currentTarget
                 .querySelector<HTMLInputElement>(`[name="${issue.field}"]`)
                 ?.focus();
+              if (issue.field === "port" && isLinux()) {
+                void emit("process:invalid-port", portInstruction).catch(() => {
+                  // The inline error remains available if the native event fails.
+                });
+              }
               return;
             }
             edit.mutate(
@@ -197,7 +213,7 @@ export function ManualProcesses({
                 name="name"
                 autoFocus
                 {...validation("name")}
-                required
+                aria-required="true"
                 value={editor.draft.name}
                 onChange={(event) => update({ name: event.target.value })}
               />
@@ -210,7 +226,7 @@ export function ManualProcesses({
                 id={`${fieldId}-command`}
                 name="command"
                 {...validation("command")}
-                required
+                aria-required="true"
                 value={editor.draft.command}
                 onChange={(event) => update({ command: event.target.value })}
                 placeholder="npm run dev"
@@ -219,6 +235,7 @@ export function ManualProcesses({
             <div>
               <label className="block" htmlFor={`${fieldId}-port`}>
                 {t("Port")}
+                {!nativePortError && <span className="text-muted-foreground"> · 1-65535</span>}
               </label>
               <Input
                 id={`${fieldId}-port`}
@@ -226,9 +243,16 @@ export function ManualProcesses({
                 inputMode="numeric"
                 {...validation("port")}
                 value={editor.draft.port}
-                required={editor.draft.serves_domain}
+                aria-required={editor.draft.serves_domain}
                 onChange={(event) => update({ port: event.target.value })}
               />
+              {portError && (
+                <p id={portErrorId} className="text-sm text-destructive">
+                  {nativePortError
+                    ? portInstruction
+                    : t("Enter a whole number in the indicated range.")}
+                </p>
+              )}
             </div>
             <div className="flex items-center gap-2">
               <input
@@ -252,11 +276,10 @@ export function ManualProcesses({
           >
             {submitted &&
               issue &&
+              issue.field !== "port" &&
               (issue.reason === "required"
                 ? t("This field is required.")
-                : issue.reason === "reserved"
-                  ? t("Use a process name without control characters or the dev: prefix.")
-                  : t("Enter a port between 1 and 65535."))}
+                : t("Use a process name without control characters or the dev: prefix."))}
           </p>
           {form.stopsProcess && (
             <p role="status" className="text-sm text-warning">
