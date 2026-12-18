@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { type Ref, useId, useRef, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -9,7 +10,7 @@ import type { DeploymentSite, Server } from "@/bindings";
 import { CopyButton } from "./workspace-controls";
 import { useDeploymentKey, useInstallingDeploymentKey } from "@/hooks/queries/use-deployment-key";
 import * as api from "@/lib/api";
-import { productionState } from "@/lib/deployment-sites";
+import { productionState, siteServerLabel } from "@/lib/deployment-sites";
 import { siteQuery } from "@/lib/queries/deployment";
 import { teamKeys } from "@/lib/query-keys";
 import type { ProductionWorkflow } from "@/lib/production-workflow";
@@ -34,13 +35,25 @@ interface Props {
   server?: Server;
   actions?: HTMLElement | null;
   onLink?: () => void;
+  linkRef?: Ref<HTMLButtonElement>;
+  identityRef?: Ref<HTMLSpanElement>;
   workflow?: ProductionWorkflow;
 }
 
-export function ProductionSite({ site, teamId, server, actions, onLink, workflow }: Props) {
+export function ProductionSite({
+  site,
+  teamId,
+  server,
+  actions,
+  onLink,
+  workflow,
+  linkRef,
+  identityRef,
+}: Props) {
   const { t } = useTranslation();
   const { domain, repository, containerPort, bluePort, greenPort, healthPath, dns01, tunneled } =
     site.configuration;
+  const serverDescription = useId();
   const url = "https://" + domain;
   const runtime = useQuery({ ...siteQuery(teamId, site.serverId), enabled: !!server });
   const observed = runtime.data?.find((entry) => entry.id === site.id);
@@ -64,7 +77,7 @@ export function ProductionSite({ site, teamId, server, actions, onLink, workflow
     },
   });
   const title = {
-    removing: t("Removal is pending. Retry to finish removing this site."),
+    removing: t("Removal pending"),
     deployed: workflow?.runs[0]?.status === "failed" ? t("Still serving") : t("Deployed"),
     linked: t("Not deployed yet."),
     error: t("Server status unavailable"),
@@ -86,7 +99,13 @@ export function ProductionSite({ site, teamId, server, actions, onLink, workflow
         ) : (
           <Circle className="size-4 shrink-0 text-muted-foreground" />
         )}
-        <span className="min-w-0 truncate text-base font-semibold" title={domain}>
+        <span
+          ref={identityRef}
+          aria-describedby={serverDescription}
+          tabIndex={-1}
+          className="min-w-0 truncate rounded-sm text-base font-semibold focus-visible:outline-2"
+          title={domain}
+        >
           {domain}
         </span>
         <CopyButton text={url} label={t("Copy URL")} />
@@ -116,8 +135,8 @@ export function ProductionSite({ site, teamId, server, actions, onLink, workflow
         <span role="status" className={cn("font-medium", deployed && "text-success")}>
           {title}
         </span>
-        <span className="text-muted-foreground">
-          {server?.name ?? t("This server no longer exists.")}
+        <span id={serverDescription} className="text-muted-foreground">
+          {server ? siteServerLabel(server) : t("This server no longer exists.")}
         </span>
         {deployed && (
           <code title={observed?.image} className="text-xs">
@@ -125,6 +144,14 @@ export function ProductionSite({ site, teamId, server, actions, onLink, workflow
           </code>
         )}
       </div>
+      {removing && !server && (
+        <p>
+          {t("Removal cannot resume without the server.")}{" "}
+          <Link className="underline underline-offset-4" to="/servers">
+            {t("View servers")}
+          </Link>
+        </p>
+      )}
       {runtime.error && (
         <FormError message={getErrorMessage(runtime.error, t("Operation failed"))} />
       )}
@@ -171,6 +198,7 @@ export function ProductionSite({ site, teamId, server, actions, onLink, workflow
             <UnlinkSite
               teamId={teamId}
               site={site}
+              server={server}
               retry={removing}
               disabled={operation.isPending || installing}
             />
@@ -271,7 +299,13 @@ export function ProductionSite({ site, teamId, server, actions, onLink, workflow
         </>
       )}
       {onLink && (
-        <Button variant="outline" size="sm" disabled={operation.isPending} onClick={onLink}>
+        <Button
+          ref={linkRef}
+          variant="outline"
+          size="sm"
+          disabled={operation.isPending}
+          onClick={onLink}
+        >
           {t("Link another site")}
         </Button>
       )}
@@ -281,25 +315,30 @@ export function ProductionSite({ site, teamId, server, actions, onLink, workflow
 
 function UnlinkSite({
   site,
+  server,
   teamId,
   retry,
   disabled,
 }: {
   site: DeploymentSite;
   teamId: string;
+  server: Server;
   retry?: boolean;
   disabled: boolean;
 }) {
   const { t } = useTranslation();
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
+  const submitting = useRef(false);
+  const target = { domain: site.configuration.domain, server: siteServerLabel(server) };
   const remove = useMutation({
     mutationFn: () => api.removeHttpSite(site.serverId, site.id),
     onSuccess: () => {
       setOpen(false);
-      toast.success(t("Site removed."));
+      toast.success(t("{{domain}} was unlinked from {{server}}.", target));
     },
     onSettled: () => {
+      submitting.current = false;
       void client.invalidateQueries({ queryKey: teamKeys.all });
       void client.invalidateQueries({ queryKey: siteQuery(teamId, site.serverId).queryKey });
     },
@@ -325,11 +364,15 @@ function UnlinkSite({
       >
         <DialogContent showCloseButton={false}>
           <DialogHeader>
-            <DialogTitle>{t("Unlink site")}</DialogTitle>
+            <DialogTitle className="text-balance">
+              {retry
+                ? t("Resume removal of {{domain}} from {{server}}?", target)
+                : t("Unlink {{domain}} from {{server}}?", target)}
+            </DialogTitle>
             <DialogDescription>
-              {t("{{domain}} will stop being served and its deployment key will be revoked.", {
-                domain: site.configuration.domain,
-              })}{" "}
+              {t("This server will stop serving the site and revoke its deployment key.")}{" "}
+              {site.configuration.tunneled &&
+                t("The site's Cloudflare tunnel route will also be removed.") + " "}
               {t(
                 "The project, repository and server will be kept. GitHub secrets will remain in the repository.",
               )}
@@ -345,9 +388,13 @@ function UnlinkSite({
             <Button
               variant="destructive"
               disabled={disabled || remove.isPending}
-              onClick={() => remove.mutate()}
+              onClick={() => {
+                if (submitting.current) return;
+                submitting.current = true;
+                remove.mutate();
+              }}
             >
-              {remove.isPending ? t("Working…") : t("Unlink site")}
+              {remove.isPending ? t("Working…") : retry ? t("Retry removal") : t("Unlink site")}
             </Button>
           </DialogFooter>
         </DialogContent>

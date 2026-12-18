@@ -5,6 +5,8 @@ import {
   productionState,
   projectSites,
   siteDefaults,
+  selectedSite,
+  siteServerLabel,
   siteConflict,
 } from "./deployment-sites";
 import { deployed, linked } from "@/test/production";
@@ -95,4 +97,14 @@ test("site conflicts include pending removals and check both host ports across r
   expect(siteConflict({ ...fresh, greenPort: fresh.bluePort }, server.id, [])).toBe("greenPort");
   expect(siteConflict(existing, "another", [pending])).toBeUndefined();
   expect(siteConflict(existing, server.id, [{ ...linked, removed: true }])).toBeUndefined();
+});
+
+test("only an implicit target can open the first site", () => {
+  const second = { ...linked, id: "another" };
+  expect(selectedSite([linked, second])).toBe(linked);
+  expect(selectedSite([linked, second], second.id)).toBe(second);
+  expect(selectedSite([linked], second.id)).toBeUndefined();
+  expect(selectedSite([], linked.id)).toBeUndefined();
+  expect(selectedSite([linked], "")).toBeUndefined();
+  expect(siteServerLabel(server)).toBe("srv · 203.0.113.1");
 });

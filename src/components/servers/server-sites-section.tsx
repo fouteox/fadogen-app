@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -23,19 +23,36 @@ export function ServerSitesSection({ server }: { server: Server }) {
   const projects = useProjects();
   const supported = server.managedUsername === "deploy";
   const [remoteId, setRemoteId] = useState("");
+  const lastRemote = useRef<string | undefined>(undefined);
+  const heading = useRef<HTMLDivElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLUListElement>(null);
   const sites = useQuery({ ...siteQuery(team?.id ?? "", server.id), enabled: supported && !!team });
   const targets = deploymentSitesForServer(server.id, team?.deploymentSites, sites.data);
   const remote = targets.find(({ site }) => site.id === remoteId)?.site;
+  useLayoutEffect(() => {
+    if (remote) {
+      back.current?.focus();
+    } else if (lastRemote.current) {
+      const row = Array.from(list.current?.children ?? []).find(
+        (item) => item.getAttribute("data-site") === lastRemote.current,
+      );
+      (row?.querySelector<HTMLElement>("button, a") ?? heading.current)?.focus();
+    }
+    lastRemote.current = remote?.id;
+  }, [remote?.id]);
 
   return (
     <>
       <Card className="gap-3 p-4 text-sm [overflow-wrap:anywhere]">
-        <CardTitle className="text-sm">{t("Sites")}</CardTitle>
+        <CardTitle ref={heading} tabIndex={-1} className="text-sm">
+          {t("Sites")}
+        </CardTitle>
         {!supported ? (
           <p>{t("This deployment path requires a provisioned server.")}</p>
         ) : remote && team ? (
           <div className="space-y-3">
-            <Button size="sm" variant="outline" onClick={() => setRemoteId("")}>
+            <Button ref={back} size="sm" variant="outline" onClick={() => setRemoteId("")}>
               {t("Back to sites")}
             </Button>
             <ProductionSite key={remote.id} site={remote} server={server} teamId={team.id} />
@@ -47,14 +64,18 @@ export function ServerSitesSection({ server }: { server: Server }) {
                 {t("Link a site from the Production tab of a project.")}
               </p>
             ) : (
-              <ul className="divide-y">
+              <ul ref={list} className="divide-y">
                 {targets.map(({ site, observed, removing }) => {
                   const local = projects.data?.find(
                     (project) => project.id === site.configuration.projectId,
                   );
                   const state = productionState(removing, sites.status, observed);
                   return (
-                    <li key={site.id} className="flex items-center justify-between gap-3 py-2">
+                    <li
+                      key={site.id}
+                      data-site={site.id}
+                      className="flex items-center justify-between gap-3 py-2"
+                    >
                       <div className="min-w-0">
                         <p className="font-medium">{site.configuration.domain}</p>
                         <p className="text-[13px] text-muted-foreground">
@@ -85,6 +106,7 @@ export function ServerSitesSection({ server }: { server: Server }) {
                           search={{ space: "production", site: site.id }}
                         >
                           {t("Production")}
+                          <span className="sr-only"> · {site.configuration.domain}</span>
                         </Link>
                       ) : (
                         <Button
@@ -94,6 +116,7 @@ export function ServerSitesSection({ server }: { server: Server }) {
                           onClick={() => setRemoteId(site.id)}
                         >
                           {t("Production")}
+                          <span className="sr-only"> · {site.configuration.domain}</span>
                         </Button>
                       )}
                     </li>

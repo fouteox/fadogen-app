@@ -41,6 +41,7 @@ interface WorkspaceProps {
   project: Project;
   space?: ProjectSpace;
   siteId?: string;
+  onSiteChange?: (id: string) => void;
   onChange: (space: ProjectSpace) => void;
 }
 
@@ -220,6 +221,7 @@ function Workspace({
   project,
   space,
   siteId,
+  onSiteChange,
   onChange,
   state,
   start,
@@ -293,6 +295,9 @@ function Workspace({
                   }}
                 />
                 <StateIcon state={icon} />
+                {id === "production" && links.pendingDomains && (
+                  <span className="sr-only">{links.pendingDomains.join(", ")}</span>
+                )}
                 {label}
               </label>
             ))}
@@ -351,7 +356,12 @@ function Workspace({
           {children}
         </div>
       ) : (
-        <ProjectProduction project={project} actions={actions} siteId={siteId} />
+        <ProjectProduction
+          project={project}
+          actions={actions}
+          siteId={siteId}
+          onSiteChange={onSiteChange}
+        />
       )}
     </div>
   );

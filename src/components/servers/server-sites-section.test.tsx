@@ -40,7 +40,7 @@ const button = (name: string) => screen.getByRole("button", { name });
 const click = (name: string) => fireEvent.click(button(name));
 test("server is read-only for sites and preserves proxy preparation", async () => {
   const { actions } = await renderSection();
-  const link = screen.getByRole("link", { name: "Production" });
+  const link = screen.getByRole("link", { name: "Production · app.example.com" });
   expect(link.getAttribute("href")).toContain("/projects/project?space=production&site=site");
   screen.getByText("bbbbbbb");
   expect(screen.queryByText("Deploy image") === null).toBe(true);
@@ -58,10 +58,10 @@ test("server is read-only for sites and preserves proxy preparation", async () =
 
 test("team sites without a local checkout still open production controls", async () => {
   await renderSection(true);
-  click("Production");
+  click("Production · app.example.com");
   button("Generate workflow");
   click("Back to sites");
-  button("Production");
+  expect(document.activeElement === button("Production · app.example.com")).toBe(true);
 });
 
 test("a blocked site reports the current cause and disappears after recovery", async () => {

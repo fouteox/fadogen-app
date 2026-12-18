@@ -28,6 +28,7 @@ test("links distinguish no team data, no link, and a pending removal among sever
   };
   expect(projectLinks(project.id, [site, anotherSite])).toEqual({
     state: "removing",
+    pendingDomains: ["second.example.org"],
     domains: [site.configuration.domain, "second.example.org"],
   });
 });
