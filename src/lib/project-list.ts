@@ -1,0 +1,51 @@
+import type { DeploymentSite, PhpVersion, Project, Status, UnitStatus } from "@/bindings";
+import { projectSites } from "@/lib/deployment-sites";
+import { projectUnitPanel, unitTone } from "@/lib/units";
+
+export interface ProjectLinks {
+  state: "unknown" | "none" | "linked" | "removing";
+  domains: string[];
+}
+
+// Reading the list never initiates SSH connections. A link does not prove a site is live.
+export function projectLinks(projectId: string, sites?: readonly DeploymentSite[]): ProjectLinks {
+  if (!sites) return { state: "unknown", domains: [] };
+  const links = projectSites(projectId, sites);
+  if (!links.length) return { state: "none", domains: [] };
+  return {
+    state: links.some((site) => site.removalRequested) ? "removing" : "linked",
+    domains: links.map((site) => site.configuration.domain),
+  };
+}
+
+export type RowState = "stopped" | "running" | "starting" | "failed" | "unknown" | "served";
+
+export function processRowState(activity: Status | undefined, available: boolean): RowState {
+  if (!available) return "unknown";
+  switch (activity?.state) {
+    case "starting":
+    case "running":
+      return activity.state;
+    case "exited":
+      return "failed";
+    default:
+      return "stopped";
+  }
+}
+
+export function phpRowState(project: Project, versions?: PhpVersion[]): RowState {
+  const php = versions?.find((item) =>
+    project.php_version === "default" ? item.is_default : item.version === project.php_version,
+  );
+  if (!php) return "unknown";
+  return php.fpm_status === "running" ? "served" : "stopped";
+}
+
+export function podRowState(units: UnitStatus[] | null, identity?: string): RowState {
+  const { pod, members } = projectUnitPanel(units, identity ?? null, null);
+  if (!pod) return "unknown";
+  if (!pod.active) return unitTone(pod) === "failed" ? "failed" : "stopped";
+  const php = members.find((member) => member.role === "php");
+  if (!php) return "unknown";
+  return php.unit.active ? "running" : "failed";
+}
