@@ -464,7 +464,15 @@ describe("first launch", () => {
       await collectContrast("project");
       if (process.env.FADOGEN_E2E_READERS === "1") {
         const { probeReaders } = await import("../readers/probe.ts");
-        for (const candidate of ["move", "after", "late", "announce", "nested", "focus"]) {
+        for (const candidate of [
+          "move",
+          "stable",
+          "after",
+          "late",
+          "announce",
+          "nested",
+          "focus",
+        ]) {
           await probeReaders(candidate);
           await browser.pause(500);
         }

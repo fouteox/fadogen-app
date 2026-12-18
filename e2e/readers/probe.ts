@@ -461,6 +461,26 @@ export async function probeReaders(variant: string) {
       let next = 0;
       for (const line of lines) if (sequence[next]?.test(line)) next++;
       report.inOrder = String(next);
+      report.position = lines
+        .filter((l) =>
+          /manage processes|process name|command|port|serve on the project domain|save|invalid|65[ ,.]?535/i.test(
+            l,
+          ),
+        )
+        .map((l) =>
+          /65[ ,.]?535/i.test(l)
+            ? "range"
+            : /invalid/i.test(l)
+              ? "invalid"
+              : /port/i.test(l)
+                ? "port"
+                : /save/i.test(l)
+                  ? "save"
+                  : /manage processes/i.test(l)
+                    ? "manage"
+                    : "field",
+        )
+        .join(",");
       report.names = sequence
         .map((pattern) => (lines.some((l) => pattern.test(l)) ? "yes" : "no"))
         .join(",");

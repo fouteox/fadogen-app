@@ -238,6 +238,7 @@ export function ManualProcesses({
             <div>
               <label className="block" htmlFor={`${fieldId}-port`}>
                 {t("Port")}
+                {variant === "stable" && <span className="text-muted-foreground"> · 1-65535</span>}
                 {variant === "nested" && error && <span className="sr-only"> {error}</span>}
               </label>
               <Input
