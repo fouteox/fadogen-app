@@ -21,5 +21,6 @@ export function sharingControls(
   const running = tunnel.status === "running";
   const container = mode === "container";
   const canStart = ready && !container && !pending && !running && !updating;
-  return { pending, running, container, canStart };
+  const canInvite = running && ready && !updating;
+  return { pending, running, container, canStart, canInvite };
 }

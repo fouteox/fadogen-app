@@ -713,12 +713,13 @@ test("project and production links stay reachable while processes start, run and
     });
   });
   await waitFor(() => expect(development.textContent?.includes("Running")).toBe(true));
-  await screen.findByText("Public");
+  await screen.findByText("Link active");
   expect(button("Open site app").hasAttribute("disabled")).toBe(false);
   await act(async () => {
     client.setQueryData(projectKeys.activity(), {});
   });
   await waitFor(() => expect(development.textContent?.includes("Stopped")).toBe(true));
+  expect(development.textContent).toContain("Link active");
   expect(link.textContent).toContain(project.local_url);
   expect(link.getAttribute("href")).toBe(`/projects/${project.id}`);
   expect(production.isConnected).toBe(true);
@@ -768,12 +769,11 @@ test("a local project opens from its row and exposes only the current tunnel lin
   ]);
   fireEvent.click(button("Share"));
   const popup = within(await screen.findByRole("dialog"));
+  expect(popup.getByText("Password settings are saved for this project.")).toBeTruthy();
   expect(button("Copy password").title).toBe("Copy password");
-  expect(button("Regenerate").title).toBe("Regenerate");
+  expect(button("Renew password").title).toBe("Renew password");
   fireEvent.click(button("Copy password"));
-  await waitFor(() =>
-    expect(screen.queryByRole("button", { name: "Copied!" }) !== null).toBe(true),
-  );
+  await waitFor(() => expect(screen.queryByText("Copied!") !== null).toBe(true));
   expect(await navigator.clipboard.readText()).toBe("fake");
   fireEvent.click(popup.getByRole("button", { name: "Share" }));
   await screen.findByText("Starting tunnel…");
@@ -786,19 +786,28 @@ test("a local project opens from its row and exposes only the current tunnel lin
   fireEvent.click(screen.getByRole("radio", { name: /Development/ }));
   await screen.findByText("Starting tunnel…");
   expect(screen.queryByTitle(active.url)).toBeNull();
-  expect(screen.queryByText("Copy invitation")).toBeNull();
-  expect(screen.queryByRole("radio", { name: /Shared publicly/ })).toBeNull();
+  expect(screen.queryByText("Copy with password")).toBeNull();
+  expect(screen.queryByRole("radio", { name: /Link active/ })).toBeNull();
   proxy.resolve(active.url);
   await screen.findByTitle(active.url);
-  await screen.findByRole("radio", { name: /Shared publicly/ });
+  await screen.findByRole("radio", { name: /Running.*Link active/ });
   fireEvent.click(screen.getByTitle(active.url));
-  expect(button("Copy URL").title).toBe("Copy URL");
-  fireEvent.click(button("Copy URL"));
+  expect(button("Copy public link").title).toBe("Copy public link");
+  fireEvent.click(button("Copy public link"));
   await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(active.url));
   expect(requests).toContainEqual([
     "plugin:opener|open_url",
     expect.objectContaining({ url: active.url }),
   ]);
+  client.setQueryData(phpKeys.versions(), [{ ...servingPhp, fpm_status: "stopped" }]);
+  await screen.findByRole("radio", { name: /Stopped.*Link active/ });
+  await screen.findByText("Link active · server stopped");
+  expect(button("Copy with password").hasAttribute("disabled")).toBe(true);
+  expect(button("Copy password").hasAttribute("disabled")).toBe(true);
+  expect(button("Stop sharing").hasAttribute("disabled")).toBe(false);
+  client.setQueryData(phpKeys.versions(), [servingPhp]);
+  await screen.findByRole("radio", { name: /Running.*Link active/ });
+  expect(button("Copy with password").hasAttribute("disabled")).toBe(false);
   fireEvent.click(button("Stop sharing"));
   await screen.findByText("Stopping sharing…");
   expect(screen.queryByTitle(active.url) === null).toBe(true);
@@ -850,7 +859,7 @@ test("project preferences, PHP, sharing and mode changes use the project that wa
   );
   fireEvent.click(button("Share"));
   const popover = await screen.findByRole("dialog");
-  fireEvent.click(button("Regenerate"));
+  fireEvent.click(button("Renew password"));
   await waitFor(() =>
     expect(requests).toContainEqual([
       "set_sharing_password",
