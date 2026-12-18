@@ -141,3 +141,24 @@ test("refresh retries an inventory error without running setup or disrupting the
   expect(screen.getByText("/usr/bin/go")).toBeTruthy();
   expect(reads).toBe(3);
 });
+
+test.each(["rust", "go"] as const)(
+  "%s links retain long project identifiers alongside setup",
+  async (language) => {
+    mockIPC(() => null);
+    const local = {
+      ...(language === "rust" ? rust : go),
+      name: "workshop-" + "project".repeat(12),
+      path: "/work/" + "folder".repeat(24),
+    };
+    const client = testQueryClient();
+    client.setQueryData(projectKeys.list(), [local]);
+    await renderWithProviders(page(language), { client });
+    const link = screen.getByRole("link", { name: local.name + " " + local.path });
+    const setup = screen.getByRole("button", {
+      name: language === "rust" ? "Prepare Rust" : "Prepare Go",
+    });
+    expect(link.contains(screen.getByTitle(local.path))).toBe(true);
+    expect(setup.getAttribute("aria-describedby")).toBe(screen.getByTitle(local.name).id);
+  },
+);

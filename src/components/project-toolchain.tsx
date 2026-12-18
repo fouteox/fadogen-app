@@ -34,13 +34,13 @@ export function ProjectToolchain({
   const busy = setup.status === "pending";
   const failed = setup.status === "error";
   return (
-    <li className="space-y-2 px-4 py-2.5">
-      <div className="flex items-center gap-4">
+    <li className="@container space-y-2 px-4 py-2.5">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <Link
           to="/projects/$id"
           params={{ id: project.id }}
           search={{ space: "development" }}
-          className="group flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md text-sm"
+          className="group flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md text-sm @max-[26rem]:basis-full"
         >
           <div className="min-w-0">
             <p
@@ -52,7 +52,7 @@ export function ProjectToolchain({
             </p>
             <p
               title={project.path}
-              className="truncate text-[13px] text-muted-foreground group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere"
+              className="truncate text-[0.8125rem] text-muted-foreground group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere"
             >
               {project.path}
             </p>
@@ -61,7 +61,7 @@ export function ProjectToolchain({
         </Link>
         <span
           role="status"
-          className="flex w-16 shrink-0 items-center gap-1.5 text-sm text-success"
+          className="flex w-16 shrink-0 items-center gap-1.5 text-sm text-success @max-[26rem]:w-auto"
         >
           {busy && <span className="sr-only">{pending}</span>}
           {ready && (
@@ -75,7 +75,7 @@ export function ProjectToolchain({
           aria-describedby={label}
           size="sm"
           variant="outline"
-          className="min-w-36 aria-disabled:opacity-70"
+          className="ml-auto h-auto min-h-8 min-w-36 max-w-full whitespace-normal py-1 aria-disabled:opacity-70"
           disabled={busy}
           focusableWhenDisabled
           onClick={start}
@@ -104,6 +104,7 @@ export function ProjectToolchain({
               <Button
                 size="sm"
                 aria-describedby={label}
+                className="h-auto min-h-8 max-w-full whitespace-normal py-1"
                 onClick={() => {
                   // The warning and its button disappear when preparation resumes.
                   prepare.current?.focus();
