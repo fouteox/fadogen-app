@@ -1,6 +1,6 @@
 import { linked, deployed } from "@/test/production";
 import { afterEach, expect, test } from "bun:test";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { createRouter, createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { routeTree } from "@/routeTree.gen";
@@ -573,6 +573,16 @@ test("the project link keeps its URL as the process starts, runs and stops", asy
   expect(link.getAttribute("href")).toBe(`/projects/${project.id}`);
 });
 
+const servingPhp: PhpVersion = {
+  version: "8.4",
+  short: "84",
+  is_default: true,
+  is_installed: true,
+  fpm_status: "running",
+  installed_patch: "8.4.17",
+  latest_patch: "8.4.17",
+  update_available: false,
+};
 test("a local project opens from its row and exposes only the current tunnel link", async () => {
   const requests: Array<[string, unknown]> = [];
   const { client, router } = await mount({
@@ -589,6 +599,8 @@ test("a local project opens from its row and exposes only the current tunnel lin
     client.setQueryData(projectKeys.list(), [local]);
     client.setQueryData(projectKeys.detail(local.id), local);
     client.setQueryData(ideKeys.installed(), editors);
+    client.setQueryData(phpKeys.versions(), [servingPhp]);
+    client.setQueryData(tunnelKeys.assets(local.id), false);
     client.setQueryData(tunnelKeys.statuses(), {});
   });
   await screen.findByText(local.local_url);
@@ -601,31 +613,33 @@ test("a local project opens from its row and exposes only the current tunnel lin
     "plugin:opener|open_url",
     expect.objectContaining({ url: local.local_url }),
   ]);
-  await checkTooltip(button("Copy password"), "Copy password");
-  await checkTooltip(button("Regenerate"), "Regenerate");
+  fireEvent.click(button("Share"));
+  const popup = within(await screen.findByRole("dialog"));
+  expect(button("Copy password").title).toBe("Copy password");
+  expect(button("Regenerate").title).toBe("Regenerate");
   fireEvent.click(button("Copy password"));
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Copied!" }) !== null).toBe(true),
   );
   expect(await navigator.clipboard.readText()).toBe("fake");
-  fireEvent.click(button("Share"));
-  await waitFor(() => expect(button("Share").hasAttribute("disabled")).toBe(true));
+  fireEvent.click(popup.getByRole("button", { name: "Share" }));
+  await screen.findByText("Starting tunnel…");
   const active: TunnelState = { status: "running", url: "https://preview.example.org" };
   await act(async () => {
     client.setQueryData(tunnelKeys.statuses(), { [local.id]: active });
   });
   await screen.findByTitle(active.url);
-  await screen.findByRole("img", { name: "Shared publicly" });
+  await screen.findByRole("radio", { name: /Shared publicly/ });
   fireEvent.click(screen.getByTitle(active.url));
-  await checkTooltip(button("Copy URL"), "Copy URL");
+  expect(button("Copy URL").title).toBe("Copy URL");
   fireEvent.click(button("Copy URL"));
   await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(active.url));
   expect(requests).toContainEqual([
     "plugin:opener|open_url",
     expect.objectContaining({ url: active.url }),
   ]);
-  fireEvent.click(button("Stop"));
-  await waitFor(() => expect(button("Stop").hasAttribute("disabled")).toBe(true));
+  fireEvent.click(button("Stop sharing"));
+  await screen.findByText("Stopping sharing…");
   expect(screen.queryByTitle(active.url) === null).toBe(true);
   expect(requests).toContainEqual(["start_quick_tunnel", { projectId: project.id, build: false }]);
   expect(requests).toContainEqual(["stop_quick_tunnel", { projectId: project.id }]);
@@ -649,21 +663,13 @@ test("project preferences, PHP, sharing and mode changes use the project that wa
     { id: "vscode", displayName: "Code" },
     { id: "cursor", displayName: "Cursor" },
   ];
-  const php: PhpVersion = {
-    version: "8.4",
-    short: "84",
-    is_default: true,
-    is_installed: true,
-    fpm_status: "stopped",
-    installed_patch: "8.4.17",
-    latest_patch: "8.4.17",
-    update_available: false,
-  };
   await act(async () => {
     client.setQueryData(projectKeys.list(), [local]);
     client.setQueryData(projectKeys.detail(local.id), local);
     client.setQueryData(ideKeys.installed(), editors);
-    client.setQueryData(phpKeys.versions(), [php]);
+
+    client.setQueryData(phpKeys.versions(), [servingPhp]);
+    client.setQueryData(tunnelKeys.assets(local.id), false);
     client.setQueryData(tunnelKeys.statuses(), {});
   });
   await screen.findByText(local.local_url);
@@ -681,6 +687,8 @@ test("project preferences, PHP, sharing and mode changes use the project that wa
   await waitFor(() =>
     expect(requests).toContainEqual(["open_in_ide", { ide: "cursor", path: local.path }]),
   );
+  fireEvent.click(button("Share"));
+  const popover = await screen.findByRole("dialog");
   fireEvent.click(button("Regenerate"));
   await waitFor(() =>
     expect(requests).toContainEqual([
@@ -697,13 +705,21 @@ test("project preferences, PHP, sharing and mode changes use the project that wa
       { projectId: project.id, enabled: false },
     ]),
   );
+  fireEvent.keyDown(popover, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
+  fireEvent.click(button("Native"));
   await chooseOption("Local mode", /Container/);
   const silence = await screen.findByRole("checkbox", {
     name: "Do not show this again for any project",
   });
   fireEvent.click(silence);
   expect(silence.getAttribute("aria-checked")).toBe("true");
-  await closeDialog();
+  fireEvent.click(button("Cancel"));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("checkbox", { name: "Do not show this again for any project" }) === null,
+    ).toBe(true),
+  );
   await chooseOption("Local mode", /Container/);
   expect(
     screen
@@ -868,7 +884,7 @@ test("container dashboard and project logs follow their selected unit and a nati
         return null;
       }
       if (cmd === "plan_native_switch") return { ...EMPTY_NATIVE_PLAN, phpInstall: "8.4" };
-      if (cmd === "get_unit_logs") return ["sample unit"];
+      if (cmd === "get_unit_logs") return ["sample unit", (args as { service: string }).service];
       if (cmd === "reconcile_containers") return null;
     },
   });
@@ -895,14 +911,15 @@ test("container dashboard and project logs follow their selected unit and a nati
   fireEvent.click(button("Manage Directories"));
   await closeDialog("Close");
   await go(/app.dev.localhost/, local.name);
-  expect(logs().length).toBe(4);
-  expect(document.querySelectorAll('[data-tone="active"]').length).toBe(4);
-  await checkTooltip(logs()[0], "Logs");
-  fireEvent.click(logs()[0]);
-  await screen.findByText("fadogen-app-pod Logs");
-  fireEvent.click(logs()[1]);
-  await screen.findByText("fadogen-app-php Logs");
-  expect(screen.queryByText("fadogen-app-pod Logs") === null).toBe(true);
+  const tabs = screen.getAllByRole("tab");
+  expect(tabs.length).toBe(4);
+  expect(tabs.every((tab) => tab.textContent?.includes("Running"))).toBe(true);
+  fireEvent.click(screen.getByRole("tab", { name: /Pod/ }));
+  await screen.findByText("fadogen-app-pod.service");
+  fireEvent.click(screen.getByRole("tab", { name: /PHP/ }));
+  await screen.findByText("fadogen-app-php.service");
+  expect(screen.queryByText("fadogen-app-pod.service") === null).toBe(true);
+  fireEvent.click(button("Pod"));
   fireEvent.click(button("Copy now"));
   await waitFor(() => expect(attempts.length).toBe(1));
   const toggle = screen.getByRole("switch", { name: "Pod" });
@@ -914,9 +931,12 @@ test("container dashboard and project logs follow their selected unit and a nati
       { projectId: project.id, enabled: false },
     ]),
   );
+  await closeDialog("Close");
+  fireEvent.click(button("Container"));
   await chooseOption("Local mode", /Native/);
   await screen.findByText("Install and switch");
-  await closeDialog();
+  fireEvent.click(button("Cancel"));
+  await waitFor(() => expect(screen.queryByText("Install and switch") === null).toBe(true));
   expect(calls.includes("set_project_mode")).toBe(false);
 });
 test("a server waiting for its IP only displays provisioning information to members", async () => {
@@ -944,22 +964,6 @@ test("missing PHP and project name display validation errors and the installatio
   await go("Install PHP", "PHP");
   expect(router.state.location.pathname).toBe("/php");
 });
-async function checkTooltip(trigger: HTMLElement, label: string) {
-  await act(async () => {
-    fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
-    fireEvent.mouseEnter(trigger);
-  });
-  await waitFor(() =>
-    expect(document.querySelector('[data-slot="tooltip-content"]')?.textContent).toBe(label),
-  );
-  await act(async () => {
-    fireEvent.pointerLeave(trigger, { pointerType: "mouse" });
-    fireEvent.mouseLeave(trigger);
-  });
-  await waitFor(() =>
-    expect(document.querySelector('[data-slot="tooltip-content"]') === null).toBe(true),
-  );
-}
 test("a database refresh and update stay on the list, a failed start can be dismissed on its page", async () => {
   const db: ServiceVersionInfo = {
     ...MARIADB,
@@ -1026,7 +1030,8 @@ test("editor discovery retries and Octane uses the active project's id", async (
   fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
   await screen.findByText("No editor found");
   expect(scans).toBe(2);
-  fireEvent.click(screen.getByRole("switch", { name: "Laravel Octane" }));
+  fireEvent.click(button("No Octane"));
+  fireEvent.click(await screen.findByRole("switch", { name: "Laravel Octane" }));
   await waitFor(() => expect(calls.includes("set_project_octane")).toBe(true));
   expect(request).toEqual({ id: project.id, octane: true });
 });
@@ -1075,9 +1080,9 @@ test.each([
   });
   await screen.findByText(local.local_url);
   await go(/app.dev.localhost/, local.name);
-  await screen.findByText("Sharing");
+  await screen.findByRole("button", { name: "Share" });
   expect(screen.queryByRole("combobox", { name: "PHP" }) !== null).toBe(shown);
-  expect(screen.queryByText("Versions") !== null).toBe(shown);
+  expect(screen.queryByRole("button", { name: "No Octane" }) !== null).toBe(shown);
 });
 
 test("the project toolbar opens production for the selected project and team", async () => {

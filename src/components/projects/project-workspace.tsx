@@ -1,0 +1,359 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { useMutationState, useQuery } from "@tanstack/react-query";
+import { ArrowUpRight, Play, Settings2 } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { toast } from "sonner";
+import type { Project } from "@/bindings";
+import {
+  useManualProcesses,
+  useNativeOctaneState,
+  useProcessAction,
+  useProjectProcesses,
+  useRestartNativeOctane,
+} from "@/hooks/queries/use-projects";
+import { useTunnelState } from "@/hooks/queries/use-tunnels";
+import { useCurrentTeam } from "@/hooks/queries/use-teams";
+import { usePhpVersions } from "@/hooks/queries/use-php";
+import { usePolledModeStatus, useProjectContainerState } from "@/hooks/queries/use-mode";
+import { projectKeys } from "@/lib/query-keys";
+import { modeQueries } from "@/lib/queries/mode";
+import { membersOwedTheirData } from "@/lib/copy-due";
+import { unitRoleLabel } from "@/lib/units";
+import { cn, getErrorMessage } from "@/lib/utils";
+import { projectLinks } from "@/lib/project-list";
+import { nativeControls, podJournal, projectIndicator } from "@/lib/project-controls";
+import { projectProcesses, type ProjectSpace } from "@/lib/project-workspace";
+import { Toolbar } from "@/components/toolbar";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogTitle, DialogTrigger, DialogContent } from "@/components/ui/dialog";
+import { LogsViewer } from "@/components/logs-viewer";
+import { JournalTabs, ProjectProcesses } from "./process-journal";
+import { ProjectContainerSection } from "@/components/project-container-section";
+import { CopyButton, StateIcon, type IndicatorState } from "./workspace-controls";
+import { ProjectProduction } from "./project-production";
+import { ProjectOptions } from "./project-options";
+import { ProjectAddress } from "./project-address";
+
+interface WorkspaceProps {
+  project: Project;
+  space?: ProjectSpace;
+  siteId?: string;
+  onChange: (space: ProjectSpace) => void;
+}
+
+export function ProjectWorkspace(props: WorkspaceProps) {
+  return props.project.mode === "container" ? (
+    <ContainerWorkspace {...props} />
+  ) : (
+    <NativeWorkspace {...props} />
+  );
+}
+
+function NativeWorkspace(props: WorkspaceProps) {
+  const { project } = props;
+  const { id } = project;
+  const { t } = useTranslation();
+  const processes = useProjectProcesses(id);
+  const manual = useManualProcesses(id);
+  const action = useProcessAction(id);
+  const last = useMutationState({
+    filters: { mutationKey: projectKeys.processes(id) },
+    select: (mutation) => mutation.state,
+  }).at(-1);
+  const pending = last?.status === "pending";
+  const request = last?.variables as { start: boolean; name: string | null } | undefined;
+  const preparing = pending && request?.start && (!request.name || request.name === "dev:server");
+  const change = (start: boolean, name: string | null = null) => action.mutate({ start, name });
+  const processesView = projectProcesses(project, processes.data ?? [], manual.data ?? []);
+  const { rows, live, details } = processesView;
+  const octane = useNativeOctaneState(id);
+  const restart = useRestartNativeOctane();
+  const versions = usePhpVersions();
+  const { state, phpState, startAction, showStartAll } = nativeControls({
+    project,
+    processes: processesView,
+    versions: versions.data,
+    octane: octane.data,
+    available: processes.isSuccess && (project.manual_port === null || manual.isSuccess),
+    preparing,
+  });
+  const start =
+    startAction === "octane"
+      ? () => restart.mutate(id)
+      : startAction === "processes"
+        ? () => change(true)
+        : undefined;
+  const busy = pending || restart.isPending;
+  return (
+    <Workspace
+      {...props}
+      state={state}
+      start={start}
+      stop={live ? () => change(false) : undefined}
+      busy={busy}
+      ready={state === "running"}
+    >
+      {showStartAll && (
+        <div className="flex items-center justify-between gap-2 px-6 pb-2 text-[13px]">
+          <span>{t("Processes")}</span>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => change(true)}>
+            {t("Start all")}
+          </Button>
+        </div>
+      )}
+      {project.octane && octane.data?.state === "exited" && (
+        <p role="alert" className="px-6 pb-3 text-sm text-destructive">
+          {t("Exited: {{status}}", { status: octane.data.status })}
+        </p>
+      )}
+      <ProjectProcesses
+        project={project}
+        details={details}
+        add={manual.data?.length === 0}
+        rows={rows}
+        phpState={phpState}
+        busy={busy}
+        error={processes.error ?? manual.error ?? last?.error ?? restart.error ?? octane.error}
+        change={change}
+        preparing={preparing}
+        startedAt={pending && request?.start ? last?.submittedAt : undefined}
+      />
+    </Workspace>
+  );
+}
+
+function ContainerWorkspace(props: WorkspaceProps) {
+  const { project } = props;
+  const { t } = useTranslation();
+  const status = usePolledModeStatus();
+  const { stateQuery, mutation } = useProjectContainerState(project.id);
+  const [selected, select] = useState<string>();
+  const [showDetails, setDetails] = useState(false);
+  const recorded = stateQuery.data;
+  const { units, active, state } = podJournal(status?.units ?? null, recorded?.identity, selected);
+  const panes = units.map((item) => ({ ...item, label: unitRoleLabel(t, item.role) }));
+  const owed = membersOwedTheirData(project.mode, recorded?.copyDue ?? null);
+  const controls = (
+    <Dialog open={showDetails} onOpenChange={setDetails}>
+      <DialogTrigger
+        render={
+          <Button size="sm" variant="ghost" className="ml-auto">
+            <Settings2 />
+            {t("Pod")}
+          </Button>
+        }
+      />
+      <DialogContent>
+        <DialogTitle>{t("Project settings")}</DialogTitle>
+        <ProjectContainerSection projectId={project.id} mode={project.mode} />
+      </DialogContent>
+    </Dialog>
+  );
+  return (
+    <Workspace
+      {...props}
+      state={state === "failed" ? "exited" : state === "served" ? "running" : state}
+      ready={state === "running"}
+      busy={mutation.isPending || !stateQuery.isSuccess}
+      start={
+        !recorded?.switchedOn
+          ? () => (owed.length ? setDetails(true) : mutation.mutate(true))
+          : undefined
+      }
+      stop={recorded?.switchedOn ? () => mutation.mutate(false) : undefined}
+    >
+      {(stateQuery.error || mutation.error) && (
+        <p role="alert" className="px-6 py-2 text-sm text-destructive">
+          {getErrorMessage(stateQuery.error ?? mutation.error, t("Operation failed"))}
+        </p>
+      )}
+      {(owed.length > 0 || recorded?.carriesSchemaDump) && (
+        <button
+          className="mx-6 mb-3 rounded-lg bg-warning/10 p-2 text-left text-sm text-warning"
+          onClick={() => setDetails(true)}
+        >
+          {owed.length
+            ? t("Some data still needs to be copied. Review the pod.")
+            : t("This project uses a schema dump. Review the pod.")}
+        </button>
+      )}
+      {active ? (
+        <JournalTabs panes={panes} selected={active.name} onSelect={select} tools={controls}>
+          <UnitJournal service={active.name} state={active.state} />
+        </JournalTabs>
+      ) : (
+        <div className="flex items-center border-t px-6 py-3 text-sm">
+          {t("No pod observed")}
+          {controls}
+        </div>
+      )}
+    </Workspace>
+  );
+}
+
+function UnitJournal({ service, state }: { service: string; state: IndicatorState }) {
+  const { t } = useTranslation();
+  const { data, error } = useQuery(modeQueries.unitLogs(service));
+  return (
+    <>
+      <div className="flex items-center gap-2 border-b px-6 py-1.5 text-[13px]">
+        <StateIcon state={state} />
+        {state === "running" ? t("Running") : state === "exited" ? t("Failed") : t("Stopped")}
+        <span className="flex-1" />
+        <CopyButton text={data?.join("\n") ?? ""} label={t("Copy logs")} />
+      </div>
+      {error ? (
+        <p role="alert" className="px-6 py-3 text-sm text-destructive">
+          {getErrorMessage(error, t("The logs could not be read"))}
+        </p>
+      ) : (
+        <LogsViewer embedded logs={data ?? []} />
+      )}
+    </>
+  );
+}
+
+function Workspace({
+  project,
+  space,
+  siteId,
+  onChange,
+  state,
+  start,
+  stop,
+  busy,
+  ready,
+  children,
+}: WorkspaceProps & {
+  state: IndicatorState;
+  start?: () => void;
+  stop?: () => void;
+  busy: boolean;
+  ready: boolean;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const key = "project-space:" + project.id;
+  const [initial] = useState(() =>
+    localStorage.getItem(key) === "production" ? "production" : "development",
+  );
+  const active = space ?? initial;
+  useEffect(() => {
+    localStorage.setItem(key, active);
+  }, [key, active]);
+  const [sharing, setSharing] = useState(false);
+  const [actions, setActions] = useState<HTMLDivElement | null>(null);
+  const development = active === "development";
+  const tunnel = useTunnelState(project.id);
+  const links = projectLinks(project.id, useCurrentTeam()?.deploymentSites);
+  const open = () =>
+    void openUrl(project.local_url).catch(() => toast.error(t("Failed to open URL")));
+  const opening = ready || !start || state === "starting" || state === "preparing";
+  const choices = [
+    {
+      id: "development",
+      label: t("Development"),
+      icon: tunnel.status === "running" ? "shared" : state,
+    },
+    {
+      id: "production",
+      label: t("Production"),
+      icon: projectIndicator(links.state),
+    },
+  ] as const;
+  return (
+    <div className="flex min-w-0 flex-1 flex-col">
+      <Toolbar
+        title={project.name}
+        showBack
+        center={
+          <div
+            role="radiogroup"
+            aria-label={t("Project view")}
+            className="flex rounded-full border bg-muted/40 p-0.5"
+          >
+            {choices.map(({ id, label, icon }) => (
+              <label
+                key={id}
+                className={cn(
+                  "relative flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 text-[13px] has-focus-visible:outline-2",
+                  active === id
+                    ? "bg-background font-semibold shadow-sm dark:bg-muted"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <input
+                  type="radio"
+                  name="project-space"
+                  className="sr-only"
+                  checked={active === id}
+                  onChange={() => {
+                    setSharing(false);
+                    onChange(id);
+                  }}
+                />
+                <StateIcon state={icon} />
+                {label}
+              </label>
+            ))}
+          </div>
+        }
+        actions={
+          <div ref={setActions} className="flex w-[232px] items-center justify-end gap-2">
+            {development && (
+              <>
+                {stop && (
+                  <Button
+                    variant="outline"
+                    className="rounded-full text-[13px]"
+                    disabled={busy}
+                    title={t("Stop all")}
+                    onClick={stop}
+                  >
+                    {t("Stop")}
+                  </Button>
+                )}
+                <Button
+                  variant={sharing ? "outline" : "default"}
+                  className="w-36 rounded-full text-[13px] font-semibold"
+                  disabled={opening ? !ready : busy}
+                  onClick={opening ? open : start}
+                >
+                  {opening ? (
+                    <>
+                      <ArrowUpRight />
+                      {t("Open site")}
+                    </>
+                  ) : (
+                    <>
+                      <Play />
+                      {t("Start")}
+                    </>
+                  )}
+                </Button>
+              </>
+            )}
+          </div>
+        }
+      />
+      {development ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          <div className="shrink-0 space-y-2.5 px-6 py-3.5">
+            <ProjectAddress
+              setup={sharing}
+              onSetup={setSharing}
+              project={project}
+              ready={ready}
+              open={open}
+            />
+            <ProjectOptions project={project} />
+          </div>
+          {children}
+        </div>
+      ) : (
+        <ProjectProduction project={project} actions={actions} siteId={siteId} />
+      )}
+    </div>
+  );
+}

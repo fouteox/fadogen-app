@@ -193,9 +193,14 @@ export function useProjectProcesses(id: string) {
 export function useProcessAction(id: string) {
   const client = useQueryClient();
   return useMutation({
+    mutationKey: projectKeys.processes(id),
     mutationFn: ({ start, name }: { start: boolean; name: string | null }) =>
       api.changeProcess(id, start, name),
-    onSettled: () => client.invalidateQueries({ queryKey: projectKeys.processes(id) }),
+    onSettled: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: projectKeys.processes(id) }),
+        client.invalidateQueries({ queryKey: projectKeys.activity() }),
+      ]),
   });
 }
 
