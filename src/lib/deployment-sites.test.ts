@@ -5,6 +5,7 @@ import {
   productionState,
   projectSites,
   siteDefaults,
+  siteConflict,
 } from "./deployment-sites";
 import { deployed, linked } from "@/test/production";
 import { project } from "@/test/project";
@@ -71,4 +72,27 @@ test("linking only offers a ready deploy user and a configured tunnel", () => {
       tunneled,
     ]),
   ).toEqual([server, tunneled]);
+});
+
+test("site conflicts include pending removals and check both host ports across roles", () => {
+  const pending = { ...linked, removalRequested: true };
+  const existing = linked.configuration;
+  const fresh = {
+    ...existing,
+    domain: "fresh.example.com",
+    id: "fresh",
+    bluePort: 19000,
+    greenPort: 19001,
+  };
+  expect(siteConflict(existing, server.id, [pending])).toBe("domain");
+  expect(siteConflict({ ...fresh, id: existing.id }, server.id, [pending])).toBe("id");
+  expect(siteConflict({ ...fresh, bluePort: existing.greenPort }, server.id, [pending])).toBe(
+    "bluePort",
+  );
+  expect(siteConflict({ ...fresh, greenPort: existing.bluePort }, server.id, [pending])).toBe(
+    "greenPort",
+  );
+  expect(siteConflict({ ...fresh, greenPort: fresh.bluePort }, server.id, [])).toBe("greenPort");
+  expect(siteConflict(existing, "another", [pending])).toBeUndefined();
+  expect(siteConflict(existing, server.id, [{ ...linked, removed: true }])).toBeUndefined();
 });

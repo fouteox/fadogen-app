@@ -1,4 +1,4 @@
-import type { DeploymentSite, Server, SiteDeployment } from "@/bindings";
+import type { DeploymentSite, Server, SiteDeployment, SiteRequest } from "@/bindings";
 
 export function deploymentSitesForServer(
   serverId: string,
@@ -37,6 +37,19 @@ export function siteDefaults(name: string, serverId: string, sites: readonly Dep
   let port = 18080;
   while (ports.has(port) || ports.has(port + 1)) port += 2;
   return { id, bluePort: port, greenPort: port + 1 };
+}
+
+export function siteConflict(
+  site: SiteRequest,
+  serverId: string,
+  sites: readonly DeploymentSite[],
+) {
+  const targets = deploymentSitesForServer(serverId, sites).map(({ site }) => site.configuration);
+  if (targets.some(({ domain }) => domain === site.domain)) return "domain";
+  if (targets.some(({ id }) => id === site.id)) return "id";
+  const ports = new Set(targets.flatMap(({ bluePort, greenPort }) => [bluePort, greenPort]));
+  if (ports.has(site.bluePort)) return "bluePort";
+  if (ports.has(site.greenPort) || site.bluePort === site.greenPort) return "greenPort";
 }
 
 export function productionState(

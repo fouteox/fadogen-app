@@ -6,6 +6,7 @@ import { useCurrentTeam } from "@/hooks/queries/use-teams";
 import { useProjects } from "@/hooks/queries/use-projects";
 import { deploymentSitesForServer, productionState } from "@/lib/deployment-sites";
 import { siteQuery } from "@/lib/queries/deployment";
+import { useInstallingDeploymentKey } from "@/hooks/queries/use-deployment-key";
 import { prepareProductionProxy } from "@/lib/api";
 import { getErrorMessage } from "@/lib/utils";
 import type { Server } from "@/bindings";
@@ -114,6 +115,7 @@ export function ServerSitesSection({ server }: { server: Server }) {
 function ProxySettings({ server, teamId }: { server: Server; teamId: string }) {
   const { t } = useTranslation();
   const client = useQueryClient();
+  const installing = useInstallingDeploymentKey(teamId, server.id);
   const [image, setImage] = useState("");
   const proxy = useMutation({
     mutationFn: () => prepareProductionProxy(server.id, image.trim()),
@@ -150,12 +152,13 @@ function ProxySettings({ server, teamId }: { server: Server; teamId: string }) {
           />
           <Button
             variant="outline"
-            disabled={proxy.isPending || !image.trim()}
+            disabled={proxy.isPending || installing || !image.trim()}
             onClick={() => proxy.mutate()}
           >
             {proxy.isPending ? t("Working…") : t("Prepare proxy")}
           </Button>
         </div>
+        {installing && <p role="status">{t("Installing a deployment key on this server…")}</p>}
         <FormError
           message={proxy.error ? getErrorMessage(proxy.error, t("Operation failed")) : null}
         />
