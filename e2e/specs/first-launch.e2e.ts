@@ -464,9 +464,17 @@ describe("first launch", () => {
       await collectContrast("project");
       if (process.env.FADOGEN_E2E_READERS === "1") {
         const { probeReaders } = await import("../readers/probe.ts");
-        await probeReaders("direct");
-        await probeReaders("save");
-        if (process.platform === "linux") await probeReaders("baseline");
+        for (const variant of [
+          "native",
+          "save-native",
+          "transient",
+          "first",
+          "later",
+          "inert",
+          "save-inert",
+        ])
+          await probeReaders(variant);
+        await browser.execute("document.body.dataset.probe=''");
       }
       await $(manage).click();
       await $('input[name="name"]').waitForDisplayed();

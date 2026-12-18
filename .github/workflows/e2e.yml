@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: parcours-orca-validation-${{ github.ref }}
+  group: parcours-orca-builtin-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -40,8 +40,6 @@ jobs:
             runner: ubuntu-26.04
           - platform: linux24
             runner: ubuntu-24.04
-          - platform: windows
-            runner: windows-2025
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/edge-readers'
     name: e2e (${{ matrix.platform }})
     # Pinned images rather than -latest, so a new image is a reviewed change.

@@ -11,7 +11,6 @@ import {
   useProjectProcesses,
 } from "@/hooks/queries/use-projects";
 import { manualProcessEdit, manualProcessIssue, type ProcessDraft } from "@/lib/manual-process";
-import { isLinux } from "@/lib/platform";
 import { getErrorMessage } from "@/lib/utils";
 
 type Editor =
@@ -72,7 +71,6 @@ export function ManualProcesses({
     if (edit.error && document.activeElement === document.body) editFailure.current?.focus();
   }, [edit.error]);
   const [submitted, setSubmitted] = useState(false);
-  const [portAttempt, setPortAttempt] = useState(0);
   const close = () => {
     setSubmitted(false);
     setEditor(undefined);
@@ -174,27 +172,34 @@ export function ManualProcesses({
             event.preventDefault();
             if (edit.isPending || form.unchanged) return;
             if (issue) {
-              // Orca can skip a description on a field it just read. Refresh only
-              // that input on WebKitGTK and keep the current text selection.
-              const previousPort =
-                issue.field === "port" && isLinux()
-                  ? event.currentTarget.querySelector<HTMLInputElement>('input[name="port"]')
-                  : null;
-              flushSync(() => {
-                if (previousPort) setPortAttempt((attempt) => attempt + 1);
-                setSubmitted(true);
-              });
-              const target = event.currentTarget.querySelector<HTMLInputElement>(
+              // Screen readers need the description in the DOM before focus moves.
+              const field = event.currentTarget.querySelector<HTMLInputElement>(
                 `[name="${issue.field}"]`,
               );
-              if (previousPort) {
-                target?.setSelectionRange(
-                  previousPort.selectionStart,
-                  previousPort.selectionEnd,
-                  previousPort.selectionDirection ?? undefined,
+              const port = issue.field === "port" ? field : null;
+              const variant = document.body.dataset.probe ?? "";
+              const native = () => {
+                if (!port) return;
+                port.setCustomValidity(t("Enter a whole number in the indicated range."));
+                port.reportValidity();
+                if (variant.endsWith("transient")) port.setCustomValidity("");
+              };
+              if (variant.endsWith("first")) native();
+              flushSync(() => setSubmitted(true));
+              if (port && variant.endsWith("inert")) {
+                port.blur();
+                port.inert = true;
+                requestAnimationFrame(() =>
+                  requestAnimationFrame(() => {
+                    port.inert = false;
+                    if (document.activeElement === document.body) port.focus();
+                  }),
                 );
+                return;
               }
-              target?.focus();
+              if (variant.endsWith("native") || variant.endsWith("transient")) native();
+              field?.focus();
+              if (variant.endsWith("later")) requestAnimationFrame(native);
               return;
             }
             edit.mutate(
@@ -241,14 +246,16 @@ export function ManualProcesses({
                 <span className="text-muted-foreground"> · 1-65535</span>
               </label>
               <Input
-                key={portAttempt}
                 id={`${fieldId}-port`}
                 name="port"
                 inputMode="numeric"
                 {...validation("port")}
                 value={editor.draft.port}
                 required={editor.draft.serves_domain}
-                onChange={(event) => update({ port: event.target.value })}
+                onChange={(event) => {
+                  event.target.setCustomValidity("");
+                  update({ port: event.target.value });
+                }}
               />
               {submitted && issue?.field === "port" && (
                 <p id={portErrorId} className="text-sm text-destructive">

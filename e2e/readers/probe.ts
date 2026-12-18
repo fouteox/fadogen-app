@@ -138,6 +138,7 @@ export async function probeReaders(variant: string) {
     throw new Error("Reader diagnostic restricted to manual-app on the disposable audit branch");
   }
 
+  await browser.execute(`document.body.dataset.probe = "${variant}";`);
   // Raw reader logs stay in a private temporary directory outside the uploaded artifacts.
   const dir = mkdtempSync(path.join(tmpdir(), "fadogen-reader-"));
   const file = path.join(dir, "speech.log");
@@ -443,6 +444,11 @@ Send-FadogenKey 13 28 2
       /port|invalid|65535/i,
       via ? "enter" : "driver",
       offset,
+    );
+    report.nativeError = String(
+      await browser.execute(
+        `return document.activeElement.matches('input[name=port]') && document.activeElement.validationMessage.includes('whole number');`,
+      ),
     );
     report.caret = String(
       await browser.execute(
