@@ -50,8 +50,9 @@ test("a live invitation hides the password by default and can be stopped in one 
   const client = testQueryClient();
   client.setQueryData(projectKeys.detail(project.id), project);
   const calls: unknown[] = [];
+  const host = "a-very-long-public-host-that-needs-truncation.trycloudflare.com";
   client.setQueryData<Record<string, TunnelState>>(tunnelKeys.statuses(), {
-    [project.id]: { status: "running", url: "https://public.example" },
+    [project.id]: { status: "running", url: `https://${host}` },
   });
   mockIPC((cmd, args) => {
     calls.push([cmd, args]);
@@ -59,6 +60,12 @@ test("a live invitation hides the password by default and can be stopped in one 
   });
   await renderWithProviders(<Address project={project} />, { client });
   expect(screen.queryByText("temporary-pass")).toBeNull();
+  const link = screen.getByRole("button", { name: host });
+  expect(link.title).toBe(`https://${host}`);
+  expect(link.tabIndex).toBe(0);
+  expect(screen.getByRole("button", { name: "Copy with password" }).hasAttribute("disabled")).toBe(
+    false,
+  );
   fireEvent.click(screen.getByRole("button", { name: "Show password" }));
   expect(screen.getByText("temporary-pass")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Stop sharing" }));
