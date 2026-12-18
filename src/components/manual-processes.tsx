@@ -124,9 +124,10 @@ export function ManualProcesses({
             <Button
               size="sm"
               variant="ghost"
+              aria-label={`${t("Remove")} ${entry.name}`}
               onClick={(event) => open(event.currentTarget, { kind: "remove", name: entry.name })}
             >
-              {t("Remove")} <span className="sr-only">{entry.name}</span>
+              {t("Remove")}
             </Button>
           </div>
         ))}

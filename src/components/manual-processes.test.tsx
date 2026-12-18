@@ -31,7 +31,9 @@ test("a manual process keeps its port and can be renamed and removed", async () 
   fireEvent.click(await screen.findByRole("button", { name: "Edit web" }));
   enter("Process name", "next");
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Remove next" }));
+  const remove = await screen.findByRole("button", { name: "Remove next" });
+  expect(remove.getAttribute("aria-label")).toBe("Remove next");
+  fireEvent.click(remove);
   fireEvent.click(await screen.findByRole("button", { name: "Confirm removal" }));
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Edit next" }) === null).toBe(true),
