@@ -92,7 +92,14 @@ test("invalid process values stay editable and never reach the backend", async (
     expect(document.activeElement === field).toBe(true);
     expect(field.getAttribute("aria-invalid")).toBe("true");
     expect(screen.getByRole("alert") === alert).toBe(true);
-    expect(field.getAttribute("aria-describedby")).toBe(alert.id);
+    if (field === port) {
+      expect(alert.textContent).toBe("");
+      expect(field.getAttribute("aria-describedby")).toBe(
+        screen.getByText("Enter a whole number in the indicated range.").id,
+      );
+    } else {
+      expect(field.getAttribute("aria-describedby")).toBe(alert.id);
+    }
   }
   rejected(name, "  ");
   fireEvent.change(command, { target: { value: "npm run dev" } });

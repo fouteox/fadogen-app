@@ -466,7 +466,7 @@ export async function probeReaders(variant: string) {
         afterSave.flatMap((line) => line.match(/65[ ,.]*535/g) ?? []).length,
       );
       report.errorAfterSave = String(
-        afterSave.filter((line) => /port between|between 1/i.test(line)).length,
+        afterSave.filter((line) => /port between|between 1|whole number/i.test(line)).length,
       );
       report.names = sequence
         .map((pattern) => (lines.some((l) => pattern.test(l)) ? "yes" : "no"))
