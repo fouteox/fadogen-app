@@ -50,16 +50,19 @@ function ProjectsPage() {
         to="/projects/new"
         title={t("New Project")}
         aria-label={t("New Project")}
-        className={cn(buttonVariants(), "rounded-full px-4")}
+        className={cn(
+          buttonVariants(),
+          "rounded-full px-4 @max-[22rem]/projects:size-9 @max-[22rem]/projects:px-0",
+        )}
       >
         <Plus className="size-4" />
-        {t("New Project")}
+        <span className="@max-[22rem]/projects:sr-only">{t("New Project")}</span>
       </Link>
     </>
   );
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div className="@container/projects flex min-h-0 min-w-0 flex-1 flex-col">
       <Toolbar title={t("Projects")} actions={toolbarActions} />
       {error ? (
         <>
