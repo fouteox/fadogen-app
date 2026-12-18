@@ -5,6 +5,7 @@ import { useIsMutating, useQueryClient } from "@tanstack/react-query";
 import { Tabs } from "@base-ui/react/tabs";
 import { Plus, Terminal } from "lucide-react";
 
+import type { NativeOctaneState } from "@/bindings";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { ManualProcesses } from "@/components/manual-processes";
@@ -17,7 +18,12 @@ import {
 } from "@/components/projects/workspace-controls";
 import { projectKeys } from "@/lib/query-keys";
 import { canStartProcess } from "@/lib/project-workspace";
-import { processJournal, type JournalInput } from "@/lib/process-journal";
+import {
+  observeJournal,
+  processJournal,
+  type JournalInput,
+  type JournalMemory,
+} from "@/lib/process-journal";
 import { cn, getErrorMessage } from "@/lib/utils";
 
 type Pane = { name: string; label: string; state: IndicatorState };
@@ -68,16 +74,15 @@ export function JournalTabs({
   );
 }
 
-function Elapsed({ start }: { start?: number }) {
-  const [since] = useState(() => start || Date.now());
+function Elapsed({ start }: { start: number }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  const seconds = Math.max(0, Math.floor((now - since) / 1000));
+  const seconds = Math.max(0, Math.floor((now - start) / 1000));
   return (
-    <span className="tabular-nums">
+    <span role="timer" className="tabular-nums">
       {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
     </span>
   );
@@ -119,14 +124,40 @@ function ProcessManager({ id, add }: { id: string; add: boolean | undefined }) {
   );
 }
 
-export interface ProcessPanelProps extends JournalInput {
+export function useProcessJournal(input: JournalInput, submittedAt?: number) {
+  const [chosen, select] = useState<string>();
+  const view = processJournal(input, chosen);
+  const [memory, setMemory] = useState<JournalMemory>(() => ({
+    starts: new Map(),
+    offsets: new Map(),
+    snapshots: new Map(),
+  }));
+  const next = observeJournal(memory, view.panes, Date.now(), submittedAt);
+  if (next !== memory) setMemory(next);
+  function setSnapshot(name: string, lines?: string[]) {
+    setMemory((current) => {
+      if (!!lines === current.snapshots.has(name)) return current;
+      const snapshots = new Map(current.snapshots);
+      if (lines) snapshots.set(name, lines);
+      else snapshots.delete(name);
+      return { ...current, snapshots };
+    });
+  }
+  return { ...view, ...next, select, setSnapshot };
+}
+
+interface ProcessPanelProps extends Pick<
+  JournalInput,
+  "project" | "rows" | "details" | "phpState"
+> {
+  journal: ReturnType<typeof useProcessJournal>;
+  octane?: NativeOctaneState;
+  restartOctane?: () => void;
   busy: boolean;
   error: unknown;
   change: (start: boolean, name?: string) => void;
 
   add: boolean | undefined;
-
-  startedAt?: number;
 }
 export function ProjectProcesses({
   project,
@@ -136,12 +167,12 @@ export function ProjectProcesses({
   change,
   busy,
   error,
-  preparing,
-  startedAt,
+  journal,
+  octane,
+  restartOctane,
   phpState,
 }: ProcessPanelProps) {
   const { t } = useTranslation();
-  const [chosen, setChosen] = useState<string>();
 
   const label = (name: string) =>
     name === "dev:server"
@@ -151,15 +182,38 @@ export function ProjectProcesses({
         : name === "dev:vite"
           ? "Vite"
           : name;
-  const { panes, selected, active, server, output, state, progress, problem, working, canControl } =
-    processJournal({ project, rows, details, phpState, preparing }, chosen);
-  const [offsets] = useState(() => new Map<string, number>());
-  const reader = useJournalReader(output, active?.name);
+  const {
+    panes,
+    selected,
+    active,
+    server,
+    output,
+    state,
+    progress,
+    problem,
+    working,
+    canControl,
+    offsets,
+    starts,
+    select,
+  } = journal;
+  const exit =
+    selected?.name === "dev:php" && project.octane && octane?.state === "exited"
+      ? octane
+      : undefined;
+  const reader = useJournalReader(
+    exit?.output ?? output,
+    selected?.name,
+    selected && journal.snapshots.get(selected.name),
+  );
+  const startedAt = selected && starts.get(selected.name);
+  const background = !server ? panes.find((pane) => pane.name === "dev:server") : undefined;
+  const serverStart = starts.get("dev:server");
   const tabs = panes.map((pane) => ({
     ...pane,
     label: pane.name === "dev:php" ? (project.octane ? "Octane" : "PHP") : label(pane.name),
   }));
-  const status = {
+  const statuses = {
     running: t("Ready"),
     starting: t("Starting"),
     paused: t("Paused while sharing"),
@@ -172,7 +226,8 @@ export function ProjectProcesses({
         : t("Compilation failed")
       : t("Failed"),
     unknown: t("Unknown"),
-  }[state];
+  };
+  const status = statuses[state];
   const manage = <ProcessManager id={project.id} add={add} />;
   return (
     <>
@@ -185,7 +240,18 @@ export function ProjectProcesses({
         </p>
       )}
       {selected ? (
-        <JournalTabs panes={tabs} selected={selected.name} onSelect={setChosen} tools={manage}>
+        <JournalTabs panes={tabs} selected={selected.name} onSelect={select} tools={manage}>
+          {background && serverStart !== undefined && (
+            <div className="flex flex-wrap items-center gap-2 border-b px-6 py-2 text-[13px] text-info">
+              <span>
+                {t("Server")} · {statuses[background.state]}
+              </span>
+              {background.state === "compiling" && details.progress && (
+                <span>{t("{{done}} of {{total}} steps", details.progress)}</span>
+              )}
+              <Elapsed start={serverStart} />
+            </div>
+          )}
           <div className="shrink-0 border-b px-6 py-1.5 text-[13px]">
             <div className="flex min-h-8 items-center gap-2">
               <div
@@ -209,9 +275,14 @@ export function ProjectProcesses({
                 </span>
               )}
               <div className="ml-auto flex items-center gap-1">
-                {working && <Elapsed start={startedAt} />}
-                {output.length > 0 && (
+                {startedAt !== undefined && <Elapsed start={startedAt} />}
+                {reader.visible.length > 0 && (
                   <CopyButton label={t("Copy logs")} text={reader.visible.join("\n")} />
+                )}
+                {exit && restartOctane && (
+                  <Button size="sm" variant="outline" disabled={busy} onClick={restartOctane}>
+                    {t("Restart Octane")}
+                  </Button>
                 )}
                 {active && canControl && (
                   <Button
@@ -246,8 +317,7 @@ export function ProjectProcesses({
                   <div
                     className={cn(
                       "h-full rounded-full bg-info",
-                      !progress &&
-                        "w-1/3 motion-reduce:w-full motion-reduce:opacity-50 motion-safe:animate-[project-progress_1.6s_ease-in-out_infinite_alternate]",
+                      !progress && "project-progress-indeterminate",
                     )}
                     style={
                       progress ? { width: (progress.done / progress.total) * 100 + "%" } : undefined
@@ -282,6 +352,11 @@ export function ProjectProcesses({
                 )}
               </div>
             )}
+            {exit && (
+              <p role="alert" className="wrap-anywhere text-destructive">
+                {t("Exited: {{status}}", { status: exit.status })}
+              </p>
+            )}
             {active?.status.state === "exited" && !problem && (
               <p className="max-h-20 overflow-y-auto wrap-anywhere text-destructive">
                 {active.status.reason}
@@ -291,11 +366,16 @@ export function ProjectProcesses({
               <p className="text-muted-foreground">{t("Vite resumes when sharing stops.")}</p>
             )}
           </div>
-          {active ? (
+          {active || exit ? (
             <LogsViewer
               logs={reader.visible}
               region={reader.region}
-              position={{ name: active.name, offsets }}
+              position={{
+                name: selected.name,
+                offsets,
+                onFollowChange: (following) =>
+                  journal.setSnapshot(selected.name, following ? undefined : reader.visible),
+              }}
               embedded
               empty={
                 server && state === "stopped"
@@ -313,13 +393,17 @@ export function ProjectProcesses({
               ) : (
                 <p>
                   {project.octane
-                    ? t("Laravel Octane")
+                    ? octane?.state === "running"
+                      ? t("Running on port {{port}}", { port: octane.port })
+                      : t("Laravel Octane")
                     : t("Served from the PHP-FPM of its version")}
                 </p>
               )}
-              <p className="max-w-sm text-muted-foreground">
-                {t("Add a process to follow its output here.")}
-              </p>
+              {rows.length === 0 && !project.octane && phpState === "running" && (
+                <p className="max-w-sm text-muted-foreground">
+                  {t("Add a process to follow its output here.")}
+                </p>
+              )}
               {rows.length > 0 && (
                 <div className="flex flex-wrap justify-center gap-2">
                   {rows.map((row) => (
@@ -327,7 +411,7 @@ export function ProjectProcesses({
                       variant="outline"
                       size="sm"
                       key={row.name}
-                      onClick={() => setChosen(row.name)}
+                      onClick={() => select(row.name)}
                     >
                       <span className="max-w-52 truncate">{label(row.name)}</span>
                     </Button>
@@ -341,7 +425,10 @@ export function ProjectProcesses({
               className="self-center text-[13px]"
               size="sm"
               variant="outline"
-              onClick={reader.resume}
+              onClick={() => {
+                journal.setSnapshot(selected.name);
+                reader.resume?.();
+              }}
             >
               {t("Show latest logs")}
             </Button>

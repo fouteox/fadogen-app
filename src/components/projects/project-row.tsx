@@ -191,7 +191,7 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
               aria-hidden
               className="ml-1 h-1 max-w-24 flex-1 overflow-hidden rounded-full bg-muted"
             >
-              <span className="block h-full w-1/3 rounded-full bg-info motion-reduce:w-full motion-reduce:opacity-50 motion-safe:animate-[project-progress_1.6s_ease-in-out_infinite_alternate]" />
+              <span className="block h-full project-progress-indeterminate rounded-full bg-info" />
             </span>
           )}
           {sharing && (

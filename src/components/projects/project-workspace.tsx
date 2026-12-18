@@ -30,7 +30,7 @@ import { Toolbar } from "@/components/toolbar";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogTitle, DialogTrigger, DialogContent } from "@/components/ui/dialog";
 import { LogsViewer } from "@/components/logs-viewer";
-import { JournalTabs, ProjectProcesses } from "./process-journal";
+import { JournalTabs, ProjectProcesses, useProcessJournal } from "./process-journal";
 import { ProjectContainerSection } from "@/components/project-container-section";
 import { CopyButton, StateIcon, type IndicatorState } from "./workspace-controls";
 import { ProjectProduction } from "./project-production";
@@ -65,10 +65,14 @@ function NativeWorkspace(props: WorkspaceProps) {
   }).at(-1);
   const pending = last?.status === "pending";
   const request = last?.variables as { start: boolean; name: string | null } | undefined;
-  const preparing = pending && request?.start && (!request.name || request.name === "dev:server");
   const change = (start: boolean, name: string | null = null) => action.mutate({ start, name });
   const processesView = projectProcesses(project, processes.data ?? [], manual.data ?? []);
   const { rows, live, details } = processesView;
+  const preparing =
+    pending &&
+    request?.start &&
+    (!request.name || request.name === "dev:server") &&
+    rows.some((row) => row.name === "dev:server" && row.status.state !== "running");
   const octane = useNativeOctaneState(id);
   const restart = useRestartNativeOctane();
   const versions = usePhpVersions(isServedByPhp(project));
@@ -86,30 +90,49 @@ function NativeWorkspace(props: WorkspaceProps) {
       : startAction === "processes"
         ? () => change(true)
         : undefined;
+  const journal = useProcessJournal(
+    { project, rows, details, phpState, preparing },
+    last?.submittedAt,
+  );
   const busy = pending || restart.isPending;
   return (
     <Workspace
       {...props}
       state={state}
-      start={start}
+      start={
+        startAction === "octane" && phpState === "exited" && journal.selected?.name === "dev:php"
+          ? undefined
+          : start
+      }
       stop={live ? () => change(false) : undefined}
+      stopLabel={isServedByPhp(project) ? t("Stop processes") : t("Stop all")}
+      startLabel={
+        startAction === "octane"
+          ? t("Start {{name}}", { name: "Octane" })
+          : rows.length > 1 || live
+            ? t("Start all")
+            : t("Start")
+      }
       busy={busy}
       ready={state === "running"}
     >
+      {live && startAction === "processes" && (
+        <p className="px-6 pb-2 text-[13px] text-muted-foreground">
+          {t("Running processes will stay active.")}
+        </p>
+      )}
       {showStartAll && (
         <div className="flex items-center justify-between gap-2 px-6 pb-2 text-[13px]">
-          <span>{t("Processes")}</span>
+          <span>{live ? t("Running processes will stay active.") : t("Processes")}</span>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => change(true)}>
             {t("Start all")}
           </Button>
         </div>
       )}
-      {project.octane && octane.data?.state === "exited" && (
-        <p role="alert" className="px-6 pb-3 text-sm text-destructive">
-          {t("Exited: {{status}}", { status: octane.data.status })}
-        </p>
-      )}
       <ProjectProcesses
+        journal={journal}
+        octane={octane.data}
+        restartOctane={startAction === "octane" ? start : undefined}
         project={project}
         details={details}
         add={manual.isPending ? undefined : manual.data?.length === 0}
@@ -118,8 +141,6 @@ function NativeWorkspace(props: WorkspaceProps) {
         busy={busy}
         error={processes.error ?? manual.error ?? last?.error ?? restart.error ?? octane.error}
         change={change}
-        preparing={preparing}
-        startedAt={pending && request?.start ? last?.submittedAt : undefined}
       />
     </Workspace>
   );
@@ -131,6 +152,7 @@ function ContainerWorkspace(props: WorkspaceProps) {
   const status = usePolledModeStatus();
   const { stateQuery, mutation } = useProjectContainerState(project.id);
   const [selected, select] = useState<string>();
+  const [offsets] = useState(() => new Map<string, number>());
   const [showDetails, setDetails] = useState(false);
   const recorded = stateQuery.data;
   const { units, active, state } = podJournal(status?.units ?? null, recorded?.identity, selected);
@@ -182,7 +204,7 @@ function ContainerWorkspace(props: WorkspaceProps) {
       )}
       {active ? (
         <JournalTabs panes={panes} selected={active.name} onSelect={select} tools={controls}>
-          <UnitJournal service={active.name} state={active.state} />
+          <UnitJournal service={active.name} state={active.state} offsets={offsets} />
         </JournalTabs>
       ) : (
         <div className="flex items-center border-t px-6 py-3 text-sm">
@@ -194,7 +216,15 @@ function ContainerWorkspace(props: WorkspaceProps) {
   );
 }
 
-function UnitJournal({ service, state }: { service: string; state: IndicatorState }) {
+function UnitJournal({
+  service,
+  state,
+  offsets,
+}: {
+  service: string;
+  state: IndicatorState;
+  offsets: Map<string, number>;
+}) {
   const { t } = useTranslation();
   const { data, error } = useQuery(modeQueries.unitLogs(service));
   return (
@@ -210,7 +240,7 @@ function UnitJournal({ service, state }: { service: string; state: IndicatorStat
           {getErrorMessage(error, t("The logs could not be read"))}
         </p>
       ) : (
-        <LogsViewer embedded logs={data ?? []} />
+        <LogsViewer embedded logs={data ?? []} position={{ name: service, offsets }} />
       )}
     </>
   );
@@ -224,6 +254,8 @@ function Workspace({
   state,
   start,
   stop,
+  startLabel,
+  stopLabel,
   busy,
   ready,
   children,
@@ -231,6 +263,8 @@ function Workspace({
   state: IndicatorState;
   start?: () => void;
   stop?: () => void;
+  startLabel?: string;
+  stopLabel?: string;
   busy: boolean;
   ready: boolean;
   children: ReactNode;
@@ -302,7 +336,7 @@ function Workspace({
           </div>
         }
         actions={
-          <div ref={setActions} className="flex w-[232px] items-center justify-end gap-2">
+          <div ref={setActions} className="flex w-fit items-center justify-end gap-2">
             {development && (
               <>
                 {stop && (
@@ -310,15 +344,14 @@ function Workspace({
                     variant="outline"
                     className="rounded-full text-[13px]"
                     disabled={busy}
-                    title={t("Stop all")}
                     onClick={stop}
                   >
-                    {t("Stop")}
+                    {stopLabel ?? t("Stop pod")}
                   </Button>
                 )}
                 <Button
                   variant={sharing ? "outline" : "default"}
-                  className="w-36 rounded-full text-[13px] font-semibold"
+                  className="rounded-full text-[13px] font-semibold"
                   disabled={opening ? !ready : busy}
                   onClick={opening ? open : start}
                 >
@@ -330,7 +363,7 @@ function Workspace({
                   ) : (
                     <>
                       <Play />
-                      {t("Start")}
+                      {startLabel ?? t("Start pod")}
                     </>
                   )}
                 </Button>

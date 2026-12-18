@@ -88,7 +88,7 @@ export function buildDetails(lines: string[]) {
       finished ||
       /^\s*Running `|^\[nodemon\] (?:restarting|starting)|^building\.\.\.|^running\.\.\./.test(line)
     ) {
-      activity = undefined;
+      activity = line.startsWith("building...") ? "" : undefined;
       progress = undefined;
       problem = undefined;
       errors = 0;
