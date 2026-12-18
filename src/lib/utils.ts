@@ -294,6 +294,28 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       });
     case "invalidInput":
       return i18n.t("Invalid input: {{detail}}", { detail: interp(args.detail) });
+    case "rustMissingXcodeTools":
+      return i18n.t(
+        "Rust needs the Xcode Command Line Tools. Choose Set up Rust on the project page to install them.",
+      );
+    case "rustMissingCc":
+      return i18n.t(
+        "A C compiler is required. Install build-essential on Debian or Ubuntu, or gcc on Fedora.",
+      );
+    case "rustMissingMsvc":
+      return i18n.t(
+        "Install Visual Studio Build Tools with the Desktop development with C++ workload.",
+      );
+    case "rustOutdated":
+      return i18n.t(
+        "This project requires Rust {{minimum}} or later. Choose Set up Rust on the project page to update it.",
+        { minimum: interp(args.minimum) },
+      );
+    case "rustSelectionRequired":
+      return i18n.t(
+        "Select Rust {{minimum}} or later in rust-toolchain.toml or change the active rustup override or default, then check again.",
+        { minimum: interp(args.minimum) },
+      );
     case "garageBucketFailed":
       return i18n.t("garage bucket {{command}} failed: {{detail}}", {
         command: interp(args.command),

@@ -40,7 +40,8 @@ import { ProjectOctaneSection } from "@/components/project-octane-section";
 import { ShareAssets } from "@/components/share-assets";
 import { ProjectServerRow } from "@/components/project-server-row";
 import { ProjectProxyNotice } from "@/components/project-proxy-notice";
-import { ProjectProcesses, hasProjectProcesses } from "@/components/project-processes";
+import { ProjectProcesses } from "@/components/project-processes";
+import { hasProjectProcesses, isServedByPhp } from "@/lib/project-server";
 import { ProjectGo } from "@/components/project-go";
 import { ProjectLaravelCli } from "@/components/project-laravel-cli";
 import { ProjectRust } from "@/components/project-rust";
@@ -164,7 +165,7 @@ function ProjectDetailPage() {
               <div className="col-span-full min-w-0 divide-y border-t px-2">
                 <ProjectServerRow project={project} />
                 {hasProjectProcesses(project) && (
-                  <ProjectLaravelCli key={project.id} id={project.id} />
+                  <ProjectLaravelCli key={`cli-${project.id}`} id={project.id} />
                 )}
                 {project.mode === DEV_MODE.NATIVE && project.server === "laravel-go" && (
                   <ProjectGo key={project.id} id={project.id} />
@@ -186,35 +187,39 @@ function ProjectDetailPage() {
               <ManualProcesses id={project.id} />
             </div>
           )}
-          {hasProjectProcesses(project) && <ProjectProxyNotice key={project.id} id={project.id} />}
+          {hasProjectProcesses(project) && (
+            <ProjectProxyNotice key={`notice-${project.id}`} id={project.id} />
+          )}
 
           {/* Versions */}
-          <div>
-            <h2 className="border-b pb-2 text-sm font-semibold">{t("Versions")}</h2>
-            <div className="divide-y divide-border">
-              <div className="flex flex-wrap gap-2 items-center justify-between py-2.5">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm">PHP</span>
-                  {project.php_version === "default" && defaultPhpVersion && (
-                    <Badge variant="secondary">{defaultPhpVersion}</Badge>
-                  )}
+          {isServedByPhp(project) && (
+            <div>
+              <h2 className="border-b pb-2 text-sm font-semibold">{t("Versions")}</h2>
+              <div className="divide-y divide-border">
+                <div className="flex flex-wrap gap-2 items-center justify-between py-2.5">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm">PHP</span>
+                    {project.php_version === "default" && defaultPhpVersion && (
+                      <Badge variant="secondary">{defaultPhpVersion}</Badge>
+                    )}
+                  </div>
+                  <Select value={project.php_version} onValueChange={handlePhpVersionChange}>
+                    <SelectTrigger aria-label="PHP" size="sm" className="w-32">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="default">{t("Default")}</SelectItem>
+                      {installedPhpVersions.map((v) => (
+                        <SelectItem key={v.version} value={v.version}>
+                          {v.version}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
-                <Select value={project.php_version} onValueChange={handlePhpVersionChange}>
-                  <SelectTrigger aria-label="PHP" size="sm" className="w-32">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="default">{t("Default")}</SelectItem>
-                    {installedPhpVersions.map((v) => (
-                      <SelectItem key={v.version} value={v.version}>
-                        {v.version}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
               </div>
             </div>
-          </div>
+          )}
 
           {/* The project's own mode (ADR 0025) */}
           <ProjectModeSection project={project} />

@@ -67,6 +67,16 @@ impl ProjectService {
         self.project_repo.detect_server(id).await
     }
 
+    /// Records the server the files of a project name now, `None` when it
+    /// keeps the one it has.
+    pub async fn identify_server(
+        &self,
+        id: &str,
+        server: ProjectServer,
+    ) -> Result<Option<Project>> {
+        self.project_repo.identify_server(id, server).await
+    }
+
     /// Gets a project by path if it exists.
     pub async fn get_project_by_path(&self, path: &str) -> Result<Option<Project>> {
         self.project_repo.get_by_path(path).await

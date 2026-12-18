@@ -4,14 +4,6 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { useProjectProcesses, useProcessAction } from "@/hooks/queries/use-projects";
 import { getErrorMessage } from "@/lib/utils";
-import { DEV_MODE, type Project } from "@/types";
-
-export function hasProjectProcesses(project: Project) {
-  return (
-    project.mode === DEV_MODE.NATIVE &&
-    (project.server === "laravel-go" || project.server === "laravel-rust")
-  );
-}
 
 function canStart(state: ProcessView["status"]["state"]) {
   return state === "exited" || state === "stopped";

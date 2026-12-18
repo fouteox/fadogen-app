@@ -73,7 +73,7 @@ not write workflows or secrets into external project repositories.
 ## Preview environments
 
 A preview environment serves each labeled pull request of the repository at
-`pr-<number>.<domain>`, on an exposed server only; ADR 0030 records the
+`pr-<number>.<domain>`, on an exposed server only; ADR 0031 records the
 decision.
 
 1. Point a wildcard record `*.<domain>` to the server. Caddy obtains each

@@ -93,6 +93,7 @@ https://{hostname}.dev.localhost {{
             ca local
         }}
     }}
+    {LOCALHOST_ALTERNATIVE}
     {upstream}
 }}
 "#,

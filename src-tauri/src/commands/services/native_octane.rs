@@ -69,7 +69,9 @@ mod requirements;
 mod restart;
 mod startup;
 use launch::start_native_octane;
-pub(crate) use launch::{ensure_fpm, fall_back_to_fpm, follow_project_ports, reload_native_octane};
+pub(crate) use launch::{
+    ensure_fpm, fall_back_to_fpm, follow_project_ports, reload_native_octane, render_project_again,
+};
 pub(crate) use requirements::{
     FrankenphpNeed, lock_line_with_frankenphp, lock_with_frankenphp, prepare_frankenphp,
 };

@@ -1,11 +1,39 @@
 use semver::{Comparator, Prerelease, Version};
 
-pub fn required_update<'a>(minimum: &'a str, rustc: &str) -> Option<&'a str> {
-    let floor = Comparator::parse(&format!(">={minimum}")).ok()?;
+/// The release `rustc --version` names, without its pre-release identifier.
+pub fn release(rustc: &str) -> Option<Version> {
     let mut active =
         Version::parse(rustc.strip_prefix("rustc ")?.split_whitespace().next()?).ok()?;
     active.pre = Prerelease::EMPTY;
+    Some(active)
+}
+
+fn floor(minimum: &str) -> Option<Comparator> {
+    Comparator::parse(&format!(">={minimum}")).ok()
+}
+
+pub fn required_update<'a>(minimum: &'a str, rustc: &str) -> Option<&'a str> {
+    let (floor, active) = (floor(minimum)?, release(rustc)?);
     (!floor.matches(&active)).then_some(minimum)
+}
+
+/// Whether the compiler is known to be `minimum` or later. A version that
+/// cannot be read satisfies nothing.
+pub fn satisfies(minimum: &str, rustc: &str) -> bool {
+    floor(minimum)
+        .zip(release(rustc))
+        .is_some_and(|(floor, active)| floor.matches(&active))
+}
+
+/// The first release that builds an edition, none for an unknown one.
+pub fn edition_floor(edition: &str) -> Option<&'static str> {
+    match edition {
+        "2015" => Some("1.0"),
+        "2018" => Some("1.31"),
+        "2021" => Some("1.56"),
+        "2024" => Some("1.85"),
+        _ => None,
+    }
 }
 
 pub fn is_rolling(active: &str) -> bool {

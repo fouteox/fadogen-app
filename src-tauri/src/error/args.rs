@@ -43,6 +43,9 @@ pub(crate) enum ErrorArgs {
         service: String,
         library: String,
     },
+    Minimum {
+        minimum: String,
+    },
     VersionMinimum {
         version: String,
         minimum: String,

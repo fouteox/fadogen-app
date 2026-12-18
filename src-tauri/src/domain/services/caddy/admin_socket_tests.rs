@@ -13,7 +13,7 @@
 //! installation is read or touched: the HTTP ports move to free loopback
 //! ones, so a running Proxy local keeps its own.
 
-use super::caddyfile::{NativeTargets, build_main_caddyfile_content};
+use super::caddyfile::{NativeTargets, ServerCertificate, build_main_caddyfile_content};
 use crate::domain::services::core::port_check;
 use crate::infra::http::reqwest;
 use crate::infra::paths;
@@ -63,6 +63,11 @@ fn write_main_caddyfile(dir: &Path, socket: &Path, http: u16, https: u16) -> Pat
     let content = build_main_caddyfile_content(
         &cert.to_string_lossy(),
         &key.to_string_lossy(),
+        // Any pair Caddy can load: nothing here connects over TLS.
+        &ServerCertificate {
+            cert: &cert.to_string_lossy(),
+            key: &key.to_string_lossy(),
+        },
         &NativeTargets {
             phpinfo_dir: &phpinfo_dir.to_string_lossy(),
             php_address: "127.0.0.1:9",

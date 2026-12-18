@@ -4,7 +4,9 @@ use crate::AppState;
 use crate::domain::projects::repository::SqliteProjectRepository;
 use crate::domain::projects::{Project, error::ProjectError, processes::sharing};
 use crate::domain::services::cloudflared::manager;
-use crate::domain::services::cloudflared::model::{TunnelState, TunnelStatusResponse};
+use crate::domain::services::cloudflared::model::{
+    RunningTunnel, TunnelState, TunnelStatusResponse,
+};
 use crate::domain::services::php::repository as php_repo;
 use crate::error::Result;
 use crate::shared::constants::events;
@@ -13,6 +15,7 @@ use log::info;
 use std::collections::HashMap;
 use std::path::Path;
 use tauri::State;
+use tokio::sync::RwLock;
 
 /// Tears down a project's tunnel: stops the running cloudflared process and
 /// removes its proxy config, so deleting the project leaves neither a zombie
@@ -34,9 +37,12 @@ pub(crate) async fn teardown_project_tunnel(state: &AppState, project: &Project)
 /// with Octane off (ADR 0028), so a change of the flag must reach the public
 /// URL as it reaches the project's own domain. No-op without a running
 /// tunnel.
-pub(crate) async fn refresh_project_tunnel(state: &AppState, project: &Project) -> Result<()> {
-    let public_url = state
-        .tunnels
+pub(crate) async fn refresh_project_tunnel(
+    pool: &sqlx::SqlitePool,
+    tunnels: &RwLock<HashMap<String, RunningTunnel>>,
+    project: &Project,
+) -> Result<()> {
+    let public_url = tunnels
         .read()
         .await
         .get(&project.id)
@@ -44,7 +50,7 @@ pub(crate) async fn refresh_project_tunnel(state: &AppState, project: &Project) 
     let Some(hostname) = public_url.as_deref().and_then(manager::extract_hostname) else {
         return Ok(());
     };
-    let default_php = php_repo::get_default_php_version(&state.db).await?;
+    let default_php = php_repo::get_default_php_version(pool).await?;
     manager::apply_tunnel_config(
         project,
         &hostname,
@@ -107,18 +113,17 @@ async fn build_assets(state: &AppState, project: &Project) -> Result<Option<shar
         return Ok(None);
     };
     let pause = supervisor.pause_vite(&project.id, &marker);
-    if let Some(current) = sharing::hot(root).await.map_err(ProjectError::from)? {
-        if pause.is_none() || current != marker {
-            return Err(ProjectError::InvalidInput(
-                "Assets built. Stop the external Vite server before sharing.".into(),
-            )
-            .into());
-        }
-        // A forced group stop cannot run the plugin's exit hook. Only remove
-        // the unchanged marker for the listener we verified and stopped.
-        tokio::fs::remove_file(root.join("public/hot"))
-            .await
-            .map_err(ProjectError::from)?;
+    // The pause withdraws the address of the Vite it stops, so one that
+    // remains belongs to a server somebody else runs.
+    if sharing::hot(root)
+        .await
+        .map_err(ProjectError::from)?
+        .is_some()
+    {
+        return Err(ProjectError::InvalidInput(
+            "Assets built. Stop the external Vite server before sharing.".into(),
+        )
+        .into());
     }
     Ok(pause)
 }

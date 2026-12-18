@@ -165,26 +165,6 @@ impl ProjectService {
         Ok(removed)
     }
 
-    /// Scans all watched directories for new projects.
-    pub async fn scan_all_watched_directories(&self) -> Result<Vec<Project>> {
-        let dirs = self.watched_dir_repo.get_all().await?;
-        let mut all_projects = Vec::new();
-
-        for dir in dirs {
-            let path = Path::new(&dir.path);
-            if !path.exists() {
-                continue;
-            }
-
-            match self.scan_directory_for_projects(&dir.id, path).await {
-                Ok(projects) => all_projects.extend(projects),
-                Err(e) => log::warn!("[Projects] Failed to scan '{}': {}", dir.path, e),
-            }
-        }
-
-        Ok(all_projects)
-    }
-
     /// Removes watched directories whose path no longer exists on the
     /// filesystem, and returns the count of directories and the projects
     /// removed with them.

@@ -39,6 +39,18 @@ pub fn shared_service_host(subdomain: &str) -> String {
     format!("{subdomain}.dev.localhost")
 }
 
+/// Announces `localhost` as another address of a local site (RFC 7838).
+///
+/// Safari sends every name but `localhost` to iCloud Private Relay, which
+/// cannot reach a local site: it warns before the page, and refuses what the
+/// page loads. Once a site has answered with this header, Safari connects to
+/// `localhost` over HTTP/3 for it, without the relay, and the URL, the
+/// certificate and the cookies stay those of the site. The directive sets the
+/// header before the site answers, so that an error page cannot bring back
+/// the default of Caddy, which names the site itself. A tunnel never carries
+/// it: a visitor would look for the site on their own machine.
+const LOCALHOST_ALTERNATIVE: &str = r#"header Alt-Svc `h3="localhost:443"; ma=2592000; persist=1`"#;
+
 /// Generates a reverse proxy block for a service with HTTPS + TLS internal + HTTP redirect.
 fn generate_reverse_proxy_block(comment: &str, subdomain: &str, port: u16) -> String {
     let host = shared_service_host(subdomain);
@@ -51,6 +63,7 @@ https://{host} {{
             ca local
         }}
     }}
+    {LOCALHOST_ALTERNATIVE}
     reverse_proxy 127.0.0.1:{port}
 }}
 
@@ -92,6 +105,16 @@ pub struct NativeTargets<'a> {
     pub php_address: &'a str,
 }
 
+/// The certificate of the wildcard host and of `localhost`, issued by the app.
+///
+/// A browser that follows [`LOCALHOST_ALTERNATIVE`] asks for the certificate
+/// of `localhost` and accepts it only if it also covers the site, which none
+/// of those Caddy issues does, each for one name.
+pub struct ServerCertificate<'a> {
+    pub cert: &'a str,
+    pub key: &'a str,
+}
+
 /// Generates the main Caddyfile: PKI configuration, shared service reverse
 /// proxies (Mailpit always, Reverb/Garage/Typesense when a port is given),
 /// the project Caddyfiles import, the phpinfo page served through the
@@ -129,6 +152,10 @@ pub fn generate_main_caddyfile(
     let content = build_main_caddyfile_content(
         &cert_path.to_string_lossy(),
         &key_path.to_string_lossy(),
+        &ServerCertificate {
+            cert: &paths::server_cert_path()?.to_string_lossy(),
+            key: &paths::server_key_path()?.to_string_lossy(),
+        },
         &native,
         &proxy_blocks,
         &admin_socket.to_string_lossy(),
@@ -160,6 +187,7 @@ pub fn generate_main_caddyfile(
 pub(super) fn build_main_caddyfile_content(
     cert: &str,
     key: &str,
+    server: &ServerCertificate<'_>,
     native: &NativeTargets<'_>,
     proxy_blocks: &str,
     admin_socket: &str,
@@ -186,13 +214,11 @@ pub(super) fn build_main_caddyfile_content(
 
 import projects/*
 {native_blocks}{proxy_blocks}
-# HTTPS fallback for unconfigured domains (low priority due to wildcard)
-https://*.dev.localhost {{
-    tls {{
-        issuer internal {{
-            ca local
-        }}
-    }}
+# HTTPS fallback for unconfigured domains (low priority due to wildcard), and
+# the certificate of localhost, which every site announces
+https://*.dev.localhost, https://localhost {{
+    tls `{server_cert}` `{server_key}`
+    {LOCALHOST_ALTERNATIVE}
     header Content-Type text/html
     respond <<HTML
 {fallback_html}
@@ -207,6 +233,8 @@ http://*.dev.localhost {{
         ca_name = CA_NAME,
         cert = escape_caddy_value(cert),
         key = escape_caddy_value(key),
+        server_cert = escape_caddy_value(server.cert),
+        server_key = escape_caddy_value(server.key),
         admin_socket = escape_caddy_value(admin_socket),
         native_blocks = native_blocks,
         proxy_blocks = proxy_blocks,
@@ -227,6 +255,7 @@ https://phpinfo.dev.localhost {{
             ca local
         }}
     }}
+    {LOCALHOST_ALTERNATIVE}
     root * `{phpinfo_dir}`
     php_fastcgi {php_address}
     file_server
