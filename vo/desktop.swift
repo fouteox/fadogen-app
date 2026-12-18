@@ -132,13 +132,14 @@ func steps(_ check:(String)->Void){
     note("invalid="+js("fg.is('port') && fg.visible('port') && fg.control('port').ariaInvalid==='true' && document.getElementById(fg.control('port').getAttribute('aria-describedby'))?.textContent.includes('whole number')"))
     check("invalid")
     guard front() else{return}
+    note("before escape="+js("[document.activeElement.tagName,document.activeElement.name,!!document.querySelector('[role=dialog]'),document.hasFocus()].join(',')"))
     key(53)
-    pump(0.65)
+    pump(2.5)
     note("escape state="+js("[document.activeElement.tagName,document.activeElement.name,!!document.querySelector('[role=dialog]'),document.hasFocus()].join(',')"))
     if js("!!document.querySelector('[role=dialog]')")=="1" {
         note("assisted escape")
         _=js("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}))")
-        pump(0.55)
+        pump(2.5)
     }
     note("restored="+js("!document.querySelector('[role=dialog]') && fg.is('manager')"))
     check("return")

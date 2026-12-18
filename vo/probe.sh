@@ -15,7 +15,12 @@ for i in {1..25};do [ ! -f ready ] || break;sleep 1;done
 test -f ready
 ./check inspect
 ./check toggle
-for i in 1 2 3 4;do sleep 1;./check enable;done
+sleep 3
+./check inspect
+./check accept
+sleep 3
+./check enable
+system_profiler SPAudioDataType | grep -Ei 'devices|default output|speakers' || true
 if ! ./check inspect | grep 'VO true';then
   open /System/Library/CoreServices/VoiceOver.app
   sleep 2
@@ -24,6 +29,8 @@ fi
 sleep 2
 ./check inspect
 open FadogenAudit.app
+sleep 1
+./check caption
 sleep 1
 touch start
 prev=wait
@@ -35,6 +42,10 @@ for i in {1..150};do
     echo "$current"
     sleep 3
     ./check phrase
+    if [ "$current" = invalid ];then
+       screencapture -x "$dir/dialog.png" || true
+       ls -l "$dir/dialog.png" || true
+    fi
     touch "$current"
   fi
   sleep 0.3

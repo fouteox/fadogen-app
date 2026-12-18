@@ -37,6 +37,21 @@ func status()->Bool{ws.isVoiceOverEnabled}
 let env=ProcessInfo.processInfo.environment
 guard env["GITHUB_EVENT_NAME"]=="workflow_dispatch",env["RUNNER_ENVIRONMENT"]=="github-hosted",env["GITHUB_REF"]=="refs/heads/codex/edge-vohost" else {exit(2)}
 let op=CommandLine.arguments[1]
+func shortcut(_ code: CGKeyCode,_ mods: [(CGKeyCode, CGEventFlags)]) {
+    var flags=CGEventFlags()
+    func send(_ k:CGKeyCode,_ down:Bool) {
+        let e=CGEvent(keyboardEventSource:nil,virtualKey:k,keyDown:down)
+        e?.flags=flags
+        e?.post(tap:.cghidEventTap)
+        usleep(65000)
+    }
+    for (k,m) in mods {flags.insert(m);send(k,true)}
+    send(code,true)
+    send(code,false)
+    for (k,m) in mods.reversed() {flags.remove(m);send(k,false)}
+}
+if op=="accept" {shortcut(36,[]);exit(0)}
+if op=="caption" {shortcut(109,[(59,.maskControl),(58,.maskAlternate),(55,.maskCommand),(63,.maskSecondaryFn)]);exit(0)}
 if op=="toggle" {toggle();exit(0)}
 if op=="inspect" || op=="enable" {
     print("trusted",AXIsProcessTrusted(),"VO",status(),"reader count",tools().count,"front",front(),"active",ws.frontmostApplication?.bundleIdentifier ?? "none")
@@ -53,19 +68,31 @@ if op=="inspect" || op=="enable" {
         }
     }
 } else if op=="phrase" {
+    for app in NSRunningApplication.runningApplications(withBundleIdentifier:test) {
+        let target=AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetAttributeValue(target,"AXManualAccessibility" as CFString,kCFBooleanTrue)
+    }
     let board=NSPasteboard.general
     board.clearContents()
-    for (code, down) in [(59,true),(58,true),(56,true),(8,true),(8,false),(56,false),(58,false),(59,false)] {
-        let event=CGEvent(keyboardEventSource:nil,virtualKey:CGKeyCode(code),keyDown:down)
-        if code==8{event?.flags=[.maskControl,.maskAlternate,.maskShift]}
-        event?.post(tap:.cghidEventTap)
-        usleep(65000)
-    }
+    shortcut(8,[(59,.maskControl),(58,.maskAlternate),(56,.maskShift)])
     pump(0.6)
     let speech=board.string(forType:.string) ?? ""
     let words=["manage processes","process name","command","port","serve on the project domain","save","65535","65536","invalid","whole number","indicated range","button","field","dialog"]
     print("voice",status(),"length",speech.count,"hits",words.filter{speech.lowercased().contains($0)})
     board.clearContents()
+    for reader in tools() {
+        var roles=Set<String>()
+        walk(reader){el,role in
+            roles.insert(role)
+            for k in ["AXValue","AXTitle","AXDescription"] {
+                guard let value=attr(el,k) as? String else{continue}
+                let hits=words.filter{value.lowercased().contains($0)}
+                if !hits.isEmpty {print("caption",role,hits)}
+            }
+            return false
+        }
+        print("roles",roles)
+    }
     for a in NSRunningApplication.runningApplications(withBundleIdentifier:test) {
         if let focus=attr(AXUIElementCreateApplication(a.processIdentifier),"AXFocusedUIElement"){
             let ax=focus as! AXUIElement

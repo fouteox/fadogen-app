@@ -22,3 +22,8 @@ jobs:
           bun install --frozen-lockfile
           node_modules/.bin/vp dev --host 127.0.0.1 --port 4631 --strictPort >/tmp/dev.log 2>&1 &
           bash vo/probe.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: form-${{ matrix.os }}
+          path: /private/tmp/fg-ci/dialog.png
+          retention-days: 1
