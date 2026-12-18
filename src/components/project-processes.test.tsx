@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
-import type { AppError, ProcessView, Project } from "@/bindings";
+import type { AppError, ProcessView, Project, ManualProcess } from "@/bindings";
 import { projectFixture } from "@/test/project";
 import { renderWithProviders, testQueryClient } from "@/test/render";
 import { withRouter } from "@/test/router";
@@ -18,6 +18,7 @@ afterEach(async () => {
 const project: Project = { ...projectFixture(), id: "shop", server: "laravel-rust" };
 async function mount(views: ProcessView[], language = "en", failure?: AppError) {
   const calls: unknown[] = [];
+  let stored: ManualProcess[] = [];
   const client = testQueryClient();
   client.setQueryData(teamKeys.currentTeam(), team);
   client.setQueryData(projectKeys.processes(project.id), views);
@@ -27,7 +28,12 @@ async function mount(views: ProcessView[], language = "en", failure?: AppError) 
   client.setQueryData(tunnelKeys.statuses(), {});
   mockIPC((cmd, args) => {
     if (cmd === "project_processes") return views;
-    if (cmd === "detect_installed_ides" || cmd === "manual_processes") return [];
+    if (cmd === "manual_processes") return stored;
+    if (cmd === "save_project_process") {
+      stored = [(args as { process: ManualProcess }).process];
+      return null;
+    }
+    if (cmd === "detect_installed_ides") return [];
     if (cmd === "start_project_processes" || cmd === "stop_project_processes") {
       calls.push([cmd, args]);
       if (failure) throw failure;
@@ -147,4 +153,26 @@ test("the last space is remembered per project and deep links take priority", as
   expect(localStorage.getItem("project-space:shop")).toBe("production");
   show(project, "development");
   await waitFor(() => expect(localStorage.getItem("project-space:shop")).toBe("development"));
+});
+
+test("saving the first process closes the form and reopening the manager lists it", async () => {
+  await mount([]);
+  const manage = () => screen.getByRole("button", { name: "Manage processes" });
+  await act(async () => {
+    fireEvent.click(manage());
+  });
+  fireEvent.change(await screen.findByLabelText("Process name"), { target: { value: "web" } });
+  fireEvent.change(screen.getByLabelText("Command"), { target: { value: "npm run dev" } });
+  fireEvent.click(screen.getByLabelText("Serve on the project domain"));
+  fireEvent.change(screen.getByLabelText("Port"), { target: { value: "3123" } });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  });
+  await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
+  await screen.findByRole("tab", { name: /web/ });
+  await act(async () => {
+    fireEvent.click(manage());
+  });
+  await screen.findByRole("button", { name: "Edit web" });
+  screen.getByRole("button", { name: "Remove web" });
 });

@@ -110,7 +110,7 @@ function NativeWorkspace(props: WorkspaceProps) {
       <ProjectProcesses
         project={project}
         details={details}
-        add={manual.data?.length === 0}
+        add={manual.isPending ? undefined : manual.data?.length === 0}
         rows={rows}
         phpState={phpState}
         busy={busy}
