@@ -104,7 +104,7 @@ export async function wayland(screenshot: (name: string) => Promise<void>) {
   console.info("SEAT before", before);
   execFileSync("wtype", ["-k", "Tab"], { timeout: 5000 });
   await delay(500);
-  const tab = await browser.execute("return document.activeElement?.name");
+  const tab: unknown = await browser.execute("return document.activeElement?.name");
   console.info("SEAT Tab", tab);
   if (tab === "domain") {
     execFileSync("wtype", ["-M", "shift", "-k", "Tab", "-m", "shift"], { timeout: 5000 });

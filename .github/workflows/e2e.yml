@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: wayland-test-${{ github.ref }}
+  group: combined-test-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -36,6 +36,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - platform: x11
+            runner: ubuntu-26.04
           - platform: wayland
             runner: ubuntu-26.04
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/qa-multimon'
@@ -48,6 +50,7 @@ jobs:
     timeout-minutes: 90
     env:
       RUSTUP_MAX_RETRIES: 10
+      QA_BACKEND: ${{ matrix.platform }}
       # As in ci.yml: nothing here runs a debugger, and the target directory
       # stays small.
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -75,7 +78,7 @@ jobs:
           set -euo pipefail
           apt=(sudo apt-get -q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
           packages=(wtype libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libcap2-bin xdg-utils
-            sway gir1.2-gtk-3.0 python3-gi dbus-daemon gnome-keyring libnss3-tools pkexec polkitd)
+            sway xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xdotool openbox xauth gir1.2-gtk-3.0 python3-gi dbus-daemon gnome-keyring libnss3-tools pkexec polkitd)
           for attempt in 1 2 3; do
             if "${apt[@]}" update && "${apt[@]}" install -y --download-only "${packages[@]}"; then
               break
@@ -86,8 +89,8 @@ jobs:
           done
           sudo env DEBIAN_FRONTEND=noninteractive "${apt[@]}" install -y "${packages[@]}"
 
-      - name: Require two distinct Wayland outputs at different scales
-        run: dbus-run-session -- bash e2e/screens/wayland.sh preflight
+      - name: Require two distinct outputs
+        run: dbus-run-session -- bash e2e/screens/select.sh preflight
 
       # Same pin and reasoning as ci.yml: the compiler is whatever stable is on
       # the day, as for the shipped binaries.
@@ -296,7 +299,7 @@ jobs:
               dbus-run-session -- bash -c '
                 set -euo pipefail
                 printf e2e | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-                bash e2e/screens/wayland.sh suite
+                bash e2e/screens/select.sh suite
               '
               ;;
             Windows)
@@ -318,6 +321,11 @@ jobs:
       - name: Show the consent watcher's log
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: cat "$RUNNER_TEMP"/e2e/consent/*.log || true
+
+      - name: Run window recovery tests
+        working-directory: src-tauri
+        if: always() && matrix.platform == 'x11'
+        run: cargo test --locked --lib --features webdriver app::window::placement::tests
 
       # The feature only this workflow builds, linted where it changes code:
       # the macOS trust step takes another body under it. ci.yml and
