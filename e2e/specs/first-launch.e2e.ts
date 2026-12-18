@@ -456,9 +456,11 @@ describe("first launch", () => {
       });
       await showsContent("Projects", ["manual-app"]);
       await $('a[href="/projects/manual-app"]').click();
-      await $("button=Add process").waitForDisplayed();
+      const manage = 'button[aria-label="Manage processes"]:not(:disabled)';
+      await $(manage).waitForDisplayed();
       await screenshot("project");
-      await $("button=Add process").click();
+      await $(manage).click();
+      await $('input[name="name"]').waitForDisplayed();
       await $('input[name="name"]').setValue("web");
       await $('input[name="command"]').setValue("npm run dev");
       await $('input[name="domain"]').click();
@@ -467,6 +469,9 @@ describe("first launch", () => {
       await $('input[name="port"]').setValue("3123");
       await screenshot("project-process");
       await $("form").$("button=Save").click();
+      await $('[role="dialog"]').waitForExist({ reverse: true });
+      await $('[role="tab"][title="web"]').waitForDisplayed();
+      await $(manage).click();
       await $('button[aria-label="Edit web"]').waitForDisplayed();
       const saved = db.prepare("SELECT manual_port FROM projects WHERE id = ?").get("manual-app");
       await expect(saved?.manual_port).toBe(3123);
