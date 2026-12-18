@@ -1,0 +1,222 @@
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+import { browser } from "@wdio/globals";
+
+import { OUTPUT } from "../paths.ts";
+
+const linux = process.platform === "linux";
+const windows = process.platform === "win32";
+const quiet = { windowsHide: true, stdio: "ignore" } as const;
+const powershell = ["-NoProfile", "-NonInteractive", "-STA"];
+const target = `
+  const button = document.querySelector('main button[aria-label="Manage processes"]:not(:disabled)');
+  if (location.pathname !== '/projects/manual-app' ||
+      document.querySelector("main h1")?.textContent.trim() !== "manual-app" ||
+      !button?.getClientRects().length || document.querySelector('[role="dialog"]')) return false;
+`;
+
+function nativeButton() {
+  const script = (name: string) => path.join(import.meta.dirname, name);
+  const [command, ...args] = linux
+    ? ["/usr/bin/python3", "-B", script("atspi.py")]
+    : windows
+      ? ["powershell.exe", ...powershell, "-File", script("uia.ps1")]
+      : ["swift", script("ax.swift")];
+  const result = spawnSync(command, args, { windowsHide: true, timeout: 45_000, encoding: "utf8" });
+  const status = result.stdout?.trim();
+  return result.status === 0 &&
+    ["focused", "found", "no-match", "no-window", "not-authorized", "no-focused-element"].includes(
+      status,
+    )
+    ? status
+    : "unavailable";
+}
+
+// NV Access publishes this digest at https://www.nvaccess.org/post/nvda-2026-3-2/.
+// The installer creates a portable copy in a fresh directory without launching the reader.
+async function portableNvda(dir: string) {
+  const response = await fetch(
+    "https://download.nvaccess.org/releases/2026.3.2/nvda_2026.3.2.exe",
+    {
+      signal: AbortSignal.timeout(45_000),
+    },
+  );
+  if (!response.ok) return "download-failed";
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  if (digest !== "daf2abfe6f94ba4cb842d39f1a65224a6c6954ad1cb965332d554b70169bd13e")
+    return "digest-mismatch";
+
+  const setup = path.join(dir, "nvda_2026.3.2.exe");
+  writeFileSync(setup, bytes, { flag: "wx" });
+  const copy = spawnSync(
+    setup,
+    ["--create-portable-silent", "--portable-path", path.join(dir, "nvda")],
+    {
+      ...quiet,
+      timeout: 90_000,
+    },
+  );
+  if (copy.status !== 0) return "portable-copy-failed";
+  const check = spawnSync(path.join(dir, "nvda", "nvda.exe"), ["--check-running"], {
+    ...quiet,
+    timeout: 15_000,
+  });
+  return check.status === 1 ? "ready" : "not-idle";
+}
+
+// Only the runner's desktop receives Tab, after checking foreground focus in the WebView.
+// The embedded driver's own key command dispatches synthetic events.
+async function moveFocus(checkpoint: () => void) {
+  if (
+    (linux || windows) &&
+    (await browser.execute(
+      target +
+        `
+    if (!document.hasFocus()) return false;
+    const stops = [...document.querySelectorAll('button,a[href],input,select,textarea,[tabindex]')]
+      .filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length);
+    const previous = stops[stops.indexOf(button) - 1];
+    if (!previous) return false;
+    previous.focus();
+    return document.activeElement === previous && document.hasFocus();
+  `,
+    ))
+  ) {
+    await delay(800);
+    if (
+      await browser.execute(
+        target + "return document.hasFocus() && document.activeElement !== button;",
+      )
+    ) {
+      const [command, ...args] = linux
+        ? ["xdotool", "key", "Tab"]
+        : [
+            "powershell.exe",
+            ...powershell,
+            "-Command",
+            "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{TAB}')",
+          ];
+      checkpoint();
+      const tab = spawnSync(command, args, { ...quiet, timeout: 10_000 });
+      await delay(800);
+      if (
+        tab.status === 0 &&
+        (await browser.execute(
+          target + "return document.hasFocus() && document.activeElement === button;",
+        ))
+      ) {
+        return "native-tab";
+      }
+    }
+  }
+  checkpoint();
+  return (await browser.execute(
+    target + "button.focus(); return document.hasFocus() && document.activeElement === button;",
+  ))
+    ? "dom-focus"
+    : "no-focus";
+}
+
+export async function probeReaders() {
+  const env = process.env;
+  if (
+    env.FADOGEN_DISPOSABLE_E2E !== "1" ||
+    env.FADOGEN_E2E_READERS !== "1" ||
+    env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
+    env.GITHUB_REF !== "refs/heads/codex/edge-readers" ||
+    env.RUNNER_ENVIRONMENT !== "github-hosted" ||
+    !(await browser.execute(target + "return true;"))
+  ) {
+    throw new Error("Reader diagnostic restricted to manual-app on the disposable audit branch");
+  }
+
+  // Raw reader logs stay in a private temporary directory outside the uploaded artifacts.
+  const dir = mkdtempSync(path.join(tmpdir(), "fadogen-reader-"));
+  const file = path.join(dir, "speech.log");
+  const nvda = path.join(dir, "nvda", "nvda.exe");
+  const reader = linux ? "Orca" : windows && env.RUNNER_ARCH === "X64" ? "NVDA" : "none";
+  const report = {
+    reader,
+    status: "native-only",
+    focus: "not-tested",
+    nativeApi: linux ? "AT-SPI" : windows ? "UIA" : "AX",
+    nativeButton: "not-tested",
+    speechSequence: "not-tested",
+  };
+
+  // Xvfb does not supply a window manager. Run one for the duration of this check.
+  const wm = linux ? spawn("openbox", ["--sm-disable"], quiet) : undefined;
+  wm?.on("error", () => console.warn("Window manager unavailable"));
+  let child: ReturnType<typeof spawn> | undefined;
+  try {
+    if (reader !== "none") {
+      report.status = linux ? "ready" : await portableNvda(dir).catch(() => "setup-failed");
+      if (report.status === "ready" && (await browser.execute(target + "return true;"))) {
+        child = linux
+          ? spawn("orca", ["--debug-file", file], quiet)
+          : spawn(
+              nvda,
+              [
+                "--minimal",
+                "--disable-addons",
+                "--config-path",
+                path.join(dir, "profile"),
+                "--log-file",
+                file,
+                "--log-level",
+                "12",
+              ],
+              quiet,
+            );
+        child.on("error", () => {
+          report.status = "launch-failed";
+        });
+        child.unref();
+        await delay(8_000);
+        if (report.status === "ready") {
+          report.status =
+            child.exitCode !== null ? "exited" : existsSync(file) ? "logging" : "no-log";
+        }
+      }
+    }
+    let offset = 0;
+    report.focus = await moveFocus(() => {
+      if (existsSync(file)) offset = readFileSync(file).length;
+    });
+    await delay(2_000);
+    report.nativeButton = nativeButton();
+    if (report.status === "logging" && report.focus !== "no-focus") {
+      // Only reader-generated speech after the focus change counts. Never export its contents.
+      const speech = readFileSync(file).subarray(offset).toString("utf8");
+      const utterance = linux ? /SPEECH OUTPUT: '/ : /^Speaking \[/;
+      const lines = speech.split(/\r?\n/).filter((line) => utterance.test(line));
+      report.speechSequence = lines.some((line) => /\bManage processes\b/i.test(line))
+        ? "name-present"
+        : lines.length
+          ? "other-speech"
+          : "no-speech";
+    }
+  } catch {
+    report.status = "probe-error";
+  } finally {
+    if (child?.pid && child.exitCode === null) {
+      if (linux) child.kill("SIGTERM");
+      else spawnSync(nvda, ["--quit"], { ...quiet, timeout: 15_000 });
+    }
+    // Never proceed to the next screen with diagnostic logging still active.
+    const running = () => child?.pid && child.exitCode === null && child.signalCode === null;
+    for (let i = 0; i < 50 && running(); i++) await delay(200);
+    wm?.kill("SIGTERM");
+    if (running()) report.status = "shutdown-failed";
+    writeFileSync(path.join(OUTPUT, "reader-probe.json"), JSON.stringify(report, null, 2));
+    console.info("Manage processes", report);
+  }
+  if (report.status === "shutdown-failed")
+    throw new Error("Screen reader has not exited on manual-app");
+}

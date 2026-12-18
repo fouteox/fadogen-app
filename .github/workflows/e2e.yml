@@ -61,6 +61,7 @@ jobs:
       # store and trust store, which only a runner thrown away after the job
       # may undergo. e2e/wdio.conf.ts refuses to start without it.
       FADOGEN_DISPOSABLE_E2E: "1"
+      FADOGEN_E2E_READERS: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/edge-readers' && '1' || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,6 +82,9 @@ jobs:
           apt=(sudo apt-get -q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
           packages=(libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libcap2-bin xdg-utils
             xvfb xauth dbus-daemon gnome-keyring libnss3-tools pkexec polkitd)
+          if [[ "$FADOGEN_E2E_READERS" == 1 ]]; then
+            packages+=(orca at-spi2-core gir1.2-atspi-2.0 python3-gi openbox xdotool)
+          fi
           for attempt in 1 2 3; do
             if "${apt[@]}" update && "${apt[@]}" install -y --download-only "${packages[@]}"; then
               break

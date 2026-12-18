@@ -459,6 +459,10 @@ describe("first launch", () => {
       const manage = 'button[aria-label="Manage processes"]:not(:disabled)';
       await $(manage).waitForDisplayed();
       await screenshot("project");
+      if (process.env.FADOGEN_E2E_READERS === "1") {
+        const { probeReaders } = await import("../readers/probe.ts");
+        await probeReaders();
+      }
       await $(manage).click();
       await $('input[name="name"]').waitForDisplayed();
       await $('input[name="name"]').setValue("web");
