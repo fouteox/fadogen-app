@@ -1,0 +1,73 @@
+import { useTranslation } from "react-i18next";
+import {
+  Circle,
+  CircleCheck,
+  CircleX,
+  PauseCircle,
+  LoaderCircle,
+  Copy,
+  Check,
+  Globe,
+  Link2,
+  CircleHelp,
+} from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
+import type { ProcessState } from "@/lib/project-workspace";
+import { cn } from "@/lib/utils";
+
+export type IndicatorState = ProcessState | "linked" | "shared" | "unknown" | "unlinked";
+export function StateIcon({ state }: { state: IndicatorState }) {
+  const { t } = useTranslation();
+  const icons = {
+    running: [CircleCheck, t("Running"), "text-success"],
+    stopped: [Circle, t("Stopped"), "text-muted-foreground"],
+    paused: [PauseCircle, t("Paused while sharing"), "text-warning"],
+    exited: [CircleX, t("Failed"), "text-destructive"],
+    preparing: [LoaderCircle, t("Getting ready"), "text-info motion-safe:animate-spin"],
+    compiling: [LoaderCircle, t("Compiling"), "text-info motion-safe:animate-spin"],
+    starting: [LoaderCircle, t("Starting"), "text-info motion-safe:animate-spin"],
+    linked: [Link2, t("Linked"), "text-info"],
+    shared: [Globe, t("Shared publicly"), "text-violet-700 dark:text-violet-300"],
+    unlinked: [Circle, t("Server not linked"), "text-muted-foreground"],
+    unknown: [CircleHelp, t("Unknown"), "text-muted-foreground"],
+  } as const;
+  const [Icon, label, color] = icons[state];
+  return (
+    <>
+      <Icon aria-hidden className={cn("size-3.5 shrink-0", color)} />
+      <span className="sr-only">{label}</span>
+    </>
+  );
+}
+export function CopyButton({
+  text,
+  label,
+  showLabel = false,
+}: {
+  text: string;
+  label: string;
+  showLabel?: boolean;
+}) {
+  const { t } = useTranslation();
+  const { copy, hasCopied } = useCopyToClipboard();
+  const Icon = hasCopied ? Check : Copy;
+  const title = hasCopied ? t("Copied!") : label;
+  return (
+    <Button
+      variant="ghost"
+      size={showLabel ? "sm" : "icon-sm"}
+      title={title}
+      aria-label={title}
+      disabled={!text}
+      className="text-[13px]"
+      onClick={async () => {
+        if (!(await copy(text))) toast.error(t("Could not copy to the clipboard."));
+      }}
+    >
+      <Icon className="size-3.5" />
+      {showLabel && title}
+    </Button>
+  );
+}

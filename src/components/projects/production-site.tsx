@@ -1,0 +1,354 @@
+import { useState } from "react";
+import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Circle, CircleCheck, CircleAlert, RefreshCw } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { toast } from "sonner";
+import type { DeploymentSite, Server } from "@/bindings";
+import { CopyButton } from "./workspace-controls";
+import * as api from "@/lib/api";
+import { productionState } from "@/lib/deployment-sites";
+import { siteQuery } from "@/lib/queries/deployment";
+import { teamKeys } from "@/lib/query-keys";
+import type { ProductionWorkflow } from "@/lib/production-workflow";
+import { cn, getErrorMessage } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { FormError } from "@/components/ui/form-error";
+import { WorkflowPanel } from "./production-workflow";
+
+interface Props {
+  site: DeploymentSite;
+  teamId: string;
+  server?: Server;
+  actions?: HTMLElement | null;
+  onLink?: () => void;
+  workflow?: ProductionWorkflow;
+}
+
+export function ProductionSite({ site, teamId, server, actions, onLink, workflow }: Props) {
+  const { t } = useTranslation();
+  const { domain, repository, containerPort, bluePort, greenPort, healthPath, dns01, tunneled } =
+    site.configuration;
+  const url = "https://" + domain;
+  const runtime = useQuery({ ...siteQuery(teamId, site.serverId), enabled: !!server });
+  const observed = runtime.data?.find((entry) => entry.id === site.id);
+  const state = productionState(
+    site.removalRequested || observed?.active === "removing",
+    server ? runtime.status : "error",
+    observed,
+  );
+  const deployed = state === "deployed";
+  const removing = state === "removing";
+  const [publicKey, setPublicKey] = useState("");
+  const [yaml, setYaml] = useState("");
+  const operation = useMutation({
+    mutationFn: async (action: "workflow" | "export" | "key") => {
+      if (action === "workflow") {
+        setYaml(await api.generateSiteWorkflow(site.serverId, site.id));
+      } else if (action === "export") {
+        await api.exportSiteWorkflow(site.serverId, site.id);
+      } else {
+        await api.configureSiteDeploymentKey(site.serverId, site.id, publicKey.trim());
+        setPublicKey("");
+      }
+    },
+  });
+  const title = {
+    removing: t("Removal is pending. Retry to finish removing this site."),
+    deployed: workflow?.runs[0]?.status === "failed" ? t("Still serving") : t("Deployed"),
+    linked: t("Not deployed yet."),
+    error: t("Server status unavailable"),
+    pending: t("Checking the server…"),
+  }[state];
+  const status = (
+    <div
+      className={cn(
+        "space-y-2 rounded-xl border px-4 py-3",
+        deployed && "border-success/50 bg-success/5",
+        (removing || state === "error") && "border-warning/50 bg-warning/5",
+      )}
+    >
+      <div className="flex items-center gap-2">
+        {deployed ? (
+          <CircleCheck className="size-4 shrink-0 text-success" />
+        ) : removing || state === "error" ? (
+          <CircleAlert className="size-4 shrink-0 text-warning" />
+        ) : (
+          <Circle className="size-4 shrink-0 text-muted-foreground" />
+        )}
+        <span className="min-w-0 truncate text-base font-semibold" title={domain}>
+          {domain}
+        </span>
+        <CopyButton text={url} label={t("Copy URL")} />
+        <span className="flex-1" />
+        {deployed && (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void openUrl(url).catch(() => toast.error(t("Failed to open URL")))}
+          >
+            {t("Open site")}
+          </Button>
+        )}
+        {server && (
+          <Button
+            size="icon-sm"
+            variant="outline"
+            aria-label={t("Refresh")}
+            disabled={runtime.isFetching}
+            onClick={() => void runtime.refetch()}
+          >
+            <RefreshCw className={runtime.isFetching ? "motion-safe:animate-spin" : ""} />
+          </Button>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span role="status" className={cn("font-medium", deployed && "text-success")}>
+          {title}
+        </span>
+        <span className="text-muted-foreground">
+          {server?.name ?? t("This server no longer exists.")}
+        </span>
+        {deployed && (
+          <code title={observed?.image} className="text-xs">
+            {observed?.image.split(":").at(-1)?.slice(0, 7)}
+          </code>
+        )}
+      </div>
+      {runtime.error && (
+        <FormError message={getErrorMessage(runtime.error, t("Operation failed"))} />
+      )}
+      <details className="text-[13px]" open={removing || undefined}>
+        <summary className="w-fit cursor-pointer rounded-sm text-muted-foreground focus-visible:outline-2">
+          {t("Site details")}
+        </summary>
+        <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1">
+          <dt>{t("Site name")}</dt>
+          <dd>{site.configuration.id}</dd>
+          <dt>{t("GHCR repository")}</dt>
+          <dd>{repository}</dd>
+          {deployed && (
+            <>
+              <dt>{t("Current image")}</dt>
+              <dd className="select-text font-mono text-xs">{observed?.image}</dd>
+            </>
+          )}
+          {deployed && observed?.previousImage && (
+            <>
+              <dt>{t("Previous image")}</dt>
+              <dd className="select-text font-mono text-xs">{observed.previousImage}</dd>
+            </>
+          )}
+          <dt>{t("Application port")}</dt>
+          <dd>
+            {containerPort} · {healthPath}
+          </dd>
+          <dt>{t("Blue host port")}</dt>
+          <dd>{bluePort}</dd>
+          <dt>{t("Green host port")}</dt>
+          <dd>{greenPort}</dd>
+          <dt>HTTPS</dt>
+          <dd>
+            {tunneled
+              ? t("Through the server's tunnel")
+              : dns01
+                ? "DNS-01 · " + dns01.provider + " · " + dns01.zone
+                : "Caddy"}
+          </dd>
+        </dl>
+        {server && (
+          <div className="mt-3 flex justify-end">
+            <UnlinkSite
+              teamId={teamId}
+              site={site}
+              retry={removing}
+              disabled={operation.isPending}
+            />
+          </div>
+        )}
+      </details>
+    </div>
+  );
+  const workflowButton = (
+    <Button
+      disabled={operation.isPending}
+      className="min-w-36 rounded-full text-[13px] font-semibold"
+      onClick={() => operation.mutate(yaml ? "export" : "workflow")}
+    >
+      {operation.isPending ? t("Working…") : yaml ? t("Download workflow") : t("Generate workflow")}
+    </Button>
+  );
+  return (
+    <>
+      {workflow && !removing && server ? (
+        <WorkflowPanel domain={domain} actions={actions ?? null} workflow={workflow}>
+          {status}
+        </WorkflowPanel>
+      ) : (
+        <>
+          {!removing && actions && createPortal(workflowButton, actions)}
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xl font-semibold tracking-tight">{t("Production site")}</h2>
+            {!removing && !actions && workflowButton}
+          </div>
+          {status}
+          {!removing && (
+            <div className="space-y-3">
+              <h3 className="font-semibold">{t("GitHub Actions deployment")}</h3>
+              <p className="text-muted-foreground">
+                {t(
+                  "Generate the workflow for this site and add it to your repository. Run deployments and check their progress on GitHub.",
+                )}
+              </p>
+              {state === "linked" && (
+                <p className="rounded-md border bg-muted/40 p-3">
+                  {t(
+                    "The server needs an initial deployment before it can accept the workflow key. Fadogen cannot perform this step yet.",
+                  )}
+                </p>
+              )}
+              {yaml && (
+                <textarea
+                  readOnly
+                  aria-label={t("Generated workflow")}
+                  className="h-40 w-full resize-y rounded-md border bg-muted p-3 font-mono text-xs"
+                  value={yaml}
+                />
+              )}
+              {deployed && (
+                <details className="rounded-md border p-3">
+                  <summary className="w-fit cursor-pointer rounded-sm font-medium focus-visible:outline-2">
+                    {t("Install restricted deployment key")}
+                  </summary>
+                  <div className="mt-3 space-y-3">
+                    <p className="text-muted-foreground">
+                      {t("Use a dedicated Ed25519 public key. Never use your Fadogen admin key.")}
+                    </p>
+                    <Label htmlFor="deploy-key">{t("Dedicated deployment public key")}</Label>
+                    <Input
+                      id="deploy-key"
+                      value={publicKey}
+                      spellCheck={false}
+                      disabled={operation.isPending}
+                      onChange={(event) => setPublicKey(event.target.value)}
+                      placeholder="ssh-ed25519 …"
+                    />
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={operation.isPending || !publicKey.trim()}
+                      onClick={() => operation.mutate("key")}
+                    >
+                      {t("Install restricted deployment key")}
+                    </Button>
+                  </div>
+                </details>
+              )}
+              {operation.isSuccess && operation.variables === "key" && (
+                <p role="status">{t("Deployment key installed.")}</p>
+              )}
+              <FormError
+                message={
+                  operation.error ? getErrorMessage(operation.error, t("Operation failed")) : null
+                }
+              />
+            </div>
+          )}
+        </>
+      )}
+      {onLink && (
+        <Button variant="outline" size="sm" disabled={operation.isPending} onClick={onLink}>
+          {t("Link another site")}
+        </Button>
+      )}
+    </>
+  );
+}
+
+function UnlinkSite({
+  site,
+  teamId,
+  retry,
+  disabled,
+}: {
+  site: DeploymentSite;
+  teamId: string;
+  retry?: boolean;
+  disabled: boolean;
+}) {
+  const { t } = useTranslation();
+  const client = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const remove = useMutation({
+    mutationFn: () => api.removeHttpSite(site.serverId, site.id),
+    onSuccess: () => {
+      setOpen(false);
+      toast.success(t("Site removed."));
+    },
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: teamKeys.all });
+      void client.invalidateQueries({ queryKey: siteQuery(teamId, site.serverId).queryKey });
+    },
+  });
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="destructive"
+        disabled={disabled}
+        onClick={() => {
+          remove.reset();
+          setOpen(true);
+        }}
+      >
+        {retry ? t("Retry removal") : t("Unlink site")}
+      </Button>
+      <Dialog
+        open={open}
+        onOpenChange={(next) => {
+          if (!remove.isPending) setOpen(next);
+        }}
+      >
+        <DialogContent showCloseButton={false}>
+          <DialogHeader>
+            <DialogTitle>{t("Unlink site")}</DialogTitle>
+            <DialogDescription>
+              {t("{{domain}} will stop being served and its deployment key will be revoked.", {
+                domain: site.configuration.domain,
+              })}{" "}
+              {t(
+                "The project, repository and server will be kept. GitHub secrets will remain in the repository.",
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <FormError
+            message={remove.error ? getErrorMessage(remove.error, t("Operation failed")) : null}
+          />
+          <DialogFooter>
+            <Button variant="outline" disabled={remove.isPending} onClick={() => setOpen(false)}>
+              {t("Cancel")}
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={remove.isPending}
+              onClick={() => remove.mutate()}
+            >
+              {remove.isPending ? t("Working…") : t("Unlink site")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
