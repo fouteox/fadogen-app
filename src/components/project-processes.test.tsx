@@ -272,8 +272,8 @@ test("Escape cannot hide a rejected save and the draft stays editable", async ()
   // Disabling a pending submit clears keyboard focus in the WebView.
   (document.activeElement as HTMLElement)?.blur();
   pending.reject(new Error("Port in use"));
-  const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toContain("Port in use");
+  const alert = await screen.findByText(/Port in use/);
+  expect(alert.getAttribute("role")).toBe("alert");
   await waitFor(() => expect(document.activeElement === alert).toBe(true));
   expect(name.value).toBe("Web 日本語");
   expect(command.value).toBe("npm run dev");

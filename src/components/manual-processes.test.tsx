@@ -72,6 +72,9 @@ test("invalid process values stay editable and never reach the backend", async (
   const command = screen.getByLabelText("Command");
   const port = screen.getByLabelText("Port");
   const save = screen.getByRole("button", { name: "Save" });
+  const alert = screen.getByRole("alert");
+  expect(alert.textContent).toBe("");
+  expect(alert.getAttribute("aria-atomic")).toBe("true");
   function rejected(field: HTMLElement, value: string) {
     fireEvent.change(field, { target: { value } });
     save.focus();
@@ -88,7 +91,8 @@ test("invalid process values stay editable and never reach the backend", async (
     expect(describedOnFocus).toBe(true);
     expect(document.activeElement === field).toBe(true);
     expect(field.getAttribute("aria-invalid")).toBe("true");
-    expect(field.getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
+    expect(screen.getByRole("alert") === alert).toBe(true);
+    expect(field.getAttribute("aria-describedby")).toBe(alert.id);
   }
   rejected(name, "  ");
   fireEvent.change(command, { target: { value: "npm run dev" } });
@@ -105,6 +109,8 @@ test("invalid process values stay editable and never reach the backend", async (
   for (const value of ["", "0", "1e3", "80.5", "65536"]) rejected(port, value);
   expect(writes).toEqual([]);
   fireEvent.change(port, { target: { value: "65535" } });
+  expect(alert.textContent).toBe("");
+  expect(port.hasAttribute("aria-describedby")).toBe(false);
   fireEvent.click(save);
   await screen.findByRole("button", { name: "Add process" });
   expect(writes).toEqual([
