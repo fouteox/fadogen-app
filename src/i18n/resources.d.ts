@@ -770,6 +770,7 @@ export default interface Resources {
     "Task Scheduler": "Task Scheduler",
     "Team not found": "Team not found",
     "Team not found: {{id}}": "Team not found: {{id}}",
+    "Team permissions unavailable. Changes are paused.": "Team permissions unavailable. Changes are paused.",
     "Teams": "Teams",
     "Tell the admin this code so they can verify your identity.": "Tell the admin this code so they can verify your identity.",
     "Terminal": "Terminal",

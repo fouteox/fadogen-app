@@ -801,6 +801,7 @@
   "Task Scheduler": "Task Scheduler",
   "Team not found": "Équipe introuvable",
   "Team not found: {{id}}": "Équipe introuvable : {{id}}",
+  "Team permissions unavailable. Changes are paused.": "Vos droits dans l’équipe sont inconnus. Les modifications sont suspendues.",
   "Teams": "Équipes",
   "Tell the admin this code so they can verify your identity.": "Communiquez ce code à l'admin pour qu'il puisse vérifier votre identité.",
   "Terminal": "Terminal",
