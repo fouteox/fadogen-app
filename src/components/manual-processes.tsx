@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
+import { emit } from "@tauri-apps/api/event";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { ManualProcess } from "@/bindings";
@@ -11,6 +12,7 @@ import {
   useProjectProcesses,
 } from "@/hooks/queries/use-projects";
 import { manualProcessEdit, manualProcessIssue, type ProcessDraft } from "@/lib/manual-process";
+import { isLinux } from "@/lib/platform";
 import { getErrorMessage } from "@/lib/utils";
 
 type Editor =
@@ -83,10 +85,18 @@ export function ManualProcesses({
       ? manualProcessEdit(editor.draft, editor.original, views.isSuccess ? views.data : undefined)
       : undefined;
   const issue = form && manualProcessIssue(form);
-  const validation = (field: string) =>
-    submitted && issue?.field === field
-      ? { "aria-invalid": true, "aria-describedby": field === "port" ? portErrorId : errorId }
-      : {};
+  // Orca may skip a changed description, even when focus returns from Save.
+  // On Linux the inline error and ATK share the full instruction.
+  const portError = submitted && issue?.field === "port";
+  const nativePortError = portError && isLinux();
+  const portInstruction = t("Enter a whole number from 1 to 65535.");
+  const validation = (field: string) => {
+    if (!submitted || issue?.field !== field) return {};
+    if (field === "port" && nativePortError) {
+      return { "aria-invalid": true, "aria-errormessage": portErrorId };
+    }
+    return { "aria-invalid": true, "aria-describedby": field === "port" ? portErrorId : errorId };
+  };
   const update = (patch: Partial<ProcessDraft>) => {
     if (editor?.kind !== "form") return;
     setEditor({ ...editor, draft: { ...editor.draft, ...patch } });
@@ -177,6 +187,11 @@ export function ManualProcesses({
               event.currentTarget
                 .querySelector<HTMLInputElement>(`[name="${issue.field}"]`)
                 ?.focus();
+              if (issue.field === "port" && isLinux()) {
+                void emit("process:invalid-port", portInstruction).catch(() => {
+                  // The inline error remains available if the native event fails.
+                });
+              }
               return;
             }
             edit.mutate(
@@ -220,7 +235,7 @@ export function ManualProcesses({
             <div>
               <label className="block" htmlFor={`${fieldId}-port`}>
                 {t("Port")}
-                <span className="text-muted-foreground"> · 1-65535</span>
+                {!nativePortError && <span className="text-muted-foreground"> · 1-65535</span>}
               </label>
               <Input
                 id={`${fieldId}-port`}
@@ -231,9 +246,11 @@ export function ManualProcesses({
                 aria-required={editor.draft.serves_domain}
                 onChange={(event) => update({ port: event.target.value })}
               />
-              {submitted && issue?.field === "port" && (
+              {portError && (
                 <p id={portErrorId} className="text-sm text-destructive">
-                  {t("Enter a whole number in the indicated range.")}
+                  {nativePortError
+                    ? portInstruction
+                    : t("Enter a whole number in the indicated range.")}
                 </p>
               )}
             </div>
