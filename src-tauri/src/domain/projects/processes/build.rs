@@ -1,6 +1,6 @@
 //! Keep the current build independently of the bounded journal. A new process
 //! gets a new observer so late output from a stopped child cannot change it.
-use super::{Captured, Command};
+use super::{Captured, Command, Status};
 use crate::domain::services::core::supervised::LineFilter;
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -31,7 +31,7 @@ pub struct ProjectBuild {
 }
 
 pub(super) struct Tracker {
-    pub snapshot: ProjectBuild,
+    snapshot: ProjectBuild,
     start: Instant,
     direct_go: bool,
     serving: bool,
@@ -53,6 +53,18 @@ impl Tracker {
             start: Instant::now(),
             serving: false,
         }
+    }
+
+    pub fn view(&self, status: &Status, project_watcher: bool) -> ProjectBuild {
+        let mut build = self.snapshot.clone();
+        // Air and nodemon can wait for edits while the child is alive.
+        // After it exits, only the supervisor can rebuild on save.
+        build.watching = match status {
+            Status::Exited { .. } => project_watcher && build.problem.is_some(),
+            Status::Stopped => false,
+            _ => build.watching,
+        };
+        build
     }
 
     pub fn ready(&mut self) {
@@ -236,6 +248,23 @@ mod tests {
         assert!(build.snapshot.progress.is_none() && build.snapshot.activity.is_none());
         build.observe("error: an ordinary runtime message", true);
         assert!(build.snapshot.problem.is_none());
+    }
+
+    #[test]
+    fn only_a_live_watcher_can_retry_a_failed_build_on_save() {
+        let exited = Status::Exited {
+            reason: "exit 1".into(),
+        };
+        let mut build = Tracker::new(true);
+        assert!(!build.view(&exited, true).watching);
+        build.observe("main.go:17:8: undefined: server", true);
+        assert!(build.view(&exited, true).watching);
+        assert!(!build.view(&exited, false).watching);
+        assert!(!build.view(&Status::Starting, true).watching);
+        build.observe("failed to build, error: exit status 1", false);
+        assert!(build.view(&Status::Starting, false).watching);
+        assert!(!build.view(&exited, false).watching);
+        assert!(!build.view(&Status::Stopped, false).watching);
     }
 
     #[test]

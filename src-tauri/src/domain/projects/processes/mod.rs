@@ -305,10 +305,11 @@ impl Supervisor {
                 name: name.clone(),
                 status: record.status.clone(),
                 output: record.output.lock().iter().cloned().collect(),
-                build: record
-                    .build
-                    .as_ref()
-                    .map(|tracker| tracker.lock().snapshot.clone()),
+                build: record.build.as_ref().map(|tracker| {
+                    tracker
+                        .lock()
+                        .view(&record.status, record.watcher.is_some())
+                }),
             })
             .collect()
     }
