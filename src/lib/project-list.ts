@@ -1,4 +1,4 @@
-import { hasProjectProcesses, isServedByPhp } from "./project-server";
+import { isServedByPhp } from "./project-server";
 import type {
   ProjectActivity,
   DeploymentSite,
@@ -60,7 +60,9 @@ export function podRowState(units: UnitStatus[] | null, identity?: string): RowS
 
 // Only the process behind this project's local domain can make its Open action available.
 export function serverActivity(project: Project, activity?: ProjectActivity): Status | undefined {
-  if (hasProjectProcesses(project)) return activity?.compiled ?? undefined;
-  if (isServedByPhp(project) || project.manual_port === null) return undefined;
-  return activity?.ports[project.manual_port];
+  if (isServedByPhp(project)) return undefined;
+  // Match native_upstream, including Go or Rust projects with a manual override.
+  return project.manual_port !== null
+    ? activity?.ports[project.manual_port]
+    : (activity?.compiled ?? undefined);
 }

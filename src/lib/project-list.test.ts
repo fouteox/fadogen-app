@@ -84,10 +84,17 @@ test("a running sibling is never evidence that the site can be opened", () => {
     ports: { 3000: { state: "running" }, 4000: { state: "stopped" } },
   };
   const manual = { ...project, manual_port: 3000 };
-  expect(serverActivity({ ...manual, server: "laravel-rust" }, activity)?.state).toBe("exited");
+  expect(serverActivity({ ...project, server: "laravel-rust" }, activity)?.state).toBe("exited");
   expect(
-    serverActivity({ ...manual, server: "laravel-go" }, { ...activity, compiled: null }),
+    serverActivity({ ...project, server: "laravel-go" }, { ...activity, compiled: null }),
   ).toBeUndefined();
+  expect(serverActivity({ ...manual, server: "laravel-rust" }, activity)?.state).toBe("running");
+  expect(
+    serverActivity(
+      { ...manual, server: "laravel-go", manual_port: 4000 },
+      { ...activity, compiled: { state: "running" } },
+    )?.state,
+  ).toBe("stopped");
   expect(serverActivity(manual, activity)?.state).toBe("running");
   expect(serverActivity({ ...manual, manual_port: 4000 }, activity)?.state).toBe("stopped");
   expect(serverActivity({ ...manual, manual_port: 5000 }, activity)).toBeUndefined();
