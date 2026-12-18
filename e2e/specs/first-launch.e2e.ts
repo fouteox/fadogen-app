@@ -464,7 +464,11 @@ describe("first launch", () => {
       await collectContrast("project");
       if (process.env.FADOGEN_E2E_READERS === "1") {
         const { probeReaders } = await import("../readers/probe.ts");
-        await probeReaders();
+        for (const candidate of ["child", "polite", "live", "defer", "label"]) {
+          await probeReaders(candidate);
+          await browser.pause(500);
+        }
+        await browser.execute("delete document.body.dataset.probe");
       }
       await $(manage).click();
       await $('input[name="name"]').waitForDisplayed();

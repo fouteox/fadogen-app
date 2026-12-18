@@ -63,6 +63,7 @@ export function ManualProcesses({
   // Keep inputs outside their labels. WebKitGTK can exit when Orca
   // inspects a nested text field in the process dialog.
   const fieldId = useId();
+  const variant = document.body.dataset.probe;
   const errorId = useId();
   const editFailure = useRef<HTMLParagraphElement>(null);
   useLayoutEffect(() => {
@@ -173,9 +174,11 @@ export function ManualProcesses({
             if (issue) {
               // Screen readers need the description in the DOM before focus moves.
               flushSync(() => setSubmitted(true));
-              event.currentTarget
-                .querySelector<HTMLInputElement>(`[name="${issue.field}"]`)
-                ?.focus();
+              const target = event.currentTarget.querySelector<HTMLInputElement>(
+                `[name="${issue.field}"]`,
+              );
+              if (variant === "defer") window.setTimeout(() => target?.focus(), 300);
+              else target?.focus();
               return;
             }
             edit.mutate(
@@ -217,7 +220,7 @@ export function ManualProcesses({
               />
             </div>
             <div>
-              <label className="block" htmlFor={`${fieldId}-port`}>
+              <label className="block" id={`${fieldId}-port-label`} htmlFor={`${fieldId}-port`}>
                 {t("Port")}
               </label>
               <Input
@@ -225,6 +228,11 @@ export function ManualProcesses({
                 name="port"
                 inputMode="numeric"
                 {...validation("port")}
+                aria-labelledby={
+                  variant === "label" && submitted && issue?.field === "port"
+                    ? `${fieldId}-port-label ${errorId}`
+                    : undefined
+                }
                 value={editor.draft.port}
                 required={editor.draft.serves_domain}
                 onChange={(event) => update({ port: event.target.value })}
@@ -246,17 +254,31 @@ export function ManualProcesses({
           {/* Orca announces updates to an existing alert on WebKitGTK. */}
           <p
             id={errorId}
-            role="alert"
+            role={variant === "polite" ? "status" : "alert"}
+            aria-live={variant === "live" ? "assertive" : undefined}
             aria-atomic="true"
             className="text-sm text-destructive empty:absolute"
           >
-            {submitted &&
-              issue &&
-              (issue.reason === "required"
-                ? t("This field is required.")
-                : issue.reason === "reserved"
-                  ? t("Use a process name without control characters or the dev: prefix.")
-                  : t("Enter a port between 1 and 65535."))}
+            {variant === "child"
+              ? submitted &&
+                issue && (
+                  <span>
+                    {submitted &&
+                      issue &&
+                      (issue.reason === "required"
+                        ? t("This field is required.")
+                        : issue.reason === "reserved"
+                          ? t("Use a process name without control characters or the dev: prefix.")
+                          : t("Enter a port between 1 and 65535."))}
+                  </span>
+                )
+              : submitted &&
+                issue &&
+                (issue.reason === "required"
+                  ? t("This field is required.")
+                  : issue.reason === "reserved"
+                    ? t("Use a process name without control characters or the dev: prefix.")
+                    : t("Enter a port between 1 and 65535."))}
           </p>
           {form.stopsProcess && (
             <p role="status" className="text-sm text-warning">

@@ -125,7 +125,7 @@ async function moveFocus(checkpoint: () => void) {
     : "no-focus";
 }
 
-export async function probeReaders() {
+export async function probeReaders(variant: string) {
   const env = process.env;
   if (
     env.FADOGEN_DISPOSABLE_E2E !== "1" ||
@@ -138,6 +138,7 @@ export async function probeReaders() {
     throw new Error("Reader diagnostic restricted to manual-app on the disposable audit branch");
   }
 
+  await browser.execute(`document.body.dataset.probe = "${variant}";`);
   // Raw reader logs stay in a private temporary directory outside the uploaded artifacts.
   const dir = mkdtempSync(path.join(tmpdir(), "fadogen-reader-"));
   const file = path.join(dir, "speech.log");
@@ -443,9 +444,23 @@ export async function probeReaders() {
       report.names = sequence
         .map((pattern) => (lines.some((l) => pattern.test(l)) ? "yes" : "no"))
         .join(",");
+      report.errorCount = String(lines.filter((l) => sequence[6].test(l)).length);
+      report.rangeCount = String(lines.flatMap((l) => l.match(/65[ ,.]*535/g) ?? []).length);
       report.errorMessage = lines.some((l) => sequence[6].test(l)) ? "present" : "not-confirmed";
     }
-    writeFileSync(path.join(OUTPUT, "reader-probe.json"), JSON.stringify(report, null, 2));
+    report.variant = variant;
+    console.log(
+      "ORCA RESULT",
+      variant,
+      report.status,
+      report.inOrder,
+      report.errorCount,
+      report.rangeCount,
+    );
+    writeFileSync(
+      path.join(OUTPUT, "reader-" + variant + ".json"),
+      JSON.stringify(report, null, 2),
+    );
     console.info("Manage processes", report);
   }
   if (report.status === "shutdown-failed")
