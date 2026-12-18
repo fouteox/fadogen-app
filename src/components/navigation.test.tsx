@@ -296,24 +296,62 @@ test("a failed refresh keeps a translated read-only project list and can retry",
 test.each([true, false])(
   "Back restores the selected project after a list change, still present %p",
   async (present) => {
-    const { client } = await mount();
-    const other = {
+    const { client, router } = await mount();
+    const others = Array.from({ length: 6 }, (_, i) => ({
       ...project,
-      id: "other",
-      name: "Studio",
-      local_url: "https://studio.dev.localhost",
-    };
-    client.setQueryData(projectKeys.list(), [project, other]);
+      id: "p" + i,
+      name: "Studio " + i,
+      local_url: "https://studio" + i + ".localhost",
+    }));
+    client.setQueryData(projectKeys.list(), [...others.slice(0, 3), project, ...others.slice(3)]);
     client.setQueryData(projectKeys.detail(project.id), project);
     await screen.findByText(project.local_url);
-    await go(/app · Development/, project.name);
-    client.setQueryData(projectKeys.list(), present ? [other, project] : [other]);
-    fireEvent.click(button("Back"));
-    await screen.findByText(other.local_url);
-    const target = screen.getByRole("link", {
-      name: present ? /app · Development/ : /Studio · Development/,
-    });
-    await waitFor(() => expect(document.activeElement === target).toBe(true));
+    const viewport = () => screen.getByRole("list", { name: "Local Projects" }).parentElement!;
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    // happy-dom has no layout. Model a viewport at y=50 with 64px rows.
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.dataset.project && this.parentElement?.parentElement) {
+        const index = Array.from(this.parentElement.children).indexOf(this);
+        return new DOMRect(
+          0,
+          50 + index * 64 - this.parentElement.parentElement.scrollTop,
+          600,
+          64,
+        );
+      }
+      if (this.firstElementChild?.getAttribute("aria-label") === "Local Projects")
+        return new DOMRect(0, 50, 600, 100);
+      return original.call(this);
+    };
+    try {
+      viewport().scrollTop = 160;
+      await go(/app · Development/, project.name);
+      client.setQueryData(
+        projectKeys.list(),
+        present ? [...others.slice(0, 4), project, ...others.slice(4)] : others,
+      );
+      async function returnToList() {
+        fireEvent.click(button("Back"));
+        await screen.findByText(others[0].local_url);
+        const target = screen.getByRole("link", {
+          name: present ? /app · Development/ : /Studio 3 · Development/,
+        });
+        await waitFor(() => expect(document.activeElement === target).toBe(true));
+        expect(viewport().scrollTop).toBe(present ? 224 : 160);
+        expect(
+          target.closest("li")!.getBoundingClientRect().top -
+            viewport().getBoundingClientRect().top,
+        ).toBe(32);
+      }
+      await returnToList();
+      await act(async () => {
+        router.history.forward();
+      });
+      await screen.findByRole("heading", { name: project.name });
+      await returnToList();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = original;
+    }
   },
 );
 

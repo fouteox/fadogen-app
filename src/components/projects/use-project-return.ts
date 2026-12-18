@@ -37,7 +37,7 @@ export function useProjectReturn(available: boolean) {
     const saved = positions.get(history);
     const viewport = list.current?.parentElement;
     if (!saved || !available || !viewport || !list.current) return;
-    positions.delete(history);
+    // Forward can revisit the detail without another click on the list.
     if (saved.entry !== history.location.state.__TSR_key) return;
     const rows = Array.from(list.current.querySelectorAll<HTMLLIElement>("li[data-project]"));
     const row =
