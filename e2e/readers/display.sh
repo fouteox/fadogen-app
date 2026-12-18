@@ -15,4 +15,33 @@ openbox --sm-disable >/dev/null 2>&1 &
 sleep 2
 dpkg-query -W libwebkit2gtk-4.1-0 orca
 
-vp run e2e
+test "$RUNNER_ENVIRONMENT" = github-hosted
+/usr/bin/python3 -B e2e/readers/plain.py &
+app=$!
+sleep 4
+readerlog="$(mktemp)"
+orca --replace --debug-file "$readerlog" >/dev/null 2>&1 &
+reader=$!
+sleep 8
+win=$(xdotool search --onlyvisible --name '^Reader form$' |head -1)
+xdotool windowminimize "$win"
+sleep 1
+xdotool windowactivate --sync "$win"
+xdotool windowfocus "$win"
+sleep 1
+for key in Tab Return Tab Tab Tab Tab Escape; do
+  test "$(xdotool getactivewindow getwindowname)" = "Reader form"
+  echo "FORM key $key"
+  xdotool key "$key"
+  sleep 2
+done
+kill -TERM "$reader" || true
+sleep 3
+/usr/bin/python3 - "$readerlog" <<'PY'
+import sys
+lines = [line.lower() for line in open(sys.argv[1],errors="replace") if 'SPEECH OUTPUT:' in line]
+print('FORM speech',len(lines))
+for text in ['manage processes','process name','command','port','serve on the project domain','save']:
+    print('FORM announcement', text, any(text in line for line in lines))
+PY
+wait "$app"
