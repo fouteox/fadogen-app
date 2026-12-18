@@ -235,7 +235,7 @@ export function ProjectProcesses({
       {error != null && (
         <p
           role="alert"
-          className="mx-6 mb-3 max-h-28 overflow-auto rounded-lg bg-destructive/10 p-3 text-sm wrap-anywhere text-destructive"
+          className="mx-6 mb-3 shrink-0 rounded-lg bg-destructive/10 p-3 text-sm wrap-anywhere text-destructive"
         >
           {getErrorMessage(error, t("An error occurred. Please try again."))}
         </p>
@@ -254,11 +254,11 @@ export function ProjectProcesses({
             </div>
           )}
           <div className="shrink-0 border-b px-6 py-1.5 text-[13px]">
-            <div className="flex min-h-8 items-center gap-2">
+            <div className="flex min-h-8 flex-wrap items-center gap-2">
               <div
                 role="status"
                 className={cn(
-                  "flex min-w-0 items-center gap-1.5 font-medium",
+                  "flex items-center gap-1.5 font-medium",
                   working && "text-info",
                   state === "running" && "text-success",
                   state === "exited" && "text-destructive",
@@ -275,13 +275,20 @@ export function ProjectProcesses({
                   {t("Compiled in {{duration}}", { duration: details.duration })}
                 </span>
               )}
-              <div className="ml-auto flex items-center gap-1">
+              <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1">
                 {startedAt !== undefined && <Elapsed start={startedAt} />}
                 {reader.visible.length > 0 && (
                   <CopyButton label={t("Copy logs")} text={reader.visible.join("\n")} />
                 )}
                 {exit && restartOctane && (
-                  <Button size="sm" variant="outline" disabled={busy} onClick={restartOctane}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="aria-disabled:opacity-50"
+                    focusableWhenDisabled
+                    disabled={busy}
+                    onClick={restartOctane}
+                  >
                     {t("Restart Octane")}
                   </Button>
                 )}
@@ -289,11 +296,12 @@ export function ProjectProcesses({
                   <Button
                     size="sm"
                     variant="ghost"
-                    className="max-w-56 text-[13px]"
+                    className="h-auto min-h-8 max-w-[min(100%,14rem)] py-1 text-[13px] whitespace-normal aria-disabled:opacity-50"
+                    focusableWhenDisabled
                     disabled={busy}
                     onClick={() => change(canStartProcess(active.status.state), active.name)}
                   >
-                    <span className="truncate">
+                    <span className="wrap-anywhere">
                       {canStartProcess(active.status.state)
                         ? server
                           ? t("Start server")
@@ -340,10 +348,10 @@ export function ProjectProcesses({
               </ol>
             )}
             {problem && (
-              <div role="alert" className="flex items-center justify-between gap-2 pb-1">
-                <div className="min-w-0">
+              <div role="alert" className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                <div className="min-w-0 flex-[1_1_12rem]">
                   <p className="line-clamp-2 wrap-anywhere">{problem.message}</p>
-                  <code className="block truncate text-xs text-info">{problem.location}</code>
+                  <code className="block text-xs wrap-anywhere text-info">{problem.location}</code>
                   {details.watching && (
                     <p className="text-muted-foreground">{t("Save the file to rebuild.")}</p>
                   )}
@@ -359,9 +367,7 @@ export function ProjectProcesses({
               </p>
             )}
             {active?.status.state === "exited" && !problem && (
-              <p className="max-h-20 overflow-y-auto wrap-anywhere text-destructive">
-                {active.status.reason}
-              </p>
+              <p className="wrap-anywhere text-destructive">{active.status.reason}</p>
             )}
             {state === "paused" && (
               <p className="text-muted-foreground">{t("Vite resumes when sharing stops.")}</p>

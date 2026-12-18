@@ -113,3 +113,69 @@ test("selection freezes a rolling buffer until the reader returns to the latest 
   expect(screen.queryByText("before")).toBeNull();
   expect(document.activeElement === screen.getByRole("region")).toBe(true);
 });
+
+test("a process refresh failure leaves the diagnostic and the last logs readable", async () => {
+  const project = { ...projectFixture(), server: "laravel-rust" as const };
+  const message = "Cannot connect to local daemon: " + "connection timed out. ".repeat(20);
+  const { rows, details } = projectProcesses(
+    project,
+    [{ name: "dev:server", status: { state: "running" }, output: ["Last known output"] }],
+    [],
+  );
+  mockIPC(() => null);
+  await renderWithProviders(
+    withRouter(
+      <Panel
+        project={project}
+        rows={rows}
+        details={details}
+        busy={false}
+        phpState="unknown"
+        add
+        error={new Error(message)}
+        change={() => {}}
+      />,
+    ),
+  );
+  expect(screen.getByRole("alert").textContent?.trim()).toBe(message.trim());
+  expect(screen.getByRole("region", { name: "Logs" }).textContent).toContain("Last known output");
+});
+
+test("a pending process action keeps focus without accepting a second activation", async () => {
+  const project = { ...projectFixture(), server: "laravel-rust" as const };
+  const { rows, details } = projectProcesses(
+    project,
+    [
+      { name: "dev:server", status: { state: "running" }, output: [] },
+      { name: "dev:queue", status: { state: "running" }, output: [] },
+    ],
+    [],
+  );
+  mockIPC(() => null);
+  const calls: (string | undefined)[] = [];
+  const render = (busy: boolean, error?: Error) =>
+    withRouter(
+      <Panel
+        project={project}
+        rows={rows}
+        details={details}
+        busy={busy}
+        phpState="unknown"
+        add
+        error={error}
+        change={(_, name) => calls.push(name)}
+      />,
+    );
+  const { rerender } = await renderWithProviders(render(false));
+  const stop = screen.getByRole("button", { name: "Stop server" });
+  stop.focus();
+  fireEvent.click(stop);
+  rerender(render(true));
+  expect(stop.getAttribute("aria-disabled")).toBe("true");
+  expect(stop.hasAttribute("disabled")).toBe(false);
+  fireEvent.click(stop);
+  expect(calls).toEqual(["dev:server"]);
+  rerender(render(false, new Error("Stop failed")));
+  expect(screen.getByRole("alert").textContent).toBe("Stop failed");
+  expect(document.activeElement === stop).toBe(true);
+});
