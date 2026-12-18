@@ -316,6 +316,36 @@ export async function probeReaders(variant: string) {
       await delay(1000);
       return r.status === 0 && (!mac || r.stdout?.trim() === "sent");
     };
+    const windowsEnter = async (pass: boolean) => {
+      if (
+        !(await browser.execute(
+          `return location.pathname==='/projects/manual-app' && document.hasFocus() && document.activeElement.matches('input[name="port"]') && document.activeElement.value === '65536';`,
+        ))
+      )
+        return false;
+      const script = `
+      Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class FadogenBenchKey {
+  [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extraInfo);
+}
+"@
+function Send-FadogenKey([byte]$key,[byte]$scan,[uint32]$flags) {
+  [FadogenBenchKey]::keybd_event($key,$scan,$flags,[UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 80
+}
+${pass ? "Send-FadogenKey 45 82 1; Send-FadogenKey 113 60 0; Send-FadogenKey 113 60 2; Send-FadogenKey 45 82 3; Start-Sleep -Milliseconds 500" : ""}
+Send-FadogenKey 13 28 0
+Send-FadogenKey 13 28 2
+`;
+      const r = spawnSync("powershell.exe", [...powershell, "-Command", script], {
+        timeout: 15000,
+        encoding: "utf8",
+      });
+      await delay(1200);
+      return r.status === 0;
+    };
     const focus = async (sel: string) => {
       await browser.execute(`document.querySelector(${JSON.stringify(sel)})?.focus()`);
     };
@@ -358,7 +388,7 @@ export async function probeReaders(variant: string) {
           const state = {keys:0, submissions:0, focus:0, blur:0};
           document.body.dataset.direct = JSON.stringify(state);
           const note = key => { state[key]++; document.body.dataset.direct = JSON.stringify(state); };
-          p.addEventListener("keydown", event => { if (event.key === "Enter") note("keys"); });
+          p.addEventListener("keydown", event => { if (event.key === "Enter" || event.keyCode === 13) note("keys"); });
           p.form.addEventListener("submit", () => note("submissions"));
           p.addEventListener("focus", () => note("focus"));
           p.addEventListener("blur", () => note("blur"));
@@ -367,13 +397,13 @@ export async function probeReaders(variant: string) {
         const present = await browser.execute(`return document.activeElement.value === '65536';`);
         report.typed = typed && present ? "native" : "driver";
         if (!present) await fill("port", "65536");
-        if (variant !== "save") break;
+        if (!variant.startsWith("save")) break;
       }
     }
 
-    if (variant !== "save") {
+    if (!variant.startsWith("save")) {
       offset = position();
-      via = await nativeKey("Return", field("port"));
+      via = windows ? await windowsEnter(false) : await nativeKey("Return", field("port"));
       report.firstEnter = String(await browser.execute(`return document.body.dataset.direct;`));
       report.attempts = "1";
       if (
@@ -381,7 +411,7 @@ export async function probeReaders(variant: string) {
         !(await matches('input[name="port"][aria-invalid=true]'))
       ) {
         await delay(700);
-        via = await nativeKey("Return", field("port"));
+        via = windows ? await windowsEnter(true) : await nativeKey("Return", field("port"));
         report.attempts = "2";
       }
     } else {
@@ -410,6 +440,11 @@ export async function probeReaders(variant: string) {
       /port|invalid|65535/i,
       via ? "enter" : "driver",
       offset,
+    );
+    report.caret = String(
+      await browser.execute(
+        `return document.activeElement.value === '65536' && document.activeElement.selectionStart === 5 && document.activeElement.selectionEnd === 5;`,
+      ),
     );
     report.afterEnter = String(await browser.execute(`return document.body.dataset.direct;`));
     offset = position();
@@ -470,26 +505,25 @@ export async function probeReaders(variant: string) {
         .split(/\r?\n/)
         .filter((l) => (linux ? /SPEECH OUTPUT:/i.test(l) : /^Speaking \[/.test(l)));
       report.utterances = String(lines.length);
-      const sequence =
-        variant !== "save"
-          ? [
-              /manage processes/i,
-              /process name/i,
-              /command/i,
-              /65[ ,.]*535/i,
-              /whole number/i,
-              /manage processes/i,
-            ]
-          : [
-              /manage processes/i,
-              /process name/i,
-              /command/i,
-              /port/i,
-              /serve on the project domain/i,
-              /save/i,
-              /65[ ,.]*535|between 1|port between/i,
-              /manage processes/i,
-            ];
+      const sequence = !variant.startsWith("save")
+        ? [
+            /manage processes/i,
+            /process name/i,
+            /command/i,
+            /65[ ,.]*535/i,
+            /whole number/i,
+            /manage processes/i,
+          ]
+        : [
+            /manage processes/i,
+            /process name/i,
+            /command/i,
+            /port/i,
+            /serve on the project domain/i,
+            /save/i,
+            /65[ ,.]*535|between 1|port between/i,
+            /manage processes/i,
+          ];
       let next = 0;
       for (const line of lines) if (sequence[next]?.test(line)) next++;
       report.inOrder = String(next);
@@ -516,7 +550,7 @@ export async function probeReaders(variant: string) {
         )
         .join(",");
       const save = lines.findIndex((line) =>
-        variant !== "save" ? /65[ ,.]*535/i.test(line) : /\bsave\b/i.test(line),
+        !variant.startsWith("save") ? /65[ ,.]*535/i.test(line) : /\bsave\b/i.test(line),
       );
       const afterSave = lines.slice(save + 1);
       report.rangeAfterSave = String(

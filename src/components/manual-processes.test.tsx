@@ -132,6 +132,38 @@ test("invalid process values stay editable and never reach the backend", async (
   ]);
 });
 
+test("submitting from the port field presents its error on focus", async () => {
+  mockIPC(() => []);
+  await renderWithProviders(<ManualProcesses id="app" add />, { language: "en" });
+  fireEvent.change(screen.getByLabelText("Process name"), { target: { value: "web" } });
+  fireEvent.change(screen.getByLabelText("Command"), { target: { value: "npm run dev" } });
+  const port = screen.getByLabelText<HTMLInputElement>("Port · 1-65535");
+  fireEvent.change(port, { target: { value: "65536" } });
+  port.focus();
+  port.setSelectionRange(2, 4);
+  let description = "";
+  const form = port.form!;
+  form.addEventListener(
+    "focusin",
+    (event) => {
+      const field = event.target as HTMLInputElement;
+      const id = field.getAttribute("aria-describedby");
+      description = id ? (document.getElementById(id)?.textContent ?? "") : "";
+    },
+    { once: true },
+  );
+  fireEvent.submit(form);
+  expect(description).toBe("Enter a whole number in the indicated range.");
+  const invalid = screen.getByLabelText<HTMLInputElement>("Port · 1-65535");
+  expect(document.activeElement === invalid).toBe(true);
+  expect(invalid.value).toBe("65536");
+  expect(invalid.selectionStart).toBe(2);
+  expect(invalid.selectionEnd).toBe(4);
+  fireEvent.change(invalid, { target: { value: "65535" } });
+  expect(invalid.hasAttribute("aria-invalid")).toBe(false);
+  expect(document.activeElement === invalid).toBe(true);
+});
+
 test("the active domain server is protected from a no-op save and a silent stop", async () => {
   const process: ManualProcess = {
     name: "web",

@@ -173,16 +173,26 @@ export function ManualProcesses({
             event.preventDefault();
             if (edit.isPending || form.unchanged) return;
             if (issue) {
-              // Screen readers need the description in the DOM before focus moves.
-              const direct =
-                issue.field === "port" && document.activeElement?.matches('input[name="port"]');
+              // Orca needs a new accessible object when Enter submits from the invalid port.
+              const focusedPort =
+                issue.field === "port"
+                  ? event.currentTarget.querySelector<HTMLInputElement>('input[name="port"]:focus')
+                  : null;
               flushSync(() => {
-                if (direct) setPortAttempt((x) => x + 1);
+                if (focusedPort) setPortAttempt((attempt) => attempt + 1);
                 setSubmitted(true);
               });
-              event.currentTarget
-                .querySelector<HTMLInputElement>(`[name="${issue.field}"]`)
-                ?.focus();
+              const target = event.currentTarget.querySelector<HTMLInputElement>(
+                `[name="${issue.field}"]`,
+              );
+              if (focusedPort) {
+                target?.setSelectionRange(
+                  focusedPort.selectionStart,
+                  focusedPort.selectionEnd,
+                  focusedPort.selectionDirection ?? undefined,
+                );
+              }
+              target?.focus();
               return;
             }
             edit.mutate(

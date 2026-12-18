@@ -466,6 +466,7 @@ describe("first launch", () => {
         const { probeReaders } = await import("../readers/probe.ts");
         await probeReaders("direct");
         await probeReaders("save");
+        if (process.platform === "linux") await probeReaders("save-again");
       }
       await $(manage).click();
       await $('input[name="name"]').waitForDisplayed();
