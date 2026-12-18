@@ -207,7 +207,7 @@ export function ProjectAddress({
                   <Popover.Positioner sideOffset={8} collisionPadding={14} className="z-50">
                     <Popover.Popup
                       finalFocus={() => document.activeElement !== progress.current}
-                      className="w-[26rem] space-y-3 rounded-xl border bg-popover p-4 text-sm text-popover-foreground shadow-xl"
+                      className="max-h-(--available-height) w-[26rem] max-w-(--available-width) space-y-3 overflow-y-auto rounded-xl border bg-popover p-4 text-sm text-popover-foreground shadow-xl"
                     >
                       <Popover.Title className="font-semibold">
                         {t("Share on the Internet")}
@@ -246,8 +246,8 @@ export function ProjectAddress({
       </div>
       {tunnel.status === "running" && (
         <div className="rounded-lg bg-violet-500/10 px-3 py-1 text-[13px] text-violet-800 dark:text-violet-200">
-          <div className="flex items-center gap-1">
-            <span role="status" className="flex shrink-0 items-center gap-1.5 font-medium">
+          <div className="flex flex-wrap items-center gap-1">
+            <span role="status" className="flex items-center gap-1.5 font-medium">
               <Globe className="size-3.5" />
               {ready
                 ? t("Link active")
@@ -255,23 +255,31 @@ export function ProjectAddress({
                   ? t("Link active · server stopped")
                   : t("Link active · server unavailable")}
             </span>
-            <button
-              disabled={!ready}
-              title={tunnel.url}
-              className="ml-2 min-w-12 truncate font-medium enabled:hover:underline"
-              onClick={() =>
-                void openUrl(tunnel.url).catch(() => toast.error(t("Failed to open URL")))
-              }
-            >
-              {tunnel.url.replace(/^https:\/\//, "")}
-            </button>
-            <CopyButton
-              ref={copyLink}
-              text={ready ? tunnel.url : ""}
-              label={t("Copy public link")}
-              showLabel={!password}
-            />
-            <span className="flex-1" />
+            <div className="flex min-w-0 flex-[1_1_15rem] items-center gap-1">
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      disabled={!ready}
+                      title={tunnel.url}
+                      className="min-w-0 truncate font-medium enabled:hover:underline"
+                      onClick={() =>
+                        void openUrl(tunnel.url).catch(() => toast.error(t("Failed to open URL")))
+                      }
+                    >
+                      {tunnel.url.replace(/^https:\/\//, "")}
+                    </button>
+                  }
+                />
+                <TooltipContent className="wrap-anywhere">{tunnel.url}</TooltipContent>
+              </Tooltip>
+              <CopyButton
+                ref={copyLink}
+                text={ready ? tunnel.url : ""}
+                label={t("Copy public link")}
+                showLabel={!password}
+              />
+            </div>
             {password && (
               <CopyButton
                 label={t("Copy with password")}
