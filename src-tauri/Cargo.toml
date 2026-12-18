@@ -192,10 +192,10 @@ plist = "1"
 sha1 = "0.11"
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
 
-# Linux Secret Service (GNOME Keyring/KWallet)
+# Linux Secret Service and the GTK version used by Tauri
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.19"
 dbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
+gtk = "0.19"
 
 # Windows Certificate Store
 [target.'cfg(target_os = "windows")'.dependencies]

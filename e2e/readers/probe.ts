@@ -393,10 +393,33 @@ Send-FadogenKey 13 28 2
           p.addEventListener("focus", () => note("focus"));
           p.addEventListener("blur", () => note("blur"));
         `);
-        const typed = await nativeKey("65536", field("port"));
-        const present = await browser.execute(`return document.activeElement.value === '65536';`);
-        report.typed = typed && present ? "native" : "driver";
-        if (!present) await fill("port", "65536");
+        const present = async () =>
+          browser.execute(`return document.activeElement.value === '65536';`);
+        if (variant.endsWith("driver")) {
+          await $(field("port")).setValue("65536");
+          report.typed = "driver";
+        } else if (variant.endsWith("prefill")) {
+          await fill("port", "65536");
+          report.typed = "prefill";
+        } else {
+          await nativeKey("65536", field("port"));
+          report.typed = "native";
+          if (
+            !(await present()) &&
+            (await matches(field("port"))) &&
+            (await browser.execute(
+              `return location.pathname==='/projects/manual-app' && document.hasFocus();`,
+            ))
+          ) {
+            spawnSync("xdotool", ["key", "ctrl+a"], { ...quiet, timeout: 5000 });
+            await nativeKey("65536", field("port"));
+            report.typed = "native-retry";
+          }
+        }
+        if (!(await present())) {
+          await fill("port", "65536");
+          report.typed = "fallback";
+        }
         if (!variant.startsWith("save")) break;
       }
     }
@@ -443,6 +466,15 @@ Send-FadogenKey 13 28 2
       /port|invalid|65535/i,
       via ? "enter" : "driver",
       offset,
+    );
+    report.association = String(
+      await browser.execute(`
+      const p=document.activeElement;
+      const err=document.getElementById(p.getAttribute('aria-errormessage'));
+      const desc=document.getElementById(p.getAttribute('aria-describedby'));
+      const invalid = p.getAttribute('aria-invalid')==='true';
+      return JSON.stringify({invalid,error:!!err,description:!!desc,range:!!(err||desc)?.textContent?.includes("65535")});
+    `),
     );
     report.caret = String(
       await browser.execute(
@@ -541,7 +573,7 @@ Send-FadogenKey 13 28 2
             /process name/i,
             /command/i,
             /65[ ,.]*535/i,
-            /whole number/i,
+            /whole number|enter a port/i,
             /manage processes/i,
           ]
         : [
@@ -566,7 +598,7 @@ Send-FadogenKey 13 28 2
         .map((l) =>
           /65[ ,.]?535/i.test(l)
             ? "range"
-            : /whole number/i.test(l)
+            : /whole number|enter a port/i.test(l)
               ? "guidance"
               : /invalid/i.test(l)
                 ? "invalid"
@@ -583,18 +615,22 @@ Send-FadogenKey 13 28 2
         !variant.startsWith("save") ? /65[ ,.]*535/i.test(line) : /\bsave\b/i.test(line),
       );
       const afterSave = lines.slice(save + 1);
+      const firstPort = lines.findIndex((line) => /65[ ,.]*535/i.test(line));
+      report.earlyInvalid = String(
+        firstPort < 0 || lines.slice(0, firstPort).some((line) => /invalid/i.test(line)),
+      );
       report.rangeAfterSave = String(
         afterSave.flatMap((line) => line.match(/65[ ,.]*535/g) ?? []).length,
       );
       report.errorAfterSave = String(
-        afterSave.flatMap((line) => line.match(/whole number/gi) ?? []).length,
+        afterSave.flatMap((line) => line.match(/whole number|enter a port/gi) ?? []).length,
       );
       report.names = sequence
         .map((pattern) => (lines.some((l) => pattern.test(l)) ? "yes" : "no"))
         .join(",");
-      report.errorCount = String(lines.filter((l) => /whole number/i.test(l)).length);
+      report.errorCount = String(lines.filter((l) => /whole number|enter a port/i.test(l)).length);
       report.rangeCount = String(lines.flatMap((l) => l.match(/65[ ,.]*535/g) ?? []).length);
-      report.errorMessage = lines.some((l) => /whole number/i.test(l))
+      report.errorMessage = lines.some((l) => /whole number|enter a port/i.test(l))
         ? "present"
         : "not-confirmed";
     }

@@ -76,6 +76,7 @@ test("process inputs use separate labels that activate their own controls", asyn
 });
 
 test("invalid process values stay editable and never reach the backend", async () => {
+  restorePlatform = mockPlatform("macos");
   const writes: unknown[] = [];
   mockIPC((cmd, args) => {
     if (cmd === "manual_processes" || cmd === "project_processes") return [];
@@ -176,7 +177,18 @@ for (const os of ["linux", "macos", "windows"] as const) {
     save.focus();
     fireEvent.click(save);
     expect(document.activeElement === port).toBe(true);
-    expect(announcements).toEqual(expected);
+    expect(announcements).toEqual([...expected, ...expected]);
+    const association = os === "linux" ? "aria-errormessage" : "aria-describedby";
+    const instruction = document.getElementById(port.getAttribute(association)!);
+    expect(instruction?.textContent).toBe(
+      os === "linux"
+        ? "Enter a whole number from 1 to 65535."
+        : "Enter a whole number in the indicated range.",
+    );
+    expect(port.labels?.[0]?.textContent).toBe(os === "linux" ? "Port" : "Port · 1-65535");
+    fireEvent.change(port, { target: { value: "65535" } });
+    expect(port.hasAttribute(association)).toBe(false);
+    expect(port.labels?.[0]?.textContent).toBe("Port · 1-65535");
   });
 }
 

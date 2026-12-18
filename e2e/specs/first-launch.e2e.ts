@@ -464,9 +464,15 @@ describe("first launch", () => {
       await collectContrast("project");
       if (process.env.FADOGEN_E2E_READERS === "1") {
         const { probeReaders } = await import("../readers/probe.ts");
-        await probeReaders("direct");
-        await probeReaders("save");
-        if (process.platform === "linux") await probeReaders("baseline");
+        for (const variant of [
+          "direct",
+          "save",
+          "direct-driver",
+          "save-driver",
+          "direct-prefill",
+          "save-prefill",
+        ])
+          await probeReaders(variant);
       }
       await $(manage).click();
       await $('input[name="name"]').waitForDisplayed();
@@ -479,6 +485,11 @@ describe("first launch", () => {
         () =>
           webviewCheck(`
           const port = document.activeElement;
+          if (${process.platform === "linux"}) {
+            const error = document.getElementById(port.getAttribute('aria-errormessage'));
+            return port.matches('input[name="port"]') && port.labels[0]?.textContent.trim() === 'Port'
+              && error?.textContent.trim() === 'Enter a whole number from 1 to 65535.';
+          }
           const error = document.getElementById(port.getAttribute('aria-describedby'));
           return port.matches('input[name="port"]') && port.labels[0]?.textContent.trim() === 'Port · 1-65535'
             && error?.textContent.trim() === 'Enter a whole number in the indicated range.';
