@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { workflowFixture } from "@/test/production";
-import { runDuration, workflowControls } from "./production-workflow";
+import { canRestore, runDuration, workflowControls } from "./production-workflow";
 
 test("running jobs leave history and only cancellable jobs offer cancellation", () => {
   const workflow = workflowFixture();
@@ -18,4 +18,16 @@ test("only failed runs within the retry window can be retried", () => {
   expect(workflowControls({ ...failed, canRetry: false }).retry).toBe(false);
   expect(workflowControls(workflowFixture("succeeded")).retry).toBe(false);
   expect(workflowControls(workflowFixture("cancelled")).retry).toBe(false);
+});
+
+test("only a successful different verified image can replace a known version", () => {
+  const { activeDigest, runs } = workflowFixture();
+  const target = runs[2];
+  expect(canRestore(activeDigest, target)).toBe(true);
+  expect(canRestore(activeDigest, runs[1])).toBe(false);
+  expect(canRestore(activeDigest, { ...target, status: "failed" })).toBe(false);
+  for (const digest of [undefined, "", "sha256:abc", "sha256:" + "z".repeat(64)]) {
+    expect(canRestore(digest, target)).toBe(false);
+    expect(canRestore(activeDigest, { ...target, digest })).toBe(false);
+  }
 });
