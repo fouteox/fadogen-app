@@ -65,6 +65,7 @@ export function ManualProcesses({
   const fieldId = useId();
   const variant = document.body.dataset.probe;
   const errorId = useId();
+  const [speak, setSpeak] = useState(false);
   const editFailure = useRef<HTMLParagraphElement>(null);
   useLayoutEffect(() => {
     // The disabled submit button can lose focus before a write fails.
@@ -83,6 +84,14 @@ export function ManualProcesses({
       ? manualProcessEdit(editor.draft, editor.original, views.isSuccess ? views.data : undefined)
       : undefined;
   const issue = form && manualProcessIssue(form);
+  const error =
+    submitted &&
+    issue &&
+    (issue.reason === "required"
+      ? t("This field is required.")
+      : issue.reason === "reserved"
+        ? t("Use a process name without control characters or the dev: prefix.")
+        : t("Enter a port between 1 and 65535."));
   const validation = (field: string) =>
     submitted && issue?.field === field
       ? { "aria-invalid": true, "aria-describedby": errorId }
@@ -173,12 +182,19 @@ export function ManualProcesses({
             if (edit.isPending || form.unchanged) return;
             if (issue) {
               // Screen readers need the description in the DOM before focus moves.
-              flushSync(() => setSubmitted(true));
               const target = event.currentTarget.querySelector<HTMLInputElement>(
                 `[name="${issue.field}"]`,
               );
-              if (variant === "defer") window.setTimeout(() => target?.focus(), 300);
-              else target?.focus();
+              if (variant === "after" || variant === "late") {
+                target?.focus();
+                if (variant === "after") setSubmitted(true);
+                else setTimeout(() => setSubmitted(true), 150);
+              } else {
+                flushSync(() => setSubmitted(true));
+                target?.focus();
+                if (variant === "announce") setTimeout(() => setSpeak(true), 150);
+                if (variant === "focus") requestAnimationFrame(() => setSpeak(true));
+              }
               return;
             }
             edit.mutate(
@@ -220,19 +236,15 @@ export function ManualProcesses({
               />
             </div>
             <div>
-              <label className="block" id={`${fieldId}-port-label`} htmlFor={`${fieldId}-port`}>
+              <label className="block" htmlFor={`${fieldId}-port`}>
                 {t("Port")}
+                {variant === "nested" && error && <span className="sr-only"> {error}</span>}
               </label>
               <Input
                 id={`${fieldId}-port`}
                 name="port"
                 inputMode="numeric"
                 {...validation("port")}
-                aria-labelledby={
-                  variant === "label" && submitted && issue?.field === "port"
-                    ? `${fieldId}-port-label ${errorId}`
-                    : undefined
-                }
                 value={editor.draft.port}
                 required={editor.draft.serves_domain}
                 onChange={(event) => update({ port: event.target.value })}
@@ -251,35 +263,27 @@ export function ManualProcesses({
               </label>
             </div>
           </fieldset>
-          {/* Orca announces updates to an existing alert on WebKitGTK. */}
-          <p
-            id={errorId}
-            role={variant === "polite" ? "status" : "alert"}
-            aria-live={variant === "live" ? "assertive" : undefined}
-            aria-atomic="true"
-            className="text-sm text-destructive empty:absolute"
-          >
-            {variant === "child"
-              ? submitted &&
-                issue && (
-                  <span>
-                    {submitted &&
-                      issue &&
-                      (issue.reason === "required"
-                        ? t("This field is required.")
-                        : issue.reason === "reserved"
-                          ? t("Use a process name without control characters or the dev: prefix.")
-                          : t("Enter a port between 1 and 65535."))}
-                  </span>
-                )
-              : submitted &&
-                issue &&
-                (issue.reason === "required"
-                  ? t("This field is required.")
-                  : issue.reason === "reserved"
-                    ? t("Use a process name without control characters or the dev: prefix.")
-                    : t("Enter a port between 1 and 65535."))}
-          </p>
+          {variant === "move" ? (
+            error && (
+              <p id={errorId} role="alert" className="text-sm text-destructive">
+                {error}
+              </p>
+            )
+          ) : (
+            <p
+              id={errorId}
+              role="alert"
+              aria-atomic="true"
+              className="text-sm text-destructive empty:absolute"
+            >
+              {error}
+            </p>
+          )}
+          {(variant === "announce" || variant === "focus") && (
+            <p role="alert" aria-atomic="true" className="sr-only">
+              {speak && error}
+            </p>
+          )}
           {form.stopsProcess && (
             <p role="status" className="text-sm text-warning">
               {editor.original?.serves_domain

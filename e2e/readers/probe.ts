@@ -352,6 +352,26 @@ export async function probeReaders(variant: string) {
       via = false;
       await focus(save);
     }
+    if (variant === "move") {
+      await browser.execute(`
+        const form=document.querySelector('[role=dialog] form');
+        const live=document.createElement('p');
+        live.setAttribute('role','alert');
+        live.setAttribute('aria-atomic','true');
+        form.append(live);
+        const observer=new MutationObserver(()=>{
+          const alert=form.querySelector('p[role=alert][id]');
+          if(!alert)return;
+          observer.disconnect();
+          live.className=alert.className;
+          live.id=alert.id;
+          alert.replaceWith(live);
+          live.textContent=alert.textContent;
+        });
+        observer.observe(form,{childList:true});
+        return true;
+      `);
+    }
     await record("Save", save, /\bsave\b/i, via ? "tab" : "dom", offset);
     offset = position();
     via = await nativeKey("Return", save);
