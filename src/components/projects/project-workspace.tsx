@@ -253,7 +253,7 @@ function Workspace({
     {
       id: "development",
       label: t("Development"),
-      icon: tunnel.status === "running" ? "shared" : state,
+      icon: state,
     },
     {
       id: "production",
@@ -293,6 +293,9 @@ function Workspace({
                   }}
                 />
                 <StateIcon state={icon} />
+                {id === "development" && tunnel.status === "running" && (
+                  <StateIcon state="shared" />
+                )}
                 {label}
               </label>
             ))}
@@ -344,6 +347,7 @@ function Workspace({
               onSetup={setSharing}
               project={project}
               ready={ready}
+              serverStopped={state === "stopped"}
               open={open}
             />
             <ProjectOptions project={project} />

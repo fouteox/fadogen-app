@@ -197,7 +197,7 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
           {sharing && (
             <span className="flex shrink-0 items-center gap-1 text-xs text-violet-700 dark:text-violet-300">
               <Globe className="size-3.5" />
-              {t("Public")}
+              {t("Link active")}
             </span>
           )}
         </Link>

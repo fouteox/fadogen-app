@@ -1,5 +1,5 @@
 import { sharingControls } from "@/lib/project-sharing";
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Popover } from "@base-ui/react/popover";
 import { Eye, EyeOff, Globe, LoaderCircle, RefreshCw, Share } from "lucide-react";
@@ -7,6 +7,14 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
 import type { Project } from "@/bindings";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import { useProject, useSetSharingPassword } from "@/hooks/queries/use-projects";
 import { useStartTunnel, useStopTunnel, useTunnelState } from "@/hooks/queries/use-tunnels";
@@ -17,12 +25,14 @@ import { CopyButton } from "./workspace-controls";
 export function ProjectAddress({
   project,
   ready,
+  serverStopped = !ready,
   open,
   setup,
   onSetup,
 }: {
   project: Project;
   ready: boolean;
+  serverStopped?: boolean;
   open: () => void;
   setup: boolean;
   onSetup: (value: boolean) => void;
@@ -39,21 +49,47 @@ export function ProjectAddress({
   );
 
   const [reveal, setReveal] = useState(false);
-  useLayoutEffect(() => setReveal(false), [password]);
+  const [confirm, setConfirm] = useState<"remove" | "renew" | null>(null);
+  const confirmed = useRef(false);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const copyAddress = useRef<HTMLButtonElement>(null);
+  const copyLink = useRef<HTMLButtonElement>(null);
+  const stopSharing = useRef<HTMLButtonElement>(null);
+  const progress = useRef<HTMLDivElement>(null);
+  const publicUrl = tunnel.status === "running" ? tunnel.url : null;
+  useLayoutEffect(() => {
+    setReveal(false);
+    setConfirm(null);
+  }, [password, publicUrl, unverified]);
+  useLayoutEffect(() => {
+    if (!ready) setReveal(false);
+  }, [ready]);
   const setSetup = (value: boolean) => {
     setReveal(false);
     onSetup(value);
   };
-  const change = (enabled: boolean) => {
-    setReveal(false);
-    update.change(enabled);
-  };
-  const { running, pending, container, canStart } = sharingControls(
+  const { running, pending, container, canStart, canInvite } = sharingControls(
     project.mode,
     tunnel,
     ready,
     update.isPending || unverified,
   );
+  // The initiating control disappears while a tunnel starts or stops.
+  // Leave focus alone if the user moved elsewhere during the request.
+  useLayoutEffect(() => {
+    if (pending || document.activeElement !== progress.current) return;
+    if (running) (ready ? copyLink : stopSharing).current?.focus();
+    else (ready ? trigger : copyAddress).current?.focus();
+  }, [pending, running, ready]);
+  const change = (enabled: boolean) => {
+    setReveal(false);
+    if (running && password) {
+      confirmed.current = false;
+      setConfirm(enabled ? "renew" : "remove");
+    } else update.change(enabled);
+  };
+  const secretDisabled = update.isPending || (running && !ready);
   const controls = unverified ? (
     <div role="alert" className="flex flex-wrap items-center gap-2">
       {t("Could not verify the sharing password.")}
@@ -63,35 +99,38 @@ export function ProjectAddress({
     </div>
   ) : (
     <div className="flex flex-wrap items-center gap-1">
-      <Switch
-        aria-label={t("Password")}
-        disabled={update.isPending}
-        checked={password !== null}
-        onCheckedChange={change}
-      />
-      <span className="px-1">{t("Password")}</span>
+      <label className="flex items-center gap-2 pr-1">
+        <Switch
+          aria-label={t("Password")}
+          disabled={update.isPending}
+          checked={password !== null}
+          onCheckedChange={change}
+        />
+        {t("Password")}
+      </label>
       {password && (
         <>
           <code className="max-w-40 truncate select-text text-xs">
-            {reveal ? password : "••••••••"}
+            {reveal && !secretDisabled ? password : "••••••••"}
           </code>
           <Button
             variant="ghost"
             size="icon-sm"
-            disabled={update.isPending}
+            disabled={secretDisabled}
+            title={reveal ? t("Hide password") : t("Show password")}
             aria-label={reveal ? t("Hide password") : t("Show password")}
             onClick={() => setReveal(!reveal)}
           >
             {reveal ? <EyeOff /> : <Eye />}
           </Button>
-          <CopyButton text={update.isPending ? "" : password} label={t("Copy password")} />
+          <CopyButton text={secretDisabled ? "" : password} label={t("Copy password")} />
           <Button
             variant="ghost"
             size="icon-sm"
             disabled={update.isPending}
             onClick={() => change(true)}
-            title={t("Regenerate")}
-            aria-label={t("Regenerate")}
+            title={t("Renew password")}
+            aria-label={t("Renew password")}
           >
             <RefreshCw className="size-3.5" />
           </Button>
@@ -112,17 +151,24 @@ export function ProjectAddress({
             {url.replace(/^https?:\/\//, "")}
           </button>
         </h2>
-        <CopyButton label={t("Copy address")} text={url} />
-        {pending && (
-          <span role="status" className="flex items-center gap-2 text-sm text-info">
-            <LoaderCircle className="size-4 motion-safe:animate-spin" />
-            {tunnel.status === "starting"
-              ? building
-                ? t("Preparing assets for sharing…")
-                : t("Starting tunnel…")
-              : t("Stopping sharing…")}
-          </span>
-        )}
+        <CopyButton ref={copyAddress} label={t("Copy address")} text={url} />
+        <div
+          ref={progress}
+          role="status"
+          tabIndex={-1}
+          className={pending ? "flex items-center gap-2 text-sm text-info" : "sr-only"}
+        >
+          {pending && (
+            <>
+              <LoaderCircle className="size-4 motion-safe:animate-spin" />
+              {tunnel.status === "starting"
+                ? building
+                  ? t("Preparing assets for sharing…")
+                  : t("Starting tunnel…")
+                : t("Stopping sharing…")}
+            </>
+          )}
+        </div>
         {!pending &&
           !running &&
           (container ? (
@@ -133,6 +179,7 @@ export function ProjectAddress({
             <>
               <Popover.Root open={setup} onOpenChange={setSetup}>
                 <Popover.Trigger
+                  ref={trigger}
                   disabled={!ready}
                   render={
                     <Button
@@ -148,7 +195,10 @@ export function ProjectAddress({
                 />
                 <Popover.Portal>
                   <Popover.Positioner sideOffset={8} collisionPadding={14} className="z-50">
-                    <Popover.Popup className="w-[26rem] space-y-3 rounded-xl border bg-popover p-4 text-sm text-popover-foreground shadow-xl">
+                    <Popover.Popup
+                      finalFocus={() => document.activeElement !== progress.current}
+                      className="w-[26rem] space-y-3 rounded-xl border bg-popover p-4 text-sm text-popover-foreground shadow-xl"
+                    >
                       <Popover.Title className="font-semibold">
                         {t("Share on the Internet")}
                       </Popover.Title>
@@ -160,10 +210,14 @@ export function ProjectAddress({
                         </Popover.Description>
                       )}
                       {controls}
+                      <p className="text-xs text-muted-foreground">
+                        {t("Password settings are saved for this project.")}
+                      </p>
                       <ShareAssets
                         id={id}
                         canStart={canStart}
                         onStart={(assets) => {
+                          progress.current?.focus();
                           setSetup(false);
                           start(assets);
                         }}
@@ -185,38 +239,50 @@ export function ProjectAddress({
           <div className="flex items-center gap-1">
             <span role="status" className="flex shrink-0 items-center gap-1.5 font-medium">
               <Globe className="size-3.5" />
-              {t("Public")}
+              {ready
+                ? t("Link active")
+                : serverStopped
+                  ? t("Link active · server stopped")
+                  : t("Link active · server unavailable")}
             </span>
             <button
+              disabled={!ready}
               title={tunnel.url}
-              className="ml-2 min-w-20 truncate font-medium hover:underline"
+              className="ml-2 min-w-12 truncate font-medium enabled:hover:underline"
               onClick={() =>
                 void openUrl(tunnel.url).catch(() => toast.error(t("Failed to open URL")))
               }
             >
               {tunnel.url.replace(/^https:\/\//, "")}
             </button>
-            <CopyButton text={tunnel.url} label={t("Copy URL")} />
-            <span className="flex-1" />
             <CopyButton
-              label={t("Copy invitation")}
-              showLabel
-              text={
-                update.isPending || unverified
-                  ? ""
-                  : password
+              ref={copyLink}
+              text={ready ? tunnel.url : ""}
+              label={t("Copy public link")}
+              showLabel={!password}
+            />
+            <span className="flex-1" />
+            {password && (
+              <CopyButton
+                label={t("Copy with password")}
+                showLabel
+                text={
+                  canInvite
                     ? [tunnel.url, t("Username") + ": user", t("Password") + ": " + password].join(
                         "\n",
                       )
-                    : tunnel.url
-              }
-            />
+                    : ""
+                }
+              />
+            )}
             <Button
+              ref={stopSharing}
               variant="ghost"
               size="sm"
               className="text-[13px]"
               disabled={stop.isPending}
               onClick={() => {
+                progress.current?.focus();
                 setReveal(false);
                 stop.mutate(id);
               }}
@@ -225,13 +291,62 @@ export function ProjectAddress({
             </Button>
           </div>
           <div className="flex flex-wrap items-center gap-x-4">
-            {!unverified && (
+            {ready && !unverified && (
               <span>{password ? t("Username") + ": user" : t("Anyone with the link")}</span>
+            )}
+            {serverStopped && (
+              <span>{t("The link will work again when the local server restarts.")}</span>
             )}
             {controls}
           </div>
         </div>
       )}
+      <Dialog
+        open={confirm !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirm(null);
+        }}
+      >
+        <DialogContent
+          showCloseButton={false}
+          initialFocus={cancel}
+          finalFocus={() => (confirmed.current ? (ready ? copyLink : stopSharing).current : true)}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {confirm === "remove"
+                ? t("Remove protection from this link?")
+                : t("Renew the sharing password?")}
+            </DialogTitle>
+            <DialogDescription>
+              {confirm === "remove"
+                ? t(
+                    "Anyone with the current link will be able to open the site without a password.",
+                  )
+                : t(
+                    "The link will stay the same. People with an earlier invitation will need the new password.",
+                  )}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button ref={cancel} variant="outline" onClick={() => setConfirm(null)}>
+              {t("Cancel")}
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                if (confirm && running && password && !unverified) {
+                  confirmed.current = true;
+                  update.change(confirm === "renew");
+                }
+                setConfirm(null);
+              }}
+            >
+              {confirm === "remove" ? t("Remove password") : t("Renew password")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {tunnel.status === "failed" && (
         <p role="alert" className="text-sm wrap-anywhere text-destructive">
           {tunnel.error}
