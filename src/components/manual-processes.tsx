@@ -14,13 +14,21 @@ import { getErrorMessage } from "@/lib/utils";
 
 type Editor = { kind: "form"; original?: ManualProcess } | { kind: "remove"; name: string };
 
-export function ManualProcesses({ id }: { id: string }) {
+export function ManualProcesses({
+  id,
+  add = false,
+  onDismiss,
+}: {
+  id: string;
+  add?: boolean;
+  onDismiss?: () => void;
+}) {
   const { t } = useTranslation();
   const list = useManualProcesses(id);
   const views = useProjectProcesses(id);
   const action = useProcessAction(id);
   const edit = useEditProcess(id);
-  const [editor, setEditor] = useState<Editor>();
+  const [editor, setEditor] = useState<Editor | undefined>(add ? { kind: "form" } : undefined);
   const errorId = useId();
   const [invalid, setInvalid] = useState<{ field: string; message: string }>();
   const validation = (field: string) =>
@@ -29,6 +37,7 @@ export function ManualProcesses({ id }: { id: string }) {
     setInvalid(undefined);
     setEditor(undefined);
     edit.reset();
+    if (add) onDismiss?.();
   };
   const failure = list.error ?? action.error ?? edit.error;
   const original = editor?.kind === "form" ? editor.original : undefined;

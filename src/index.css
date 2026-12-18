@@ -310,3 +310,12 @@
     @apply px-3;
   }
 }
+
+@keyframes project-progress {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(200%);
+  }
+}
