@@ -218,6 +218,35 @@ test("saving the first process closes the form and reopening the manager lists i
   screen.getByRole("button", { name: "Remove web" });
 });
 
+test("a staggered refresh of the domain and process list keeps the editor and trigger mounted", async () => {
+  const { client, show } = await mount([]);
+  const custom: Project = { ...project, server: "custom", manual_port: null };
+  await show(custom);
+  const trigger = screen.getByRole("button", { name: "Manage processes" });
+  trigger.focus();
+  await act(async () => {
+    fireEvent.click(trigger);
+  });
+  const name = await screen.findByLabelText<HTMLInputElement>("Process name");
+  fireEvent.change(name, { target: { value: "web" } });
+  // The domain can arrive before the first matching process.
+  await show({ ...custom, manual_port: 3123 });
+  await waitFor(() => expect(screen.queryByRole("tab", { hidden: true }) === null).toBe(true));
+  expect(name.isConnected).toBe(true);
+  expect(name.value).toBe("web");
+  await act(async () => {
+    client.setQueryData<ManualProcess[]>(projectKeys.manual(project.id), [
+      { name: "web", command: "npm run dev", port: 3123, serves_domain: true },
+    ]);
+  });
+  await screen.findByRole("tab", { hidden: true });
+  expect(name.isConnected).toBe(true);
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  });
+  await waitFor(() => expect(document.activeElement === trigger).toBe(true));
+});
+
 test("Escape cannot hide a rejected save and the draft stays editable", async () => {
   const pending = Promise.withResolvers<null>();
   await mount([], "en", undefined, () => pending.promise);
@@ -240,8 +269,12 @@ test("Escape cannot hide a rejected save and the draft stays editable", async ()
   expect(saving.hasAttribute("disabled")).toBe(true);
   await waitFor(() => expect(screen.queryByRole("button", { name: "Close" }) === null).toBe(true));
   escape();
+  // Disabling a pending submit clears keyboard focus in the WebView.
+  (document.activeElement as HTMLElement)?.blur();
   pending.reject(new Error("Port in use"));
-  expect((await screen.findByRole("alert")).textContent).toContain("Port in use");
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("Port in use");
+  await waitFor(() => expect(document.activeElement === alert).toBe(true));
   expect(name.value).toBe("Web 日本語");
   expect(command.value).toBe("npm run dev");
   expect(port.value).toBe("03000");
