@@ -1,5 +1,6 @@
 import type { ManualProcess, RustAction } from "@/bindings";
 import {
+  useIsMutating,
   useMutation,
   useMutationState,
   useQuery,
@@ -7,7 +8,7 @@ import {
   type MutationState,
 } from "@tanstack/react-query";
 import * as api from "@/lib/api";
-import { modeKeys, projectKeys } from "@/lib/query-keys";
+import { modeKeys, projectKeys, tunnelKeys } from "@/lib/query-keys";
 import { projectQueries } from "@/lib/queries/projects";
 import { setupKey, type Language } from "@/lib/toolchains";
 import { nativeOctanePollInterval } from "@/lib/native-octane";
@@ -151,18 +152,28 @@ export function useCreateSymfonyProject() {
   });
 }
 
-export function useSetSharingPassword() {
+export function useSetSharingPassword(projectId: string, onError: (error: unknown) => void) {
   const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: ({ projectId, enabled }: { projectId: string; enabled: boolean }) =>
-      api.setSharingPassword(projectId, enabled),
-    onSuccess: (_data, { projectId }) =>
+  const mutationKey = tunnelKeys.password(projectId);
+  const isPending = useIsMutating({ mutationKey }) > 0;
+  const { mutate } = useMutation({
+    mutationKey,
+    mutationFn: (enabled: boolean) => api.setSharingPassword(projectId, enabled),
+    onSettled: () =>
       Promise.all([
         queryClient.invalidateQueries({ queryKey: projectKeys.list() }),
-        queryClient.invalidateQueries({ queryKey: projectKeys.detail(projectId) }),
+        queryClient.invalidateQueries({
+          queryKey: projectKeys.detail(projectId),
+          refetchType: "all",
+        }),
       ]),
+    onError,
   });
+  // A second click can arrive before the controls render as disabled.
+  function change(enabled: boolean) {
+    if (!queryClient.isMutating({ mutationKey })) mutate(enabled);
+  }
+  return { isPending, change };
 }
 
 export function useProjectActivity(enabled: boolean) {

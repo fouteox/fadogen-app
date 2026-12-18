@@ -163,6 +163,7 @@ export default interface Resources {
     "Could not finish installing the update.": "Could not finish installing the update.",
     "Could not load options.": "Could not load options.",
     "Could not load the version catalog.": "Could not load the version catalog.",
+    "Could not verify the sharing password.": "Could not verify the sharing password.",
     "Create": "Create",
     "Create a new server on a cloud provider.": "Create a new server on a cloud provider.",
     "Create a new team to organize your integrations and servers.": "Create a new team to organize your integrations and servers.",

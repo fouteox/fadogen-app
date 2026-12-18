@@ -1,5 +1,5 @@
 import { sharingControls } from "@/lib/project-sharing";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Popover } from "@base-ui/react/popover";
 import { Eye, EyeOff, Globe, LoaderCircle, RefreshCw, Share } from "lucide-react";
@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import type { Project } from "@/bindings";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { useSetSharingPassword } from "@/hooks/queries/use-projects";
+import { useProject, useSetSharingPassword } from "@/hooks/queries/use-projects";
 import { useStartTunnel, useStopTunnel, useTunnelState } from "@/hooks/queries/use-tunnels";
 import { getErrorMessage } from "@/lib/utils";
 import { ShareAssets } from "./share-assets";
@@ -29,31 +29,39 @@ export function ProjectAddress({
 }) {
   const { t } = useTranslation();
   const { id, local_url: url, sharing_password: password } = project;
+  // A failed refresh leaves the previous password in the project cache.
+  const { isRefetchError: unverified, isFetching, refetch } = useProject(id);
   const tunnel = useTunnelState(id);
   const stop = useStopTunnel();
-  const share = useStartTunnel();
-  const build = useStartTunnel(true);
-  const update = useSetSharingPassword();
+  const { start, building } = useStartTunnel(id);
+  const update = useSetSharingPassword(id, (error) =>
+    toast.error(getErrorMessage(error, t("Failed to update password"))),
+  );
 
   const [reveal, setReveal] = useState(false);
+  useLayoutEffect(() => setReveal(false), [password]);
   const setSetup = (value: boolean) => {
     setReveal(false);
     onSetup(value);
   };
   const change = (enabled: boolean) => {
     setReveal(false);
-    update.mutate(
-      { projectId: id, enabled },
-      { onError: (err) => toast.error(getErrorMessage(err, t("Failed to update password"))) },
-    );
+    update.change(enabled);
   };
   const { running, pending, container, canStart } = sharingControls(
     project.mode,
     tunnel,
     ready,
-    update.isPending,
+    update.isPending || unverified,
   );
-  const controls = (
+  const controls = unverified ? (
+    <div role="alert" className="flex flex-wrap items-center gap-2">
+      {t("Could not verify the sharing password.")}
+      <Button size="sm" variant="outline" disabled={isFetching} onClick={() => void refetch()}>
+        {t("Retry")}
+      </Button>
+    </div>
+  ) : (
     <div className="flex flex-wrap items-center gap-1">
       <Switch
         aria-label={t("Password")}
@@ -70,6 +78,7 @@ export function ProjectAddress({
           <Button
             variant="ghost"
             size="icon-sm"
+            disabled={update.isPending}
             aria-label={reveal ? t("Hide password") : t("Show password")}
             onClick={() => setReveal(!reveal)}
           >
@@ -108,7 +117,7 @@ export function ProjectAddress({
           <span role="status" className="flex items-center gap-2 text-sm text-info">
             <LoaderCircle className="size-4 motion-safe:animate-spin" />
             {tunnel.status === "starting"
-              ? build.isPending
+              ? building
                 ? t("Preparing assets for sharing…")
                 : t("Starting tunnel…")
               : t("Stopping sharing…")}
@@ -143,21 +152,20 @@ export function ProjectAddress({
                       <Popover.Title className="font-semibold">
                         {t("Share on the Internet")}
                       </Popover.Title>
-                      <Popover.Description className="text-muted-foreground">
-                        {password
-                          ? t("Visitors need the username user and your password.")
-                          : t("Anyone with the temporary link can access this site.")}
-                      </Popover.Description>
+                      {!unverified && (
+                        <Popover.Description className="text-muted-foreground">
+                          {password
+                            ? t("Visitors need the username user and your password.")
+                            : t("Anyone with the temporary link can access this site.")}
+                        </Popover.Description>
+                      )}
                       {controls}
                       <ShareAssets
                         id={id}
                         canStart={canStart}
                         onStart={(assets) => {
                           setSetup(false);
-                          (assets ? build : share).mutate(id, {
-                            onError: (error) =>
-                              toast.error(getErrorMessage(error, t("Operation failed"))),
-                          });
+                          start(assets);
                         }}
                       />
                     </Popover.Popup>
@@ -194,7 +202,7 @@ export function ProjectAddress({
               label={t("Copy invitation")}
               showLabel
               text={
-                update.isPending
+                update.isPending || unverified
                   ? ""
                   : password
                     ? [tunnel.url, t("Username") + ": user", t("Password") + ": " + password].join(
@@ -217,7 +225,9 @@ export function ProjectAddress({
             </Button>
           </div>
           <div className="flex flex-wrap items-center gap-x-4">
-            <span>{password ? t("Username") + ": user" : t("Anyone with the link")}</span>
+            {!unverified && (
+              <span>{password ? t("Username") + ": user" : t("Anyone with the link")}</span>
+            )}
             {controls}
           </div>
         </div>
