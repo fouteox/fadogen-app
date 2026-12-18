@@ -796,12 +796,14 @@ const servingPhp: PhpVersion = {
   update_available: false,
 };
 test("a local project opens from its row and exposes only the current tunnel link", async () => {
+  const stopped = Promise.withResolvers<null>();
   const proxy = Promise.withResolvers<string>();
   const requests: Array<[string, unknown]> = [];
   const { client, router } = await mount({
     response: (cmd, args) => {
       requests.push([cmd, args]);
       if (cmd === "start_quick_tunnel") return proxy.promise;
+      if (cmd === "stop_quick_tunnel") return stopped.promise;
     },
   });
   const editors: IdeInfo[] = [
@@ -873,6 +875,8 @@ test("a local project opens from its row and exposes only the current tunnel lin
   expect(screen.queryByTitle(active.url) === null).toBe(true);
   expect(requests).toContainEqual(["start_quick_tunnel", { projectId: project.id, build: false }]);
   expect(requests).toContainEqual(["stop_quick_tunnel", { projectId: project.id }]);
+  stopped.resolve(null);
+  await screen.findByRole("button", { name: "Share" });
 });
 
 test("project preferences, PHP, sharing and mode changes use the project that was opened", async () => {
