@@ -14,16 +14,28 @@ func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
     return value
 }
 
-guard let app = NSWorkspace.shared.frontmostApplication,
-      app.executableURL?.lastPathComponent.lowercased() == "fadogen",
-      let value = attribute(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedUIElementAttribute),
-      CFGetTypeID(value) == AXUIElementGetTypeID() else {
-    print("no-focused-element")
+guard let app = NSWorkspace.shared.runningApplications.first(where: { $0.executableURL?.lastPathComponent.lowercased() == "fadogen" }) else {
+    print("no-window")
     exit(0)
 }
-let button = value as! AXUIElement
-let named = [kAXTitleAttribute, kAXDescriptionAttribute].contains {
-    attribute(button, $0) as? String == "Manage processes"
+let root = AXUIElementCreateApplication(app.processIdentifier)
+var items = [root]
+if let current = attribute(root, kAXFocusedUIElementAttribute), CFGetTypeID(current) == AXUIElementGetTypeID() {
+    items.append(current as! AXUIElement)
 }
-let role = attribute(button, kAXRoleAttribute) as? String
-print(role == kAXButtonRole && named ? "focused" : "no-match")
+var visits = 0
+while let item = items.popLast(), visits < 800 {
+    visits += 1
+    let named = [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute].contains {
+        attribute(item, $0) as? String == "Manage processes"
+    }
+    let role = attribute(item, kAXRoleAttribute) as? String
+    if role == kAXButtonRole && named {
+        print(attribute(item, kAXFocusedAttribute) as? Bool == true ? "focused" : "found")
+        exit(0)
+    }
+    if let children = attribute(item, kAXChildrenAttribute) as? [AXUIElement] {
+        items.append(contentsOf: children)
+    }
+}
+print("no-match")

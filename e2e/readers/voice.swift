@@ -20,15 +20,22 @@ func key(_ key: CGKeyCode, _ flags: CGEventFlags) {
 
 let workspace = NSWorkspace.shared
 let action = CommandLine.arguments.last
+let readers = workspace.runningApplications.filter { $0.executableURL?.lastPathComponent == "VoiceOver" }
+let active = workspace.isVoiceOverEnabled || !readers.isEmpty
 if action == "begin" {
-    guard !workspace.isVoiceOverEnabled else { print("already-on"); exit(0) }
-    key(96, .maskCommand)
+    guard !active else { print("already-on"); exit(0) }
+    let launch = Process()
+    launch.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    launch.arguments = ["/System/Library/CoreServices/VoiceOver.app"]
+    try launch.run()
+    launch.waitUntilExit()
+    guard launch.terminationStatus == 0 else { print("failed"); exit(0) }
     print("requested")
 } else if action == "end" {
-    if workspace.isVoiceOverEnabled { key(96, .maskCommand) }
+    if workspace.isVoiceOverEnabled { key(96, .maskCommand) } else { for reader in readers { reader.terminate() } }
     print("finished")
 } else if action == "check" {
-    print(workspace.isVoiceOverEnabled ? "enabled" : "off")
+    print(workspace.isVoiceOverEnabled ? "enabled" : active ? "launched" : "off")
 } else if action == "select" {
     if let front = workspace.frontmostApplication,
        front.bundleIdentifier?.lowercased().contains("voiceover") == true {
@@ -44,7 +51,7 @@ if action == "begin" {
     AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     print("selected")
 } else if action == "copy" {
-    guard workspace.isVoiceOverEnabled,
+    guard active,
           workspace.frontmostApplication?.executableURL?.lastPathComponent.lowercased() == "fadogen" else {
         print("not-active")
         exit(0)
