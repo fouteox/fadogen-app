@@ -42,4 +42,8 @@ outputs=sorted((m.get_geometry().x,m.get_geometry().width,m.get_geometry().heigh
 print("GDK_SCALES",outputs)
 assert outputs==[(0,1440,900,1),(1440,1280,800,2)]
 PY
-if [ "$1" = suite ];then vp run e2e;fi
+if [ "$1" = suite ];then
+  wtype -s 280000 &
+  sleep 1
+  vp run e2e
+fi

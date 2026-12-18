@@ -74,7 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           apt=(sudo apt-get -q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
-          packages=(libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libcap2-bin xdg-utils
+          packages=(wtype libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libcap2-bin xdg-utils
             sway gir1.2-gtk-3.0 python3-gi dbus-daemon gnome-keyring libnss3-tools pkexec polkitd)
           for attempt in 1 2 3; do
             if "${apt[@]}" update && "${apt[@]}" install -y --download-only "${packages[@]}"; then

@@ -62,7 +62,7 @@ export async function wayland(screenshot: (name: string) => Promise<void>) {
        const b=e.getBoundingClientRect();
        return b.left>=-1&&b.right<=innerWidth+1&&b.top>=-1&&b.bottom<=innerHeight+1&&b.width>5&&b.height>5&&e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
      };
-     return JSON.stringify({viewport:[innerWidth,innerHeight],scale:devicePixelRatio,focus:document.hasFocus()&&document.activeElement===port,readable:[port,message,save].every(visible),draft:document.querySelector('[name=name]')?.value==='web'&&document.querySelector('[name=command]')?.value==='npm run dev'&&document.querySelector('[name=domain]')?.checked===true&&message?.textContent?.includes("65535"),overflow:dialog.scrollWidth-dialog.clientWidth});
+     return JSON.stringify({viewport:[innerWidth,innerHeight],scale:devicePixelRatio,foreground:document.hasFocus(),focus:document.activeElement===port,readable:[port,message,save].every(visible),draft:document.querySelector('[name=name]')?.value==='web'&&document.querySelector('[name=command]')?.value==='npm run dev'&&document.querySelector('[name=domain]')?.checked===true&&message?.textContent?.includes("65535"),overflow:dialog.scrollWidth-dialog.clientWidth});
    `);
     if (typeof observed !== "string") throw Error("No display report");
     const web = JSON.parse(observed);
@@ -83,6 +83,7 @@ export async function wayland(screenshot: (name: string) => Promise<void>) {
       current?.focus &&
       active.length === count &&
       web.scale === monitor?.scale &&
+      web.foreground &&
       web.focus &&
       web.draft &&
       web.readable &&
@@ -97,6 +98,18 @@ export async function wayland(screenshot: (name: string) => Promise<void>) {
     );
     await screenshot("wayland-" + label);
   }
+  const before = await browser.execute(
+    "return JSON.stringify([document.hasFocus(),document.activeElement?.name])",
+  );
+  console.info("SEAT before", before);
+  execFileSync("wtype", ["-k", "Tab"], { timeout: 5000 });
+  await delay(500);
+  const tab = await browser.execute("return document.activeElement?.name");
+  console.info("SEAT Tab", tab);
+  if (tab === "domain") {
+    execFileSync("wtype", ["-M", "shift", "-k", "Tab", "-m", "shift"], { timeout: 5000 });
+    await delay(500);
+  } else errors.push("native-tab");
   const move = (target: string) =>
     sway(
       '[title="^Fadogen$"] floating enable, move container to output ' +
