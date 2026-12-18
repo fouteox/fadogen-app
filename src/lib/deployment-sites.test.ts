@@ -4,6 +4,8 @@ import {
   deploymentSitesForServer,
   productionState,
   projectSites,
+  selectedSite,
+  siteServerLabel,
   siteDefaults,
   siteErrors,
 } from "./deployment-sites";
@@ -136,4 +138,14 @@ test("site input respects the server limits before linking", () => {
       id: "a".repeat(48),
     }),
   ).toEqual({});
+});
+
+test("only an implicit target can open the first site", () => {
+  const second = { ...linked, id: "another" };
+  expect(selectedSite([linked, second])).toBe(linked);
+  expect(selectedSite([linked, second], second.id)).toBe(second);
+  expect(selectedSite([linked], second.id)).toBeUndefined();
+  expect(selectedSite([], linked.id)).toBeUndefined();
+  expect(selectedSite([linked], "")).toBeUndefined();
+  expect(siteServerLabel(server)).toBe("srv · 203.0.113.1");
 });

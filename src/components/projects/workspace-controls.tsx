@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import {
   Circle,
   CircleCheck,
+  CircleAlert,
   CircleX,
   PauseCircle,
   LoaderCircle,
@@ -18,7 +19,13 @@ import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import type { ProcessState } from "@/lib/project-workspace";
 import { cn } from "@/lib/utils";
 
-export type IndicatorState = ProcessState | "linked" | "shared" | "unknown" | "unlinked";
+export type IndicatorState =
+  | ProcessState
+  | "linked"
+  | "shared"
+  | "unknown"
+  | "unlinked"
+  | "removing";
 export function StateIcon({ state }: { state: IndicatorState }) {
   const { t } = useTranslation();
   const icons = {
@@ -29,6 +36,7 @@ export function StateIcon({ state }: { state: IndicatorState }) {
     preparing: [LoaderCircle, t("Getting ready"), "text-info motion-safe:animate-spin"],
     compiling: [LoaderCircle, t("Compiling"), "text-info motion-safe:animate-spin"],
     starting: [LoaderCircle, t("Starting"), "text-info motion-safe:animate-spin"],
+    removing: [CircleAlert, t("Removal pending"), "text-warning"],
     linked: [Link2, t("Linked"), "text-info"],
     shared: [Globe, t("Link active"), "text-violet-700 dark:text-violet-300"],
     unlinked: [Circle, t("Server not linked"), "text-muted-foreground"],

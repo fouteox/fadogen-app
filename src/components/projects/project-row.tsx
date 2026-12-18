@@ -144,7 +144,7 @@ function Row({ project, links, state, pending, error, start, stop }: RowProps) {
   const production = {
     unknown: t("Status unavailable"),
     none: t("No server linked"),
-    removing: t("Unlinking site"),
+    removing: [t("Removal pending"), links.pendingDomains?.join(", ")].filter(Boolean).join(" · "),
     linked: links.domains.join(", "),
   }[links.state];
   return (

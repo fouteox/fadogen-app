@@ -70,5 +70,5 @@ test("pod journals prefer PHP and fall back when a selected member disappears", 
 test("a missing observation is distinct from a project without any sites", () => {
   expect(projectIndicator("none")).toBe("unlinked");
   expect(projectIndicator("unknown")).toBe("unknown");
-  expect(projectIndicator("removing")).toBe("starting");
+  expect(projectIndicator("removing")).toBe("removing");
 });

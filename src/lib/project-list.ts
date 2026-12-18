@@ -16,6 +16,7 @@ import { projectUnitPanel, unitTone } from "@/lib/units";
 export interface ProjectLinks {
   state: "unknown" | "none" | "linked" | "removing";
   domains: string[];
+  pendingDomains?: string[];
 }
 
 // Reading the list never initiates SSH connections. A link does not prove a site is live.
@@ -23,10 +24,13 @@ export function projectLinks(projectId: string, sites?: readonly DeploymentSite[
   if (!sites) return { state: "unknown", domains: [] };
   const links = projectSites(projectId, sites);
   if (!links.length) return { state: "none", domains: [] };
-  return {
-    state: links.some((site) => site.removalRequested) ? "removing" : "linked",
-    domains: links.map((site) => site.configuration.domain),
-  };
+  const domains = links.map((site) => site.configuration.domain);
+  const pendingDomains = links
+    .filter((site) => site.removalRequested)
+    .map((site) => site.configuration.domain);
+  return pendingDomains.length
+    ? { state: "removing", domains, pendingDomains }
+    : { state: "linked", domains };
 }
 
 export type RowState = "stopped" | "running" | "starting" | "failed" | "unknown" | "served";

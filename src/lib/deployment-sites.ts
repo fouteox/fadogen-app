@@ -18,6 +18,15 @@ export function projectSites(projectId: string, sites: readonly DeploymentSite[]
   return sites.filter((site) => !site.removed && site.configuration.projectId === projectId);
 }
 
+/** An explicit target must never silently resolve to its neighbour. */
+export function selectedSite(sites: readonly DeploymentSite[], id?: string) {
+  return id === undefined ? sites[0] : sites.find((site) => site.id === id);
+}
+
+export function siteServerLabel(server: Server) {
+  return [server.name, server.ip].filter(Boolean).join(" · ");
+}
+
 /** Propose unused labels and port pairs even while another site is being removed. */
 export function siteDefaults(name: string, serverId: string, sites: readonly DeploymentSite[]) {
   const targets = deploymentSitesForServer(serverId, sites).map(({ site }) => site.configuration);

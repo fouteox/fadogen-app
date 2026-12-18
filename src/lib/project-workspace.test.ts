@@ -8,8 +8,10 @@ import {
   serverIndicator,
 } from "./project-workspace";
 
-test("only explicit spaces and string site identifiers are used", () => {
-  expect(projectSearch({ space: "other", site: 9 })).toEqual({ space: undefined, site: undefined });
+test("an invalid target stays distinct from a missing search parameter", () => {
+  expect(projectSearch({ space: "other", site: 9 })).toEqual({ space: undefined, site: "" });
+  expect(projectSearch({ space: "production" }).site).toBeUndefined();
+  expect(projectSearch({ site: ["first", "second"] }).site).toBe("");
   expect(projectSearch({ space: "production", site: "first" })).toEqual({
     space: "production",
     site: "first",

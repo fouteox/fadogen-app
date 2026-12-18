@@ -82,6 +82,6 @@ export function podJournal(observed: UnitStatus[] | null, identity?: string, sel
 
 export function projectIndicator(state: ProjectLinks["state"]) {
   return (
-    { linked: "linked", none: "unlinked", removing: "starting", unknown: "unknown" } as const
+    { linked: "linked", none: "unlinked", removing: "removing", unknown: "unknown" } as const
   )[state];
 }
