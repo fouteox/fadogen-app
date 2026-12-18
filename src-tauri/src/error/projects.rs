@@ -64,7 +64,7 @@ impl ErrorInfo for ProjectError {
             ),
             Self::RustMissingXcodeTools => (
                 "rustMissingXcodeTools",
-                "Rust needs the Xcode Command Line Tools. Choose Set up Rust on the project page to install them.",
+                "Rust needs the Xcode Command Line Tools. Open Rust in the sidebar to install them.",
                 ErrorArgs::None {},
             ),
             Self::RustMissingCc => (
@@ -79,7 +79,7 @@ impl ErrorInfo for ProjectError {
             ),
             Self::RustOutdated { minimum } => (
                 "rustOutdated",
-                "This project requires Rust {{minimum}} or later. Choose Set up Rust on the project page to update it.",
+                "This project requires Rust {{minimum}} or later. Open Rust in the sidebar to update it.",
                 ErrorArgs::Minimum {
                     minimum: minimum.clone(),
                 },

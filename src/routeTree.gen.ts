@@ -11,11 +11,13 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as GarageRouteImport } from './routes/garage'
+import { Route as GoRouteImport } from './routes/go'
 import { Route as IntegrationsRouteImport } from './routes/integrations'
 import { Route as JsRouteImport } from './routes/js'
 import { Route as MailRouteImport } from './routes/mail'
 import { Route as PhpRouteImport } from './routes/php'
 import { Route as ReverbRouteImport } from './routes/reverb'
+import { Route as RustRouteImport } from './routes/rust'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as TypesenseRouteImport } from './routes/typesense'
 import { Route as CachesIndexRouteImport } from './routes/caches/index'
@@ -38,6 +40,11 @@ const IndexRoute = IndexRouteImport.update({
 const GarageRoute = GarageRouteImport.update({
   id: '/garage',
   path: '/garage',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const GoRoute = GoRouteImport.update({
+  id: '/go',
+  path: '/go',
   getParentRoute: () => rootRouteImport,
 } as any)
 const IntegrationsRoute = IntegrationsRouteImport.update({
@@ -63,6 +70,11 @@ const PhpRoute = PhpRouteImport.update({
 const ReverbRoute = ReverbRouteImport.update({
   id: '/reverb',
   path: '/reverb',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RustRoute = RustRouteImport.update({
+  id: '/rust',
+  path: '/rust',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SettingsRoute = SettingsRouteImport.update({
@@ -134,11 +146,13 @@ const TeamsIdRoute = TeamsIdRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/garage': typeof GarageRoute
+  '/go': typeof GoRoute
   '/integrations': typeof IntegrationsRoute
   '/js': typeof JsRoute
   '/mail': typeof MailRoute
   '/php': typeof PhpRoute
   '/reverb': typeof ReverbRoute
+  '/rust': typeof RustRoute
   '/settings': typeof SettingsRoute
   '/typesense': typeof TypesenseRoute
   '/caches/$id': typeof CachesIdRoute
@@ -156,11 +170,13 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/garage': typeof GarageRoute
+  '/go': typeof GoRoute
   '/integrations': typeof IntegrationsRoute
   '/js': typeof JsRoute
   '/mail': typeof MailRoute
   '/php': typeof PhpRoute
   '/reverb': typeof ReverbRoute
+  '/rust': typeof RustRoute
   '/settings': typeof SettingsRoute
   '/typesense': typeof TypesenseRoute
   '/caches/$id': typeof CachesIdRoute
@@ -179,11 +195,13 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/garage': typeof GarageRoute
+  '/go': typeof GoRoute
   '/integrations': typeof IntegrationsRoute
   '/js': typeof JsRoute
   '/mail': typeof MailRoute
   '/php': typeof PhpRoute
   '/reverb': typeof ReverbRoute
+  '/rust': typeof RustRoute
   '/settings': typeof SettingsRoute
   '/typesense': typeof TypesenseRoute
   '/caches/$id': typeof CachesIdRoute
@@ -203,11 +221,13 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/garage'
+    | '/go'
     | '/integrations'
     | '/js'
     | '/mail'
     | '/php'
     | '/reverb'
+    | '/rust'
     | '/settings'
     | '/typesense'
     | '/caches/$id'
@@ -225,11 +245,13 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/garage'
+    | '/go'
     | '/integrations'
     | '/js'
     | '/mail'
     | '/php'
     | '/reverb'
+    | '/rust'
     | '/settings'
     | '/typesense'
     | '/caches/$id'
@@ -247,11 +269,13 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/garage'
+    | '/go'
     | '/integrations'
     | '/js'
     | '/mail'
     | '/php'
     | '/reverb'
+    | '/rust'
     | '/settings'
     | '/typesense'
     | '/caches/$id'
@@ -270,11 +294,13 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   GarageRoute: typeof GarageRoute
+  GoRoute: typeof GoRoute
   IntegrationsRoute: typeof IntegrationsRoute
   JsRoute: typeof JsRoute
   MailRoute: typeof MailRoute
   PhpRoute: typeof PhpRoute
   ReverbRoute: typeof ReverbRoute
+  RustRoute: typeof RustRoute
   SettingsRoute: typeof SettingsRoute
   TypesenseRoute: typeof TypesenseRoute
   CachesIdRoute: typeof CachesIdRoute
@@ -304,6 +330,13 @@ declare module '@tanstack/react-router' {
       path: '/garage'
       fullPath: '/garage'
       preLoaderRoute: typeof GarageRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/go': {
+      id: '/go'
+      path: '/go'
+      fullPath: '/go'
+      preLoaderRoute: typeof GoRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/integrations': {
@@ -339,6 +372,13 @@ declare module '@tanstack/react-router' {
       path: '/reverb'
       fullPath: '/reverb'
       preLoaderRoute: typeof ReverbRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/rust': {
+      id: '/rust'
+      path: '/rust'
+      fullPath: '/rust'
+      preLoaderRoute: typeof RustRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings': {
@@ -438,11 +478,13 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   GarageRoute: GarageRoute,
+  GoRoute: GoRoute,
   IntegrationsRoute: IntegrationsRoute,
   JsRoute: JsRoute,
   MailRoute: MailRoute,
   PhpRoute: PhpRoute,
   ReverbRoute: ReverbRoute,
+  RustRoute: RustRoute,
   SettingsRoute: SettingsRoute,
   TypesenseRoute: TypesenseRoute,
   CachesIdRoute: CachesIdRoute,
