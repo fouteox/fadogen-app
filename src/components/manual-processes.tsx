@@ -243,15 +243,21 @@ export function ManualProcesses({
               </label>
             </div>
           </fieldset>
-          {submitted && issue && (
-            <p id={errorId} role="alert" className="text-sm text-destructive">
-              {issue.reason === "required"
+          {/* Orca announces updates to an existing alert on WebKitGTK. */}
+          <p
+            id={errorId}
+            role="alert"
+            aria-atomic="true"
+            className="text-sm text-destructive empty:absolute"
+          >
+            {submitted &&
+              issue &&
+              (issue.reason === "required"
                 ? t("This field is required.")
                 : issue.reason === "reserved"
                   ? t("Use a process name without control characters or the dev: prefix.")
-                  : t("Enter a port between 1 and 65535.")}
-            </p>
-          )}
+                  : t("Enter a port between 1 and 65535."))}
+          </p>
           {form.stopsProcess && (
             <p role="status" className="text-sm text-warning">
               {editor.original?.serves_domain
