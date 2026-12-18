@@ -38,8 +38,10 @@ jobs:
         include:
           - platform: linux
             runner: ubuntu-26.04
-          - platform: labels
-            runner: ubuntu-26.04
+          - platform: linux24
+            runner: ubuntu-24.04
+          - platform: windows
+            runner: windows-2025
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/edge-readers'
     name: e2e (${{ matrix.platform }})
     # Pinned images rather than -latest, so a new image is a reviewed change.
@@ -58,7 +60,6 @@ jobs:
       # store and trust store, which only a runner thrown away after the job
       # may undergo. e2e/wdio.conf.ts refuses to start without it.
       FADOGEN_DISPOSABLE_E2E: "1"
-      ORCA_VARIANT: ${{ matrix.platform }}
       FADOGEN_E2E_READERS: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/edge-readers' && '1' || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
