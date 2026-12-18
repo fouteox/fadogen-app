@@ -19,9 +19,14 @@ fn executable() -> String {
 
 /// The shell launcher is only installed for an SDK managed by Fadogen.
 /// Skip that launcher when looking for an independent Go installation.
-fn system_go(path: &OsStr, shims: &Path) -> Option<PathBuf> {
+pub(super) fn system_go(path: &OsStr, shims: &Path) -> Option<PathBuf> {
     let dirs = env::split_paths(path).filter(|p| p.is_absolute() && p != shims);
-    which::which_in("go", Some(env::join_paths(dirs).ok()?), shims).ok()
+    let search = env::join_paths(dirs).ok()?;
+    // An empty search path makes which look in the working directory, here the shims.
+    if search.is_empty() {
+        return None;
+    }
+    which::which_in("go", Some(search), shims).ok()
 }
 
 async fn install(storage: &Path) -> Result<()> {
@@ -62,13 +67,17 @@ async fn install(storage: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn managed_go(storage: &Path) -> PathBuf {
+    storage.join("go").join("bin").join(executable())
+}
+
 async fn resolve(storage: &Path, shims: &Path, path: &OsStr) -> Result<PathBuf> {
     if let Some(binary) = system_go(path, shims) {
         return Ok(binary);
     }
     static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = INSTALL.lock().await;
-    let binary = storage.join("go/bin").join(executable());
+    let binary = managed_go(storage);
     if !binary.is_file() {
         tokio::fs::create_dir_all(storage).await?;
         install(storage).await?;

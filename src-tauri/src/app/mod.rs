@@ -160,6 +160,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::projects::get_project,
             crate::commands::projects::update_project,
             crate::commands::projects::detect_project_server,
+            crate::commands::projects::get_compiler,
             crate::commands::projects::prepare_project_rust,
             crate::commands::projects::prepare_project_go,
             crate::commands::project_processes::project_activity,
