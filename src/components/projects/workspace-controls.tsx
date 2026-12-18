@@ -25,7 +25,7 @@ export function StateIcon({ state }: { state: IndicatorState }) {
     stopped: [Circle, t("Stopped"), "text-muted-foreground"],
     paused: [PauseCircle, t("Paused while sharing"), "text-warning"],
     exited: [CircleX, t("Failed"), "text-destructive"],
-    preparing: [LoaderCircle, t("Preparing"), "text-info motion-safe:animate-spin"],
+    preparing: [LoaderCircle, t("Getting ready"), "text-info motion-safe:animate-spin"],
     compiling: [LoaderCircle, t("Compiling"), "text-info motion-safe:animate-spin"],
     starting: [LoaderCircle, t("Starting"), "text-info motion-safe:animate-spin"],
     linked: [Link2, t("Linked"), "text-info"],
