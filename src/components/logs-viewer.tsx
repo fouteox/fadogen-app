@@ -5,7 +5,11 @@ import { GlassIconButton } from "@/components/glass-icon-button";
 
 interface LogsViewerProps {
   logs: string[];
-  position?: { name: string; offsets: Map<string, number> };
+  position?: {
+    name: string;
+    offsets: Map<string, number>;
+    onFollowChange?: (following: boolean) => void;
+  };
   region?: RefObject<HTMLDivElement | null>;
   onClear?: () => void;
   title?: string;
@@ -35,6 +39,7 @@ export function LogsViewer({
     if (!el || !offsets || !name) return;
     if (noLogs) offsets.delete(name);
     const top = offsets.get(name);
+    follow.current = true;
     if (top !== undefined) {
       el.scrollTop = top;
       follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
@@ -80,10 +85,12 @@ export function LogsViewer({
         tabIndex={0}
         onScroll={(event) => {
           const el = event.currentTarget;
+          const wasFollowing = follow.current;
           follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
           if (offsets && name) {
             if (follow.current) offsets.delete(name);
             else offsets.set(name, el.scrollTop);
+            if (wasFollowing !== follow.current) position?.onFollowChange?.(follow.current);
           }
         }}
         className={

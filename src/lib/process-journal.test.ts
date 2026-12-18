@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { ProcessView, Project } from "@/bindings";
 import { projectFixture } from "@/test/project";
 import { projectProcesses } from "./project-workspace";
-import { processJournal } from "./process-journal";
+import { observeJournal, processJournal } from "./process-journal";
 
 const project: Project = { ...projectFixture(), server: "laravel-rust" };
 const queue: ProcessView = { name: "dev:queue", status: { state: "running" }, output: ["job"] };
@@ -44,4 +44,47 @@ test("diagnostics replace build progress only for the failed server", () => {
   expect(worker.problem).toBeUndefined();
   expect(worker.canControl).toBe(true);
   expect(worker.output).toEqual(queue.output);
+});
+
+test("every process keeps its own start across phases and resets on the next attempt", () => {
+  const name = "dev:server";
+  const first = observeJournal(
+    {
+      starts: new Map(),
+      snapshots: new Map(),
+      offsets: new Map([
+        [name, 90],
+        ["queue", 40],
+      ]),
+    },
+    [
+      { name, state: "preparing" },
+      { name: "queue", state: "running" },
+    ],
+    1200,
+    1000,
+  );
+  expect(first.starts.get(name)).toBe(1000);
+  expect(first.offsets.has(name)).toBe(false);
+  expect(first.offsets.get("queue")).toBe(40);
+  first.offsets.set(name, 70);
+  const compiling = observeJournal(
+    first,
+    [
+      { name, state: "compiling" },
+      { name: "queue", state: "starting" },
+    ],
+    5000,
+  );
+  expect(compiling.starts.get(name)).toBe(1000);
+  expect(compiling.starts.get("queue")).toBe(5000);
+  expect(compiling.offsets.get(name)).toBe(70);
+  const binding = observeJournal(compiling, [{ name, state: "starting" }], 7000);
+  expect(binding.starts.get(name)).toBe(1000);
+  expect(binding.starts.has("queue")).toBe(false);
+  const done = observeJournal(binding, [{ name, state: "running" }], 9000);
+  expect(done.starts.size).toBe(0);
+  const fresh = observeJournal(done, [{ name, state: "compiling" }], 10000);
+  expect(fresh.starts.get(name)).toBe(10000);
+  expect(fresh.offsets.has(name)).toBe(false);
 });

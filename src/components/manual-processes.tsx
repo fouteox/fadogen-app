@@ -9,7 +9,7 @@ import {
   useProcessAction,
   useProjectProcesses,
 } from "@/hooks/queries/use-projects";
-import { manualProcessEdit, type ProcessDraft } from "@/lib/manual-process";
+import { manualProcessEdit, manualProcessIssue, type ProcessDraft } from "@/lib/manual-process";
 import { getErrorMessage } from "@/lib/utils";
 
 type Editor =
@@ -60,11 +60,9 @@ export function ManualProcesses({
     }
   }, [editor]);
   const errorId = useId();
-  const [invalid, setInvalid] = useState<{ field: string; message: string }>();
-  const validation = (field: string) =>
-    invalid?.field === field ? { "aria-invalid": true, "aria-describedby": errorId } : {};
+  const [submitted, setSubmitted] = useState(false);
   const close = () => {
-    setInvalid(undefined);
+    setSubmitted(false);
     setEditor(undefined);
     edit.reset();
     if (addingFirst) onDismiss?.();
@@ -74,13 +72,13 @@ export function ManualProcesses({
     editor?.kind === "form"
       ? manualProcessEdit(editor.draft, editor.original, views.isSuccess ? views.data : undefined)
       : undefined;
+  const issue = form && manualProcessIssue(form);
+  const validation = (field: string) =>
+    submitted && issue?.field === field
+      ? { "aria-invalid": true, "aria-describedby": errorId }
+      : {};
   const update = (patch: Partial<ProcessDraft>) => {
     if (editor?.kind !== "form") return;
-    if (
-      invalid &&
-      (invalid.field in patch || (invalid.field === "port" && "serves_domain" in patch))
-    )
-      setInvalid(undefined);
     setEditor({ ...editor, draft: { ...editor.draft, ...patch } });
   };
   return (
@@ -163,19 +161,13 @@ export function ManualProcesses({
           onSubmit={(event) => {
             event.preventDefault();
             if (edit.isPending || form.unchanged) return;
-            const { name, command } = form.process;
-            function reject(field: string, message: string) {
-              setInvalid({ field, message });
-              event.currentTarget.querySelector<HTMLInputElement>(`[name="${field}"]`)?.focus();
+            if (issue) {
+              setSubmitted(true);
+              event.currentTarget
+                .querySelector<HTMLInputElement>(`[name="${issue.field}"]`)
+                ?.focus();
+              return;
             }
-            if (!name) return reject("name", t("This field is required."));
-            if (name.startsWith("dev:") || /\p{Cc}/u.test(name))
-              return reject(
-                "name",
-                t("Use a process name without control characters or the dev: prefix."),
-              );
-            if (!command) return reject("command", t("This field is required."));
-            if (form.invalidPort) return reject("port", t("Enter a port between 1 and 65535."));
             edit.mutate(
               {
                 previous: editor.original?.name ?? null,
@@ -229,9 +221,13 @@ export function ManualProcesses({
               {t("Serve on the project domain")}
             </label>
           </fieldset>
-          {invalid && (
+          {submitted && issue && (
             <p id={errorId} role="alert" className="text-sm text-destructive">
-              {invalid.message}
+              {issue.reason === "required"
+                ? t("This field is required.")
+                : issue.reason === "reserved"
+                  ? t("Use a process name without control characters or the dev: prefix.")
+                  : t("Enter a port between 1 and 65535.")}
             </p>
           )}
           {form.stopsProcess && (

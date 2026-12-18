@@ -39,6 +39,10 @@ async function mount(
       stored = [(args as { process: ManualProcess }).process];
       return null;
     }
+    if (cmd === "restart_native_octane_server") {
+      calls.push([cmd, args]);
+      return { state: "running", port: 17011 };
+    }
     if (cmd === "detect_installed_ides") return [];
     if (cmd === "start_project_processes" || cmd === "stop_project_processes") {
       calls.push([cmd, args]);
@@ -85,7 +89,7 @@ test("a single start runs the stack and keeps process logs separate", async () =
   fireEvent.click(screen.getByRole("tab", { name: /Queue worker/ }));
   expect(await screen.findByText("queue crashed")).toBeTruthy();
   expect(screen.queryByText("listening on loopback")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+  fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
   await waitFor(() =>
     expect(screen.queryByRole("tab", { name: /Queue worker/ }) === null).toBe(true),
   );
@@ -217,4 +221,87 @@ test("Escape cannot hide a rejected save and the draft stays editable", async ()
     escape();
   });
   await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
+});
+
+test("the project controls name the whole group while the journal targets only the failed server", async () => {
+  const { calls } = await mount([
+    {
+      name: "dev:server",
+      status: { state: "exited", reason: "exit 1" },
+      output: ["error: failed"],
+    },
+    { name: "dev:queue", status: { state: "running" }, output: ["Ready"] },
+  ]);
+  expect(screen.getByRole("button", { name: "Stop all" }).textContent).toBe("Stop all");
+  expect(screen.getByRole("button", { name: "Start all" }).textContent).toBe("Start all");
+  expect(screen.getByText("Running processes will stay active.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Start server" }));
+  await screen.findByRole("button", { name: "Stop server" });
+  expect(calls).toEqual([["start_project_processes", { id: "shop", name: "dev:server" }]]);
+});
+
+test("production preserves the selected process and the server progress summary", async () => {
+  const { show, client } = await mount([
+    { name: "dev:server", status: { state: "starting" }, output: ["Building [===> ] 7/40: app"] },
+    { name: "dev:queue", status: { state: "running" }, output: ["Job complete"] },
+  ]);
+  fireEvent.click(screen.getByRole("tab", { name: /Queue worker/ }));
+  expect(screen.getByText("7 of 40 steps")).toBeTruthy();
+  expect(screen.getByRole("timer")).toBeTruthy();
+  show(project, "production");
+  await screen.findByText("No server linked", { selector: "h2" });
+  show(project, "development");
+  await screen.findByRole("tab", { name: /Queue worker/, selected: true });
+  expect(screen.getByText("Job complete")).toBeTruthy();
+  expect(screen.getByText("7 of 40 steps")).toBeTruthy();
+  client.setQueryData<ProcessView[]>(projectKeys.processes(project.id), [
+    { name: "dev:server", status: { state: "running" }, output: ["ready"] },
+    { name: "dev:queue", status: { state: "running" }, output: ["Job complete"] },
+  ]);
+  await waitFor(() => expect(screen.queryByRole("timer") === null).toBe(true));
+  expect(screen.queryByText("7 of 40 steps") === null).toBe(true);
+});
+
+test("an Octane exit exposes its output and retries only this project's server", async () => {
+  const { show, calls, client } = await mount([]);
+  client.setQueryData(projectKeys.nativeOctane(project.id), {
+    state: "exited",
+    status: "exit 1",
+    output: ["Cannot bind to port 17011"],
+  });
+  show({ ...project, server: "php", octane: true }, "development");
+  await screen.findByText("Cannot bind to port 17011");
+  expect(screen.queryByText("Add a process to follow its output here.") === null).toBe(true);
+  expect(screen.getByRole("button", { name: "Copy logs" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Restart Octane" }));
+  await screen.findByText("Running on port 17011");
+  expect(calls).toEqual([["restart_native_octane_server", { id: project.id }]]);
+  expect(screen.queryByText("Cannot bind to port 17011") === null).toBe(true);
+  expect(screen.queryByRole("alert") === null).toBe(true);
+});
+
+test("returning through production keeps a frozen reading offset until resuming live output", async () => {
+  const page = (output: string[]): ProcessView[] => [
+    { name: "dev:server", status: { state: "running" }, output },
+    { name: "dev:queue", status: { state: "running" }, output: ["Job complete"] },
+  ];
+  const { show, client } = await mount(page(["first request", "second request"]));
+  const logs = screen.getByRole("region", { name: "Logs" });
+  Object.defineProperties(logs, { scrollHeight: { value: 600 }, clientHeight: { value: 200 } });
+  logs.scrollTop = 70;
+  fireEvent.scroll(logs);
+  fireEvent.click(screen.getByRole("tab", { name: /Queue worker/ }));
+  show(project, "production");
+  await screen.findByText("No server linked", { selector: "h2" });
+  client.setQueryData<ProcessView[]>(
+    projectKeys.processes(project.id),
+    page(["second request", "new request"]),
+  );
+  show(project, "development");
+  fireEvent.click(await screen.findByRole("tab", { name: /Server/ }));
+  await screen.findByText("first request");
+  expect(screen.queryByText("new request") === null).toBe(true);
+  fireEvent.click(await screen.findByRole("button", { name: "Show latest logs" }));
+  await screen.findByText("new request");
+  expect(screen.queryByText("first request") === null).toBe(true);
 });

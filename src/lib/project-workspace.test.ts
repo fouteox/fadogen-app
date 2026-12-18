@@ -99,3 +99,19 @@ test("Rust and Go errors include a copyable location and clear on a successful r
     "running",
   );
 });
+
+test("Air reports compilation without a fractional estimate and then waits for the port", () => {
+  const lines = ["building...", "example.org/test"];
+  const building = buildDetails(lines);
+  expect(serverIndicator("starting", building)).toBe("compiling");
+  expect(building.progress).toBeUndefined();
+  const running = buildDetails([...lines, "running..."]);
+  expect(serverIndicator("starting", running)).toBe("starting");
+  expect(serverIndicator("running", running)).toBe("running");
+  expect(
+    serverIndicator(
+      "starting",
+      buildDetails(["Compiling shop", "building...", "main.go:1:5: undefined: shop"]),
+    ),
+  ).toBe("exited");
+});
