@@ -138,6 +138,7 @@ export async function probeReaders(variant: string) {
     throw new Error("Reader diagnostic restricted to manual-app on the disposable audit branch");
   }
 
+  await browser.execute(`document.body.dataset.probe = "${variant}";`);
   // Raw reader logs stay in a private temporary directory outside the uploaded artifacts.
   const dir = mkdtempSync(path.join(tmpdir(), "fadogen-reader-"));
   const file = path.join(dir, "speech.log");

@@ -71,7 +71,6 @@ export function ManualProcesses({
     if (edit.error && document.activeElement === document.body) editFailure.current?.focus();
   }, [edit.error]);
   const [submitted, setSubmitted] = useState(false);
-  const [portAttempt, setPortAttempt] = useState(0);
   const close = () => {
     setSubmitted(false);
     setEditor(undefined);
@@ -173,26 +172,50 @@ export function ManualProcesses({
             event.preventDefault();
             if (edit.isPending || form.unchanged) return;
             if (issue) {
-              // Orca needs a new accessible object when Enter submits from the invalid port.
-              const focusedPort =
+              // Screen readers need the description in the DOM before focus moves.
+              const port =
                 issue.field === "port"
                   ? event.currentTarget.querySelector<HTMLInputElement>('input[name="port"]:focus')
                   : null;
-              flushSync(() => {
-                if (focusedPort) setPortAttempt((attempt) => attempt + 1);
-                setSubmitted(true);
-              });
-              const target = event.currentTarget.querySelector<HTMLInputElement>(
-                `[name="${issue.field}"]`,
-              );
-              if (focusedPort) {
-                target?.setSelectionRange(
-                  focusedPort.selectionStart,
-                  focusedPort.selectionEnd,
-                  focusedPort.selectionDirection ?? undefined,
-                );
+              const variant = document.body.dataset.probe;
+              if (port) {
+                if (variant === "hide") {
+                  port.hidden = true;
+                  port.getBoundingClientRect();
+                  port.hidden = false;
+                } else if (variant === "display") {
+                  port.style.display = "none";
+                  port.getBoundingClientRect();
+                  port.style.display = "";
+                } else if (variant === "frame") {
+                  port.hidden = true;
+                  port.getBoundingClientRect();
+                } else if (variant === "inert") {
+                  port.inert = true;
+                  port.getBoundingClientRect();
+                  port.inert = false;
+                } else if (variant === "role") {
+                  port.blur();
+                  port.setAttribute("role", "searchbox");
+                  port.getBoundingClientRect();
+                  port.removeAttribute("role");
+                } else if (variant === "visibility") {
+                  port.style.visibility = "hidden";
+                  port.getBoundingClientRect();
+                  port.style.visibility = "";
+                }
               }
-              target?.focus();
+              flushSync(() => setSubmitted(true));
+              if (port && variant === "frame") {
+                requestAnimationFrame(() => {
+                  port.hidden = false;
+                  port.focus();
+                });
+                return;
+              }
+              event.currentTarget
+                .querySelector<HTMLInputElement>(`[name="${issue.field}"]`)
+                ?.focus();
               return;
             }
             edit.mutate(
@@ -239,7 +262,6 @@ export function ManualProcesses({
                 <span className="text-muted-foreground"> · 1-65535</span>
               </label>
               <Input
-                key={portAttempt}
                 id={`${fieldId}-port`}
                 name="port"
                 inputMode="numeric"
