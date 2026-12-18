@@ -1066,6 +1066,7 @@ test("editor discovery retries and Octane uses the active project's id", async (
   const { client, calls } = await mount({
     response: (cmd, args) => {
       if (cmd === "detect_installed_ides" && ++scans === 1) return response.promise;
+      if (cmd === "get_native_octane_state") return { state: "stopped" };
       if (cmd === "set_project_octane") {
         request = args;
         return { ...project, octane: true };
@@ -1159,4 +1160,55 @@ test("the project toolbar opens production for the selected project and team", a
   fireEvent.click(screen.getByRole("radio", { name: /Development/ }));
   await screen.findByTitle(project.local_url);
   expect(screen.queryByTitle(deployed.image)).toBeNull();
+});
+
+test("a watched project that disappears while open loses its controls", async () => {
+  const local: Project = { ...project, server: "laravel-rust" };
+  const { client, calls } = await mount({
+    response: (cmd) => {
+      if (cmd === "get_project")
+        throw {
+          kind: "projectNotFound",
+          message: "Project not found: {{id}}",
+          args: { id: local.id },
+        };
+      if (cmd === "project_proxy_notice") return null;
+    },
+  });
+  client.removeQueries({ queryKey: phpKeys.versions() });
+  client.setQueryData(projectKeys.list(), [local]);
+  client.setQueryData(projectKeys.detail(local.id), local);
+  await screen.findByText(local.local_url);
+  await go(/app.dev.localhost/, local.name);
+  await screen.findByRole("button", { name: "Start" });
+  expect(calls).not.toContain("list_php_versions");
+  await client.invalidateQueries({ queryKey: projectKeys.detail(local.id) });
+  await screen.findByText("Project Not Found");
+  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+  fireEvent.click(within(screen.getByRole("main")).getByRole("link", { name: "Projects" }));
+  await screen.findByText(local.local_url);
+});
+
+test("a failed PHP lookup can be retried inside the workspace", async () => {
+  let failed = true;
+  const { client } = await mount({
+    response: (cmd) => {
+      if (cmd === "list_php_versions") {
+        if (failed) throw new Error("offline");
+        return [servingPhp];
+      }
+      if (cmd === "project_proxy_notice") return null;
+    },
+  });
+  client.removeQueries({ queryKey: phpKeys.versions() });
+  client.setQueryData(projectKeys.detail(project.id), project);
+  client.setQueryData(projectKeys.list(), [project]);
+  await screen.findByText(project.local_url);
+  await go(/app.dev.localhost/, project.name);
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  expect(button("Open site").hasAttribute("disabled")).toBe(true);
+  failed = false;
+  fireEvent.click(retry);
+  await screen.findByRole("combobox", { name: "PHP" });
+  await waitFor(() => expect(button("Open site").hasAttribute("disabled")).toBe(false));
 });

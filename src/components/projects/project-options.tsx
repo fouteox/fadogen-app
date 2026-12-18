@@ -56,8 +56,23 @@ function ProxyHint({ id }: { id: string }) {
 
 function PhpChoice({ project }: { project: Project }) {
   const { t } = useTranslation();
-  const { data: versions = [] } = usePhpVersions();
+  const { data: versions = [], error, refetch, isFetching } = usePhpVersions();
   const update = useUpdateProject();
+  if (error) {
+    return (
+      <div role="alert" className="flex min-w-0 items-center gap-1">
+        <span
+          className="truncate text-destructive"
+          title={getErrorMessage(error, t("Operation failed"))}
+        >
+          PHP · {t("Status unavailable")}
+        </span>
+        <Button size="sm" variant="outline" disabled={isFetching} onClick={() => void refetch()}>
+          {t("Retry")}
+        </Button>
+      </div>
+    );
+  }
   const value =
     project.php_version === "default"
       ? (versions.find((v) => v.is_default)?.version ?? t("Default"))
