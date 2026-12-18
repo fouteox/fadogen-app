@@ -549,28 +549,82 @@ for (const [title, service] of [
     },
   );
 }
-test("the project link keeps its URL as the process starts, runs and stops", async () => {
-  const { client } = await mount();
+test("project list actions start, open and stop just the chosen project without reading logs", async () => {
+  const requests: Array<[string, unknown]> = [];
+  let running = false;
+  const { client } = await mount({
+    response: (cmd, args) => {
+      requests.push([cmd, args]);
+      if (cmd === "start_project_processes" || cmd === "stop_project_processes") {
+        running = cmd === "start_project_processes";
+        return null;
+      }
+      if (cmd === "project_activity")
+        return running ? { [project.id]: { compiled: { state: "running" }, ports: {} } } : {};
+    },
+  });
+  const local: Project = { ...project, server: "laravel-go" };
+  const longName = "another-project-with-a-very-long-name-to-test-the-list";
   await act(async () => {
-    const local: Project = { ...project, server: "laravel-go" };
+    client.setQueryData(projectKeys.list(), [
+      local,
+      { ...local, id: "another", name: longName, local_url: "https://another.dev.localhost" },
+    ]);
+    client.setQueryData(projectKeys.activity(), {});
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Start app" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Open site app" }));
+  await waitFor(() =>
+    expect(requests.some(([cmd]) => cmd === "plugin:opener|open_url")).toBe(true),
+  );
+  fireEvent.click(button("Stop app"));
+  await screen.findByRole("button", { name: "Start app" });
+  expect(button("Start " + longName).hasAttribute("disabled")).toBe(false);
+  expect(
+    requests.filter(
+      ([cmd]) => cmd.endsWith("project_processes") || cmd === "plugin:opener|open_url",
+    ),
+  ).toEqual([
+    ["start_project_processes", { id: project.id, name: null }],
+    ["plugin:opener|open_url", expect.objectContaining({ url: project.local_url })],
+    ["stop_project_processes", { id: project.id, name: null }],
+  ]);
+  expect(requests.some(([cmd]) => cmd === "list_http_sites")).toBe(false);
+});
+
+test("project and production links stay reachable while processes start, run and stop", async () => {
+  const { client } = await mount();
+  const local: Project = { ...project, server: "laravel-rust" };
+  await act(async () => {
     client.setQueryData(projectKeys.list(), [local]);
     client.setQueryData(projectKeys.activity(), {
       [project.id]: { compiled: { state: "starting" }, ports: {} },
     });
   });
-  const link = await screen.findByRole("link", { name: /app.dev.localhost.*Starting/ });
+  const link = await screen.findByRole("link", { name: /app.dev.localhost/ });
+  const development = await screen.findByRole("link", { name: /Development.*Starting/ });
+  const production = screen.getByRole("link", { name: /Production.*No server linked/ });
+  expect(development.getAttribute("href")).toBe(`/projects/${project.id}?space=development`);
+  expect(production.getAttribute("href")).toBe(`/projects/${project.id}?space=production`);
+  expect(button("Open site app").hasAttribute("disabled")).toBe(true);
   await act(async () => {
     client.setQueryData(projectKeys.activity(), {
       [project.id]: { compiled: { state: "running" }, ports: {} },
     });
+    client.setQueryData(tunnelKeys.statuses(), {
+      [project.id]: { status: "running", url: "https://preview.example.org" },
+    });
   });
-  await waitFor(() => expect(link.textContent).toContain("Running"));
+  await waitFor(() => expect(development.textContent?.includes("Running")).toBe(true));
+  await screen.findByText("Public");
+  expect(button("Open site app").hasAttribute("disabled")).toBe(false);
   await act(async () => {
     client.setQueryData(projectKeys.activity(), {});
   });
-  await waitFor(() => expect(link.textContent).not.toContain("Running"));
+  await waitFor(() => expect(development.textContent?.includes("Stopped")).toBe(true));
   expect(link.textContent).toContain(project.local_url);
   expect(link.getAttribute("href")).toBe(`/projects/${project.id}`);
+  expect(production.isConnected).toBe(true);
 });
 
 test("a local project opens from its row and exposes only the current tunnel link", async () => {
