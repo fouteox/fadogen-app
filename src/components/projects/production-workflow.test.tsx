@@ -87,7 +87,7 @@ test("restore excludes the active digest and discloses the next push before disp
   const { calls, commands } = await mount(workflowFixture("succeeded"));
   fireEvent.click(button("Restore this version"));
   const dialog = within(await screen.findByRole("dialog"));
-  dialog.getByText(/aaaaaaa.*app.example.com.*next push/);
+  dialog.getByText(/aaaaaaa.*app\.example\.com.*next push/);
   expect(calls).toHaveLength(0);
   fireEvent.click(dialog.getByRole("button", { name: "Restore this version" }));
   await waitFor(() =>
